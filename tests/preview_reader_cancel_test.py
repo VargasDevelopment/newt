@@ -378,6 +378,9 @@ def double_timeout_goes_home(binary):
         shown = diag_of(run(binary, d, keys + (BACK,), refused))
         if shown.get('current_book') != book or [shown['actual_spine'], shown['actual_character']] != page:
             return f'Read after a double timeout opened {shown}, not the shown page {page}'
+        same = diag_of(run(binary, d, keys + (CONFIRM, CONFIRM), refused))
+        if same.get('current_book') != book or [same['actual_spine'], same['actual_character']] != page:
+            return f'choosing the same book after a double timeout opened {same}, not the shown page {page}'
         to_other = (CONFIRM, DOWN, CONFIRM)
         other = diag_of(run(binary, d, keys + to_other, refused))
         if other.get('reader_open') != '1' or other.get('current_book') in (None, '0', book):
@@ -503,11 +506,12 @@ TIMEOUT_LOCKS_BOOKS = (
     'if !kept && let Some(pending) = self.recovery.as_mut() { pending.locks_books = false; }',
     'let _ = kept;',
 )
-# The open trusts a source whose digest isn't the selected book's.
+# The open's whole-book check trusts a source whose digest isn't the selected
+# book's. The changed file keeps its size and times, so the open admits it first.
 OPEN_SKIPS_IDENTITY = (
-    'reader_image_open.rs',
-    'if expected.is_some_and(|expected| expected != digest) {',
-    'if false && expected.is_some_and(|expected| expected != digest) {',
+    'reader_verification.rs',
+    'else if actual == *expected {',
+    'else if true || actual == *expected {',
 )
 
 

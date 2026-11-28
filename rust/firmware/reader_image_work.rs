@@ -14,13 +14,10 @@ impl Runtime {
     pub(super) fn work_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         work: Work, logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> bool {
-        if matches!(work, Work::OpenSelection(_) | Work::OpenSample) && let Some(pending) = self.recovery {
-            if pending.locks_books {
-                ui.library.message = Some(RECOVERY_PENDING);
-                return true;
-            }
-            // Another book drops a position that doesn't lock Books (#199).
-            self.recovery = None;
+        if matches!(work, Work::OpenSelection(_) | Work::OpenSample)
+            && self.recovery.is_some_and(|pending| pending.locks_books) {
+            ui.library.message = Some(RECOVERY_PENDING);
+            return true;
         }
         match work {
             Work::None => { self.publish_exit_metadata(home); false }
@@ -51,6 +48,7 @@ impl Runtime {
             Work::OpenSample => {
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
                 self.index_trim_owed = false;
+                self.recovery = None;
                 self.selection.reset(&mut || {}, &mut || self.title.fill(0));
                 *self.selection.flags_mut() |= flag::SAMPLE_CHOSEN;
                 ui.catalog = None;
@@ -130,7 +128,9 @@ impl Runtime {
                 let loaded = this.load_progress(store, events.action);
                 matches!(loaded, Load::Loaded(()) | Load::Empty)
             }).unwrap_or(false);
-            self.recovery = None;
+            // Another book drops a kept position that doesn't lock Books; the
+            // same book restores it (#199).
+            if !selected || *self.selection.digest() != previous_identity.digest { self.recovery = None; }
             let prepared = selected.then(|| *self.selection.digest());
             let opened = loaded && self.open_selected_profile(home, ui, logical, events, profile, prepared, false)
                 && self.book().is_some_and(|book| book.owner.state.opened());
