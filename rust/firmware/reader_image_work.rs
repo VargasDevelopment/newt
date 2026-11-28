@@ -128,9 +128,7 @@ impl Runtime {
                 let loaded = this.load_progress(store, events.action);
                 matches!(loaded, Load::Loaded(()) | Load::Empty)
             }).unwrap_or(false);
-            // Another book drops a kept position that doesn't lock Books; the
-            // same book restores it (#199).
-            if !selected || *self.selection.digest() != previous_identity.digest { self.recovery = None; }
+            self.recovery = None;
             let prepared = selected.then(|| *self.selection.digest());
             let opened = loaded && self.open_selected_profile(home, ui, logical, events, profile, prepared, false)
                 && self.book().is_some_and(|book| book.owner.state.opened());

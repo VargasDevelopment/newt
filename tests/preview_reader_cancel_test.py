@@ -368,7 +368,8 @@ def double_timeout_goes_home(binary):
     The reopen still lands on that page. When the reopen runs out of time too,
     the reader goes Home with no second try and doesn't lock Books: Read
     restores the page once the open confirms the book, and opening the other
-    book drops it, so the first later opens on its saved page (#199)."""
+    book drops it, so the first later opens on its saved page. A failed open of
+    the other book keeps it (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-double-timeout-') as td:
         d = Path(td)
         book, saved, page, to_row, record = jump_setup(binary, d)
@@ -391,9 +392,6 @@ def double_timeout_goes_home(binary):
         shown = diag_of(run(binary, d, keys + (BACK,), refused))
         if shown.get('current_book') != book or [shown['actual_spine'], shown['actual_character']] != page:
             return f'Read after a double timeout opened {shown}, not the shown page {page}'
-        same = diag_of(run(binary, d, keys + (CONFIRM, CONFIRM), refused))
-        if same.get('current_book') != book or [same['actual_spine'], same['actual_character']] != page:
-            return f'choosing the same book after a double timeout opened {same}, not the shown page {page}'
         to_other = (CONFIRM, DOWN, CONFIRM)
         other = diag_of(run(binary, d, keys + to_other, refused))
         if other.get('reader_open') != '1' or other.get('current_book') in (None, '0', book):
@@ -401,6 +399,13 @@ def double_timeout_goes_home(binary):
         back = diag_of(run(binary, d, keys + to_other + (BACK, CONFIRM, UP, CONFIRM), refused))
         if back.get('current_book') != book or [back['actual_spine'], back['actual_character']] != saved:
             return f'after the other book, the first opened on {back}, not its saved page {saved}'
+        # The other book can't be read: its failed open keeps the page.
+        (d / 'seed-card/Newt/Books/book-s.epub').write_bytes(b'not a book')
+        failed = run(binary, d, keys + to_other, refused)
+        assert screen_of(failed) == LIBRARY, 'the unreadable book opened'
+        shown = diag_of(run(binary, d, keys + to_other + (BACK, BACK), refused))
+        if shown.get('current_book') != book or [shown['actual_spine'], shown['actual_character']] != page:
+            return f'Read after the other book failed to open shows {shown}, not the shown page {page}'
 
 
 def changed_book_after_timeout_is_stale(binary):
@@ -527,17 +532,18 @@ FAILED_REOPEN_STAYS = (
     '        } else {\n            ui.app.screen = Screen::Home;\n            ui.app.selected = 0;\n        }\n        self.publish_notice_image(ui);\n        true',
     '        }\n        self.publish_notice_image(ui);\n        true',
 )
-# #199: choosing the same book in Books drops its kept page too.
-SAME_BOOK_DROPS = (
+# #199: pressing another book drops the kept page even when that book fails to open.
+PRESS_DROPS = (
     'reader_image_work.rs',
-    'if !selected || *self.selection.digest() != previous_identity.digest { self.recovery = None; }',
-    'self.recovery = None;',
+    '        match work {\n            Work::None =>',
+    '        if matches!(work, Work::OpenSelection(_)) { self.recovery = None; }\n'
+    '        match work {\n            Work::None =>',
 )
 # #199: opening another book keeps the kept page.
 OTHER_BOOK_KEEPS = (
     'reader_image_work.rs',
-    'if !selected || *self.selection.digest() != previous_identity.digest { self.recovery = None; }',
-    '',
+    '            self.recovery = None;\n            let prepared',
+    '            let prepared',
 )
 # #199: a reopen that fails tries once more.
 REOPEN_RETRIES = (
@@ -595,7 +601,7 @@ def main():
         (exit_during_slow_jump_saves_page, [BACK_REOPENS], 'back-reopens'),
         (double_timeout_goes_home, [REOPEN_RETRIES], 'reopen-retries'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_REOPENS], 'sleep-reopens'),
-        (double_timeout_goes_home, [SAME_BOOK_DROPS], 'same-book-drops'),
+        (double_timeout_goes_home, [PRESS_DROPS], 'press-drops'),
         (double_timeout_goes_home, [OTHER_BOOK_KEEPS], 'other-book-keeps'),
         (double_timeout_goes_home, [TIMEOUT_LOCKS_BOOKS], 'timeout-locks-books'),
         (changed_book_after_timeout_is_stale, [FAILED_REOPEN_STAYS], 'failed-reopen-stays'),
