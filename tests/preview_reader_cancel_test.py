@@ -456,9 +456,9 @@ def idle_reload_errors_wait_for_checkpoint(binary):
             errors = {**stall, 'card.trace': '/Cache/', 'store.refuse': 'card-read:/newt-sd/Newt/Cache/Imported',
                       'store.refuse.after': str(len(keys))}
             what = f'a Contents {name} timed out, and the receipt could not be read'
-            run(binary, d, keys, errors)
-            timed_out = state_records(d)
             try:
+                run(binary, d, keys, errors)
+                timed_out = state_records(d)
                 log = run(binary, d, keys + (WAIT_MINUTE, WAIT_MINUTE), errors)
             except RuntimeError as error:
                 return f'{what}: idle work retried until the run never settled ({str(error)[:80]})'
