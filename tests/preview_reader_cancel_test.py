@@ -573,7 +573,8 @@ def main():
         (presses_before_home_do_nothing, [CLEARED_BEFORE_PAINT], 'cleared-before-paint'),
         (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
         (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
-        (timed_out_action_goes_home, [NEVER_CLEARED], 'never-cleared'),
+        # Without its clear, skipping idle would loop instead of failing the test.
+        (timed_out_action_goes_home, [NEVER_CLEARED, IDLE_BEFORE_DRAIN], 'never-cleared'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
         (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),
         (unsaved_page_is_dropped, [PENDING_DROPPED], 'pending-dropped'),
