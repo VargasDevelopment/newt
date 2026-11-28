@@ -14,44 +14,20 @@ impl Runtime {
         // A press queued before the reader could see the reopened page was not
         // meant for it; only an exit acts until its notice is on the panel (#199).
         if self.reopen_unpainted && !matches!(action, Action::Back | Action::Sleep) { return false; }
-        let Events { queue, control, task, action: trace } = events;
-        let (repaint, reopen) = control.with_open(millis(), |control, _owned| {
-            let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-            let repaint = self.reader_action_armed(home, ui, logical, &mut events, action);
-            // Back or Power, whether it ran this action or waits in the queue
-            // (snapshot reason bit 0), exits as before instead of reopening.
-            let reopen = events.control.timed_out() && self.closed_exit == ClosedExit::TimedOut
-                && ui.app.screen == Screen::EpubReading && events.control.snapshot(millis()).reason & 1 == 0;
-            (repaint, reopen)
-        });
-        let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-        if reopen { return self.reopen_after_timeout_image(home, ui, logical, &mut events); }
-        repaint
-    }
-
-    /// A timed-out action closes the book as Back does, under its own budget,
-    /// then reopens it once at the shown page through the normal open and its
-    /// budget. A reopen that fails or times out goes Home with no second try.
-    /// A shown page the close couldn't save waits for this one reopen only; a
-    /// position already pending before it stays pending (#199).
-    fn reopen_after_timeout_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>,
-    ) -> bool {
+        let (repaint, timed_out) = self.budgeted_image(home, ui, logical, events, Some(action));
+        // Back or Power, whether it ran this action or waits in the queue,
+        // exits as before instead of reopening.
+        if !timed_out || self.closed_exit != ClosedExit::TimedOut || ui.app.screen != Screen::EpubReading {
+            return repaint;
+        }
+        // Otherwise the book closes as Back closes it, under its own budget, and
+        // reopens once at the shown page through the normal open and its budget.
+        // A reopen that fails or times out goes Home with no second try. A shown
+        // page the close couldn't save waits for this one reopen only; a position
+        // already pending before it stays pending (#199).
         let kept = self.recovery.is_some();
-        let exit_waits = {
-            let Events { queue, control, task, action: trace } = events;
-            control.with_open(millis(), |control, _owned| {
-                let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-                self.save_for_close_image(home, ui, logical, &mut events, millis());
-                let waits = events.control.snapshot(millis()).reason & 1 != 0;
-                // As after a cancelled action, that press runs the exit, which
-                // keeps the shown page savable, and older ones are ignored.
-                if waits { self.closed_exit = ClosedExit::Cancelled; }
-                else { self.release_reader_image(ui, events.action); }
-                waits
-            })
-        };
-        if exit_waits { return true; }
+        self.budgeted_image(home, ui, logical, events, None);
+        if ui.app.screen == Screen::EpubReading { return true; }
         ui.app.screen = Screen::EpubReading;
         self.open_selected_image(home, ui, logical, events, false);
         if self.opened() {
@@ -60,10 +36,25 @@ impl Runtime {
         } else {
             if !kept { self.recovery = None; }
             ui.app.screen = Screen::Home;
-            ui.app.selected = 0;
         }
-        self.publish_notice_image(ui);
         true
+    }
+
+    /// Runs one action, or the close after a timed-out one, under its own
+    /// budget. Returns whether to repaint, and whether the budget ran out with
+    /// no Back or Power waiting in the queue (snapshot reason bit 0).
+    fn budgeted_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, action: Option<Action>,
+    ) -> (bool, bool) {
+        let Events { queue, control, task, action: trace } = events;
+        control.with_open(millis(), |control, _owned| {
+            let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
+            let repaint = match action {
+                Some(action) => self.reader_action_armed(home, ui, logical, &mut events, action),
+                None => { self.close_reader_image(home, ui, logical, &mut events, millis(), true); true }
+            };
+            (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
+        })
     }
 
     /// Actions that never consult the page cache (Contents jumps and failed-chapter
@@ -228,10 +219,7 @@ impl Runtime {
             Some(ReaderUiIntent::SaveSettings) => {
                 self.save_reader_settings_image(home, ui, logical, events, at);
             }
-            Some(ReaderUiIntent::Home) => {
-                self.save_for_close_image(home, ui, logical, events, at);
-                self.release_reader_image(ui, events.action);
-            }
+            Some(ReaderUiIntent::Home) => self.close_reader_image(home, ui, logical, events, at, false),
             Some(ReaderUiIntent::Sleep) => {
                 if self.memory.has_sample() { self.update_home_image(home, events.action); }
                 ui.app.resume_screen = Screen::EpubReading;
@@ -243,9 +231,11 @@ impl Runtime {
         true
     }
 
-    /// Back's exit first saves the shown page.
-    fn save_for_close_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>, at: u32,
+    /// Back's exit: save the shown page, release the book and go Home. After a
+    /// timeout, a Back or Power that came during the save keeps the book, as a
+    /// cancelled action does: that press exits, and older ones are ignored.
+    fn close_reader_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, at: u32, timed_out: bool,
     ) {
         self.reflow_anchor = None;
         events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
@@ -263,11 +253,11 @@ impl Runtime {
             self.save_picture_image(home, ui, logical, events);
         }
         self.publish_notice_image(ui);
-    }
-
-    /// Then it releases the book and goes Home.
-    fn release_reader_image(&mut self, ui: &mut Application<'_>, trace: crate::reader_action::Trace<'_>) {
-        let _release = trace.scope(crate::reader_action::ActionStage::READER_RELEASE);
+        if timed_out && events.control.snapshot(millis()).reason & 1 != 0 {
+            self.closed_exit = ClosedExit::Cancelled;
+            return;
+        }
+        let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
         if let Some(memory) = self.memory.external_mut() {
             memory.lend(|memory| {
                 let book = &mut *memory.runtime;

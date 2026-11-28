@@ -522,8 +522,8 @@ LIBRARY_KEEPS_CANCEL_BACK = (
 # #199: a timed-out action leaves the book open, as before the reopen.
 NO_REOPEN = (
     'reader_image_action.rs',
-    'if reopen { return self.reopen_after_timeout_image(home, ui, logical, &mut events); }',
-    '',
+    'if !timed_out || self.closed_exit',
+    'if !timed_out || timed_out || self.closed_exit',
 )
 # A press that lands once the time has run out exits with no reopen, as main's
 # did; the preview can't press there, so these skip the reopen instead.
@@ -531,9 +531,8 @@ CLOSED_EXIT = (NO_SESSION, NO_REOPEN)
 # #199: Back or Power during a slow action reopens the book too.
 BACK_REOPENS = (
     'reader_image_action.rs',
-    'let reopen = events.control.timed_out() && self.closed_exit == ClosedExit::TimedOut\n'
-    '                && ui.app.screen == Screen::EpubReading && events.control.snapshot(millis()).reason & 1 == 0;',
-    'let reopen = self.closed_exit != ClosedExit::None;',
+    'if !timed_out || self.closed_exit != ClosedExit::TimedOut || ui.app.screen != Screen::EpubReading {',
+    'let _ = timed_out;\n        if self.closed_exit == ClosedExit::None {',
 )
 # Power's own work reads no card in the preview, so this stands in for a stall
 # there: it runs the action out of time.
@@ -547,14 +546,14 @@ POWER_TIMES_OUT = (
 # #199: an action that left the reader's screen reopens the book too.
 SLEEP_REOPENS = (
     'reader_image_action.rs',
-    '                && ui.app.screen == Screen::EpubReading && events',
-    '                && events',
+    ' || ui.app.screen != Screen::EpubReading {',
+    ' {',
 )
 # #199: a reopen that fails leaves the reader's screen open.
 FAILED_REOPEN_STAYS = (
     'reader_image_action.rs',
-    '            ui.app.screen = Screen::Home;\n            ui.app.selected = 0;\n        }\n        self.publish_notice_image(ui);\n        true',
-    '        }\n        self.publish_notice_image(ui);\n        true',
+    '            ui.app.screen = Screen::Home;\n        }\n        true',
+    '        }\n        true',
 )
 # #199: the page a failed reopen could not open stays pending.
 DOUBLE_KEEPS = (
@@ -590,14 +589,14 @@ NOTICE_KEEPS_IGNORING = (
 # #199: a press during the timeout's close doesn't stop its reopen.
 CLOSE_PRESS_REOPENS = (
     'reader_image_action.rs',
-    'let waits = events.control.snapshot(millis()).reason & 1 != 0;',
-    'let waits = false;',
+    'if timed_out && events.control.snapshot(millis()).reason & 1 != 0 {',
+    'if timed_out && false {',
 )
 # #199: the press during that close takes a live reader's exit.
 CLOSE_PRESS_EXITS_LIVE = (
     'reader_image_action.rs',
-    'if waits { self.closed_exit = ClosedExit::Cancelled; }',
-    'if waits {}',
+    '            self.closed_exit = ClosedExit::Cancelled;\n            return;',
+    '            return;',
 )
 
 
