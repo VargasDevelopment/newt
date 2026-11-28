@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "614b29b9d4740c470145a74e5d480421986db195",
+      "source_revision": "bb159860eb882ea677ec0aec5aadec3964a2c393",
       "before": 4071536,
       "after": 4071856,
-      "reason": "+320 B over the 4,071,536 B ceiling on origin/main (469093e6, #199): a Contents, menu or page action that runs out of time closes the book as Back does and reopens it once at the shown page through the normal open, with a notice. Back's exit becomes a function both callers use, and a page kept for that reopen doesn't lock Books. Clean pinned regional DEV USB builds measure 4,071,504 B for main at 469093e6 and 4,071,856 B at 614b29b9 (+352 B). Usable app space 7,016,448 B, with 2,944,592 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All 331 measured stacks are unchanged. No memory floor or stack ceiling moves.",
+      "reason": "+320 B over the 4,071,536 B ceiling on origin/main (469093e6, #199): a Contents, menu or page action that runs out of time closes the book as Back does and reopens it once at the shown page through the normal open, with a notice. Back's exit becomes a function both callers use, and one function arms the budget for the action and for that close. Presses behind the timeout are ignored until the notice is on the panel, except Back and Power. Clean pinned regional DEV USB builds measure 4,071,504 B for main at 469093e6 and 4,071,856 B at bb159860 (+352 B). Usable app space 7,016,448 B, with 2,944,592 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All 331 measured stacks are unchanged. No memory floor or stack ceiling moves.",
       "reviewer": "Pending PR review"
     },
     "ram_bytes": {
