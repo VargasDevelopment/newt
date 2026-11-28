@@ -103,7 +103,6 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
     loop {
         if ui.app.screen == Screen::Sleeping {
             sleep(home, ui, reader, logical, events, None)?;
-            release_card_latch(ui);
             continue;
         }
         finish_first_paint(home, ui, reader, logical, &events)?;
@@ -179,9 +178,6 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             #[cfg(feature = "dev-usb")]
             let before = (ui.app.screen, reader.facts().opened, home.bus.board.millis());
             events.action.begin();
-            // A press after a cancel reloads first, then acts; Sleep reloads
-            // in `sleep` (#199).
-            if !matches!(action, Action::Sleep) { reader.reload_after_cancel(home, events); }
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
             let dispatched = ui.dispatch(home, reader, logical, action, events)?;
@@ -189,7 +185,6 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),
             };
-            release_card_latch(ui);
             if zone_move { moved |= dispatched.changed; } else { changed |= dispatched.changed; }
             changed |= work_changed || ui.press_answered();
             sync_back_button(ui, events.control);
@@ -355,15 +350,6 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
     Ok(accepted)
 }
 
-/// The card latch guards only the open reader. Leaving it, by Back or by
-/// waking elsewhere, opens the card again; the next open handles a source a
-/// cancel closed (#199).
-fn release_card_latch(ui: &Application<'_>) {
-    if !matches!(ui.app.screen, Screen::EpubReading | Screen::Sleeping) {
-        newt_native_storage::card_latch::set_closed(false);
-    }
-}
-
 fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, completion: Option<u32>,
 ) -> Result<(), ImageError> {
@@ -383,9 +369,6 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
             events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
             Some(events.action.scope(crate::reader_action::ActionStage::READER_EXIT))
         } else { None };
-        // The Sleeping paint reads the statistics ledger; after a failed reload
-        // the latch refuses it and the paint drops its statistics (#199).
-        reader.reload_after_cancel(home, &events);
         paint(home, ui, reader, logical, &mut events, true, false)?;
         if reader.finish_sleep(home, ui, logical, &mut events, now) {
             paint(home, ui, reader, logical, &mut events, true, false)?;

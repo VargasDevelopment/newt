@@ -26,9 +26,9 @@ impl Runtime {
         } else { match self.operate_image(home, ui, logical, events, None, None, true, None, None) {
             Ok(exit) => {
                 self.observe_operation(&exit);
-                // Take the frame back before rotating into that same SDK frame.
-                // A cancelled paint has none: the last frame stays until a real paint.
-                if !reader_book::take_frame(exit.paint, home.bus.board.frame()?, logical) { return Ok(false); }
+                // compose_native wrote the logical image in SDK polarity.
+                // Return it before rotating into that same SDK frame.
+                for (out, byte) in logical.iter_mut().zip(home.bus.board.frame()?) { *out = !*byte; }
             }
             Err(error) => {
                 self.open_failed(error);
@@ -54,7 +54,6 @@ impl Runtime {
             panel_binary(home, ui, if full && !inverse { Refresh::Full } else { Refresh::Fast }, "reader")?;
         }
         ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, events.control);
-        self.reader_ui.shown();
         if ui.press == PressState::Accepted {
             ui.press = if full || inverse { PressState::AnsweredCleanup } else { PressState::AnsweredFast };
         } else if !covered { self.reading_refresh.painted(full || inverse); }

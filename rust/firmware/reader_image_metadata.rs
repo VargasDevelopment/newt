@@ -56,8 +56,8 @@ impl Runtime {
                 true
             };
             if let Some(session) = session.as_mut() {
-                let session::Session { route, pages, source, .. } = &mut **session;
-                let Some(route) = route.optional(source) else { return false; };
+                let session::Session { route, pages, .. } = &mut **session;
+                let route = route.lend(&boot::NoCancel, millis);
                 let mut native = scope.io.port();
                 let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return false; };
                 work(&mut ReaderPages(pages), true)
@@ -80,12 +80,12 @@ impl Runtime {
         if self.selection.flags() & flag::TITLE_DEFERRED != 0 || self.title[0] == 0 { return; }
         let Self { selection, session, title, .. } = self;
         let Some(session) = session.as_mut() else { return; };
-        let session::Session { route, pages, verification, source, .. } = &mut **session;
+        let session::Session { route, pages, verification, .. } = &mut **session;
         if verification.state() != crate::reader_verification::Verification::Verified
             || verification.control().flags.title_published() { return; }
         let digest = *selection.digest();
         let published = home.with_reader_io(|scope| {
-            let Some(route) = route.optional(source) else { return false; };
+            let route = route.lend(&boot::NoCancel, millis);
             let mut native = scope.io.port();
             let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return false; };
             // The boot load's storage type, so one copy of the record code serves both.

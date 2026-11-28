@@ -131,7 +131,7 @@ impl Runtime {
             Verification::Changed | Verification::Failed => return false,
         }
         home.with_storage_io(|home, io| {
-            let Some(route) = session.route.optional(&session.source) else { return false; };
+            let route = session.route.lend(&super::boot::NoCancel, super::millis);
             let mut native = home.card.port(io);
             let Ok(storage) = ChapterCacheStorage::lend(&mut session.pages, &mut native, &route)
                 else { return false; };
@@ -206,12 +206,12 @@ impl Runtime {
         let previous = core::mem::take(&mut self.reader_ui);
         let previous_result = self.checkpoint.result();
         let bare = BareReaderUi { runtime: self, previous, previous_result };
-        let Ok(exit) = bare.runtime.operate_image(home, ui, logical, events, None, None, true, None, None)
-            else { return false; };
-        if bare.runtime.status() != Status::Ok { return false; }
+        if bare.runtime.operate_image(home, ui, logical, events, None, None, true, None, None).is_err()
+            || bare.runtime.status() != Status::Ok { return false; }
         let Ok(native) = home.bus.board.frame() else { return false; };
-        // A cancelled paint left no frame to save, whatever the owner reports.
-        crate::reader_book::take_frame(exit.paint, native, logical)
+        if native.len() != logical.len() { return false; }
+        for (out, byte) in logical.iter_mut().zip(native) { *out = !*byte; }
+        true
     }
 }
 

@@ -177,7 +177,6 @@ version = "0.0.0"
 dependencies = [
  "newt-core",
  "newt-device-ui",
- "newt-native-storage",
  "newt-phased-reader",
  "newt-phased-sink",
  "newt-reader-atlas",

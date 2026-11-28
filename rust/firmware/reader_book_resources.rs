@@ -54,6 +54,7 @@ impl<'scope, 'sdk, 'route, 'bank, N: Native + newt_native_storage::page_entries:
             attempted_sequence: saved.sequence,
             settings,
             policy,
+            locks_books: true,
         });
         owner.settings_committed(reader, settings);
         self.settings = settings;

@@ -12,10 +12,47 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
     ) -> bool {
         let Events { queue, control, task, action: trace } = events;
-        control.with_open(millis(), |control, _owned| {
+        let (repaint, reopen) = control.with_open(millis(), |control, _owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-            self.reader_action_armed(home, ui, logical, &mut events, action)
-        })
+            let repaint = self.reader_action_armed(home, ui, logical, &mut events, action);
+            // Back or Power, whether it ran this action or waits in the queue
+            // (snapshot reason bit 0), exits as before instead of reopening.
+            let reopen = events.control.timed_out() && self.closed_exit == ClosedExit::TimedOut
+                && ui.app.screen == Screen::EpubReading && events.control.snapshot(millis()).reason & 1 == 0;
+            (repaint, reopen)
+        });
+        let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
+        if reopen { return self.reopen_after_timeout_image(home, ui, logical, &mut events); }
+        repaint
+    }
+
+    /// A timed-out action closes the book as Back does, under its own budget,
+    /// then reopens it once at the shown page through the normal open and its
+    /// budget. A reopen that fails or times out goes Home with no second try.
+    /// The close may keep an unsaved shown page for the reopen; that position
+    /// doesn't lock Books (#199).
+    fn reopen_after_timeout_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>,
+    ) -> bool {
+        let kept = self.recovery.is_some();
+        {
+            let Events { queue, control, task, action: trace } = events;
+            control.with_open(millis(), |control, _owned| {
+                let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
+                self.close_reader_image(home, ui, logical, &mut events, millis());
+            });
+        }
+        if !kept && let Some(pending) = self.recovery.as_mut() { pending.locks_books = false; }
+        ui.app.screen = Screen::EpubReading;
+        self.open_selected_image(home, ui, logical, events, false);
+        if self.opened() {
+            self.reader_ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
+        } else {
+            ui.app.screen = Screen::Home;
+            ui.app.selected = 0;
+        }
+        self.publish_notice_image(ui);
+        true
     }
 
     /// Actions that never consult the page cache (Contents jumps and failed-chapter
@@ -152,14 +189,6 @@ impl Runtime {
                         return true;
                     }
                     self.note_closed_exit_image(events, had_progress);
-                    // The budget stopped a Contents jump: the reader kept its
-                    // page, and the failure says so rather than naming a cause.
-                    // Only the session route keeps the reader open on a cancel;
-                    // without a session the jump fails as on main.
-                    if events.control.timed_out() && self.opened() && self.session.is_some()
-                        && self.reader_ui.notice == ReaderUiNotice::ChapterJumpFailed {
-                        self.reader_ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
-                    }
                     self.finish_pending_mark_image(home, ui, logical, events, &mut exit);
                     self.observe_operation(&exit);
                     self.update_home_image(home, events.action);
@@ -188,39 +217,7 @@ impl Runtime {
             Some(ReaderUiIntent::SaveSettings) => {
                 self.save_reader_settings_image(home, ui, logical, events, at);
             }
-            Some(ReaderUiIntent::Home) => {
-                self.reflow_anchor = None;
-                events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
-                let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
-                self.defer_exit_metadata();
-                if self.session.as_ref().is_some_and(|s| s.verification.state()
-                    == crate::reader_verification::Verification::Pending) {
-                    self.acknowledge_work_image(home, ui, logical, newt_reader_ui::SlowWork::Saving, events.control, events.action);
-                }
-                if self.has_progress() {
-                    if self.memory.has_sample() { self.update_home_image(home, events.action); }
-                    self.leave_for_exit_image(at);
-                    self.finish_verification_image(home, ui, logical, events, false);
-                    let _ = self.finish_paused_exit_image(home, millis(), false, events.action);
-                    self.save_picture_image(home, ui, logical, events);
-                }
-                self.publish_notice_image(ui);
-                let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
-                if let Some(memory) = self.memory.external_mut() {
-                    memory.lend(|memory| {
-                        let book = &mut *memory.runtime;
-                        book.owner.close(&mut book.reader);
-                    });
-                }
-                self.reader_ui.panel = ReaderPanel::Page;
-                self.reader_ui.selected = 0;
-                self.reader_ui.notice = ReaderUiNotice::None;
-                self.memory = ReaderBacking::Closed;
-                self.standalone_status = newt_core::zip_container::Status::NotFound;
-                self.restore_failure = newt_reader_ui::RestoreFailure::None;
-                drop(_release);
-                ui.app.screen = Screen::Home; ui.app.selected = 0;
-            }
+            Some(ReaderUiIntent::Home) => self.close_reader_image(home, ui, logical, events, at),
             Some(ReaderUiIntent::Sleep) => {
                 if self.memory.has_sample() { self.update_home_image(home, events.action); }
                 ui.app.resume_screen = Screen::EpubReading;
@@ -230,6 +227,43 @@ impl Runtime {
         }
         self.publish_notice_image(ui);
         true
+    }
+
+    /// Back's exit: save the shown page, release the book and go Home.
+    fn close_reader_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, at: u32,
+    ) {
+        self.reflow_anchor = None;
+        events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
+        let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
+        self.defer_exit_metadata();
+        if self.session.as_ref().is_some_and(|s| s.verification.state()
+            == crate::reader_verification::Verification::Pending) {
+            self.acknowledge_work_image(home, ui, logical, newt_reader_ui::SlowWork::Saving, events.control, events.action);
+        }
+        if self.has_progress() {
+            if self.memory.has_sample() { self.update_home_image(home, events.action); }
+            self.leave_for_exit_image(at);
+            self.finish_verification_image(home, ui, logical, events, false);
+            let _ = self.finish_paused_exit_image(home, millis(), false, events.action);
+            self.save_picture_image(home, ui, logical, events);
+        }
+        self.publish_notice_image(ui);
+        let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
+        if let Some(memory) = self.memory.external_mut() {
+            memory.lend(|memory| {
+                let book = &mut *memory.runtime;
+                book.owner.close(&mut book.reader);
+            });
+        }
+        self.reader_ui.panel = ReaderPanel::Page;
+        self.reader_ui.selected = 0;
+        self.reader_ui.notice = ReaderUiNotice::None;
+        self.memory = ReaderBacking::Closed;
+        self.standalone_status = newt_core::zip_container::Status::NotFound;
+        self.restore_failure = newt_reader_ui::RestoreFailure::None;
+        drop(_release);
+        ui.app.screen = Screen::Home; ui.app.selected = 0;
     }
 
     fn finish_slow_turn_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,

@@ -232,7 +232,7 @@ impl Runtime {
                 source: state, verification, .. } = context;
             let prepared = verification.control().flags.prepared();
             if initialize { verification.control().flags.set_prepared(false); }
-            let route = route.owner(&cancel, millis);
+            let route = route.lend(&cancel, millis);
             let mut receipt = SdRevisionStorage::lend(receipt, &mut receipt_native, &route)
                 .map_err(|_| BookFailure::Route)?;
             let mut pages = ReaderPages(ChapterCacheStorage::lend(pages, &mut pages_native, &route)

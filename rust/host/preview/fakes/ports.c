@@ -474,17 +474,16 @@ int32_t newt_nvs_visit(uint8_t (*visit)(void *, const char *, const char *, uint
 /* ---- the card: native_io.c's POSIX calls, relocated, plus these hooks ---- */
 static char descriptors[256][4096];
 static int cover_heap_dropped;
-/* "card.trace=TEXT": each file open, read, close or folder listing of a card
- * path holding TEXT appends "open PATH", "read PATH", "close PATH" (or
- * "close-refused PATH"), "list PATH" or, for a card.slow stall, "stall PATH",
- * then " at=MS" (fake time), to card-trace.txt, so a test can see which card
- * work a boot did and when. */
+/* "card.trace=TEXT": each file open, close or folder listing of a card path
+ * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
+ * "list PATH" (or "stall PATH", see card.slow) to card-trace.txt, so a test
+ * can see which card work a boot did. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
     FILE *file = fopen(preview_path("card-trace.txt"), "a");
     if (!file) return;
-    fprintf(file, "%s %s at=%u\n", operation, path, nb_millis());
+    fprintf(file, "%s %s\n", operation, path);
     fclose(file);
 }
 void preview_io_list(const char *path) { trace_card("list", path); }
@@ -506,11 +505,7 @@ static void change_file(const char *path) {
 /* "card.edit=PATH" with "card.edit.on=TEXT": the first open of a card path
  * holding TEXT flips the middle byte of PATH and keeps its size and times, as
  * a same-size copy within one FAT time step would. */
-static int edit_used;
-static void edit_file(const char *path) {
-    const char *target = preview_conf("card.edit"), *on = preview_conf("card.edit.on");
-    if (edit_used || !target || !*target || !on || !*on || !strstr(path, on)) return;
-    edit_used = 1;
+static void flip_middle(const char *target) {
     const char *host = fixture_path(target);
     struct stat before;
     FILE *file = stat(host, &before) == 0 ? fopen(host, "r+b") : NULL;
@@ -522,6 +517,13 @@ static void edit_file(const char *path) {
     }
     fclose(file);
     utimensat(AT_FDCWD, host, (struct timespec[2]){before.st_atim, before.st_mtim}, 0);
+}
+static int edit_used;
+static void edit_file(const char *path) {
+    const char *target = preview_conf("card.edit"), *on = preview_conf("card.edit.on");
+    if (edit_used || !target || !*target || !on || !*on || !strstr(path, on)) return;
+    edit_used = 1;
+    flip_middle(target);
 }
 /* The device mounts the card with three open files (board.cpp's SD.begin), so
  * FAT refuses a fourth open; the preview card refuses it too (#182). */
@@ -574,34 +576,26 @@ static int open_fault(const char *path) {
  * once refreshes >= "card.after_refresh", as a hand would while that work
  * still reads, on any boot.
  * "card.slow=TEXT": stalls that read past the 20 s work budget instead, at
- * the first "card.slow.count" such reads (default 1).
- * "card.back.stall=1": the press's open file then stalls its next read too,
- * as a slow card would under work that kept reading after the press. */
-static int card_back_used, card_slow_used, card_back_fd = -1;
-static void card_back(int fd) {
-    const char *path = descriptors[fd];
-    if (fd == card_back_fd) {
-        card_back_fd = -1;
-        trace_card("stall", path);
-        preview_advance(20001);
-        return;
-    }
+ * the first "card.slow.count" such reads (default 1), each traced as "stall
+ * PATH" under card.trace; a card.back press on that read comes as it ends.
+ * "card.slow.edit=PATH": the first stall also flips PATH's middle byte as
+ * card.edit does, so the book changes while the work that read it times out. */
+static int card_back_used, card_slow_used;
+static void card_back(const char *path) {
     const char *text = preview_conf("card.back");
     const char *slow = preview_conf("card.slow");
     const char *after = preview_conf("card.after_refresh");
     const char *count = preview_conf("card.slow.count");
+    const char *edit = preview_conf("card.slow.edit");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (card_slow_used < (count && *count ? atoi(count) : 1) && slow && *slow && strstr(path, slow)) {
-        ++card_slow_used;
+        if (!card_slow_used++ && edit && *edit) flip_middle(edit);
         trace_card("stall", path);
         preview_advance(20001);
-        return;
     }
     if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
     const char *button = preview_conf("card.button");
-    const char *stall = preview_conf("card.back.stall");
     card_back_used = 1;
-    if (stall && strcmp(stall, "1") == 0) card_back_fd = fd;
     if (!button || !*button) { press(0); return; }
     for (char *end; *button; button = *end == ',' ? end + 1 : end) {
         const long code = strtol(button, &end, 10);
@@ -613,10 +607,7 @@ static void card_back(int fd) {
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
-    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
-        trace_card("read", descriptors[fd]);
-        card_back(fd);
-    }
+    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) card_back(descriptors[fd]);
     char what[4200];
     snprintf(what, sizeof what, "%s:%s", operation, fd >= 0 && fd < 256 ? descriptors[fd] : "");
     return preview_store_fault_at(what, script_next);
@@ -628,7 +619,6 @@ int preview_io_close(int32_t fd) {
     char what[4200];
     snprintf(what, sizeof what, "card-close:%s", fd >= 0 && fd < 256 ? descriptors[fd] : "");
     const int refused = preview_store_fault_at(what, script_next) == 1;
-    if (fd == card_back_fd) card_back_fd = -1;
     if (fd >= 0 && fd < 256) {
         trace_card(refused ? "close-refused" : "close", descriptors[fd]);
         descriptors[fd][0] = 0;

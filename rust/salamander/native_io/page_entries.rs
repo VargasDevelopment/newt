@@ -1,5 +1,5 @@
 //! Synchronous borrow of Newt's unchanged native page-entry walker. MIT.
-use super::{card_latch, OsNative, c_void};
+use super::{OsNative, c_void};
 use core::ffi::CStr;
 use newt_native_storage::page_entries::{PageEntries, PageEntry};
 
@@ -43,7 +43,6 @@ impl PageEntries for OsNative<'_> {
     fn walk_entries(&mut self, folder: &CStr, sized: bool,
         visitor: &mut dyn FnMut(&mut Self, PageEntry<'_>) -> bool,
     ) -> bool {
-        if card_latch::check().is_err() { return false; }
         let mut context = Visit { native: self, visitor, good: true };
         // SAFETY: folder is terminated in the caller's existing backing.
         // Context and callback remain live/exclusive until the unchanged native

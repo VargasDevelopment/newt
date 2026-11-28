@@ -334,6 +334,10 @@ pub fn render_verification_notice(
     let line: &[u8] = if notice == ReaderUiNotice::VerificationTimedOut {
         c.rect(m, bottom - 64, w - 2 * m, 64, false);
         b"Book check timed out. Press again."
+    } else if notice == ReaderUiNotice::ChapterJumpTimedOut && ready {
+        // The book reopened at the shown page after a slow chapter (#199).
+        c.rect(m, bottom - 64, w - 2 * m, 64, false);
+        b"That chapter took too long to open"
     } else if notice == ReaderUiNotice::VerificationFailed && !ready {
         b"Could not check book. Press Back to reopen."
     } else {

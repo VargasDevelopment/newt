@@ -6,7 +6,6 @@ use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, Book
 use newt_core::{app::Screen, frame::Frame, selection_authority::flag,
     save_notice::{ReaderIssue, ReadingCommitResult, ResumeIssue}};
 use newt_reader_ui::{ReaderPanel, ReaderUiNotice};
-use super::verification::CheckpointGate;
 
 /// A replacement must not consume the original pending checkpoint.
 const RECOVERY_PENDING: &[u8] = b"Position kept. Use Read on Home to resume.";
@@ -15,9 +14,13 @@ impl Runtime {
     pub(super) fn work_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         work: Work, logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> bool {
-        if matches!(work, Work::OpenSelection(_) | Work::OpenSample) && self.recovery.is_some() {
-            ui.library.message = Some(RECOVERY_PENDING);
-            return true;
+        if matches!(work, Work::OpenSelection(_) | Work::OpenSample) && let Some(pending) = self.recovery {
+            if pending.locks_books {
+                ui.library.message = Some(RECOVERY_PENDING);
+                return true;
+            }
+            // Another book drops a position that doesn't lock Books (#199).
+            self.recovery = None;
         }
         match work {
             Work::None => { self.publish_exit_metadata(home); false }
@@ -26,7 +29,9 @@ impl Runtime {
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
                 if ui.scan_library(home, self, logical, events.control, events.action).is_err() { crate::app_power::stop(); }
                 self.note_books_image(home, ui, events.action);
-                if self.recovery.is_some() { ui.library.message = Some(RECOVERY_PENDING); }
+                if self.recovery.is_some_and(|pending| pending.locks_books) {
+                    ui.library.message = Some(RECOVERY_PENDING);
+                }
                 true
             }
             Work::OpenSelection(index) => {
@@ -235,19 +240,11 @@ impl Runtime {
             self.publish_notice_image(ui);
             return before != (ui.info.storage(), ui.info.page_save_unconfirmed());
         }
-        let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
-        match self.reload_for_due_checkpoint(home, events, due) {
-            CheckpointGate::Wait => return false,
-            // The screen already shows the saved page or the timeout notice,
-            // so the reload repaints nothing, and later paints still draw from
-            // memory until a press: no book layout runs on its own (#199).
-            CheckpointGate::Reloaded => self.reader_ui.memory_until_press = true,
-            CheckpointGate::Open => {}
-        }
         if self.session.as_ref().is_some_and(|session| session.verification.state()
             == crate::reader_verification::Verification::Pending) {
             return self.verify_idle_image(home, ui, logical, events, delay);
         }
+        let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
         let mut admitted = false;
         if due {
             let mut deferred = false;

@@ -133,6 +133,7 @@ fn newer_durable_progress_supersedes_stale_sleep_record_and_pending_recovery() {
         attempted_sequence: stale_rtc.sequence,
         settings: settings(),
         policy: RestorePolicy::ExactPage,
+        locks_books: true,
     };
     assert!(pending.reconcile_durable(newer_durable, false));
     assert_eq!(*pending.progress(), newer_durable);
@@ -144,6 +145,7 @@ fn newer_durable_progress_supersedes_stale_sleep_record_and_pending_recovery() {
         attempted_sequence: progress(29).sequence,
         settings: settings(),
         policy: RestorePolicy::ExactPage,
+        locks_books: true,
     };
     assert!(!unconfirmed.reconcile_durable(progress(10), false));
     assert_eq!(*unconfirmed.progress(), progress(29));
@@ -175,6 +177,7 @@ fn attempted_sequence_protects_later_unconfirmed_progress_after_lost_ack() {
             attempted_sequence: 42,
             settings: settings(),
             policy: RestorePolicy::ExactPage,
+            locks_books: true,
         };
         assert!(!pending.reconcile_durable(durable, false));
         assert_eq!(*pending.progress(), live);
@@ -220,6 +223,7 @@ fn successful_checkpoint_releases_old_retry_geometry() {
         attempted_sequence: progress(10).sequence,
         settings: ViewSettings::default(),
         policy: RestorePolicy::Validated,
+        locks_books: true,
     });
     PendingRecovery::complete_checkpoint(&mut pending, &checkpoint, candidate, settings(), &DIGEST);
     assert!(pending.is_none());
@@ -255,6 +259,7 @@ fn blocked_checkpoint_preserves_frozen_exceptions() {
                     attempted_sequence: progress(7).sequence,
                     settings: ViewSettings::default(),
                     policy: RestorePolicy::Validated,
+                    locks_books: true,
                 };
                 let mut pending = Some(previous);
                 let result = PendingRecovery::blocked_checkpoint(&mut pending, &mut state,

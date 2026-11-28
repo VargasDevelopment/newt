@@ -45,19 +45,10 @@ pub struct PageWork {
 enum Completion {
     Captured,
     Published,
-    /// The Contents list is ready. It publishes no page and swaps no
-    /// selection, so a cancel has no page to roll back (#199).
-    MenuPrepared,
     Failed(Status),
     VerificationPending,
-    /// A cancel (Back or the time budget) ended the action before it
-    /// published. It says nothing about the book (#199).
-    Cancelled,
 }
 impl PageWork {
-    pub(crate) const CANCELLED: Self = Self {
-        result: Completion::Cancelled,
-    };
     const CAPTURED: Self = Self {
         result: Completion::Captured,
     };
@@ -71,25 +62,6 @@ impl PageWork {
         Self {
             result: Completion::Failed(status),
         }
-    }
-    /// The one reading of a reload that did not finish, for actions and
-    /// repaints alike: a new cancel stays a cancel, a changed book is Stale.
-    pub(crate) fn interrupted(interrupted: crate::physical_source::Interrupted) -> Self {
-        match interrupted {
-            crate::physical_source::Interrupted::Cancelled => Self::CANCELLED,
-            crate::physical_source::Interrupted::Changed => Self::failed(Status::Stale),
-        }
-    }
-    /// What finished work means to its caller: a status, or a cancel.
-    pub(crate) fn settle(self) -> Result<Status, Cancelled> {
-        Ok(match self.result {
-            Completion::Published | Completion::MenuPrepared => Status::Ok,
-            Completion::Failed(status) => status,
-            Completion::VerificationPending => Status::NotFound,
-            Completion::Cancelled => return Err(Cancelled),
-            // Captured is consumed by the concrete route before it reaches policy.
-            Completion::Captured => unreachable!("unpublished owner work"),
-        })
     }
 }
 
@@ -238,7 +210,7 @@ impl ExternalOwner {
     where
         F: FnMut(&mut PhasedReader<'_, '_>, &mut S, PageRequest, &mut Frame) -> PageWork,
     {
-        self.paint_with(reader, source, now, &mut DisjointPages { frame, page }).unwrap_or(false)
+        self.paint_with(reader, source, now, &mut DisjointPages { frame, page })
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_with<S: BookSource, P: OwnerPages<S>>(
@@ -264,9 +236,7 @@ impl ExternalOwner {
         }
         let initial = initial_progress(saved, identity);
         self.tracker = ReadingTracker::new(initial);
-        // An open or restore has no page to keep yet, so a cancel ends it as
-        // a failure would.
-        let result = perform(reader, source, PageRequest::Open, pages).unwrap_or(Status::Stale);
+        let result = perform(reader, source, PageRequest::Open, pages);
         if result != Status::Ok {
             self.reject_open(reader, result);
             return false;
@@ -281,7 +251,7 @@ impl ExternalOwner {
             }
             locator = Locator::default();
         }
-        let result = if fallback {
+        let (result, _, _) = if fallback {
             self.locate(
                 reader,
                 source,
@@ -290,16 +260,18 @@ impl ExternalOwner {
                 false,
                 pages,
             )
-            .map(|(result, _, _)| result)
         } else {
-            perform(
-                reader,
-                source,
-                PageRequest::Anchor(locator.spine, locator.character),
-                pages,
+            (
+                perform(
+                    reader,
+                    source,
+                    PageRequest::Anchor(locator.spine, locator.character),
+                    pages,
+                ),
+                false,
+                locator.spine,
             )
-        }
-        .unwrap_or(Status::Stale);
+        };
         if result != Status::Ok {
             self.reject_open(reader, result);
             return false;
@@ -332,30 +304,30 @@ impl ExternalOwner {
         mut anchor: u32,
         backward: bool,
         pages: &mut P,
-    ) -> Result<(Status, bool, u32), Cancelled> {
+    ) -> (Status, bool, u32) {
         let mut skipped = 0;
         loop {
             if let Some(f) = self.known(spine) {
-                return Ok((f.status, false, spine));
+                return (f.status, false, spine);
             }
             let status = perform(
                 reader,
                 source,
                 PageRequest::Anchor(spine, anchor),
                 pages,
-            )?;
+            );
             if status != Status::NotFound || !reader.empty_chapter {
-                return Ok((status, false, spine));
+                return (status, false, spine);
             }
             if if backward {
                 spine == 0
             } else {
                 spine.saturating_add(1) >= reader.selection().spines
             } {
-                return Ok((status, true, spine));
+                return (status, true, spine);
             }
             if skipped == 8 {
-                return Ok((status, false, spine));
+                return (status, false, spine);
             }
             skipped += 1;
             if backward {
@@ -387,20 +359,23 @@ impl ExternalOwner {
         }
         let old = reader.info();
         let mut spine = failed.map_or(old.spine, |f| f.spine);
-        let turned = if failed.is_none()
+        let (result, boundary, attempted) = if failed.is_none()
             && (if next {
                 old.page + 1 < old.page_count
             } else {
                 old.page > 0
             }) {
             let target = if next { old.page + 1 } else { old.page - 1 };
-            perform(
-                reader,
-                source,
-                PageRequest::Page(spine, target),
-                &mut route,
+            (
+                perform(
+                    reader,
+                    source,
+                    PageRequest::Page(spine, target),
+                    &mut route,
+                ),
+                false,
+                spine,
             )
-            .map(|status| (status, false, spine))
         } else {
             if if next {
                 spine.saturating_add(1) >= reader.selection().spines
@@ -418,10 +393,6 @@ impl ExternalOwner {
                 !next,
                 &mut route,
             )
-        };
-        // A cancelled turn changes nothing: the reader keeps its page.
-        let Ok((result, boundary, attempted)) = turned else {
-            return false;
         };
         if boundary {
             if !next || failed.is_some() || self.state.readable_spines() <= old.spine + 1 {
@@ -476,10 +447,7 @@ impl ExternalOwner {
             return ChapterJumpOutcome::Failed;
         }
         if !reader.chapter_menu().row(chapter).valid {
-            // A cancelled row load is a cancelled jump, not an unresolved row.
-            let Ok(menu_status) = perform(reader, source, PageRequest::Menu(chapter), pages) else {
-                return ChapterJumpOutcome::Failed;
-            };
+            let menu_status = perform(reader, source, PageRequest::Menu(chapter), pages);
             self.state.menu_result(menu_status);
             if menu_status != Status::Ok {
                 return ChapterJumpOutcome::Unresolved;
@@ -500,17 +468,12 @@ impl ExternalOwner {
         let status = if let Some(f) = self.known(spine) {
             f.status
         } else {
-            // A cancelled jump changes nothing: no status, no remembered
-            // chapter failure, and the reader keeps its page.
-            let Ok(status) = perform(
+            perform(
                 reader,
                 source,
                 PageRequest::Chapter(spine, toc),
                 pages,
-            ) else {
-                return ChapterJumpOutcome::Failed;
-            };
-            status
+            )
         };
         self.status(status);
         if status != Status::Ok {
@@ -531,43 +494,38 @@ impl ExternalOwner {
         self.tracker.relocate(self.state.position(reader).shown);
         ChapterJumpOutcome::Moved
     }
-    /// Err: a cancel ended the paint before it drew. Nothing latches, the
-    /// reader keeps its page, and the frame is not ready (#199).
     pub(crate) fn paint_with<S: BookSource, P: OwnerPages<S>>(
         &mut self,
         reader: &mut PhasedReader<'_, '_>,
         source: &mut S,
         now: u32,
         pages: &mut P,
-    ) -> Result<bool, Cancelled> {
+    ) -> bool {
         if !self.state.opened() {
-            return Ok(false);
+            return false;
         }
         let p = reader.info();
-        let painted = match pages.repaint(reader, source) {
-            Ok(Status::Unsupported) => {
-                perform(reader, source, PageRequest::Page(p.spine, p.page), pages)
-            }
-            repainted => repainted,
-        };
-        let Ok(status) = painted else {
-            self.tracker.pause(now);
-            return Err(Cancelled);
-        };
+        let mut status = pages.repaint(reader, source);
+        if status == Status::Unsupported {
+            status = perform(
+                reader,
+                source,
+                PageRequest::Page(p.spine, p.page),
+                pages,
+            );
+        }
         self.status(status);
         if status != Status::Ok {
             self.tracker.pause(now);
         }
-        Ok(status == Status::Ok)
+        status == Status::Ok
     }
 }
 // Private route: external callers cannot implement an owner-success authority.
 pub(crate) trait OwnerPages<S: BookSource> {
     fn execute(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S,
         request: PageRequest) -> PageWork;
-    /// Err: a cancel ended the repaint before it drew.
-    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S)
-        -> Result<Status, Cancelled>;
+    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S) -> Status;
 }
 struct DisjointPages<'a, F> { frame: &'a mut Frame, page: F }
 impl<S: BookSource, F> OwnerPages<S> for DisjointPages<'_, F>
@@ -579,9 +537,8 @@ where F: FnMut(&mut PhasedReader<'_, '_>, &mut S, PageRequest, &mut Frame) -> Pa
             completed(reader.publish(source, self.frame))
         } else { work }
     }
-    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S)
-        -> Result<Status, Cancelled> {
-        Ok(reader.repaint(source, self.frame))
+    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S) -> Status {
+        reader.repaint(source, self.frame)
     }
 }
 struct PendingPages<'a, P> { inner: &'a mut P, pending: bool }
@@ -592,27 +549,23 @@ impl<S: BookSource, P: OwnerPages<S>> OwnerPages<S> for PendingPages<'_, P> {
         self.pending |= work.result == Completion::VerificationPending;
         work
     }
-    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S)
-        -> Result<Status, Cancelled> {
+    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S) -> Status {
         self.inner.repaint(reader, source)
     }
 }
 fn completed(status: Status) -> PageWork {
     if status == Status::Ok { PageWork::PUBLISHED } else { PageWork::failed(status) }
 }
-/// A Contents list load's result.
-fn prepared(status: Status) -> PageWork {
-    if status == Status::Ok { PageWork { result: Completion::MenuPrepared } } else { PageWork::failed(status) }
-}
-/// A cancel that ended a page action before it published. It is never a
-/// failure to latch or remember: each caller of `perform` decides what it
-/// means, and for an open reader that is "nothing happened" (#199).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Cancelled;
 fn perform<S: BookSource, P: OwnerPages<S>>(
     reader: &mut PhasedReader<'_, '_>, source: &mut S, request: PageRequest, pages: &mut P,
-) -> Result<Status, Cancelled> {
-    pages.execute(reader, source, request).settle()
+) -> Status {
+    match pages.execute(reader, source, request).result {
+        Completion::Published => Status::Ok,
+        Completion::Failed(status) => status,
+        Completion::VerificationPending => Status::NotFound,
+        // Captured is consumed by the concrete route before it reaches policy.
+        Completion::Captured => unreachable!("unpublished owner work"),
+    }
 }
 /// Actual direct external route. OperationReader drops before returning to
 /// perform; parse and frame may share backing only via the caller's safe lender.
@@ -776,10 +729,7 @@ pub(crate) fn finish_owner_ui_paint_with<S: BookSource, P: OwnerPages<S>>(
     owner: &mut ExternalOwner, reader: &mut PhasedReader<'_, '_>, source: &mut S,
     completion: ReaderPaintCompletion, now: u32, pages: &mut P,
 ) -> ReaderPaintWork {
-    if owner.paint_with(reader, source, now, pages).is_err() {
-        owner.tracker.pause(now);
-        return ReaderPaintWork::Cancelled;
-    }
+    owner.paint_with(reader, source, now, pages);
     let status = owner.state.status();
     finish_reader_ui_paint(
         reader,
@@ -837,7 +787,11 @@ pub fn execute_direct<B: ParserBackend + ?Sized>(
             Some(op.lease),
         );
         drop(op);
-        prepared(status)
+        if status == Status::Ok {
+            PageWork::PUBLISHED
+        } else {
+            PageWork::failed(status)
+        }
     } else {
         capture_direct(op, source, request)
     }

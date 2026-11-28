@@ -279,9 +279,8 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
             None
         }
     }
-    /// Whether `restore_retained_frame` can draw the shown page from memory.
     pub fn has_retained_page_plan(&self) -> bool {
-        self.has_page && self.plan.is_some() && self.proofs.plan
+        self.plan.is_some() && self.proofs.plan
     }
     pub fn close(&mut self) {
         self.pending = None;
@@ -753,10 +752,6 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
             self.info.overall_known = true;
             self.info.overall_estimated = true;
         }
-    }
-    /// Drops a staged Contents list that no final check confirmed (#199).
-    pub fn discard_chapter_menu(&mut self) {
-        self.selections[self.active ^ 1].navigation.invalidate_menu();
     }
     /// Caller must pass the receipt from the immediately previous publication.
     pub fn discard_chapter_publication(&mut self, previous: PageInfo, had_page: bool) {

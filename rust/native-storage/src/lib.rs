@@ -2,7 +2,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
-pub mod card_latch;
 pub mod reading_state;
 pub mod sd_source;
 pub mod source_file;
@@ -21,10 +20,6 @@ pub enum Error {
     /// EIO, ENODEV or ENXIO: the medium itself is missing or failed. Only the
     /// reading-state store classifies it; every other caller treats it as Other.
     Unavailable,
-    /// The card latch refused the call: a cancel holds the reader's source
-    /// closed (#199). Nothing reached the card; callers treat it as the card
-    /// being unavailable for now, never as a failure to retry.
-    Closed,
     Other,
 }
 pub type Result<T> = core::result::Result<T, Error>;

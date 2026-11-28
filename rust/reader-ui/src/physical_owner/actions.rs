@@ -35,9 +35,9 @@ impl ExternalOwner {
     ) -> bool {
         let matches = revision.with_physical_source(|source| match source {
             crate::physical_source::PhysicalSourceRef::Revision(source) => source.digest() == indexed.digest(),
-            crate::physical_source::PhysicalSourceRef::Reader(source) => source.digest() == Some(*indexed.digest()),
-            crate::physical_source::PhysicalSourceRef::Strict(source) => source.digest() == Some(*indexed.digest()),
-            crate::physical_source::PhysicalSourceRef::Pending(source) => source.digest() == Some(*indexed.digest()),
+            crate::physical_source::PhysicalSourceRef::Reader(source) => source.digest() == *indexed.digest(),
+            crate::physical_source::PhysicalSourceRef::Strict(source) => source.digest() == *indexed.digest(),
+            crate::physical_source::PhysicalSourceRef::Pending(source) => source.digest() == *indexed.digest(),
         });
         if !matches { return false; }
         self.open_with(reader, revision, identity, saved, policy, now, resources)
@@ -84,7 +84,7 @@ impl ExternalOwner {
         now: u32,
         resources: &mut PhysicalOwner<'_, '_, '_, B, L, C>,
     ) -> bool {
-        self.paint_with(reader, revision, now, resources).unwrap_or(false)
+        self.paint_with(reader, revision, now, resources)
     }
     pub fn complete_ui_physical<
         B: ParserBackend + ?Sized,
@@ -117,13 +117,6 @@ impl ExternalOwner {
         now: u32,
         resources: &mut PhysicalOwner<'_, '_, '_, B, L, C>,
     ) -> ReaderUiResult {
-        // A press, under its own budget, is what reloads a source a cancel
-        // closed; a paint never does (#199). Another cancel leaves it closed,
-        // so the press runs without the book. A changed book closes the reader.
-        let reloaded = revision.with_physical_source(|mut source| resources.reload_source(reader, &mut source));
-        if let Err(work) = reloaded {
-            if let Ok(status) = work.settle() { self.state.note_failure(status); }
-        }
         let failure = self.chapter_failure().copied();
         handle_reader_ui_with(
             &mut PhysicalMenu {

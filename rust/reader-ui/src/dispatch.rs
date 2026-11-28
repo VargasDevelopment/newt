@@ -36,7 +36,8 @@ pub enum ReaderUiNotice {
     FinishSaveFailed,
     FinishUnconfirmed,
     FinishOpening,
-    /// A Contents jump ran out of time; the reader kept its page (#199).
+    /// A Contents jump or load ran out of time, and the book reopened at the
+    /// shown page (#199).
     ChapterJumpTimedOut,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -73,25 +74,6 @@ pub struct ReaderUiState {
     pub preferences_writable: bool,
     pub notice: ReaderUiNotice,
     pub finish: ReaderFinishRow,
-    /// Contents holds a list a press loaded after a timeout, and no published
-    /// frame has shown it yet. Select opens no row the reader never saw (#199).
-    pub chapters_unshown: bool,
-    /// The paint prepared last draws the Contents list. Only such a frame,
-    /// once published, shows the list: Menu or a page leaves it unseen.
-    pub frame_lists: bool,
-    /// A due checkpoint reloaded the source a cancel closed, and no press
-    /// came since. Paints still draw from memory, so no book layout runs on
-    /// its own (#199).
-    pub memory_until_press: bool,
-}
-impl ReaderUiState {
-    /// A frame reached the display. Only then has the reader seen it, never
-    /// when a paint was prepared or composed: a cancelled or failed paint
-    /// leaves the last frame on screen. It shows the list only if it was
-    /// prepared with it; a frame published without a paint shows none (#199).
-    pub fn shown(&mut self) {
-        if core::mem::take(&mut self.frame_lists) { self.chapters_unshown = false; }
-    }
 }
 impl Default for ReaderUiState {
     fn default() -> Self {
@@ -102,9 +84,6 @@ impl Default for ReaderUiState {
             preferences_writable: true,
             notice: ReaderUiNotice::None,
             finish: ReaderFinishRow::Hidden,
-            chapters_unshown: false,
-            frame_lists: false,
-            memory_until_press: false,
         }
     }
 }
@@ -179,7 +158,7 @@ pub fn dispatch_reader_ui(
     use ReaderPanel as P;
     use ReaderUiIntent as I;
     use ReaderUiNotice as N;
-    if matches!(ui.notice, N::BookChanged | N::VerificationTimedOut) {
+    if matches!(ui.notice, N::BookChanged | N::VerificationTimedOut | N::ChapterJumpTimedOut) {
         ui.notice = N::None;
     }
     if action == Action::Sleep {

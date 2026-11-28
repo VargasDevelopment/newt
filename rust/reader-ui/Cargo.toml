@@ -16,11 +16,6 @@ newt-device-ui = { path = "../device-ui" }
 newt-phased-sink = { path = "../phased-sink" }
 newt-target-expat = { path = "../target-expat" }
 
-# Only for the firmware source loan that tests/action_storage.rs includes,
-# which sets the card latch on return (#199).
-[dev-dependencies]
-newt-native-storage = { path = "../native-storage" }
-
 [features]
 default = []
 native-host = []

@@ -6,24 +6,12 @@ use crate::{app_image::{Application, Events, Home}, home_startup::CardPort,
 use newt_core::{frame::{self, Frame}, durable::Load,
     producer_visit::{Admission, Position, ProducerVisit}, selection_authority::{flag, CardObservation},
     save_notice::{ReadingCommitResult, ResumeIssue, SaveOutcome}, sleep_intent::SleepResumeStore};
-use newt_native_storage::{Authority, Error as IoError, Native, card_latch::Deadline};
+use newt_native_storage::{Authority, Error as IoError, Native};
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::BuildLoan};
 use newt_reader_ui::ReaderUiNotice;
 
 struct Cancel<'a>(&'a dyn Fn() -> bool);
 impl Authority for Cancel<'_> { fn cancelled(&self) -> bool { !(self.0)() } }
-
-/// What idle work may do about a source a cancel closed (#199).
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum CheckpointGate {
-    /// No cancel holds the source closed.
-    Open,
-    /// The due checkpoint reloaded it. Paints keep drawing from memory until
-    /// the next press, so nothing lays out the book on its own.
-    Reloaded,
-    /// It stays closed: touch nothing until the next due checkpoint or a press.
-    Wait,
-}
 
 impl Runtime {
     pub(super) fn finish_verification_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -107,57 +95,6 @@ impl Runtime {
         }
     }
 
-    /// The one way idle work reads a book after a cancel closed its source.
-    /// Until a checkpoint is due it touches nothing. The due checkpoint
-    /// reloads first, and any input stops it. A failure writes nothing, and
-    /// the next due checkpoint or a press tries again (#199).
-    pub(super) fn reload_for_due_checkpoint(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>,
-        due: bool,
-    ) -> CheckpointGate {
-        if !self.closed_by_cancel() { return CheckpointGate::Open; }
-        if !due { return CheckpointGate::Wait; }
-        let reloaded = self.reload_after_cancel(home, events, true);
-        // Input tried no storage, so it keeps the checkpoint's deadline.
-        if !reloaded && !events.queue.pending() { self.last_progress.set(millis()); }
-        if reloaded { CheckpointGate::Reloaded } else { CheckpointGate::Wait }
-    }
-
-    /// A session whose source a cancel closed: the card latch is closed. Not
-    /// gated on an open reader: a cancelled live turn no longer counts as
-    /// open, yet its queued Back or Power must reload before it saves.
-    pub(super) fn closed_by_cancel(&self) -> bool {
-        self.session.as_ref()
-            .is_some_and(|s| s.source.as_ref().is_some_and(|state| state.closed_by_cancel()))
-    }
-
-    /// The one reload of a source a cancel closed, before a press acts and at
-    /// a due checkpoint, under its own 20 s deadline. `idle` also stops it at
-    /// any input. A failure leaves the latch closed, so what follows reads
-    /// nothing from the card. True once the source reads again (#199).
-    pub(super) fn reload_after_cancel(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>,
-        idle: bool,
-    ) -> bool {
-        if !self.closed_by_cancel() { return true; }
-        let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut())
-            else { return false; };
-        let clock = home.bus.board.monotonic_clock();
-        let duty = ReaderDuty::new(events.control, &self.cadence, &clock, None, events.action);
-        let yielded = || duty.yield_now();
-        home.with_reader_io(|scope| {
-            let stop = || idle && (events.queue.pending() || {
-                #[cfg(feature = "dev-usb")]
-                { scope.bus.log.available() > 0 }
-                #[cfg(not(feature = "dev-usb"))]
-                { false }
-            });
-            let deadline = Deadline::start(millis, newt_input_policy::OPEN_BUDGET_MS, &stop);
-            let mut source_native = scope.card.port(scope.io);
-            let mut receipt_native = scope.card.port(scope.io);
-            session.reload_after_cancel(source, &mut source_native, &mut receipt_native,
-                &deadline, &yielded, millis)
-        }) == Ok(true)
-    }
-
     fn verify_source_pass(&mut self, home: &mut Home<'_>, logical: &Frame,
         events: &Events<'_, '_>, idle: bool, queue_turns: bool, sleeping: bool,
     ) {
@@ -182,24 +119,20 @@ impl Runtime {
                 true
             };
             let cancel = Cancel(&allowed);
-            let mut source_native = scope.card.port(scope.io);
-            let mut receipt_native = scope.card.port(scope.io);
-            let panel = &mut *scope.bus.panel;
-            session.with_checked_source(source, &mut source_native, &mut receipt_native, &cancel,
-                &yielded, millis, &digest, |raw, verification| panel.with_parse(|scratch| {
+            let mut native = scope.card.port(scope.io);
+            source.with_source(&mut native, Some(&cancel), |raw| {
+                scope.bus.panel.with_parse(|scratch| {
                     let began = clock.micros();
-                    while verification.state() == Verification::Pending && allowed()
+                    while session.verification.state() == Verification::Pending && allowed()
                         && (!idle || clock.micros().wrapping_sub(began) < 20000) {
                         let bytes = if idle { scratch.len().min(4096) } else { scratch.len() };
-                        verification.step_with_update(raw, &digest, &mut scratch[..bytes],
+                        session.verification.step_with_update(raw, &digest, &mut scratch[..bytes],
                             &mut || allowed(), &mut |hash, bytes| hash.borrow_with_yield(&yielded).update(bytes));
                     }
-                }))
+                })
+            })
         });
-        // A cancel at the gate leaves the check pending for the next pass.
-        if !matches!(result, Ok(Ok(Ok(())) | Err(newt_reader_ui::Interrupted::Cancelled))) {
-            session.verification.mark_failed();
-        }
+        if !matches!(result, Ok(Ok(Ok(())))) { session.verification.mark_failed(); }
         self.invalidate_failed_index(home);
         let Ok(native) = home.bus.board.frame() else { crate::app_power::stop(); };
         let Ok(native) = native.try_into() else { crate::app_power::stop(); };

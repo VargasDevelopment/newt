@@ -2,7 +2,7 @@
 //! Resource-backed external owner. No frame exists during execute's Session.
 use super::*;
 use crate::lifecycle::{MenuOperation, handle_reader_ui_with};
-use crate::physical_source::{Interrupted, PhysicalSourceRef, ReaderSourceMode};
+use crate::physical_source::{PhysicalSourceRef, ReaderSourceMode};
 use newt_core::{chapter_layout::types::LineBreak, admission::ActionScope,
     reader_action_profile::{ActionStage, CacheMissReason}, reader_work_profile::ReaderOpenRoute};
 use newt_phased_reader::imported_revision::{
@@ -17,7 +17,7 @@ mod verification;
 mod actions;
 #[path = "physical_owner/receipt.rs"]
 mod receipt;
-use receipt::{begin_receipt_action, finish_receipt_action, finish_reader_action, reject_changed_receipt, Shown};
+use receipt::{begin_receipt_action, finish_receipt_action, finish_reader_action, reject_changed_receipt};
 
 /// One SDK context supplies BOTH loans; it cannot expose a frame from with_parse.
 /// Frame bytes are logical until compose_native consumes a completed UI paint.
@@ -120,7 +120,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                         let status = session.prepare_menu_owned(focus);
                         drop(session);
                         drop(op);
-                        return prepared(status);
+                        return completed(status);
                     }
                     PageRequest::Chapter(spine, toc) => session.capture_chapter_owned(spine, toc),
                     PageRequest::Page(spine, target) | PageRequest::Anchor(spine, target) => {
@@ -138,7 +138,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                                 }
                                 let status = session.stage_owned(spine);
                                 if cache_only && status != Status::Ok {
-                                    return retry_after_loading(session.revision);
+                                    return PageWork::VERIFICATION_PENDING;
                                 }
                                 if status != Status::Ok {
                                     return PageWork::failed(status);
@@ -161,7 +161,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                         publication = result.publication;
                         cached = result.result.hit;
                         if cache_only && result.result.status == Status::NotFound {
-                            return retry_after_loading(session.revision);
+                            return PageWork::VERIFICATION_PENDING;
                         }
                         result.result.status
                     }
@@ -235,7 +235,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                 ));
             }
             PageRequest::Menu(focus) => {
-                return prepared(reader.prepare_chapter_menu_indexed(
+                return completed(reader.prepare_chapter_menu_indexed(
                     source, self.cache.store, digest,
                     focus,
                     self.storage,
@@ -289,13 +289,12 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         source: &mut ReaderSource<'_>,
         request: PageRequest,
     ) -> PageWork {
-        if matches!(source.mode, ReaderSourceMode::Closed | ReaderSourceMode::MustReload(_)) {
+        if matches!(source.mode, ReaderSourceMode::Closed) {
             return PageWork::failed(Status::NotFound);
         }
-        let shown = Shown::of(reader);
         begin_receipt_action(&mut source.revision, request);
         let work = self.execute_reader_body(reader, source, request);
-        finish_reader_action(reader, source, request, shown, work)
+        finish_reader_action(reader, source, request, work)
     }
 
     fn execute_reader_body(
@@ -309,7 +308,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             mode,
             digest,
         } = source;
-        if matches!(mode, ReaderSourceMode::Closed | ReaderSourceMode::MustReload(_)) {
+        if matches!(mode, ReaderSourceMode::Closed) {
             return PageWork::failed(Status::NotFound);
         }
         let mut work = match mode {
@@ -328,7 +327,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             ReaderSourceMode::Strict => revision
                 .with_held_source(|raw| self.execute_raw(reader, raw, digest, request))
                 .unwrap_or_else(|| PageWork::failed(Status::IoError)),
-            ReaderSourceMode::MustReload(_) | ReaderSourceMode::Closed => unreachable!(),
+            ReaderSourceMode::Closed => unreachable!(),
         };
         if matches!(mode, ReaderSourceMode::Revision)
             && request == PageRequest::Open
@@ -366,12 +365,6 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
     }
 }
 
-/// A cache-only probe that didn't finish retries once Loading shows, unless a
-/// cancel interrupted it: that work is cancelled, not owed (#199).
-fn retry_after_loading(revision: &mut ImportedRevision<'_>) -> PageWork {
-    if revision.cancelled() { PageWork::CANCELLED } else { PageWork::VERIFICATION_PENDING }
-}
-
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence, S: PhysicalSource>
     OwnerPages<S> for PhysicalOwner<'_, '_, '_, B, L, C>
 {
@@ -381,63 +374,21 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         source: &mut S,
         request: PageRequest,
     ) -> PageWork {
-        let work = source.with_physical_source(|mut source| {
-            // Open selects its source again itself.
-            if request != PageRequest::Open {
-                if let Err(work) = self.reload_source(reader, &mut source) {
-                    return work;
-                }
+        source.with_physical_source(|source| match source {
+            PhysicalSourceRef::Revision(revision) => {
+                self.execute_revision(reader, revision, request, false)
             }
-            match source {
-                PhysicalSourceRef::Revision(revision) => {
-                    self.execute_revision(reader, revision, request, false)
-                }
-                PhysicalSourceRef::Reader(source) => self.execute_reader(reader, source, request),
-                PhysicalSourceRef::Strict(source) => self.execute_strict(reader, source, request),
-                PhysicalSourceRef::Pending(source) => self.execute_pending(reader, source, request),
-            }
-        });
-        if work.result == Completion::Cancelled { self.cache.store.close_after_cancel(); }
-        work
+            PhysicalSourceRef::Reader(source) => self.execute_reader(reader, source, request),
+            PhysicalSourceRef::Strict(source) => self.execute_strict(reader, source, request),
+            PhysicalSourceRef::Pending(source) => self.execute_pending(reader, source, request),
+        })
     }
-    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S)
-        -> Result<Status, Cancelled> {
-        let status = source.with_physical_source(|source| {
-            // A paint never reloads. Its preparation draws from memory when a
-            // cancel closed the source, so this refusal is only a backstop (#199).
-            if source.closed_by_cancel() { return Err(Cancelled); }
-            match source {
-                PhysicalSourceRef::Revision(revision) => Ok(self.repaint_revision(reader, revision)),
-                PhysicalSourceRef::Reader(source) => self.repaint_reader(reader, source),
-                PhysicalSourceRef::Strict(source) => self.repaint_strict(reader, source),
-                PhysicalSourceRef::Pending(source) => self.repaint_pending(reader, source),
-            }
-        });
-        if status.is_err() { self.cache.store.close_after_cancel(); }
-        status
-    }
-}
-
-impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
-    PhysicalOwner<'_, '_, '_, B, L, C>
-{
-    /// Every press and action passes here before it touches its source, so
-    /// nothing reads a receipt that a cancel closed until it reloads (#199).
-    /// A changed book closes the reader. A strict view never closes on a
-    /// cancel (the no-session route keeps main's behavior), so it has nothing
-    /// to reload.
-    fn reload_source(&mut self, reader: &mut PhasedReader<'_, '_>,
-        source: &mut PhysicalSourceRef<'_, '_, '_>) -> Result<(), PageWork> {
-        let reloaded = match source {
-            PhysicalSourceRef::Strict(_) | PhysicalSourceRef::Revision(_) => Ok(()),
-            PhysicalSourceRef::Reader(source) => source.reload(),
-            PhysicalSourceRef::Pending(pending) => pending.source.reload(),
-        };
-        reloaded.map_err(|interrupted| {
-            if interrupted == Interrupted::Changed {
-                reader.close();
-            }
-            PageWork::interrupted(interrupted)
+    fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S) -> Status {
+        source.with_physical_source(|source| match source {
+            PhysicalSourceRef::Revision(revision) => self.repaint_revision(reader, revision),
+            PhysicalSourceRef::Reader(source) => self.repaint_reader(reader, source),
+            PhysicalSourceRef::Strict(source) => self.repaint_strict(reader, source),
+            PhysicalSourceRef::Pending(source) => self.repaint_pending(reader, source),
         })
     }
 }
@@ -446,38 +397,30 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
     PhysicalOwner<'_, '_, '_, B, L, C>
 {
     fn repaint_reader(&mut self, reader: &mut PhasedReader<'_, '_>,
-        source: &mut ReaderSource<'_>) -> Result<Status, Cancelled> {
-        let strict = match source.mode {
-            ReaderSourceMode::Revision => false,
-            ReaderSourceMode::Strict => true,
-            ReaderSourceMode::MustReload(_) | ReaderSourceMode::Closed => return Ok(Status::NotFound),
-        };
-        source.revision.begin_immutable_read();
-        let status = if strict {
-            source.revision.with_held_source(|raw| {
-                self.panel.with_frame(|frame| reader.repaint(raw, frame)).unwrap_or_else(|e| e)
-            }).unwrap_or(Status::IoError)
-        } else {
-            self.panel.with_frame(|frame| reader.repaint(&mut source.revision, frame))
-                .unwrap_or_else(|e| e)
-        };
-        // Exit runs even when repaint or frame acquisition failed.
-        let fresh = source.revision.finish_immutable_read();
-        // A cancel refuses the freshness read and the repaint's own reads. Like
-        // an action's, it says nothing about the book: the source closes for a
-        // reload and nothing latches (#199). Unsupported (no retained plan) read
-        // nothing, so the owner's page action runs and meets the cancel itself.
-        let refused = !fresh || !matches!(status, Status::Ok | Status::Unsupported);
-        if refused && reader.opened() && source.revision.cancelled() {
-            source.close_after_cancel();
-            return Err(Cancelled);
+        source: &mut ReaderSource<'_>) -> Status {
+        match source.mode {
+            ReaderSourceMode::Revision => self.repaint_revision(reader, &mut source.revision),
+            ReaderSourceMode::Strict => {
+                source.revision.begin_immutable_read();
+                let status = source
+                    .revision
+                    .with_held_source(|raw| {
+                        self.panel
+                            .with_frame(|frame| reader.repaint(raw, frame))
+                            .unwrap_or_else(|e| e)
+                    })
+                    .unwrap_or(Status::IoError);
+                let fresh = source.revision.finish_immutable_read();
+                if !fresh && status == Status::Ok {
+                    reject_changed_receipt(reader, &mut source.revision);
+                    source.mode = ReaderSourceMode::Closed;
+                    Status::Stale
+                } else {
+                    status
+                }
+            }
+            ReaderSourceMode::Closed => Status::NotFound,
         }
-        if !fresh && status == Status::Ok {
-            reject_changed_receipt(reader, &mut source.revision);
-            source.mode = ReaderSourceMode::Closed;
-            return Ok(Status::Stale);
-        }
-        Ok(status)
     }
 }
 
@@ -513,19 +456,14 @@ impl<
         owner.position(self.reader).shown
     }
     fn prepare(&mut self, owner: &mut ReaderOwnerState, focus: u32) -> MenuPreparation {
-        // A cancelled list load says nothing about the book, so nothing latches:
-        // the reader keeps its page and the next action reloads (#199).
-        let status = perform(self.reader, self.revision, PageRequest::Menu(focus), self.resources);
-        if let Ok(status) = status {
-            owner.menu_result(status);
-        }
-        MenuPreparation { status, valid: status == Ok(Status::Ok) && self.menu().info().valid }
-    }
-    fn closed_by_cancel(&mut self) -> bool {
-        self.revision.with_physical_source(|source| source.closed_by_cancel())
-    }
-    fn retains_page(&self) -> bool {
-        self.reader.has_retained_page_plan()
+        let status = perform(
+            self.reader,
+            self.revision,
+            PageRequest::Menu(focus),
+            self.resources,
+        );
+        owner.menu_result(status);
+        MenuPreparation { status, valid: status == Status::Ok && self.menu().info().valid }
     }
 }
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
@@ -558,18 +496,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         prepared: PreparedReaderPaint,
         now: u32,
     ) -> ReaderPaintWork {
-        self.repaint_ui_drawn(reader, revision, owner, prepared, now)
-            .unwrap_or(ReaderPaintWork::Cancelled)
-    }
-    fn repaint_ui_drawn<S: PhysicalSource>(
-        &mut self,
-        reader: &mut PhasedReader<'_, '_>,
-        revision: &mut S,
-        owner: &mut ExternalOwner,
-        prepared: PreparedReaderPaint,
-        now: u32,
-    ) -> Result<ReaderPaintWork, Cancelled> {
-        let page = prepared.page;
+        let restore_pixels = !prepared.paint;
         let work = crate::compose::repaint_reader_ui_with(
             reader,
             &mut owner.state,
@@ -577,13 +504,8 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             &mut owner.tracker,
             now,
             |r| self.repaint(r, revision),
-        ).drawn()?;
-        if page == PagePaint::Memory {
-            let _ = self.panel.with_frame(|frame| {
-                if reader.restore_retained_frame(frame) != Status::Ok { frame.fill(0); }
-            });
-        }
-        if page == PagePaint::Restore {
+        );
+        if restore_pixels {
             // Retrying menu preparation used/cleared native storage. Recreate
             // the validated FIRST page even if retry latched a source failure.
             let status = self
@@ -593,10 +515,10 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             if status != Status::Ok {
                 owner.state.note_failure(status);
                 owner.tracker.pause(now);
-                return Ok(ReaderPaintWork::Complete { ready: false });
+                return ReaderPaintWork::Complete { ready: false };
             }
         }
-        Ok(work)
+        work
     }
     pub fn finish_ui_paint<S: PhysicalSource>(
         &mut self,
@@ -625,8 +547,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                 work = self.finish_ui_paint(reader, revision, owner, completion, now);
             }
             match work {
-                ReaderPaintWork::Complete { ready } => return PhysicalPaint(Painted::Drawn { ready }),
-                ReaderPaintWork::Cancelled => return PhysicalPaint(Painted::Cancelled),
+                ReaderPaintWork::Complete { ready } => return PhysicalPaint { ready },
                 ReaderPaintWork::RetryChapterMenu(retry) => {
                     pass = ReaderPaintPass::RetryAfterReadyPage(retry)
                 }
@@ -646,8 +567,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         progress: &Progress,
         painted: PhysicalPaint,
         book: Option<&BookStatsView>,
-    ) -> Result<Composed, Status> {
-        let Painted::Drawn { ready } = painted.0 else { return Ok(Composed::Cancelled) };
+    ) -> Result<(), Status> {
         self.panel.with_frame(|frame| {
             compose_reader_ui(
                 reader,
@@ -656,7 +576,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                 settings,
                 info,
                 progress,
-                ready,
+                painted.ready,
                 frame,
                 owner.chapter_failure(),
                 owner.last_chapter_failure(),
@@ -665,7 +585,6 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             for byte in frame {
                 *byte = !*byte;
             }
-            Composed::Drawn
         })
     }
 }

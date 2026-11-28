@@ -20,30 +20,22 @@ unsafe extern "C" {
 fn status(error: i32) -> core::result::Result<(), i32> {
     if error == 0 { Ok(()) } else { Err(error) }
 }
-/// ECANCELED when the card latch refuses the call (#199).
-fn latched() -> core::result::Result<(), i32> {
-    if newt_native_storage::card_latch::refused() { Err(125) } else { Ok(()) }
-}
 impl OsNative<'_> {
     pub fn mkdir_mode_raw(&mut self, path: &CStr, mode: u32) -> core::result::Result<(), i32> {
-        latched()?;
         // SAFETY: terminated live path; mode is converted by the actual libc.
         status(unsafe { newt_download_mkdir(path.as_ptr(), mode) })
     }
     pub fn unlink_raw(&mut self, path: &CStr) -> core::result::Result<(), i32> {
-        latched()?;
         // SAFETY: terminated live path borrowed for one unlink, no retry.
         status(unsafe { newt_download_unlink(path.as_ptr()) })
     }
     pub fn open_truncate_raw(&mut self, path: &CStr, mode: u32) -> core::result::Result<i32, i32> {
-        latched()?;
         let mut fd = -1;
         // SAFETY: exact live path and fd output, open does not retain either.
         status(unsafe { newt_download_open(path.as_ptr(), mode, &mut fd) })?;
         Ok(fd)
     }
     pub fn write_raw(&mut self, fd: i32, bytes: &[u8]) -> core::result::Result<usize, i32> {
-        latched()?;
         let mut written = 0;
         // SAFETY: readable exact byte loan plus exclusive count, synchronous
         // POSIX write; zero remains a successful zero, not a fabricated errno.
@@ -51,7 +43,6 @@ impl OsNative<'_> {
         Ok(written)
     }
     pub fn sync_raw(&mut self, fd: i32) -> core::result::Result<(), i32> {
-        latched()?;
         // SAFETY: libc validates the descriptor in this synchronous call.
         status(unsafe { newt_download_sync(fd) })
     }
@@ -61,7 +52,6 @@ impl OsNative<'_> {
     }
     /// Free bytes on the FAT volume mounted at `base`, or its errno.
     pub fn free_bytes_raw(&mut self, base: &CStr) -> core::result::Result<u64, i32> {
-        latched()?;
         let mut free = 0;
         // SAFETY: terminated live path and one exclusive scalar output; the
         // synchronous FATFS query retains neither.

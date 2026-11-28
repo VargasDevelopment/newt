@@ -150,7 +150,7 @@ impl Runtime {
                     let context = &mut **context;
                     let session::Session { route, receipt, pages, whole, block, scratch,
                         source: state, .. } = context;
-                    let route = route.owner(&cancel, millis);
+                    let route = route.lend(&cancel, millis);
                     let mut receipt = SdRevisionStorage::lend(receipt, &mut receipt_native, &route)
                         .map_err(|_| Error::Io)?;
                     let mut pages = ReaderPages(ChapterCacheStorage::lend(pages,
@@ -161,9 +161,9 @@ impl Runtime {
                         session::with_source(state, RevisionPorts { source: Some(source),
                             store: &mut receipt, whole: &mut whole, block: Some(&mut block),
                             scratch }, |revision| {
-                            // A source a cancel closed reloaded before this press
-                            // acted, or stays closed: the latch then refuses every
-                            // write and the next open handles it (#199).
+                            if allow_cancelled && revision.digest() != digest {
+                                revision.reload_closed_receipt(digest);
+                            }
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                 accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
                                 .finish(ports, &mut pages, revision, digest, zone, now, sleeping,

@@ -33,7 +33,7 @@ impl Runtime {
             let mut native = home.card.port(io);
             if let Some(session) = self.session.as_mut() {
                 let session = &mut **session;
-                let route = session.route.owner(&NoCancel, millis);
+                let route = session.route.lend(&NoCancel, millis);
                 let mut pages = newt_native_storage::chapter_cache::ChapterCacheStorage::lend(
                     &mut session.pages, &mut native, &route).map_err(|_| Error::Io)?;
                 pages.access().release_for_state();
@@ -196,6 +196,7 @@ impl Runtime {
                 settings: self.settings,
                 policy: boot_restore_policy(durable_checkpoint,
                     report.restored.then_some(&boot.record), self.settings),
+                locks_books: true,
             });
         }
         self.wake.available = true;
