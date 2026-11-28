@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4076928,
+      "flash_bytes": 4077120,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "b257849c45389db4fa67411324054a9a024dbf5c",
+      "source_revision": "cd20b6bee97a71814436597f412c3280f3d070fb",
       "before": 4071536,
-      "after": 4076928,
-      "reason": "+5,392 B over the 4,071,536 B ceiling on origin/main (00b6308c, #199): on the session route a cancel (Back or the time budget) is one typed outcome from every cancel point to every consumer, so it never reads as a changed book, a missing page or a ready frame. A cancelled Contents load or jump keeps the reader on its page; the cancelled receipt stays unreadable until one shared reload runs before every action, repaint, pending verification, exit and idle save; the final freshness check runs before the cancel question and a target it refused is discarded. Firmware reads the descriptor only through that reload gate. A Contents load and an interrupted staging complete as what they are, a cancelled paint composes nothing for the display or the resume picture, a cancelled operation closes its Pages scope so a refused index read never reads as damage, and a timed-out Contents action waits on Contents for a press: its notice paints from memory with no card read, and a Select before the paint that draws the list it loads only shows it. After a cancel, idle work touches the card only at a due checkpoint, under its own budget that input stops, and a failed reload writes nothing and waits for the next checkpoint or press. The no-session route keeps main's behavior. The clean pinned regional DEV USB build at b257849c measures 4,076,928 B (main measured 4,071,504 B). Usable app space 7,016,448 B, with 2,939,520 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. Selected stacks within ceilings (0/16/32/48/480 <= 656 B). No memory floor or stack ceiling moves.",
+      "after": 4077120,
+      "reason": "+5,584 B over the 4,071,536 B ceiling on origin/main (00b6308c, #199): on the session route a cancel (Back or the time budget) is one typed outcome from every cancel point to every consumer, so it never reads as a changed book, a missing page or a ready frame. A cancelled Contents load or jump keeps the reader on its page; the cancelled receipt stays unreadable until one shared reload runs before every action, repaint, pending verification, exit and idle save; the final freshness check runs before the cancel question and a target it refused is discarded. Firmware reads the descriptor only through that reload gate. A Contents load and an interrupted staging complete as what they are, a cancelled paint composes nothing for the display or the resume picture, a cancelled operation closes its Pages scope so a refused index read never reads as damage, and a timed-out Contents action waits on Contents for a press: its notice paints from memory with no card read, and a Select before a published frame shows the list it loads only shows it. After a cancel, only a press or a due checkpoint touches the card, each under its own budget: every paint draws from memory, optional work (title, metadata, resume picture) gets no route, a list no final check confirmed is dropped, and a failed checkpoint reload writes nothing and waits for the next checkpoint or press. The no-session route keeps main's behavior. The clean pinned regional DEV USB build at cd20b6be measures 4,077,120 B (main measured 4,071,504 B). Usable app space 7,016,448 B, with 2,939,328 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. Selected stacks within ceilings (0/16/32/48/480 <= 656 B). No memory floor or stack ceiling moves.",
       "reviewer": "Pending PR review"
     },
     "ram_bytes": {
