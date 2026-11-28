@@ -603,15 +603,6 @@ static int open_fault(const char *path) {
     press(button && *button ? atoi(button) : 0);
     return 0;
 }
-/* "card.back=TEXT": the first card read of a path holding TEXT presses Back
- * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
- * once refreshes >= "card.after_refresh" and the script pressed
- * "card.after_press" keys, as a hand would while that work still reads, on any
- * boot.
- * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
- * press on the same read comes as the stall ends.
- * "card.back.close=TEXT": card.back waits for the first close of a path holding
- * TEXT after the stall, when the timed-out work has seen its clock. */
 static void press_buttons(void) {
     const char *button = preview_conf("card.button");
     if (!button || !*button) { press(0); return; }
@@ -621,6 +612,15 @@ static void press_buttons(void) {
         press((uint8_t)code);
     }
 }
+/* "card.back=TEXT": the first card read of a path holding TEXT presses Back
+ * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
+ * once refreshes >= "card.after_refresh" and the script pressed
+ * "card.after_press" keys, as a hand would while that work still reads, on any
+ * boot.
+ * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
+ * press on the same read comes as the stall ends.
+ * "card.back.close=TEXT": card.back waits for the first close of a path holding
+ * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
 static void card_back(const char *path) {
     const char *text = preview_conf("card.back");
