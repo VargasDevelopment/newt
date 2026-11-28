@@ -43,7 +43,7 @@ impl Reader for Runtime {
         events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
         let painted = self.paint_image(home, ui, logical, events, force);
-        #[cfg(not(target_os = "none"))]
+        #[cfg(all(feature = "dev-usb", not(target_os = "none")))]
         if matches!(painted, Ok(true)) && ui.app.screen == Screen::EpubReading
             && let Some(book) = self.book()
         {

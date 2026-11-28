@@ -35,7 +35,10 @@ SETTINGS = {'A': (1, 1, 5, 0), 'B': (1, 0, 5, 0), 'C': (0, 1, 5, 34), 'D': (0, 0
 
 # ReaderActionProfile::route and ReaderOpenRoute, respectively.
 ACTION_HIT, ACTION_LAYOUT = 2, 4
-WARM_HIT, CACHE_HIT, CACHE_BUILD, ORDINARY_PAGE, PAGE_READY = (1 << b for b in (1, 15, 17, 18, 19))
+WARM_HIT, CACHE_HIT, CACHE_MISS, CACHE_BUILD, ORDINARY_PAGE, PAGE_READY = (
+    1 << b for b in (1, 15, 16, 17, 18, 19)
+)
+ABSENT_ENTRY = 2
 WORK = re.compile(r'^Preview work: step=(\d+) opens=(\d+) reads=(\d+) writes=(\d+) syncs=(\d+) refreshes=(\d+)$')
 LAYOUT = re.compile(r'^Reader layout: pages=(\d+)$')
 PAGE = re.compile(r'^Reader page: spine=(\d+) page=(\d+) count=(\d+) character=(\d+)$')
@@ -56,22 +59,41 @@ class Step:
         assert len(matches) == 1, f'expected one {key} row, got {matches}'
         return matches[0]
 
+    def card_read(self, *, require_open):
+        assert self.work['reads'] > 0, 'card read counter was zero'
+        if require_open:
+            assert self.work['opens'] > 0, 'card open counter was zero'
+
+    def missed_page(self):
+        actions, route, miss = self.one('actions')
+        assert actions == 1 and route & ACTION_LAYOUT and not route & ACTION_HIT and miss != 0, (
+            f'expected an uncached page, got actions={actions} route={route} miss={miss}')
+        assert self.one('layouts')[0] > 0, 'cache miss did not lay out pages'
+        self.card_read(require_open=True)
+
     def cached_turn(self, *, allowed_miss=(0,)):
         actions, route, miss = self.one('actions')
         assert actions == 1 and route & ACTION_HIT and not route & ACTION_LAYOUT and miss in allowed_miss, (
             f'expected a cache hit, got actions={actions} route={route} miss={miss}')
         assert self.one('layouts') == (0,), 'cached turn laid out pages'
+        self.card_read(require_open=False)
         assert self.work['refreshes'] > 0, 'cached turn did not refresh'
         return self.one('pages')
 
-    def warm_open(self):
+    def warm_open(self, *, segmented=False):
         flags, terminal, status, ready = self.one('routes')
         assert (terminal, status, ready) == (4, 0, 1), 'warm open did not reach the reader'
         assert flags & (WARM_HIT | CACHE_HIT | PAGE_READY) == WARM_HIT | CACHE_HIT | PAGE_READY, (
             f'warm open lacked a cache hit (flags={flags})')
         assert not flags & (CACHE_BUILD | ORDINARY_PAGE), f'warm open rebuilt or laid out (flags={flags})'
-        actions, route, _ = self.one('actions')
+        actions, route, miss = self.one('actions')
         assert actions == 1 and route & ACTION_HIT and not route & ACTION_LAYOUT, f'warm action route={route}'
+        self.card_read(require_open=True)
+        # A segmented resume tries the absent base entry before finding its
+        # sealed segment through the map (issue #235).
+        probe = (bool(flags & CACHE_MISS), miss)
+        allowed = ((False, 0), (True, ABSENT_ENTRY)) if segmented else ((False, 0),)
+        assert probe in allowed, f'unexpected warm cache miss: flags={flags} miss={miss}'
         assert self.one('layouts') == (0,), 'warm open laid out pages'
         assert not self.rows['starts'], 'warm open restarted the producer'
         return self.one('pages')
@@ -138,12 +160,14 @@ def contents(row, label):
 
 
 def script(book, setting):
-    keys = [('books', CONFIRM), ('open', CONFIRM), ('idle', WAIT_MINUTE), *[('turn', RIGHT)] * 6]
+    opening = [('books', CONFIRM), ('open', CONFIRM), ('idle', WAIT_MINUTE)]
+    keys = [('turn', RIGHT)] * 6
     if book == 'S':
         last = 13 if setting in 'AB' else 14
         keys += [('advance', RIGHT)] * (last - 6)
         keys += [('boundary-next', RIGHT), ('boundary-back', LEFT)]
         keys += contents(1, 'contents-first') + contents(0, 'contents-second')
+        keys += [('advance', RIGHT)] * 6
     else:
         for page in range(7, SEGMENT_PAGES * 2 + 1):
             if page % SEGMENT_PAGES == 0:
@@ -152,8 +176,12 @@ def script(book, setting):
                 keys.append(('advance', RIGHT))
         keys += contents(3, 'boundary-setup')
         keys += [('boundary-back', LEFT), ('boundary-next', RIGHT)]
-        keys += contents(1, 'contents-first') + contents(3, 'contents-second')
-    return keys + [('exit', BACK), ('reopen', BACK), ('sleep', POWER)]
+        keys += contents(1, 'contents-first') + contents(2, 'contents-second')
+    # Four settled presses take about 16 fake seconds. Force the 30-second
+    # checkpoint between groups so its card work belongs to a deliberate idle.
+    reading = [step for start in range(0, len(keys), 4)
+               for step in (*keys[start:start + 4], ('checkpoint', WAIT_MINUTE))]
+    return opening + reading + [('exit', BACK), ('reopen', BACK), ('sleep', POWER)]
 
 
 def check_seals(step, sealed):
@@ -193,21 +221,24 @@ def check_sealed(book, plan, steps, wake):
             measured[label].append(step.measures())
         if label == 'open':
             previous = step.one('pages')
-            assert previous[:2] == (0, 0) and step.one('layouts')[0] > 0, 'fresh open did not lay out page 0'
+            assert previous[:2] == (0, 0), 'fresh open did not show page 0'
+            step.missed_page()
             assert step.one('routes')[0] & ORDINARY_PAGE, 'fresh open did not report ordinary layout'
             assert {0, 1} <= sealed, 'the first two chapters did not seal'
         elif label in ('turn', 'advance', 'segment-next', 'segment-back'):
             page = step.cached_turn()
             assert page[0] in prior_seals and page[0] == 0, 'turn left the sealed first chapter'
-            same_chapter(previous, page, -1 if label == 'segment-back' else 1)
+            if label == 'turn' and len(measured['turn']) == 1:
+                step.card_read(require_open=True)
             if label.startswith('segment'):
                 assert page[1] % SEGMENT_PAGES == (SEGMENT_PAGES - 1 if label == 'segment-back' else 0), (
                     f'{label} stayed inside one segment: {page}')
+            same_chapter(previous, page, -1 if label == 'segment-back' else 1)
             previous = page
         elif label in ('boundary-next', 'boundary-back'):
             # Opening the long chapter at its tail can first probe an absent
             # entry, then find the sealed segment. Accept a hit with no layout.
-            misses = (0, 2) if book == 'L' and label == 'boundary-back' else (0,)
+            misses = (0, ABSENT_ENTRY) if book == 'L' and label == 'boundary-back' else (0,)
             page = step.cached_turn(allowed_miss=misses)
             assert page[0] in prior_seals, 'cross-chapter turn entered an unsealed chapter'
             assert (previous[0], previous[1], page[0], page[1]) == (
@@ -221,12 +252,18 @@ def check_sealed(book, plan, steps, wake):
             if book == 'L' and label == 'contents-first':
                 assert previous[0] == 0 and SEGMENT_PAGES <= previous[1] < 2 * SEGMENT_PAGES, (
                     f'Contents did not reach the first deep section: {previous}')
+            elif book == 'L' and label == 'contents-second':
+                assert previous[0] == 0 and 2 * SEGMENT_PAGES <= previous[1] < previous[2] - 1, (
+                    f'Contents did not reach the second deep section: {previous}')
             else:
-                spine = 0 if book == 'S' and label == 'contents-second' else 1
+                spine = 0 if label == 'contents-second' else 1
                 assert previous[:2] == (spine, 0), f'{label} did not reach the intended chapter: {previous}'
+        elif label == 'exit':
+            assert previous[0] == 0 and 0 < previous[1] < previous[2] - 1, (
+                f'exit needs an interior page of chapter 0: {previous}')
         elif label == 'reopen':
-            assert step.warm_open() == previous, 'reopen lost the reading position'
-    assert wake[0].warm_open() == previous, 'wake lost the reading position'
+            assert step.warm_open(segmented=book == 'L') == previous, 'reopen lost the reading position'
+    assert wake[0].warm_open(segmented=book == 'L') == previous, 'wake lost the reading position'
     same_chapter(previous, wake[1].cached_turn(), 1)
     assert not wake[1].rows['starts'], 'first turn after warm wake restarted the producer'
     measured['wake'].append(wake[0].measures())
@@ -234,50 +271,72 @@ def check_sealed(book, plan, steps, wake):
     return measured
 
 
+def check_interruption(prior, step):
+    assert prior.rows['starts'] == [(0, 0)], 'the active producer was not building chapter 0'
+    assert all(finish == (1, 1) for finish in prior.rows['finishes']), 'chapter 0 sealed before the press'
+    assert step.rows['finishes'] == [(1, 1)], 'press did not interrupt the chapter 0 producer'
+
+
 def check_early(steps, indices, initial_page):
     previous = steps[indices[0]].one('pages')
     assert previous[:2] == (0, initial_page), f'wrong starting page: {previous}'
-    misses = 0
     for prior_index, index in zip(indices, indices[1:]):
-        step = steps[index]
-        assert step.rows['finishes'] and step.rows['finishes'][0][1] == 1, (
-            f'press at {index} did not interrupt the active producer')
-        # The start belongs to the preceding window. A retry may follow this interruption.
-        prior = steps[prior_index]
-        assert prior.rows['starts'], f'no producer started before press {index}'
-        actions, _, miss = step.one('actions')
-        assert actions == 1 and len(step.rows['layouts']) == 1
-        misses += int(miss != 0)
+        prior, step = steps[prior_index], steps[index]
+        check_interruption(prior, step)
+        step.missed_page()
         page = step.one('pages')
         same_chapter(previous, page, 1)
         previous = page
-    return previous, misses
+    return previous
 
 
-def check_producer_pairs(steps):
-    starts = sum(len(step.rows['starts']) for step in steps.values())
-    finishes = [finish for step in steps.values() for finish in step.rows['finishes']]
-    assert starts == len(finishes), f'producer starts and finishes differ: {starts} vs {len(finishes)}'
-    return sum(interrupted for _, interrupted in finishes)
+# With the chapter 0 Start row withheld, the host waits for the prefetch
+# before injecting Right. The real firmware still seals chapter 0 normally.
+PREFETCH_CONTROL = ('reader_image_producer.rs', 'ProducerEvent::Start { spine, ahead } => {',
+                    'ProducerEvent::Start { ahead: 0, .. } => {},\n'
+                    '            ProducerEvent::Start { spine, ahead } => {')
+
+
+def prefetch_control():
+    binary = rust_preview.control([PREFETCH_CONTROL], optimize=False)
+    with tempfile.TemporaryDirectory(prefix='newt-reader-prefetch-control-') as scratch:
+        directory = Path(scratch)
+        world(binary, directory, 'S', 'A')
+        keys = [CONFIRM, CONFIRM, DURING_PRODUCER, RIGHT, POWER]
+        steps = parse_log(boot(binary, directory, keys, reason='sleep'), [0, 1, 2, 4, 5])
+        assert steps[2].rows['finishes'] == [(0, 0)] and steps[2].rows['starts'] == [(0, 1)]
+        assert steps[4].rows['finishes'][0][1] == 1
+        assert steps[4].cached_turn()[:2] == (0, 1)
+        expect_failure('not building chapter 0', check_early, steps, [2, 4], 0)
+    print('PASS control: sealing chapter 0 and interrupting only prefetch fails')
 
 
 def early_journey(binary, directory):
-    first = [CONFIRM, CONFIRM, DURING_PRODUCER, RIGHT, DURING_PRODUCER, RIGHT, DURING_PRODUCER, POWER]
+    rapid = [DURING_PRODUCER, RIGHT] * 2
+    interrupt_sleep = [DURING_PRODUCER, POWER]
+    first = [CONFIRM, CONFIRM, *rapid, *interrupt_sleep]
     steps = parse_log(boot(binary, directory, first, reason='sleep'), [0, 1, 2, 4, 6, 8])
-    page, open_misses = check_early(steps, [2, 4, 6], 0)
-    assert steps[8].rows['finishes'] == [(1, 1)], 'sleep did not leave the current chapter unsealed'
-    open_interruptions = check_producer_pairs(steps)
-    wake = parse_log(boot(binary, directory, [DURING_PRODUCER, RIGHT] * 2, kind='deep-sleep'), [0, 2, 4])
+    steps[2].missed_page()
+    page = check_early(steps, [2, 4, 6], 0)
+    check_interruption(steps[6], steps[8])
+
+    # Power arrives at the next retry yield, ending the last turn's window
+    # before either chapter seals or the preview sends its DEV USB queries.
+    wake = parse_log(boot(binary, directory, [*rapid, *interrupt_sleep],
+                          kind='deep-sleep', reason='sleep'), [0, 2, 4, 6])
     assert wake[0].one('pages') == page, 'early wake lost the reading position'
-    _, wake_misses = check_early(wake, [0, 2, 4], page[1])
-    wake_interruptions = check_producer_pairs(wake)
+    assert wake[0].one('routes')[0] & CACHE_MISS, 'early wake did not report a cache miss'
+    wake[0].missed_page()
+    check_early(wake, [0, 2, 4], page[1])
+    check_interruption(wake[4], wake[6])
     failed = deepcopy(wake)
     failed[2].rows['finishes'][0] = (0, 0)
     expect_failure('did not interrupt', check_early, failed, [0, 2, 4], page[1])
-    failed[4].rows['finishes'].pop()
-    expect_failure('starts and finishes differ', check_producer_pairs, failed)
-    print(f'Turns during caching: {open_misses} misses and {open_interruptions} interrupted fills before sleep '
-          f'(including Power), {wake_misses} misses and {wake_interruptions} interrupted fills after wake')
+    failed = deepcopy(wake)
+    failed[2].rows['actions'] = [(1, 3, 0)]
+    expect_failure('expected an uncached page', check_early, failed, [0, 2, 4], page[1])
+    print('Turns during caching: two misses after open and two after wake, '
+          'with three interrupted chapter 0 fills per boot (including Power)')
     return {label: [step.measures() for step in samples] for label, samples in {
         'early-open': [steps[2]], 'early-open-turn': [steps[4], steps[6]],
         'early-wake': [wake[0]], 'early-wake-turn': [wake[2], wake[4]],
@@ -296,11 +355,20 @@ def expect_failure(message, check, *args):
 def journey_controls(book, plan, log, steps, wake):
     indices = {label: index for index, (label, _) in enumerate(plan, 1)}
     if book == 'L':
+        for label, field, replacement, failure in (
+            ('contents-first', 'pages', [(0, 1, 1012, 1)], 'did not reach the first deep section'),
+            ('boundary-back', 'actions', [(1, 3, 3)], 'expected a cache hit'),
+            ('reopen', 'actions', [(1, 3, 3)], 'unexpected warm cache miss'),
+            ('reopen', 'actions', [(1, 3, 0)], 'unexpected warm cache miss'),
+        ):
+            failed = deepcopy(steps)
+            failed[indices[label]].rows[field] = replacement
+            expect_failure(failure, check_sealed, book, plan, failed, wake)
         failed = deepcopy(steps)
         index = indices['segment-back']
         spine, page, count, character = failed[index].one('pages')
         failed[index].rows['pages'] = [(spine, page + 1, count, character)]
-        expect_failure('moved by the wrong amount', check_sealed, book, plan, failed, wake)
+        expect_failure('stayed inside one segment', check_sealed, book, plan, failed, wake)
         return
     for label, field, replacement, failure in (
         ('turn', 'actions', [(1, 5, 2)], 'expected a cache hit'),
@@ -308,6 +376,8 @@ def journey_controls(book, plan, log, steps, wake):
         ('boundary-next', 'pages', [(1, 1, 15, 1)], 'did not cross the chapter edge'),
         ('contents-first', 'pages', [(0, 0, 14, 0)], 'did not reach the intended chapter'),
         ('reopen', 'routes', [(PAGE_READY, 4, 0, 1)], 'warm open lacked a cache hit'),
+        ('reopen', 'routes', [(WARM_HIT | CACHE_HIT | CACHE_MISS | PAGE_READY, 4, 0, 1)], 'unexpected warm cache miss'),
+        ('reopen', 'actions', [(1, 3, ABSENT_ENTRY)], 'unexpected warm cache miss'),
     ):
         failed = deepcopy(steps)
         failed[indices[label]].rows[field] = replacement
@@ -318,8 +388,13 @@ def journey_controls(book, plan, log, steps, wake):
     reopen.rows['finishes'] = [(0, 0)]
     expect_failure('restarted sealed spine', check_sealed, book, plan, failed, wake)
     failed_wake = deepcopy(wake)
-    failed_wake[0].rows['pages'] = [(0, 2, 14, 1000)]
+    failed_wake[0].rows['pages'] = [(0, 0, 14, 0)]
     expect_failure('wake lost the reading position', check_sealed, book, plan, steps, failed_wake)
+    for label, metric in (('open', 'opens'), ('turn', 'reads')):
+        failed = deepcopy(steps)
+        failed[indices[label]].work[metric] = 0
+        kind = 'open' if metric == 'opens' else 'read'
+        expect_failure(f'card {kind} counter was zero', check_sealed, book, plan, failed, wake)
     expect_failure('malformed work row', parse_log, log.replace('reads=', 'reads=garbage', 1), list(steps))
 
 
@@ -330,7 +405,7 @@ def read_baseline(path):
     record = baseline['record']
     exact_keys(record, ('source_revision', 'reason', 'reviewer'), 'reader work record')
     assert all(isinstance(text, str) and text.strip() for text in record.values()), 'empty reader work record'
-    assert re.fullmatch(r'[\da-f]{40}', record['source_revision']), 'record must give a full source revision'
+    assert re.fullmatch(r'[0-9a-f]{40}', record['source_revision']), 'record must give a full source revision'
     assert isinstance(baseline['ceilings'], dict), 'ceilings must be a step map'
     for label, values in baseline['ceilings'].items():
         exact_keys(values, METRICS, label)
@@ -341,6 +416,8 @@ def read_baseline(path):
 def check_record(prior, current):
     if prior['ceilings'] != current['ceilings']:
         assert prior['record'] != current['record'], 'reader work ceilings changed without a new record'
+    else:
+        assert prior['record'] == current['record'], 'reader work record changed without moved ceilings'
 
 
 def compare_with_base(current):
@@ -397,9 +474,18 @@ def main():
         changed = deepcopy(baseline)
         changed['ceilings']['S/A/open']['reads'] += 1
         expect_failure('without a new record', check_record, baseline, changed)
-        inflated = deepcopy(measured)
-        inflated['S/A/open']['reads'] = baseline['ceilings']['S/A/open']['reads'] * 2 + 3
-        expect_failure('S/A/open reads: observed', check_counters, inflated, baseline['ceilings'])
+        changed = deepcopy(baseline)
+        changed['record']['reason'] += ' (control)'
+        expect_failure('without moved ceilings', check_record, baseline, changed)
+        for label, last_allowed in (('S/A/turn', lambda ceiling: ceiling + 2),
+                                    ('S/A/open', lambda ceiling: ceiling * 11 // 10)):
+            exact = {label: baseline['ceilings'][label].copy()}
+            edge = last_allowed(exact[label]['reads'])
+            accepted = {label: dict(exact[label], reads=edge)}
+            check_counters(accepted, exact)
+            accepted[label]['reads'] += 1
+            expect_failure(f'{label} reads: observed', check_counters, accepted, exact)
+        prefetch_control()
     print('PASS: reader work journeys for S and L in all four settings, plus turns during caching')
 
 
