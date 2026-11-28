@@ -536,7 +536,7 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn('check-mac-covers.py', without_guard.stderr)
 
 
-    def test_push_plan_drops_only_negative_controls(self):
+    def test_tier_plan_drops_only_controls_and_full_tier_work(self):
         complete = [phase for phase in gate_plan.plan('linux', False)
                     if str(gate_plan.ROOT / 'rust/check.py') not in phase.command]
         control_renamed = {name for name in (phase.name for phase in complete)
@@ -544,7 +544,8 @@ class PlanTests(unittest.TestCase):
         full_renamed = {name for name in (phase.name for phase in complete)
                         if gate_plan.FULL_FLAGS.intersection(name.split())}
         tier_flags = gate_plan.CONTROL_FLAGS | gate_plan.FULL_FLAGS
-        for chosen in ((), ('bench_flash_test.py', 'installer_test.py')):
+        full_reader = 'preview_reader_work_full_test.py'
+        for chosen in ((), ('bench_flash_test.py', 'installer_test.py'), (full_reader,)):
             with self.subTest(chosen=chosen):
                 push = [phase for phase in gate_plan.plan('linux', False, lambda script: script in chosen)
                         if str(gate_plan.ROOT / 'rust/check.py') not in phase.command]
@@ -552,7 +553,8 @@ class PlanTests(unittest.TestCase):
                 dropped = {phase.name for phase in complete} - {phase.name for phase in push}
                 kept = {name for name in control_renamed if name.split()[0] in chosen}
                 expected_dropped = (control_renamed - kept) | full_renamed
-                self.assertEqual(dropped, expected_dropped)
+                full_only = {full_reader} - set(chosen)
+                self.assertEqual(dropped, expected_dropped | full_only)
                 # A renamed phase still runs, without its dropped tier flags.
                 for name in expected_dropped:
                     self.assertIn(' '.join(part for part in name.split() if part not in tier_flags),

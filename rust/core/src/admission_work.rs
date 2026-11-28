@@ -34,9 +34,9 @@ pub fn layout_begin(hook: Yield<'_>) {
 }
 #[inline]
 pub fn layout_end(hook: Yield<'_>, pages: u32) {
-    #[cfg(feature = "page-turn-trace")]
+    #[cfg(any(feature = "page-turn-trace", all(feature = "dev-usb", not(target_os = "none"))))]
     if let Some(hook) = hook { hook.observe(WorkEvent::new(super::WorkKind::LayoutEnd, pages as i32)); }
-    #[cfg(not(feature = "page-turn-trace"))]
+    #[cfg(not(any(feature = "page-turn-trace", all(feature = "dev-usb", not(target_os = "none")))))]
     let _ = (hook, pages);
 }
 #[inline]

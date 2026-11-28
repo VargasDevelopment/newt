@@ -149,7 +149,9 @@ impl ReaderWorkProfile {
             WorkKind::IndexStage | WorkKind::IndexResult | WorkKind::IndexIo | WorkKind::IndexCounts => {},
             WorkKind::ActionBoundary | WorkKind::OpenRoute | WorkKind::CacheMiss | WorkKind::LayoutProgress => {},
             #[cfg(feature = "page-turn-trace")]
-            WorkKind::LayoutBegin | WorkKind::LayoutEnd => {},
+            WorkKind::LayoutBegin => {},
+            #[cfg(any(feature = "page-turn-trace", all(feature = "dev-usb", not(target_os = "none"))))]
+            WorkKind::LayoutEnd => {},
             WorkKind::Phase => self.phase(event.phase, ms),
             WorkKind::InspectBegin => self.begin_stage(0, Operation::Inspect, us),
             WorkKind::InspectEnd => self.end_stage(0, Operation::Inspect, us),
