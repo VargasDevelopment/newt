@@ -152,10 +152,14 @@ static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
+static void press_buttons(void);
+/* "refresh.press=N": refresh N of this boot also presses "card.button", as a
+ * hand would while the panel updates. */
 void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
     ++work[PANEL_REFRESH];
+    if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
 }
@@ -505,8 +509,7 @@ static char descriptors[256][4096];
 static int cover_heap_dropped;
 /* "card.trace=TEXT": each file open, close or folder listing of a card path
  * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
- * "list PATH" (or "stall PATH", see card.slow) to card-trace.txt, so a test
- * can see which card work a boot did. */
+ * "list PATH" to card-trace.txt, so a test can see which card work a boot did. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
@@ -534,7 +537,11 @@ static void change_file(const char *path) {
 /* "card.edit=PATH" with "card.edit.on=TEXT": the first open of a card path
  * holding TEXT flips the middle byte of PATH and keeps its size and times, as
  * a same-size copy within one FAT time step would. */
-static void flip_middle(const char *target) {
+static int edit_used;
+static void edit_file(const char *path) {
+    const char *target = preview_conf("card.edit"), *on = preview_conf("card.edit.on");
+    if (edit_used || !target || !*target || !on || !*on || !strstr(path, on)) return;
+    edit_used = 1;
     const char *host = fixture_path(target);
     struct stat before;
     FILE *file = stat(host, &before) == 0 ? fopen(host, "r+b") : NULL;
@@ -546,13 +553,6 @@ static void flip_middle(const char *target) {
     }
     fclose(file);
     utimensat(AT_FDCWD, host, (struct timespec[2]){before.st_atim, before.st_mtim}, 0);
-}
-static int edit_used;
-static void edit_file(const char *path) {
-    const char *target = preview_conf("card.edit"), *on = preview_conf("card.edit.on");
-    if (edit_used || !target || !*target || !on || !*on || !strstr(path, on)) return;
-    edit_used = 1;
-    flip_middle(target);
 }
 /* The device mounts the card with three open files (board.cpp's SD.begin), so
  * FAT refuses a fourth open; the preview card refuses it too (#182). */
@@ -608,35 +608,36 @@ static int open_fault(const char *path) {
  * once refreshes >= "card.after_refresh" and the script pressed
  * "card.after_press" keys, as a hand would while that work still reads, on any
  * boot.
- * "card.slow=TEXT": stalls that read past the 20 s work budget instead, at
- * the first "card.slow.count" such reads (default 1), each traced as "stall
- * PATH" under card.trace; a card.back press on that read comes as it ends.
- * "card.slow.edit=PATH": the first stall also flips PATH's middle byte as
- * card.edit does, so the book changes while the work that read it times out. */
-static int card_back_used, card_slow_used;
-static void card_back(const char *path) {
-    const char *text = preview_conf("card.back");
-    const char *slow = preview_conf("card.slow");
-    const char *after = preview_conf("card.after_refresh");
-    const char *pressed = preview_conf("card.after_press");
-    const char *count = preview_conf("card.slow.count");
-    const char *edit = preview_conf("card.slow.edit");
-    if (after && *after && refreshes < (unsigned)atoi(after)) return;
-    if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
-    if (card_slow_used < (count && *count ? atoi(count) : 1) && slow && *slow && strstr(path, slow)) {
-        if (!card_slow_used++ && edit && *edit) flip_middle(edit);
-        trace_card("stall", path);
-        preview_advance(20001);
-    }
-    if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
+ * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
+ * press on the same read comes as the stall ends.
+ * "card.back.close=TEXT": card.back waits for the first close of a path holding
+ * TEXT after the stall, when the timed-out work has seen its clock. */
+static void press_buttons(void) {
     const char *button = preview_conf("card.button");
-    card_back_used = 1;
     if (!button || !*button) { press(0); return; }
     for (char *end; *button; button = *end == ',' ? end + 1 : end) {
         const long code = strtol(button, &end, 10);
         if (end == button) break;
         press((uint8_t)code);
     }
+}
+static int card_back_used, card_slow_used;
+static void card_back(const char *path) {
+    const char *text = preview_conf("card.back");
+    const char *slow = preview_conf("card.slow");
+    const char *after = preview_conf("card.after_refresh");
+    const char *pressed = preview_conf("card.after_press");
+    if (after && *after && refreshes < (unsigned)atoi(after)) return;
+    if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
+    if (!card_slow_used && slow && *slow && strstr(path, slow)) {
+        card_slow_used = 1;
+        preview_advance(20001);
+    }
+    const char *close = preview_conf("card.back.close");
+    if (close && *close) return;
+    if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
+    card_back_used = 1;
+    press_buttons();
 }
 /* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 int preview_io_fault(const char *operation, int32_t fd) {
@@ -654,6 +655,12 @@ int preview_io_fault(const char *operation, int32_t fd) {
  * store.refuse then reports the close failed, as a FAT close whose flush fails does. */
 int preview_io_close(int32_t fd) {
     if (fd >= 0 && fd < 256 && card_counted[fd]) { card_counted[fd] = 0; --card_files; }
+    const char *pressed = preview_conf("card.back.close");
+    if (pressed && *pressed && card_slow_used && !card_back_used && fd >= 0 && fd < 256
+        && strstr(descriptors[fd], pressed) && task_started && !task_suspended) {
+        card_back_used = 1;
+        press_buttons();
+    }
     char what[4200];
     snprintf(what, sizeof what, "card-close:%s", fd >= 0 && fd < 256 ? descriptors[fd] : "");
     const int refused = preview_store_fault_at(what, script_next) == 1;

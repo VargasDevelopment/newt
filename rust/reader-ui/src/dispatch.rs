@@ -36,9 +36,6 @@ pub enum ReaderUiNotice {
     FinishSaveFailed,
     FinishUnconfirmed,
     FinishOpening,
-    /// A Contents jump or load ran out of time, and the book reopened at the
-    /// shown page (#199).
-    ChapterJumpTimedOut,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -158,7 +155,7 @@ pub fn dispatch_reader_ui(
     use ReaderPanel as P;
     use ReaderUiIntent as I;
     use ReaderUiNotice as N;
-    if matches!(ui.notice, N::BookChanged | N::VerificationTimedOut | N::ChapterJumpTimedOut) {
+    if matches!(ui.notice, N::BookChanged | N::VerificationTimedOut) {
         ui.notice = N::None;
     }
     if action == Action::Sleep {

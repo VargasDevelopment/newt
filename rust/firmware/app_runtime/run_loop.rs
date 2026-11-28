@@ -5,7 +5,7 @@ use crate::{
     board_clock::BoardBus,
     dev_usb,
     home_startup::{FirmwareCard, HomeRuntime},
-    rest_app::Work,
+    rest_app::{Dispatch, Work},
     retained_runtime::record::BootSnapshot,
     sdk::Sdk552,
     serial_console::SerialConsole,
@@ -114,6 +114,9 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
         let mut synthetic_consumed = false;
         let mut changed = false;
         let mut moved = false;
+        // A timed-out action's Home is on the panel by now, so this drain is the
+        // last that can hold a press made before it.
+        let home_painted = ui.home_unseen;
         while let Some(item) = events.queue.try_receive() {
             // Frozen noteCoverInput precedes ticket admission and navigation.
             reader.note_input(home.bus.board.millis());
@@ -180,7 +183,9 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             events.action.begin();
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
-            let dispatched = ui.dispatch(home, reader, logical, action, events)?;
+            let dispatched = if ui.home_unseen && action != Action::Sleep {
+                Dispatch { changed: false, work: Work::None }
+            } else { ui.dispatch(home, reader, logical, action, events)? };
             let work_changed = match dispatched.work {
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),
@@ -194,6 +199,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             }
             if ui.app.screen == Screen::Sleeping { break; }
         }
+        if home_painted { ui.home_unseen = false; }
         let dropped = events.control.take_dropped();
         if dropped != 0 { let _ = writeln!(home.bus.log, "Input queue overflow: {} presses lost", dropped); }
         if ui.app.screen == Screen::Sleeping {
