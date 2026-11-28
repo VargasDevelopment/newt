@@ -3,7 +3,7 @@
  * real firmware, over one preview folder ($NEWT_PREVIEW_DIR):
  *
  *   script.txt    codes still to play: buttons 0-6, 7 (a minute with no press),
- *                 or 8 then a button (pressed before the screen settles)
+ *                 8 then a queued button, or 9 then a button during page caching
  *   fixture.conf  key=value lines (fixture.c)
  *   card/         the SD card, as /newt-sd
  *   nvs/NS/KEY    one NVS blob per file
@@ -13,9 +13,9 @@
  *   exit.txt      why the run ended: idle, sleep, restart or freeze
  *
  * Input runs the firmware's real producer task as a coroutine: a scripted
- * press is one producer poll that sees that button held, made only once the
- * screen has settled (no refresh, press or card write for SETTLE_MS of fake
- * time). After the last press settles, the fake connects as a DEV USB host
+ * press is one input poll that sees that button held. Ordinary presses wait
+ * for SETTLE_MS with no refresh, press or card I/O; code 9 waits for a page
+ * producer yield. After the last press settles, the fake connects as a DEV USB host
  * and asks the firmware for its DIAG, STATUS and FRAME replies, as tools/dev-usb.py
  * does on a device, then ends the run. Nothing here decides what a screen is.
  */
@@ -38,6 +38,7 @@
 #define RUN_LIMIT_MS (30u * 60u * 1000u)
 #define WAIT_MINUTE 7
 #define QUEUED 8
+#define DURING_PRODUCER 9
 
 uint32_t nb_millis(void);
 void preview_advance(uint32_t ms);
@@ -60,7 +61,17 @@ void fixture_unexpected(const char *name) {
 /* ---- the script ---- */
 static uint8_t script[1024];
 static size_t script_count, script_next;
-static int script_loaded;
+static int script_loaded, producer_active;
+static FILE *serial_log;
+enum work_operation { CARD_OPEN, CARD_READ, CARD_WRITE, CARD_SYNC, PANEL_REFRESH, WORK_OPERATIONS };
+static unsigned work[WORK_OPERATIONS];
+
+static void trace_work(void) {
+    if (serial_log && preview_conf_is("work.trace", "1"))
+        fprintf(serial_log, "Preview work: step=%zu opens=%u reads=%u writes=%u syncs=%u refreshes=%u\n",
+                script_next, work[CARD_OPEN], work[CARD_READ], work[CARD_WRITE], work[CARD_SYNC], work[PANEL_REFRESH]);
+    memset(work, 0, sizeof work);
+}
 static void load_script(void) {
     if (script_loaded) return;
     script_loaded = 1;
@@ -117,6 +128,7 @@ void preview_finish(int code, const char *reason) {
     const uint8_t *panel = preview_panel(&valid);
     if (valid) { write_file("panel.bin", panel, 99 * 528); write_frame(panel); }
     preview_save_retained();
+    trace_work();
     FILE *rest = fopen(preview_path("script.txt"), "w");
     for (size_t i = script_next; rest && i < script_count; ++i) fprintf(rest, "%u\n", script[i]);
     if (rest) fclose(rest);
@@ -143,6 +155,7 @@ static unsigned refreshes, open_back_refreshes;
 void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
+    ++work[PANEL_REFRESH];
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
 }
@@ -259,7 +272,6 @@ static void reply(const char *text) {
     }
     dev_step++;
 }
-static FILE *serial_log;
 /* Line-buffered, so a run the firmware stops (abort) keeps its rows. */
 void nsc_begin(void) {
     serial_log = fopen(preview_path("serial.log"), "ab");
@@ -328,6 +340,8 @@ size_t nsc_write(const uint8_t *data, size_t length) {
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n') {
             line[line_length] = 0;
+            if (strncmp(line, "PC start: ", 10) == 0) producer_active = 1;
+            if (strncmp(line, "PC finish: ", 11) == 0) producer_active = 0;
             if (connected && strncmp(line, "!N1 ", 4) == 0) reply(line);
             line_length = 0;
         } else if (line_length + 1 < sizeof line) {
@@ -351,8 +365,23 @@ void nb_delay_ms(uint32_t ms) {
     settled += ms ? ms : 1;
     load_script();
     if (nb_millis() - step_at > RUN_LIMIT_MS) { fputs("preview never settled\n", stderr); preview_finish(71, "unsettled"); }
-    if (settled < SETTLE_MS || owner.count) return;
+    if (owner.count) return;
+    /* A producer yield is an input opportunity even while the card is busy. */
+    if (script_next < script_count && script[script_next] == DURING_PRODUCER) {
+        if (!producer_active) return;
+        if (script_next + 1 >= script_count || !task_started || task_suspended)
+            fixture_unexpected("producer press");
+        trace_work();
+        const uint8_t button = script[script_next + 1];
+        script_next += 2;
+        step_at = nb_millis();
+        settled = 0;
+        press(button);
+        return;
+    }
+    if (settled < SETTLE_MS) return;
     if (script_next < script_count) {
+        trace_work();
         step_at = nb_millis();
         /* The reader keeps reading time across an idle minute, as on a device. */
         if (script[script_next] == WAIT_MINUTE) {
@@ -532,7 +561,10 @@ static int card_files;
 /* Only a close of a counted descriptor frees a slot, so a double close or a
  * close of -1 cannot let a fourth file in. */
 static unsigned char card_counted[256];
-int preview_io_admit(void) { return card_files < CARD_FILES; }
+int preview_io_admit(void) {
+    ++work[CARD_OPEN];
+    return card_files < CARD_FILES;
+}
 void preview_io_open(int32_t fd, const char *path) {
     const char *drop = preview_conf("cover.heap.drop.on");
     if (fd >= 0 && drop && *drop && strstr(path, drop)) cover_heap_dropped = 1;
@@ -606,6 +638,9 @@ static void card_back(const char *path) {
 /* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
+    if (strcmp(operation, "card-read") == 0) ++work[CARD_READ];
+    else if (strcmp(operation, "card-write") == 0) ++work[CARD_WRITE];
+    else if (strcmp(operation, "card-sync") == 0) ++work[CARD_SYNC];
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) card_back(descriptors[fd]);
     char what[4200];

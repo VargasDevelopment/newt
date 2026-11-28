@@ -54,9 +54,9 @@ EXPECTED = (
     turn(0),          # Home opens the Books list.
     turn(5, miss=2),  # The book opens on a fresh card: probed, no cache to attach, laid out.
     *build(0, 0), *build(0, 1),  # Chapters 1 and 2, from chapter 1.
-    *[HIT] * 13,      # The 13th turn enters chapter 2.
+    *[HIT] * 14,      # The 14th turn enters chapter 2.
     *build(1, 1),     # Chapter 3, from chapter 2.
-    *[HIT] * 3,       # The last turn forward, then back across the edge.
+    *[HIT] * 2,       # Back across the edge, then back within chapter 1.
 )
 
 
@@ -91,7 +91,7 @@ def play(binary, bar):
     with tempfile.TemporaryDirectory(prefix='newt-reader-work-') as scratch:
         directory = Path(scratch)
         options = preview_driver.parse(['--telemetry', 'sample', '--library-fixture', 'empty',
-                                        '--reader-progress-bar', bar])
+                                        '--reader-orientation', 'landscape-ccw', '--reader-progress-bar', bar])
         preview_driver.world(binary, directory, options)
         books = directory / 'card/Newt/Books'
         books.mkdir(parents=True, exist_ok=True)
@@ -148,9 +148,9 @@ def extend_first_start(lines):
 # event where it must notice.
 LOG_CONTROLS = {
     'a sealed turn laid out again': (lay_out_first_hit, 6),
-    'a turn row went missing': (drop_first_hit, 18),
+    'a turn row went missing': (drop_first_hit, 19),
     'chapter 1 built again between seals': (rebuild_chapter_1, 4),
-    'chapter 3 prefetched from chapter 1 instead of reached': (prefetch_chapter_3_from_chapter_1, 19),
+    'chapter 3 prefetched from chapter 1 instead of reached': (prefetch_chapter_3_from_chapter_1, 20),
     'a producer row that does not parse': (extend_first_start, 2),
 }
 # A firmware edit that keeps the producer from ever running must fail.

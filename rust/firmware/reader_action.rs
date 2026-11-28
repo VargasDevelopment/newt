@@ -7,29 +7,35 @@ pub use newt_core::reader_action_profile::ActionStage;
 use newt_core::{reader_action_profile::{ReaderActionProfile, CacheMissReason, trace_reader_action},
     reader_work_profile::ReaderOpenRoute};
 
-#[cfg(all(feature = "dev-usb", not(feature = "page-turn-trace")))]
+#[cfg(all(feature = "dev-usb", target_os = "none", not(feature = "page-turn-trace")))]
 pub type Owner = Option<newt_sdk_heap::Fixed<ReaderActionProfile>>;
-#[cfg(feature = "page-turn-trace")]
+#[cfg(all(feature = "dev-usb", any(feature = "page-turn-trace", not(target_os = "none"))))]
 pub struct ActionOwner {
     profile: ReaderActionProfile,
     layout_pages: core::cell::Cell<u32>,
+    #[cfg(feature = "page-turn-trace")]
     layout_us: core::cell::Cell<u32>,
+    #[cfg(feature = "page-turn-trace")]
     layout_started: core::cell::Cell<u32>,
+    #[cfg(feature = "page-turn-trace")]
     layout_active: core::cell::Cell<bool>,
 }
-#[cfg(feature = "page-turn-trace")]
+#[cfg(all(feature = "dev-usb", any(feature = "page-turn-trace", not(target_os = "none"))))]
 impl ActionOwner {
     const fn new() -> Self {
         Self {
             profile: ReaderActionProfile::new(),
             layout_pages: core::cell::Cell::new(0),
+            #[cfg(feature = "page-turn-trace")]
             layout_us: core::cell::Cell::new(0),
+            #[cfg(feature = "page-turn-trace")]
             layout_started: core::cell::Cell::new(0),
+            #[cfg(feature = "page-turn-trace")]
             layout_active: core::cell::Cell::new(false),
         }
     }
 }
-#[cfg(feature = "page-turn-trace")]
+#[cfg(all(feature = "dev-usb", any(feature = "page-turn-trace", not(target_os = "none"))))]
 pub type Owner = Option<newt_sdk_heap::Fixed<ActionOwner>>;
 #[cfg(not(feature = "dev-usb"))]
 pub type Owner = ();
@@ -37,17 +43,17 @@ pub type Owner = ();
 /// Called once immediately after Serial begins, as initializeDiagnostics was.
 /// Refusal disables observations for this boot; no reader path retries it.
 pub fn allocate() -> Owner {
-    #[cfg(all(feature = "dev-usb", not(feature = "page-turn-trace")))]
+    #[cfg(all(feature = "dev-usb", target_os = "none", not(feature = "page-turn-trace")))]
     { newt_sdk_heap::Fixed::try_new_with(ReaderActionProfile::new) }
-    #[cfg(feature = "page-turn-trace")]
+    #[cfg(all(feature = "dev-usb", any(feature = "page-turn-trace", not(target_os = "none"))))]
     { newt_sdk_heap::Fixed::try_new_with(ActionOwner::new) }
 }
 
 #[derive(Clone, Copy)]
 pub struct Trace<'a> {
-    #[cfg(all(feature = "dev-usb", not(feature = "page-turn-trace")))]
+    #[cfg(all(feature = "dev-usb", target_os = "none", not(feature = "page-turn-trace")))]
     owner: Option<&'a ReaderActionProfile>,
-    #[cfg(feature = "page-turn-trace")]
+    #[cfg(all(feature = "dev-usb", any(feature = "page-turn-trace", not(target_os = "none"))))]
     owner: Option<&'a ActionOwner>,
     #[cfg(feature = "dev-usb")]
     clock: MonotonicClock,
@@ -57,9 +63,9 @@ pub struct Trace<'a> {
 impl<'a> Trace<'a> {
     #[cfg(feature = "dev-usb")]
     fn profile(self) -> Option<&'a ReaderActionProfile> {
-        #[cfg(not(feature = "page-turn-trace"))]
+        #[cfg(not(any(feature = "page-turn-trace", not(target_os = "none"))))]
         { self.owner }
-        #[cfg(feature = "page-turn-trace")]
+        #[cfg(any(feature = "page-turn-trace", not(target_os = "none")))]
         { self.owner.map(|owner| &owner.profile) }
     }
     pub fn borrow(owner: &'a Owner, clock: MonotonicClock) -> Self {
@@ -72,13 +78,16 @@ impl<'a> Trace<'a> {
         #[cfg(feature = "dev-usb")]
         {
             let now = self.clock.micros();
-            #[cfg(feature = "page-turn-trace")]
+            #[cfg(any(feature = "page-turn-trace", not(target_os = "none")))]
             if let Some(owner) = self.owner {
                 if !owner.profile.running() {
                     owner.layout_pages.set(0);
-                    owner.layout_us.set(0);
-                    owner.layout_started.set(0);
-                    owner.layout_active.set(false);
+                    #[cfg(feature = "page-turn-trace")]
+                    {
+                        owner.layout_us.set(0);
+                        owner.layout_started.set(0);
+                        owner.layout_active.set(false);
+                    }
                 }
             }
             if let Some(owner) = self.profile() { owner.begin(now); }
@@ -126,6 +135,12 @@ impl<'a> Trace<'a> {
     pub fn emit(self, log: &mut crate::serial_console::SerialConsole) {
         if let Some(profile) = self.profile() {
             trace_reader_action(log, profile);
+            #[cfg(not(target_os = "none"))]
+            if let Some(owner) = self.owner {
+                let _ = crate::app_runtime::trace::row(
+                    log, 64, format_args!("Reader layout: pages={}\n", owner.layout_pages.get()),
+                );
+            }
             #[cfg(feature = "page-turn-trace")]
             if let Some(owner) = self.owner {
                 let (heap_min, largest, stack_min) = newt_c3_board::hardware::sample_memory_lows();
@@ -165,14 +180,16 @@ impl<'a> Trace<'a> {
                 }
                 true
             }
-            #[cfg(feature = "page-turn-trace")]
+            #[cfg(any(feature = "page-turn-trace", not(target_os = "none")))]
             WorkKind::LayoutEnd => {
-                if let Some(owner) = self.owner {
-                    if owner.profile.running() && owner.layout_active.replace(false) {
+                if let Some(owner) = self.owner.filter(|owner| owner.profile.running()) {
+                    #[cfg(feature = "page-turn-trace")]
+                    {
+                        if !owner.layout_active.replace(false) { return true; }
                         let elapsed = self.clock.micros().wrapping_sub(owner.layout_started.get());
                         owner.layout_us.set(owner.layout_us.get().wrapping_add(elapsed));
-                        owner.layout_pages.set(owner.layout_pages.get().saturating_add(event.result.max(0) as u32));
                     }
+                    owner.layout_pages.set(owner.layout_pages.get().saturating_add(event.result.max(0) as u32));
                 }
                 true
             }
