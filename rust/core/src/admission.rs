@@ -41,7 +41,7 @@ pub enum WorkKind {
     LayoutProgress,
     #[cfg(feature = "page-turn-trace")]
     LayoutBegin,
-    #[cfg(feature = "page-turn-trace")]
+    #[cfg(any(feature = "page-turn-trace", all(feature = "dev-usb", not(target_os = "none"))))]
     LayoutEnd,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
