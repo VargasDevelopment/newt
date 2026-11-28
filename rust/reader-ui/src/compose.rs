@@ -28,19 +28,26 @@ pub(crate) fn prepare_reader_ui_paint_with(
     owner: &mut ReaderOwnerState, ui: &mut ReaderUiState, pass: ReaderPaintPass,
 ) -> PreparedReaderPaint {
     let retry = matches!(pass, ReaderPaintPass::RetryAfterReadyPage(_));
-    let chapters = ui.panel == ReaderPanel::Chapters;
     // After a cancel, no paint reads the card on its own: a load or repaint
-    // would stall the same way. Only a press or a due checkpoint reloads. Until
-    // then, and while a timed-out Contents notice shows, the paint draws what
-    // it holds from memory: the list it still has, or Contents with only the
-    // notice, over the page's retained plan or a blank page (#199).
-    let memory = op.closed_by_cancel()
-        || chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut;
+    // would stall the same way. Until a press, and while a timed-out Contents
+    // notice shows, the paint draws what it holds from memory: the list it
+    // still has, or Contents with only the notice, over the page's retained
+    // plan (#199).
+    let memory = op.closed_by_cancel() || ui.memory_until_press
+        || ui.panel == ReaderPanel::Chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut;
+    // With no plan the page would be blank, so Contents shows the same timeout
+    // notice a timed-out Contents load does.
+    if memory && !op.retains_page() && !matches!(ui.panel, ReaderPanel::Chapters | ReaderPanel::Statistics) {
+        ui.panel = ReaderPanel::Chapters;
+        ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
+    }
+    let chapters = ui.panel == ReaderPanel::Chapters;
     let load = chapters && !memory;
     let menu = load.then(|| crate::lifecycle::prepare_menu(op, owner, ui, ui.selected));
     if menu.is_some_and(|result| result.valid) {
         ui.selected = op.menu().info().focus;
     }
+    ui.frame_lists = chapters && op.menu().info().valid;
     let page = if memory {
         PagePaint::Memory
     } else if retry && !menu.is_some_and(|result| result.valid) {
@@ -63,7 +70,8 @@ pub(crate) enum PagePaint {
     Restore,
     /// After a cancel, or under a timed-out Contents notice, a paint reads
     /// nothing: the card stalled once already. The page comes from its
-    /// retained plan, or is blank. A press or a due checkpoint reloads (#199).
+    /// retained plan; with none, Contents shows the timeout notice instead of
+    /// a blank page. A press or a due checkpoint reloads (#199).
     Memory,
 }
 /// Retry is requested only by RetryChapterMenu after the first paint succeeded.

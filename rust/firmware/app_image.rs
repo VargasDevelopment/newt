@@ -88,6 +88,10 @@ pub trait Reader {
         events: &mut Events<'_, '_>, now: u32) -> crate::retained_runtime::record::SleepRecord;
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32);
     fn note_input(&mut self, now: u32);
+    /// While the card latch guards a source a cancel closed, its one budgeted
+    /// reload: before a press acts, and before sleep paints. Otherwise
+    /// nothing (#199).
+    fn reload_after_cancel(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>);
     fn note_paint(&mut self, screen: Screen, generation: u32, includes_cover: bool, now: u32);
     fn library_cover_state(&self) -> crate::reader_image::cover_idle::ShelfCoverState;
     fn note_library_paint(&mut self, view: u32, any_making: bool, now: u32);

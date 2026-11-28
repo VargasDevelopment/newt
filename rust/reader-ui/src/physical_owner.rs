@@ -524,6 +524,9 @@ impl<
     fn closed_by_cancel(&mut self) -> bool {
         self.revision.with_physical_source(|source| source.closed_by_cancel())
     }
+    fn retains_page(&self) -> bool {
+        self.reader.has_retained_page_plan()
+    }
 }
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
     PhysicalOwner<'_, '_, '_, B, L, C>

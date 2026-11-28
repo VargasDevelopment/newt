@@ -161,11 +161,9 @@ impl Runtime {
                         session::with_source(state, RevisionPorts { source: Some(source),
                             store: &mut receipt, whole: &mut whole, block: Some(&mut block),
                             scratch }, |revision| {
-                            // A cancel may have closed the source. Reload it so the
-                            // exit can save the position; a strict fallback hashes again.
-                            if allow_cancelled {
-                                revision.reload_closed(digest);
-                            }
+                            // A source a cancel closed reloaded before this press
+                            // acted, or stays closed: the latch then refuses every
+                            // write and the next open handles it (#199).
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                 accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
                                 .finish(ports, &mut pages, revision, digest, zone, now, sleeping,

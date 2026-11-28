@@ -328,7 +328,39 @@ fn synthetic_epub(second: Option<usize>) -> Vec<u8> {
     }
 }
 
+/// Invariant A's sibling: a card consumer written against the native handle,
+/// knowing nothing of the latch, gets Closed from every call while a cancel
+/// holds the latch, and from none once it opens or a deadline's reload runs (#199).
+fn new_card_consumer_refused_while_latched() {
+    use newt_native_storage::{Directory, Error, Native, Open, card_latch};
+    fn consumer<N: Native + Directory>(native: &mut N) -> [bool; 7] {
+        let missing = "/newt-sd/latch-missing/a/b";
+        let mut byte = [0u8; 1];
+        let closed = |result: core::result::Result<(), Error>| result == Err(Error::Closed);
+        [
+            closed(native.open(missing, Open::SourceReadOnly).map(drop)),
+            closed(native.read(-1, &mut byte).map(drop)),
+            closed(native.stat(missing, false).map(drop)),
+            closed(native.mkdir(missing)),
+            closed(native.unlink(missing)),
+            closed(native.rename(missing, "/newt-sd/latch-missing/c")),
+            closed(native.open_dir(missing).map(|listing| { let _ = native.close_dir(listing); })),
+        ]
+    }
+    // SAFETY: the host test is the sole owner of the POSIX card fakes.
+    let io = unsafe { newt_native_io::UiIo::acquire() };
+    let mut native = io.port();
+    card_latch::set_closed(true);
+    assert_eq!(consumer(&mut native), [true; 7], "a new card consumer is refused while the latch is closed");
+    let deadline = card_latch::Deadline::start(|| 0, 1, &|| false);
+    assert_eq!(deadline.reload(|_| consumer(&mut native)), [false; 7], "the deadline's reload reaches the card");
+    assert_eq!(consumer(&mut native), [true; 7], "the latch closes again after the reload");
+    card_latch::set_closed(false);
+    assert_eq!(consumer(&mut native), [false; 7], "an open latch refuses nothing");
+}
+
 pub fn check() {
+    new_card_consumer_refused_while_latched();
     let epub = synthetic_fragment_epub();
     let mut digest = [0u8; 32];
     assert!(hash(&epub, &mut digest));
@@ -642,7 +674,7 @@ pub fn check() {
             // list gets its Select at once rather than in a replay.
             let mut dropped = 0;
             for n in 1.. {
-                if source.digest().is_none() { assert!(source.reload_closed(digest)); }
+                if source.digest().is_none() { assert!(source.reload_after_cancel(&|| true)); }
                 open_contents(&mut ui, &mut reader);
                 route_queries.set(n);
                 let handled = owner.handle_ui_physical(
@@ -787,7 +819,7 @@ pub fn check() {
             for at in 1.. {
                 ui.panel = ReaderPanel::Chapters;
                 ui.notice = ReaderUiNotice::None;
-                if source.digest().is_none() { assert!(source.reload_closed(digest)); }
+                if source.digest().is_none() { assert!(source.reload_after_cancel(&|| true)); }
                 route_queries.set(at);
                 let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_420 + at);
                 if !route_cancel.replace(false) {
@@ -814,10 +846,10 @@ pub fn check() {
             assert!(!reader.has_retained_page_plan() && source.digest().is_none(),
                 "a cancelled repaint drops the retained plan and closes the receipt");
             // 2g. That cancel dropped the retained plan, so the next paint is the owner's
-            //     page action, which reads only the Pages cache. Reload as the exit does,
+            //     page action, which reads only the Pages cache. Reload as a press does,
             //     then cancel that action: it drew nothing, so the paint must not report
             //     a ready frame. (Its control pins that this paint takes the fallback.)
-            assert!(source.reload_closed(digest), "the exit's reload restores the receipt");
+            assert!(source.reload_after_cancel(&|| true), "the press's reload restores the receipt");
             cancel_flag.set(true);
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_440);
             cancel_flag.set(false);
@@ -827,17 +859,33 @@ pub fn check() {
                 "a cancelled fallback paint never reports a ready frame");
 
             // 2p. A repaint after that cancel draws from memory, where the plan is
-            //     gone: a blank page, read from nothing. A due checkpoint reloads
-            //     the receipt, and the paint it asks for draws the page.
+            //     gone. The page would be blank, so Contents shows the timeout
+            //     notice instead, read from nothing. A due checkpoint reloads the
+            //     receipt and still lays nothing out: only a press does (#199).
             reads.set(0);
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_450);
             assert!(painted.ready() && reads.get() == 0 && source.digest().is_none() && reader.info() == page2,
                 "a repaint after a cancel reads nothing until a press or checkpoint reloads");
-            assert!(source.reload_for_checkpoint(), "a due checkpoint reloads the receipt");
+            assert_eq!((ui.panel, ui.notice), (ReaderPanel::Chapters, ReaderUiNotice::ChapterJumpTimedOut),
+                "a memory paint with no plan shows the timeout notice, never a blank page");
+            let composed = compose!(ports, reader, owner, ui, settings, painted);
+            let native = ports.panel.with_frame(|frame| frame.to_vec()).unwrap();
+            assert!(reader_book::take_frame(composed.ok(), &native, &mut logical)
+                && logical.iter().any(|byte| *byte != logical[0]),
+                "the timeout notice publishes a frame that shows it");
+            assert!(source.reload_after_cancel(&|| true), "a due checkpoint reloads the receipt");
+            assert_eq!(source.digest(), Some(digest), "the checkpoint reloaded the receipt under its digest");
+            reads.set(0);
+            let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_455);
+            assert!(painted.ready() && reads.get() == 0 && !reader.has_retained_page_plan(),
+                "the paint after a checkpoint reload still lays nothing out");
+            assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Drawn));
+            // Back from the notice is a press: its paint draws the page.
+            ui.panel = ReaderPanel::Page;
+            ui.notice = ReaderUiNotice::None;
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_460);
             assert!(painted.ready() && owner.state.opened() && reader.info() == page2,
-                "the paint after a checkpoint reload draws the page");
-            assert_eq!(source.digest(), Some(digest), "the checkpoint reloaded the receipt under its digest");
+                "the paint after a press draws the page");
             let composed = compose!(ports, reader, owner, ui, settings, painted);
             let native = ports.panel.with_frame(|frame| frame.to_vec()).unwrap();
             assert!(reader_book::take_frame(composed.ok(), &native, &mut logical)
@@ -940,7 +988,7 @@ pub fn check() {
             // Even once a due checkpoint reloaded the receipt, the notice paint
             // loads no list: only a press does.
             ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
-            assert!(source.reload_for_checkpoint(), "a due checkpoint reloads the receipt");
+            assert!(source.reload_after_cancel(&|| true), "a due checkpoint reloads the receipt");
             reads.set(0);
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_010);
             assert!(painted.ready() && reads.get() == 0 && reader.info() == shown,
@@ -960,6 +1008,22 @@ pub fn check() {
             let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 5_030, &mut ports);
             assert!(ui.panel == ReaderPanel::Chapters && reader.info() == shown,
                 "a Select queued behind the one that loaded a timed-out Contents list opens no row");
+            // Back to Menu, whose frame publishes, then Contents again: Menu's
+            // frame never showed the list, so the Select after it still opens
+            // no row. Only a frame that draws the list marks it seen (#199).
+            for (action, at) in [(Action::Back, 5_032), (Action::Next, 5_034)] {
+                let handled = owner.handle_ui_physical(&mut reader, &mut source, &mut ui, settings, action, at, &mut ports);
+                let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, at, &mut ports);
+                let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, at);
+                assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Drawn));
+                ui.shown();
+            }
+            assert!(ui.panel == ReaderPanel::Menu && ui.selected == 1 && ui.chapters_unshown,
+                "a published Menu frame leaves the list unseen");
+            let handled = owner.handle_ui_physical(&mut reader, &mut source, &mut ui, settings, Action::Activate, 5_036, &mut ports);
+            let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 5_036, &mut ports);
+            select_keeps_page!(owner, reader, source, ui, settings, ports, shown, 5_038,
+                "a Select after Back, a published Menu frame and Contents again opens no row");
             cancelled_list_paints_keep_unshown!(owner, reader, source, ui, settings, ports,
                 route_cancel, route_queries, shown, 5_040);
             ui.panel = ReaderPanel::Page;
@@ -997,12 +1061,10 @@ pub fn check() {
                 "for_cancelled_exit must accept cancelled owner state with progress"
             );
 
-            // 2b. The exit's reload rejects a wrong digest and succeeds for the expected one.
-            let mut wrong = digest;
-            wrong[0] ^= 0xff;
-            assert!(!source.reload_closed(wrong), "reload_closed must fail closed on a wrong digest");
+            // 2b. The budgeted reload reopens a source a cancel closed (#199).
+            //     A changed receipt refuses it (6_200 below).
             assert_eq!(source.digest(), None);
-            assert!(source.reload_closed(digest), "reload_closed must restore the matching stored receipt");
+            assert!(source.reload_after_cancel(&|| true), "the budgeted reload restores the matching stored receipt");
             assert_eq!(source.digest(), Some(digest));
 
             // Seed selection on SD so MountedCheckpoint can commit progress + stats.
@@ -1098,7 +1160,7 @@ pub fn check() {
             }
             // A due idle checkpoint can't reload the changed receipt. The source
             // stays closed by the cancel, so the next press decides (#199).
-            assert!(!source.reload_for_checkpoint(), "a checkpoint reload of a changed receipt fails");
+            assert!(!source.reload_after_cancel(&|| true), "a checkpoint reload of a changed receipt fails");
             assert_eq!(source.digest(), None, "a failed checkpoint reload leaves the source closed");
             ui.panel = ReaderPanel::Page;
             ui.notice = ReaderUiNotice::None;
@@ -1106,7 +1168,6 @@ pub fn check() {
             let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 6_200, &mut ports);
             assert!(owner.state.status() == Status::Stale && !owner.state.opened() && !reader.opened(),
                 "a changed receipt after a cancel gives Stale and closes the reader");
-            assert!(!source.reload_closed(digest), "the changed receipt stays refused");
             assert_eq!(source.with_checked_source(|_, _| unreachable!("a closed gate lent the source")),
                 Err(newt_reader_ui::Interrupted::Changed), "a firmware read through the gate stays refused");
             drop(ports);

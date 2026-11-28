@@ -172,6 +172,12 @@ impl Reader for Runtime {
 
     fn note_input(&mut self, now: u32) { self.note_idle_input(now); }
 
+    fn reload_after_cancel(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>) {
+        // Only while the latch guards the reader: a session kept warm on Home
+        // has no latch, and its next open handles the closed source (#199).
+        if newt_native_storage::card_latch::refused() { Runtime::reload_after_cancel(self, home, events, false); }
+    }
+
     fn note_paint(&mut self, screen: Screen, generation: u32, includes_cover: bool, now: u32) {
         self.note_idle_paint(screen, generation, includes_cover, now);
     }

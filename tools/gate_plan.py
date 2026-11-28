@@ -218,6 +218,8 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_reflow_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_work_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_cancel_test.py", preview, after=("compile newt-preview",))
+    # #199's card latch, seen-list and screen invariants: split out to fit the CPU budget.
+    test("preview_reader_card_latch_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_inline_ascent_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_small_caps_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_picture_notes_test.py", preview, after=("compile newt-preview",))

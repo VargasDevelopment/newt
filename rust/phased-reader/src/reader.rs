@@ -279,8 +279,9 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
             None
         }
     }
+    /// Whether `restore_retained_frame` can draw the shown page from memory.
     pub fn has_retained_page_plan(&self) -> bool {
-        self.plan.is_some() && self.proofs.plan
+        self.has_page && self.plan.is_some() && self.proofs.plan
     }
     pub fn close(&mut self) {
         self.pending = None;

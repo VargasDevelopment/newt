@@ -55,6 +55,7 @@ impl UiIo {
     /// native traversal, heap allocation or implicit extra close on scope exit.
     pub fn with_library_folders<R, F>(&self, work: F) -> Result<R>
     where F: for<'scope> FnOnce(&mut LibraryFolders<'scope>) -> R {
+        newt_native_storage::card_latch::check()?;
         let mut context = Call { work: Some(work), result: None };
         // SAFETY: UiIo proves the mounted, exclusive UI task. The native scope
         // checks the shared depth constant and lends only its own stack state;

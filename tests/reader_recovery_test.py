@@ -24,7 +24,7 @@ legacy = None
 CRATE_CONTROLS = (
     # A reload that reports Ready without reloading leaves the source with no read path.
     ('skip-reload', 'reader-ui/src/physical_source.rs',
-     'ReaderSourceMode::MustReload(recovery) => self.reload_as(recovery, self.digest),',
+     'ReaderSourceMode::MustReload(recovery) => self.reload_as(recovery, self.digest, &|| true),',
      'ReaderSourceMode::MustReload(_) => Ok(()),',
      'Contents after a cancelled list load reloads the receipt and rebuilds the list'),
     # A cancelled Contents load latched as an I/O failure, as before #199.
@@ -119,8 +119,22 @@ CRATE_CONTROLS = (
      'a cancelled list paint composes nothing'),
     # A timed-out Contents notice painted from the book once a checkpoint reloaded it.
     ('notice-paint-reads', 'reader-ui/src/compose.rs',
-     '|| chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut', '',
-     'a timed-out Contents notice paints without reading the book'),
+     '|| ui.panel == ReaderPanel::Chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut', '',
+     'the paint after a checkpoint reload still lays nothing out'),
+    # A memory paint with no plan left draws a blank page under no notice.
+    ('memory-paint-blank', 'reader-ui/src/compose.rs',
+     'if memory && !op.retains_page()', 'if false && memory && !op.retains_page()',
+     'a memory paint with no plan shows the timeout notice, never a blank page'),
+    # One card call on the native handle that skips the latch.
+    ('handle-skips-latch', 'salamander/native_io/lib.rs',
+     '    fn stat(&mut self, path: &str, no_follow: bool) -> Result<Stat> {\n        card_latch::check()?;\n',
+     '    fn stat(&mut self, path: &str, no_follow: bool) -> Result<Stat> {\n',
+     'a new card consumer is refused while the latch is closed'),
+    # Any published frame marks the list seen, Menu's too, as round 7 did.
+    ('menu-frame-shows-list', 'reader-ui/src/dispatch.rs',
+     'if core::mem::take(&mut self.frame_lists) { self.chapters_unshown = false; }',
+     'self.frame_lists = false; self.chapters_unshown = false;',
+     'a published Menu frame leaves the list unseen'),
     # The Select that loads a timed-out Contents list also opens a row of it.
     ('timeout-select-opens-row', 'reader-ui/src/lifecycle.rs',
      'if ui.chapters_unshown && ui.panel', 'if false && ui.chapters_unshown && ui.panel',

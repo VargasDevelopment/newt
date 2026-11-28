@@ -3,21 +3,21 @@
 use crate::{reader_hash::MbedHasher, reader_verification::ReaderVerification,
     sd_revision::SdRevisionState};
 use newt_native_storage::{Native, RouteState, Route, Authority, LoanError,
-    chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
+    card_latch::{self, Deadline}, chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
 use newt_reader_ui::ReaderSourceState;
 use newt_phased_reader::imported_revision::RevisionPorts;
 use newt_sdk_heap::Fixed;
 use super::ReaderBacking;
 
 /// The session's way to the card. A cancel closes the reader's source, and
-/// until a press or a due checkpoint reloads it, optional work (the title,
-/// metadata, the resume picture) gets no route, so it can't touch the card
-/// (#199). Every lend names which kind of work it serves.
+/// until a press or a due checkpoint reloads it the card latch refuses every
+/// card call. Optional work (the title, metadata, the resume picture) then
+/// gets no route at all, so it doesn't retry against the latch (#199).
 pub(super) struct CardRoute(RouteState);
 impl CardRoute {
-    /// Owner work: open, a press's operation or exit, the checkpoint's reload
-    /// gate, and close. Each runs before any cancel or reloads a closed source
-    /// itself, under `cancel`.
+    /// Owner work: open, a press's operation or exit, the one reload, and
+    /// close, under `cancel`. While the latch is closed the route reports
+    /// cancelled, so a refused read is never taken for a changed book.
     pub(super) fn owner<'op>(&'op self, cancel: &'op dyn Authority, now: fn() -> u32) -> Route<'op> {
         self.0.lend(cancel, now)
     }
@@ -80,14 +80,14 @@ impl Session {
         }
     }
 
-    /// A due idle checkpoint's reload of the source a cancel closed, under
-    /// the caller's cancel. True once the source reads again (#199).
-    pub(super) fn reload_for_checkpoint<N: Native>(&mut self,
+    /// The one reload of the source a cancel closed: only it opens the card
+    /// latch, and only under a deadline. True once the source reads again (#199).
+    pub(super) fn reload_after_cancel<N: Native>(&mut self,
         selected: &mut super::selected::SelectedSource, source_native: &mut N,
-        receipt_native: &mut N, cancel: &dyn Authority, yielded: &dyn Fn(), now: fn() -> u32,
+        receipt_native: &mut N, deadline: &Deadline<'_>, yielded: &dyn Fn(), now: fn() -> u32,
     ) -> bool {
-        self.with_reader_source(selected, source_native, receipt_native, cancel, yielded, now,
-            |revision, _| revision.reload_for_checkpoint()) == Some(true)
+        deadline.reload(|deadline| self.with_reader_source(selected, source_native, receipt_native,
+            deadline, yielded, now, |revision, _| revision.reload_after_cancel(&|| !deadline.cancelled())) == Some(true))
     }
 
     /// The reader source over its receipt and the selected descriptor, for
@@ -138,6 +138,7 @@ impl Session {
     ) -> Result<bool, LoanError> {
         self.verification.reset();
         self.source = None;
+        card_latch::set_closed(false);
         let route = self.route.owner(cancel, now);
         // Both real descriptors are closed, even if the first close fails.
         let receipt = self.receipt.close(native, &route);

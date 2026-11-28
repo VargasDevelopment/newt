@@ -3,6 +3,7 @@
 use super::{UiIo, WireStat, Open, open_mode, newt_io_open, newt_io_close,
     newt_io_read, newt_io_write, newt_io_mkdir, newt_io_stat, newt_io_unlink};
 use core::{ffi::CStr, marker::PhantomData};
+use newt_native_storage::card_latch;
 use newt_library_current::list::Files;
 
 // SAFETY: link matching native_io.c; UiIo serializes descriptor access and
@@ -18,6 +19,7 @@ pub struct LibraryFiles<'ui> { _owner: PhantomData<&'ui UiIo> }
 impl<'ui> LibraryFiles<'ui> {
     pub fn new(_: &'ui UiIo) -> Self { Self { _owner: PhantomData } }
     fn seek(fd: i32, offset: u32) -> bool {
+        if card_latch::refused() { return false; }
         let mut expected = 0;
         // SAFETY: scalar output is live. Native returns both raw lseek and
         // the actual off_t conversion, preserving the frozen signed compare
@@ -30,6 +32,7 @@ impl Files for LibraryFiles<'_> {
     fn open(&mut self, path: &[u8], write: bool) -> i32 {
         let Ok(path) = CStr::from_bytes_until_nul(path) else { return -1; };
         let mode = if write { Open::CreateTruncateWriteOnly } else { Open::SourceReadOnly };
+        if card_latch::refused() { return -1; }
         let mut fd = -1;
         // SAFETY: caller lends its terminated bytes, without UTF-8 conversion
         // or a second path buffer. Native retains no pointer and uses0600.
@@ -50,6 +53,7 @@ impl Files for LibraryFiles<'_> {
         unsafe { newt_io_write(fd, data.as_ptr(), data.len(), &mut wrote) == 0 && wrote == data.len() }
     }
     fn size(&mut self, fd: i32) -> i64 {
+        if card_latch::refused() { return -1; }
         // SAFETY: one lseek(SEEK_END), including its cursor side effect and
         // frozen cast to native long. It is deliberately not fstat.
         unsafe { newt_io_seek_end(fd) }
@@ -60,6 +64,7 @@ impl Files for LibraryFiles<'_> {
     }
     fn make_folder(&mut self, path: &[u8]) -> bool {
         let Ok(path) = CStr::from_bytes_until_nul(path) else { return false; };
+        if card_latch::refused() { return false; }
         // SAFETY: live terminated path. Every failed mkdir, not only EEXIST,
         // proceeds to stat, exactly as the original LibraryFiles does.
         if unsafe { newt_io_mkdir(path.as_ptr()) == 0 } { return true; }
@@ -69,6 +74,7 @@ impl Files for LibraryFiles<'_> {
     }
     fn remove(&mut self, path: &[u8]) -> bool {
         let Ok(path) = CStr::from_bytes_until_nul(path) else { return false; };
+        if card_latch::refused() { return false; }
         // SAFETY: synchronous unlink of the caller's terminated path. Only
         // success and the native ENOENT mapping count as already removed.
         matches!(unsafe { newt_io_unlink(path.as_ptr()) }, 0 | 2)

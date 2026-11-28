@@ -149,37 +149,31 @@ impl<'a> ReaderSource<'a> {
     /// sources pass through unchanged.
     pub(crate) fn reload(&mut self) -> Result<(), Interrupted> {
         match self.mode {
-            ReaderSourceMode::MustReload(recovery) => self.reload_as(recovery, self.digest),
+            ReaderSourceMode::MustReload(recovery) => self.reload_as(recovery, self.digest, &|| true),
             _ => Ok(()),
         }
     }
-    /// The reader's exit after a cancel: make a source that the cancel closed
-    /// readable again under the selected digest, so its position can be saved.
-    /// A closed source can only have a receipt to reload. True when readable.
-    pub fn reload_closed(&mut self, expected: Digest) -> bool {
-        match self.mode {
-            ReaderSourceMode::Revision | ReaderSourceMode::Strict => true,
-            ReaderSourceMode::MustReload(recovery) => self.reload_as(recovery, expected).is_ok(),
-            ReaderSourceMode::Closed => self.reload_as(Recovery::Receipt, expected).is_ok(),
-        }
-    }
-    /// A due idle checkpoint's reload of a source a cancel closed. Any failure
-    /// leaves it closed by the cancel, so only the next due checkpoint or a
-    /// press tries again, and only a press acts on a changed book (#199).
-    pub fn reload_for_checkpoint(&mut self) -> bool {
+    /// The one reload of a source a cancel closed (#199). Firmware calls it
+    /// only under the card latch's deadline, before a press acts or at a due
+    /// checkpoint. Any failure leaves it closed by the cancel, so only the
+    /// next press or due checkpoint tries again, and only a press acts on a
+    /// changed book. `allowed` is the deadline: the strict hash reads the
+    /// whole book, so it must stop when the press budget runs out.
+    pub fn reload_after_cancel(&mut self, allowed: &dyn Fn() -> bool) -> bool {
         let ReaderSourceMode::MustReload(recovery) = self.mode else { return self.digest().is_some(); };
-        let reloaded = self.reload_as(recovery, self.digest).is_ok();
+        let reloaded = self.reload_as(recovery, self.digest, allowed).is_ok();
         if !reloaded { self.mode = ReaderSourceMode::MustReload(recovery); }
         reloaded
     }
     /// The one reload for both kinds of source. Either way the whole check
     /// runs again under `expected`, so a changed book can't reload. A failure
     /// that a new cancel caused leaves the mode as it was; any other closes.
-    fn reload_as(&mut self, recovery: Recovery, expected: Digest) -> Result<(), Interrupted> {
+    fn reload_as(&mut self, recovery: Recovery, expected: Digest, allowed: &dyn Fn() -> bool)
+        -> Result<(), Interrupted> {
         let (reloaded, mode) = match recovery {
             Recovery::Receipt => (self.revision.reload_held_receipt(expected), ReaderSourceMode::Revision),
             Recovery::Strict => (
-                self.revision.prepare_strict_source(expected, &|| true)
+                self.revision.prepare_strict_source(expected, allowed)
                     == newt_core::zip_container::Status::Ok,
                 ReaderSourceMode::Strict,
             ),

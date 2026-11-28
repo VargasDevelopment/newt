@@ -48,6 +48,7 @@ pub(crate) fn handle_reader_ui_with(
     use ReaderPanel as P;
     use ReaderUiIntent as I;
     let mut menu = None;
+    ui.memory_until_press = false;
     if !owner.opened() && ui.panel != P::Settings {
         tracker.pause(now);
         if action != Action::Sleep
@@ -153,6 +154,8 @@ pub(crate) trait MenuOperation {
     fn prepare(&mut self, owner: &mut ReaderOwnerState, focus: u32) -> MenuPreparation;
     /// A cancel closed the source, so a paint reads nothing from it (#199).
     fn closed_by_cancel(&mut self) -> bool { false }
+    /// A paint from memory can draw the shown page from its retained plan.
+    fn retains_page(&self) -> bool { true }
 }
 // Own the legacy operation until shared policy returns. Its Drop-bearing fields
 // remain intact; no lease is recreated or replaced with a dummy.

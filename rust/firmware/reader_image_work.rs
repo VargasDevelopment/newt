@@ -238,11 +238,11 @@ impl Runtime {
         let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
         match self.reload_for_due_checkpoint(home, events, due) {
             CheckpointGate::Wait => return false,
-            // Paints drew from memory, where a page without its plan is blank:
-            // draw it from the book now. The checkpoint runs on the next pass.
-            // A timed-out Contents notice still draws from memory (#199).
-            CheckpointGate::Reloaded if self.reader_ui.notice != ReaderUiNotice::ChapterJumpTimedOut => return true,
-            CheckpointGate::Reloaded | CheckpointGate::Open => {}
+            // The screen already shows the saved page or the timeout notice,
+            // so the reload repaints nothing, and later paints still draw from
+            // memory until a press: no book layout runs on its own (#199).
+            CheckpointGate::Reloaded => self.reader_ui.memory_until_press = true,
+            CheckpointGate::Open => {}
         }
         if self.session.as_ref().is_some_and(|session| session.verification.state()
             == crate::reader_verification::Verification::Pending) {

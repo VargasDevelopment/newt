@@ -16,8 +16,8 @@
   checkpoint. A failed reload writes no State record, repaints nothing and
   waits for the next one, and a press stops a reload at once (#199).
 - Back during a slow Contents jump or a Contents list load goes Home and
-  saves the shown page; the exit is the first to reload the source the
-  cancel closed (#199).
+  saves the shown page; Back's own budgeted reload, before it acts, is the
+  first to read the source the cancel closed (#199).
 - Back that cancels an initial open from Library goes Home and keeps the
   previous book's selection and position; a later tagged Back in the same
   queue leaves the screen the presses between them opened.
@@ -216,9 +216,10 @@ def stalled_turn_exits_and_saves(binary):
 def timed_out_turn_keeps_page(binary):
     """With a session, a cross-chapter turn that runs out of time keeps the
     reader on the shown page, and the next turn moves into the next chapter
-    (#199, #228). The paint after the timeout draws from memory: it reloads
-    no receipt, so only idle work's due checkpoint or a press reads the card
-    again, each under its own deadline (#199)."""
+    (#199, #228). The paint after the timeout draws from memory and the card
+    sees nothing from it, not even a resume-picture check: only idle work's
+    due checkpoint or a press reads the card again, each under its own
+    deadline (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-stall-turn-') as td:
         d = Path(td)
         seed(binary, d, 'healthy', 0)
@@ -230,10 +231,11 @@ def timed_out_turn_keeps_page(binary):
         trace = card_trace(d)
         stalled = min(at for op, _, at in trace if op == 'stall')
         closed = min(at for op, path, at in trace if op == 'close' and path.endswith('.receipt') and at > stalled)
-        early = [at - closed for op, path, at in trace
-                 if op == 'open' and path.endswith('.receipt') and closed <= at < closed + SETTLE_MS]
+        early = [(op, path, at - closed) for op, path, at in trace
+                 if not op.startswith('close') and closed <= at < closed + SETTLE_MS]
         if early:
-            return f'the paint after a timed-out turn reloaded the receipt {early[0]} ms after the cancel closed it'
+            op, path, after = early[0]
+            return f'the paint after a timed-out turn reached the card ({op} {path}) {after} ms after the cancel closed it'
         if screen_of(log) != READER or diag_of(log) != shown:
             return f'a timed-out turn left {screen_of(log)} {diag_of(log)} instead of the shown page {shown}'
         got = diag_of(run(binary, d, TO_CHAPTER_END + (CROSS_CHAPTER_TURN, CROSS_CHAPTER_TURN), stall))
@@ -340,8 +342,8 @@ def timed_out_jump_keeps_page(binary, *, strict=False):
 
 def back_during_slow_jump_saves_page(binary):
     """Back during a Contents jump cancels it and goes Home, and a cold boot
-    restores the shown page. The cancel closes the receipt, so the exit is its
-    first reader and its own reload lets it save."""
+    restores the shown page. The cancel closes the receipt, so Back's budgeted
+    reload, before it acts, is its first reader and lets the exit save."""
     with tempfile.TemporaryDirectory(prefix='newt-jump-back-') as td:
         d = Path(td)
         book, saved, page, to_row = jump_setup(binary, d)
@@ -356,8 +358,8 @@ def back_during_slow_jump_saves_page(binary):
 
 def back_during_contents_load_saves_page(binary):
     """Back during a Contents list load cancels it and goes Home. The cancel
-    closes the receipt, so the exit is its first reader and its own reload
-    lets it save the shown page."""
+    closes the receipt, so Back's budgeted reload, before it acts, is its
+    first reader and lets the exit save the shown page."""
     with tempfile.TemporaryDirectory(prefix='newt-contents-back-') as td:
         d = Path(td)
         book, saved, page, to_row = jump_setup(binary, d)
@@ -592,23 +594,10 @@ CANCEL_READS_AS_CHANGED = (
     '!self.file.operation().allowed()',
     'false',
 )
-# #199: a timed-out Contents load or jump without its timeout notice, so the
-# next paint, which keys on that notice, loads Contents again on its own.
-CONTENTS_TIMEOUT_RELOADS = (
-    'reader_image_action.rs',
-    'self.reader_ui.notice = ReaderUiNotice::ChapterJumpTimedOut;',
-    'let _ = ReaderUiNotice::ChapterJumpTimedOut;',
-)
-# #199: the timed-out notice's paint reloads the receipt, as every step but a press once did.
-NOTICE_RELOADS = (
-    'reader_image_operation.rs',
-    'if matches!(step, Some(BookStep::Save\n',
-    'if step.is_none() || matches!(step, Some(BookStep::Save\n',
-)
 # #199: idle work goes on over the receipt a timeout closed, so its save is refused.
 IDLE_SKIPS_RELOAD = (
     'reader_image_verification.rs',
-    'if !session.source.as_ref().is_some_and(|state| state.closed_by_cancel()) { return CheckpointGate::Open; }',
+    'if !self.closed_by_cancel() { return CheckpointGate::Open; }',
     'return CheckpointGate::Open;',
 )
 # #199: every idle pass reloads the closed receipt, due checkpoint or not.
@@ -632,8 +621,8 @@ IDLE_RELOAD_FAILURE_GOES_ON = (
 # #199: the idle reload ignores input and runs to its own budget.
 IDLE_RELOAD_IGNORES_INPUT = (
     'reader_image_verification.rs',
-    'let allowed = || !events.queue.pending()\n',
-    'let allowed = || true\n',
+    'let stop = || idle && (events.queue.pending() || {',
+    'let stop = || false && idle && (events.queue.pending() || {',
 )
 # #199: firmware never tells the reader a frame reached the display, so a
 # list a timeout's Select loaded never counts as seen.
@@ -642,11 +631,12 @@ SHOWN_NEVER_SIGNALLED = (
     '        self.reader_ui.shown();\n',
     '',
 )
-# #199: the exit after a cancel leaves the closed receipt unread, so it can't save.
-EXIT_SKIPS_RELOAD = (
-    'reader_image_exit.rs',
-    'revision.reload_closed(digest);',
-    'let _ = digest;',
+# #199: a press after a cancel acts without reloading first, so the latch
+# refuses the exit's save.
+PRESS_SKIPS_RELOAD = (
+    'app_runtime/run_loop.rs',
+    'if !matches!(action, Action::Sleep) { reader.reload_after_cancel(home, events); }',
+    '',
 )
 # #199: the exit after a cancel leaves the closed source unread, so Back can't save.
 LIBRARY_KEEPS_CANCEL_BACK = (
@@ -697,9 +687,7 @@ def main():
         (short_cached_chapter_turns_without_loading, [LOADING_EVERY_CROSS_CHAPTER_TURN],
          'loading-every-cross-chapter-turn'),
         (timed_out_contents_waits_for_press, [CANCEL_READS_AS_CHANGED], 'cancel-reads-as-changed'),
-        (back_during_contents_load_saves_page, [EXIT_SKIPS_RELOAD], 'exit-skips-reload'),
-        (timed_out_contents_waits_for_press, [CONTENTS_TIMEOUT_RELOADS], 'contents-timeout-reloads'),
-        (timed_out_contents_waits_for_press, [NOTICE_RELOADS], 'notice-reloads'),
+        (back_during_contents_load_saves_page, [PRESS_SKIPS_RELOAD], 'press-skips-reload'),
         (timed_out_contents_waits_for_press, [IDLE_SKIPS_RELOAD], 'idle-skips-reload'),
         (timed_out_contents_waits_for_press, [IDLE_RELOADS_UNDUE], 'idle-reloads-undue'),
         (idle_reload_errors_wait_for_checkpoint, [IDLE_RELOAD_RETRIES], 'idle-reload-retries'),

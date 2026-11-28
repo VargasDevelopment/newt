@@ -47,8 +47,10 @@ pub struct Route<'a> {
     now: fn() -> u32,
 }
 impl Route<'_> {
+    /// A closed card latch reads as a cancel, so a refused read never
+    /// passes for a changed book (#199).
     pub fn allowed(&self) -> bool {
-        self.state.valid && !self.cancel.cancelled()
+        self.state.valid && !self.cancel.cancelled() && !crate::card_latch::refused()
     }
     /// Remove both names through the same bounded route codec. A failed
     /// canonical removal must not prevent the backup cleanup attempt.

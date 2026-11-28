@@ -5,7 +5,7 @@ use core::{
     marker::PhantomData,
     ptr::NonNull,
 };
-use newt_native_storage::{Directory, Error, Kind, Native, Open, Result, Stat};
+use newt_native_storage::{card_latch, Directory, Error, Kind, Native, Open, Result, Stat};
 mod library_folders;
 pub use library_folders::LibraryFolders;
 mod library_files;
@@ -114,6 +114,8 @@ impl Path {
     }
 }
 /// Stateless backend: raw descriptor lifetime belongs to the policy owner.
+/// Every card call but a close first asks the card latch, so while a cancel
+/// holds the reader's source closed nothing reaches the card (#199).
 ///
 /// SAFETY of all calls below: link native_io.c for this exact target ABI.
 /// It accesses only supplied lengths, writes outputs only on success, returns
@@ -175,32 +177,39 @@ impl Native for OsNative<'_> {
         status(unsafe { newt_io_close(fd) })
     }
     fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize> {
+        card_latch::check()?;
         let mut got = 0;
         status(unsafe { newt_io_read(fd, out.as_mut_ptr(), out.len(), &mut got) })?;
         Ok(got)
     }
     fn write(&mut self, fd: i32, input: &[u8]) -> Result<usize> {
+        card_latch::check()?;
         let mut got = 0;
         status(unsafe { newt_io_write(fd, input.as_ptr(), input.len(), &mut got) })?;
         Ok(got)
     }
     fn seek(&mut self, fd: i32, at: u32) -> Result<u64> {
+        card_latch::check()?;
         let mut out = 0;
         status(unsafe { newt_io_seek(fd, at, &mut out) })?;
         Ok(out)
     }
     fn truncate(&mut self, fd: i32, bytes: u32) -> Result<()> {
+        card_latch::check()?;
         status(unsafe { newt_io_truncate(fd, bytes) })
     }
     fn sync(&mut self, fd: i32) -> Result<()> {
+        card_latch::check()?;
         status(unsafe { newt_io_sync(fd) })
     }
     fn fstat(&mut self, fd: i32) -> Result<Stat> {
+        card_latch::check()?;
         let mut out = WireStat::default();
         status(unsafe { newt_io_fstat(fd, &mut out) })?;
         Ok(out.into())
     }
     fn stat(&mut self, path: &str, no_follow: bool) -> Result<Stat> {
+        card_latch::check()?;
         Path::with(path, |path| {
             let mut out = WireStat::default();
             status(unsafe { newt_io_stat(path.as_ptr(), u32::from(no_follow), &mut out) })?;
@@ -208,9 +217,11 @@ impl Native for OsNative<'_> {
         })
     }
     fn mkdir(&mut self, path: &str) -> Result<()> {
+        card_latch::check()?;
         Path::with(path, |path| status(unsafe { newt_io_mkdir(path.as_ptr()) }))
     }
     fn unlink(&mut self, path: &str) -> Result<()> {
+        card_latch::check()?;
         Path::with(path, |path| status(unsafe { newt_io_unlink(path.as_ptr()) }))
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<()> {
@@ -219,6 +230,7 @@ impl Native for OsNative<'_> {
         })
     }
     fn rename_cstr(&mut self, from: &CStr, to: &CStr) -> Result<()> {
+        card_latch::check()?;
         if from.to_bytes().len() > MAX_PATH_BYTES || to.to_bytes().len() > MAX_PATH_BYTES {
             return Err(Error::Other);
         }
@@ -243,6 +255,7 @@ pub struct OsListing<'ui> {
 impl<'ui> Directory for OsNative<'ui> {
     type Listing = OsListing<'ui>;
     fn open_dir(&mut self, path: &str) -> Result<OsListing<'ui>> {
+        card_latch::check()?;
         Path::with(path, |path| {
             let mut out = core::ptr::null_mut();
             status(unsafe { newt_io_opendir(path.as_ptr(), &mut out) })?;
@@ -254,6 +267,7 @@ impl<'ui> Directory for OsNative<'ui> {
         })
     }
     fn read_dir(&mut self, listing: &mut OsListing<'ui>, name: &mut [u8]) -> Result<Option<usize>> {
+        card_latch::check()?;
         let (mut length, mut more) = (0, 0);
         // SAFETY: the DIR* is live until close_dir consumes the listing.
         status(unsafe {

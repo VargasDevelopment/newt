@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! CrossInk's read-only card view; Core owns traversal, retries and records.
-use crate::{Error, Native, OsNative, UiIo, WireStat, posix_directory::Listing};
+use crate::{card_latch, Error, Native, OsNative, UiIo, WireStat, posix_directory::Listing};
 use core::ffi::CStr;
 use newt_core::crossink_import::{Entry, EntryKind, Files, IoError};
 
@@ -45,6 +45,7 @@ impl<'ui> Files for CrossInkFiles<'ui> {
     type File = ReadFile;
     type Directory = Listing<'ui>;
     fn open(&mut self, path: &CStr) -> Result<Self::File, IoError> {
+        card_latch::check().map_err(failed)?;
         let mut fd = -1;
         // SAFETY: the acquired UI domain and terminated path remain live for
         // one O_RDONLY open. No filename bytes or Rust pointer are retained.
@@ -98,6 +99,7 @@ impl<'ui> Files for CrossInkFiles<'ui> {
         }
     }
     fn is_directory(&mut self, path: &CStr) -> Result<bool, IoError> {
+        card_latch::check().map_err(failed)?;
         let mut info = WireStat::default();
         // SAFETY: exact existing stat wire, with a complete borrowed path and
         // exclusive output. The wrapper preserves the same call's raw errno.

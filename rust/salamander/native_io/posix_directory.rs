@@ -27,6 +27,7 @@ pub struct Listing<'ui> {
 }
 impl<'ui> Listing<'ui> {
     pub fn open(_io: &'ui UiIo, path: &CStr) -> Result<Self> {
+        newt_native_storage::card_latch::check()?;
         let mut pointer = core::ptr::null_mut();
         // SAFETY: terminated borrowed path and exclusive pointer output; the
         // actual native DIR is owned here until its one explicit/drop close.
@@ -40,6 +41,8 @@ impl<'ui> Listing<'ui> {
         Ok(self.next_entry()?.map(|(name, _)| name))
     }
     pub(crate) fn open_errno(_io: &'ui UiIo, path: &CStr) -> core::result::Result<Self, i32> {
+        // ECANCELED: the card latch refused it (#199).
+        if newt_native_storage::card_latch::refused() { return Err(125); }
         let mut pointer = core::ptr::null_mut();
         // SAFETY: the UI loan owns this synchronous SDK call. A successful
         // opendir transfers its unique DIR into the same existing owner.
@@ -55,6 +58,7 @@ impl<'ui> Listing<'ui> {
     }
     pub(crate) fn next_entry(&mut self) -> Result<Option<(&CStr, u32)>> {
         let pointer = self.pointer.ok_or(Error::Other)?;
+        newt_native_storage::card_latch::check()?;
         let mut name = core::ptr::null();
         let mut kind = 0;
         // SAFETY: exclusive live DIR; returned loan is tied to &mut self, so

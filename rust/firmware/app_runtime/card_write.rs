@@ -103,7 +103,7 @@ fn code(error: Error) -> i32 {
         Error::Missing => 2,
         Error::Exists => 17,
         Error::Unavailable => 5,
-        Error::Cancelled => 125,
+        Error::Cancelled | Error::Closed => 125,
         Error::Other => -1,
     }
 }
