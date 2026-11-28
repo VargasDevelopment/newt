@@ -11,6 +11,9 @@ impl Runtime {
     pub(super) fn reader_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
     ) -> bool {
+        // A press queued before the reader could see the reopened page was not
+        // meant for it; only an exit acts until its notice is on the panel (#199).
+        if self.reopen_unpainted && !matches!(action, Action::Back | Action::Sleep) { return false; }
         let Events { queue, control, task, action: trace } = events;
         let (repaint, reopen) = control.with_open(millis(), |control, _owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
@@ -29,25 +32,33 @@ impl Runtime {
     /// A timed-out action closes the book as Back does, under its own budget,
     /// then reopens it once at the shown page through the normal open and its
     /// budget. A reopen that fails or times out goes Home with no second try.
-    /// The close may keep an unsaved shown page for the reopen; that position
-    /// doesn't lock Books (#199).
+    /// A shown page the close couldn't save waits for this one reopen only; a
+    /// position already pending before it stays pending (#199).
     fn reopen_after_timeout_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> bool {
         let kept = self.recovery.is_some();
-        {
+        let exit_waits = {
             let Events { queue, control, task, action: trace } = events;
             control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-                self.close_reader_image(home, ui, logical, &mut events, millis());
-            });
-        }
-        if !kept && let Some(pending) = self.recovery.as_mut() { pending.locks_books = false; }
+                self.save_for_close_image(home, ui, logical, &mut events, millis());
+                let waits = events.control.snapshot(millis()).reason & 1 != 0;
+                // As after a cancelled action, that press runs the exit, which
+                // keeps the shown page savable, and older ones are ignored.
+                if waits { self.closed_exit = ClosedExit::Cancelled; }
+                else { self.release_reader_image(ui, events.action); }
+                waits
+            })
+        };
+        if exit_waits { return true; }
         ui.app.screen = Screen::EpubReading;
         self.open_selected_image(home, ui, logical, events, false);
         if self.opened() {
             self.reader_ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
+            self.reopen_unpainted = true;
         } else {
+            if !kept { self.recovery = None; }
             ui.app.screen = Screen::Home;
             ui.app.selected = 0;
         }
@@ -217,7 +228,10 @@ impl Runtime {
             Some(ReaderUiIntent::SaveSettings) => {
                 self.save_reader_settings_image(home, ui, logical, events, at);
             }
-            Some(ReaderUiIntent::Home) => self.close_reader_image(home, ui, logical, events, at),
+            Some(ReaderUiIntent::Home) => {
+                self.save_for_close_image(home, ui, logical, events, at);
+                self.release_reader_image(ui, events.action);
+            }
             Some(ReaderUiIntent::Sleep) => {
                 if self.memory.has_sample() { self.update_home_image(home, events.action); }
                 ui.app.resume_screen = Screen::EpubReading;
@@ -229,8 +243,8 @@ impl Runtime {
         true
     }
 
-    /// Back's exit: save the shown page, release the book and go Home.
-    fn close_reader_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+    /// Back's exit first saves the shown page.
+    fn save_for_close_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, at: u32,
     ) {
         self.reflow_anchor = None;
@@ -249,7 +263,11 @@ impl Runtime {
             self.save_picture_image(home, ui, logical, events);
         }
         self.publish_notice_image(ui);
-        let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
+    }
+
+    /// Then it releases the book and goes Home.
+    fn release_reader_image(&mut self, ui: &mut Application<'_>, trace: crate::reader_action::Trace<'_>) {
+        let _release = trace.scope(crate::reader_action::ActionStage::READER_RELEASE);
         if let Some(memory) = self.memory.external_mut() {
             memory.lend(|memory| {
                 let book = &mut *memory.runtime;

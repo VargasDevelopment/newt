@@ -14,8 +14,7 @@ impl Runtime {
     pub(super) fn work_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         work: Work, logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> bool {
-        if matches!(work, Work::OpenSelection(_) | Work::OpenSample)
-            && self.recovery.is_some_and(|pending| pending.locks_books) {
+        if matches!(work, Work::OpenSelection(_) | Work::OpenSample) && self.recovery.is_some() {
             ui.library.message = Some(RECOVERY_PENDING);
             return true;
         }
@@ -26,9 +25,7 @@ impl Runtime {
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
                 if ui.scan_library(home, self, logical, events.control, events.action).is_err() { crate::app_power::stop(); }
                 self.note_books_image(home, ui, events.action);
-                if self.recovery.is_some_and(|pending| pending.locks_books) {
-                    ui.library.message = Some(RECOVERY_PENDING);
-                }
+                if self.recovery.is_some() { ui.library.message = Some(RECOVERY_PENDING); }
                 true
             }
             Work::OpenSelection(index) => {
@@ -48,7 +45,6 @@ impl Runtime {
             Work::OpenSample => {
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
                 self.index_trim_owed = false;
-                self.recovery = None;
                 self.selection.reset(&mut || {}, &mut || self.title.fill(0));
                 *self.selection.flags_mut() |= flag::SAMPLE_CHOSEN;
                 ui.catalog = None;

@@ -196,7 +196,6 @@ impl Runtime {
                 settings: self.settings,
                 policy: boot_restore_policy(durable_checkpoint,
                     report.restored.then_some(&boot.record), self.settings),
-                locks_books: true,
             });
         }
         self.wake.available = true;

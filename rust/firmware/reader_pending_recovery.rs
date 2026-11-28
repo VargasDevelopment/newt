@@ -12,10 +12,6 @@ pub(crate) struct PendingRecovery {
     pub(crate) attempted_sequence: u32,
     pub(crate) settings: ViewSettings,
     pub(crate) policy: RestorePolicy,
-    /// Books refuses another book while this position waits, so it can't be
-    /// lost. A position kept by a timed-out chapter's reopen doesn't lock
-    /// Books: opening another book drops it instead (#199).
-    pub(crate) locks_books: bool,
 }
 impl PendingRecovery {
     /// Frozen armCheckpoint after a confirmed preference: failed progress
@@ -28,7 +24,7 @@ impl PendingRecovery {
         } else {
             (candidate, attempted_sequence)
         };
-        Self { progress, attempted_sequence, settings, policy: RestorePolicy::Validated, locks_books: true }
+        Self { progress, attempted_sequence, settings, policy: RestorePolicy::Validated }
     }
     pub(crate) fn progress(&self) -> &Progress { &self.progress }
     pub(crate) fn attempted_sequence(&self) -> u32 { self.attempted_sequence }
@@ -79,7 +75,6 @@ impl PendingRecovery {
                 attempted_sequence,
                 settings,
                 policy: RestorePolicy::ExactPage,
-                locks_books: true,
             });
         } else {
             *pending = None;

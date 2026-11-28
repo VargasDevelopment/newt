@@ -5,12 +5,12 @@
 - A stalled turn, with or without a session, still lets Back and Power exit and save.
 - A Contents jump or load that runs out of time closes the book and reopens
   it once at the shown page with a notice, over a sealed receipt or the
-  strict fallback; Selects queued behind it land on the reopened page. A
-  reopen that runs out of time too goes Home with no second try, and the
-  unsaved page waits in memory for Read without locking Books. A book that
-  changed meanwhile takes the normal open's Stale route (#199).
-- Back or Power during a slow Contents jump exits and saves the shown page,
-  with no reopen (#199).
+  strict fallback; presses queued behind it do nothing until that notice
+  shows. A reopen that runs out of time too goes Home with no second try and
+  drops an unsaved page. A book that changed meanwhile takes the normal
+  open's Stale route (#199).
+- Back or Power during a slow Contents jump or the timeout's close exits and
+  saves the shown page, with no reopen (#199).
 - A turn into a short cached chapter shows no Loading screen.
 - Back that cancels an initial open from Library goes Home and keeps the
   previous book's selection and position; a later tagged Back in the same
@@ -306,43 +306,68 @@ def strict_timed_out_jump_reopens_page(binary):
     return timed_out_jump_reopens_page(binary, strict=True)
 
 
-def queued_selects_land_on_reopened_page(binary):
-    """Selects queued behind a timed-out jump act on the reopened page: they
-    open no Contents row, so the reader keeps the shown page (#199)."""
+def queued_presses_wait_for_notice(binary):
+    """Presses queued behind a timed-out jump do nothing: the panel ends on the
+    reopened page and its notice, and a press after that acts. A Back queued
+    there goes Home, after the reopen (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-jump-queued-') as td:
         d = Path(td)
         book, saved, page, to_row, _ = jump_setup(binary, d)
         keys = to_row + (CONFIRM,)
         stall = timeout_stall(binary, d, keys)
-        for queued in ((QUEUED, CONFIRM), (QUEUED, CONFIRM, QUEUED, CONFIRM)):
-            shown = diag_of(run(binary, d, keys + queued, stall))
-            if shown.get('reader_open') != '1' or [shown['actual_spine'], shown['actual_character']] != page:
-                return f'{len(queued) // 2} Select(s) queued behind a timed-out jump left {shown}, not the page {page}'
+        run(binary, d, keys, stall)
+        notice = (d / 'frame.pbm').read_bytes()
+        for what, queued in (('Select', (CONFIRM,)), ('Next', (RIGHT,)), ('Select and Next', (CONFIRM, RIGHT))):
+            log = run(binary, d, keys + tuple(key for press in queued for key in (QUEUED, press)), stall)
+            shown = diag_of(log)
+            if [shown.get('actual_spine'), shown.get('actual_character')] != page:
+                return f'{what} queued behind a timed-out jump left {shown}, not the page {page}'
+            if (d / 'frame.pbm').read_bytes() != notice:
+                return f'{what} queued behind a timed-out jump shows something else than the page and its notice'
+        turned = diag_of(run(binary, d, keys + (RIGHT,), stall))
+        if turned.get('reader_open') != '1' or [turned['actual_spine'], turned['actual_character']] == page:
+            return f'Next after the notice left {turned}, still the page {page}'
+        log = run(binary, d, keys + (QUEUED, CONFIRM, QUEUED, BACK), stall)
+        if screen_of(log) != HOME or list(reopened(binary, d)) != [book, *page]:
+            return f'Back queued behind a timed-out jump left screen {screen_of(log)}'
 
 
 def exit_during_slow_jump_saves_page(binary):
-    """Back or Power during a slow Contents jump, before or just after its
-    time runs out, exits with no reopen, and one during the timeout's own
-    close stops its reopen. Each leaves the shown page saved (#199)."""
+    """Back or Power during a slow Contents jump, just after its time runs out
+    or during the timeout's own close exits with no reopen, over any press
+    queued before it. Each leaves the shown page saved, and Power wakes to it
+    (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-jump-exit-') as td:
         d = Path(td)
         book, saved, page, to_row, _ = jump_setup(binary, d)
         opens = len(ROUTE_FLAGS.findall(run(binary, d, to_row)))
+        home = None
         keys = to_row + (CONFIRM,)
         stall = timeout_stall(binary, d, keys)
-        for what, reopens, conf in (('during a jump', 0, {**stall, 'card.slow': '', 'card.back': '/Books/'}),
-                                    ('as a jump ran out of time', 0, {**stall, 'card.back': '/Books/'}),
-                                    ("during a timed-out jump's close", 1, {**stall, 'card.back': '/Stats/'})):
-            for name, button in (('Back', BACK), ('Power', POWER)):
-                log = run(binary, d, keys, {**conf, 'card.button': str(button)})
+        for what, conf in (('during a jump', {**stall, 'card.slow': '', 'card.back': '/Books/'}),
+                           ('as a jump ran out of time', {**stall, 'card.back': '/Books/'}),
+                           ("during a timed-out jump's close", {**stall, 'card.back': '/Stats/'})):
+            for name, buttons in (('Back', (BACK,)), ('Power', (POWER,)),
+                                  ('Next, Select, then Back', (RIGHT, CONFIRM, BACK))):
+                conf['card.button'] = ','.join(map(str, buttons))
+                log = run(binary, d, keys, conf)
                 exit_kind = (d / 'exit.txt').read_text().strip()
-                if (exit_kind != 'sleep') if button == POWER else (screen_of(log) != HOME):
+                if (exit_kind != 'sleep') if name == 'Power' else (screen_of(log) != HOME):
                     return f'{name} {what} left screen {screen_of(log)} (exit={exit_kind!r})'
-                if len(ROUTE_FLAGS.findall(log)) != opens + reopens:
-                    return f'{name} {what} opened the book {len(ROUTE_FLAGS.findall(log)) - opens} more times, not {reopens}'
+                if len(ROUTE_FLAGS.findall(log)) != opens:
+                    return f'{name} {what} opened the book {len(ROUTE_FLAGS.findall(log)) - opens} more times'
+                if name != 'Power':
+                    # A save that failed shows its notice here.
+                    home = home or (d / 'frame.pbm').read_bytes()
+                    if (d / 'frame.pbm').read_bytes() != home:
+                        return f'{name} {what} shows another Home'
                 got = reopened(binary, d)
                 if list(got) != [book, *page]:
                     return f'{name} {what}: a cold boot restored {got} instead of the shown page {[book, *page]}'
+                if name == 'Power':
+                    woken = diag_of(run(binary, d, keys + (rust_preview.WAKE,), conf))
+                    if woken.get('reader_open') != '1' or [woken['actual_spine'], woken['actual_character']] != page:
+                        return f'Power {what} woke to {woken}, not the shown page {page}'
 
 
 def power_timeout_sleeps(binary):
@@ -366,18 +391,17 @@ def power_timeout_sleeps(binary):
 def double_timeout_goes_home(binary):
     """A Contents load runs out of time and its close can't save the shown page.
     The reopen still lands on that page. When the reopen runs out of time too,
-    the reader goes Home with no second try and doesn't lock Books: Read
-    restores the page once the open confirms the book, and opening the other
-    book drops it, so the first later opens on its saved page. A failed open of
-    the other book keeps it (#199)."""
+    the reader goes Home with no second try and drops that page: Read opens the
+    saved one, and Books opens another book, also after a sleep. A position
+    that was already pending before the load stays pending and keeps Books
+    locked, as any other does (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-double-timeout-') as td:
         d = Path(td)
         book, saved, page, to_row, record = jump_setup(binary, d)
         keys = to_row[:-2] + (CONFIRM,)
-        # Only this book's progress writes from the Contents load on fail, so
-        # its close keeps the page in memory and the other book saves as usual.
-        once = {**timeout_stall(binary, d, keys), 'store.refuse.after': str(len(keys)),
-                'store.refuse': f'card-write:/newt-sd/Newt/State/{record}'}
+        refuse = {'store.refuse': f'card-write:/newt-sd/Newt/State/{record}'}
+        # Only this book's progress writes from the Contents load on fail.
+        once = {**timeout_stall(binary, d, keys), **refuse, 'store.refuse.after': str(len(keys))}
         shown = diag_of(run(binary, d, keys, once))
         if shown.get('reader_open') != '1' or [shown['actual_spine'], shown['actual_character']] != page:
             return f'a timed-out load with its save refused reopened on {shown}, not the shown page {page}'
@@ -388,24 +412,24 @@ def double_timeout_goes_home(binary):
             return f'a timed-out reopen did not go Home (screen={screen_of(log)})'
         if stalls(d) != 2:
             return f'a double timeout stalled {stalls(d)} times, so the book reopened {stalls(d) - 1} times, not once'
-        refused = {**once, 'card.slow.count': '2'}
-        shown = diag_of(run(binary, d, keys + (BACK,), refused))
-        if shown.get('current_book') != book or [shown['actual_spine'], shown['actual_character']] != page:
-            return f'Read after a double timeout opened {shown}, not the shown page {page}'
+        twice = {**once, 'card.slow.count': '2'}
         to_other = (CONFIRM, DOWN, CONFIRM)
-        other = diag_of(run(binary, d, keys + to_other, refused))
-        if other.get('reader_open') != '1' or other.get('current_book') in (None, '0', book):
-            return f'Books refused the other book after a double timeout ({other})'
-        back = diag_of(run(binary, d, keys + to_other + (BACK, CONFIRM, UP, CONFIRM), refused))
-        if back.get('current_book') != book or [back['actual_spine'], back['actual_character']] != saved:
-            return f'after the other book, the first opened on {back}, not its saved page {saved}'
-        # The other book can't be read: its failed open keeps the page.
-        (d / 'seed-card/Newt/Books/book-s.epub').write_bytes(b'not a book')
-        failed = run(binary, d, keys + to_other, refused)
-        assert screen_of(failed) == LIBRARY, 'the unreadable book opened'
-        shown = diag_of(run(binary, d, keys + to_other + (BACK, BACK), refused))
-        if shown.get('current_book') != book or [shown['actual_spine'], shown['actual_character']] != page:
-            return f'Read after the other book failed to open shows {shown}, not the shown page {page}'
+        for what, then in (('', ()), ('a sleep and ', (POWER, rust_preview.WAKE))):
+            shown = diag_of(run(binary, d, keys + then + (BACK,), twice))
+            if shown.get('current_book') != book or [shown['actual_spine'], shown['actual_character']] != saved:
+                return f'after a double timeout, {what}Read opened {shown}, not the saved page {saved}'
+            other = diag_of(run(binary, d, keys + then + to_other, twice))
+            if other.get('reader_open') != '1' or other.get('current_book') in (None, '0', book):
+                return f'after a double timeout, {what}Books refused the other book ({other})'
+        # The exit before the load already left the page pending.
+        pending = keys[:2] + (BACK, BACK) + keys[2:]
+        twice = {**timeout_stall(binary, d, pending), **refuse, 'store.refuse.after': '3', 'card.slow.count': '2'}
+        log = run(binary, d, pending + to_other, twice)
+        if screen_of(log) != LIBRARY or diag_of(log).get('reader_open') == '1':
+            return f'a double timeout unlocked Books over a pending position (screen={screen_of(log)})'
+        shown = diag_of(run(binary, d, pending + (BACK,), twice))
+        if [shown.get('actual_spine'), shown.get('actual_character')] != page:
+            return f'Read after a double timeout over a pending position opened {shown}, not the page {page}'
 
 
 def changed_book_after_timeout_is_stale(binary):
@@ -529,21 +553,20 @@ SLEEP_REOPENS = (
 # #199: a reopen that fails leaves the reader's screen open.
 FAILED_REOPEN_STAYS = (
     'reader_image_action.rs',
-    '        } else {\n            ui.app.screen = Screen::Home;\n            ui.app.selected = 0;\n        }\n        self.publish_notice_image(ui);\n        true',
+    '            ui.app.screen = Screen::Home;\n            ui.app.selected = 0;\n        }\n        self.publish_notice_image(ui);\n        true',
     '        }\n        self.publish_notice_image(ui);\n        true',
 )
-# #199: pressing another book drops the kept page even when that book fails to open.
-PRESS_DROPS = (
-    'reader_image_work.rs',
-    '        match work {\n            Work::None =>',
-    '        if matches!(work, Work::OpenSelection(_)) { self.recovery = None; }\n'
-    '        match work {\n            Work::None =>',
+# #199: the page a failed reopen could not open stays pending.
+DOUBLE_KEEPS = (
+    'reader_image_action.rs',
+    'if !kept { self.recovery = None; }',
+    'let _ = kept;',
 )
-# #199: opening another book keeps the kept page.
-OTHER_BOOK_KEEPS = (
-    'reader_image_work.rs',
-    '            self.recovery = None;\n            let prepared',
-    '            let prepared',
+# #199: a failed reopen drops a position that was already pending.
+DOUBLE_DROPS_PENDING = (
+    'reader_image_action.rs',
+    'if !kept { self.recovery = None; }',
+    'let _ = kept; self.recovery = None;',
 )
 # #199: a reopen that fails tries once more.
 REOPEN_RETRIES = (
@@ -552,11 +575,29 @@ REOPEN_RETRIES = (
     '        self.open_selected_image(home, ui, logical, events, false);\n'
     '        if !self.opened() { self.open_selected_image(home, ui, logical, events, false); }\n',
 )
-# #199: the page the timeout's close kept locks Books, as other kept pages do.
-TIMEOUT_LOCKS_BOOKS = (
+# #199: a press queued behind the timeout acts on the page it never saw.
+QUEUED_ACTS = (
     'reader_image_action.rs',
-    'if !kept && let Some(pending) = self.recovery.as_mut() { pending.locks_books = false; }',
-    'let _ = kept;',
+    'if self.reopen_unpainted && !matches!(action, Action::Back | Action::Sleep) { return false; }',
+    '',
+)
+# #199: the notice's paint leaves later presses ignored.
+NOTICE_KEEPS_IGNORING = (
+    'reader_image_paint.rs',
+    '        self.reopen_unpainted = false;\n',
+    '',
+)
+# #199: a press during the timeout's close doesn't stop its reopen.
+CLOSE_PRESS_REOPENS = (
+    'reader_image_action.rs',
+    'let waits = events.control.snapshot(millis()).reason & 1 != 0;',
+    'let waits = false;',
+)
+# #199: the press during that close takes a live reader's exit.
+CLOSE_PRESS_EXITS_LIVE = (
+    'reader_image_action.rs',
+    'if waits { self.closed_exit = ClosedExit::Cancelled; }',
+    'if waits {}',
 )
 
 
@@ -578,7 +619,7 @@ def main():
     check(stalled_turn_exits_and_saves, rust_preview.control(CLOSED_EXIT, optimize=False))
     check(timed_out_jump_reopens_page, binary)
     check(strict_timed_out_jump_reopens_page, rust_preview.control([SEAL_FAILS], optimize=False))
-    check(queued_selects_land_on_reopened_page, binary)
+    check(queued_presses_wait_for_notice, binary)
     check(exit_during_slow_jump_saves_page, binary)
     check(power_timeout_sleeps, rust_preview.control([POWER_TIMES_OUT], optimize=False))
     check(double_timeout_goes_home, binary)
@@ -597,13 +638,15 @@ def main():
         (short_cached_chapter_turns_without_loading, [LOADING_EVERY_CROSS_CHAPTER_TURN],
          'loading-every-cross-chapter-turn'),
         (timed_out_jump_reopens_page, [NO_REOPEN], 'no-reopen'),
-        (queued_selects_land_on_reopened_page, [NO_REOPEN], 'queued-selects-no-reopen'),
+        (queued_presses_wait_for_notice, [QUEUED_ACTS], 'queued-acts'),
+        (queued_presses_wait_for_notice, [NOTICE_KEEPS_IGNORING], 'notice-keeps-ignoring'),
         (exit_during_slow_jump_saves_page, [BACK_REOPENS], 'back-reopens'),
+        (exit_during_slow_jump_saves_page, [CLOSE_PRESS_REOPENS], 'close-press-reopens'),
+        (exit_during_slow_jump_saves_page, [CLOSE_PRESS_EXITS_LIVE], 'close-press-exits-live'),
         (double_timeout_goes_home, [REOPEN_RETRIES], 'reopen-retries'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_REOPENS], 'sleep-reopens'),
-        (double_timeout_goes_home, [PRESS_DROPS], 'press-drops'),
-        (double_timeout_goes_home, [OTHER_BOOK_KEEPS], 'other-book-keeps'),
-        (double_timeout_goes_home, [TIMEOUT_LOCKS_BOOKS], 'timeout-locks-books'),
+        (double_timeout_goes_home, [DOUBLE_KEEPS], 'double-keeps'),
+        (double_timeout_goes_home, [DOUBLE_DROPS_PENDING], 'double-drops-pending'),
         (changed_book_after_timeout_is_stale, [FAILED_REOPEN_STAYS], 'failed-reopen-stays'),
     ):
         problem = case(rust_preview.control(edits, optimize=False))

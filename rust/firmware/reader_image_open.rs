@@ -229,6 +229,7 @@ impl Runtime {
     ) -> bool {
         if !session_checkpoint { self.reflow_anchor = None; }
         self.closed_exit = ClosedExit::None;
+        self.reopen_unpainted = false;
         let recovery_open = self.recovery.is_some();
         // This open answers an interrupted one's owed reopen.
         if matches!(self.memory, ReaderBacking::Interrupted) { self.memory = ReaderBacking::Closed; }
