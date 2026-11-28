@@ -605,8 +605,9 @@ static int open_fault(const char *path) {
 }
 /* "card.back=TEXT": the first card read of a path holding TEXT presses Back
  * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
- * once refreshes >= "card.after_refresh", as a hand would while that work
- * still reads, on any boot.
+ * once refreshes >= "card.after_refresh" and the script pressed
+ * "card.after_press" keys, as a hand would while that work still reads, on any
+ * boot.
  * "card.slow=TEXT": stalls that read past the 20 s work budget instead, at
  * the first "card.slow.count" such reads (default 1), each traced as "stall
  * PATH" under card.trace; a card.back press on that read comes as it ends.
@@ -617,9 +618,11 @@ static void card_back(const char *path) {
     const char *text = preview_conf("card.back");
     const char *slow = preview_conf("card.slow");
     const char *after = preview_conf("card.after_refresh");
+    const char *pressed = preview_conf("card.after_press");
     const char *count = preview_conf("card.slow.count");
     const char *edit = preview_conf("card.slow.edit");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
+    if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
     if (card_slow_used < (count && *count ? atoi(count) : 1) && slow && *slow && strstr(path, slow)) {
         if (!card_slow_used++ && edit && *edit) flip_middle(edit);
         trace_card("stall", path);

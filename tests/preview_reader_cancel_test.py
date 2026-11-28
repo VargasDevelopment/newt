@@ -84,7 +84,7 @@ def cold_boot(directory, conf=None):
     (directory / 'retained.bin').unlink(missing_ok=True)
     (directory / 'card-trace.txt').unlink(missing_ok=True)
     preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.back': '', 'card.slow': '',
-                                          'card.after_refresh': '', 'card.button': '', 'card.slow.count': '',
+                                          'card.after_refresh': '', 'card.after_press': '', 'card.button': '', 'card.slow.count': '',
                                           'card.slow.edit': '', 'card.trace': '', 'store.refuse': '',
                                           'store.refuse.after': '', **(conf or {})})
 
@@ -248,16 +248,11 @@ def jump_setup(binary, d, *, strict=False):
 
 
 def timeout_stall(binary, d, keys):
-    """The first card.slow stall on the book that runs the last of `keys` out
-    of time and leaves the keys before it alone."""
-    for after in range(1, 64):
-        stall = {'card.slow': '/Books/', 'card.after_refresh': str(after)}
-        if int(ACTION_TOTAL.findall(run(binary, d, keys, stall))[-1]) >= BUDGET_US:
-            before = keys[:-1]
-            assert diag_of(run(binary, d, before, stall)) == diag_of(run(binary, d, before)), \
-                f'the stall at {after} fired before the last press'
-            return stall
-    raise AssertionError(f'no stall runs {keys} out of time')
+    """The card.slow stall on the first book read the last of `keys` does,
+    which runs that action out of time."""
+    stall = {'card.slow': '/Books/', 'card.after_press': str(len(keys))}
+    assert int(ACTION_TOTAL.findall(run(binary, d, keys, stall))[-1]) >= BUDGET_US, f'{keys} did not run out of time'
+    return stall
 
 
 def stalls(directory):
@@ -348,6 +343,24 @@ def exit_during_slow_jump_saves_page(binary):
                 got = reopened(binary, d)
                 if list(got) != [book, *page]:
                     return f'{name} {what}: a cold boot restored {got} instead of the shown page {[book, *page]}'
+
+
+def power_timeout_sleeps(binary):
+    """A Power press whose own work runs out of time still sleeps with the
+    shown page saved: it doesn't reopen the book (#199)."""
+    with tempfile.TemporaryDirectory(prefix='newt-power-timeout-') as td:
+        d = Path(td)
+        book, saved, page, to_row, _ = jump_setup(binary, d)
+        keys = to_row[:2]
+        opens = len(ROUTE_FLAGS.findall(run(binary, d, keys)))
+        log = run(binary, d, keys + (POWER,))
+        exit_kind = (d / 'exit.txt').read_text().strip()
+        if exit_kind != 'sleep' or len(ROUTE_FLAGS.findall(log)) != opens:
+            return (f'a timed-out Power press ended {exit_kind!r} and opened the book '
+                    f'{len(ROUTE_FLAGS.findall(log)) - opens} more times')
+        got = reopened(binary, d)
+        if list(got) != [book, *page]:
+            return f'a timed-out Power press: a cold boot restored {got} instead of the shown page {[book, *page]}'
 
 
 def double_timeout_goes_home(binary):
@@ -493,6 +506,39 @@ BACK_REOPENS = (
     '                && ui.app.screen == Screen::EpubReading && events.control.snapshot(millis()).reason & 1 == 0;',
     'let reopen = self.closed_exit != ClosedExit::None;',
 )
+# Power's own work reads no card in the preview, so this stands in for a stall
+# there: it runs the action out of time.
+POWER_TIMES_OUT = (
+    'reader_image_action.rs',
+    'match self.operate_action_image(home, ui, logical, events, action, cache_first) {',
+    'let result = self.operate_action_image(home, ui, logical, events, action, cache_first);\n'
+    '            if action == Action::Sleep { events.control.cancelled_at(millis().wrapping_add(20_001)); }\n'
+    '            match result {',
+)
+# #199: an action that left the reader's screen reopens the book too.
+SLEEP_REOPENS = (
+    'reader_image_action.rs',
+    '                && ui.app.screen == Screen::EpubReading && events',
+    '                && events',
+)
+# #199: a reopen that fails leaves the reader's screen open.
+FAILED_REOPEN_STAYS = (
+    'reader_image_action.rs',
+    '        } else {\n            ui.app.screen = Screen::Home;\n            ui.app.selected = 0;\n        }\n        self.publish_notice_image(ui);\n        true',
+    '        }\n        self.publish_notice_image(ui);\n        true',
+)
+# #199: choosing the same book in Books drops its kept page too.
+SAME_BOOK_DROPS = (
+    'reader_image_work.rs',
+    'if !selected || *self.selection.digest() != previous_identity.digest { self.recovery = None; }',
+    'self.recovery = None;',
+)
+# #199: opening another book keeps the kept page.
+OTHER_BOOK_KEEPS = (
+    'reader_image_work.rs',
+    'if !selected || *self.selection.digest() != previous_identity.digest { self.recovery = None; }',
+    '',
+)
 # #199: a reopen that fails tries once more.
 REOPEN_RETRIES = (
     'reader_image_action.rs',
@@ -505,13 +551,6 @@ TIMEOUT_LOCKS_BOOKS = (
     'reader_image_action.rs',
     'if !kept && let Some(pending) = self.recovery.as_mut() { pending.locks_books = false; }',
     'let _ = kept;',
-)
-# The open's whole-book check trusts a source whose digest isn't the selected
-# book's. The changed file keeps its size and times, so the open admits it first.
-OPEN_SKIPS_IDENTITY = (
-    'reader_verification.rs',
-    'else if actual == *expected {',
-    'else if true || actual == *expected {',
 )
 
 
@@ -535,6 +574,7 @@ def main():
     check(strict_timed_out_jump_reopens_page, rust_preview.control([SEAL_FAILS], optimize=False))
     check(queued_selects_land_on_reopened_page, binary)
     check(exit_during_slow_jump_saves_page, binary)
+    check(power_timeout_sleeps, rust_preview.control([POWER_TIMES_OUT], optimize=False))
     check(double_timeout_goes_home, binary)
     check(changed_book_after_timeout_is_stale, binary)
     if not negative_controls(__file__):
@@ -554,8 +594,11 @@ def main():
         (queued_selects_land_on_reopened_page, [NO_REOPEN], 'queued-selects-no-reopen'),
         (exit_during_slow_jump_saves_page, [BACK_REOPENS], 'back-reopens'),
         (double_timeout_goes_home, [REOPEN_RETRIES], 'reopen-retries'),
+        (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_REOPENS], 'sleep-reopens'),
+        (double_timeout_goes_home, [SAME_BOOK_DROPS], 'same-book-drops'),
+        (double_timeout_goes_home, [OTHER_BOOK_KEEPS], 'other-book-keeps'),
         (double_timeout_goes_home, [TIMEOUT_LOCKS_BOOKS], 'timeout-locks-books'),
-        (changed_book_after_timeout_is_stale, [OPEN_SKIPS_IDENTITY], 'open-skips-identity'),
+        (changed_book_after_timeout_is_stale, [FAILED_REOPEN_STAYS], 'failed-reopen-stays'),
     ):
         problem = case(rust_preview.control(edits, optimize=False))
         if not problem:
