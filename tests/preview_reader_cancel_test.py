@@ -223,7 +223,9 @@ def jump_setup(binary, d):
     jump = load + (RIGHT, CONFIRM)
     shown = diag_of(run(binary, d, load[:2]))
     page = [shown['actual_spine'], shown['actual_character']]
-    clean = diag_of(run(binary, d, jump))
+    log = run(binary, d, jump)
+    clean = diag_of(log)
+    assert (screen_of(log), clean.get('reader_open'), clean.get('current_book')) == (READER, '1', book), (screen_of(log), clean)
     target = [clean['actual_spine'], clean['actual_character']]
     # Otherwise a jump that saved its target, or a lost turn, would pass.
     assert len({tuple(saved), tuple(page), tuple(target)}) == 3, (saved, page, target)
@@ -317,6 +319,28 @@ def presses_before_home_do_nothing(binary):
                         return f'Power {when} woke to {problem}'
                 elif screen_of(log) != HOME:
                     return f'Power {when} woke to screen {screen_of(log)}, not Home'
+
+
+def presses_after_home_act(binary):
+    """A press made once Home is on the panel acts as after an ordinary Back,
+    while Home's first card work still reads. A stale press does none of it."""
+    with tempfile.TemporaryDirectory(prefix='newt-fresh-press-') as td:
+        d = Path(td)
+        book, saved, page, load, keys, record = jump_setup(binary, d)
+        stall = timeout_stall(binary, d, keys)
+        back = load[:2] + (BACK,)
+        # The first metadata read comes after Home's paint.
+        later = {'card.back': '/Cache/Meta/'}
+        for name, buttons in (('Select', (CONFIRM,)), ('Back', (BACK,)), ('Next and Select', (RIGHT, CONFIRM))):
+            press = {'card.button': ','.join(map(str, buttons))}
+            log = run(binary, d, back, {**later, **press, 'card.after_press': str(len(back))})
+            want = (screen_of(log), diag_of(log).get('reader_open'), diag_of(log).get('current_book'))
+            assert want[0] not in (HOME, None), f'{name} after an ordinary Back stayed Home'
+            for what, queued in (('', ()), (' with Select queued before it', (QUEUED, CONFIRM))):
+                log = run(binary, d, keys + queued, {**stall, **later, **press})
+                got = (screen_of(log), diag_of(log).get('reader_open'), diag_of(log).get('current_book'))
+                if got != want:
+                    return f'{name} on the Home a timed-out jump shows{what} gave {got}, not {want}'
 
 
 def power_timeout_sleeps(binary):
@@ -471,13 +495,13 @@ PENDING_DROPPED = (
 # #199: a press made before Home shows acts on it.
 STALE_PRESS_ACTS = (
     'app_runtime/run_loop.rs',
-    'if ui.home_unseen && action != Action::Sleep {',
+    'if stale {',
     'if false {',
 )
 # #199: Power made before Home shows does nothing.
 STALE_POWER_IGNORED = (
     'app_runtime/run_loop.rs',
-    'if ui.home_unseen && action != Action::Sleep {',
+    'if stale {',
     'if ui.home_unseen {',
 )
 # #199: presses made during Home's refresh act.
@@ -491,6 +515,18 @@ NEVER_CLEARED = (
     'app_runtime/run_loop.rs',
     'if home_painted { ui.home_unseen = false; }',
     'let _ = home_painted;',
+)
+# #199: Home's idle card work runs before the stale presses are dropped.
+IDLE_BEFORE_DRAIN = (
+    'app_runtime/run_loop.rs',
+    '        if ui.home_unseen { continue; }\n',
+    '',
+)
+# #199: a stale press does the card work a press on Home waits for.
+STALE_PRESS_WORKS = (
+    'app_runtime/run_loop.rs',
+    '                    if !stale { reader.work(home, ui, Work::None, logical, events); }\n                    ui.begin_press',
+    '                    reader.work(home, ui, Work::None, logical, events);\n                    ui.begin_press',
 )
 
 
@@ -513,6 +549,7 @@ def main():
     check(timed_out_action_goes_home, binary)
     check(timed_out_action_goes_home, strict)
     check(presses_before_home_do_nothing, binary)
+    check(presses_after_home_act, binary)
     check(unsaved_page_is_dropped, binary)
     check(power_timeout_sleeps, rust_preview.control([POWER_TIMES_OUT], optimize=False))
     if not negative_controls(__file__):
@@ -534,6 +571,8 @@ def main():
         (presses_before_home_do_nothing, [STALE_PRESS_ACTS], 'stale-press-acts'),
         (presses_before_home_do_nothing, [STALE_POWER_IGNORED], 'stale-power-ignored'),
         (presses_before_home_do_nothing, [CLEARED_BEFORE_PAINT], 'cleared-before-paint'),
+        (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
+        (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
         (timed_out_action_goes_home, [NEVER_CLEARED], 'never-cleared'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
         (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),

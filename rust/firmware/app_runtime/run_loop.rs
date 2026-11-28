@@ -124,6 +124,9 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 QueueItem::Physical(event) => event.queue_code(),
                 QueueItem::Synthetic { button, .. } => *button,
             };
+            // A stale press does no work of its own: a slow card would let
+            // later presses join this drain.
+            let stale = ui.home_unseen && button != input::Button::Power as u8;
             #[cfg(feature = "dev-usb")]
             let physical = matches!(&item, QueueItem::Physical(_));
             #[cfg(feature = "dev-usb")]
@@ -134,7 +137,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                     ui.bridge.physical_input();
                     // Publish Back's pending metadata before accepting a press
                     // queued behind it. Work::None performs no navigation.
-                    reader.work(home, ui, Work::None, logical, events);
+                    if !stale { reader.work(home, ui, Work::None, logical, events); }
                     ui.begin_press(reader);
                     match events.control.consume_physical(event, input_screen(ui.app.screen)) {
                         Consumption::Action(action) => Some(action),
@@ -158,7 +161,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                         });
                         if !accepted || !acknowledge(home, ui, reader, logical, events, ticket)? { continue; }
                         synthetic_consumed = true;
-                        reader.work(home, ui, Work::None, logical, events);
+                        if !stale { reader.work(home, ui, Work::None, logical, events); }
                         ui.begin_press(reader);
                         if button == dev_usb::PURGE_CACHE_BUTTON {
                             changed |= reader.purge_cache(home, ui);
@@ -183,7 +186,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             events.action.begin();
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
-            let dispatched = if ui.home_unseen && action != Action::Sleep {
+            let dispatched = if stale {
                 Dispatch { changed: false, work: Work::None }
             } else { ui.dispatch(home, reader, logical, action, events)? };
             let work_changed = match dispatched.work {
@@ -238,6 +241,8 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 ui.bridge.render_returned(ui.displayed.generation, ui.displayed.generation != generation_before);
             }
         });
+        // Home was just painted: drop the stale presses before any idle card work.
+        if ui.home_unseen { continue; }
         if !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);
         if repaint && !continues_reopen(ui, reader) {
