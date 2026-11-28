@@ -127,8 +127,20 @@ CRATE_CONTROLS = (
      'a timed-out Contents notice paints without reading the book'),
     # The Select that loads a timed-out Contents list also opens a row of it.
     ('timeout-select-opens-row', 'reader-ui/src/lifecycle.rs',
-     'if action == Action::Activate {', 'if false && action == Action::Activate {',
+     'if ui.chapters_unshown && ui.panel', 'if false && ui.chapters_unshown && ui.panel',
      'the Select that loads a timed-out Contents list only shows it'),
+    # Only that first Select is held: one queued behind it opens a row unseen.
+    ('queued-select-opens-row', 'reader-ui/src/lifecycle.rs',
+     'if ui.chapters_unshown && ui.panel', 'if core::mem::take(&mut ui.chapters_unshown) && ui.panel',
+     'a Select queued behind the one that loaded a timed-out Contents list opens no row'),
+    # The paint that draws a recovered list leaves it unshown.
+    ('list-paint-keeps-unshown', 'reader-ui/src/compose.rs',
+     'ui.chapters_unshown = false;', '',
+     'the paint that draws the recovered list marks it shown'),
+    # A failed checkpoint reload closes the source, as a press's reload does.
+    ('checkpoint-reload-closes', 'reader-ui/src/physical_source.rs',
+     'if !reloaded { self.mode = ReaderSourceMode::MustReload(recovery); }', '',
+     'a changed receipt after a cancel gives Stale and closes the reader'),
 )
 
 

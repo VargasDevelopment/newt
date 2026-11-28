@@ -21,6 +21,10 @@ impl ReaderSource<'_> {
     }
 }
 impl ReaderSourceState {
+    /// A cancel closed the source and nothing has reloaded it yet (#199).
+    pub fn closed_by_cancel(&self) -> bool {
+        matches!(self.mode, ReaderSourceMode::MustReload(_))
+    }
     /// Relend the original source, receipt, hash contexts and scratch. No
     /// reset, import, source probe or replacement authority runs on this path.
     pub fn lend<'op>(self, ports: RevisionPorts<'op>)

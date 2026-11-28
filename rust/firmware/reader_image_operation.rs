@@ -249,9 +249,9 @@ impl Runtime {
                 session::with_source_lent(state, RevisionPorts { source: Some(source), store: &mut receipt,
                     whole: &mut whole, block: Some(&mut block), scratch }, action_storage, |revision| {
                     // A timed-out Contents notice paints without reloading the
-                    // receipt a cancel closed. Work that is neither a press nor
-                    // a paint reloads it here, as the exit does, so it can save (#199).
-                    if matches!(step, Some(BookStep::Idle { .. } | BookStep::Save
+                    // receipt a cancel closed. A press's save reloads it here, as
+                    // the exit does; idle work did at its due checkpoint (#199).
+                    if matches!(step, Some(BookStep::Save
                         | BookStep::ReflowCheckpoint { .. } | BookStep::MarkFinished(_))) {
                         revision.reload_closed(digest);
                     }

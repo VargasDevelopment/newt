@@ -151,6 +151,15 @@ impl<'a> ReaderSource<'a> {
             ReaderSourceMode::Closed => self.reload_as(Recovery::Receipt, expected).is_ok(),
         }
     }
+    /// A due idle checkpoint's reload of a source a cancel closed. Any failure
+    /// leaves it closed by the cancel, so only the next due checkpoint or a
+    /// press tries again, and only a press acts on a changed book (#199).
+    pub fn reload_for_checkpoint(&mut self) -> bool {
+        let ReaderSourceMode::MustReload(recovery) = self.mode else { return self.digest().is_some(); };
+        let reloaded = self.reload_as(recovery, self.digest).is_ok();
+        if !reloaded { self.mode = ReaderSourceMode::MustReload(recovery); }
+        reloaded
+    }
     /// The one reload for both kinds of source. Either way the whole check
     /// runs again under `expected`, so a changed book can't reload. A failure
     /// that a new cancel caused leaves the mode as it was; any other closes.

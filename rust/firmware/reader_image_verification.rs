@@ -95,6 +95,40 @@ impl Runtime {
         }
     }
 
+    /// The one way idle work reads a book after a cancel closed its source.
+    /// Until a checkpoint is due it touches nothing. The due checkpoint
+    /// reloads first, under its own 20 s budget, and any input stops it. A
+    /// failure writes nothing, and the next due checkpoint or a press tries
+    /// again (#199). True when idle work may go on.
+    pub(super) fn reload_for_due_checkpoint(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>,
+        due: bool,
+    ) -> bool {
+        let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut()) else { return true; };
+        if !session.source.as_ref().is_some_and(|state| state.closed_by_cancel()) { return true; }
+        if !due { return false; }
+        let clock = home.bus.board.monotonic_clock();
+        let began = clock.millis();
+        let duty = ReaderDuty::new(events.control, &self.cadence, &clock, None, events.action);
+        let yielded = || duty.yield_now();
+        let reloaded = home.with_reader_io(|scope| {
+            let allowed = || !events.queue.pending()
+                && clock.millis().wrapping_sub(began) < newt_input_policy::OPEN_BUDGET_MS
+                && {
+                    #[cfg(feature = "dev-usb")]
+                    { scope.bus.log.available() == 0 }
+                    #[cfg(not(feature = "dev-usb"))]
+                    { true }
+                };
+            let mut source_native = scope.card.port(scope.io);
+            let mut receipt_native = scope.card.port(scope.io);
+            session.reload_for_checkpoint(source, &mut source_native, &mut receipt_native,
+                &Cancel(&allowed), &yielded, millis)
+        }) == Ok(true);
+        // Input tried no storage, so it keeps the checkpoint's deadline.
+        if !reloaded && !events.queue.pending() { self.last_progress.set(millis()); }
+        reloaded
+    }
+
     fn verify_source_pass(&mut self, home: &mut Home<'_>, logical: &Frame,
         events: &Events<'_, '_>, idle: bool, queue_turns: bool, sleeping: bool,
     ) {

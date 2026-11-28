@@ -474,15 +474,17 @@ int32_t newt_nvs_visit(uint8_t (*visit)(void *, const char *, const char *, uint
 /* ---- the card: native_io.c's POSIX calls, relocated, plus these hooks ---- */
 static char descriptors[256][4096];
 static int cover_heap_dropped;
-/* "card.trace=TEXT": each file open, close or folder listing of a card path
- * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
- * "list PATH" to card-trace.txt, so a test can see which card work a boot did. */
+/* "card.trace=TEXT": each file open, read, close or folder listing of a card
+ * path holding TEXT appends "open PATH", "read PATH", "close PATH" (or
+ * "close-refused PATH"), "list PATH" or, for a card.slow stall, "stall PATH",
+ * then " at=MS" (fake time), to card-trace.txt, so a test can see which card
+ * work a boot did and when. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
     FILE *file = fopen(preview_path("card-trace.txt"), "a");
     if (!file) return;
-    fprintf(file, "%s %s\n", operation, path);
+    fprintf(file, "%s %s at=%u\n", operation, path, nb_millis());
     fclose(file);
 }
 void preview_io_list(const char *path) { trace_card("list", path); }
@@ -572,9 +574,18 @@ static int open_fault(const char *path) {
  * once refreshes >= "card.after_refresh", as a hand would while that work
  * still reads, on any boot.
  * "card.slow=TEXT": stalls that read past the 20 s work budget instead, at
- * the first "card.slow.count" such reads (default 1). */
-static int card_back_used, card_slow_used;
-static void card_back(const char *path) {
+ * the first "card.slow.count" such reads (default 1).
+ * "card.back.stall=1": the press's open file then stalls its next read too,
+ * as a slow card would under work that kept reading after the press. */
+static int card_back_used, card_slow_used, card_back_fd = -1;
+static void card_back(int fd) {
+    const char *path = descriptors[fd];
+    if (fd == card_back_fd) {
+        card_back_fd = -1;
+        trace_card("stall", path);
+        preview_advance(20001);
+        return;
+    }
     const char *text = preview_conf("card.back");
     const char *slow = preview_conf("card.slow");
     const char *after = preview_conf("card.after_refresh");
@@ -582,12 +593,15 @@ static void card_back(const char *path) {
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (card_slow_used < (count && *count ? atoi(count) : 1) && slow && *slow && strstr(path, slow)) {
         ++card_slow_used;
+        trace_card("stall", path);
         preview_advance(20001);
         return;
     }
     if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
     const char *button = preview_conf("card.button");
+    const char *stall = preview_conf("card.back.stall");
     card_back_used = 1;
+    if (stall && strcmp(stall, "1") == 0) card_back_fd = fd;
     if (!button || !*button) { press(0); return; }
     for (char *end; *button; button = *end == ',' ? end + 1 : end) {
         const long code = strtol(button, &end, 10);
@@ -599,7 +613,10 @@ static void card_back(const char *path) {
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
-    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) card_back(descriptors[fd]);
+    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
+        trace_card("read", descriptors[fd]);
+        card_back(fd);
+    }
     char what[4200];
     snprintf(what, sizeof what, "%s:%s", operation, fd >= 0 && fd < 256 ? descriptors[fd] : "");
     return preview_store_fault_at(what, script_next);
@@ -611,6 +628,7 @@ int preview_io_close(int32_t fd) {
     char what[4200];
     snprintf(what, sizeof what, "card-close:%s", fd >= 0 && fd < 256 ? descriptors[fd] : "");
     const int refused = preview_store_fault_at(what, script_next) == 1;
+    if (fd == card_back_fd) card_back_fd = -1;
     if (fd >= 0 && fd < 256) {
         trace_card(refused ? "close-refused" : "close", descriptors[fd]);
         descriptors[fd][0] = 0;

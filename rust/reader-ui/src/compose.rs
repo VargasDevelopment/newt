@@ -38,6 +38,7 @@ pub(crate) fn prepare_reader_ui_paint_with(
     let menu = load.then(|| crate::lifecycle::prepare_menu(op, owner, ui, ui.selected));
     if menu.is_some_and(|result| result.valid) {
         ui.selected = op.menu().info().focus;
+        ui.chapters_unshown = false;
     }
     let page = if timed_out {
         PagePaint::Memory

@@ -50,24 +50,43 @@ impl Session {
         work: impl FnOnce(&mut dyn newt_core::zip_window::source::BookSource,
             &mut ReaderVerification<MbedHasher>) -> R,
     ) -> Result<R, newt_reader_ui::Interrupted> {
-        let interrupted = || if cancel.cancelled() { newt_reader_ui::Interrupted::Cancelled }
-            else { newt_reader_ui::Interrupted::Changed };
+        let checked = self.with_reader_source(selected, source_native, receipt_native, cancel, yielded, now,
+            |revision, verification| revision.with_checked_source(|raw, digest|
+                (digest == expected).then(|| work(raw, verification))));
+        match checked {
+            Some(Ok(Some(done))) => Ok(done),
+            Some(Err(gate)) => Err(gate),
+            _ if cancel.cancelled() => Err(newt_reader_ui::Interrupted::Cancelled),
+            _ => Err(newt_reader_ui::Interrupted::Changed),
+        }
+    }
+
+    /// A due idle checkpoint's reload of the source a cancel closed, under
+    /// the caller's cancel. True once the source reads again (#199).
+    pub(super) fn reload_for_checkpoint<N: Native>(&mut self,
+        selected: &mut super::selected::SelectedSource, source_native: &mut N,
+        receipt_native: &mut N, cancel: &dyn Authority, yielded: &dyn Fn(), now: fn() -> u32,
+    ) -> bool {
+        self.with_reader_source(selected, source_native, receipt_native, cancel, yielded, now,
+            |revision, _| revision.reload_for_checkpoint()) == Some(true)
+    }
+
+    /// The reader source over its receipt and the selected descriptor, for
+    /// one short operation under `cancel`. None when the loan failed.
+    fn with_reader_source<N: Native, R>(&mut self,
+        selected: &mut super::selected::SelectedSource, source_native: &mut N,
+        receipt_native: &mut N, cancel: &dyn Authority, yielded: &dyn Fn(), now: fn() -> u32,
+        work: impl FnOnce(&mut newt_reader_ui::ReaderSource<'_>, &mut ReaderVerification<MbedHasher>) -> R,
+    ) -> Option<R> {
         let Self { route, receipt, whole, block, scratch, source, verification, .. } = self;
         let route = route.lend(cancel, now);
-        let mut receipt = crate::sd_revision::SdRevisionStorage::lend(receipt, receipt_native, &route)
-            .map_err(|_| interrupted())?;
+        let mut receipt = crate::sd_revision::SdRevisionStorage::lend(receipt, receipt_native, &route).ok()?;
         let mut whole = whole.borrow_with_yield(yielded);
         let mut block = block.borrow_with_yield(yielded);
-        let checked = selected.with_source(source_native, Some(cancel), |raw|
+        selected.with_source(source_native, Some(cancel), |raw|
             with_source(source, RevisionPorts { source: Some(raw), store: &mut receipt,
                 whole: &mut whole, block: Some(&mut block), scratch },
-                |revision| revision.with_checked_source(|raw, digest|
-                    (digest == expected).then(|| work(raw, verification)))));
-        match checked {
-            Ok(Ok(Ok(Some(done)))) => Ok(done),
-            Ok(Ok(Err(gate))) => Err(gate),
-            _ => Err(interrupted()),
-        }
+                |revision| work(revision, verification))).ok()?.ok()
     }
 
     /// Allocate at frozen new(nothrow) ReaderRevisionSession, before either

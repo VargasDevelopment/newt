@@ -572,6 +572,16 @@ pub fn check() {
             assert!(ui.panel == ReaderPanel::Chapters && ui.notice == ReaderUiNotice::None
                 && reader.chapter_menu().info().valid && reader.info() == page2,
                 "the Select that loads a timed-out Contents list only shows it");
+            // A Select queued behind it, before the list's paint, opens no row
+            // either. The paint that draws the list lets the next one (#199).
+            let handled = owner.handle_ui_physical(
+                &mut reader, &mut source, &mut ui, settings, Action::Activate, 1_960, &mut ports,
+            );
+            let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 1_960, &mut ports);
+            assert!(ui.panel == ReaderPanel::Chapters && reader.info() == page2,
+                "a Select queued behind the one that loaded a timed-out Contents list opens no row");
+            let _ = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 1_970);
+            assert!(!ui.chapters_unshown, "the paint that draws the recovered list marks it shown");
             // Cancel mid-jump, after the first reads set deferred_fresh.
             jump_to_middle!(owner, reader, source, ui, settings, ports, 2_000, { cancel_after.set(2); });
             assert!(cancel_flag.get(), "mid-jump cancel must fire");
@@ -796,6 +806,14 @@ pub fn check() {
             assert!(ui.panel == ReaderPanel::Chapters && ui.notice == ReaderUiNotice::None
                 && reader.chapter_menu().info().valid && reader.info() == shown,
                 "the Select that loads a timed-out Contents list only shows it");
+            let handled = owner.handle_ui_physical(
+                &mut reader, &mut source, &mut ui, settings, Action::Activate, 5_030, &mut ports,
+            );
+            let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 5_030, &mut ports);
+            assert!(ui.panel == ReaderPanel::Chapters && reader.info() == shown,
+                "a Select queued behind the one that loaded a timed-out Contents list opens no row");
+            let _ = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_040);
+            assert!(!ui.chapters_unshown, "the paint that draws the recovered list marks it shown");
             ui.panel = ReaderPanel::Page;
             ui.notice = ReaderUiNotice::None;
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_050);
@@ -930,6 +948,10 @@ pub fn check() {
                     bytes[0] ^= 0xff;
                 }
             }
+            // A due idle checkpoint can't reload the changed receipt. The source
+            // stays closed by the cancel, so the next press decides (#199).
+            assert!(!source.reload_for_checkpoint(), "a checkpoint reload of a changed receipt fails");
+            assert_eq!(source.digest(), None, "a failed checkpoint reload leaves the source closed");
             ui.panel = ReaderPanel::Page;
             ui.notice = ReaderUiNotice::None;
             let handled = owner.handle_ui_physical(&mut reader, &mut source, &mut ui, settings, Action::Next, 6_200, &mut ports);

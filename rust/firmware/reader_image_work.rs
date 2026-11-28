@@ -234,11 +234,12 @@ impl Runtime {
             self.publish_notice_image(ui);
             return before != (ui.info.storage(), ui.info.page_save_unconfirmed());
         }
+        let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
+        if !self.reload_for_due_checkpoint(home, events, due) { return false; }
         if self.session.as_ref().is_some_and(|session| session.verification.state()
             == crate::reader_verification::Verification::Pending) {
             return self.verify_idle_image(home, ui, logical, events, delay);
         }
-        let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
         let mut admitted = false;
         if due {
             let mut deferred = false;

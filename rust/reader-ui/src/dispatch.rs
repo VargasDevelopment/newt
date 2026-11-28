@@ -73,6 +73,9 @@ pub struct ReaderUiState {
     pub preferences_writable: bool,
     pub notice: ReaderUiNotice,
     pub finish: ReaderFinishRow,
+    /// Contents holds a list a press loaded after a timeout, and no paint has
+    /// drawn it yet. Select opens no row the reader never saw (#199).
+    pub chapters_unshown: bool,
 }
 impl Default for ReaderUiState {
     fn default() -> Self {
@@ -83,6 +86,7 @@ impl Default for ReaderUiState {
             preferences_writable: true,
             notice: ReaderUiNotice::None,
             finish: ReaderFinishRow::Hidden,
+            chapters_unshown: false,
         }
     }
 }
