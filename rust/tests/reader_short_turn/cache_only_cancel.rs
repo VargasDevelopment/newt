@@ -130,6 +130,51 @@ macro_rules! compose {
     };
 }
 
+/// The paint that would draw a Contents list a press recovered, cancelled at
+/// each route query in turn. None publishes a frame, so a Select after each
+/// opens no row. Nor does a paint that composed the list but never reached
+/// the display (#199). Firmware marks the list shown only once a frame
+/// showing it is published, which the last paint stands in for.
+macro_rules! cancelled_list_paints_keep_unshown {
+    ($owner:ident, $reader:ident, $source:ident, $ui:ident, $settings:ident, $ports:ident,
+     $route_cancel:ident, $route_queries:ident, $shown:expr, $at:expr) => {{
+        let at: u32 = $at;
+        let mut landed = 0;
+        for n in 1.. {
+            $route_queries.set(n);
+            let painted = $ports.paint_ui(&mut $reader, &mut $source, &mut $owner, &mut $ui, at);
+            if !$route_cancel.replace(false) {
+                $route_queries.set(0);
+                assert!(painted.ready() && $reader.info() == $shown, "the recovered list paints ({n})");
+                break;
+            }
+            landed += 1;
+            assert_eq!(compose!($ports, $reader, $owner, $ui, $settings, painted), Ok(Composed::Cancelled),
+                "a cancelled list paint composes nothing ({n})");
+            select_keeps_page!($owner, $reader, $source, $ui, $settings, $ports, $shown, at,
+                "a Select after an unpublished list paint opens no row (cancelled at query {n})");
+        }
+        assert!(landed > 0, "the route cancel must land inside the list paints");
+        let painted = $ports.paint_ui(&mut $reader, &mut $source, &mut $owner, &mut $ui, at);
+        assert_eq!(compose!($ports, $reader, $owner, $ui, $settings, painted), Ok(Composed::Drawn));
+        assert!($ui.chapters_unshown, "a composed paint is not yet on the display");
+        select_keeps_page!($owner, $reader, $source, $ui, $settings, $ports, $shown, at,
+            "a Select after an unpublished list paint opens no row (composed, never published)");
+        $ui.shown();
+    }};
+}
+
+macro_rules! select_keeps_page {
+    ($owner:ident, $reader:ident, $source:ident, $ui:ident, $settings:ident, $ports:ident,
+     $shown:expr, $at:expr, $($message:tt)+) => {{
+        let handled = $owner.handle_ui_physical(
+            &mut $reader, &mut $source, &mut $ui, $settings, Action::Activate, $at, &mut $ports,
+        );
+        let _ = $owner.complete_ui_physical(&mut $reader, &mut $source, &mut $ui, handled, $at, &mut $ports);
+        assert!($ui.panel == ReaderPanel::Chapters && $reader.info() == $shown, $($message)+);
+    }};
+}
+
 /// Every book index file on the card, with its durable bytes.
 fn index_files(card: &card::Card) -> Vec<(String, Vec<u8>)> {
     card.0.borrow().model.files.iter().filter(|(path, _)| path.contains("/Index/"))
@@ -580,8 +625,59 @@ pub fn check() {
             let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 1_960, &mut ports);
             assert!(ui.panel == ReaderPanel::Chapters && reader.info() == page2,
                 "a Select queued behind the one that loaded a timed-out Contents list opens no row");
-            let _ = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 1_970);
-            assert!(!ui.chapters_unshown, "the paint that draws the recovered list marks it shown");
+            cancelled_list_paints_keep_unshown!(owner, reader, source, ui, settings, ports,
+                route_cancel, route_queries, page2, 1_970);
+            // 2n. A Contents list load cancelled at any route query keeps only a
+            //     list its final check confirmed. One cancelled at that check is
+            //     dropped, so the next Select loads it again and only shows it,
+            //     rather than open the row the sentinel focus clamps to (#199).
+            // Each load builds the list again rather than reuse the last one,
+            // so every load makes the same route queries.
+            let open_contents = |ui: &mut ReaderUiState, reader: &mut PhasedReader<'_, '_>| {
+                reader.discard_chapter_menu();
+                ui.panel = ReaderPanel::Menu;
+                ui.selected = 1;
+            };
+            // Route queries vary with what earlier loads left, so each dropped
+            // list gets its Select at once rather than in a replay.
+            let mut dropped = 0;
+            for n in 1.. {
+                if source.digest().is_none() { assert!(source.reload_closed(digest)); }
+                open_contents(&mut ui, &mut reader);
+                route_queries.set(n);
+                let handled = owner.handle_ui_physical(
+                    &mut reader, &mut source, &mut ui, settings, Action::Activate, 1_980, &mut ports,
+                );
+                let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 1_980, &mut ports);
+                route_queries.set(0);
+                if !route_cancel.replace(false) {
+                    assert!(ui.notice == ReaderUiNotice::None && reader.chapter_menu().info().valid,
+                        "a Contents list load the cancel missed builds the list ({n})");
+                    break;
+                }
+                // A cancel after the final check passed keeps the list it confirmed.
+                let kept = reader.chapter_menu().info().valid;
+                assert!(owner.state.status() == Status::Ok && reader.opened() && reader.info() == page2
+                    && ui.panel == ReaderPanel::Chapters && kept == (ui.notice == ReaderUiNotice::None),
+                    "a cancelled Contents list load keeps only a list its final check confirmed ({n})");
+                if kept { continue; }
+                dropped += 1;
+                // Worded as a timeout, the next Select loads the list and only shows it.
+                ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
+                let handled = owner.handle_ui_physical(
+                    &mut reader, &mut source, &mut ui, settings, Action::Activate, 1_990, &mut ports,
+                );
+                let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 1_990, &mut ports);
+                assert!(ui.panel == ReaderPanel::Chapters && reader.chapter_menu().info().valid && reader.info() == page2,
+                    "the Select after a cancelled list load loads the list and only shows it ({n})");
+                let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 1_995);
+                assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Drawn));
+                ui.shown();
+            }
+            assert!(dropped > 0, "the route cancel must land inside the list loads");
+            let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 1_995);
+            assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Drawn));
+            ui.shown();
             // Cancel mid-jump, after the first reads set deferred_fresh.
             jump_to_middle!(owner, reader, source, ui, settings, ports, 2_000, { cancel_after.set(2); });
             assert!(cancel_flag.get(), "mid-jump cancel must fire");
@@ -593,35 +689,74 @@ pub fn check() {
             assert_eq!(index_files(&card), index, "a cancelled fragment jump keeps the book index");
             assert_eq!(source.digest(), None, "a cancelled fragment jump closes the receipt");
 
-            // 2s. A second cancel refuses the repaint's reload. It latches nothing and
-            //     draws no ready frame; the receipt still waits for a reload.
+            // 2s. After a cancel a Page paint draws from memory: it reads nothing,
+            //     so a second stall can't block the next press, and the receipt
+            //     stays closed (#199). A press or a due checkpoint reloads it.
             ui.panel = ReaderPanel::Page;
             ui.notice = ReaderUiNotice::None;
+            reads.set(0);
             cancel_flag.set(true);
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_300);
             cancel_flag.set(false);
-            assert!(owner.state.status() == Status::Ok && reader.opened()
-                && reader.info() == page2 && source.digest().is_none(),
-                "a cancel during a repaint's reload latches nothing and keeps the reader");
-            assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Cancelled),
-                "a cancelled paint composes nothing");
+            assert!(painted.ready() && reads.get() == 0 && source.digest().is_none()
+                && owner.state.status() == Status::Ok && reader.info() == page2,
+                "a Page paint after a cancel draws from memory without reading the book");
+            assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Drawn));
 
-            // 2v. A repaint whose source still waits on verification reloads first, so
-            //     the check runs against the book's digest, not a closed source's.
+            // 2v. A pending-verification paint after a cancel draws from memory too:
+            //     it neither reloads nor runs the check against a closed source.
             let mut checked = None;
             {
                 let mut finish = |_: &mut dyn BookSource, expected: &Digest, _: &mut [u8], _: &dyn Fn() -> bool| {
                     checked = Some(*expected);
                     *expected == digest
                 };
-                // Another chapter, so the repaint must finish the check before it draws.
+                // Another chapter, so a paint from the book must finish the check before it draws.
                 let mut pending = source.with_verification_gate(page2.spine + 1, &mut finish, &|| true);
                 let painted = ports.paint_ui(&mut reader, &mut pending, &mut owner, &mut ui, 2_400);
                 assert!(painted.ready() && owner.state.opened() && reader.info() == page2,
-                    "a pending-verification repaint after a cancel reloads first and draws the page");
+                    "a pending-verification paint after a cancel draws from memory");
             }
+            assert_eq!((checked, source.digest()), (None, None),
+                "a paint after a cancel runs no check and reloads nothing");
+            // 2u. A press that runs no book action, Back on the menu, still
+            //     reloads the receipt first, so the paint after it draws from
+            //     the book and the pending check runs under the book's digest.
+            //     A cancel during that reload latches nothing and leaves it closed.
+            //     (Back on an empty Contents would load the list, which reloads too.)
+            let on_menu = |ui: &mut ReaderUiState| {
+                ui.panel = ReaderPanel::Menu;
+                ui.notice = ReaderUiNotice::None;
+            };
+            on_menu(&mut ui);
+            cancel_flag.set(true);
+            let handled = owner.handle_ui_physical(
+                &mut reader, &mut source, &mut ui, settings, Action::Back, 2_402, &mut ports,
+            );
+            let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 2_402, &mut ports);
+            cancel_flag.set(false);
+            assert!(owner.state.status() == Status::Ok && reader.opened() && reader.info() == page2
+                && source.digest().is_none(),
+                "a cancel during a press's reload latches nothing and keeps the reader");
+            on_menu(&mut ui);
+            {
+                let mut finish = |_: &mut dyn BookSource, expected: &Digest, _: &mut [u8], _: &dyn Fn() -> bool| {
+                    checked = Some(*expected);
+                    *expected == digest
+                };
+                let mut pending = source.with_verification_gate(page2.spine + 1, &mut finish, &|| true);
+                let handled = owner.handle_ui_physical(
+                    &mut reader, &mut pending, &mut ui, settings, Action::Back, 2_405, &mut ports,
+                );
+                let _ = owner.complete_ui_physical(&mut reader, &mut pending, &mut ui, handled, 2_405, &mut ports);
+                assert_eq!(ui.panel, ReaderPanel::Page);
+                let painted = ports.paint_ui(&mut reader, &mut pending, &mut owner, &mut ui, 2_408);
+                assert!(painted.ready() && owner.state.opened() && reader.info() == page2,
+                    "the paint after a press draws the page");
+            }
+            ui.shown();
+            assert_eq!(source.digest(), Some(digest), "a press that runs no book action reloads the receipt, pending verification too");
             assert_eq!(checked, Some(digest), "the pending check ran under the book's digest");
-            assert_eq!(source.digest(), Some(digest), "the repaint reloaded the receipt under its digest");
 
             // 2f. A cancel that refuses the repaint's own reads latches nothing either.
             cancel_flag.set(true);
@@ -646,10 +781,13 @@ pub fn check() {
             //     the route cancel one query later. A cancel inside the book
             //     index read leaves nothing that refuses the next paint's read
             //     of it, so the first paint the cancel misses draws Contents.
+            //     Each paint starts from a reloaded receipt, as after a press:
+            //     a paint never reloads one itself.
             let (mut landed, mut after_page) = (0, 0);
             for at in 1.. {
                 ui.panel = ReaderPanel::Chapters;
                 ui.notice = ReaderUiNotice::None;
+                if source.digest().is_none() { assert!(source.reload_closed(digest)); }
                 route_queries.set(at);
                 let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_420 + at);
                 if !route_cancel.replace(false) {
@@ -688,11 +826,18 @@ pub fn check() {
             assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Cancelled),
                 "a cancelled fallback paint never reports a ready frame");
 
-            // 2p. A repaint reloads the receipt and draws the same page.
+            // 2p. A repaint after that cancel draws from memory, where the plan is
+            //     gone: a blank page, read from nothing. A due checkpoint reloads
+            //     the receipt, and the paint it asks for draws the page.
+            reads.set(0);
+            let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_450);
+            assert!(painted.ready() && reads.get() == 0 && source.digest().is_none() && reader.info() == page2,
+                "a repaint after a cancel reads nothing until a press or checkpoint reloads");
+            assert!(source.reload_for_checkpoint(), "a due checkpoint reloads the receipt");
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 2_460);
             assert!(painted.ready() && owner.state.opened() && reader.info() == page2,
-                "a repaint after a cancel reloads the receipt and draws the page");
-            assert_eq!(source.digest(), Some(digest), "the repaint reloaded the receipt under its digest");
+                "the paint after a checkpoint reload draws the page");
+            assert_eq!(source.digest(), Some(digest), "the checkpoint reloaded the receipt under its digest");
             let composed = compose!(ports, reader, owner, ui, settings, painted);
             let native = ports.panel.with_frame(|frame| frame.to_vec()).unwrap();
             assert!(reader_book::take_frame(composed.ok(), &native, &mut logical)
@@ -792,11 +937,14 @@ pub fn check() {
             assert_eq!(source.digest(), None, "a jump cancelled at its final check leaves the receipt to reload");
             // As 2t and 2l, for a timed-out jump: the notice reads nothing, and
             // the Select that loads the list the jump left empty only shows it.
+            // Even once a due checkpoint reloaded the receipt, the notice paint
+            // loads no list: only a press does.
             ui.notice = ReaderUiNotice::ChapterJumpTimedOut;
+            assert!(source.reload_for_checkpoint(), "a due checkpoint reloads the receipt");
             reads.set(0);
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_010);
-            assert!(painted.ready() && reads.get() == 0 && source.digest().is_none() && reader.info() == shown,
-                "a timed-out Contents notice paints without reading the book");
+            assert!(painted.ready() && reads.get() == 0 && reader.info() == shown,
+                "a timed-out Contents notice paints without reading the book, after a checkpoint reload too");
             assert_eq!(compose!(ports, reader, owner, ui, settings, painted), Ok(Composed::Drawn));
             assert!(!reader.chapter_menu().info().valid, "the timed-out jump left no list");
             let handled = owner.handle_ui_physical(
@@ -812,14 +960,14 @@ pub fn check() {
             let _ = owner.complete_ui_physical(&mut reader, &mut source, &mut ui, handled, 5_030, &mut ports);
             assert!(ui.panel == ReaderPanel::Chapters && reader.info() == shown,
                 "a Select queued behind the one that loaded a timed-out Contents list opens no row");
-            let _ = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_040);
-            assert!(!ui.chapters_unshown, "the paint that draws the recovered list marks it shown");
+            cancelled_list_paints_keep_unshown!(owner, reader, source, ui, settings, ports,
+                route_cancel, route_queries, shown, 5_040);
             ui.panel = ReaderPanel::Page;
             ui.notice = ReaderUiNotice::None;
             let painted = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_050);
             assert!(painted.ready() && owner.state.opened() && reader.info() == shown,
                 "the repaint after a jump cancelled at its final check draws the shown page");
-            assert_eq!(source.digest(), Some(digest), "that repaint reloaded the receipt under its digest");
+            assert_eq!(source.digest(), Some(digest), "the press that loaded the list reloaded the receipt");
             // A cancelled repaint closes the receipt again, as the exit below expects.
             cancel_flag.set(true);
             let _ = ports.paint_ui(&mut reader, &mut source, &mut owner, &mut ui, 5_060);
@@ -994,7 +1142,7 @@ pub fn check() {
     check_strict_cancel();
 
     println!("PASS cache_only cold-miss/hit and cancelled live exit save/reload");
-    println!("PASS a cancelled Contents load or jump keeps the reader, its page and book index; the next repaint, turn, Contents and jump reload the receipt (or hash a strict fallback again) and run; a changed receipt after a cancel closes");
+    println!("PASS a cancelled Contents load or jump keeps the reader, its page and book index; paints draw from memory; the next press or due checkpoint reloads the receipt (or hashes a strict fallback again) and runs; a changed receipt after a cancel closes");
 }
 
 /// #199: the strict fallback opens when the receipt can't seal, so it has no

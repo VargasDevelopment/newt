@@ -6,6 +6,7 @@ use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, Book
 use newt_core::{app::Screen, frame::Frame, selection_authority::flag,
     save_notice::{ReaderIssue, ReadingCommitResult, ResumeIssue}};
 use newt_reader_ui::{ReaderPanel, ReaderUiNotice};
+use super::verification::CheckpointGate;
 
 /// A replacement must not consume the original pending checkpoint.
 const RECOVERY_PENDING: &[u8] = b"Position kept. Use Read on Home to resume.";
@@ -235,7 +236,14 @@ impl Runtime {
             return before != (ui.info.storage(), ui.info.page_save_unconfirmed());
         }
         let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
-        if !self.reload_for_due_checkpoint(home, events, due) { return false; }
+        match self.reload_for_due_checkpoint(home, events, due) {
+            CheckpointGate::Wait => return false,
+            // Paints drew from memory, where a page without its plan is blank:
+            // draw it from the book now. The checkpoint runs on the next pass.
+            // A timed-out Contents notice still draws from memory (#199).
+            CheckpointGate::Reloaded if self.reader_ui.notice != ReaderUiNotice::ChapterJumpTimedOut => return true,
+            CheckpointGate::Reloaded | CheckpointGate::Open => {}
+        }
         if self.session.as_ref().is_some_and(|session| session.verification.state()
             == crate::reader_verification::Verification::Pending) {
             return self.verify_idle_image(home, ui, logical, events, delay);

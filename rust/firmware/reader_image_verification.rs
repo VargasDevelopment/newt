@@ -13,6 +13,17 @@ use newt_reader_ui::ReaderUiNotice;
 struct Cancel<'a>(&'a dyn Fn() -> bool);
 impl Authority for Cancel<'_> { fn cancelled(&self) -> bool { !(self.0)() } }
 
+/// What idle work may do about a source a cancel closed (#199).
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum CheckpointGate {
+    /// No cancel holds the source closed.
+    Open,
+    /// The due checkpoint reloaded it. Paints drew from memory until now.
+    Reloaded,
+    /// It stays closed: touch nothing until the next due checkpoint or a press.
+    Wait,
+}
+
 impl Runtime {
     pub(super) fn finish_verification_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, queue_turns: bool,
@@ -99,13 +110,14 @@ impl Runtime {
     /// Until a checkpoint is due it touches nothing. The due checkpoint
     /// reloads first, under its own 20 s budget, and any input stops it. A
     /// failure writes nothing, and the next due checkpoint or a press tries
-    /// again (#199). True when idle work may go on.
+    /// again (#199).
     pub(super) fn reload_for_due_checkpoint(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>,
         due: bool,
-    ) -> bool {
-        let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut()) else { return true; };
-        if !session.source.as_ref().is_some_and(|state| state.closed_by_cancel()) { return true; }
-        if !due { return false; }
+    ) -> CheckpointGate {
+        let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut())
+            else { return CheckpointGate::Open; };
+        if !session.source.as_ref().is_some_and(|state| state.closed_by_cancel()) { return CheckpointGate::Open; }
+        if !due { return CheckpointGate::Wait; }
         let clock = home.bus.board.monotonic_clock();
         let began = clock.millis();
         let duty = ReaderDuty::new(events.control, &self.cadence, &clock, None, events.action);
@@ -126,7 +138,7 @@ impl Runtime {
         }) == Ok(true);
         // Input tried no storage, so it keeps the checkpoint's deadline.
         if !reloaded && !events.queue.pending() { self.last_progress.set(millis()); }
-        reloaded
+        if reloaded { CheckpointGate::Reloaded } else { CheckpointGate::Wait }
     }
 
     fn verify_source_pass(&mut self, home: &mut Home<'_>, logical: &Frame,

@@ -150,7 +150,7 @@ impl Runtime {
                     let context = &mut **context;
                     let session::Session { route, receipt, pages, whole, block, scratch,
                         source: state, .. } = context;
-                    let route = route.lend(&cancel, millis);
+                    let route = route.owner(&cancel, millis);
                     let mut receipt = SdRevisionStorage::lend(receipt, &mut receipt_native, &route)
                         .map_err(|_| Error::Io)?;
                     let mut pages = ReaderPages(ChapterCacheStorage::lend(pages,

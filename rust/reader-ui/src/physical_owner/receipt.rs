@@ -34,17 +34,17 @@ pub(super) fn finish_reader_action(reader: &mut PhasedReader<'_, '_>, source: &m
         // A cancel (Back or the time budget) refuses the final freshness read
         // and every read after it, so it says nothing about the book. Only
         // work that passed that read stands: an unchecked page publication is
-        // discarded, never kept and never read as Stale. A Contents load
-        // published no page, so it has none to roll back. The source closes
-        // and the next action or repaint reloads it (#199).
+        // discarded, never kept and never read as Stale. A Contents list is
+        // dropped the same way, so the next press loads and shows it. The
+        // source closes and only a press or a due checkpoint reloads it (#199).
         match work.result {
             Completion::Published | Completion::MenuPrepared if fresh => return work,
             Completion::Published => reader.discard_chapter_publication(shown.info, shown.had_page),
+            Completion::MenuPrepared => reader.discard_chapter_menu(),
             // Pending is only work that read nothing a cancel interrupted
             // (retry_after_loading), so it can safely retry.
             Completion::VerificationPending => return work,
-            Completion::MenuPrepared | Completion::Captured | Completion::Failed(_)
-                | Completion::Cancelled => {}
+            Completion::Captured | Completion::Failed(_) | Completion::Cancelled => {}
         }
         source.close_after_cancel();
         return PageWork::CANCELLED;

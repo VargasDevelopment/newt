@@ -73,9 +73,17 @@ pub struct ReaderUiState {
     pub preferences_writable: bool,
     pub notice: ReaderUiNotice,
     pub finish: ReaderFinishRow,
-    /// Contents holds a list a press loaded after a timeout, and no paint has
-    /// drawn it yet. Select opens no row the reader never saw (#199).
+    /// Contents holds a list a press loaded after a timeout, and no published
+    /// frame has shown it yet. Select opens no row the reader never saw (#199).
     pub chapters_unshown: bool,
+}
+impl ReaderUiState {
+    /// A frame composed from this state reached the display. Only then has the
+    /// reader seen it, never when a paint was prepared or composed: a cancelled
+    /// or failed paint leaves the last frame on screen (#199).
+    pub fn shown(&mut self) {
+        self.chapters_unshown = false;
+    }
 }
 impl Default for ReaderUiState {
     fn default() -> Self {

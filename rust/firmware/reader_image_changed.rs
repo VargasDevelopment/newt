@@ -34,7 +34,7 @@ fn discard_or_adopt_changed(home: &mut Home<'_>,
         }
         let closed = session.close(&mut native, &boot::NoCancel, millis);
         if !matches!(closed, Ok(true)) { return false; }
-        let route = session.route.lend(cancel, millis);
+        let route = session.route.owner(cancel, millis);
         let mut hints = ReaderSourceHintsState::new(&mut native, &route);
         if let Ok(mut record) = ReaderSourceHints::lend(&mut hints, &mut native, &route) { record.remove(); }
         let _ = hints.close(&mut native, &route);

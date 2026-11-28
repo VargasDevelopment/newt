@@ -117,6 +117,13 @@ impl ExternalOwner {
         now: u32,
         resources: &mut PhysicalOwner<'_, '_, '_, B, L, C>,
     ) -> ReaderUiResult {
+        // A press, under its own budget, is what reloads a source a cancel
+        // closed; a paint never does (#199). Another cancel leaves it closed,
+        // so the press runs without the book. A changed book closes the reader.
+        let reloaded = revision.with_physical_source(|mut source| resources.reload_source(reader, &mut source));
+        if let Err(work) = reloaded {
+            if let Ok(status) = work.settle() { self.state.note_failure(status); }
+        }
         let failure = self.chapter_failure().copied();
         handle_reader_ui_with(
             &mut PhysicalMenu {

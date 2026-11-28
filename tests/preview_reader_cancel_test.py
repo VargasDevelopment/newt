@@ -3,8 +3,8 @@
 
 - Back that cancels a live turn exits Home and saves the shown page to SD.
 - A stalled turn, with or without a session, still lets Back and Power exit and save.
-- With a session, a stalled cross-chapter turn keeps the shown page and the
-  next turn moves (#199, #228).
+- With a session, a stalled cross-chapter turn keeps the shown page, the
+  paint after it reads no receipt, and the next turn moves (#199, #228).
 - A turn into a short cached chapter shows no Loading screen.
 - A Contents jump that runs out of time keeps the reader open on its page,
   and Back then saves it, over a sealed receipt or the strict fallback (#199).
@@ -13,8 +13,8 @@
   cost another budget, close the reader or cost the book index. A Select that
   loads that list, or one queued behind it, only shows it (#199).
 - After such a timeout, idle work reloads the receipt only at a due
-  checkpoint. A failed reload writes and repaints nothing and waits for the
-  next one, and a press stops a reload at once (#199).
+  checkpoint. A failed reload writes no State record, repaints nothing and
+  waits for the next one, and a press stops a reload at once (#199).
 - Back during a slow Contents jump or a Contents list load goes Home and
   saves the shown page; the exit is the first to reload the source the
   cancel closed (#199).
@@ -49,6 +49,9 @@ STRICT_FALLBACK = 1 << 10  # ReaderOpenRoute::StrictFallback
 BUDGET_US = 20_000_000
 # Idle work's checkpoint period, in ms: a failed reload waits this long.
 CHECKPOINT_MS = 30_000
+# Idle work waits this long after a frame (reader_cover_idle SETTLE_MS); a
+# paint runs at once.
+SETTLE_MS = 2_000
 # Script codes: a minute with no press, and a press queued behind the last one.
 WAIT_MINUTE, QUEUED = 7, 8
 DIAG_FIELD = re.compile(r'(reader_open|actual_spine|actual_character|current_book)=(\d+)')
@@ -99,8 +102,9 @@ def cold_boot(directory, conf=None):
 def card_trace(directory):
     """[(operation, path, fake ms)] of the card work card.trace saw."""
     path = directory / 'card-trace.txt'
-    rows = (line.split(' ') for line in (path.read_text().splitlines() if path.exists() else ()))
-    return [(op, name, int(at.removeprefix('at='))) for op, name, at in rows]
+    rows = (line.split(' ', 1) for line in (path.read_text().splitlines() if path.exists() else ()))
+    # Book file names may hold spaces; the time is always last.
+    return [(op, name, int(at)) for op, (name, at) in ((op, rest.rsplit(' at=', 1)) for op, rest in rows)]
 
 
 def idle_reload_gaps(directory):
@@ -212,15 +216,24 @@ def stalled_turn_exits_and_saves(binary):
 def timed_out_turn_keeps_page(binary):
     """With a session, a cross-chapter turn that runs out of time keeps the
     reader on the shown page, and the next turn moves into the next chapter
-    (#199, #228)."""
+    (#199, #228). The paint after the timeout draws from memory: it reloads
+    no receipt, so only idle work's due checkpoint or a press reads the card
+    again, each under its own deadline (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-stall-turn-') as td:
         d = Path(td)
         seed(binary, d, 'healthy', 0)
         shown = diag_of(run(binary, d, TO_CHAPTER_END))
         stall = {'card.slow': '/Books/', 'card.after_refresh': first_refresh_after(binary, d, TO_CHAPTER_END)}
-        log = run(binary, d, TO_CHAPTER_END + (CROSS_CHAPTER_TURN,), stall)
+        log = run(binary, d, TO_CHAPTER_END + (CROSS_CHAPTER_TURN,), {**stall, 'card.trace': '/Newt/'})
         if int(ACTION_TOTAL.findall(log)[-1]) < BUDGET_US:
             return 'the stalled turn did not run out of time'
+        trace = card_trace(d)
+        stalled = min(at for op, _, at in trace if op == 'stall')
+        closed = min(at for op, path, at in trace if op == 'close' and path.endswith('.receipt') and at > stalled)
+        early = [at - closed for op, path, at in trace
+                 if op == 'open' and path.endswith('.receipt') and closed <= at < closed + SETTLE_MS]
+        if early:
+            return f'the paint after a timed-out turn reloaded the receipt {early[0]} ms after the cancel closed it'
         if screen_of(log) != READER or diag_of(log) != shown:
             return f'a timed-out turn left {screen_of(log)} {diag_of(log)} instead of the shown page {shown}'
         got = diag_of(run(binary, d, TO_CHAPTER_END + (CROSS_CHAPTER_TURN, CROSS_CHAPTER_TURN), stall))
@@ -424,11 +437,17 @@ def timed_out_contents_waits_for_press(binary):
                     return f'{what}: a cold boot restored {got}, so idle work did not save the shown page'
 
 
+def state_records(directory):
+    """Every durable State record on the card, by name, with its bytes."""
+    return {path.name: path.read_bytes() for path in sorted((directory / 'card/Newt/State').glob('*'))}
+
+
 def idle_reload_errors_wait_for_checkpoint(binary):
     """After a Contents load or jump runs out of time, a receipt that can't be
     read fails each idle reload. Each failure writes nothing and repaints
-    nothing, and the next try waits for a due checkpoint, so the run settles
-    and a cold boot restores a page the reader showed (#199)."""
+    nothing, and the next try waits for a due checkpoint, so the run settles.
+    Two idle minutes of failed reloads leave every State record as the
+    timeout left it (#199)."""
     with tempfile.TemporaryDirectory(prefix='newt-idle-reload-errors-') as td:
         d = Path(td)
         book, saved, page, to_row = jump_setup(binary, d)
@@ -437,10 +456,15 @@ def idle_reload_errors_wait_for_checkpoint(binary):
             errors = {**stall, 'card.trace': '/Cache/', 'store.refuse': 'card-read:/newt-sd/Newt/Cache/Imported',
                       'store.refuse.after': str(len(keys))}
             what = f'a Contents {name} timed out, and the receipt could not be read'
+            run(binary, d, keys, errors)
+            timed_out = state_records(d)
             try:
                 log = run(binary, d, keys + (WAIT_MINUTE, WAIT_MINUTE), errors)
             except RuntimeError as error:
                 return f'{what}: idle work retried until the run never settled ({str(error)[:80]})'
+            changed = sorted(name for name, data in state_records(d).items() if timed_out.get(name) != data)
+            if changed or state_records(d).keys() != timed_out.keys():
+                return f'{what}, and idle work wrote State records it could not check ({changed})'
             shown = diag_of(log)
             if [shown['actual_spine'], shown['actual_character']] != page:
                 return f'{what}, and the reader showed {shown} instead of the page {page}'
@@ -449,9 +473,6 @@ def idle_reload_errors_wait_for_checkpoint(binary):
             early = [gap for gap in idle_reload_gaps(d) if gap < CHECKPOINT_MS]
             if early:
                 return f'{what}, and idle work reloaded it again {early[0]} ms later, before a due checkpoint'
-            got = reopened(binary, d)
-            if got[0] != book or list(got[1:]) not in (saved, page):
-                return f'{what}: a cold boot restored {got}, not a page the reader showed ({saved} or {page})'
 
 
 def idle_reload_yields_to_press(binary):
@@ -587,13 +608,13 @@ NOTICE_RELOADS = (
 # #199: idle work goes on over the receipt a timeout closed, so its save is refused.
 IDLE_SKIPS_RELOAD = (
     'reader_image_verification.rs',
-    'if !session.source.as_ref().is_some_and(|state| state.closed_by_cancel()) { return true; }',
-    'return true;',
+    'if !session.source.as_ref().is_some_and(|state| state.closed_by_cancel()) { return CheckpointGate::Open; }',
+    'return CheckpointGate::Open;',
 )
 # #199: every idle pass reloads the closed receipt, due checkpoint or not.
 IDLE_RELOADS_UNDUE = (
     'reader_image_verification.rs',
-    'if !due { return false; }',
+    'if !due { return CheckpointGate::Wait; }',
     'let _ = due;',
 )
 # #199: a failed idle reload keeps its checkpoint due, so the next pass tries again.
@@ -605,14 +626,21 @@ IDLE_RELOAD_RETRIES = (
 # #199: idle work goes on after a failed reload, as if it had reloaded.
 IDLE_RELOAD_FAILURE_GOES_ON = (
     'reader_image_work.rs',
-    'if !self.reload_for_due_checkpoint(home, events, due) { return false; }',
-    'let _ = self.reload_for_due_checkpoint(home, events, due);',
+    'CheckpointGate::Wait => return false,',
+    'CheckpointGate::Wait => {}',
 )
 # #199: the idle reload ignores input and runs to its own budget.
 IDLE_RELOAD_IGNORES_INPUT = (
     'reader_image_verification.rs',
     'let allowed = || !events.queue.pending()\n',
     'let allowed = || true\n',
+)
+# #199: firmware never tells the reader a frame reached the display, so a
+# list a timeout's Select loaded never counts as seen.
+SHOWN_NEVER_SIGNALLED = (
+    'reader_image_paint.rs',
+    '        self.reader_ui.shown();\n',
+    '',
 )
 # #199: the exit after a cancel leaves the closed receipt unread, so it can't save.
 EXIT_SKIPS_RELOAD = (
@@ -677,6 +705,7 @@ def main():
         (idle_reload_errors_wait_for_checkpoint, [IDLE_RELOAD_RETRIES], 'idle-reload-retries'),
         (idle_reload_errors_wait_for_checkpoint, [IDLE_RELOAD_FAILURE_GOES_ON], 'idle-reload-failure-goes-on'),
         (idle_reload_yields_to_press, [IDLE_RELOAD_IGNORES_INPUT], 'idle-reload-ignores-input'),
+        (timed_out_contents_select_shows_list, [SHOWN_NEVER_SIGNALLED], 'shown-never-signalled'),
     ):
         problem = case(rust_preview.control(edits, optimize=False))
         if not problem:

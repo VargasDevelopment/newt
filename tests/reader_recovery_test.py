@@ -47,15 +47,16 @@ CRATE_CONTROLS = (
      # Still names Strict, so dead-code analysis under -Dwarnings doesn't stop the build.
      'ReaderSourceMode::Strict => if true { Recovery::Receipt } else { Recovery::Strict },',
      'a turn after a cancelled strict jump hashes the book again and moves'),
-    # A repaint that reads a cancelled reload as a changed book, as the first #199 fix did.
-    ('repaint-cancel-latches', 'reader-ui/src/physical_owner.rs',
-     'return work.settle();', 'return work.settle().or(Ok(Status::Stale));',
-     "a cancel during a repaint's reload latches nothing and keeps the reader"),
-    # A pending-verification repaint that skips the reload checks a closed source.
+    # A press that reads a cancelled reload as a changed book, as the first #199 fix did.
+    ('press-cancel-latches', 'reader-ui/src/physical_owner/actions.rs',
+     'if let Ok(status) = work.settle() { self.state.note_failure(status); }',
+     'if let Ok(status) = work.settle().or_else(|_| Ok::<_, ()>(Status::Stale)) { self.state.note_failure(status); }',
+     "a cancel during a press's reload latches nothing and keeps the reader"),
+    # A press on a pending-verification source that skips the reload keeps it closed.
     ('pending-skips-reload', 'reader-ui/src/physical_owner.rs',
      'PhysicalSourceRef::Pending(pending) => pending.source.reload(),',
      'PhysicalSourceRef::Pending(_) => Ok(()),',
-     'a pending-verification repaint after a cancel reloads first and draws the page'),
+     'a press that runs no book action reloads the receipt'),
     # A cancelled verification read as a missing page, which the repaint latches.
     ('pending-cancel-latches', 'reader-ui/src/physical_owner/verification.rs',
      'Ok(false) if !allowed() => Err(Completion::Cancelled),',
@@ -74,7 +75,7 @@ CRATE_CONTROLS = (
      '    let cancelled = work.result == Completion::Cancelled || source.revision.cancelled();\n',
      '    let cancelled = work.result == Completion::Cancelled || source.revision.cancelled();\n'
      '    let fresh = finish_receipt_checks(&mut source.revision, request);\n',
-     'a cancelled Contents paint latches nothing and keeps the reader'),
+     'a cancelled list paint composes nothing'),
     # Firmware's way to the held bytes skipping the gate, so it finds a closed source.
     ('gate-skips-reload', 'reader-ui/src/physical_source.rs',
      '        self.reload()?;\n        self.with_held_source(work)',
@@ -85,15 +86,10 @@ CRATE_CONTROLS = (
     # paint sweep meets it first: the next paint can't draw from that selection.
     ('menu-cancel-rolls-back', 'reader-ui/src/physical_owner/receipt.rs',
      'Completion::Published => reader.discard_chapter_publication(shown.info, shown.had_page),\n'
-     '            // Pending is only work that read nothing a cancel interrupted\n'
-     '            // (retry_after_loading), so it can safely retry.\n'
-     '            Completion::VerificationPending => return work,\n'
-     '            Completion::MenuPrepared | Completion::Captured',
+     '            Completion::MenuPrepared => reader.discard_chapter_menu(),',
      'Completion::Published | Completion::MenuPrepared\n'
-     '                => reader.discard_chapter_publication(shown.info, shown.had_page),\n'
-     '            Completion::VerificationPending => return work,\n'
-     '            Completion::Captured',
-     'a Contents paint after cancelled ones draws'),
+     '                => reader.discard_chapter_publication(shown.info, shown.had_page),',
+     'a cancelled list paint composes nothing'),
     # An interrupted cache-only staging left owed as Pending, so the next
     # action keeps the receipt a cancel refused.
     ('cancelled-staging-pending', 'reader-ui/src/physical_owner.rs',
@@ -105,25 +101,25 @@ CRATE_CONTROLS = (
     ('cancel-keeps-cache-latch', 'reader-ui/src/physical_owner.rs',
      'if work.result == Completion::Cancelled { self.cache.store.close_after_cancel(); }',
      '',
-     'a Contents paint after cancelled ones draws'),
+     'the Select after a cancelled list load loads the list'),
     # A cancelled paint composed as a not-ready frame, which firmware would publish.
     ('cancelled-paint-composes', 'reader-ui/src/physical_owner.rs',
      'let Painted::Drawn { ready } = painted.0 else { return Ok(Composed::Cancelled) };',
      'let ready = matches!(painted.0, Painted::Drawn { ready: true });',
-     'a cancelled paint composes nothing'),
+     'paint composes nothing'),
     # A cancelled repaint's refused reads latched as a failure.
     ('repaint-read-cancel-latches', 'reader-ui/src/physical_owner.rs',
      'if refused && reader.opened() && source.revision.cancelled() {',
      'if false && refused {',
-     'a cancelled repaint latches nothing and keeps the reader'),
+     'a cancelled list paint composes nothing'),
     # A cancelled owner paint that still reports readiness from the owner status.
     ('cancelled-paint-ready', 'reader-ui/src/external_owner.rs',
      'if owner.paint_with(reader, source, now, pages).is_err() {',
      'if owner.paint_with(reader, source, now, pages).is_err() && false {',
-     'a cancelled fallback paint never reports a ready frame'),
-    # A timed-out Contents notice repainted from the book, reloading the receipt.
+     'a cancelled list paint composes nothing'),
+    # A timed-out Contents notice painted from the book once a checkpoint reloaded it.
     ('notice-paint-reads', 'reader-ui/src/compose.rs',
-     'let page = if timed_out {', 'let page = if false && timed_out {',
+     '|| chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut', '',
      'a timed-out Contents notice paints without reading the book'),
     # The Select that loads a timed-out Contents list also opens a row of it.
     ('timeout-select-opens-row', 'reader-ui/src/lifecycle.rs',
@@ -133,10 +129,24 @@ CRATE_CONTROLS = (
     ('queued-select-opens-row', 'reader-ui/src/lifecycle.rs',
      'if ui.chapters_unshown && ui.panel', 'if core::mem::take(&mut ui.chapters_unshown) && ui.panel',
      'a Select queued behind the one that loaded a timed-out Contents list opens no row'),
-    # The paint that draws a recovered list leaves it unshown.
-    ('list-paint-keeps-unshown', 'reader-ui/src/compose.rs',
-     'ui.chapters_unshown = false;', '',
-     'the paint that draws the recovered list marks it shown'),
+    # The list counts as seen once its paint prepares it, before any frame.
+    ('list-shown-at-prepare', 'reader-ui/src/compose.rs',
+     'ui.selected = op.menu().info().focus;',
+     'ui.selected = op.menu().info().focus; ui.chapters_unshown = false;',
+     'a Select after an unpublished list paint opens no row'),
+    # A cancel at a list load's final check keeps the list it staged.
+    ('cancel-keeps-staged-list', 'reader-ui/src/physical_owner/receipt.rs',
+     'Completion::MenuPrepared => reader.discard_chapter_menu(),', 'Completion::MenuPrepared => {}',
+     'a cancelled Contents list load keeps only a list its final check confirmed'),
+    # A paint after a cancel reads the card instead of drawing from memory.
+    ('cancel-paint-reads', 'reader-ui/src/compose.rs',
+     'let memory = op.closed_by_cancel()', 'let memory = false && op.closed_by_cancel()',
+     'a Page paint after a cancel draws from memory without reading the book'),
+    # A press that runs no book action leaves a cancelled source closed.
+    ('press-skips-reload', 'reader-ui/src/physical_owner/actions.rs',
+     'let reloaded = revision.with_physical_source(|mut source| resources.reload_source(reader, &mut source));',
+     'let reloaded = revision.with_physical_source(|mut source| if false { resources.reload_source(reader, &mut source) } else { Ok(()) });',
+     'a press that runs no book action reloads the receipt'),
     # A failed checkpoint reload closes the source, as a press's reload does.
     ('checkpoint-reload-closes', 'reader-ui/src/physical_source.rs',
      'if !reloaded { self.mode = ReaderSourceMode::MustReload(recovery); }', '',

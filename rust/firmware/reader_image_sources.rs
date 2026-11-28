@@ -76,7 +76,7 @@ fn with_session<R, N: Native + PageEntries>(context: &mut session::Session,
     scratch: &mut [u8], cancel: &dyn Authority, observer: Option<&dyn selected::FileObserver>,
     operation: impl Operation<N, R>,
 ) -> Result<R, BookFailure> {
-    let route = context.route.lend(cancel, millis);
+    let route = context.route.owner(cancel, millis);
     let mut pages = ReaderPages(ChapterCacheStorage::lend(&mut context.pages, pages_native, &route)
         .map_err(|_| BookFailure::Route)?);
     selected.with_index_source(source_native, filename, scratch, Some(cancel), observer,

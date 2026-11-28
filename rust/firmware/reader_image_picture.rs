@@ -131,7 +131,7 @@ impl Runtime {
             Verification::Changed | Verification::Failed => return false,
         }
         home.with_storage_io(|home, io| {
-            let route = session.route.lend(&super::boot::NoCancel, super::millis);
+            let Some(route) = session.route.optional(&session.source) else { return false; };
             let mut native = home.card.port(io);
             let Ok(storage) = ChapterCacheStorage::lend(&mut session.pages, &mut native, &route)
                 else { return false; };

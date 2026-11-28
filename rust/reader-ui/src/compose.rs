@@ -29,18 +29,19 @@ pub(crate) fn prepare_reader_ui_paint_with(
 ) -> PreparedReaderPaint {
     let retry = matches!(pass, ReaderPaintPass::RetryAfterReadyPage(_));
     let chapters = ui.panel == ReaderPanel::Chapters;
-    // After a Contents action ran out of time, no paint reads the card on its
-    // own: a load or repaint would stall the same way. Until a press, the
-    // paint draws the list it still has, or Contents with only the notice,
-    // over the page it has in memory (#199).
-    let timed_out = chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut;
-    let load = chapters && !timed_out;
+    // After a cancel, no paint reads the card on its own: a load or repaint
+    // would stall the same way. Only a press or a due checkpoint reloads. Until
+    // then, and while a timed-out Contents notice shows, the paint draws what
+    // it holds from memory: the list it still has, or Contents with only the
+    // notice, over the page's retained plan or a blank page (#199).
+    let memory = op.closed_by_cancel()
+        || chapters && ui.notice == ReaderUiNotice::ChapterJumpTimedOut;
+    let load = chapters && !memory;
     let menu = load.then(|| crate::lifecycle::prepare_menu(op, owner, ui, ui.selected));
     if menu.is_some_and(|result| result.valid) {
         ui.selected = op.menu().info().focus;
-        ui.chapters_unshown = false;
     }
-    let page = if timed_out {
+    let page = if memory {
         PagePaint::Memory
     } else if retry && !menu.is_some_and(|result| result.valid) {
         PagePaint::Restore
@@ -60,9 +61,9 @@ pub(crate) enum PagePaint {
     Source,
     /// A retry whose list didn't load puts the first paint's page back.
     Restore,
-    /// The notice of a timed-out Contents action reads nothing: the card
-    /// stalled once already. The page comes from its retained plan, or the
-    /// notice goes over a blank page. A press or idle work reloads (#199).
+    /// After a cancel, or under a timed-out Contents notice, a paint reads
+    /// nothing: the card stalled once already. The page comes from its
+    /// retained plan, or is blank. A press or a due checkpoint reloads (#199).
     Memory,
 }
 /// Retry is requested only by RetryChapterMenu after the first paint succeeded.

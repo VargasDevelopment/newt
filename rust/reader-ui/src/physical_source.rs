@@ -20,6 +20,18 @@ pub enum PhysicalSourceRef<'loan, 'source, 'hooks> {
     Pending(&'loan mut PendingReaderSource<'hooks, 'source>),
 }
 
+impl PhysicalSourceRef<'_, '_, '_> {
+    /// A cancel closed this source and nothing has reloaded it (#199).
+    pub(crate) fn closed_by_cancel(&self) -> bool {
+        let mode = match self {
+            Self::Reader(source) => source.mode,
+            Self::Pending(pending) => pending.source.mode,
+            Self::Revision(_) | Self::Strict(_) => return false,
+        };
+        matches!(mode, ReaderSourceMode::MustReload(_))
+    }
+}
+
 pub trait PhysicalSource: BookSource + sealed::Sealed {
     fn with_physical_source<R>(
         &mut self,

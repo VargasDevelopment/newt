@@ -753,6 +753,10 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
             self.info.overall_estimated = true;
         }
     }
+    /// Drops a staged Contents list that no final check confirmed (#199).
+    pub fn discard_chapter_menu(&mut self) {
+        self.selections[self.active ^ 1].navigation.invalidate_menu();
+    }
     /// Caller must pass the receipt from the immediately previous publication.
     pub fn discard_chapter_publication(&mut self, previous: PageInfo, had_page: bool) {
         self.pending = None;

@@ -151,6 +151,8 @@ pub(crate) trait MenuOperation {
     fn menu(&self) -> newt_phased_reader::ChapterMenuView<'_>;
     fn shown(&self, owner: &ReaderOwnerState) -> newt_core::tracker::ShownPage;
     fn prepare(&mut self, owner: &mut ReaderOwnerState, focus: u32) -> MenuPreparation;
+    /// A cancel closed the source, so a paint reads nothing from it (#199).
+    fn closed_by_cancel(&mut self) -> bool { false }
 }
 // Own the legacy operation until shared policy returns. Its Drop-bearing fields
 // remain intact; no lease is recreated or replaced with a dummy.

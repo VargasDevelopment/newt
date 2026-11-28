@@ -402,10 +402,10 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
     }
     fn repaint(&mut self, reader: &mut PhasedReader<'_, '_>, source: &mut S)
         -> Result<Status, Cancelled> {
-        let status = source.with_physical_source(|mut source| {
-            if let Err(work) = self.reload_source(reader, &mut source) {
-                return work.settle();
-            }
+        let status = source.with_physical_source(|source| {
+            // A paint never reloads. Its preparation draws from memory when a
+            // cancel closed the source, so this refusal is only a backstop (#199).
+            if source.closed_by_cancel() { return Err(Cancelled); }
             match source {
                 PhysicalSourceRef::Revision(revision) => Ok(self.repaint_revision(reader, revision)),
                 PhysicalSourceRef::Reader(source) => self.repaint_reader(reader, source),
@@ -421,7 +421,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
     PhysicalOwner<'_, '_, '_, B, L, C>
 {
-    /// Every action and repaint passes here before it touches its source, so
+    /// Every press and action passes here before it touches its source, so
     /// nothing reads a receipt that a cancel closed until it reloads (#199).
     /// A changed book closes the reader. A strict view never closes on a
     /// cancel (the no-session route keeps main's behavior), so it has nothing
@@ -520,6 +520,9 @@ impl<
             owner.menu_result(status);
         }
         MenuPreparation { status, valid: status == Ok(Status::Ok) && self.menu().info().valid }
+    }
+    fn closed_by_cancel(&mut self) -> bool {
+        self.revision.with_physical_source(|source| source.closed_by_cancel())
     }
 }
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>

@@ -136,7 +136,7 @@ impl Runtime {
             }
             let session::Session { route, receipt, whole, block, scratch, source: state,
                 verification, .. } = context;
-            let route = route.lend(&cancel, millis);
+            let route = route.owner(&cancel, millis);
             let mut receipt = SdRevisionStorage::lend(receipt, &mut native, &route)
                 .map_err(|_| BookFailure::Route)?;
             let mut source_native = scope.card.port(scope.io);
