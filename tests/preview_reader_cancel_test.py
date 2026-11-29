@@ -291,10 +291,10 @@ def timed_out_save_goes_home(binary):
     """A Save that runs out of time shows Home with the page and the settings
     saved and the book closed; Read and Books work. The stall is in the reflow,
     or before the page is saved while a press ahead of idle work kept the book
-    unverified."""
+    unverified. A page the Save couldn't write stays pending for Read."""
     with tempfile.TemporaryDirectory(prefix='newt-timeout-save-') as td:
         d = Path(td)
-        book, saved, page, load, *_ = jump_setup(binary, d)
+        book, saved, page, load, _, record = jump_setup(binary, d)
         shutil.copytree(d / 'nvs', d / 'seed-nvs')
 
         def play(keys, faults=None):
@@ -324,6 +324,15 @@ def timed_out_save_goes_home(binary):
                     return f'{name}: Read opened {problem}'
                 if problem := other_book_problem(play(keys + TO_OTHER_BOOK, stall), book):
                     return f'{name}: Books opened {problem}'
+            # The book's first read verifies it, so the stall is in the reflow.
+            refuse = {**stall, 'card.slow.skip': '1', 'store.refuse': f'card-write:/newt-sd/Newt/State/{record}',
+                      'store.refuse.after': str(len(keys))}
+            log = play(keys, refuse)
+            if screen_of(log) != HOME or diag_of(log).get('reader_open') == '1':
+                return f'an unsaved Save of {what} ended on screen {screen_of(log)} with {diag_of(log)}'
+            assert list(reopened(binary, d))[:2] == [book, saved[0]], 'the Save saved the page'
+            if problem := read_problem(play(keys + (BACK,), refuse), book, want):
+                return f'Read after an unsaved Save of {what}: {problem}'
 
 
 def presses_before_home_do_nothing(binary):
@@ -563,6 +572,12 @@ OLD_SETTINGS_STAY = (
     '                self.settings = home.preferences.settings();\n',
     '',
 )
+# #238: the page a Save couldn't write is dropped with its closed book.
+UNSAVED_SAVE_DROPPED = (
+    'reader_image_action.rs',
+    'pending |= !self.has_progress() && !self.saves.checkpoint_saved();',
+    'pending |= false;',
+)
 # #199: a waiting Back or Power doesn't exit by itself.
 WAITING_PRESS_IGNORED = (
     'reader_image_action.rs',
@@ -689,6 +704,7 @@ def main():
         (timed_out_save_goes_home, [SAVE_STAYS_IN_READER], 'save-stays-in-reader'),
         (timed_out_save_goes_home, [UNSAVED_BOOK_CLOSES], 'unsaved-book-closes'),
         (timed_out_save_goes_home, [OLD_SETTINGS_STAY], 'old-settings-stay'),
+        (timed_out_save_goes_home, [UNSAVED_SAVE_DROPPED], 'unsaved-save-dropped'),
         (stalled_turn_exits_and_saves, [TURN_GOES_HOME], 'turn-goes-home'),
         (presses_before_home_do_nothing, [WAITING_PRESS_IGNORED], 'waiting-press-ignored'),
         (presses_before_home_do_nothing, [STALE_PRESS_ACTS], 'stale-press-acts'),

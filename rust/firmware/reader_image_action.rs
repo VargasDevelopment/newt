@@ -17,7 +17,7 @@ impl Runtime {
     pub(super) fn reader_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
     ) -> bool {
-        let pending = self.recovery.is_some();
+        let mut pending = self.recovery.is_some();
         let mut action = action;
         let mut left = false;
         loop {
@@ -30,7 +30,7 @@ impl Runtime {
                 (repaint, ran_out(&events))
             });
             if left {
-                // A position that was pending before the action stays pending.
+                // A position that was pending before the exit stays pending.
                 if !pending { self.recovery = None; }
                 // A Save that ran out of time before its reflow only saved them.
                 self.settings = home.preferences.settings();
@@ -42,6 +42,9 @@ impl Runtime {
             // A panel action that ran out of time leaves as Back does, under
             // its own budget (#199). A Save's reopen cleared the exit (#238).
             self.closed_exit = ClosedExit::TimedOut;
+            // A reflow whose page save was refused closed the book: its pending
+            // position is the only copy.
+            pending |= !self.has_progress() && !self.saves.checkpoint_saved();
             self.reader_ui.panel = ReaderPanel::Page;
             action = Action::Back;
             left = true;
