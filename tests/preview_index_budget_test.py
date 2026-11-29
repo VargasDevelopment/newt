@@ -2,17 +2,31 @@
 """Run Contents and chapter jumps over a generated book with stalled index reads."""
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    BACK, CONFIRM, READER, diag_of, jump_setup, page_turn_fixtures, preview_driver, run, rust_preview, screen_of,
+    BACK, CONFIRM, READER, RIGHT, TO_CHAPTER_END, TO_CONTENTS,
+    diag_of, jump_setup, page_turn_fixtures, preview_driver, run, rust_preview, screen_of, seed,
 )
 from gate_tier import negative_controls
 
 INDEX_PATH = '/Cache/Index/'
 INDEX_OUTCOME = re.compile(r'Reader index: outcome=(\d+) ')
+CACHED_UNFINISHED = 'stylesheet expiry published a target page cache'
+WAIT_MINUTE = 7
+CACHE_READ_EXPIRED = 14  # Status in the producer trace
+STYLE_FALLBACK = (
+    'phased-reader/src/styles.rs',
+    '                Err(error) if crate::reader::optional_read_failed(error) => {\n'
+    '                    handler.out.clear();\n'
+    '                    handler.arena.release(mark);\n'
+    '                    return error;\n'
+    '                }\n',
+    '',
+)
 REMOVED = 'persistent index read failure left the bad index in place'
 PRESERVED = 'index bytes changed or disappeared'
 EXPIRED_AS_DAMAGE = (
@@ -130,10 +144,113 @@ def persistent_read_failure(binary):
         print('PASS persistent index read failure: the next open rebuilt the index')
 
 
+def seed_styles(binary, directory, count):
+    preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'empty']))
+    books = directory / 'card/Newt/Books'
+    books.mkdir(parents=True, exist_ok=True)
+    fixture = page_turn_fixtures
+    chapters = []
+    for i in range(count):
+        title = f'Chapter {i + 1}'
+        stylesheet = 'style.css' if i == count - 1 else None
+        chapter = fixture._chapter_xhtml(title, i, 20, seed=11, stylesheet=stylesheet)
+        chapters.append((f'c{i}.xhtml', title, chapter))
+    (books / 'generated.epub').write_bytes(fixture._build_epub(
+        'index-css', 'Generated EPUB', chapters, [('style.css', 'text/css', fixture.STYLE_CSS)],
+        toc_entries=[chapters[0][:2], chapters[-1][:2]]))
+    run(binary, directory, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
+    shutil.copytree(directory / 'card', directory / 'seed-card')
+    shutil.rmtree(directory / 'seed-card/Newt/Cache/Pages', ignore_errors=True)
+    seed_index, = (directory / 'seed-card/Newt/Cache/Index').glob('*.IDX')
+    return directory / 'card' / seed_index.relative_to(directory / 'seed-card'), seed_index.read_bytes()
+
+
+def page_caches(directory):
+    return {p.name for p in (directory / 'card/Newt/Cache/Pages').glob('*.fibp')}
+
+
+def stall_read(keys, skip):
+    return {'card.slow': INDEX_PATH, 'card.slow.ms': '3500', 'card.slow.skip': str(skip),
+            'card.after_press': str(len(keys))}
+
+
+def stylesheet_reads(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-styles-') as tmp:
+        directory = Path(tmp)
+        index, expected = seed_styles(binary, directory, 12)
+        jump = (BACK,) + TO_CONTENTS + (RIGHT, CONFIRM)
+        trace_reads = {'card.trace.reads': '1'}
+        _, before = traced(binary, directory, jump[:-1], **trace_reads)
+        earlier = page_caches(directory)
+        clean, after = traced(binary, directory, jump, **trace_reads)
+        assert_open(clean)
+        assert diag_of(clean)['actual_spine'] == '11', 'the styled chapter was not selected'
+        target, = page_caches(directory) - earlier
+        styled = (directory / 'frame.pbm').read_bytes()
+        reads = sum(line.startswith('read ') for line in after[len(before):])
+        # Three selection/TOC scopes precede the stylesheet envelope and block.
+        assert reads == 8, 'the stylesheet read sequence changed'
+        for skip in range(6, reads):
+            stall = stall_read(jump, skip)
+            log, trace = traced(binary, directory, jump + (WAIT_MINUTE,), **stall)
+            assert sum(line.startswith('stall ') for line in trace) == 1
+            assert target not in page_caches(directory), CACHED_UNFINISHED
+            assert index.read_bytes() == expected, PRESERVED
+            assert_open(log)
+            assert diag_of(log)['actual_spine'] == '0', 'the unfinished jump moved the reader'
+            retry, _ = traced(binary, directory, jump + (WAIT_MINUTE, CONFIRM), **stall)
+            assert_open(retry)
+            assert diag_of(retry)['actual_spine'] == '11', 'Select did not retry the jump'
+            assert (directory / 'frame.pbm').read_bytes() == styled, 'retry did not restore the styled frame'
+        print('PASS stylesheet reads: no target cache after idle, and Select retries with CSS')
+
+
+def producer_read(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-prefetch-') as tmp:
+        directory = Path(tmp)
+        index, expected = seed_styles(binary, directory, 2)
+        keys = (BACK, WAIT_MINUTE)
+        traced(binary, directory, keys)
+        complete = page_caches(directory)
+        assert len(complete) == 2, 'prefetch did not cache both chapters without a fault'
+        log, trace = traced(binary, directory, keys, **{
+            **stall_read((BACK,), 0), 'card.slow.producer': '1',
+        })
+        assert sum(line.startswith('stall ') for line in trace) == 1
+        attempts = re.findall(r'PC start: [^\n]* next=(\d+)\nPC finish: [^\n]* status=(\d+) ', log)
+        assert ('1', str(CACHE_READ_EXPIRED)) in attempts, attempts
+        assert len(complete - page_caches(directory)) == 1, 'the expired producer published a page'
+        assert_open(log)
+        assert index.read_bytes() == expected, PRESERVED
+        print('PASS look-ahead: expired producer leaves no target page cache')
+
+
+def turn_read(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-turn-') as tmp:
+        directory = Path(tmp)
+        seed(binary, directory, 'healthy', 0)
+        log = run(binary, directory, TO_CHAPTER_END)
+        previous = diag_of(log)
+        keys = TO_CHAPTER_END + (RIGHT,)
+        refuse_cache = {'store.refuse': 'card-read:/newt-sd/Newt/Cache/Pages/',
+                        'store.refuse.after': str(len(keys))}
+        log, trace = traced(binary, directory, keys, **{**stall_read(keys, 0), **refuse_cache})
+        assert sum(line.startswith('stall ') for line in trace) == 1
+        assert_open(log)
+        assert diag_of(log) == previous, 'the unfinished turn did not keep the shown page'
+        retry, _ = traced(binary, directory, keys + (RIGHT,), **{**stall_read(keys, 0), **refuse_cache})
+        assert_open(retry)
+        assert diag_of(retry)['actual_spine'] == '1', 'Next did not retry the chapter turn'
+        print('PASS uncached chapter turn: the shown page stays open and Next retries')
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     stalled_reads(binary)
     persistent_read_failure(binary)
+    stylesheet_reads(binary)
+    producer_read(binary)
+    turn_read(binary)
     if negative_controls(__file__):
         mutant = rust_preview.control([EXPIRED_AS_DAMAGE], optimize=False)
         try:
@@ -153,6 +270,15 @@ def main():
             print(f'PASS control keep-unreadable-index: {error}')
         else:
             raise AssertionError('keep-unreadable-index control did not fail')
+        mutant = rust_preview.control((), optimize=False, dependency_edit=STYLE_FALLBACK)
+        try:
+            stylesheet_reads(mutant)
+        except AssertionError as error:
+            if str(error) != CACHED_UNFINISHED:
+                raise
+            print(f'PASS control stylesheet-fallback: {error}')
+        else:
+            raise AssertionError('stylesheet fallback control did not fail')
 
 
 if __name__ == '__main__':

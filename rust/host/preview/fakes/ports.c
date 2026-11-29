@@ -619,7 +619,8 @@ static void press_buttons(void) {
  * boot.
  * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
- * the delay, and "card.slow.skip" skips that many matching reads.
+ * the delay, "card.slow.skip" skips that many matching reads, and
+ * "card.slow.producer=1" restricts the stall to background cache work.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
@@ -631,7 +632,8 @@ static void card_back(const char *path) {
     const char *pressed = preview_conf("card.after_press");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
-    if (!card_slow_used && slow && *slow && strstr(path, slow)) {
+    if (!card_slow_used && slow && *slow && strstr(path, slow)
+        && (!preview_conf_is("card.slow.producer", "1") || producer_active)) {
         const char *skip = preview_conf("card.slow.skip");
         if (!skip || card_slow_seen++ >= (unsigned)atoi(skip)) {
             const char *delay = preview_conf("card.slow.ms");

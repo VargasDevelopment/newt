@@ -220,7 +220,7 @@ def _remove_owned_controls() -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def control(edits, *, optimize: bool = True) -> Path:
+def control(edits, *, optimize: bool = True, dependency_edit=None) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
@@ -231,7 +231,7 @@ def control(edits, *, optimize: bool = True) -> Path:
     identity is hard to state, and a stale control could pass for a real one."""
     link = json.loads(LINK.read_text())
     command = _control_command(link['command'], optimize)
-    key = '%08x' % zlib.crc32(json.dumps((edits, optimize)).encode())
+    key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependency_edit)).encode())
     controls = WORK / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
@@ -263,10 +263,35 @@ def control(edits, *, optimize: bool = True) -> Path:
     host = out / 'host.rs'
     host.write_text(rewire((WORK / 'host.rs').read_text()))
     env = {**os.environ, **link['environment']}
+    if dependency_edit:
+        command = _control_dependencies(command, out, env, dependency_edit)
     program = out / 'firmware'
     subprocess.run([*command, host, '-o', program], cwd=ROOT, env=env, check=True,
                    capture_output=True, text=True, timeout=900)
     return program
+
+
+def _control_dependencies(command, out, env, edit):
+    # Build all linked crates from the same private workspace, so type
+    # identity stays consistent across the changed crate and its callers.
+    workspace = out / 'rust'
+    shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+    name, old, new = edit
+    source = workspace / name
+    text = source.read_text()
+    if text.count(old) != 1:
+        raise ValueError(f'{name}: the control text must occur exactly once')
+    source.write_text(text.replace(old, new))
+    build = host_build.Build(out, ROOT, host_build.logged_runner(out, env, timeout=900))
+    env.update(build.environment(env, 'host-preview'))
+    build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
+    for i, arg in enumerate(command):
+        if arg.startswith('-Ldependency='):
+            command[i] = '-Ldependency=' + str(build.deps)
+        elif i > 0 and command[i - 1] == '--extern':
+            name = arg.split('=', 1)[0]
+            command[i] = f'{name}={build.libraries[name]}'
+    return command
 
 
 def other_slot_selected(directory: Path) -> bool:

@@ -85,13 +85,13 @@ class Build:
                    NEWT_DEV_BUILD_ID=build_id, NEWT_DEV_BUILD_DATE='host')
         return env
 
-    def dependencies(self, extra_features=()):
+    def dependencies(self, extra_features=(), *, manifest=ROOT / 'rust/Cargo.toml'):
         """Build the firmware's dependency crates; records their rlibs."""
         packages = tomllib.loads((FIRMWARE / 'Cargo.toml').read_text())['dependencies']
         target = self.out / 'target'
         result = self.run([self.cargo, 'build', '--lib', *[v for p in packages for v in ('-p', p)],
              '--features', ','.join((*BASE_FEATURES, *extra_features)),
-             '--target', HOST, '--manifest-path', ROOT / 'rust/Cargo.toml',
+             '--target', HOST, '--manifest-path', manifest,
              '--offline', '--frozen', '--locked', '--jobs', '2', '--target-dir', target,
              '--message-format=json'])
         for line in result.stdout.splitlines():
