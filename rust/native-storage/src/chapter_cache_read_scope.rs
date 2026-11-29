@@ -43,7 +43,9 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
     fn begin_index_read(&mut self, opening: bool, query: &mut Query<'_>) -> bool {
         if !opening && self.file.port.state.index_read == IndexRead::Unavailable { return false; }
         self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };
-        self.begin_page_read(opening, Some(query))
+        let held = self.begin_page_read(opening, Some(query));
+        if !held { self.file.port.state.index_read.fault(); }
+        held
     }
 
     fn query_bound<R>(&mut self, name: &[u8], digest: Option<&[u8; 32]>, opening: bool,

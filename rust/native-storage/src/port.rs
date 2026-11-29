@@ -628,7 +628,7 @@ impl<S: Native> Operation<'_, '_, S> {
     fn index_read_failed(&mut self, cancelled: bool) {
         let state = &mut self.port.state.index_read;
         if *state == IndexRead::Reading {
-            *state = if cancelled { IndexRead::Spare } else { IndexRead::Fault };
+            *state = if cancelled { IndexRead::Spare } else { IndexRead::Idle };
         }
     }
 

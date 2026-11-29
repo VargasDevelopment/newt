@@ -36,13 +36,13 @@ pub(super) enum IndexRead {
     #[default]
     Idle,
     Reading,
-    Fault,
     Spare,
     Unavailable,
 }
 impl IndexRead {
+    /// Once a check finds damage, expiry cannot spare the index.
     pub(super) fn fault(&mut self) {
-        if *self == Self::Reading { *self = Self::Fault; }
+        if *self == Self::Reading { *self = Self::Idle; }
     }
 }
 impl FilePortState {
