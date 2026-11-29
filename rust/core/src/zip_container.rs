@@ -25,6 +25,7 @@ pub enum Status {
     PathTooLong,
     /// Newt addition: a member's local header disagrees with its central record.
     Damaged,
+    CacheReadExpired,
 }
 impl Status {
     pub fn name(self) -> &'static str {
@@ -43,6 +44,7 @@ impl Status {
             Self::MetadataTooLarge => "MetadataTooLarge",
             Self::PathTooLong => "PathTooLong",
             Self::Damaged => "Damaged",
+            Self::CacheReadExpired => "CacheReadExpired",
         }
     }
 }

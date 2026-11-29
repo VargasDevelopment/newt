@@ -851,7 +851,7 @@ fn bind_menu_source<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
 /// decision here.
 pub(crate) fn optional_toc_ends_open(status: Status) -> bool {
     match status {
-        Status::IoError | Status::Stale => true,
+        Status::IoError | Status::Stale | Status::CacheReadExpired => true,
         Status::Ok
         | Status::NotZip
         | Status::NotEpub

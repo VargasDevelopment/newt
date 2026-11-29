@@ -1,5 +1,5 @@
 //! One verified read authority for foreground and producer cache loans.
-use super::{ChapterCacheAccess, Native};
+use super::{ChapterCacheAccess, Lookup, Native};
 use newt_core::{page_cache::{CacheStorage, ReadScope}, page_cache_access::VerifiedAccess,
     page_envelope::VerifiedStore, zip_container::Status};
 
@@ -33,18 +33,34 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
             Some(digest) => VerifiedStore::for_index(Some(name), digest, directory, window),
             None => VerifiedStore::new(Some(name), directory, window),
         };
-        let held = self.begin_page_read(opening, Some(&mut verified.query));
-        let entered = held && live();
-        if !entered || !verified.attach(self) {
-            verified.query.finish();
+        let index = digest.is_some();
+        if !self.begin_cache_read(opening, super::CACHE_READ_ATTEMPTS) {
             live();
-            if held { self.finish_cache_read(); }
-            return Err(Status::Stale);
+            return Err(if index { Status::IoError } else { Status::Stale });
         }
-        let value = read(&mut VerifiedAccess { store: &mut verified, source: self });
+        let bound = self.bind_page_read(&mut verified.query);
+        let entered = bound && live();
+        let value = if entered && verified.attach(self) {
+            Some(read(&mut VerifiedAccess { store: &mut verified, source: self }))
+        } else { None };
         verified.query.finish();
         let source_fresh = live();
-        let finished = self.finish_cache_read();
-        Ok((value, source_fresh && finished))
+        let exit = self.cache_read_exit();
+        if !index {
+            return value.map(|value| (value, source_fresh && exit.is_ok())).ok_or(Status::Stale);
+        }
+        let checked = source_fresh.then_some(()).ok_or(Status::Stale)
+            .and(exit)
+            .and_then(|()| if verified.unreadable() { Err(Status::IoError) } else { Ok(()) });
+        if let Err(status) = checked {
+            self.reset();
+            return Err(status);
+        }
+        match value {
+            Some(value) => Ok((value, true)),
+            None if entered || self.state.lookup == Lookup::Invalid => Err(Status::Damaged),
+            None if self.state.lookup == Lookup::Missing => Err(Status::NotFound),
+            None => Err(Status::IoError),
+        }
     }
 }

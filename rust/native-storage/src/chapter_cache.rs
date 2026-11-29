@@ -184,14 +184,18 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         let Some(query) = query else {
             return true; // a presence probe grants no consumption capability
         };
+        if self.bind_page_read(query) { return true; }
+        query.finish();
+        self.finish_cache_read();
+        false
+    }
+    fn bind_page_read(&mut self, query: &mut Query<'_>) -> bool {
         let size = if query.active {
             self.page_query_size(query.name.unwrap_or_default())
         } else {
             -1
         };
         if size < 0 || !self.file.envelope_read() {
-            query.finish();
-            self.finish_cache_read();
             return false;
         }
         query.generation = self.file.generation();
@@ -209,8 +213,13 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     }
     /// CacheReadAuthority::finish: the checked exit of one read scope.
     pub fn finish_cache_read(&mut self) -> bool {
+        self.cache_read_exit().is_ok()
+    }
+    fn cache_read_exit(&mut self) -> Result<(), Status> {
         let fresh = self.file.finish_immutable_read();
-        self.file.port.route.finish_cache_read() && fresh
+        if !self.file.port.route.finish_cache_read() { return Err(Status::CacheReadExpired); }
+        if !fresh { return Err(Status::IoError); }
+        Ok(())
     }
     pub fn close(&mut self) {
         self.adopt_legacy();
@@ -408,7 +417,11 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.state.lookup = Lookup::Invalid;
         let mut route = [0; 32];
         let extent = self.file.bytes();
-        if extent < MANIFEST_BYTES || !self.envelope_route(&mut route,true) {
+        if extent < MANIFEST_BYTES {
+            return false;
+        }
+        if !self.envelope_route(&mut route,true) {
+            self.state.lookup = Lookup::Unknown;
             return false;
         }
         let mut manifest = [0; MANIFEST_BYTES as usize];

@@ -21,7 +21,7 @@ impl Phase<'_> {
         let nav = index.header().nav.min(index.header().ncx);
         let checked = if nav == book_index::NONE { Err(Status::NotFound) } else {
             let member = crate::reader::query_index_store(source, store, digest, self.parse, |store| {
-                index.member(store, nav).ok_or(Status::IoError)
+                index.member(store, nav).ok_or(Status::Damaged)
             })?;
             let mut zip = newt_core::zip_container::Directory::default();
             let status = newt_core::zip_container::locate(source, scan, &mut zip);
@@ -101,7 +101,7 @@ fn bind_indexed<C: ReadScope>(parse: &mut [u8], source: &mut dyn BookSource,
         let mut failed = Status::IoError;
         index_mapping::declared_spines(&book, index, &mut |scan| {
             crate::reader::query_index_store(source, store, digest, query, |store| {
-                scan(store).map_err(|_| Status::IoError)
+                scan(store).map_err(|_| Status::Damaged)
             }).map_err(|status| { failed = status; book_index::Unreadable })
         }, mapping, rows).map_err(|_| failed)?;
     }

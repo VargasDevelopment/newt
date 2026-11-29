@@ -475,6 +475,9 @@ impl ExternalOwner {
                 pages,
             )
         };
+        if status == Status::CacheReadExpired {
+            return ChapterJumpOutcome::Unresolved;
+        }
         self.status(status);
         if status != Status::Ok {
             if status != Status::NotFound {

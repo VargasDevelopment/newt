@@ -54,10 +54,10 @@ impl ReaderOwnerState {
         self.status = status;
         self.readable_spines = readable_spines;
     }
-    /// Only a too-small menu workspace is optional; every other menu failure latches.
+    /// A menu that could not get enough time or workspace can be opened again.
     pub(crate) fn menu_result(&mut self, status: Status) {
         match status {
-            Status::Unsupported | Status::OutOfMemory => {}
+            Status::Unsupported | Status::OutOfMemory | Status::CacheReadExpired => {}
             Status::Ok
             | Status::IoError
             | Status::NotZip
@@ -90,7 +90,8 @@ impl ReaderOwnerState {
             | Status::NotFound
             | Status::Stale
             | Status::MetadataTooLarge
-            | Status::PathTooLong => false,
+            | Status::PathTooLong
+            | Status::CacheReadExpired => false,
         }
     }
 
