@@ -2,22 +2,30 @@
 """Run Contents and chapter jumps over a generated book with stalled index reads."""
 from pathlib import Path
 import re
+import struct
 import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    BACK, CONFIRM, READER, diag_of, jump_setup, run, rust_preview, screen_of,
+    BACK, CONFIRM, READER, diag_of, jump_setup, page_turn_fixtures, preview_driver, run, rust_preview, screen_of,
 )
 from gate_tier import negative_controls
 
 INDEX_PATH = '/Cache/Index/'
 INDEX_OUTCOME = re.compile(r'Reader index: outcome=(\d+) ')
+REMOVED = 'persistent index read failure left the bad index in place'
 PRESERVED = 'index bytes changed or disappeared'
 EXPIRED_AS_DAMAGE = (
     'reader_pages.rs',
     'self.0.access().query_index(name,digest,opening,scratch,source_live,read)',
     'self.0.access().query_index(name,digest,opening,scratch,source_live,read)\n'
     '            .map_err(|status| if status == Status::CacheReadExpired { Status::Damaged } else { status })',
+)
+
+KEEP_UNREADABLE = (
+    'reader_pages.rs',
+    'self.0.invalidate_index(digest) }',
+    '{ let _ = digest; false } }',
 )
 
 
@@ -76,21 +84,56 @@ def stalled_reads(binary, *, control=False):
                 assert index.read_bytes() == expected, f'{label}: {PRESERVED} after reopen'
             print(f'PASS {action}: {reads} stalled reads keep the index and leave reading available')
 
-        for error, fault in [
-            ('cancelled read', {'card.back': INDEX_PATH}),
-            ('read error', {'store.refuse': f'card-read:/newt-sd/Newt{INDEX_PATH}'}),
-        ]:
-            after_press = str(len(load))
-            traced(binary, directory, load, **{
-                'card.after_press': after_press, 'store.refuse.after': after_press, **fault,
-            })
-            assert index.exists() and index.read_bytes() == expected, f'{error}: {PRESERVED}'
-            print(f'PASS {error}: index preserved')
+        traced(binary, directory, load, **{
+            'card.after_press': str(len(load)), 'card.back': INDEX_PATH,
+        })
+        assert index.exists() and index.read_bytes() == expected, f'cancelled read: {PRESERVED}'
+        print('PASS cancelled read: index preserved')
+
+
+def persistent_read_failure(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-read-error-') as tmp:
+        directory = Path(tmp)
+        preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'empty']))
+        books = directory / 'card/Newt/Books'
+        books.mkdir(parents=True, exist_ok=True)
+        fixture = page_turn_fixtures
+        chapter = fixture._chapter_xhtml('Chapter One', 0, 10, seed=7)
+        extras = [(f'extra-{i}.txt', 'text/plain', b'Generated member') for i in range(550)]
+        (books / 'generated.epub').write_bytes(fixture._build_epub(
+            'index-io', 'Generated EPUB', [('first.xhtml', 'Chapter One', chapter)], extras))
+        run(binary, directory, (CONFIRM, CONFIRM, BACK), from_seed=False)
+        index, = (directory / 'card/Newt/Cache/Index').glob('*.IDX')
+
+        # Read the header and spine normally. A block holding the nav member
+        # fails every read, even though the open probe can attest to the header.
+        expected = index.read_bytes()
+        members = struct.unpack_from('<I', expected, 44)[0]
+        nav = struct.unpack_from('<I', expected, 60)[0]
+        block = (384 + 32 * nav) // 4096
+        selected_member = struct.unpack_from('<I', expected, 384 + 32 * members)[0]
+        assert block != 0 and block != (384 + 32 * members) // 4096
+        assert block != (384 + 32 * selected_member) // 4096
+        log, trace = traced(binary, directory, (BACK,), from_seed=False, **{
+            'card.read.eio': index.name, 'card.read.eio.offset': str(block * 4096),
+        })
+        assert INDEX_OUTCOME.findall(log) == ['0'], 'the index header did not hit'
+        assert any(row.startswith('read-eio ') for row in trace), 'the later block did not fail'
+        assert diag_of(log).get('reader_open') == '0'
+        assert not index.exists(), REMOVED
+
+        # The fault belongs to the old file. A fresh index can be read.
+        log, _ = traced(binary, directory, (BACK,), from_seed=False, **{'card.read.eio': ''})
+        assert_open(log)
+        assert INDEX_OUTCOME.findall(log) == ['1'], 'the next open did not rebuild'
+        assert index.read_bytes() == expected
+        print('PASS persistent index read failure: the next open rebuilt the index')
 
 
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     stalled_reads(binary)
+    persistent_read_failure(binary)
     if negative_controls(__file__):
         mutant = rust_preview.control([EXPIRED_AS_DAMAGE], optimize=False)
         try:
@@ -101,6 +144,15 @@ def main():
             print(f'PASS control expiry-as-damage: {error}')
         else:
             raise AssertionError('expiry-as-damage control did not fail')
+        mutant = rust_preview.control([KEEP_UNREADABLE], optimize=False)
+        try:
+            persistent_read_failure(mutant)
+        except AssertionError as error:
+            if str(error) != REMOVED:
+                raise
+            print(f'PASS control keep-unreadable-index: {error}')
+        else:
+            raise AssertionError('keep-unreadable-index control did not fail')
 
 
 if __name__ == '__main__':

@@ -207,9 +207,6 @@ impl<'n> Query<'n> {
     }
 }
 
-#[derive(PartialEq)]
-enum ReadState { Unattached, Ready, Damaged, Unreadable }
-
 /// Exactly the pinned directory and one block, borrowed from the parse loan.
 /// The caller may reclaim both buffers after this store is dropped.
 pub struct VerifiedStore<'n, 'a> {
@@ -217,7 +214,7 @@ pub struct VerifiedStore<'n, 'a> {
     directory: &'a mut [u8; (4 * MAX_BLOCKS + MANIFEST_BYTES) as usize],
     window: &'a mut [u8; BLOCK_BYTES as usize],
     loaded: u32,
-    state: ReadState,
+    ready: bool,
 }
 
 impl<'n, 'a> VerifiedStore<'n, 'a> {
@@ -231,18 +228,14 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
             directory,
             window,
             loaded: u32::MAX,
-            state: ReadState::Unattached,
+            ready: false,
         }
     }
     pub fn for_index(name:Option<&'n [u8]>,digest:&Route,
         directory:&'a mut [u8;4160],window:&'a mut [u8;4096])->Self {
-        Self {query:Query::for_index(name,digest),directory,window,loaded:u32::MAX,state:ReadState::Unattached}
-    }
-    pub fn unreadable(&self) -> bool {
-        self.state == ReadState::Unreadable
+        Self {query:Query::for_index(name,digest),directory,window,loaded:u32::MAX,ready:false}
     }
     pub fn attach(&mut self, from: &mut impl RawRead) -> bool {
-        self.state = ReadState::Damaged;
         let payload = payload_for_extent(self.query.extent);
         if payload == 0 {
             return false;
@@ -252,7 +245,6 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
             .query
             .raw(from, payload, &mut self.directory[..bytes + 64])
         {
-            self.state = ReadState::Unreadable;
             return false;
         }
         let header: &[u8; 64] = self.directory[bytes..bytes + 64]
@@ -268,11 +260,11 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
         {
             return false;
         }
-        self.state = ReadState::Ready;
+        self.ready = true;
         true
     }
     pub fn file_size(&self, name: Option<&[u8]>) -> i64 {
-        if self.state == ReadState::Ready
+        if self.ready
             && self.query.active
             && name.is_some()
             && name.map(c_string) == self.query.name.map(c_string)
@@ -307,13 +299,13 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
                     .query
                     .raw(from, start, &mut self.window[..length as usize])
                 {
-                    self.state = ReadState::Unreadable;
+                    self.ready = false;
                     return -1;
                 }
                 if block_crc(&self.query.route, block, &self.window[..length as usize])
                     != get32(self.directory, 4 * block as usize)
                 {
-                    self.state = ReadState::Damaged;
+                    self.ready = false;
                     return -1;
                 }
                 self.loaded = block;

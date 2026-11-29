@@ -46,7 +46,7 @@ impl<N: Native + newt_native_storage::page_entries::PageEntries> CachePresence f
     }
     fn present(&mut self, name: &[u8], opening: bool) -> bool {
         let mut access = self.0.access();
-        if !access.begin_page_read(opening, None) {
+        if access.begin_page_read(opening, None).is_err() {
             return false;
         }
         let found = access.exists(name);

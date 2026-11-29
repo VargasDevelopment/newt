@@ -1,5 +1,5 @@
 //! One verified read authority for foreground and producer cache loans.
-use super::{ChapterCacheAccess, Lookup, Native};
+use super::{ChapterCacheAccess, Native};
 use newt_core::{page_cache::{CacheStorage, ReadScope}, page_cache_access::VerifiedAccess,
     page_envelope::VerifiedStore, zip_container::Status};
 
@@ -34,33 +34,40 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
             None => VerifiedStore::new(Some(name), directory, window),
         };
         let index = digest.is_some();
-        if !self.begin_cache_read(opening, super::CACHE_READ_ATTEMPTS) {
+        if let Err(status) = self.begin_page_read(opening, Some(&mut verified.query)) {
             live();
-            return Err(if index { Status::IoError } else { Status::Stale });
+            return Err(if index && status == Status::CacheReadExpired {
+                self.expire_index_read()
+            } else { Status::Stale });
         }
-        let bound = self.bind_page_read(&mut verified.query);
-        let entered = bound && live();
-        let value = if entered && verified.attach(self) {
-            Some(read(&mut VerifiedAccess { store: &mut verified, source: self }))
-        } else { None };
+        let entered = live();
+        if !entered || !verified.attach(self) {
+            verified.query.finish();
+            let source_fresh = live();
+            let finished = self.finish_query(index)?;
+            return Err(if index && entered && source_fresh && finished { Status::IoError }
+                else { Status::Stale });
+        }
+        let value = read(&mut VerifiedAccess { store: &mut verified, source: self });
         verified.query.finish();
         let source_fresh = live();
+        let finished = self.finish_query(index)?;
+        Ok((value, source_fresh && finished))
+    }
+
+    fn finish_query(&mut self, index: bool) -> Result<bool, Status> {
         let exit = self.cache_read_exit();
-        if !index {
-            return value.map(|value| (value, source_fresh && exit.is_ok())).ok_or(Status::Stale);
+        if index && exit == Err(Status::CacheReadExpired) {
+            return Err(self.expire_index_read());
         }
-        let checked = source_fresh.then_some(()).ok_or(Status::Stale)
-            .and(exit)
-            .and_then(|()| if verified.unreadable() { Err(Status::IoError) } else { Ok(()) });
-        if let Err(status) = checked {
-            self.reset();
-            return Err(status);
-        }
-        match value {
-            Some(value) => Ok((value, true)),
-            None if entered || (!bound && self.state.lookup == Lookup::Invalid) => Err(Status::Damaged),
-            None if self.state.lookup == Lookup::Missing => Err(Status::NotFound),
-            None => Err(Status::IoError),
-        }
+        Ok(exit.is_ok())
+    }
+
+    // Closing can enter the native port's path and transaction cleanup. Keep
+    // its workspace off the stack while the callback result is live.
+    #[inline(never)]
+    fn expire_index_read(&mut self) -> Status {
+        self.reset();
+        Status::CacheReadExpired
     }
 }

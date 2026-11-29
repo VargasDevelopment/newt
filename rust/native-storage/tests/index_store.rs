@@ -102,7 +102,7 @@ fn read<R>(store: &mut ChapterCacheStorage<'_, Card>, identity: &Identity,
     let (mut directory, mut window) = ([0; 4160], [0; 4096]);
     let mut access = store.access();
     let mut verified = VerifiedStore::for_index(Some(&name),&identity.digest, &mut directory, &mut window);
-    if !access.begin_page_read(false, Some(&mut verified.query)) {
+    if access.begin_page_read(false, Some(&mut verified.query)).is_err() {
         return None;
     }
     let mut result = None;

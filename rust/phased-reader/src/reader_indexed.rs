@@ -30,9 +30,9 @@ pub(crate) fn query_index_store<C: ReadScope, R>(
         Ok((_, false)) => Err(Status::Stale),
         Err(error) => Err(error),
     };
-    // Only a checked validation failure can leave a header-only hit that
-    // requires invalidation. A failed read scope cannot attest to the bytes.
-    let damaged = matches!(result, Err(Status::Damaged));
+    // Damage or a checked I/O failure can leave a header-only hit that
+    // prevents the next open from rebuilding. Interrupted scopes preserve it.
+    let damaged = matches!(result, Err(Status::Damaged | Status::IoError));
     if damaged { store.invalidate_index(digest); }
     result
 }

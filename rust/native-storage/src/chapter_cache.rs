@@ -177,32 +177,27 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     }
     /// CacheReadAuthority::begin. A query is bound to the retained descriptor
     /// and generation; its bytes stay untrusted until the query verifies them.
-    pub fn begin_page_read(&mut self, opening: bool, query: Option<&mut Query<'_>>) -> bool {
+    pub fn begin_page_read(&mut self, opening: bool, query: Option<&mut Query<'_>>) -> Result<(), Status> {
         if !self.begin_cache_read(opening, CACHE_READ_ATTEMPTS) {
-            return false;
+            return Err(Status::Stale);
         }
         let Some(query) = query else {
-            return true; // a presence probe grants no consumption capability
+            return Ok(()); // a presence probe grants no consumption capability
         };
-        if self.bind_page_read(query) { return true; }
-        query.finish();
-        self.finish_cache_read();
-        false
-    }
-    fn bind_page_read(&mut self, query: &mut Query<'_>) -> bool {
-        self.state.lookup = Lookup::Unknown;
         let size = if query.active {
             self.page_query_size(query.name.unwrap_or_default())
         } else {
             -1
         };
         if size < 0 || !self.file.envelope_read() {
-            return false;
+            query.finish();
+            self.cache_read_exit()?;
+            return Err(Status::Stale);
         }
         query.generation = self.file.generation();
         query.extent = self.file.bytes();
         query.bound = true;
-        true
+        Ok(())
     }
     pub fn begin_cache_read(&mut self, opening: bool, attempts: u32) -> bool {
         let limit = if opening { CACHE_READ_BYTES } else { MAX_BYTES };
@@ -216,10 +211,11 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     pub fn finish_cache_read(&mut self) -> bool {
         self.cache_read_exit().is_ok()
     }
+    #[inline(never)]
     fn cache_read_exit(&mut self) -> Result<(), Status> {
         let fresh = self.file.finish_immutable_read();
         if !self.file.port.route.finish_cache_read() { return Err(Status::CacheReadExpired); }
-        if !fresh { return Err(Status::IoError); }
+        if !fresh { return Err(Status::Stale); }
         Ok(())
     }
     pub fn close(&mut self) {
@@ -418,11 +414,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.state.lookup = Lookup::Invalid;
         let mut route = [0; 32];
         let extent = self.file.bytes();
-        if extent < MANIFEST_BYTES {
-            return false;
-        }
-        if !self.envelope_route(&mut route,true) {
-            self.state.lookup = Lookup::Unknown;
+        if extent < MANIFEST_BYTES || !self.envelope_route(&mut route,true) {
             return false;
         }
         let mut manifest = [0; MANIFEST_BYTES as usize];

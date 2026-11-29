@@ -31,7 +31,7 @@ impl Phase<'_> {
             let (store, query, name) = &mut *access;
             let member = crate::reader::query_index_store(source, *store, digest, query, |store| {
                 index.find(store, newt_core::book_index::name_hash(path)).map(|hit| hit.map(|(_, member)| member))
-                    .map_err(|_| Status::Damaged)
+                    .map_err(|_| Status::IoError)
             })?;
             let Some(member) = member else {
                 return Ok(styles::Member::unresolved(styles::Link::Unsupported));
