@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host preview tests for #237 (whole-chapter cached anchor replay)."""
+import os
 from pathlib import Path
 import re
 import shutil
