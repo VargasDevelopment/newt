@@ -10,6 +10,10 @@ use newt_core::{chapter_layout::types::LineBreak, preferences::ViewSettings,
 #[path = "phase_session_cases.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "cache_anchor_cases.rs"]
+mod anchor_replay_tests;
+
 #[path = "phase_session/operation.rs"]
 mod operation;
 
@@ -302,6 +306,11 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
     ) -> Status {
         let trace = r.reader.on_yield;
         let miss = cache_show::Miss::default();
+        if request.staged && !r.staged.is_some_and(|v| v.0 == request.spine) {
+            miss.set(CacheMissReason::Capture);
+            miss.publish(trace);
+            return Status::Unsupported;
+        }
         let bytes = r.reader.source_bytes;
         let certified = cache_show::segment_of(r.reader, request.spine, request.target);
         // Whole chapters and segments use the same checked opening scope.
@@ -320,20 +329,29 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             source,
             bytes,
             &miss,
-            |source, page, pages, chars| {
-                if request.staged && !staged.is_some_and(|v| v.0 == request.spine) {
-                    return Status::Unsupported;
-                }
+            reader,
+            |reader, anchors| {
+                // Whole-chapter replay writes only to the staging slot after
+                // the checked read scope succeeds; active flips only in publish.
                 if !request.staged {
-                    let (left, right) = reader.selections.split_at_mut(1);
-                    if reader.active == 0 {
-                        right[0].copy_from(&left[0]);
-                    } else {
-                        left[0].copy_from(&right[0]);
-                    }
+                    copy_active_selection(reader);
+                }
+                let nav = &mut reader.selections[reader.active ^ 1].navigation;
+                nav.begin_anchors();
+                for anchor in anchors {
+                    nav.observe_anchor(anchor.hash, anchor.chars);
+                }
+            },
+            |reader, source, page, pages, chars, replayed| {
+                if !request.staged && !replayed {
+                    copy_active_selection(reader);
                 }
                 let status = prepare_cached(reader, source, page, request.spine, pages, chars);
-                if status == Status::Ok && request.staged {
+                if status != Status::Ok {
+                    if replayed && request.staged {
+                        reader.selections[reader.active ^ 1].navigation.begin_anchors();
+                    }
+                } else if request.staged {
                     reader.pending_undeclared = staged.take().map(|v| v.2);
                 }
                 status
@@ -350,6 +368,16 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         status
     }
 
+}
+
+#[inline(never)]
+fn copy_active_selection(reader: &mut PhasedReader<'_, '_>) {
+    let (left, right) = reader.selections.split_at_mut(1);
+    if reader.active == 0 {
+        right[0].copy_from(&left[0]);
+    } else {
+        left[0].copy_from(&right[0]);
+    }
 }
 
 fn prepare_cached(
