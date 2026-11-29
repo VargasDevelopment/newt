@@ -42,11 +42,11 @@ def reopened(binary, directory):
 def stalled_reads(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-expiry-') as tmp:
         directory = Path(tmp)
-        _, saved, _, load, jump, _ = jump_setup(binary, directory)
+        _, saved, shown, load, jump, _ = jump_setup(binary, directory)
         seed_index, = (directory / 'seed-card/Newt/Cache/Index').glob('*.IDX')
         expected = seed_index.read_bytes()
         index = directory / 'card' / seed_index.relative_to(directory / 'seed-card')
-        for label, keys in [('Contents', load), ('chapter jump', jump)]:
+        for label, keys, place in [('Contents', load, saved), ('chapter jump', jump, shown)]:
             reads = reads_on_press(binary, directory, keys)
             for skip in range(reads):
                 log, trace = traced(binary, directory, keys, **stall_read(keys, skip))
@@ -54,11 +54,11 @@ def stalled_reads(binary):
                 assert index.exists() and index.read_bytes() == expected, PRESERVED
                 assert trace[at + 1] == trace[at].replace('stall ', 'close ', 1)
                 assert_stale_notice(log)
-                # The existing position record must still restore after a cold boot.
+                # Contents keeps the old checkpoint. A failed jump saves the shown page.
                 cold = reopened(binary, directory)
                 assert INDEX_OUTCOME.findall(cold) == ['0'], 'the next open rebuilt the index'
                 pos = diag_of(cold)
-                assert [pos['actual_spine'], pos['actual_character']] == saved
+                assert [pos['actual_spine'], pos['actual_character']] == place
                 assert index.read_bytes() == expected, PRESERVED
             print(f'PASS {label}: {reads} stalls leave the notice and a reusable index')
 
