@@ -68,7 +68,9 @@ def stalled_reads(binary, *, control=False):
                     retry, _ = traced(binary, directory, keys + (CONFIRM,), **stall)
                     assert_open(retry)
                     assert diag_of(retry) == diag_of(clean), f'{label}: the next Select did not jump'
-                cold, _ = traced(binary, directory, (BACK,), from_seed=False)
+                cold, _ = traced(binary, directory, (), from_seed=False)
+                if diag_of(cold).get('reader_open') != '1':
+                    cold, _ = traced(binary, directory, (BACK,), from_seed=False)
                 assert_open(cold)
                 assert INDEX_OUTCOME.findall(cold) == ['0'], f'{label}: next open rebuilt the index'
                 assert index.read_bytes() == expected, f'{label}: {PRESERVED} after reopen'
