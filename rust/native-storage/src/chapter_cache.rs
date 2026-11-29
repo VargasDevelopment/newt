@@ -633,6 +633,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if !envelope::inspect_for(self.envelope_name(), &manifest, extent, route, &mut checked)
             || checked != payload
         {
+            self.file.port.state.index_read.fault();
             return false;
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
@@ -651,6 +652,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
                 return false;
             };
             if u32::from_le_bytes(entry) != checked_block {
+                self.file.port.state.index_read.fault();
                 return false;
             }
             directory = envelope::crc(directory, &entry);
@@ -664,6 +666,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             || whole ^ u32::MAX != get32(&manifest[24..])
             || directory ^ u32::MAX != get32(&manifest[20..])
         {
+            self.file.port.state.index_read.fault();
             return false;
         }
         if !self.file.allowed() {

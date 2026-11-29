@@ -624,14 +624,6 @@ impl<S: Native> Operation<'_, '_, S> {
             None => self.stable(lease),
         }
     }
-    #[inline(never)]
-    fn index_read_failed(&mut self, cancelled: bool) {
-        let state = &mut self.port.state.index_read;
-        if *state == IndexRead::Reading {
-            *state = if cancelled { IndexRead::Spare } else { IndexRead::Idle };
-        }
-    }
-
     fn read_impl(
         &mut self,
         lease: u64,
@@ -653,7 +645,7 @@ impl<S: Native> Operation<'_, '_, S> {
             let fd = self.port.state.fd.unwrap();
             let seek = self.io(|s| s.seek(fd, offset));
             if !self.settle(seek == Ok(u64::from(offset))) {
-                self.index_read_failed(seek == Err(Error::Cancelled));
+                self.port.state.index_read.fault();
                 return false;
             }
             if token.is_some() && !self.read_check(lease, token) {
@@ -676,7 +668,7 @@ impl<S: Native> Operation<'_, '_, S> {
                 interrupted = 0
             }
             let Ok(got) = r else {
-                self.index_read_failed(r == Err(Error::Cancelled));
+                self.port.state.index_read.fault();
                 self.producer_failure();
                 return false;
             };
@@ -685,9 +677,11 @@ impl<S: Native> Operation<'_, '_, S> {
                 self.producer_failure();
                 return false;
             }
-            // A complete late index read can still prove checksum damage.
+            // A late foreground index read can still prove checksum damage.
+            // Look-ahead must stop at the budget boundary so its failure
+            // latches before the producer can invalidate the index.
             if (!self.port.route.cache_read_live()
-                && !(self.port.state.index_read == IndexRead::Reading && got == out.len()))
+                && !(self.producer.is_none() && self.port.state.index_read == IndexRead::Reading))
                 || !self.read_check(lease, token)
             {
                 return false;

@@ -240,8 +240,9 @@ def look_ahead_stall(binary):
         directory = Path(tmp)
         index, expected = seed_styles(binary, directory, 12)
         jump = (BACK, 7) + TO_CONTENTS + (RIGHT, CONFIRM)
-        # Read 16 after Read is in the producer's complete envelope check.
-        log, trace = traced(binary, directory, jump, **stall_read((BACK,), 15))
+        # The fifth producer read is in the index's full envelope check.
+        log, trace = traced(binary, directory, jump, **stall_read((BACK,), 4),
+                            **{'card.slow.producer': '1'})
         assert sum(line.startswith('stall ') for line in trace) == 1
         assert index.read_bytes() == expected, PRESERVED
         assert diag_of(log).get('reader_open') == '1', 'look-ahead expiry closed the reader'
