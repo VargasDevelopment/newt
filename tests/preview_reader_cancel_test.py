@@ -341,6 +341,18 @@ def presses_after_home_act(binary):
                 got = (screen_of(log), diag_of(log).get('reader_open'), diag_of(log).get('current_book'))
                 if got != want:
                     return f'{name} on the Home a timed-out jump shows{what} gave {got}, not {want}'
+        # The first Home since a wake also reads the build record.
+        wake = load[:2] + (POWER, rust_preview.WAKE)
+        ends = []
+        for after_wake, faults in (((BACK,), {}), (keys[2:], {'card.slow': '/Books/'})):
+            log = run(binary, d, wake + after_wake, {
+                **faults, 'card.after_press': str(len(after_wake)),
+                'card.back': '/State/newt-seen', 'card.button': str(CONFIRM)})
+            ends.append((screen_of(log), diag_of(log).get('reader_open')))
+        assert max(map(int, ACTION_TOTAL.findall(log))) >= BUDGET_US, 'the jump after a wake did not run out of time'
+        assert ends[0][0] not in (HOME, None), 'Select after an ordinary Back since a wake stayed Home'
+        if ends[1] != ends[0]:
+            return f'Select on the first Home since a wake gave {ends[1]}, not {ends[0]}'
 
 
 def power_timeout_sleeps(binary):
@@ -522,6 +534,12 @@ IDLE_BEFORE_DRAIN = (
     '        if ui.home_unseen { continue; }\n',
     '',
 )
+# #199: the first Home's build record is read before the stale presses are dropped.
+FIRST_HOME_READS = (
+    'app_runtime/run_loop.rs',
+    'if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }',
+    'finish_first_paint(home, ui, reader, logical, &events)?;',
+)
 # #199: a stale press does the card work a press on Home waits for.
 STALE_PRESS_WORKS = (
     'app_runtime/run_loop.rs',
@@ -573,6 +591,7 @@ def main():
         (presses_before_home_do_nothing, [CLEARED_BEFORE_PAINT], 'cleared-before-paint'),
         (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
         (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
+        (presses_after_home_act, [FIRST_HOME_READS], 'first-home-reads'),
         # Without its clear, skipping idle would loop instead of failing the test.
         (timed_out_action_goes_home, [NEVER_CLEARED, IDLE_BEFORE_DRAIN], 'never-cleared'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),

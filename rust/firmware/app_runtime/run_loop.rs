@@ -105,7 +105,8 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             sleep(home, ui, reader, logical, events, None)?;
             continue;
         }
-        finish_first_paint(home, ui, reader, logical, &events)?;
+        // It may read the card, so the stale presses are dropped first.
+        if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }
         #[cfg(feature = "dev-usb")]
         poll(home, ui, reader, logical, events)?;
         #[cfg(feature = "dev-usb")]
