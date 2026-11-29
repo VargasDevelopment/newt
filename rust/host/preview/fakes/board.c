@@ -173,9 +173,13 @@ int32_t nb_hw_read_battery(struct nb_hw_battery *out) {
         *out = (struct nb_hw_battery){73, 3990, 1, 1, 1, 0};
     return NB_HW_OK;
 }
-int32_t nb_hw_free_heap(uint32_t *out) { *out = 172032; return NB_HW_OK; }
+int32_t nb_hw_free_heap(uint32_t *out) { *out = (uint32_t)preview_conf_long("heap.free", 172032); return NB_HW_OK; }
 int32_t nb_hw_min_free_heap(uint32_t *out) { *out = 150000; return NB_HW_OK; }
-int32_t nb_hw_largest_heap_block(uint32_t *out) { *out = 110592; return NB_HW_OK; }
+int32_t nb_hw_largest_heap_block(uint32_t *out) {
+    long after = preview_conf_long("heap.largest.after", 0);
+    *out = (uint32_t)((long)preview_script_step() >= after ? preview_conf_long("heap.largest", 110592) : 110592);
+    return NB_HW_OK;
+}
 int32_t nb_hw_current_task_stack_low(uint32_t *out) { *out = 4096; return NB_HW_OK; }
 int32_t nb_hw_factory_mac(struct nb_hw_factory_mac *out) {
     *out = (struct nb_hw_factory_mac){0, {0x02, 0x4e, 0x45, 0x57, 0x54, 0x01}};

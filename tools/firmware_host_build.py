@@ -107,7 +107,7 @@ class Build:
         return [v for p in (sdk / 'include', sdk / 'third_party/expat',
                 sdk / 'third_party/miniz', sdk / 'third_party/libunibreak') for v in ('-I', p)]
 
-    def parser_objects(self, board):
+    def parser_objects(self, board, *, bridge=None):
         """The pinned Expat/libunibreak/XML bridge natives plus `board`, the
         caller's Board fake source. The SDK bytes must match the Rust gate's pins."""
         # The phased reader gate's own pin file, read directly: importing its
@@ -118,7 +118,7 @@ class Build:
                 'native product source: ' + relative
         sdk = ROOT / 'vendor/freeink-sdk/libs/book/FreeInkBook'
         for name in (*NATIVE, 'bridge', 'board'):
-            source = (ROOT / 'rust/target-expat/native/expat_bridge.c' if name == 'bridge'
+            source = ((bridge or ROOT / 'rust/target-expat/native/expat_bridge.c') if name == 'bridge'
                       else board if name == 'board' else sdk / 'src/vendor' / (name + '.c'))
             self.c99(name, source, *self.book_includes(), '-I', SALAMANDER / 'board/native')
 

@@ -621,7 +621,7 @@ static void press_buttons(void) {
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
  * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
  * restricts the stall to reads starting at that offset. "card.slow.producer=1"
- * restricts it to look-ahead.
+ * restricts it to look-ahead and "card.slow.every=1" stalls every matching read.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
@@ -634,15 +634,15 @@ static void card_back(int32_t fd, const char *path) {
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
     const char *offset = preview_conf("card.slow.offset");
-    if (!card_slow_used && slow && *slow && strstr(path, slow)
+    if ((!card_slow_used || preview_conf_is("card.slow.every", "1"))
+        && slow && *slow && strstr(path, slow)
         && (!preview_conf_is("card.slow.producer", "1") || producer_active)
         && (!offset || !*offset || lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10))) {
         const char *skip = preview_conf("card.slow.skip");
         if (!skip || card_slow_seen++ >= (unsigned)atoi(skip)) {
-            const char *delay = preview_conf("card.slow.ms");
             card_slow_used = 1;
             trace_card("stall", path);
-            preview_advance(delay && *delay ? (unsigned)atoi(delay) : 20001);
+            preview_advance((uint32_t)preview_conf_long("card.slow.ms", 20001));
         }
     }
     const char *close = preview_conf("card.back.close");
@@ -651,6 +651,12 @@ static void card_back(int32_t fd, const char *path) {
     card_back_used = 1;
     press_buttons();
 }
+size_t preview_script_step(void) { return script_next; }
+int preview_xml_fail(void) {
+    long after = preview_conf_long("xml.fail.after", -1);
+    return after >= 0 && (long)script_next >= after;
+}
+
 /* Fail each matching syscall at this index offset. */
 int preview_index_error(int32_t fd, uint32_t offset, int seek) {
     const char *path = preview_conf("card.index.error");

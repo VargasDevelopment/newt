@@ -66,8 +66,8 @@ impl Runtime {
         let guard = if (largest as usize) < bytes { Some(newt_wake_evidence::Attempt::LargestBlockGuard) }
             else if (free as usize) < required { Some(newt_wake_evidence::Attempt::FreeHeapGuard) } else { None };
         if let Some(guard) = guard {
-            self.saves.set_reader(ReaderIssue::Memory);
             self.observe_wake_attempt(guard, policy);
+            self.fail_open(BookFailure::Open(Status::OutOfMemory));
             let _ = writeln!(home.bus.log, "Newt sample unavailable: insufficient reader heap headroom");
             self.publish_notice_image(ui);
             return true;
@@ -107,7 +107,7 @@ impl Runtime {
             }
             Err(error) => {
                 self.restore_failure = error.restore;
-                self.open_failed(BookFailure::Open(error.status));
+                self.fail_open(BookFailure::Open(error.status));
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, policy);
                 if error.restore == RestoreFailure::InvalidCheckpoint {
                     self.recovery = None;
