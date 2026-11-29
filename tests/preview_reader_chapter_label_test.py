@@ -380,6 +380,11 @@ def build_mutated_preview(scratch: Path, needle: str, replacement: str) -> Path:
         ('newt_core', 'newt_input_policy', 'newt_native_io', 'newt_reader_ui',
          'newt_phased_reader', 'newt_phased_sink', 'newt_sdk_heap'),
     ))
+    externs['newt_native_input_owner'] = str(compile_rlib(
+        'newt_native_input_owner', ROOT / 'rust/salamander/input/task_owner.rs',
+        ('native-input-task', 'rust-app', 'dev-usb'),
+        ('newt_core', 'newt_input_policy', 'newt_c3_board'),
+    ))
 
     rewritten, skip = [], False
     for idx, arg in enumerate(base_cmd):
