@@ -16,7 +16,7 @@ impl Runtime {
         let mut left = false;
         loop {
             // An already closed reader stays, as after a failed open.
-            let from_panel = self.reader_ui.panel != ReaderPanel::Page && self.has_progress();
+            let from_panel = self.reader_ui.panel != ReaderPanel::Page && self.opened();
             let Events { queue, control, task, action: trace } = &mut *events;
             let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };

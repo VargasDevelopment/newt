@@ -6,6 +6,8 @@ settings saved, and Read opens the page under them.
 - A page the Save wrote first is on the card, and Books opens another book.
 - A page it didn't surely write stays pending, so Books waits for Read: the
   time ran out before the write, the card refused the write, or both.
+
+A Save begun on an already closed reader stays there, as after a failed open.
 """
 from pathlib import Path
 import shutil
@@ -13,10 +15,11 @@ import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, HOME, LIBRARY, POWER, QUEUED, READER, RIGHT, TO_OTHER_BOOK,
-    check, diag_of, jump_setup, other_book_problem, read_problem, reopened, run, rust_preview, screen_of,
+    ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, DOWN, HOME, LIBRARY, POWER, QUEUED, READER, RIGHT, TO_OTHER_BOOK,
+    check, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run, rust_preview, screen_of,
 )
 from gate_tier import negative_controls
+from preview_driver import WAIT_MINUTE
 
 # From a page: the menu, then Reading settings on its Orientation row.
 TO_SETTINGS = (CONFIRM, RIGHT, RIGHT, CONFIRM)
@@ -166,11 +169,46 @@ def unconfirmed_save_stays_pending(saves):
     return saves.pending_problem(keys, stall)
 
 
+def closed_sample_stays_in_reader(binary):
+    """A Sample turn closed the reader over a page the idle save couldn't
+    write. A Save whose reopen of it runs out of time stays, and Read opens
+    that page."""
+    with tempfile.TemporaryDirectory(prefix='newt-save-timeout-sample-') as td:
+        d = Path(td)
+        turned = (BACK, RIGHT)
+
+        def play(keys, faults=None):
+            preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+            return run(binary, d, keys, faults, from_seed=False)
+
+        page = diag_of(play(turned))
+        assert page['reader_open'] == '1' and page['actual_character'] != '0', page
+        want = [page['actual_spine'], page['actual_character']]
+        closed = turned + (WAIT_MINUTE, RIGHT)
+        keys = closed + (CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, CONFIRM)
+        faults = {'store.refuse': 'nvs-set:newt_reader', 'xml.fail.after': str(len(closed)),
+                  'xml.slow.after': str(len(keys))}
+        before = diag_of(play(closed, faults))
+        assert before['reader_open'] == '0', before
+        log = play(keys, faults)
+        assert max(map(int, ACTION_TOTAL.findall(log))) >= BUDGET_US, 'the Save did not run out of time'
+        if screen_of(log) != READER or diag_of(log)['reader_open'] != '0':
+            return f'a Save on a closed Sample ended on screen {screen_of(log)} with {diag_of(log)}'
+        if problem := read_problem(play(keys + (BACK, BACK, BACK), faults), page['current_book'], want):
+            return f'after a Save on a closed Sample, Read opened {problem}'
+
+
 # A Save's reopen clears the exit that would let it go Home.
 STAYS_IN_READER = (
     'reader_image_action.rs',
     '(self.opened() && self.closed_exit != ClosedExit::TimedOut)',
     'self.closed_exit != ClosedExit::TimedOut',
+)
+# A closed reader that still has progress counts as open.
+CLOSED_LEAVES = (
+    'reader_image_action.rs',
+    'self.reader_ui.panel != ReaderPanel::Page && self.opened();',
+    'self.reader_ui.panel != ReaderPanel::Page && self.has_progress();',
 )
 # A page that is surely saved stays pending too.
 ALWAYS_PENDING = (
@@ -202,7 +240,8 @@ REFLOW_SKIPPED = (
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     for case in (saved_page_frees_books, early_timeout_stays_pending, early_timeout_with_refused_writes_stays_pending,
-                 early_timeout_with_back_keeps_settings, refused_page_stays_pending, unconfirmed_save_stays_pending):
+                 early_timeout_with_back_keeps_settings, refused_page_stays_pending, unconfirmed_save_stays_pending,
+                 closed_sample_stays_in_reader):
         check(case, binary)
     if not negative_controls(__file__):
         return
@@ -214,6 +253,7 @@ def main():
         (early_timeout_with_back_keeps_settings, REFLOW_SKIPPED, 'reflow-skipped'),
         (refused_page_stays_pending, UNSAVED_DROPPED, 'refused-page-dropped'),
         (unconfirmed_save_stays_pending, UNCONFIRMED_DROPPED, 'unconfirmed-save-dropped'),
+        (closed_sample_stays_in_reader, CLOSED_LEAVES, 'closed-leaves'),
     ):
         problem = case(rust_preview.control([edit], optimize=False))
         if not problem:
