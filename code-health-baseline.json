@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4071824,
+      "flash_bytes": 4072304,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "23309b33e0ba2b8279bf06e0166dc067991db1b2",
-      "before": 4071536,
-      "after": 4071824,
-      "reason": "+288 B over the 4,071,536 B ceiling on origin/main (469093e6, #199): a Contents or menu action that runs out of time goes Home as Back does, under its own budget, and presses made before Home is on the panel are ignored, except Power. Clean pinned regional DEV USB builds measure 4,071,504 B for main at 469093e6 and 4,071,824 B at 23309b33 (+320 B). Usable app space 7,016,448 B, with 2,944,624 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All measured stacks are unchanged. No memory floor or stack ceiling moves.",
+      "source_revision": "be4f9ecd89a3dd833fcd3f489954ffeae18fa4da",
+      "before": 4071824,
+      "after": 4072304,
+      "reason": "+480 B over the 4,071,824 B ceiling on origin/main (693c9bae, #237): replay whole-chapter page-cache anchors (non-segment, <=128 pages, <192 anchors) into the staged navigation slot after a verified cache hit so cached pages name their chapter as Contents does and avoid inserting a duplicate generic row. Clean pinned regional DEV USB builds measure 4,071,824 B for main at 693c9bae and 4,072,304 B at be4f9ecd (+480 B). Usable app space 7,016,448 B, with 2,944,144 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All tracked stack ceilings are unchanged (on the cached-page path, PhasedChapterCache::read_entry grew 512 to 528 B, with new 32 B replay closure and 16 B copy_active_selection; capture_page_owned_traced stayed 704 B and prepare_cached stayed 96 B). No memory floor or stack ceiling moves.",
       "reviewer": "Pending PR review"
     },
     "ram_bytes": {
