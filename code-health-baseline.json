@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4072512,
+      "flash_bytes": 4072464,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "32c2329ca108f916444704f28502987dd967d579",
+      "source_revision": "5e335b73fea515bd9775dd7554494f4e0bd5d066",
       "before": 4072320,
-      "after": 4072512,
-      "reason": "For #238, a clean pinned regional DEV USB build of 32c2329c's firmware source, from committed files, measured 4,072,512 B (+192 B over the ceiling main has at 0b3baa36). A Reading settings Save that runs out of time goes Home with the settings saved. When the page was saved, Books opens other books. When it was not surely saved, it stays pending for Read. Before, the Save left the reader screen with no book and Books refused them. Linked frame in B: open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B are unchanged. No stack ceiling or memory floor moves.",
+      "after": 4072464,
+      "reason": "For #238, a clean pinned regional DEV USB build of 5e335b73 measured 4,072,464 B (+144 B over the ceiling main has at 0b3baa36). A Reading settings Save that runs out of time goes Home with the settings saved. When the page was saved, Books opens other books. When it was not surely saved, it stays pending for Read. Before, the Save left the reader screen with no book and Books refused them. Linked frame in B: open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B are unchanged. No stack ceiling or memory floor moves.",
       "reviewer": "GPT-6.2 Astra"
     },
     "ram_bytes": {
