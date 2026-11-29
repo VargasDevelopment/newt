@@ -1,13 +1,12 @@
 //! One verified read authority for foreground and producer cache loans.
-use super::{ChapterCacheAccess, Native};
+use super::{ChapterCacheAccess, IndexRead, Native};
 use newt_core::{page_cache::{CacheStorage, ReadScope}, page_cache_access::VerifiedAccess,
     page_envelope::VerifiedStore, zip_container::Status};
 
 impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
     fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool {
-        if !self.release_for_admission() { return false; }
-        let name = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
-        self.file.port.route.remove_record(self.file.port.native, "Index", name.as_str(), false)
+        let spare = self.file.port.state.index_read == IndexRead::Spare;
+        self.remove_index(digest, spare)
     }
     #[inline(always)]
     fn query<R>(&mut self, name: &[u8], opening: bool, scratch: &mut [u8],
@@ -19,10 +18,21 @@ impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
     fn query_index<R>(&mut self, name: &[u8], digest: &[u8; 32], opening: bool, scratch: &mut [u8],
         live: &mut dyn FnMut() -> bool, read: impl FnOnce(&mut dyn CacheStorage) -> R,
     ) -> Result<(R, bool), Status> {
+        // The opening probe treats every Stale as a miss. Only read queries
+        // have the subsequent, conditional invalidation decision.
+        self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };
         self.query_bound(name, Some(digest), opening, scratch, live, read)
     }
 }
 impl<N: Native> ChapterCacheAccess<'_, '_, N> {
+    #[inline(never)]
+    pub(super) fn remove_index(&mut self, digest: &[u8; 32], spare: bool) -> bool {
+        self.file.port.state.index_read = IndexRead::Idle;
+        if !self.release_for_admission() || spare { return false; }
+        let name = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
+        self.file.port.route.remove_record(self.file.port.native, "Index", name.as_str(), false)
+    }
+
     fn query_bound<R>(&mut self, name: &[u8], digest: Option<&[u8; 32]>, opening: bool,
         scratch: &mut [u8], live: &mut dyn FnMut() -> bool,
         read: impl FnOnce(&mut dyn CacheStorage) -> R,

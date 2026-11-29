@@ -160,6 +160,9 @@ pub fn inspect_for(
 /// The native owner verifies its live descriptor generation on every raw call.
 /// It lends that owner per operation; this state retains no mutable source loan.
 pub trait RawRead {
+    /// Record checked damage before rejecting bytes that arrived too late.
+    fn verified(&mut self, valid: bool) -> bool { valid }
+
     fn read(&mut self, query: &Query<'_>, offset: u32, out: &mut [u8]) -> bool;
 }
 
@@ -250,14 +253,14 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
         let header: &[u8; 64] = self.directory[bytes..bytes + 64]
             .try_into()
             .expect("manifest extent");
-        if !inspect_for(
+        let valid = inspect_for(
             self.query.name,
             header,
             self.query.extent,
             &self.query.route,
             &mut self.query.payload,
-        ) || crc(u32::MAX, &self.directory[..bytes]) ^ u32::MAX != get32(header, 20)
-        {
+        ) && crc(u32::MAX, &self.directory[..bytes]) ^ u32::MAX == get32(header, 20);
+        if !from.verified(valid) {
             return false;
         }
         self.ready = true;
@@ -302,9 +305,9 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
                     self.ready = false;
                     return -1;
                 }
-                if block_crc(&self.query.route, block, &self.window[..length as usize])
-                    != get32(self.directory, 4 * block as usize)
-                {
+                let valid = block_crc(&self.query.route, block, &self.window[..length as usize])
+                    == get32(self.directory, 4 * block as usize);
+                if !from.verified(valid) {
                     self.ready = false;
                     return -1;
                 }

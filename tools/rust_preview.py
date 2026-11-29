@@ -78,8 +78,9 @@ def native_io(text: str) -> str:
                         '    if (preview_stat_fault(path)) return failure(EIO);', 1)
     # A refused read or write moves nothing; a dropped sync reports the medium failed.
     text = text.replace('    const ssize_t result = read(fd, data, bytes);',
-                        '    if (preview_io_fault("card-read", fd) == 1) return failure(EIO);\n'
-                        '    const ssize_t result = read(fd, data, bytes);', 1)
+                        '    const int fault = preview_io_fault("card-read", fd);\n'
+                        '    if (fault == 1) return failure(EIO);\n'
+                        '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);', 1)
     text = text.replace('    const ssize_t result = write(fd, data, bytes);',
                         '    if (preview_io_fault("card-write", fd) == 1) return failure(EIO);\n'
                         '    const ssize_t result = write(fd, data, bytes);', 1)
