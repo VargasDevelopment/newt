@@ -128,8 +128,8 @@ def persistent_read_failure(binary, fault):
         assert diag_of(log).get('reader_open') == '0'
         assert not index.exists(), REMOVED
 
-        # A new open can rebuild even when the native fault remains enabled.
-        clear = options if fault.endswith("native error") else {'card.read.eio': ''}
+        # The persistent failure was on the old file. Let its replacement be read.
+        clear = {'card.read.eio': ''}
         log, _ = traced(binary, directory, (), from_seed=False, **clear)
         if diag_of(log).get('reader_open') != '1':
             log, _ = traced(binary, directory, (BACK,), from_seed=False, **clear)
@@ -201,8 +201,15 @@ def opening_reads(binary):
         for skip in range(reads):
             log, trace = traced(binary, directory, keys, **stall_read(keys, skip))
             assert sum(line.startswith('stall ') for line in trace) == 1
-            assert_open(log)
-        print(f'PASS opening: the book opens after each of {reads} stalls')
+            # The first four reads belong to the probe. An expiry there is a
+            # miss. A later expiry interrupts the subsequent first-page work.
+            if skip < 4:
+                assert_open(log)
+                assert INDEX_OUTCOME.findall(log) == (['0'] if skip < 2 else ['2'])
+            else:
+                assert_stale_notice(log)
+                assert INDEX_OUTCOME.findall(reopened(binary, directory)) == ['0']
+        print(f'PASS opening: four probe stalls open, {reads - 4} first-page stalls leave the notice')
 
 
 def control(edit, run_case, witness):

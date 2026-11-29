@@ -20,6 +20,10 @@ impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
     ) -> Result<(R, bool), Status> {
         // The opening probe treats every Stale as a miss. Only read queries
         // have the subsequent, conditional invalidation decision.
+        if self.file.port.state.index_read == IndexRead::Spare {
+            live();
+            return Err(Status::Stale);
+        }
         self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };
         self.query_bound(name, Some(digest), opening, scratch, live, read)
     }
@@ -27,8 +31,13 @@ impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
 impl<N: Native> ChapterCacheAccess<'_, '_, N> {
     #[inline(never)]
     pub(super) fn remove_index(&mut self, digest: &[u8; 32], spare: bool) -> bool {
+        let released = self.release_for_admission();
+        if spare {
+            // Keep the index unavailable to fallback reads in this loan.
+            return false;
+        }
         self.file.port.state.index_read = IndexRead::Idle;
-        if !self.release_for_admission() || spare { return false; }
+        if !released { return false; }
         let name = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
         self.file.port.route.remove_record(self.file.port.native, "Index", name.as_str(), false)
     }

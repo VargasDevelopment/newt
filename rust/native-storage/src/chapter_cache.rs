@@ -29,7 +29,9 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
     pub fn lend(
         owner: &'a mut ChapterCacheState, native: &'a mut S, route: &'a Route<'a>,
     ) -> core::result::Result<Self, LoanError> {
-        Ok(Self { file: FilePort::lend(&mut owner.file, native, route, "Pages")?, state: &mut owner.state })
+        let file = FilePort::lend(&mut owner.file, native, route, "Pages")?;
+        file.state.index_read = IndexRead::Idle;
+        Ok(Self { file, state: &mut owner.state })
     }
     /// A failed source verification revokes this digest's derived index too.
     #[inline(never)]
