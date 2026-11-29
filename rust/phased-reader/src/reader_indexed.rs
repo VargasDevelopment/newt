@@ -152,10 +152,16 @@ impl PhasedReader<'_, '_> {
         staged.navigation.invalidate_menu();
         self.styles_ready = false;
         let result = storage.with_loan(lender, |phase| {
-            let index = phase.with_index_open(|query, _| query_book_index(source, store, digest, query,
-                |index, _| Ok(*index)))?;
+            // Stage the header here so the checked query does not carry a
+            // copy through descriptor cleanup. Read it only after the exit.
+            let mut opened = None;
+            phase.with_index_open(|query, _| query_book_index(source, store, digest, query, |index, _| {
+                opened = Some(*index);
+                Ok(())
+            }))?;
+            let index = opened.as_ref().ok_or(Status::Damaged)?;
             if index.header().spine != selected.spines { return Err(Status::Stale); }
-            phase.navigation_indexed(source, backend, store, digest, &index, Default::default(),
+            phase.navigation_indexed(source, backend, store, digest, index, Default::default(),
                 &mut staged.navigation, Some((current, focus)), self.on_yield)
         });
         let status = result.map_or_else(|error| error, |_| validate(source, self.source_bytes));
