@@ -12,6 +12,7 @@ pub use newt_core::producer_visit::MissingProbe;
 #[path = "port_state.rs"]
 mod state;
 pub use state::{FilePortState, LoanError, CloseOutcome};
+use state::IndexRead;
 
 /// Short exclusive loan. It owns no descriptor/name allocation and has no Drop.
 /// The backend must be the same native source domain that owns the live fd.
@@ -643,9 +644,11 @@ impl<S: Native> Operation<'_, '_, S> {
             }
             let fd = self.port.state.fd.unwrap();
             let seek = self.io(|s| s.seek(fd, offset));
-            if !self.settle(seek == Ok(u64::from(offset)))
-                || (token.is_some() && !self.read_check(lease, token))
-            {
+            if !self.settle(seek == Ok(u64::from(offset))) {
+                self.port.state.index_read.fault();
+                return false;
+            }
+            if token.is_some() && !self.read_check(lease, token) {
                 return false;
             }
             let chunk = if token.is_none() && self.port.state.immutable_depth != 0 && !self.port.state.writing {
@@ -665,14 +668,22 @@ impl<S: Native> Operation<'_, '_, S> {
                 interrupted = 0
             }
             let Ok(got) = r else {
+                self.port.state.index_read.fault();
                 self.producer_failure();
                 return false;
             };
+            if got != want { self.port.state.index_read.fault(); }
             if got == 0 || got > want {
                 self.producer_failure();
                 return false;
             }
-            if !self.port.route.cache_read_live() || !self.read_check(lease, token) {
+            // A late foreground index read can still prove checksum damage.
+            // Look-ahead must stop at the budget boundary so its failure
+            // latches before the producer can invalidate the index.
+            if (!self.port.route.cache_read_live()
+                && !(self.producer.is_none() && self.port.state.index_read == IndexRead::Reading))
+                || !self.read_check(lease, token)
+            {
                 return false;
             }
             offset = offset.wrapping_add(got as u32);

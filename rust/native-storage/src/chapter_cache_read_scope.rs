@@ -1,13 +1,12 @@
 //! One verified read authority for foreground and producer cache loans.
-use super::{ChapterCacheAccess, Native};
+use super::{ChapterCacheAccess, IndexRead, Native, Query};
 use newt_core::{page_cache::{CacheStorage, ReadScope}, page_cache_access::VerifiedAccess,
     page_envelope::VerifiedStore, zip_container::Status};
 
 impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
     fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool {
-        if !self.release_for_admission() { return false; }
-        let name = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
-        self.file.port.route.remove_record(self.file.port.native, "Index", name.as_str(), false)
+        let spare = matches!(self.file.port.state.index_read, IndexRead::Spare | IndexRead::Unavailable);
+        self.remove_index(digest, spare)
     }
     #[inline(always)]
     fn query<R>(&mut self, name: &[u8], opening: bool, scratch: &mut [u8],
@@ -23,6 +22,32 @@ impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
     }
 }
 impl<N: Native> ChapterCacheAccess<'_, '_, N> {
+    #[inline(never)]
+    pub(super) fn remove_index(&mut self, digest: &[u8; 32], spare: bool) -> bool {
+        let released = self.release_for_admission();
+        self.file.port.state.index_read = IndexRead::Idle;
+        if !released { return false; }
+        if spare {
+            // Treat the spared index like a miss for this reader's fallback
+            // lookups. The opening probe clears this for the next open.
+            if self.file.port.route.allowed() {
+                self.file.port.state.index_read = IndexRead::Unavailable;
+            }
+            return false;
+        }
+        let name = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
+        self.file.port.route.remove_record(self.file.port.native, "Index", name.as_str(), false)
+    }
+
+    #[inline(never)]
+    fn begin_index_read(&mut self, opening: bool, query: &mut Query<'_>) -> bool {
+        if !opening && self.file.port.state.index_read == IndexRead::Unavailable { return false; }
+        self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };
+        let held = self.begin_page_read(opening, Some(query));
+        if !held { self.file.port.state.index_read.fault(); }
+        held
+    }
+
     fn query_bound<R>(&mut self, name: &[u8], digest: Option<&[u8; 32]>, opening: bool,
         scratch: &mut [u8], live: &mut dyn FnMut() -> bool,
         read: impl FnOnce(&mut dyn CacheStorage) -> R,
@@ -33,7 +58,11 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
             Some(digest) => VerifiedStore::for_index(Some(name), digest, directory, window),
             None => VerifiedStore::new(Some(name), directory, window),
         };
-        let held = self.begin_page_read(opening, Some(&mut verified.query));
+        let held = if digest.is_some() {
+            self.begin_index_read(opening, &mut verified.query)
+        } else {
+            self.begin_page_read(opening, Some(&mut verified.query))
+        };
         let entered = held && live();
         if !entered || !verified.attach(self) {
             verified.query.finish();

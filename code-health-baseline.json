@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4072304,
+      "flash_bytes": 4072320,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "be4f9ecd89a3dd833fcd3f489954ffeae18fa4da",
-      "before": 4071824,
-      "after": 4072304,
-      "reason": "+480 B over the 4,071,824 B ceiling on origin/main (693c9bae, #237): replay whole-chapter page-cache anchors (non-segment, <=128 pages, <192 anchors) into the staged navigation slot after a verified cache hit so cached pages name their chapter as Contents does and avoid inserting a duplicate generic row. Clean pinned regional DEV USB builds measure 4,071,824 B for main at 693c9bae and 4,072,304 B at be4f9ecd (+480 B). Usable app space 7,016,448 B, with 2,944,144 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All tracked stack ceilings are unchanged (on the cached-page path, PhasedChapterCache::read_entry grew 512 to 528 B, with new 32 B replay closure and 16 B copy_active_selection; capture_page_owned_traced stayed 704 B and prepare_cached stayed 96 B). No memory floor or stack ceiling moves.",
-      "reviewer": "Pending PR review"
+      "source_revision": "e14e33ea84328b4e39b8ab1a032f27455c208724",
+      "before": 4072304,
+      "after": 4072320,
+      "reason": "For #230, clean pinned regional DEV USB builds measured 4,072,288 B on main 51c719d2 and 4,072,320 B on e14e33ea (+32 B measured, +16 B over the existing ceiling). An unfinished foreground index read keeps the index unless storage has checked damage or a native read failure. The next open can reuse it. Look-ahead behaves as on main, except that the index is kept. Linked frames in B: Contents query 528, Contents preparation 864, open probe 528, native read 112, index-read entry 16, checked exit 32, and open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B. Stack and memory limits are unchanged.",
+      "reviewer": "Claude Opus 5.5"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

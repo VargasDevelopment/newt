@@ -58,7 +58,7 @@ impl<N: Native + newt_native_storage::page_entries::PageEntries> CachePresence f
 /// `new(scratch) VerifiedPageStore(name)`. A failed attach still runs the
 /// checked exit, and its read is Stale.
 impl<N: Native> ReadScope for ReaderPages<'_, N> {
-    fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool { self.0.invalidate_index(digest) }
+    fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool { self.0.access().invalidate_index(digest) }
     #[inline(always)]
     fn query<R>(
         &mut self,

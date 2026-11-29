@@ -617,23 +617,33 @@ static void press_buttons(void) {
  * once refreshes >= "card.after_refresh" and the script pressed
  * "card.after_press" keys, as a hand would while that work still reads, on any
  * boot.
- * "card.slow=TEXT": stalls that read by "card.slow.ms" (default 20001 ms, past
- * the 20 s work budget) first, so a press on the same read comes as the stall
- * ends; with "card.slow.every=1" stalls every matching read.
+ * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
+ * press on the same read comes as the stall ends. "card.slow.ms" overrides
+ * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
+ * restricts the stall to reads starting at that offset. "card.slow.producer=1"
+ * restricts it to look-ahead and "card.slow.every=1" stalls every matching read.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
-static void card_back(const char *path) {
+static unsigned card_slow_seen;
+static void card_back(int32_t fd, const char *path) {
     const char *text = preview_conf("card.back");
     const char *slow = preview_conf("card.slow");
     const char *after = preview_conf("card.after_refresh");
     const char *pressed = preview_conf("card.after_press");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
+    const char *offset = preview_conf("card.slow.offset");
     if ((!card_slow_used || preview_conf_is("card.slow.every", "1"))
-        && slow && *slow && strstr(path, slow)) {
-        card_slow_used = 1;
-        preview_advance((uint32_t)preview_conf_long("card.slow.ms", 20001));
+        && slow && *slow && strstr(path, slow)
+        && (!preview_conf_is("card.slow.producer", "1") || producer_active)
+        && (!offset || !*offset || lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10))) {
+        const char *skip = preview_conf("card.slow.skip");
+        if (!skip || card_slow_seen++ >= (unsigned)atoi(skip)) {
+            card_slow_used = 1;
+            trace_card("stall", path);
+            preview_advance((uint32_t)preview_conf_long("card.slow.ms", 20001));
+        }
     }
     const char *close = preview_conf("card.back.close");
     if (close && *close) return;
@@ -641,19 +651,42 @@ static void card_back(const char *path) {
     card_back_used = 1;
     press_buttons();
 }
-/* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 size_t preview_script_step(void) { return script_next; }
 int preview_xml_fail(void) {
     long after = preview_conf_long("xml.fail.after", -1);
     return after >= 0 && (long)script_next >= after;
 }
+
+/* Fail each matching syscall at this index offset. */
+int preview_index_error(int32_t fd, uint32_t offset, int seek) {
+    const char *path = preview_conf("card.index.error");
+    const char *at = preview_conf("card.index.error.offset");
+    if (!path || !*path || !at || fd < 0 || fd >= 256
+        || !strstr(descriptors[fd], path)
+        || (seek ? offset : (uint32_t)lseek(fd, 0, SEEK_CUR)) != strtoul(at, NULL, 10)) return 0;
+    const char *kind = preview_conf("card.index.error.kind");
+    if (!kind || seek != (strcmp(kind, "seek-eio") == 0)) return 0;
+    trace_card(kind, descriptors[fd]);
+    const char *delay = preview_conf("card.index.error.ms");
+    if (delay && *delay) preview_advance((unsigned)atoi(delay));
+    return strcmp(kind, "read-cancelled") == 0 ? ECANCELED : EIO;
+}
+/* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
     if (strcmp(operation, "card-read") == 0) ++work[CARD_READ];
     else if (strcmp(operation, "card-write") == 0) ++work[CARD_WRITE];
     else if (strcmp(operation, "card-sync") == 0) ++work[CARD_SYNC];
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
-    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) card_back(descriptors[fd]);
+    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
+        if (preview_conf_is("card.trace.reads", "1")) trace_card("read", descriptors[fd]);
+        const int had_stall = card_slow_used;
+        card_back(fd, descriptors[fd]);
+        if (!had_stall && card_slow_used && preview_conf_is("card.slow.short", "1")) {
+            trace_card("read-short", descriptors[fd]);
+            return 3;
+        }
+    }
     char what[4200];
     snprintf(what, sizeof what, "%s:%s", operation, fd >= 0 && fd < 256 ? descriptors[fd] : "");
     return preview_store_fault_at(what, script_next);

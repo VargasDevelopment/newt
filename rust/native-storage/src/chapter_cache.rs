@@ -1,7 +1,7 @@
 //! Native chapter cache storage owner (`Pages/` and `Meta/`). MIT.
 //! Child of port: shares the actual native owner, not a second filesystem loan.
 //! Pages/ holds block-envelope pages; every other record is footered in Meta/.
-use super::{Authority, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
+use super::{Authority, IndexRead, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
 use newt_sdk_heap::Bytes;
 use newt_core::cache_names::namespace::{PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, envelope_kind, hex};
 use newt_core::page_cache::CacheStorage;
@@ -34,7 +34,7 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
     /// A failed source verification revokes this digest's derived index too.
     #[inline(never)]
     pub fn invalidate_index(&mut self, digest: &[u8;32]) -> bool {
-        newt_core::page_cache::ReadScope::invalidate_index(&mut self.access(), digest)
+        self.access().remove_index(digest, false)
     }
     /// A foreground loan, without producer policy. Dropping it owes nothing.
     pub fn access(&mut self) -> ChapterCacheAccess<'_, 'a, S> {
@@ -208,9 +208,15 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         true
     }
     /// CacheReadAuthority::finish: the checked exit of one read scope.
+    #[inline(never)]
     pub fn finish_cache_read(&mut self) -> bool {
         let fresh = self.file.finish_immutable_read();
-        self.file.port.route.finish_cache_read() && fresh
+        let timely = self.file.port.route.finish_cache_read();
+        let state = &mut self.file.port.state.index_read;
+        if *state == IndexRead::Reading {
+            *state = if timely { IndexRead::Idle } else { IndexRead::Spare };
+        }
+        timely && fresh
     }
     pub fn close(&mut self) {
         self.adopt_legacy();
@@ -418,6 +424,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         }
         let mut payload = 0;
         if !envelope::inspect_for(self.envelope_name(), &manifest, extent, &route, &mut payload) {
+            self.file.port.state.index_read.fault();
             return false;
         }
         if complete || self.file.producing() {
@@ -626,6 +633,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if !envelope::inspect_for(self.envelope_name(), &manifest, extent, route, &mut checked)
             || checked != payload
         {
+            self.file.port.state.index_read.fault();
             return false;
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
@@ -644,6 +652,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
                 return false;
             };
             if u32::from_le_bytes(entry) != checked_block {
+                self.file.port.state.index_read.fault();
                 return false;
             }
             directory = envelope::crc(directory, &entry);
@@ -657,6 +666,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             || whole ^ u32::MAX != get32(&manifest[24..])
             || directory ^ u32::MAX != get32(&manifest[20..])
         {
+            self.file.port.state.index_read.fault();
             return false;
         }
         if !self.file.allowed() {
@@ -1006,6 +1016,11 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
 /// The original's query read callback: the retained descriptor, its
 /// generation and name, inside a live immutable cache-read scope.
 impl<S: Native> envelope::RawRead for ChapterCacheAccess<'_, '_, S> {
+    fn verified(&mut self, valid: bool) -> bool {
+        if !valid { self.file.port.state.index_read.fault(); }
+        valid && (self.file.port.state.index_read != IndexRead::Reading
+            || self.file.port.route.cache_read_live())
+    }
     fn read(&mut self, query: &Query<'_>, offset: u32, out: &mut [u8]) -> bool {
         query.active
             && self.file.immutable_read()
@@ -1015,7 +1030,7 @@ impl<S: Native> envelope::RawRead for ChapterCacheAccess<'_, '_, S> {
             && self.file.port.route.cache_read_live()
             && self.file.read(offset, out)
             && self.file.generation() == query.generation
-            && self.file.port.route.cache_read_live()
+            && (self.file.port.state.index_read == IndexRead::Reading || self.file.port.route.cache_read_live())
     }
 }
 
