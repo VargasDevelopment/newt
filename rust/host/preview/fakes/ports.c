@@ -152,10 +152,14 @@ static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
+static void press_buttons(void);
+/* "refresh.press=N": refresh N of this boot also presses "card.button", as a
+ * hand would while the panel updates. */
 void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
     ++work[PANEL_REFRESH];
+    if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
 }
@@ -599,31 +603,41 @@ static int open_fault(const char *path) {
     press(button && *button ? atoi(button) : 0);
     return 0;
 }
-/* "card.back=TEXT": the first card read of a path holding TEXT presses Back
- * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
- * once refreshes >= "card.after_refresh", as a hand would while that work
- * still reads, on any boot.
- * "card.slow=TEXT": stalls that read past the 20 s work budget instead. */
-static int card_back_used, card_slow_used;
-static void card_back(const char *path) {
-    const char *text = preview_conf("card.back");
-    const char *slow = preview_conf("card.slow");
-    const char *after = preview_conf("card.after_refresh");
-    if (after && *after && refreshes < (unsigned)atoi(after)) return;
-    if (!card_slow_used && slow && *slow && strstr(path, slow)) {
-        card_slow_used = 1;
-        preview_advance(20001);
-        return;
-    }
-    if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
+static void press_buttons(void) {
     const char *button = preview_conf("card.button");
-    card_back_used = 1;
     if (!button || !*button) { press(0); return; }
     for (char *end; *button; button = *end == ',' ? end + 1 : end) {
         const long code = strtol(button, &end, 10);
         if (end == button) break;
         press((uint8_t)code);
     }
+}
+/* "card.back=TEXT": the first card read of a path holding TEXT presses Back
+ * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
+ * once refreshes >= "card.after_refresh" and the script pressed
+ * "card.after_press" keys, as a hand would while that work still reads, on any
+ * boot.
+ * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
+ * press on the same read comes as the stall ends.
+ * "card.back.close=TEXT": card.back waits for the first close of a path holding
+ * TEXT after the stall, when the timed-out work has seen its clock. */
+static int card_back_used, card_slow_used;
+static void card_back(const char *path) {
+    const char *text = preview_conf("card.back");
+    const char *slow = preview_conf("card.slow");
+    const char *after = preview_conf("card.after_refresh");
+    const char *pressed = preview_conf("card.after_press");
+    if (after && *after && refreshes < (unsigned)atoi(after)) return;
+    if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
+    if (!card_slow_used && slow && *slow && strstr(path, slow)) {
+        card_slow_used = 1;
+        preview_advance(20001);
+    }
+    const char *close = preview_conf("card.back.close");
+    if (close && *close) return;
+    if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
+    card_back_used = 1;
+    press_buttons();
 }
 /* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 int preview_io_fault(const char *operation, int32_t fd) {
@@ -641,6 +655,12 @@ int preview_io_fault(const char *operation, int32_t fd) {
  * store.refuse then reports the close failed, as a FAT close whose flush fails does. */
 int preview_io_close(int32_t fd) {
     if (fd >= 0 && fd < 256 && card_counted[fd]) { card_counted[fd] = 0; --card_files; }
+    const char *pressed = preview_conf("card.back.close");
+    if (pressed && *pressed && card_slow_used && !card_back_used && fd >= 0 && fd < 256
+        && strstr(descriptors[fd], pressed) && task_started && !task_suspended) {
+        card_back_used = 1;
+        press_buttons();
+    }
     char what[4200];
     snprintf(what, sizeof what, "card-close:%s", fd >= 0 && fd < 256 ? descriptors[fd] : "");
     const int refused = preview_store_fault_at(what, script_next) == 1;

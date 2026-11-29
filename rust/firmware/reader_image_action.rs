@@ -11,11 +11,32 @@ impl Runtime {
     pub(super) fn reader_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
     ) -> bool {
-        let Events { queue, control, task, action: trace } = events;
-        control.with_open(millis(), |control, _owned| {
-            let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-            self.reader_action_armed(home, ui, logical, &mut events, action)
-        })
+        let pending = self.recovery.is_some();
+        let mut action = action;
+        let mut left = false;
+        loop {
+            let from_panel = self.reader_ui.panel != ReaderPanel::Page;
+            let Events { queue, control, task, action: trace } = &mut *events;
+            let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
+                let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
+                let repaint = self.reader_action_armed(home, ui, logical, &mut events, action);
+                // A waiting Back or Power (snapshot reason bit 0) exits by itself.
+                (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
+            });
+            if left {
+                // A position that was pending before the action stays pending.
+                if !pending { self.recovery = None; }
+                ui.home_unseen = true;
+                return true;
+            }
+            if !from_panel || !timed_out || self.closed_exit != ClosedExit::TimedOut
+                || ui.app.screen != Screen::EpubReading { return repaint; }
+            // A menu or Contents action that ran out of time leaves as Back
+            // does, under its own budget (#199).
+            self.reader_ui.panel = ReaderPanel::Page;
+            action = Action::Back;
+            left = true;
+        }
     }
 
     /// Actions that never consult the page cache (Contents jumps and failed-chapter

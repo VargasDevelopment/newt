@@ -3,6 +3,9 @@
 
 - Back that cancels a live turn exits Home and saves the shown page to SD.
 - A stalled turn over a strict source still lets Back and Power exit and save.
+- A Contents load or jump that runs out of time goes Home as Back does, with
+  the shown page saved. A page it couldn't save is dropped. Presses made before
+  Home is on the panel do nothing, except Power, which sleeps (#199).
 - A turn into a short cached chapter shows no Loading screen.
 - Back that cancels an initial open from Library goes Home and keeps the
   previous book's selection and position; a later tagged Back in the same
@@ -19,20 +22,32 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
+import page_turn_fixtures  # noqa: E402
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER = range(7)
-HOME, LIBRARY = 0, 6
+HOME, DEVICE, READER, LIBRARY = 0, 2, 4, 6
 STATUS = re.compile(r'STATUS screen=(\d+) ')
 GENERATION = re.compile(r'STATUS screen=\d+ gen=(\d+)')
-DIAG_FIELD = re.compile(r'(reader_open|actual_spine|actual_character|current_book)=(\d+)')
+REFRESHES = re.compile(r'Preview work: .* refreshes=(\d+)')
+ACTION_TOTAL = re.compile(r'Reader action: schema=\d+ total=(\d+) ')
+# A live action's time budget (salamander/input OPEN_BUDGET_MS), in microseconds.
+BUDGET_US = 20_000_000
+# Script code: a press queued behind the last one.
+QUEUED = 8
+DIAG_FIELD = re.compile(r'(reader_status|reader_open|actual_spine|actual_character|current_book)=(\d+)')
 # From Home: Read, then turn to the first chapter's last page, which only an
 # exit saves.
 TO_CHAPTER_END = (BACK, RIGHT, RIGHT, RIGHT)
 # The next turn crosses into the second chapter, short and cached by then.
 CROSS_CHAPTER_TURN = RIGHT
+# From a page: the menu, then Contents; from there the second row, a chapter
+# whose opening anchor needs the producer.
+TO_CONTENTS = (CONFIRM, RIGHT, CONFIRM)
+# From Home: Books, then its second book.
+TO_OTHER_BOOK = (CONFIRM, DOWN, CONFIRM)
 # Without a session, live actions use the strict source, as when the session
 # cannot be allocated.
 NO_SESSION = (
@@ -56,7 +71,9 @@ def cold_boot(directory, conf=None):
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
     preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.back': '', 'card.slow': '',
-                                          'card.after_refresh': '', 'card.button': '', **(conf or {})})
+                                          'card.after_refresh': '', 'card.after_press': '', 'card.button': '', 'card.back.close': '',
+                                          'refresh.press': '', 'work.trace': '', 'store.refuse': '',
+                                          'store.refuse.after': '', **(conf or {})})
 
 
 def run(binary, directory, keys, conf=None, *, from_seed=True):
@@ -188,6 +205,224 @@ def library_cancel_queue_keeps_later_screen(binary):
             return f'a queued Back after a Library cancel left screen {screen_of(log)} instead of {opened}'
 
 
+def jump_setup(binary, d):
+    """A card with two books, the first saved two pages in, then Read and one
+    turn: a page only an exit saves. Returns (book, saved, page, load, jump,
+    record): `load` ends on the press that loads Contents and `jump` on a
+    Contents row, and record is that book's progress record on the card."""
+    preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+    books = d / 'card/Newt/Books'
+    books.mkdir(parents=True, exist_ok=True)
+    (books / 'book-l.epub').write_bytes(page_turn_fixtures.build_book('l'))
+    run(binary, d, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
+    record, = (d / 'card/Newt/State').glob('nb*.nrs')
+    (books / 'book-s.epub').write_bytes(page_turn_fixtures.build_book('s'))
+    shutil.copytree(d / 'card', d / 'seed-card')
+    book, *saved = reopened(binary, d)
+    load = (BACK, RIGHT) + TO_CONTENTS
+    jump = load + (RIGHT, CONFIRM)
+    shown = diag_of(run(binary, d, load[:2]))
+    page = [shown['actual_spine'], shown['actual_character']]
+    log = run(binary, d, jump)
+    clean = diag_of(log)
+    assert (screen_of(log), clean.get('reader_open'), clean.get('current_book')) == (READER, '1', book), (screen_of(log), clean)
+    target = [clean['actual_spine'], clean['actual_character']]
+    # Otherwise a jump that saved its target, or a lost turn, would pass.
+    assert len({tuple(saved), tuple(page), tuple(target)}) == 3, (saved, page, target)
+    return book, saved, page, load, jump, record.name
+
+
+def timeout_stall(binary, d, keys):
+    """The stall on the first book read the last of `keys` does, which runs
+    that action out of time."""
+    stall = {'card.slow': '/Books/', 'card.after_press': str(len(keys))}
+    totals = ACTION_TOTAL.findall(run(binary, d, keys, stall))
+    assert max(map(int, totals)) >= BUDGET_US, f'{keys} did not run out of time'
+    return stall
+
+
+def read_problem(log, book, page):
+    """What is wrong with the book the reader shows, if anything."""
+    got = diag_of(log)
+    want = {'reader_status': '0', 'reader_open': '1', 'current_book': book,
+            'actual_spine': page[0], 'actual_character': page[1]}
+    if screen_of(log) != READER or got != want:
+        return f'screen {screen_of(log)} with {got}, not {want}'
+
+
+def other_book_problem(log, book):
+    got = diag_of(log)
+    if (screen_of(log), got.get('reader_status'), got.get('reader_open')) != (READER, '0', '1') \
+            or got.get('current_book') in (None, '0', book):
+        return f'screen {screen_of(log)} with {got}'
+
+
+def timed_out_action_goes_home(binary):
+    """A Contents load or jump that runs out of time shows the Home that Back
+    shows, with the page saved and the book closed; Read and Books work."""
+    with tempfile.TemporaryDirectory(prefix='newt-timeout-home-') as td:
+        d = Path(td)
+        book, saved, page, *actions, record = jump_setup(binary, d)
+        run(binary, d, actions[0][:2] + (BACK,))
+        home = (d / 'frame.pbm').read_bytes()
+        for what, keys in zip(('load', 'jump'), actions):
+            stall = timeout_stall(binary, d, keys)
+            log = run(binary, d, keys, stall)
+            if screen_of(log) != HOME or diag_of(log).get('reader_open') == '1':
+                return f'a timed-out {what} ended on screen {screen_of(log)} with {diag_of(log)}'
+            if (d / 'frame.pbm').read_bytes() != home:
+                return f'a timed-out {what} shows another Home than Back does'
+            if list(reopened(binary, d)) != [book, *page]:
+                return f'a timed-out {what} did not save the shown page {page}'
+            if problem := read_problem(run(binary, d, keys + (BACK,), stall), book, page):
+                return f'Read after a timed-out {what}: {problem}'
+            if problem := other_book_problem(run(binary, d, keys + TO_OTHER_BOOK, stall), book):
+                return f'Books after a timed-out {what}: {problem}'
+
+
+def presses_before_home_do_nothing(binary):
+    """Presses queued before a timed-out jump, made during it or its close, or
+    while the panel draws Home leave that Home as it is. Power sleeps: made
+    before the close it wakes to the page, as on main, and later to Home."""
+    with tempfile.TemporaryDirectory(prefix='newt-stale-press-') as td:
+        d = Path(td)
+        book, saved, page, load, keys, record = jump_setup(binary, d)
+        stall = timeout_stall(binary, d, keys)
+        log = run(binary, d, keys, {**stall, 'work.trace': '1'})
+        home = (d / 'frame.pbm').read_bytes()
+        # Home's paint is the run's last refresh.
+        last = str(sum(map(int, REFRESHES.findall(log))))
+        for when, conf in (('before the jump', None),
+                           ('during the jump', {'card.back': '/Books/'}),
+                           ('as the jump ran out of time', {'card.slow': '/Cache/Index/', 'card.back.close': '/Index/'}),
+                           ('during its close', {'card.back': '/Stats/'}),
+                           ("during Home's refresh", {'refresh.press': last})):
+            for name, buttons in (('Select', (CONFIRM,)), ('Next', (RIGHT,)), ('Back', (BACK,)),
+                                  ('Next and Select', (RIGHT, CONFIRM)), ('Power', (POWER,))):
+                if conf is None:
+                    script, faults = keys + tuple(key for press in buttons for key in (QUEUED, press)), stall
+                else:
+                    script, faults = keys, {**stall, **conf, 'card.button': ','.join(map(str, buttons))}
+                log = run(binary, d, script, faults)
+                exit_kind = (d / 'exit.txt').read_text().strip()
+                if name != 'Power':
+                    if exit_kind != 'idle' or screen_of(log) != HOME or (d / 'frame.pbm').read_bytes() != home:
+                        return f'{name} {when} ended on screen {screen_of(log)} (exit={exit_kind!r}), not the same Home'
+                    continue
+                if exit_kind != 'sleep':
+                    return f'Power {when} ended {exit_kind!r} on screen {screen_of(log)}'
+                if list(reopened(binary, d)) != [book, *page]:
+                    return f'Power {when} did not save the shown page {page}'
+                log = run(binary, d, script + (rust_preview.WAKE,), faults)
+                if when in ('before the jump', 'during the jump', 'as the jump ran out of time'):
+                    if problem := read_problem(log, book, page):
+                        return f'Power {when} woke to {problem}'
+                elif screen_of(log) != HOME:
+                    return f'Power {when} woke to screen {screen_of(log)}, not Home'
+
+
+def presses_after_home_act(binary):
+    """A press made once Home is on the panel acts as after an ordinary Back,
+    while Home's first card work still reads. A stale press does none of it."""
+    with tempfile.TemporaryDirectory(prefix='newt-fresh-press-') as td:
+        d = Path(td)
+        book, saved, page, load, keys, record = jump_setup(binary, d)
+        stall = timeout_stall(binary, d, keys)
+        back = load[:2] + (BACK,)
+        # The first metadata read comes after Home's paint.
+        later = {'card.back': '/Cache/Meta/'}
+        for name, buttons in (('Select', (CONFIRM,)), ('Back', (BACK,)), ('Next and Select', (RIGHT, CONFIRM))):
+            press = {'card.button': ','.join(map(str, buttons))}
+            log = run(binary, d, back, {**later, **press, 'card.after_press': str(len(back))})
+            want = (screen_of(log), diag_of(log).get('reader_open'), diag_of(log).get('current_book'))
+            assert want[0] not in (HOME, None), f'{name} after an ordinary Back stayed Home'
+            for what, queued in (('', ()), (' with Select queued before it', (QUEUED, CONFIRM))):
+                log = run(binary, d, keys + queued, {**stall, **later, **press})
+                got = (screen_of(log), diag_of(log).get('reader_open'), diag_of(log).get('current_book'))
+                if got != want:
+                    return f'{name} on the Home a timed-out jump shows{what} gave {got}, not {want}'
+        # The first Home since a wake also reads the build record.
+        wake = load[:2] + (POWER, rust_preview.WAKE)
+        ends = []
+        for after_wake, faults in (((BACK,), {}), (keys[2:], {'card.slow': '/Books/'})):
+            log = run(binary, d, wake + after_wake, {
+                **faults, 'card.after_press': str(len(after_wake)),
+                'card.back': '/State/newt-seen', 'card.button': str(CONFIRM)})
+            ends.append((screen_of(log), diag_of(log).get('reader_open')))
+        assert max(map(int, ACTION_TOTAL.findall(log))) >= BUDGET_US, 'the jump after a wake did not run out of time'
+        assert ends[0][0] not in (HOME, None), 'Select after an ordinary Back since a wake stayed Home'
+        if ends[1] != ends[0]:
+            return f'Select on the first Home since a wake gave {ends[1]}, not {ends[0]}'
+
+
+def stale_press_keeps_whats_new(binary):
+    """A wake into a book after an update: the Home a timed-out jump shows is
+    the first since, so What's new follows it, also after a stale Select."""
+    with tempfile.TemporaryDirectory(prefix='newt-stale-whats-new-') as td:
+        d = Path(td)
+        _, _, _, load, jump, _ = jump_setup(binary, d)
+        run(binary, d, load[:2] + (POWER,))
+        seen = 'Newt/State/newt-seen.nrs'
+        preview_driver.older_seen_build(d / 'card' / seen)
+        older = (d / 'card' / seen).read_bytes()
+        shutil.rmtree(d / 'seed-card')
+        shutil.copytree(d / 'card', d / 'seed-card')
+        keys = jump[2:]
+        stall = timeout_stall(binary, d, keys)
+
+        def shown(faults):
+            log = run(binary, d, keys, {**stall, 'work.trace': '1', **faults})
+            return screen_of(log), (d / 'frame.pbm').read_bytes(), (d / 'card' / seen).read_bytes(), log
+
+        *want, log = shown({})
+        assert want[0] == DEVICE and want[2] != older, f"no What's new on screen {want[0]}"
+        # What's new is the run's last refresh, and Home's final one is before it.
+        home = str(sum(map(int, REFRESHES.findall(log))) - 1)
+        *got, _ = shown({'refresh.press': home, 'card.button': str(CONFIRM)})
+        if got != want:
+            return f"Select during Home's refresh left screen {got[0]}, the record {'old' if got[2] == older else 'new'}"
+
+
+def power_timeout_sleeps(binary):
+    """Power whose own work ran out of time in the menu still sleeps."""
+    with tempfile.TemporaryDirectory(prefix='newt-power-timeout-') as td:
+        d = Path(td)
+        book, saved, page, load, *_ = jump_setup(binary, d)
+        log = run(binary, d, load[:3] + (POWER,))
+        exit_kind = (d / 'exit.txt').read_text().strip()
+        if exit_kind != 'sleep':
+            return f'a timed-out Power press in the menu ended {exit_kind!r} on screen {screen_of(log)}'
+
+
+def unsaved_page_is_dropped(binary):
+    """When the close can't save the page, Read opens the saved one and Books
+    opens another book, also after a sleep. A position that was already pending
+    before the load stays pending, and Books refuses another book."""
+    with tempfile.TemporaryDirectory(prefix='newt-timeout-unsaved-') as td:
+        d = Path(td)
+        book, saved, page, load, jump, record = jump_setup(binary, d)
+        refuse = {'store.refuse': f'card-write:/newt-sd/Newt/State/{record}'}
+        # Only this book's progress writes from the Contents load on fail.
+        once = {**timeout_stall(binary, d, load), **refuse, 'store.refuse.after': str(len(load))}
+        log = run(binary, d, load, once)
+        if screen_of(log) != HOME:
+            return f'a timed-out load with its save refused ended on screen {screen_of(log)}'
+        assert list(reopened(binary, d)) == [book, *saved], 'the close saved the page'
+        for what, then in (('', ()), ('a sleep and ', (POWER, rust_preview.WAKE))):
+            if problem := read_problem(run(binary, d, load + then + (BACK,), once), book, saved):
+                return f'after an unsaved timeout, {what}Read opened {problem}'
+            if problem := other_book_problem(run(binary, d, load + then + TO_OTHER_BOOK, once), book):
+                return f'after an unsaved timeout, {what}Books opened {problem}'
+        # The exit before the load already left the page pending.
+        pending = load[:2] + (BACK, BACK) + load[2:]
+        twice = {**timeout_stall(binary, d, pending), **refuse, 'store.refuse.after': '3'}
+        log = run(binary, d, pending + TO_OTHER_BOOK, twice)
+        if screen_of(log) != LIBRARY or diag_of(log).get('reader_open') == '1':
+            return f'Books opened over a pending position (screen={screen_of(log)}, {diag_of(log)})'
+        if problem := read_problem(run(binary, d, pending + (BACK,), twice), book, page):
+            return f'Read over a pending position opened {problem}'
+
+
 def short_cached_chapter_turns_without_loading(binary):
     """A turn into a short cached chapter draws its page as the only new frame."""
     with tempfile.TemporaryDirectory(prefix='newt-no-loading-') as td:
@@ -252,6 +487,101 @@ LIBRARY_KEEPS_CANCEL_BACK = (
     'dispatch_back.then_some(input::Action::Back)',
     '(dispatch_back && ui.app.screen == Screen::EpubReading).then_some(input::Action::Back)',
 )
+# #199: a timed-out action leaves its closed reader on screen.
+STAYS_IN_READER = (
+    'reader_image_action.rs',
+    'if !from_panel || !timed_out',
+    'if true || !from_panel || !timed_out',
+)
+# #199: a timed-out page turn goes Home too.
+TURN_GOES_HOME = (
+    'reader_image_action.rs',
+    'if !from_panel || !timed_out',
+    'let _ = from_panel;\n            if !timed_out',
+)
+# #199: a waiting Back or Power doesn't exit by itself.
+WAITING_PRESS_IGNORED = (
+    'reader_image_action.rs',
+    'events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0',
+    'events.control.timed_out()',
+)
+# Power's own work reads no card in the preview, so this stands in for a stall
+# there: it runs the action out of time.
+POWER_TIMES_OUT = (
+    'reader_image_action.rs',
+    'match self.operate_action_image(home, ui, logical, events, action, cache_first) {',
+    'let result = self.operate_action_image(home, ui, logical, events, action, cache_first);\n'
+    '            if action == Action::Sleep { events.control.cancelled_at(millis().wrapping_add(20_001)); }\n'
+    '            match result {',
+)
+# #199: an action that left the reader's screen goes Home too.
+SLEEP_GOES_HOME = (
+    'reader_image_action.rs',
+    '\n                || ui.app.screen != Screen::EpubReading { return repaint; }',
+    ' { return repaint; }',
+)
+# #199: a page the close couldn't save stays pending.
+UNSAVED_STAYS = (
+    'reader_image_action.rs',
+    'if !pending { self.recovery = None; }',
+    'let _ = pending;',
+)
+# #199: the timeout drops a position that was already pending.
+PENDING_DROPPED = (
+    'reader_image_action.rs',
+    'if !pending { self.recovery = None; }',
+    'let _ = pending; self.recovery = None;',
+)
+# #199: a press made before Home shows acts on it.
+STALE_PRESS_ACTS = (
+    'app_runtime/run_loop.rs',
+    'let stale = ui.home_unseen && button != input::Button::Power as u8;',
+    'let stale = false;',
+)
+# #199: Power made before Home shows does nothing.
+STALE_POWER_IGNORED = (
+    'app_runtime/run_loop.rs',
+    'let stale = ui.home_unseen && button != input::Button::Power as u8;',
+    'let stale = ui.home_unseen;',
+)
+# #199: presses made during Home's refresh act.
+CLEARED_BEFORE_PAINT = (
+    'app_runtime/run_loop.rs',
+    'if home_painted { ui.home_unseen = false; }',
+    'let _ = home_painted; ui.home_unseen = false;',
+)
+# #199: presses after Home showed still do nothing.
+NEVER_CLEARED = (
+    'app_runtime/run_loop.rs',
+    'if home_painted { ui.home_unseen = false; }',
+    'let _ = home_painted;',
+)
+# #199: Home's idle card work runs before the stale presses are dropped.
+IDLE_BEFORE_DRAIN = (
+    'app_runtime/run_loop.rs',
+    '        if ui.home_unseen { continue; }\n',
+    '',
+)
+# #199: the first Home's build record is read before the stale presses are dropped.
+FIRST_HOME_READS = (
+    'app_runtime/run_loop.rs',
+    'if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }',
+    'finish_first_paint(home, ui, reader, logical, &events)?;',
+)
+# #199: a stale press does the card work a press on Home waits for.
+STALE_PRESS_WORKS = (
+    'app_runtime/run_loop.rs',
+    'if stale {\n',
+    'if stale {\n'
+    '                reader.work(home, ui, Work::None, logical, events);\n',
+)
+# #199: a stale press starts an answer that nothing paints.
+STALE_PRESS_BEGINS = (
+    'app_runtime/run_loop.rs',
+    'if stale {\n',
+    'if stale {\n'
+    '                ui.begin_press(reader);\n',
+)
 
 
 def check(case, binary):
@@ -268,7 +598,15 @@ def main():
     check(library_cancel_queue_keeps_later_screen, binary)
     check(short_cached_chapter_turns_without_loading, binary)
     check(stalled_turn_exits_and_saves, binary)
-    check(stalled_turn_exits_and_saves, rust_preview.control([NO_SESSION], optimize=False))
+    strict = rust_preview.control([NO_SESSION], optimize=False)
+    check(stalled_turn_exits_and_saves, strict)
+    check(timed_out_action_goes_home, binary)
+    check(timed_out_action_goes_home, strict)
+    check(presses_before_home_do_nothing, binary)
+    check(presses_after_home_act, binary)
+    check(stale_press_keeps_whats_new, binary)
+    check(unsaved_page_is_dropped, binary)
+    check(power_timeout_sleeps, rust_preview.control([POWER_TIMES_OUT], optimize=False))
     if not negative_controls(__file__):
         return
     for case, edits, label in (
@@ -282,6 +620,21 @@ def main():
         (library_cancel_queue_keeps_later_screen, [CANCEL_BACK_EVERYWHERE], 'cancel-back-everywhere'),
         (short_cached_chapter_turns_without_loading, [LOADING_EVERY_CROSS_CHAPTER_TURN],
          'loading-every-cross-chapter-turn'),
+        (timed_out_action_goes_home, [STAYS_IN_READER], 'stays-in-reader'),
+        (stalled_turn_exits_and_saves, [TURN_GOES_HOME], 'turn-goes-home'),
+        (presses_before_home_do_nothing, [WAITING_PRESS_IGNORED], 'waiting-press-ignored'),
+        (presses_before_home_do_nothing, [STALE_PRESS_ACTS], 'stale-press-acts'),
+        (presses_before_home_do_nothing, [STALE_POWER_IGNORED], 'stale-power-ignored'),
+        (presses_before_home_do_nothing, [CLEARED_BEFORE_PAINT], 'cleared-before-paint'),
+        (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
+        (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
+        (presses_after_home_act, [FIRST_HOME_READS], 'first-home-reads'),
+        (stale_press_keeps_whats_new, [STALE_PRESS_BEGINS], 'stale-press-begins'),
+        # Without its clear, skipping idle would loop instead of failing the test.
+        (timed_out_action_goes_home, [NEVER_CLEARED, IDLE_BEFORE_DRAIN], 'never-cleared'),
+        (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
+        (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),
+        (unsaved_page_is_dropped, [PENDING_DROPPED], 'pending-dropped'),
     ):
         problem = case(rust_preview.control(edits, optimize=False))
         if not problem:
