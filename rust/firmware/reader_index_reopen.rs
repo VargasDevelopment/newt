@@ -13,6 +13,7 @@ pub(super) fn complete<N: Native>(result: Result<Indexed, Status>, pages: &mut R
 ) -> Result<Indexed, BookFailure> {
     let indexed = match result {
         Ok(indexed) => indexed,
+        Err(Status::CacheReadExpired) => return Err(BookFailure::Open(Status::CacheReadExpired)),
         Err(status) => {
             // Publication can precede a failed reopen. It is no longer a
             // confirmed cache of a source this open can read.

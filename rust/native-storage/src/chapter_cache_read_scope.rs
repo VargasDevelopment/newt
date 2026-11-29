@@ -58,7 +58,7 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
         }
         match value {
             Some(value) => Ok((value, true)),
-            None if entered || self.state.lookup == Lookup::Invalid => Err(Status::Damaged),
+            None if entered || (!bound && self.state.lookup == Lookup::Invalid) => Err(Status::Damaged),
             None if self.state.lookup == Lookup::Missing => Err(Status::NotFound),
             None => Err(Status::IoError),
         }

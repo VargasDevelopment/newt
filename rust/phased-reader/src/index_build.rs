@@ -114,6 +114,7 @@ fn probe(source: &mut dyn BookSource, identity: &Identity, lender: &mut impl Bui
             })
         })
     })?;
+    if matches!(hit, Err(Status::CacheReadExpired)) { return Err(Status::CacheReadExpired); }
     if let Ok((Some((members, spine)), true)) = hit {
         counts(hook, members, spine);
         return Ok((true, existed));

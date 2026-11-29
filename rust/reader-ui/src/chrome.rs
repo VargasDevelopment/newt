@@ -38,7 +38,8 @@ pub fn chapter_failure_message(f: &ReaderChapterFailure) -> &'static [u8] {
         | Status::NotFound
         | Status::Stale
         | Status::MetadataTooLarge
-        | Status::PathTooLong => {
+        | Status::PathTooLong
+        | Status::CacheReadExpired => {
             b"This chapter can't be read (too large or unsupported). Your place is kept."
         }
     }

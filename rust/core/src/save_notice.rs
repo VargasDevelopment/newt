@@ -59,7 +59,7 @@ impl ReaderIssue {
         use crate::zip_container::Status;
         match status {
             Status::OutOfMemory => Self::Memory,
-            Status::IoError | Status::Stale => Self::Io,
+            Status::IoError | Status::Stale | Status::CacheReadExpired => Self::Io,
             Status::NotZip | Status::NotEpub => Self::NotEpub,
             Status::Encrypted => Self::Encrypted,
             Status::Truncated => Self::Truncated,

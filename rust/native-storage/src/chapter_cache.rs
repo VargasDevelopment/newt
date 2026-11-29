@@ -4,7 +4,7 @@
 use super::{Authority, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
 use newt_sdk_heap::Bytes;
 use newt_core::cache_names::namespace::{PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, envelope_kind, hex};
-use newt_core::page_cache::CacheStorage;
+use newt_core::{page_cache::CacheStorage, zip_container::Status};
 use newt_core::page_envelope::{self as envelope, BLOCK_BYTES, MANIFEST_BYTES, MAX_EXTENT, Query};
 
 pub const MAX_BYTES: u32 = 4 * 1024 * 1024;
@@ -190,6 +190,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         false
     }
     fn bind_page_read(&mut self, query: &mut Query<'_>) -> bool {
+        self.state.lookup = Lookup::Unknown;
         let size = if query.active {
             self.page_query_size(query.name.unwrap_or_default())
         } else {
