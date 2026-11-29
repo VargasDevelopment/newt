@@ -38,6 +38,7 @@ pub(super) enum IndexRead {
     Reading,
     Fault,
     Spare,
+    Unavailable,
 }
 impl IndexRead {
     pub(super) fn fault(&mut self) {
