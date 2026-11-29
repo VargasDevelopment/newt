@@ -24,7 +24,7 @@ import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
-BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER = range(7)
+BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT_MINUTE = range(8)
 HOME, READER = 0, 4
 STATUS = re.compile(r'STATUS screen=(\d+) ')
 DIAG_FIELD = re.compile(
@@ -33,8 +33,9 @@ DIAG_FIELD = re.compile(
 INDEX_RESULT = re.compile(r'Reader index: outcome=(\d+) status=(\d+) ')
 ROUTE = re.compile(r'Reader route: [^\n]*elapsed=(\d+) cancel=(\d+) ')
 
-# Negative control: removing the single closing line in fail_open leaves
-# self.memory as External after a failed index_image or operate_image open.
+# Negative controls:
+# 1. Removing the single closing line in fail_open leaves self.memory alive
+#    after failed index_image, operate_image, or sample admission opens.
 DROP_CLOSE = (
     'reader_image_open.rs',
     '    pub(super) fn fail_open(&mut self, failure: BookFailure) {\n'
@@ -44,6 +45,19 @@ DROP_CLOSE = (
     '    pub(super) fn fail_open(&mut self, failure: BookFailure) {\n'
     '        self.open_failed(failure);\n'
     '    }',
+)
+# 2. Restoring the pre-fix sample admission branch leaves the already-open
+#    Sample allocation alive after reader_image_preferences.rs retries open.
+DROP_SAMPLE_RELEASE = (
+    'reader_image_sample.rs',
+    '        if let Some(guard) = guard {\n'
+    '            self.observe_wake_attempt(guard, policy);\n'
+    '            self.fail_open(BookFailure::Open(Status::OutOfMemory));\n'
+    '            let _ = writeln!(home.bus.log, "Newt sample unavailable: insufficient reader heap headroom");',
+    '        if let Some(guard) = guard {\n'
+    '            self.saves.set_reader(ReaderIssue::Memory);\n'
+    '            self.observe_wake_attempt(guard, policy);\n'
+    '            let _ = writeln!(home.bus.log, "Newt sample unavailable: insufficient reader heap headroom");',
 )
 
 CLEAR_CONF = {
@@ -67,6 +81,8 @@ CLEAR_CONF = {
     'store.drop': '',
     'heap.free': '',
     'heap.largest': '',
+    'heap.largest.after': '',
+    'xml.fail.after': '',
 }
 
 
@@ -397,6 +413,66 @@ def recovery_open_index_failed_keeps_pending_position(binary: Path):
     return None
 
 
+def sample_admission_refused_closes_existing_owner(binary: Path):
+    """Sample open -> Right -> idle save refused (pending recovery) -> parser
+    alloc fails on next turn -> Settings Save retries open with largest block
+    64,000 < 72,039. Admission refusal must release the old Sample backing
+    while preserving the pending place across Power and next open."""
+    fault = {
+        'store.refuse': 'nvs-set:newt_reader',
+        'xml.fail.after': '4',
+        'heap.largest': '64000',
+        'heap.largest.after': '5',
+    }
+    # Step 0: BACK opens Sample; 1: RIGHT moves to char 503; 2: WAIT_MINUTE
+    # hits refused idle save (arms recovery at 503); 3: RIGHT fails parser
+    # alloc (reader_open=0 while Sample stays alive); 4..10: Menu -> Settings
+    # -> Save retries open_sample_image with largest=64000 < 72039.
+    trigger = (BACK, RIGHT, WAIT_MINUTE, RIGHT, CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, CONFIRM)
+    with tempfile.TemporaryDirectory(prefix='newt-failed-open-sample-adm-') as tmp:
+        d = Path(tmp)
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+        # Baseline: record the sample's page-1 place so no magic character count is hardcoded.
+        log = run(binary, d, (BACK, RIGHT), from_seed=False)
+        seed = diag_of(log)
+        if seed.get('reader_open') != '1' or int(seed.get('actual_character', '0')) == 0:
+            return f'sample-admission: baseline page turn did not move ({seed})'
+        want = (seed['current_book'], seed['actual_spine'], seed['actual_character'])
+
+        # 1. Admission refusal on retry closes the already-open Sample owner.
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+        log = run(binary, d, trigger, from_seed=False, conf=fault)
+        if 'Reader admission: free=172032 largest=64000 ' not in log or 'Newt sample unavailable:' not in log:
+            return 'sample-admission: retry did not hit largest-block guard'
+        diag = diag_of(log)
+        if diag.get('reader_open') != '0' or diag.get('current_book') != '0' or diag.get('actual_character') != '0':
+            return f'sample-admission: existing Sample backing remained live ({diag})'
+
+        # 2. Power sleeps and keeps the pending place; wake with memory restored reopens it.
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+        log = run(binary, d, trigger + (POWER,), from_seed=False, conf=fault)
+        if exit_of(d) != 'sleep':
+            return f'sample-admission: Power did not sleep (exit={exit_of(d)!r})'
+        place, err = reopen_place(binary, d, boot='deep-sleep', keys=())
+        if err or place != want:
+            return f'sample-admission: wake after Power restored {err or place}, want pending {want}'
+
+        # 3. Back leaves Settings -> Page -> Home with the owner closed; sleeping from Home
+        #    and reopening once memory returns still restores the pending place.
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+        log = run(binary, d, trigger + (BACK, BACK), from_seed=False, conf=fault)
+        if screen_of(log) != HOME or diag_of(log).get('current_book') != '0':
+            return f'sample-admission: Back did not reach Home closed (screen={screen_of(log)}, diag={diag_of(log)})'
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+        log = run(binary, d, trigger + (BACK, BACK, POWER), from_seed=False, conf=fault)
+        if exit_of(d) != 'sleep':
+            return f'sample-admission: Back+Power did not sleep (exit={exit_of(d)!r})'
+        place, err = reopen_place(binary, d, boot='deep-sleep', keys=(BACK,))
+        if err or place != want:
+            return f'sample-admission: Read after Back+sleep restored {err or place}, want pending {want}'
+    return None
+
+
 CASES = (
     index_write_refused,
     index_read_stalled_past_3s_budget,
@@ -406,6 +482,7 @@ CASES = (
     prepare_source_missing,
     wake_open_index_failed,
     recovery_open_index_failed_keeps_pending_position,
+    sample_admission_refused_closes_existing_owner,
 )
 
 
@@ -418,11 +495,21 @@ def main():
         print(f'PASS {case.__name__}')
     if negative_controls(__file__):
         control = rust_preview.control([DROP_CLOSE], optimize=False)
-        for case in (index_write_refused, index_read_stalled_past_3s_budget, operate_image_read_failed):
+        for case in (
+            index_write_refused,
+            index_read_stalled_past_3s_budget,
+            operate_image_read_failed,
+            sample_admission_refused_closes_existing_owner,
+        ):
             problem = case(control)
             if not problem:
                 raise SystemExit(f'FAIL control drop-close -> {case.__name__} did not notice')
             print(f'PASS control drop-close -> {case.__name__}: {problem}')
+        sample_control = rust_preview.control([DROP_SAMPLE_RELEASE], optimize=False)
+        problem = sample_admission_refused_closes_existing_owner(sample_control)
+        if not problem:
+            raise SystemExit('FAIL control drop-sample-release -> sample_admission_refused_closes_existing_owner did not notice')
+        print(f'PASS control drop-sample-release -> sample_admission_refused_closes_existing_owner: {problem}')
     print('PASS preview_reader_failed_open_test')
 
 

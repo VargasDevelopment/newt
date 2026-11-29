@@ -642,6 +642,11 @@ static void card_back(const char *path) {
     press_buttons();
 }
 /* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
+size_t preview_script_step(void) { return script_next; }
+int preview_xml_fail(void) {
+    long after = preview_conf_long("xml.fail.after", -1);
+    return after >= 0 && (long)script_next >= after;
+}
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
     if (strcmp(operation, "card-read") == 0) ++work[CARD_READ];
