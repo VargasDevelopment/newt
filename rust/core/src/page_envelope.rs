@@ -207,11 +207,11 @@ impl<'n> Query<'n> {
     }
 }
 
-/// Exactly the pinned directory and one block, borrowed from the parse loan.
-/// The caller may reclaim both buffers after this store is dropped.
 #[derive(PartialEq)]
 enum ReadState { Unattached, Ready, Damaged, Unreadable }
 
+/// Exactly the pinned directory and one block, borrowed from the parse loan.
+/// The caller may reclaim both buffers after this store is dropped.
 pub struct VerifiedStore<'n, 'a> {
     pub query: Query<'n>,
     directory: &'a mut [u8; (4 * MAX_BLOCKS + MANIFEST_BYTES) as usize],

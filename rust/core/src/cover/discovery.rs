@@ -120,7 +120,7 @@ pub fn locate(source: &mut dyn BookSource, wanted: &[u8], out: &mut Member) -> S
     // Checked last, after the whole directory, as the full walk used to order it.
     match member_check::check(source, &entry, wanted, d.offset) {
         Ok((member, data)) => { (out.entry, out.data) = (member, data); S::Ok }
-        Err(Status::IoError) => S::IoError,
+        Err(Status::IoError | Status::CacheReadExpired) => S::IoError,
         Err(Status::Encrypted | Status::Unsupported) => S::Unsupported,
         // A damaged cover gives no art, like any malformed one.
         Err(

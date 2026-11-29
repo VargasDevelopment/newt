@@ -298,7 +298,7 @@ fn status(s: crate::zip_container::Status) -> BookStatus {
     use crate::zip_container::Status as S;
     match s {
         S::Ok => BookStatus::Ok,
-        S::IoError => BookStatus::IoError,
+        S::IoError | S::CacheReadExpired => BookStatus::IoError,
         S::NotZip => BookStatus::NotZip,
         S::NotEpub => BookStatus::NotEpub,
         S::Encrypted => BookStatus::Encrypted,
