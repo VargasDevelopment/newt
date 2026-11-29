@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4072608,
+      "flash_bytes": 4072528,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "e3cab74edc8fa4fb119c15b22267328a020b5ece",
+      "source_revision": "32c2329ca108f916444704f28502987dd967d579",
       "before": 4072320,
-      "after": 4072608,
-      "reason": "For #238, a clean pinned regional DEV USB build of e3cab74e measured 4,072,608 B (+288 B over the ceiling main has at 0b3baa36). A Reading settings Save that runs out of time goes Home with the page and the settings saved, and Books opens other books. Before, it left the reader screen with no book and Books refused them. Linked frame in B: open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B are unchanged. No stack ceiling or memory floor moves.",
-      "reviewer": "Pending PR review"
+      "after": 4072528,
+      "reason": "For #238, a clean pinned regional DEV USB build of 32c2329c measured 4,072,528 B (+208 B over the ceiling main has at 0b3baa36). A Reading settings Save that runs out of time goes Home with the settings saved. When the page was saved, Books opens other books. When it was not surely saved, it stays pending for Read. Before, the Save left the reader screen with no book and Books refused them. Linked frame in B: open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B are unchanged. No stack ceiling or memory floor moves.",
+      "reviewer": "GPT-6.2 Astra"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
