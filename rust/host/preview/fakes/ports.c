@@ -617,8 +617,9 @@ static void press_buttons(void) {
  * once refreshes >= "card.after_refresh" and the script pressed
  * "card.after_press" keys, as a hand would while that work still reads, on any
  * boot.
- * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
- * press on the same read comes as the stall ends.
+ * "card.slow=TEXT": stalls that read by "card.slow.ms" (default 20001 ms, past
+ * the 20 s work budget) first, so a press on the same read comes as the stall
+ * ends; with "card.slow.every=1" stalls every matching read.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
@@ -629,9 +630,10 @@ static void card_back(const char *path) {
     const char *pressed = preview_conf("card.after_press");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
-    if (!card_slow_used && slow && *slow && strstr(path, slow)) {
+    if ((!card_slow_used || preview_conf_is("card.slow.every", "1"))
+        && slow && *slow && strstr(path, slow)) {
         card_slow_used = 1;
-        preview_advance(20001);
+        preview_advance((uint32_t)preview_conf_long("card.slow.ms", 20001));
     }
     const char *close = preview_conf("card.back.close");
     if (close && *close) return;

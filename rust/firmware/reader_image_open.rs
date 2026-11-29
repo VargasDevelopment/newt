@@ -273,7 +273,7 @@ impl Runtime {
                     // Explicit bench cut: no ROM sample or sample backing.
                     self.progress_ready = false;
                     self.home.reading_available = false;
-                    self.open_failed(BookFailure::Open(Status::Unsupported));
+                    self.fail_open(BookFailure::Open(Status::Unsupported));
                     self.publish_notice_image(ui);
                     return true;
                 }
@@ -308,7 +308,7 @@ impl Runtime {
                     || (error == BookFailure::Source && self.source.as_ref().is_some_and(|s| s.bound())) {
                     self.note_home_cover_changed();
                 }
-                self.open_failed(error);
+                self.fail_open(error);
             }
             self.observe_wake_attempt(newt_wake_evidence::Attempt::SourceUnavailable, attempted_policy);
             self.publish_notice_image(ui);
@@ -351,23 +351,20 @@ impl Runtime {
         let admitted = self.admit_image_memory(home, ui);
         self.restore_failure = newt_reader_ui::RestoreFailure::Unavailable;
         if let Err(attempt) = admitted {
-            self.open_failed(BookFailure::Open(Status::OutOfMemory));
+            self.fail_open(BookFailure::Open(Status::OutOfMemory));
             self.observe_wake_attempt(attempt, attempted_policy);
             self.publish_notice_image(ui);
             return true;
         }
-        let indexed = match self.index_image(home, logical, events, profile) {
-            Ok(indexed) => indexed,
-            Err(error) => {
-                if !self.interrupted_open(home, events) { self.open_failed(error); }
-                self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, attempted_policy);
-                self.publish_notice_image(ui);
-                return true;
+        let result = match self.index_image(home, logical, events, profile) {
+            Ok(indexed) => {
+                let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
+                    accepted_save: !recovery_open || session_checkpoint, at, indexed }), None, true, profile, None);
+                self.invalidate_failed_index(home);
+                result
             }
+            Err(error) => Err(error),
         };
-        let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
-            accepted_save: !recovery_open || session_checkpoint, at, indexed }), None, true, profile, None);
-        self.invalidate_failed_index(home);
         match result {
             Ok(exit) => {
                 self.restore_failure = newt_reader_ui::RestoreFailure::None;
@@ -380,10 +377,7 @@ impl Runtime {
                 true
             }
             Err(error) => {
-                if !self.interrupted_open(home, events) {
-                    self.open_failed(error);
-                    self.memory = ReaderBacking::Closed;
-                }
+                if !self.interrupted_open(home, events) { self.fail_open(error); }
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, attempted_policy);
                 self.publish_notice_image(ui);
                 true
@@ -432,6 +426,14 @@ impl Runtime {
                 RestorePolicy::Validated
             } else { RestorePolicy::AllowInitialFallback }
         }, |pending| pending.policy())
+    }
+
+    /// Record an open failure and drop any admitted backing so subsequent
+    /// presses use the unavailable-reader dispatch instead of a dead loan.
+    #[inline(never)]
+    pub(super) fn fail_open(&mut self, failure: BookFailure) {
+        self.open_failed(failure);
+        self.memory = ReaderBacking::Closed;
     }
 
     pub(super) fn open_failed(&mut self, failure: BookFailure) {

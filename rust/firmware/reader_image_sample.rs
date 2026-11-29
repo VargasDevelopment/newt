@@ -107,7 +107,7 @@ impl Runtime {
             }
             Err(error) => {
                 self.restore_failure = error.restore;
-                self.open_failed(BookFailure::Open(error.status));
+                self.fail_open(BookFailure::Open(error.status));
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, policy);
                 if error.restore == RestoreFailure::InvalidCheckpoint {
                     self.recovery = None;
