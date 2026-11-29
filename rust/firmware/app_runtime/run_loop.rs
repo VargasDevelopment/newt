@@ -123,32 +123,37 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 QueueItem::Physical(event) => event.queue_code(),
                 QueueItem::Synthetic { button, .. } => *button,
             };
+            let stale = ui.home_unseen && button != input::Button::Power as u8;
+            // Frozen noteCoverInput precedes ticket admission and navigation.
+            if !stale { reader.note_input(home.bus.board.millis()); }
+            #[cfg(feature = "dev-usb")]
+            let physical = matches!(&item, QueueItem::Physical(_));
+            #[cfg(feature = "dev-usb")]
+            match &item {
+                QueueItem::Physical(_) => ui.bridge.physical_input(),
+                QueueItem::Synthetic { ticket, .. } => {
+                    let clock = home.bus.board.monotonic_clock();
+                    let connected = home.bus.log.dev_channel(clock, &mut ui.usb_link.watch).connected();
+                    let now = clock.millis();
+                    let accepted = events.task.gate().with_pending(|pending| {
+                        ui.bridge.consume_pending(pending, *ticket, connected, now)
+                    });
+                    if !accepted || !acknowledge(home, ui, reader, logical, events, *ticket)? { continue; }
+                    synthetic_consumed = true;
+                }
+            }
             // A press made before that Home shows is only consumed, except
             // Power: any other effect could reach a later press (#199).
-            if ui.home_unseen && button != input::Button::Power as u8 {
-                match item {
-                    QueueItem::Physical(event) => {
-                        #[cfg(feature = "dev-usb")]
-                        ui.bridge.physical_input();
-                        let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
-                    }
-                    #[cfg(feature = "dev-usb")]
-                    QueueItem::Synthetic { ticket, .. } => synthetic_consumed |= acknowledge(home, ui, reader, logical, events, ticket)?,
-                    #[cfg(not(feature = "dev-usb"))]
-                    QueueItem::Synthetic { .. } => {}
+            if stale {
+                if let QueueItem::Physical(event) = item {
+                    let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
                 }
                 continue;
             }
-            // Frozen noteCoverInput precedes ticket admission and navigation.
-            reader.note_input(home.bus.board.millis());
-            #[cfg(feature = "dev-usb")]
-            let physical = matches!(&item, QueueItem::Physical(_));
             #[cfg(feature = "dev-usb")]
             let mut cancellation = false;
             let action = match item {
                 QueueItem::Physical(event) => {
-                    #[cfg(feature = "dev-usb")]
-                    ui.bridge.physical_input();
                     // Publish Back's pending metadata before accepting a press
                     // queued behind it. Work::None performs no navigation.
                     reader.work(home, ui, Work::None, logical, events);
@@ -164,11 +169,9 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                         Consumption::Ignored => None,
                     }
                 }
-                QueueItem::Synthetic { ticket, button } => {
+                QueueItem::Synthetic { button, .. } => {
                     #[cfg(feature = "dev-usb")]
                     {
-                        if !acknowledge(home, ui, reader, logical, events, ticket)? { continue; }
-                        synthetic_consumed = true;
                         reader.work(home, ui, Work::None, logical, events);
                         ui.begin_press(reader);
                         if button == dev_usb::PURGE_CACHE_BUTTON {
@@ -178,7 +181,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                         synthetic_action(button, ui.app.screen)
                     }
                     #[cfg(not(feature = "dev-usb"))]
-                    { let _ = (ticket, button); None }
+                    { let _ = button; None }
                 }
             };
             let Some(action) = action else { continue; };
@@ -349,11 +352,7 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
     logical: &Frame, events: &mut Events<'_, '_>, ticket: u32,
 ) -> Result<bool, ImageError> {
     let clock = home.bus.board.monotonic_clock();
-    let connected = home.bus.log.dev_channel(clock, &mut ui.usb_link.watch).connected();
     let started = clock.millis();
-    if !events.task.gate().with_pending(|pending| ui.bridge.consume_pending(pending, ticket, connected, started)) {
-        return Ok(false);
-    }
     let mut elapsed = 0;
     let mut accepted = false;
     while ui.bridge.consumption_pending(ticket) {

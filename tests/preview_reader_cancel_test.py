@@ -535,14 +535,14 @@ PENDING_DROPPED = (
 # #199: a press made before Home shows acts on it.
 STALE_PRESS_ACTS = (
     'app_runtime/run_loop.rs',
-    'if ui.home_unseen && button != input::Button::Power as u8 {',
-    'if false {',
+    'let stale = ui.home_unseen && button != input::Button::Power as u8;',
+    'let stale = false;',
 )
 # #199: Power made before Home shows does nothing.
 STALE_POWER_IGNORED = (
     'app_runtime/run_loop.rs',
-    'if ui.home_unseen && button != input::Button::Power as u8 {',
-    'if ui.home_unseen {',
+    'let stale = ui.home_unseen && button != input::Button::Power as u8;',
+    'let stale = ui.home_unseen;',
 )
 # #199: presses made during Home's refresh act.
 CLEARED_BEFORE_PAINT = (
@@ -571,15 +571,15 @@ FIRST_HOME_READS = (
 # #199: a stale press does the card work a press on Home waits for.
 STALE_PRESS_WORKS = (
     'app_runtime/run_loop.rs',
-    'if ui.home_unseen && button != input::Button::Power as u8 {\n',
-    'if ui.home_unseen && button != input::Button::Power as u8 {\n'
+    'if stale {\n',
+    'if stale {\n'
     '                reader.work(home, ui, Work::None, logical, events);\n',
 )
 # #199: a stale press starts an answer that nothing paints.
 STALE_PRESS_BEGINS = (
     'app_runtime/run_loop.rs',
-    'if ui.home_unseen && button != input::Button::Power as u8 {\n',
-    'if ui.home_unseen && button != input::Button::Power as u8 {\n'
+    'if stale {\n',
+    'if stale {\n'
     '                ui.begin_press(reader);\n',
 )
 
