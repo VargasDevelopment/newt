@@ -11,11 +11,12 @@ impl Runtime {
     pub(super) fn reader_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
     ) -> bool {
-        let pending = self.recovery.is_some();
+        let mut pending = self.recovery.is_some();
         let mut action = action;
         let mut left = false;
         loop {
-            let from_panel = self.reader_ui.panel != ReaderPanel::Page;
+            // An already closed reader stays, as after a failed open.
+            let from_panel = self.reader_ui.panel != ReaderPanel::Page && self.opened();
             let Events { queue, control, task, action: trace } = &mut *events;
             let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
@@ -24,15 +25,20 @@ impl Runtime {
                 (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
             if left {
-                // A position that was pending before the action stays pending.
+                // A position that was pending before the exit stays pending.
                 if !pending { self.recovery = None; }
                 ui.home_unseen = true;
                 return true;
             }
-            if !from_panel || !timed_out || self.closed_exit != ClosedExit::TimedOut
+            if !from_panel || !timed_out || (self.opened() && self.closed_exit != ClosedExit::TimedOut)
                 || ui.app.screen != Screen::EpubReading { return repaint; }
-            // A menu or Contents action that ran out of time leaves as Back
-            // does, under its own budget (#199).
+            // A panel action that ran out of time leaves as Back does, under
+            // its own budget (#199). A Save's reopen cleared the exit (#238).
+            self.closed_exit = ClosedExit::TimedOut;
+            // A Save whose book closed before its page was surely saved: the
+            // position stays pending for Read.
+            pending |= !self.has_progress()
+                && (!self.saves.checkpoint_saved() || self.saves.unconfirmed());
             self.reader_ui.panel = ReaderPanel::Page;
             action = Action::Back;
             left = true;

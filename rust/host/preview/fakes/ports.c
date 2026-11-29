@@ -652,7 +652,16 @@ static void card_back(int32_t fd, const char *path) {
     press_buttons();
 }
 size_t preview_script_step(void) { return script_next; }
+/* "xml.fail.after=N": parsers cannot be allocated once the script pressed N
+ * keys. "xml.slow.after=N": from N keys they can be again, and the first one
+ * takes past the 20 s work budget. */
 int preview_xml_fail(void) {
+    static int slow_used;
+    const long slow = preview_conf_long("xml.slow.after", -1);
+    if (slow >= 0 && (long)script_next >= slow) {
+        if (!slow_used) { slow_used = 1; preview_advance(20001); }
+        return 0;
+    }
     long after = preview_conf_long("xml.fail.after", -1);
     return after >= 0 && (long)script_next >= after;
 }
