@@ -219,7 +219,8 @@ def producer_read(binary):
         assert sum(line.startswith('stall ') for line in trace) == 1
         attempts = re.findall(r'PC start: [^\n]* next=(\d+)\nPC finish: [^\n]* status=(\d+) ', log)
         assert ('1', str(CACHE_READ_EXPIRED)) in attempts, attempts
-        assert len(complete - page_caches(directory)) == 1, 'the expired producer published a page'
+        published = page_caches(directory)
+        assert len(published) == 1 and published < complete, 'the expired producer published a page'
         assert_open(log)
         assert index.read_bytes() == expected, PRESERVED
         print('PASS look-ahead: expired producer leaves no target page cache')
