@@ -375,6 +375,11 @@ def build_mutated_preview(scratch: Path, needle: str, replacement: str) -> Path:
         ('newt_core', 'newt_ui_canvas', 'newt_system_ui', 'newt_phased_reader',
          'newt_reader_atlas', 'newt_reader_navigation', 'newt_device_ui', 'newt_phased_sink', 'newt_target_expat'),
     ))
+    externs['newt_c3_board'] = str(compile_rlib(
+        'newt_c3_board', ROOT / 'rust/salamander/board/lib.rs', ('rust-app', 'embedded-sample'),
+        ('newt_core', 'newt_input_policy', 'newt_native_io', 'newt_reader_ui',
+         'newt_phased_reader', 'newt_phased_sink', 'newt_sdk_heap'),
+    ))
 
     rewritten, skip = [], False
     for idx, arg in enumerate(base_cmd):
