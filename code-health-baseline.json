@@ -31,7 +31,7 @@
       "source_revision": "e14e33ea84328b4e39b8ab1a032f27455c208724",
       "before": 4072304,
       "after": 4072320,
-      "reason": "For #230, clean pinned regional DEV USB builds measured 4,072,288 B on main 51c719d2 and 4,072,320 B on e14e33ea (+32 B measured, +16 B over the existing ceiling). An unfinished foreground index read keeps the index unless storage has checked damage or a native read failure. The next open can reuse it. Look-ahead stops at the existing deadline so it cannot block the next foreground query. Linked frames in B: Contents query 528, Contents preparation 864, open probe 528, native read 112, index-read entry 16, checked exit 32, and open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B. Stack and memory limits are unchanged.",
+      "reason": "For #230, clean pinned regional DEV USB builds measured 4,072,288 B on main 51c719d2 and 4,072,320 B on e14e33ea (+32 B measured, +16 B over the existing ceiling). An unfinished foreground index read keeps the index unless storage has checked damage or a native read failure. The next open can reuse it. Look-ahead behaves as on main, except that the index is kept. Linked frames in B: Contents query 528, Contents preparation 864, open probe 528, native read 112, index-read entry 16, checked exit 32, and open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B. Stack and memory limits are unchanged.",
       "reviewer": "Claude Opus 5.5"
     },
     "ram_bytes": {
