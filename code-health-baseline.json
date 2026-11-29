@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4072352,
+      "flash_bytes": 4072320,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "f66a24b120d5bf6b01a98b9577a6930ccea0f4cd",
+      "source_revision": "e14e33ea84328b4e39b8ab1a032f27455c208724",
       "before": 4072304,
-      "after": 4072352,
-      "reason": "For #230, clean pinned regional DEV USB builds measured 4,072,304 B at main 771cef6a and 4,072,352 B at f66a24b1 (+48 B). Storage preserves the index after expiry or cancellation without checked damage or a native read failure. The reader can reopen at the saved position without rebuilding. Linked frames in B: Contents header query 528, Contents preparation 864, open probe 528, native read 112 and envelope attach 32 all stayed the same. The new index-read entry frame is 16 B and the checked exit frame is 32 B. The Contents member queries stayed at 240 B. RAM 124,096 B, RTC 300 B, lent Wi-Fi RAM 22,528 B, all tracked stack measurements and memory floors stayed the same.",
-      "reviewer": "Pending PR review. Lead approved an increase of up to 512 B for #230 with unchanged stack and memory limits."
+      "after": 4072320,
+      "reason": "For #230, clean pinned regional DEV USB builds measured 4,072,288 B on main 51c719d2 and 4,072,320 B on e14e33ea (+32 B measured, +16 B over the existing ceiling). An unfinished foreground index read keeps the index unless storage has checked damage or a native read failure. The next open can reuse it. Look-ahead stops at the existing deadline so it cannot block the next foreground query. Linked frames in B: Contents query 528, Contents preparation 864, open probe 528, native read 112, index-read entry 16, checked exit 32, and open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B. Stack and memory limits are unchanged.",
+      "reviewer": "Claude Opus 5.5"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
