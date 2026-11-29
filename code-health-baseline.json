@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4071808,
+      "flash_bytes": 4071824,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "4accfd4d21048bb1c275ef9c72666a17eaa4a0d5",
+      "source_revision": "23309b33e0ba2b8279bf06e0166dc067991db1b2",
       "before": 4071536,
-      "after": 4071808,
-      "reason": "+272 B over the 4,071,536 B ceiling on origin/main (469093e6, #199): a Contents or menu action that runs out of time goes Home as Back does, under its own budget, and presses made before Home is on the panel are ignored, except Power. Clean pinned regional DEV USB builds measure 4,071,504 B for main at 469093e6 and 4,071,808 B at 4accfd4d (+304 B). Usable app space 7,016,448 B, with 2,944,640 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All measured stacks are unchanged. No memory floor or stack ceiling moves.",
+      "after": 4071824,
+      "reason": "+288 B over the 4,071,536 B ceiling on origin/main (469093e6, #199): a Contents or menu action that runs out of time goes Home as Back does, under its own budget, and presses made before Home is on the panel are ignored, except Power. Clean pinned regional DEV USB builds measure 4,071,504 B for main at 469093e6 and 4,071,824 B at 23309b33 (+320 B). Usable app space 7,016,448 B, with 2,944,624 B remaining. RAM 124,096 to 124,096 B, RTC 300 to 300 B, lent Wi-Fi RAM 22,528 to 22,528 B. All measured stacks are unchanged. No memory floor or stack ceiling moves.",
       "reviewer": "Pending PR review"
     },
     "ram_bytes": {
