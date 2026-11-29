@@ -382,7 +382,7 @@ def build_mutated_preview(scratch: Path, needle: str, replacement: str) -> Path:
     ))
     externs['newt_native_input_owner'] = str(compile_rlib(
         'newt_native_input_owner', ROOT / 'rust/salamander/input/task_owner.rs',
-        ('native-input-task', 'rust-app', 'dev-usb'),
+        ('native-input-task', 'rust-app', 'dev-usb', 'native-atomics'),
         ('newt_core', 'newt_input_policy', 'newt_c3_board'),
     ))
 
