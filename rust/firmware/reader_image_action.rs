@@ -20,13 +20,13 @@ impl Runtime {
             let Events { queue, control, task, action: trace } = &mut *events;
             let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-                let repaint = self.reader_action_armed(home, ui, logical, &mut events, action);
+                let repaint = self.reader_action_armed(home, ui, logical, &mut events, action, left);
                 // A waiting Back or Power (snapshot reason bit 0) exits by itself.
                 (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
             if left {
                 // A position that was pending before the exit stays pending.
-                if !pending { self.recovery = None; }
+                if !pending && !ui.home_unseen { self.recovery = None; }
                 ui.home_unseen = true;
                 return true;
             }
@@ -134,7 +134,7 @@ impl Runtime {
     }
 
     fn reader_action_armed(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
+        logical: &mut Frame, events: &mut Events<'_, '_>, action: Action, retry_exit: bool,
     ) -> bool {
         let action_at = millis();
         let before = self.book().map(|book| book.reader.info());
@@ -219,9 +219,11 @@ impl Runtime {
                 if self.has_progress() {
                     if self.memory.has_sample() { self.update_home_image(home, events.action); }
                     self.leave_for_exit_image(at);
-                    self.finish_verification_image(home, ui, logical, events, false);
-                    let _ = self.finish_paused_exit_image(home, millis(), false, events.action);
-                    self.save_picture_image(home, ui, logical, events);
+                    let budget = super::exit::ExitBudget::new(action_at, retry_exit);
+                    if !retry_exit { self.finish_verification_image(home, ui, logical, events, false); }
+                    let _ = self.finish_paused_exit_image(home, millis(), false, events.action, &budget);
+                    if budget.expired() { ui.home_unseen = true; }
+                    else { self.save_picture_image(home, ui, logical, events); }
                 }
                 self.publish_notice_image(ui);
                 let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);

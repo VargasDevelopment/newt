@@ -621,7 +621,8 @@ static void press_buttons(void) {
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
  * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
  * restricts the stall to reads starting at that offset. "card.slow.operation"
- * can select card-fstat instead of card-read. "card.slow.producer=1"
+ * can select card-fstat instead of card-read, and "card.slow.press" limits
+ * the stall to one script step. "card.slow.producer=1"
  * restricts it to look-ahead and "card.slow.every=1" stalls every matching read.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
@@ -636,8 +637,10 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
     const char *offset = preview_conf("card.slow.offset");
     const char *slow_operation = preview_conf("card.slow.operation");
+    const long slow_press = preview_conf_long("card.slow.press", -1);
     if ((!card_slow_used || preview_conf_is("card.slow.every", "1"))
         && slow && *slow && strstr(path, slow)
+        && (slow_press < 0 || script_next == (size_t)slow_press)
         && strcmp(operation, slow_operation && *slow_operation ? slow_operation : "card-read") == 0
         && (!preview_conf_is("card.slow.producer", "1") || producer_active)
         && (!offset || !*offset || lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10))) {

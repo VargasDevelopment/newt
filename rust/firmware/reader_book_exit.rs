@@ -31,7 +31,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         );
         let candidate = *owner.tracker.snapshot(at);
         let mut peers = newt_core::progress_store::PeerLocators::default();
-        self.save_with_peers(
+        if !self.save_with_peers(
             io,
             card,
             resources,
@@ -44,7 +44,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 && revision.digest() == opened_digest,
             capture.as_ref().map(|_| &mut peers),
             request,
-        );
+        ) { return; }
         if checkpoint_verified(self.checkpoint) {
             if let (Some(capture), Some(saved)) = (capture.as_mut(),
                 self.checkpoint.acknowledged_for(&opened_digest)) {
