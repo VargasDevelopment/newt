@@ -61,6 +61,7 @@ def native_io(text: str) -> str:
                         'extern int preview_io_close(int32_t);\n'
                         'extern void preview_io_list(const char *);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
+                        'extern int preview_index_error(int32_t, uint32_t, int);\n'
                         'extern int preview_stat_fault(const char *);', 1)
     text = text.replace('    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;', 1)
     # The card's three open files, and a refused close that still frees its slot.
@@ -80,7 +81,13 @@ def native_io(text: str) -> str:
     text = text.replace('    const ssize_t result = read(fd, data, bytes);',
                         '    const int fault = preview_io_fault("card-read", fd);\n'
                         '    if (fault == 1) return failure(EIO);\n'
+                        '    const int error = preview_index_error(fd, 0, 0);\n'
+                        '    if (error) return failure(error);\n'
                         '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);', 1)
+    text = text.replace('    const off_t result = lseek(fd, (off_t)at, SEEK_SET);',
+                        '    const int error = preview_index_error(fd, at, 1);\n'
+                        '    if (error) return failure(error);\n'
+                        '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);', 1)
     text = text.replace('    const ssize_t result = write(fd, data, bytes);',
                         '    if (preview_io_fault("card-write", fd) == 1) return failure(EIO);\n'
                         '    const ssize_t result = write(fd, data, bytes);', 1)

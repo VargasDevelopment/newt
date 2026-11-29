@@ -620,7 +620,8 @@ static void press_buttons(void) {
  * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
  * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
- * restricts the stall to reads starting at that offset.
+ * restricts the stall to reads starting at that offset. "card.slow.producer=1"
+ * restricts it to look-ahead.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
@@ -634,6 +635,7 @@ static void card_back(int32_t fd, const char *path) {
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
     const char *offset = preview_conf("card.slow.offset");
     if (!card_slow_used && slow && *slow && strstr(path, slow)
+        && (!preview_conf_is("card.slow.producer", "1") || producer_active)
         && (!offset || !*offset || lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10))) {
         const char *skip = preview_conf("card.slow.skip");
         if (!skip || card_slow_seen++ >= (unsigned)atoi(skip)) {
@@ -649,6 +651,20 @@ static void card_back(int32_t fd, const char *path) {
     card_back_used = 1;
     press_buttons();
 }
+/* Fail each matching syscall at this index offset. */
+int preview_index_error(int32_t fd, uint32_t offset, int seek) {
+    const char *path = preview_conf("card.index.error");
+    const char *at = preview_conf("card.index.error.offset");
+    if (!path || !*path || !at || fd < 0 || fd >= 256
+        || !strstr(descriptors[fd], path)
+        || (seek ? offset : (uint32_t)lseek(fd, 0, SEEK_CUR)) != strtoul(at, NULL, 10)) return 0;
+    const char *kind = preview_conf("card.index.error.kind");
+    if (!kind || seek != (strcmp(kind, "seek-eio") == 0)) return 0;
+    trace_card(kind, descriptors[fd]);
+    const char *delay = preview_conf("card.index.error.ms");
+    if (delay && *delay) preview_advance((unsigned)atoi(delay));
+    return strcmp(kind, "read-cancelled") == 0 ? ECANCELED : EIO;
+}
 /* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
@@ -663,16 +679,6 @@ int preview_io_fault(const char *operation, int32_t fd) {
         if (!had_stall && card_slow_used && preview_conf_is("card.slow.short", "1")) {
             trace_card("read-short", descriptors[fd]);
             return 3;
-        }
-        /* Fail every read starting at a specific offset in the matching file. */
-        const char *path = preview_conf("card.read.eio");
-        const char *offset = preview_conf("card.read.eio.offset");
-        if (path && *path && offset && *offset && strstr(descriptors[fd], path)
-            && lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10)) {
-            trace_card("read-eio", descriptors[fd]);
-            const char *delay = preview_conf("card.read.eio.ms");
-            if (delay && *delay) preview_advance((unsigned)atoi(delay));
-            return 1;
         }
     }
     char what[4200];

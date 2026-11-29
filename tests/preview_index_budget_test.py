@@ -6,6 +6,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import zlib
 
 from preview_reader_cancel_test import (
     BACK, CONFIRM, HOME, READER, RIGHT, TO_CONTENTS, diag_of, jump_setup,
@@ -118,18 +119,28 @@ def persistent_read_failure(binary, fault):
             damaged[block * 4096 + 64] ^= 1
             index.write_bytes(damaged)
             options = {**stall_read((BACK,), 0), 'card.slow.offset': offset}
+        elif fault == 'invalid member':
+            damaged = bytearray(expected)
+            damaged[384 + 32 * nav + 28] = 1  # Reserved byte in the navigation member.
+            reseal_index(damaged, block)
+            index.write_bytes(damaged)
+            marker = None
+            options = {}
         else:
-            marker = 'read-eio '
-            options = {'card.read.eio': index.name, 'card.read.eio.offset': offset,
-                       'card.read.eio.ms': '3500' if fault == 'late native error' else ''}
+            kind = {'slow seek error': 'seek-eio', 'native cancelled': 'read-cancelled'}.get(fault, 'read-eio')
+            marker = kind + ' '
+            options = {'card.index.error': index.name, 'card.index.error.offset': offset,
+                       'card.index.error.kind': kind,
+                       'card.index.error.ms': '3500' if fault in ('late native error', 'slow seek error') else ''}
         log, trace = traced(binary, directory, (BACK,), from_seed=False, **options)
         assert INDEX_OUTCOME.findall(log) == ['0'], 'the index header did not hit'
-        assert any(row.startswith(marker) for row in trace), 'the later block did not fail'
+        if marker:
+            assert any(row.startswith(marker) for row in trace), 'the later block did not fail'
         assert diag_of(log).get('reader_open') == '0'
         assert not index.exists(), REMOVED
 
         # The persistent failure was on the old file. Let its replacement be read.
-        clear = {'card.read.eio': ''}
+        clear = {'card.index.error': ''}
         log, _ = traced(binary, directory, (), from_seed=False, **clear)
         if diag_of(log).get('reader_open') != '1':
             log, _ = traced(binary, directory, (BACK,), from_seed=False, **clear)
@@ -137,6 +148,18 @@ def persistent_read_failure(binary, fault):
         assert INDEX_OUTCOME.findall(log) == ['1']
         assert index.read_bytes() == expected
         print(f'PASS {fault}: the next open rebuilt the index')
+
+
+def reseal_index(data, block):
+    footer = len(data) - 64
+    payload, blocks = struct.unpack_from('<I4xI', data, footer + 8)
+    route = data[footer + 28:footer + 60]
+    chunk = data[4096 * block:min(payload, 4096 * (block + 1))]
+    entry = zlib.crc32(route + struct.pack('<II', block, len(chunk)) + chunk)
+    struct.pack_into('<I', data, payload + 4 * block, entry)
+    directory_crc = zlib.crc32(data[payload:payload + 4 * blocks])
+    struct.pack_into('<II', data, footer + 20, directory_crc, zlib.crc32(data[:payload]))
+    struct.pack_into('<I', data, footer + 60, zlib.crc32(data[footer:footer + 60]))
 
 
 def seed_styles(binary, directory, count):
@@ -212,8 +235,36 @@ def opening_reads(binary):
         print(f'PASS opening: four probe stalls open, {reads - 4} first-page stalls leave the notice')
 
 
-def control(edit, run_case, witness):
-    mutant = rust_preview.control([('reader_pages.rs', INVALIDATE, edit)], optimize=False)
+def look_ahead_stall(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-') as tmp:
+        directory = Path(tmp)
+        index, expected = seed_styles(binary, directory, 12)
+        jump = (BACK, 7) + TO_CONTENTS + (RIGHT, CONFIRM)
+        # Read 16 after Read is in the producer's complete envelope check.
+        log, trace = traced(binary, directory, jump, **stall_read((BACK,), 15))
+        assert sum(line.startswith('stall ') for line in trace) == 1
+        assert index.read_bytes() == expected, PRESERVED
+        assert diag_of(log).get('reader_open') == '1', 'look-ahead expiry closed the reader'
+        assert diag_of(log)['actual_spine'] == '11', 'look-ahead expiry prevented the jump'
+        print('PASS look-ahead expiry leaves Contents and chapter jump usable')
+
+
+def same_boot_reopen(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-reopen-') as tmp:
+        directory = Path(tmp)
+        _, _, _, load, jump, _ = jump_setup(binary, directory)
+        expected, _ = traced(binary, directory, jump)
+        fault = stall_read(load, 0)
+        home, _ = traced(binary, directory, load + (BACK,), **fault)
+        assert screen_of(home) == HOME, 'Back did not leave the notice'
+        log, _ = traced(binary, directory, load + (BACK, BACK) + jump[2:], **fault)
+        assert INDEX_OUTCOME.findall(log) == ['0', '0'], 'same-boot open did not reuse the index'
+        assert diag_of(log) == diag_of(expected), 'same-boot Contents and jump failed'
+        print('PASS same-boot reopen reuses the index and Contents works')
+
+
+def control(edits, run_case, witness, *, dependencies=()):
+    mutant = rust_preview.control(edits, optimize=bool(dependencies), dependencies=dependencies)
     try:
         run_case(mutant)
     except AssertionError as error:
@@ -227,14 +278,36 @@ def control(edit, run_case, witness):
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     stalled_reads(binary)
-    for fault in ('fast native error', 'late native error', 'late corrupt block', 'late short read'):
+    for fault in ('fast native error', 'late native error', 'late corrupt block', 'late short read',
+                  'slow seek error', 'native cancelled', 'invalid member'):
         persistent_read_failure(binary, fault)
     stylesheet_reads(binary)
     opening_reads(binary)
+    look_ahead_stall(binary)
+    same_boot_reopen(binary)
     if negative_controls(__file__):
-        control('self.0.invalidate_index(digest)', stalled_reads, PRESERVED)
-        control('{ let _ = digest; false }',
+        control([('reader_pages.rs', INVALIDATE, 'self.0.invalidate_index(digest)')], stalled_reads, PRESERVED)
+        control([('reader_pages.rs', INVALIDATE, '{ let _ = digest; false }')],
                 lambda binary: persistent_read_failure(binary, 'late native error'), REMOVED)
+
+        port = 'native-storage/src/port.rs'
+        scope = 'native-storage/src/chapter_cache_read_scope.rs'
+        control([], look_ahead_stall, 'look-ahead expiry closed the reader',
+                dependencies=[(port, '&& !(self.producer.is_none() && self.port.state.index_read == IndexRead::Reading)',
+                               '&& self.port.state.index_read != IndexRead::Reading')])
+        control([], same_boot_reopen, 'same-boot open did not reuse the index',
+                dependencies=[(scope, 'if !opening && self.file.port.state.index_read == IndexRead::Unavailable',
+                               'if self.file.port.state.index_read == IndexRead::Unavailable')])
+        control([], same_boot_reopen, 'same-boot Contents and jump failed',
+                dependencies=[(scope, 'self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };',
+                               'if !opening { self.file.port.state.index_read = IndexRead::Reading; }')])
+        control([], lambda b: persistent_read_failure(b, 'slow seek error'), REMOVED,
+                dependencies=[(port, 'if !self.settle(seek == Ok(u64::from(offset))) {\n                self.port.state.index_read.fault();',
+                               'if !self.settle(seek == Ok(u64::from(offset))) {')])
+        control([], lambda b: persistent_read_failure(b, 'invalid member'), REMOVED,
+                dependencies=[('native-storage/src/chapter_cache.rs',
+                               '*state = if timely { IndexRead::Idle } else { IndexRead::Spare };',
+                               '*state = IndexRead::Spare;')])
 
 
 if __name__ == '__main__':
