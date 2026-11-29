@@ -831,7 +831,7 @@ impl newt_core::page_cache::CacheStorage for ScopedRead<'_> {
     fn end_write(&mut self) -> bool { false }
 }
 impl Storage<'_> {
-    pub(crate) fn cache_page<C: ReadScope, R>(
+    pub(crate) fn cache_page<C: ReadScope, T, R>(
         &mut self,
         lender: &mut impl BuildLoan,
         store: &mut C,
@@ -844,11 +844,15 @@ impl Storage<'_> {
         source: &mut dyn crate::zip_window::source::BookSource,
         bytes: u64,
         miss: &crate::reader::cache_show::Miss,
+        ctx: &mut T,
+        on_anchors: impl FnOnce(&mut T, &[newt_core::page_cache::Anchor]),
         after_return: impl FnOnce(
+            &mut T,
             &mut dyn crate::zip_window::source::BookSource,
             newt_core::chapter_layout::types::Page<'_>,
             u32,
             u32,
+            bool,
         ) -> R,
     ) -> Result<R, Status> {
         use newt_core::page_cache::PageMemory;
@@ -866,6 +870,7 @@ impl Storage<'_> {
         };
         let memory_loan = &mut memory;
         let store_loan = &mut *store;
+        let ctx_loan = &mut *ctx;
         let mut source_live = || super::reader::validate(source, bytes) == Status::Ok;
         let result = lender.with_parse(move |native| {
             // Consume these references so this is an FnOnce whose result may
@@ -875,11 +880,12 @@ impl Storage<'_> {
             query_lent(
                 native, store, name, opening, generation, request, located, certified,
                 &mut source_live, memory, miss,
+                |anchors| on_anchors(ctx_loan, anchors),
             )
         }).map_err(|error| { miss.set(newt_core::reader_action_profile::CacheMissReason::Lease); error })??;
         // Capture checks the source after the parse return.
-        let (page, pages, chars) = result;
-        Ok(after_return(source, page, pages, chars))
+        let (page, pages, chars, replayed) = result;
+        Ok(after_return(ctx, source, page, pages, chars, replayed))
     }
 }
 
@@ -896,7 +902,8 @@ fn query_lent<'page>(
     source_live: &mut dyn FnMut() -> bool,
     memory: &'page mut crate::CachedPageMemory<'_>,
     miss: &crate::reader::cache_show::Miss,
-) -> Result<(layout::Page<'page>, u32, u32), Status> {
+    on_anchors: impl FnOnce(&[newt_core::page_cache::Anchor]),
+) -> Result<(layout::Page<'page>, u32, u32, bool), Status> {
     use newt_core::page_cache::PageCacheReader;
     let padding = native.as_ptr().align_offset(16);
     let end = padding.checked_add(BANK_BYTES).ok_or_else(|| {
@@ -926,7 +933,10 @@ fn query_lent<'page>(
                 &records,
                 memory,
                 miss,
-            ),
+            ).map(|(page, pages, chars, replay)| {
+                let anchors = replay.then_some(&*records.anchors);
+                (page, pages, chars, anchors)
+            }),
             Err(e) => { miss.set(newt_core::reader_action_profile::CacheMissReason::Open); Err(e) },
         }
     }).map_err(|error| { miss.set(newt_core::reader_action_profile::CacheMissReason::Attach); error })?;
@@ -936,7 +946,14 @@ fn query_lent<'page>(
         if page.is_ok() { miss.set(newt_core::reader_action_profile::CacheMissReason::Finish); }
         return Err(Status::Stale);
     }
-    page
+    let (page, pages, chars, anchors) = page?;
+    let replayed = if let Some(anchors) = anchors {
+        on_anchors(anchors);
+        true
+    } else {
+        false
+    };
+    Ok((page, pages, chars, replayed))
 }
 
 #[cfg(test)]
