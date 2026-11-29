@@ -115,6 +115,13 @@ def download(text: str) -> str:
     return relocate(text)
 
 
+def expat_bridge(text: str) -> str:
+    """expat_bridge.c with the preview parser-allocation fault hook."""
+    text = text.replace('#include <stdint.h>', '#include <stdint.h>\nextern int preview_xml_fail(void);', 1)
+    return text.replace('void *newt_xml_create(void) {\n',
+                        'void *newt_xml_create(void) {\n  if (preview_xml_fail()) return NULL;\n', 1)
+
+
 def build(edits=None) -> Path:
     """The firmware host binary. With `edits` ([(firmware file under
     rust/firmware, exact old text, new text)]), a control relinked from the
@@ -127,7 +134,9 @@ def build(edits=None) -> Path:
     build = host_build.Build(WORK, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
     build.dependencies(DEPENDENCY_FEATURES)
-    build.parser_objects(PREVIEW / 'fakes/board.c')
+    (WORK / 'expat_bridge.c').write_text(
+        expat_bridge((ROOT / 'rust/target-expat/native/expat_bridge.c').read_text()))
+    build.parser_objects(PREVIEW / 'fakes/board.c', bridge=WORK / 'expat_bridge.c')
     build.generate_sources()
     build.wire_sources()
     (WORK / 'download.c').write_text(download((host_build.SALAMANDER / 'native_io/native/download.c').read_text()))

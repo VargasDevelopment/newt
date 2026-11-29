@@ -39,7 +39,7 @@ int preview_conf_is(const char *key, const char *value) {
 }
 long preview_conf_long(const char *key, long fallback) {
     const char *found = preview_conf(key);
-    return found ? strtol(found, NULL, 10) : fallback;
+    return found && *found ? strtol(found, NULL, 10) : fallback;
 }
 const char *preview_path(const char *relative) {
     static char paths[4][4096];
