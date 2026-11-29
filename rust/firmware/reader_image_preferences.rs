@@ -38,7 +38,14 @@ impl Runtime {
         self.saves.set_reader_preference_unavailable(false);
         let session_checkpoint = self.has_progress();
         if session_checkpoint {
+            let pending = self.recovery.is_some();
             let saved = self.checkpoint_reflow_image(home, ui, logical, events, proposed, at);
+            // Out of time before the page was saved: the reopen would fail too,
+            // so the action's exit saves it from the open book (#238).
+            if !saved && !pending && super::action::ran_out(events) {
+                self.closed_exit = ClosedExit::TimedOut;
+                return;
+            }
             self.saves.set_checkpoint_saved(saved);
             // armCheckpoint uses the acknowledgement only after a complete
             // save; otherwise the still-live candidate owns retry geometry.
