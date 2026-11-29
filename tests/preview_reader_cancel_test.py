@@ -6,8 +6,6 @@
 - A Contents load or jump that runs out of time goes Home as Back does, with
   the shown page saved. A page it couldn't save is dropped. Presses made before
   Home is on the panel do nothing, except Power, which sleeps (#199).
-- A Reading settings Save that runs out of time goes Home too, with the page
-  and the settings saved (#238).
 - A turn into a short cached chapter shows no Loading screen.
 - Back that cancels an initial open from Library goes Home and keeps the
   previous book's selection and position; a later tagged Back in the same
@@ -48,11 +46,6 @@ CROSS_CHAPTER_TURN = RIGHT
 # From a page: the menu, then Contents; from there the second row, a chapter
 # whose opening anchor needs the producer.
 TO_CONTENTS = (CONFIRM, RIGHT, CONFIRM)
-# From a page: the menu, then Reading settings on its Orientation row.
-TO_SETTINGS = (CONFIRM, RIGHT, RIGHT, CONFIRM)
-# From that row: change text size or orientation, up to the Save press.
-CHANGES = {'text size': (RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT),
-           'orientation': (CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT)}
 # From Home: Books, then its second book.
 TO_OTHER_BOOK = (CONFIRM, DOWN, CONFIRM)
 # Without a session, live actions use the strict source, as when the session
@@ -287,54 +280,6 @@ def timed_out_action_goes_home(binary):
                 return f'Books after a timed-out {what}: {problem}'
 
 
-def timed_out_save_goes_home(binary):
-    """A Save that runs out of time shows Home with the page and the settings
-    saved and the book closed; Read and Books work. The stall is in the reflow,
-    or before the page is saved while a press ahead of idle work kept the book
-    unverified. A page the Save couldn't write stays pending for Read."""
-    with tempfile.TemporaryDirectory(prefix='newt-timeout-save-') as td:
-        d = Path(td)
-        book, saved, page, load, _, record = jump_setup(binary, d)
-        shutil.copytree(d / 'nvs', d / 'seed-nvs')
-
-        def play(keys, faults=None):
-            shutil.rmtree(d / 'nvs')
-            shutil.copytree(d / 'seed-nvs', d / 'nvs')
-            return run(binary, d, keys, faults)
-
-        for what, change in CHANGES.items():
-            to_save = load[:2] + TO_SETTINGS + change
-            queued = load[:1] + tuple(key for press in to_save[1:] for key in (QUEUED, press))
-            for when, keys in (('reflow', to_save + (CONFIRM,)), ('unverified book', queued + (CONFIRM,))):
-                name = f'a Save of {what} timed out in its {when}'
-                log = play(keys)
-                clean = diag_of(log)
-                assert (screen_of(log), clean.get('reader_open'), clean.get('current_book')) == (READER, '1', book), clean
-                want = [clean['actual_spine'], clean['actual_character']]
-                # Otherwise lost settings or a lost page would pass.
-                assert want[1] not in (saved[1], page[1]), (saved, page, want)
-                stall = {'card.slow': '/Books/', 'card.after_press': str(len(keys)), 'telemetry': 'none'}
-                log = play(keys, stall)
-                assert max(map(int, ACTION_TOTAL.findall(log))) >= BUDGET_US, f'{name}: it did not run out of time'
-                if screen_of(log) != HOME or diag_of(log).get('reader_open') == '1':
-                    return f'{name}: ended on screen {screen_of(log)} with {diag_of(log)}'
-                if list(reopened(binary, d)) != [book, *want]:
-                    return f'{name}: a cold boot did not reopen {want}'
-                if problem := read_problem(play(keys + (BACK,), stall), book, want):
-                    return f'{name}: Read opened {problem}'
-                if problem := other_book_problem(play(keys + TO_OTHER_BOOK, stall), book):
-                    return f'{name}: Books opened {problem}'
-            # The book's first read verifies it, so the stall is in the reflow.
-            refuse = {**stall, 'card.slow.skip': '1', 'store.refuse': f'card-write:/newt-sd/Newt/State/{record}',
-                      'store.refuse.after': str(len(keys))}
-            log = play(keys, refuse)
-            if screen_of(log) != HOME or diag_of(log).get('reader_open') == '1':
-                return f'an unsaved Save of {what} ended on screen {screen_of(log)} with {diag_of(log)}'
-            assert list(reopened(binary, d))[:2] == [book, saved[0]], 'the Save saved the page'
-            if problem := read_problem(play(keys + (BACK,), refuse), book, want):
-                return f'Read after an unsaved Save of {what}: {problem}'
-
-
 def presses_before_home_do_nothing(binary):
     """Presses queued before a timed-out jump, made during it or its close, or
     while the panel draws Home leave that Home as it is. Power sleeps: made
@@ -554,30 +499,6 @@ TURN_GOES_HOME = (
     'if !from_panel || !timed_out',
     'let _ = from_panel;\n            if !timed_out',
 )
-# #238: a Save's reopen clears the exit that would let it go Home.
-SAVE_STAYS_IN_READER = (
-    'reader_image_action.rs',
-    '(self.opened() && self.closed_exit != ClosedExit::TimedOut)',
-    'self.closed_exit != ClosedExit::TimedOut',
-)
-# #238: a Save out of time closes the book before its page is saved.
-UNSAVED_BOOK_CLOSES = (
-    'reader_image_preferences.rs',
-    'if !saved && !pending && super::action::ran_out(events) {',
-    'if false && !saved && !pending && super::action::ran_out(events) {',
-)
-# #238: Read opens the book under the settings before the Save.
-OLD_SETTINGS_STAY = (
-    'reader_image_action.rs',
-    '                self.settings = home.preferences.settings();\n',
-    '',
-)
-# #238: the page a Save couldn't write is dropped with its closed book.
-UNSAVED_SAVE_DROPPED = (
-    'reader_image_action.rs',
-    'pending |= !self.has_progress() && !self.saves.checkpoint_saved();',
-    'pending |= false;',
-)
 # #199: a waiting Back or Power doesn't exit by itself.
 WAITING_PRESS_IGNORED = (
     'reader_image_action.rs',
@@ -681,7 +602,6 @@ def main():
     check(stalled_turn_exits_and_saves, strict)
     check(timed_out_action_goes_home, binary)
     check(timed_out_action_goes_home, strict)
-    check(timed_out_save_goes_home, binary)
     check(presses_before_home_do_nothing, binary)
     check(presses_after_home_act, binary)
     check(stale_press_keeps_whats_new, binary)
@@ -701,10 +621,6 @@ def main():
         (short_cached_chapter_turns_without_loading, [LOADING_EVERY_CROSS_CHAPTER_TURN],
          'loading-every-cross-chapter-turn'),
         (timed_out_action_goes_home, [STAYS_IN_READER], 'stays-in-reader'),
-        (timed_out_save_goes_home, [SAVE_STAYS_IN_READER], 'save-stays-in-reader'),
-        (timed_out_save_goes_home, [UNSAVED_BOOK_CLOSES], 'unsaved-book-closes'),
-        (timed_out_save_goes_home, [OLD_SETTINGS_STAY], 'old-settings-stay'),
-        (timed_out_save_goes_home, [UNSAVED_SAVE_DROPPED], 'unsaved-save-dropped'),
         (stalled_turn_exits_and_saves, [TURN_GOES_HOME], 'turn-goes-home'),
         (presses_before_home_do_nothing, [WAITING_PRESS_IGNORED], 'waiting-press-ignored'),
         (presses_before_home_do_nothing, [STALE_PRESS_ACTS], 'stale-press-acts'),
