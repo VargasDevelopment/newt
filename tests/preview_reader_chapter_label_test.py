@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Host preview tests and negative control for #237 (whole-chapter cached anchor replay)."""
-import json
-import os
+"""Host preview tests for #237 (whole-chapter cached anchor replay)."""
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -14,7 +11,6 @@ sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 import page_turn_fixtures  # noqa: E402
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
-from gate_tier import negative_controls  # noqa: E402
 from preview_driver import BACK, CONFIRM, LEFT, QUEUED, RIGHT, WAIT_MINUTE  # noqa: E402
 
 ACTION = re.compile(r'^Reader action: schema=\d+ total=\d+ residual=\d+ flags=\d+ '
@@ -332,77 +328,6 @@ def check_limits_segmented_gt12_and_duplicate(binary: Path) -> str | None:
     return None
 
 
-def build_mutated_preview(scratch: Path, needle: str, replacement: str) -> Path:
-    """Recompile only newt_phased_reader, newt_reader_ui and host.rs with one edit."""
-    pr_src = scratch / 'phased-reader-src'
-    shutil.copytree(ROOT / 'rust/phased-reader/src', pr_src)
-    cache_show = pr_src / 'cache_show.rs'
-    original = cache_show.read_text()
-    assert original.count(needle) == 1, 'mutation site missing in phased-reader/src/cache_show.rs'
-    cache_show.write_text(original.replace(needle, replacement, 1))
-
-    link = json.loads(rust_preview.LINK.read_text())
-    base_cmd = rust_preview._control_command(link['command'], optimize=False)
-    rustc = base_cmd[0]
-    target = base_cmd[base_cmd.index('--target') + 1]
-    dep_dir = next(arg.split('=', 1)[1] for arg in base_cmd if arg.startswith('-Ldependency='))
-    externs = {}
-    for idx, arg in enumerate(base_cmd):
-        if arg == '--extern' and idx + 1 < len(base_cmd) and '=' in base_cmd[idx + 1]:
-            name, path = base_cmd[idx + 1].split('=', 1)
-            externs[name] = path
-    env = {**os.environ, **link['environment']}
-
-    def compile_rlib(crate: str, lib_rs: Path, features: tuple[str, ...], deps: tuple[str, ...]) -> Path:
-        out = scratch / f'lib{crate}.rlib'
-        cmd = [
-            rustc, '--edition=2024', '--crate-name', crate, '--crate-type', 'lib',
-            '--target', target, '-Copt-level=0', '-Cpanic=abort',
-            f'-Ldependency={dep_dir}', f'-Ldependency={scratch}',
-            *[item for f in features for item in ('--cfg', f'feature="{f}"')],
-            *[item for d in deps for item in ('--extern', f'{d}={externs[d]}')],
-            str(lib_rs), '-o', str(out),
-        ]
-        subprocess.run(cmd, cwd=ROOT, env=env, check=True, capture_output=True, text=True, timeout=300)
-        return out
-
-    externs['newt_phased_reader'] = str(compile_rlib(
-        'newt_phased_reader', pr_src / 'lib.rs', ('dev-usb',),
-        ('newt_core', 'newt_reader_atlas', 'newt_reader_navigation', 'newt_phased_sink', 'newt_target_expat'),
-    ))
-    externs['newt_reader_ui'] = str(compile_rlib(
-        'newt_reader_ui', ROOT / 'rust/reader-ui/src/lib.rs', ('embedded-sample',),
-        ('newt_core', 'newt_ui_canvas', 'newt_system_ui', 'newt_phased_reader',
-         'newt_reader_atlas', 'newt_reader_navigation', 'newt_device_ui', 'newt_phased_sink', 'newt_target_expat'),
-    ))
-    externs['newt_c3_board'] = str(compile_rlib(
-        'newt_c3_board', ROOT / 'rust/salamander/board/lib.rs', ('rust-app', 'embedded-sample'),
-        ('newt_core', 'newt_input_policy', 'newt_native_io', 'newt_reader_ui',
-         'newt_phased_reader', 'newt_phased_sink', 'newt_sdk_heap'),
-    ))
-    externs['newt_native_input_owner'] = str(compile_rlib(
-        'newt_native_input_owner', ROOT / 'rust/salamander/input/task_owner.rs',
-        ('native-input-task', 'rust-app', 'dev-usb', 'native-atomics'),
-        ('newt_core', 'newt_input_policy', 'newt_c3_board'),
-    ))
-
-    rewritten, skip = [], False
-    for idx, arg in enumerate(base_cmd):
-        if skip:
-            skip = False
-            continue
-        if arg == '--extern' and idx + 1 < len(base_cmd) and '=' in base_cmd[idx + 1]:
-            crate_name, old_path = base_cmd[idx + 1].split('=', 1)
-            rewritten += ['--extern', f'{crate_name}={externs.get(crate_name, old_path)}']
-            skip = True
-        else:
-            rewritten.append(arg)
-    program = scratch / 'firmware-no-replay'
-    subprocess.run([*rewritten, f'-Ldependency={scratch}', str(rust_preview.WORK / 'host.rs'), '-o', str(program)],
-                   cwd=ROOT, env=env, check=True, capture_output=True, text=True, timeout=300)
-    return program
-
-
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     for check in (
@@ -412,22 +337,7 @@ def main():
     ):
         problem = check(binary)
         assert problem is None, f'{check.__name__}: {problem}'
-    if not negative_controls(__file__):
-        print('PASS: cached chapter-label replay checks (a)-(e), A1, A2 and limits passed (controls not in this tier)')
-        return
-    with tempfile.TemporaryDirectory(prefix='newt-cl-ctrl-') as tmp:
-        disabled = build_mutated_preview(
-            Path(tmp),
-            'let replay = segment.is_none()\n'
-            '        && cache.page_count() <= segment::PAGES\n'
-            '        && index.anchors.len() < newt_core::page_cache::Profile::Small.max_anchors();',
-            'let replay = false;',
-        )
-        failure = check_cases_a_through_e_and_a1(disabled)
-        assert failure is not None and 'cached-turn label assertion failed' in failure, (
-            f'negative control did not fail at cached-turn label assertion: {failure!r}'
-        )
-    print('PASS: cached chapter-label replay checks (a)-(e), A1, A2, limits and compiled negative control passed')
+    print('PASS: cached chapter-label replay checks (a)-(e), A1, A2 and limits passed')
 
 
 if __name__ == '__main__':

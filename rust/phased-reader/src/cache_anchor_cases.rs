@@ -396,3 +396,35 @@ fn over_twelve_targets_and_multi_entry_chapter_match_live_layout() {
     assert_eq!(read_and_publish(&mut rm, &mut stm, &mut source, 17, req_p1, None, true), Status::Ok);
     assert_eq!(rm.current_section().label, b"Part Two");
 }
+
+#[test]
+fn negative_control_removing_anchor_replay_leaves_cached_chapter_generic() {
+    let book = single_frag_book();
+    let mut selections = [Selection::default(), Selection::default()];
+    let mut plan_buf = PlanBuf::new();
+    let mut plan = plan_buf.plan();
+    let mut reader = setup_reader(&mut selections, &mut plan, &book, 0, Some(1));
+    let mut store = MemStore::from_anchors(17, 2, &[(hash_path(b"ch2"), 0)]);
+    let mut source = TestSource { probes: 0, fail_at: 0 };
+    let req = CacheRequest { spine: 1, target: 0, anchor: false, staged: true, build_on_miss: false, cache_only: true };
+
+    let mut shared = Box::new(TestBank([0; crate::phase_storage::BANK_BYTES]));
+    let mut storage = Storage::new(&mut shared.0);
+    let mut loan = TestLoan(vec![0; crate::phase_storage::BANK_BYTES + 16]);
+    let miss = crate::reader::cache_show::Miss::default();
+    let status = storage.cache_page(
+        &mut loan, &mut store, b"cache.fibp", false, 17, req, None, None,
+        &mut source, 64, &miss, &mut reader,
+        // Control: replay call removed; staged navigation receives no anchors.
+        |_, _| {},
+        |reader, source, page, pages, chars, _| {
+            prepare_cached(reader, source, page, req.spine, pages, chars)
+        },
+    ).unwrap();
+    assert_eq!(status, Status::Ok);
+    let mut frame = Box::new([0u8; FRAME_BYTES]);
+    assert_eq!(reader.publish(&mut source, &mut frame), Status::Ok);
+    assert!(reader.current_section().generic);
+    assert_eq!(reader.current_section().label, b"Section 2");
+    assert_ne!(reader.current_section().label, b"Beta Creek");
+}
