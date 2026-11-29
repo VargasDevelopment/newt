@@ -221,7 +221,7 @@ def _remove_owned_controls() -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def control(edits, *, optimize: bool = True) -> Path:
+def control(edits, *, optimize: bool = True, dependencies=()) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
@@ -232,7 +232,7 @@ def control(edits, *, optimize: bool = True) -> Path:
     identity is hard to state, and a stale control could pass for a real one."""
     link = json.loads(LINK.read_text())
     command = _control_command(link['command'], optimize)
-    key = '%08x' % zlib.crc32(json.dumps((edits, optimize)).encode())
+    key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies)).encode())
     controls = WORK / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
@@ -264,6 +264,24 @@ def control(edits, *, optimize: bool = True) -> Path:
     host = out / 'host.rs'
     host.write_text(rewire((WORK / 'host.rs').read_text()))
     env = {**os.environ, **link['environment']}
+    if dependencies:
+        workspace = out / 'rust'
+        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        for name, old, new in dependencies:
+            path = workspace / name
+            source = path.read_text()
+            if source.count(old) != 1:
+                raise ValueError(f'{name}: the control text must occur exactly once')
+            path.write_text(source.replace(old, new))
+        build = host_build.Build(out, ROOT, host_build.logged_runner(out, env, timeout=900))
+        env.update(build.environment(env, 'host-preview'))
+        build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
+        for i, arg in enumerate(command):
+            if arg.startswith('-Ldependency='):
+                command[i] = f'-Ldependency={build.deps}'
+            elif i and command[i - 1] == '--extern':
+                name = arg.split('=', 1)[0]
+                command[i] = f'{name}={build.libraries[name]}'
     program = out / 'firmware'
     subprocess.run([*command, host, '-o', program], cwd=ROOT, env=env, check=True,
                    capture_output=True, text=True, timeout=900)
