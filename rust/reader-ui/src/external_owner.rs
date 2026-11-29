@@ -407,6 +407,9 @@ impl ExternalOwner {
             );
             return true;
         }
+        if result == Status::CacheReadExpired {
+            return false;
+        }
         if result == Status::NotFound && route.pending && failed.is_none() {
             self.status(Status::Ok);
             return false;
@@ -517,9 +520,11 @@ impl ExternalOwner {
                 pages,
             );
         }
-        self.status(status);
-        if status != Status::Ok {
-            self.tracker.pause(now);
+        if status != Status::CacheReadExpired {
+            self.status(status);
+            if status != Status::Ok {
+                self.tracker.pause(now);
+            }
         }
         status == Status::Ok
     }
@@ -732,7 +737,10 @@ pub(crate) fn finish_owner_ui_paint_with<S: BookSource, P: OwnerPages<S>>(
     owner: &mut ExternalOwner, reader: &mut PhasedReader<'_, '_>, source: &mut S,
     completion: ReaderPaintCompletion, now: u32, pages: &mut P,
 ) -> ReaderPaintWork {
-    owner.paint_with(reader, source, now, pages);
+    let painted = owner.paint_with(reader, source, now, pages);
+    if !painted && owner.state.opened() {
+        return ReaderPaintWork::Complete { ready: false };
+    }
     let status = owner.state.status();
     finish_reader_ui_paint(
         reader,

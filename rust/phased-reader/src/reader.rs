@@ -316,7 +316,7 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
         status
     }
     fn layout_failed(&mut self, resolving: bool, status: Status) -> Status {
-        if resolving {
+        if resolving || status == Status::CacheReadExpired {
             self.proofs.chapter = false;
             self.proofs.selection = false;
             self.selections[self.active ^ 1]
@@ -845,11 +845,8 @@ fn bind_menu_source<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         })
 }
 
-/// An optional TOC failure ends the open only when the book source itself
-/// failed. Anything about the TOC member (damaged, unparsable, too big)
-/// degrades to no TOC, like a missing one. Exhaustive so a new status needs a
-/// decision here.
-pub(crate) fn optional_toc_ends_open(status: Status) -> bool {
+/// Optional metadata can degrade only after its read is complete.
+pub(crate) fn optional_read_failed(status: Status) -> bool {
     match status {
         Status::IoError | Status::Stale | Status::CacheReadExpired => true,
         Status::Ok
@@ -931,7 +928,7 @@ fn bind_menu_book<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     arena.release(mark);
     let live = guarded.guard();
     if live != Status::Ok { return Err(live); }
-    if optional_toc_ends_open(optional) { return Err(optional); }
+    if optional_read_failed(optional) { return Err(optional); }
     if !bound { navigation.invalidate_menu(); return Err(Status::Unsupported); }
     navigation.set_contents_fallback(contents_fallback(authored, optional));
     Ok(())

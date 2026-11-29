@@ -44,7 +44,7 @@ impl Phase<'_> {
         };
         match result {
             Ok(()) => Ok(()),
-            Err(status) if crate::reader::optional_toc_ends_open(status) => Err(status),
+            Err(status) if crate::reader::optional_read_failed(status) => Err(status),
             Err(status) => {
                 bind_indexed(self.parse, source, store, digest, index, progress,
                     &arena, &[], navigation, menu, hook)?;

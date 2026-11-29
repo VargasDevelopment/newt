@@ -135,7 +135,7 @@ pub(crate) fn select_book_metadata<
     if live != Status::Ok {
         return Err(live);
     }
-    if crate::reader::optional_toc_ends_open(optional) {
+    if crate::reader::optional_read_failed(optional) {
         return Err(optional);
     }
     if !bound {
@@ -362,9 +362,6 @@ impl PhasedReader<'_, '_> {
         } else {
             NO_TOC
         };
-        if !resolving {
-            self.proofs.plan = false;
-        }
         self.malformed_utf8 = false;
         self.empty_chapter = false;
         if !self.opened {
@@ -408,6 +405,9 @@ impl PhasedReader<'_, '_> {
                     }
                     Err(e) => return Err(e),
                 }
+            }
+            if !resolving {
+                self.proofs.plan = false;
             }
             let mut passes = 0;
             let outcome = loop {

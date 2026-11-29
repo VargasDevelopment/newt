@@ -1219,7 +1219,11 @@ fn resolve_book<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
             let Some(path) = handler.paths[row].and_then(|path| handler.arena.view(path)) else { continue; };
             match lookup(&mut tracked, c_bytes(path)) {
                 Ok(member) => handler.out.links[row] = member,
-                Err(error @ (Status::IoError | Status::Stale)) => { status = error; break; }
+                Err(error) if crate::reader::optional_read_failed(error) => {
+                    handler.out.clear();
+                    handler.arena.release(mark);
+                    return error;
+                }
                 Err(_) => handler.out.links[row] = Member::unresolved(Link::Damaged),
             }
         }
