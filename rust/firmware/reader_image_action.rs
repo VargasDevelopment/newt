@@ -5,12 +5,6 @@ use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, Book
 use newt_core::{app::{Action, Screen}, frame::Frame};
 use newt_reader_ui::{ReaderPanel, ReaderUiIntent, ReaderUiNotice};
 
-/// The action is out of time and leaves by itself. A waiting Back or Power
-/// (snapshot reason bit 0) is the exit instead.
-pub(super) fn ran_out(events: &Events<'_, '_>) -> bool {
-    events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0
-}
-
 impl Runtime {
     /// Keep reader-action locals out of the shared work dispatch frame.
     #[inline(never)]
@@ -27,13 +21,12 @@ impl Runtime {
             let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
                 let repaint = self.reader_action_armed(home, ui, logical, &mut events, action);
-                (repaint, ran_out(&events))
+                // A waiting Back or Power (snapshot reason bit 0) exits by itself.
+                (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
             if left {
                 // A position that was pending before the exit stays pending.
                 if !pending { self.recovery = None; }
-                // A Save that ran out of time before its reflow only saved them.
-                self.settings = home.preferences.settings();
                 ui.home_unseen = true;
                 return true;
             }
@@ -42,9 +35,10 @@ impl Runtime {
             // A panel action that ran out of time leaves as Back does, under
             // its own budget (#199). A Save's reopen cleared the exit (#238).
             self.closed_exit = ClosedExit::TimedOut;
-            // A reflow whose page save was refused closed the book: its pending
-            // position is the only copy.
-            pending |= !self.has_progress() && !self.saves.checkpoint_saved();
+            // A Save whose book closed before its page was surely saved: the
+            // position stays pending for Read.
+            pending |= !self.has_progress()
+                && (!self.saves.checkpoint_saved() || self.saves.unconfirmed());
             self.reader_ui.panel = ReaderPanel::Page;
             action = Action::Back;
             left = true;
