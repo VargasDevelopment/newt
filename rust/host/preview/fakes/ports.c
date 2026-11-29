@@ -656,6 +656,14 @@ int preview_io_fault(const char *operation, int32_t fd) {
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
         if (preview_conf_is("card.trace.reads", "1")) trace_card("read", descriptors[fd]);
         card_back(descriptors[fd]);
+        /* Fail every read starting at a specific offset in the matching file. */
+        const char *path = preview_conf("card.read.eio");
+        const char *offset = preview_conf("card.read.eio.offset");
+        if (path && *path && offset && *offset && strstr(descriptors[fd], path)
+            && lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10)) {
+            trace_card("read-eio", descriptors[fd]);
+            return 1;
+        }
     }
     char what[4200];
     snprintf(what, sizeof what, "%s:%s", operation, fd >= 0 && fd < 256 ? descriptors[fd] : "");
