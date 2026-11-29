@@ -5,7 +5,7 @@ use crate::{
     board_clock::BoardBus,
     dev_usb,
     home_startup::{FirmwareCard, HomeRuntime},
-    rest_app::{Dispatch, Work},
+    rest_app::Work,
     retained_runtime::record::BootSnapshot,
     sdk::Sdk552,
     serial_console::SerialConsole,
@@ -119,15 +119,28 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
         // last that can hold a press made before it.
         let home_painted = ui.home_unseen;
         while let Some(item) = events.queue.try_receive() {
-            // Frozen noteCoverInput precedes ticket admission and navigation.
-            reader.note_input(home.bus.board.millis());
             let button = match &item {
                 QueueItem::Physical(event) => event.queue_code(),
                 QueueItem::Synthetic { button, .. } => *button,
             };
-            // A stale press does no work of its own: a slow card would let
-            // later presses join this drain.
-            let stale = ui.home_unseen && button != input::Button::Power as u8;
+            // A press made before that Home shows is only consumed, except
+            // Power: any other effect could reach a later press (#199).
+            if ui.home_unseen && button != input::Button::Power as u8 {
+                match item {
+                    QueueItem::Physical(event) => {
+                        #[cfg(feature = "dev-usb")]
+                        ui.bridge.physical_input();
+                        let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
+                    }
+                    #[cfg(feature = "dev-usb")]
+                    QueueItem::Synthetic { ticket, .. } => synthetic_consumed |= acknowledge(home, ui, reader, logical, events, ticket)?,
+                    #[cfg(not(feature = "dev-usb"))]
+                    QueueItem::Synthetic { .. } => {}
+                }
+                continue;
+            }
+            // Frozen noteCoverInput precedes ticket admission and navigation.
+            reader.note_input(home.bus.board.millis());
             #[cfg(feature = "dev-usb")]
             let physical = matches!(&item, QueueItem::Physical(_));
             #[cfg(feature = "dev-usb")]
@@ -138,7 +151,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                     ui.bridge.physical_input();
                     // Publish Back's pending metadata before accepting a press
                     // queued behind it. Work::None performs no navigation.
-                    if !stale { reader.work(home, ui, Work::None, logical, events); }
+                    reader.work(home, ui, Work::None, logical, events);
                     ui.begin_press(reader);
                     match events.control.consume_physical(event, input_screen(ui.app.screen)) {
                         Consumption::Action(action) => Some(action),
@@ -154,15 +167,9 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 QueueItem::Synthetic { ticket, button } => {
                     #[cfg(feature = "dev-usb")]
                     {
-                        let clock = home.bus.board.monotonic_clock();
-                        let connected = home.bus.log.dev_channel(clock, &mut ui.usb_link.watch).connected();
-                        let now = clock.millis();
-                        let accepted = events.task.gate().with_pending(|pending| {
-                            ui.bridge.consume_pending(pending, ticket, connected, now)
-                        });
-                        if !accepted || !acknowledge(home, ui, reader, logical, events, ticket)? { continue; }
+                        if !acknowledge(home, ui, reader, logical, events, ticket)? { continue; }
                         synthetic_consumed = true;
-                        if !stale { reader.work(home, ui, Work::None, logical, events); }
+                        reader.work(home, ui, Work::None, logical, events);
                         ui.begin_press(reader);
                         if button == dev_usb::PURGE_CACHE_BUTTON {
                             changed |= reader.purge_cache(home, ui);
@@ -187,9 +194,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             events.action.begin();
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
-            let dispatched = if stale {
-                Dispatch { changed: false, work: Work::None }
-            } else { ui.dispatch(home, reader, logical, action, events)? };
+            let dispatched = ui.dispatch(home, reader, logical, action, events)?;
             let work_changed = match dispatched.work {
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),
@@ -344,7 +349,11 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
     logical: &Frame, events: &mut Events<'_, '_>, ticket: u32,
 ) -> Result<bool, ImageError> {
     let clock = home.bus.board.monotonic_clock();
+    let connected = home.bus.log.dev_channel(clock, &mut ui.usb_link.watch).connected();
     let started = clock.millis();
+    if !events.task.gate().with_pending(|pending| ui.bridge.consume_pending(pending, ticket, connected, started)) {
+        return Ok(false);
+    }
     let mut elapsed = 0;
     let mut accepted = false;
     while ui.bridge.consumption_pending(ticket) {

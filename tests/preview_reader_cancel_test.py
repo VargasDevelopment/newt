@@ -28,7 +28,7 @@ import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER = range(7)
-HOME, READER, LIBRARY = 0, 4, 6
+HOME, DEVICE, READER, LIBRARY = 0, 2, 4, 6
 STATUS = re.compile(r'STATUS screen=(\d+) ')
 GENERATION = re.compile(r'STATUS screen=\d+ gen=(\d+)')
 REFRESHES = re.compile(r'Preview work: .* refreshes=(\d+)')
@@ -355,6 +355,34 @@ def presses_after_home_act(binary):
             return f'Select on the first Home since a wake gave {ends[1]}, not {ends[0]}'
 
 
+def stale_press_keeps_whats_new(binary):
+    """A wake into a book after an update: the Home a timed-out jump shows is
+    the first since, so What's new follows it, also after a stale Select."""
+    with tempfile.TemporaryDirectory(prefix='newt-stale-whats-new-') as td:
+        d = Path(td)
+        _, _, _, load, jump, _ = jump_setup(binary, d)
+        run(binary, d, load[:2] + (POWER,))
+        seen = 'Newt/State/newt-seen.nrs'
+        preview_driver.older_seen_build(d / 'card' / seen)
+        older = (d / 'card' / seen).read_bytes()
+        shutil.rmtree(d / 'seed-card')
+        shutil.copytree(d / 'card', d / 'seed-card')
+        keys = jump[2:]
+        stall = timeout_stall(binary, d, keys)
+
+        def shown(faults):
+            log = run(binary, d, keys, {**stall, 'work.trace': '1', **faults})
+            return screen_of(log), (d / 'frame.pbm').read_bytes(), (d / 'card' / seen).read_bytes(), log
+
+        *want, log = shown({})
+        assert want[0] == DEVICE and want[2] != older, f"no What's new on screen {want[0]}"
+        # What's new is the run's last refresh, and Home's final one is before it.
+        home = str(sum(map(int, REFRESHES.findall(log))) - 1)
+        *got, _ = shown({'refresh.press': home, 'card.button': str(CONFIRM)})
+        if got != want:
+            return f"Select during Home's refresh left screen {got[0]}, the record {'old' if got[2] == older else 'new'}"
+
+
 def power_timeout_sleeps(binary):
     """Power whose own work ran out of time in the menu still sleeps."""
     with tempfile.TemporaryDirectory(prefix='newt-power-timeout-') as td:
@@ -507,13 +535,13 @@ PENDING_DROPPED = (
 # #199: a press made before Home shows acts on it.
 STALE_PRESS_ACTS = (
     'app_runtime/run_loop.rs',
-    'if stale {',
+    'if ui.home_unseen && button != input::Button::Power as u8 {',
     'if false {',
 )
 # #199: Power made before Home shows does nothing.
 STALE_POWER_IGNORED = (
     'app_runtime/run_loop.rs',
-    'if stale {',
+    'if ui.home_unseen && button != input::Button::Power as u8 {',
     'if ui.home_unseen {',
 )
 # #199: presses made during Home's refresh act.
@@ -543,8 +571,16 @@ FIRST_HOME_READS = (
 # #199: a stale press does the card work a press on Home waits for.
 STALE_PRESS_WORKS = (
     'app_runtime/run_loop.rs',
-    '                    if !stale { reader.work(home, ui, Work::None, logical, events); }\n                    ui.begin_press',
-    '                    reader.work(home, ui, Work::None, logical, events);\n                    ui.begin_press',
+    'if ui.home_unseen && button != input::Button::Power as u8 {\n',
+    'if ui.home_unseen && button != input::Button::Power as u8 {\n'
+    '                reader.work(home, ui, Work::None, logical, events);\n',
+)
+# #199: a stale press starts an answer that nothing paints.
+STALE_PRESS_BEGINS = (
+    'app_runtime/run_loop.rs',
+    'if ui.home_unseen && button != input::Button::Power as u8 {\n',
+    'if ui.home_unseen && button != input::Button::Power as u8 {\n'
+    '                ui.begin_press(reader);\n',
 )
 
 
@@ -568,6 +604,7 @@ def main():
     check(timed_out_action_goes_home, strict)
     check(presses_before_home_do_nothing, binary)
     check(presses_after_home_act, binary)
+    check(stale_press_keeps_whats_new, binary)
     check(unsaved_page_is_dropped, binary)
     check(power_timeout_sleeps, rust_preview.control([POWER_TIMES_OUT], optimize=False))
     if not negative_controls(__file__):
@@ -592,6 +629,7 @@ def main():
         (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
         (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
         (presses_after_home_act, [FIRST_HOME_READS], 'first-home-reads'),
+        (stale_press_keeps_whats_new, [STALE_PRESS_BEGINS], 'stale-press-begins'),
         # Without its clear, skipping idle would loop instead of failing the test.
         (timed_out_action_goes_home, [NEVER_CLEARED, IDLE_BEFORE_DRAIN], 'never-cleared'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
