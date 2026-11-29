@@ -61,6 +61,7 @@ def native_io(text: str) -> str:
                         'extern int preview_io_close(int32_t);\n'
                         'extern void preview_io_list(const char *);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
+                        'extern void preview_io_fstat(int32_t);\n'
                         'extern int preview_index_error(int32_t, uint32_t, int);\n'
                         'extern int preview_stat_fault(const char *);', 1)
     text = text.replace('    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;', 1)
@@ -74,6 +75,9 @@ def native_io(text: str) -> str:
                         '    const int32_t result = status(close(fd));\n'
                         '    return refused && result == N_OK ? failure(EIO) : result;\n}', 1)
     text = text.replace('    DIR *dir = opendir(path);', '    preview_io_list(path);\n    DIR *dir = opendir(path);', 1)
+    text = text.replace('int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {',
+                        'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {\n'
+                        '    preview_io_fstat(fd);', 1)
     text = text.replace('int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {',
                         'int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {\n'
                         '    if (preview_stat_fault(path)) return failure(EIO);', 1)
