@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -594,58 +595,52 @@ class HostedToolchains(unittest.TestCase):
 
 
 class InstallPageWorkflow(unittest.TestCase):
-    """install-page.yml: the install page on the public repository's Pages, with the latest release's pair."""
+    """install-page.yml: the redirect at the install page's old address, the public repository's Pages."""
 
     @classmethod
     def setUpClass(cls):
         cls.workflow = workflow('install-page.yml')
-        cls.jobs = cls.workflow['jobs']
+        cls.job = cls.workflow['jobs']['deploy']
 
-    def test_one_read_job_and_one_pages_deploy_job_on_published_releases(self):
-        self.assertEqual(self.workflow['on'], {'release': {'types': ['released']}, 'workflow_dispatch': ''})
+    def test_one_pages_deploy_job_for_the_redirect_on_main(self):
+        self.assertEqual(self.workflow['on'], {
+            'push': {'branches': ['main'], 'paths': ['installer/redirect/**', '.github/workflows/install-page.yml']},
+            'workflow_dispatch': ''})
         self.assertEqual(self.workflow['permissions'], {})
-        self.assertEqual(list(self.jobs), ['build', 'deploy'])
-        self.assertEqual(self.jobs['build']['permissions'], {'contents': 'read'})
-        self.assertEqual(self.jobs['deploy']['permissions'], {'pages': 'write', 'id-token': 'write'})
-        self.assertEqual(self.jobs['deploy']['environment']['name'], 'github-pages')
-        build = {step.get('name'): step for step in self.jobs['build']['steps']}
-        # The page's own build checks the pair; nothing else stands in for it.
-        self.assertEqual(build['Build the page with the release\'s pair']['run'], 'pnpm build')
-        for job in self.jobs.values():
-            self.assertEqual(job['runs-on'], 'ubuntu-24.04')
-            self.assertNotIn('continue-on-error', job)
+        self.assertEqual(list(self.workflow['jobs']), ['deploy'])
+        self.assertEqual(self.job['permissions'], {'contents': 'read', 'pages': 'write', 'id-token': 'write'})
+        self.assertEqual(self.job['environment']['name'], 'github-pages')
+        self.assertEqual(self.job['runs-on'], 'ubuntu-24.04')
+        self.assertNotIn('continue-on-error', self.job)
 
-    def test_the_page_is_built_from_the_latest_releases_tag_and_its_pair(self):
-        build = {step.get('name'): step for step in self.jobs['build']['steps']}
-        latest = build['The latest release and its three assets']['run']
-        self.assertIn('tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"', latest)
-        self.assertIn('gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release"', latest)
-        checkout = build["Check out the page's source at that release"]['with']
-        self.assertEqual(checkout['ref'], 'refs/tags/${{ steps.release.outputs.tag }}')
-        self.assertEqual(build["Build the page with the release's pair"]['env'],
-                         {'NEWT_RELEASE': '${{ runner.temp }}/release'})
+    def test_every_path_redirects_to_the_one_install_page(self):
+        page = (ROOT / 'installer/redirect/index.html').read_text()
+        self.assertEqual(set(re.findall(r'https?://[^"\']+', page)), {'https://readnewt.com/install/'})
+        self.assertIn("location.replace('https://readnewt.com/install/' + location.search + location.hash)", page)
+        self.assertIn('http-equiv="refresh" content="0; url=https://readnewt.com/install/"', page)
+        steps = {step.get('name'): step for step in self.job['steps']}
+        self.assertEqual(steps['The same page for every path']['run'],
+                         'cp installer/redirect/index.html installer/redirect/404.html')
+        self.assertEqual(steps['Upload the site']['with'], {'path': 'installer/redirect'})
 
     def test_every_action_is_first_party_and_pinned(self):
         tools, _ = setup.settings(ROOT, 'linux-x86_64')
-        uses = [step['uses'] for job in self.jobs.values() for step in job['steps'] if 'uses' in step]
-        self.assertEqual([each.split('@')[0] for each in uses], ['actions/checkout', 'actions/setup-node',
-                                                                 'actions/upload-pages-artifact', 'actions/deploy-pages'])
+        uses = [step['uses'] for step in self.job['steps'] if 'uses' in step]
+        self.assertEqual([each.split('@')[0] for each in uses],
+                         ['actions/checkout', 'actions/upload-pages-artifact', 'actions/deploy-pages'])
         for each in uses:
             name, revision = each.split('@')
             self.assertRegex(revision, '^[0-9a-f]{40}$')
             if name in tools['actions']:
                 self.assertEqual(revision, tools['actions'][name], each)
 
-    def test_jobs_run_only_in_the_public_repository(self):
-        base = {'success': True, 'repository': 'VargasDevelopment/newt'}
-        for name, job in self.jobs.items():
-            allowed = trust_expression(job['if'])
-            with self.subTest(job=name):
-                for event_name in ('release', 'workflow_dispatch'):
-                    self.assertTrue(allowed(where({**base, **PUBLIC}, event_name)), event_name)
-                    self.assertFalse(allowed(where({**base, **PRIVATE}, event_name)), event_name)
-                    self.assertFalse(allowed(where({**base, **PUBLIC, 'repository': 'someone/newt'}, event_name)))
-                self.assertFalse(allowed({**base, **PUBLIC, 'event.repository.private': None}))
+    def test_it_runs_only_in_the_public_repository(self):
+        base, allowed = {'success': True, 'repository': 'VargasDevelopment/newt'}, trust_expression(self.job['if'])
+        for event_name in ('push', 'workflow_dispatch'):
+            self.assertTrue(allowed(where({**base, **PUBLIC}, event_name)), event_name)
+            self.assertFalse(allowed(where({**base, **PRIVATE}, event_name)), event_name)
+            self.assertFalse(allowed(where({**base, **PUBLIC, 'repository': 'someone/newt'}, event_name)))
+        self.assertFalse(allowed({**base, **PUBLIC, 'event.repository.private': None}))
 
 
 class ReadnewtWorkflow(unittest.TestCase):
