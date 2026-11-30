@@ -142,15 +142,21 @@ first-party `actions/*` only, pinned to full SHAs in
 `docs/toolchain-linux-lock.json` pins (checked against its SHA-256), not from
 a third-party action; pnpm comes from corepack.
 
-**The install page.** `.github/workflows/install-page.yml` builds the install
-page from each published release and deploys it to the public repository's
-GitHub Pages ([RELEASING.md](RELEASING.md#install-page)). Its jobs run only in
-the public repository, by visibility and name. The build job reads
-(`contents: read`); only the deploy job writes, with `pages: write` and
+**The old install page address.** `.github/workflows/install-page.yml` deploys
+a redirect to readnewt.com/install to the public repository's GitHub Pages when
+the redirect changes on `main`, and by hand
+([RELEASING.md](RELEASING.md#install-page)). Its one job runs only in the public
+repository, by visibility and name, with `contents: read`, `pages: write` and
 `id-token: write`. Its two Pages actions, `actions/upload-pages-artifact` and
 `actions/deploy-pages`, are pinned to full SHAs in the workflow itself rather
 than in the tool lock, whose hash keys the toolchain caches;
 `tests/public_ci_test.py` checks every pin there.
+
+**readnewt.com.** `.github/workflows/readnewt.yml` starts that site's rebuild
+after each published release and waits for the live site to offer it
+([RELEASING.md](RELEASING.md#install-page)). Its job has no permissions and uses
+no action. It runs only in the public repository, and only one step holds its
+secret.
 
 **Parts.** The PR checks list shows `Host tests (part 1 of 7)` through
 `Host tests (part 7 of 7)` and `Firmware build`. These are display names only:

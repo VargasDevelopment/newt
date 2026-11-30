@@ -565,24 +565,28 @@ builds the next minute's stamp.
 
 ## Install page
 
-The install page ([installer/README.md](../installer/README.md)) is served by the
-public repository's GitHub Pages, `https://vargasdevelopment.github.io/newt/`.
-A web page cannot download a release asset itself: GitHub answers every step
-of a release download (github.com's two redirects and the asset host) without
-an `Access-Control-Allow-Origin` header (checked 2026-11-05 with an `Origin:`
-header), so a browser refuses it. The page therefore carries its own copy of
-the latest release's `newt.bin`, `newt.manifest` and `NOTICES.txt`.
+The install page ([installer/README.md](../installer/README.md)) is served by
+[readnewt.com/install](https://readnewt.com/install/), Newt's public home. A
+web page cannot download a release asset itself: GitHub answers every step of a
+release download (github.com's two redirects and the asset host) without an
+`Access-Control-Allow-Origin` header (checked 2026-11-05 with an `Origin:`
+header), so a browser refuses it. The site therefore carries its own copy of the
+latest release's `newt.bin`, `newt.manifest` and `NOTICES.txt`, which its build
+fetches and checks.
 
-`.github/workflows/install-page.yml` runs on each published release, and by
-hand. Its build job reads the latest release, downloads those three files,
-checks out that release's tag and builds the page (`pnpm build`, which
-refuses a pair whose size, SHA-256 or identity disagree, as the page itself
-checks it). Its deploy job publishes the site with GitHub's Pages actions.
-Only the deploy job writes (`pages: write`, `id-token: write`); there is no
-secret, and it runs only in the public repository. So the page follows each
-release with no step of its own. If a deploy fails, rerun it in Actions; the
-page keeps serving the previous release meanwhile. To try the same site
-locally, see `installer/README.md`, "Try the site locally".
+`.github/workflows/readnewt.yml` starts that site's rebuild on each published
+release, and by hand, and passes only when the live site offers the release. It
+holds one secret, `READNEWT_DEPLOY_HOOK`, which can only start that build. If it
+fails, the site keeps offering the previous release: rerun it in Actions, and
+read the site's build log if it fails again. To try the same page locally, see
+`installer/README.md`, "Try the site locally".
+
+The page's old address, `https://vargasdevelopment.github.io/newt/`, is the
+public repository's GitHub Pages. `.github/workflows/install-page.yml` publishes
+a redirect there (`installer/redirect/`), so old links keep working. It has no
+firmware and does not change with a release. To put the page itself back there,
+run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
+`gh workflow run install-page.yml --ref v0.8.1` carries the latest release.
 
 ## Releases in the public repository
 
@@ -604,6 +608,7 @@ locally, see `installer/README.md`, "Try the site locally".
   commit, build ID and image SHA-256, so anyone can rebuild and compare.
 - **What stays manual.** Preparing a release, the bench install check and its
   receipt, publishing (`release_publish.py --publish`) and Pages settings. CI's only writes are the release tag, the
-  nightly tag and its pre-release, and the Pages deployment. CI never
-  publishes a release, and neither releases nor nightlies need a new secret,
-  token or credential: CI uses the job's own short-lived token.
+  nightly tag and its pre-release, and the Pages deployment; after a release
+  it also starts readnewt.com's build. CI never publishes a release, and neither releases nor nightlies need a secret,
+  token or credential: CI uses the job's own short-lived token. The one stored
+  secret only starts that build ([Install page](#install-page)).

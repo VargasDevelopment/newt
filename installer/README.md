@@ -209,15 +209,15 @@ NEWT_RELEASE=/path/to/release/vVERSION pnpm build   # writes dist/
 `dist/` is the whole site: `index.html`, `assets/`, `firmware/newt.bin`,
 `firmware/newt.manifest`, `firmware/NOTICES.txt` and the page's `NOTICES.txt`.
 A browser cannot download GitHub Release assets (no CORS header), so the site
-carries its own copy. `.github/workflows/install-page.yml` builds it the same
-way from each published release and deploys it to the public repository's
-GitHub Pages (docs/RELEASING.md, "Install page").
+carries its own copy. readnewt.com builds it the same way, from a chosen commit
+of this folder and each published release (docs/RELEASING.md, "Install page").
+`redirect/` is the page at the old GitHub Pages address.
 
 ## Try the site locally
 
-The same site Pages serves, from any release folder: one the release tools
-wrote (`.build/release/vVERSION`), or the latest published release's three
-files (`gh release download --repo VargasDevelopment/newt --dir DIR
+The same site readnewt.com serves at `/install/`, from any release folder: one
+the release tools wrote (`.build/release/vVERSION`), or the latest published
+release's three files (`gh release download --repo VargasDevelopment/newt --dir DIR
 --pattern newt.bin --pattern newt.manifest --pattern NOTICES.txt`).
 
 ```sh
