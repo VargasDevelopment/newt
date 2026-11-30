@@ -12,8 +12,8 @@ tools/make-stage-backdrop.py; assets/frosted-home/source/README.md).
   light- and dark-theme images. Each pixel's ink, 255 minus its gray level,
   becomes alpha, so the crop's anti-aliasing survives on any background. The
   light image is black ink (over white it reproduces the crop); the dark image
-  is white ink. Both are widened by PAD on each side, so the letters stay
-  centred, for the full stop that hangs right of the crop: the master circle
+  is white ink. Both are PAD wider on the right, for the full stop that hangs
+  there, so the letters and the stop together centre: the master circle
   (STOP_CENTRE, STOP_DIAMETER in make-stage-backdrop.py), its alpha from
   exact coverage, Wild Iris on light and Wisteria on dark.
 
