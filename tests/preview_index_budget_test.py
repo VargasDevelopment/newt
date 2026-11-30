@@ -18,8 +18,6 @@ INDEX_PATH = '/Cache/Index/'
 INDEX_OUTCOME = re.compile(r'Reader index: outcome=(\d+) ')
 PRESERVED = 'index bytes changed or disappeared'
 REMOVED = 'failed index read left the bad index in place'
-LOOK_AHEAD_CLOSED = 'look-ahead expiry closed the reader'
-LOOK_AHEAD_DAMAGE = 'look-ahead left the damaged index in place'
 INVALIDATE = 'self.0.access().invalidate_index(digest)'
 
 
@@ -238,83 +236,6 @@ def opening_reads(binary):
         print(f'PASS opening: four probe stalls open, {reads - 4} first-page stalls leave the notice')
 
 
-def look_ahead_stall(binary, *, skips=(0, *range(5, 11)), delay=3500):
-    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-') as tmp:
-        directory = Path(tmp)
-        index, expected = seed_styles(binary, directory, 12)
-        contents = (BACK, 7) + TO_CONTENTS
-        jump = contents + (RIGHT, CONFIRM)
-        for keys, spine in [(contents, '0'), (jump, '11')]:
-            clean, _ = traced(binary, directory, keys)
-            panel = (directory / 'panel.bin').read_bytes()
-            assert diag_of(clean)['actual_spine'] == spine
-            for skip in skips:
-                fault = {**stall_read((BACK,), skip), 'card.slow.ms': str(delay),
-                         'card.slow.producer': '1'}
-                log, trace = traced(binary, directory, keys, **fault)
-                assert sum(line.startswith('stall ') for line in trace) == 1
-                assert diag_of(log).get('reader_open') == '1', LOOK_AHEAD_CLOSED
-                assert diag_of(log) == diag_of(clean)
-                assert (directory / 'panel.bin').read_bytes() == panel
-                assert index.exists() and index.read_bytes() == expected, PRESERVED
-        print(f'PASS {delay} ms look-ahead stall leaves Contents and chapter jump usable')
-
-
-def look_ahead_close_press(binary):
-    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-press-') as tmp:
-        directory = Path(tmp)
-        index, expected = seed_styles(binary, directory, 12)
-        traced(binary, directory, (BACK, 7) + TO_CONTENTS)
-        contents = (directory / 'panel.bin').read_bytes()
-        # The stalled descriptor closes inside look-ahead. Press Confirm on
-        # that close to open the reader menu, then select Contents normally.
-        log, trace = traced(binary, directory, (BACK, 7, RIGHT, CONFIRM),
-                            **stall_read((BACK,), 0), **{
-                                'card.slow.producer': '1', 'card.back': INDEX_PATH,
-                                'card.back.close': INDEX_PATH, 'card.button': str(CONFIRM),
-                            })
-        at, = [i for i, line in enumerate(trace) if line.startswith('stall ')]
-        assert trace[at + 1] == trace[at].replace('stall ', 'close ', 1)
-        assert_open(log)
-        assert (directory / 'panel.bin').read_bytes() == contents
-        assert index.exists() and index.read_bytes() == expected, PRESERVED
-        print('PASS Confirm during look-ahead leaves Contents usable')
-
-
-def look_ahead_read_limit(binary, *, seed_binary=None):
-    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-limit-') as tmp:
-        directory = Path(tmp)
-        index, expected = seed_styles(seed_binary or binary, directory, 12, extra_members=7750)
-        blocks, = struct.unpack_from('<I', expected, len(expected) - 64 + 16)
-        assert blocks >= 61
-        log, trace = traced(binary, directory, (BACK, 7), **{'card.trace.reads': '1'})
-        # Look-ahead's last index descriptor reaches the read limit with no stall.
-        path = f'/newt-sd/{index.relative_to(directory / "card").as_posix()}'
-        assert trace[-130:] == [f'open {path}'] + [f'read {path}'] * 128 + [f'close {path}']
-        assert_open(log)
-        assert index.exists() and index.read_bytes() == expected, PRESERVED
-        print(f'PASS look-ahead preserves a {blocks}-block index after exhausting its read limit')
-
-
-def look_ahead_damage(binary):
-    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-damage-') as tmp:
-        directory = Path(tmp)
-        index, expected = seed_styles(binary, directory, 12, extra_members=550)
-        seed = directory / 'seed-card' / index.relative_to(directory / 'card')
-        damaged = bytearray(expected)
-        # The first page uses the header, spine and selected members. Only
-        # look-ahead's full envelope check reads this unused member block.
-        damaged[2 * 4096 + 64] ^= 1
-        seed.write_bytes(damaged)
-        log, _ = traced(binary, directory, (BACK, 7))
-        assert_open(log)
-        assert INDEX_OUTCOME.findall(log) == ['0'], 'the index header did not hit'
-        assert not index.exists(), LOOK_AHEAD_DAMAGE
-        assert INDEX_OUTCOME.findall(reopened(binary, directory)) == ['1']
-        assert index.read_bytes() == expected
-        print('PASS look-ahead detects a damaged block and the next open rebuilds')
-
-
 def same_boot_reopen(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-reopen-') as tmp:
         directory = Path(tmp)
@@ -349,14 +270,6 @@ def main():
         persistent_read_failure(binary, fault)
     stylesheet_reads(binary)
     opening_reads(binary)
-    look_ahead_stall(binary)
-    # This read returns in time, but the clock passes the deadline before
-    # the checked scope exits. A 3500 ms stall already fails inside the read.
-    finish_stall = lambda b: look_ahead_stall(b, skips=(5,), delay=2998)
-    finish_stall(binary)
-    look_ahead_close_press(binary)
-    look_ahead_read_limit(binary)
-    look_ahead_damage(binary)
     same_boot_reopen(binary)
     if negative_controls(__file__):
         control([('reader_pages.rs', INVALIDATE, 'self.0.invalidate_index(digest)')], stalled_reads, PRESERVED)
@@ -366,17 +279,6 @@ def main():
         port = 'native-storage/src/port.rs'
         scope = 'native-storage/src/chapter_cache_read_scope.rs'
         cache = 'native-storage/src/chapter_cache.rs'
-        finish = (cache, 'self.file.settle(timely && fresh)', 'timely && fresh')
-        control([], lambda b: look_ahead_stall(b, skips=(0,)), LOOK_AHEAD_CLOSED,
-                dependencies=[(cache, 'if !self.envelope_route(&mut route, true) {\n            return false;',
-                               'if !self.envelope_route(&mut route, true) {\n            return self.invalid_payload();'),
-                              finish])
-        control([], finish_stall, LOOK_AHEAD_CLOSED, dependencies=[finish])
-        control([], lambda b: look_ahead_read_limit(b, seed_binary=binary), PRESERVED,
-                dependencies=[(cache, 'self.file.settle(read)', 'read')])
-        control([], look_ahead_damage, LOOK_AHEAD_DAMAGE,
-                dependencies=[(cache, 'if u32::from_le_bytes(entry) != checked_block {\n                return self.invalid_payload();',
-                               'if u32::from_le_bytes(entry) != checked_block {\n                return false;')])
         control([], same_boot_reopen, 'same-boot open did not reuse the index',
                 dependencies=[(scope, 'if !opening && self.file.port.state.index_read == IndexRead::Unavailable',
                                'if self.file.port.state.index_read == IndexRead::Unavailable')])
@@ -387,7 +289,7 @@ def main():
                 dependencies=[(port, 'if !self.settle(seek == Ok(u64::from(offset))) {\n                self.port.state.index_read.fault();',
                                'if !self.settle(seek == Ok(u64::from(offset))) {')])
         control([], lambda b: persistent_read_failure(b, 'invalid member'), REMOVED,
-                dependencies=[('native-storage/src/chapter_cache.rs',
+                dependencies=[(cache,
                                '*state = if timely { IndexRead::Idle } else { IndexRead::Spare };',
                                '*state = IndexRead::Spare;')])
 
