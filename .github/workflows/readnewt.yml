@@ -1,0 +1,73 @@
+name: readnewt.com
+
+# readnewt.com serves the install page with its own copy of the latest
+# release's newt.bin, newt.manifest and NOTICES.txt, which its build fetches and
+# checks. Each published release starts that build; this job then passes only
+# when the live site offers the release, so a failed rebuild fails here. Until
+# then the site keeps offering the previous release. A manual run rebuilds the
+# site from the latest release. It runs only in the public repository
+# (docs/RELEASING.md, "Install page").
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+
+permissions: {}
+
+# One rebuild at a time; a newer one waits.
+concurrency:
+  group: readnewt
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    if: >-
+      toJSON(github.event.repository.private) == 'false' &&
+      github.repository == 'VargasDevelopment/newt'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Wait until the release is the latest one
+        shell: bash
+        env:
+          # Empty on a manual run, which takes whatever is latest.
+          RELEASED: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          latest() {
+            curl --fail --silent --show-error --max-time 30 --retry 3 --retry-all-errors --output /dev/null --write-out '%{redirect_url}' \
+              "https://github.com/$GITHUB_REPOSITORY/releases/latest"
+          }
+          # The site's build takes the latest release, which can lag this event.
+          for _ in {1..20}; do
+            tag="$(latest)"
+            tag="${tag##*/}"
+            if [[ -z "$RELEASED" || "$tag" == "$RELEASED" ]]; then
+              [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]
+              echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::The latest release is $tag, not $RELEASED"
+          exit 1
+      - name: Start the site's build
+        shell: bash
+        env:
+          # It can only start a build of the site's main branch.
+          HOOK: ${{ secrets.READNEWT_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 30 --request POST --output /dev/null "$HOOK"
+      - name: Wait until the live site offers the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          for _ in {1..40}; do
+            if curl --silent --show-error --max-time 30 https://readnewt.com/install/firmware/newt.manifest | grep -xF "version=$VERSION"; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::readnewt.com does not offer $VERSION; its previous version is still up"
+          exit 1
