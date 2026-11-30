@@ -292,6 +292,11 @@ def main():
         control([], lambda b: persistent_read_failure(b, 'fast native error'), PRESERVED,
                 dependencies=[(port, 'let Ok(got) = r else {\n                self.port.state.index_read.fault();',
                                'let Ok(got) = r else {')])
+        control([], lambda b: persistent_read_failure(b, 'slow seek error'), PRESERVED,
+                dependencies=[(port, 'if !self.settle(seek == Ok(u64::from(offset))) {\n                self.port.state.index_read.fault();',
+                               'if !self.settle(seek == Ok(u64::from(offset))) {'),
+                              (cache, 'if !timely { *state = IndexRead::Spare; }',
+                               'if false { *state = IndexRead::Spare; }')])
         control([], lambda b: persistent_read_failure(b, 'invalid member'), REMOVED,
                 dependencies=[(cache,
                                'if !timely { *state = IndexRead::Spare; }',

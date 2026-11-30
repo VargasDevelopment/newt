@@ -134,6 +134,13 @@ impl ReaderMemory {
         }
     }
 
+    pub fn owner_mut(&mut self) -> &mut ExternalOwner {
+        let raw = self.outer.uninit().as_mut_ptr().cast::<u8>();
+        // SAFETY: exclusive self excludes a live loan, so the aligned suffix
+        // contains the initialized retained owner.
+        unsafe { &mut (*raw.add(VALUE_AT).cast::<Retained>()).owner }
+    }
+
     pub fn with<R>(mut self, operation: impl for<'bank, 'loan, 'm, 'p> FnOnce(Memory<'bank, 'loan, 'm, 'p>) -> R) -> R {
         self.lend(|loan| {
             let Loan { storage, runtime } = loan;

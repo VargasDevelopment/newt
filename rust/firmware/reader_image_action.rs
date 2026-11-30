@@ -139,13 +139,27 @@ impl Runtime {
     fn reopen_after_index_damage(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> bool {
-        // The failed action can latch the owner closed before its exit save.
+        self.acknowledge_and_restart_image(home, ui, logical, newt_reader_ui::SlowWork::Opening,
+            events.control, events.action);
+        let book = self.selection.book_id();
+        if !self.finish_verification_image(home, ui, logical, events, false)
+            || self.selection.book_id() != book {
+            self.publish_notice_image(ui);
+            return true;
+        }
+        let at = millis();
+        self.pause_external_reader(at);
+        // Lend the failed owner for the same checked save as a sleep checkpoint.
         self.closed_exit = ClosedExit::Cancelled;
-        self.finish_exit_image(home, millis(), false, events.action);
-        self.reader_ui.panel = ReaderPanel::Page;
-        let repaint = self.open_selected_image(home, ui, logical, events, true);
+        self.finish_paused_exit_image(home, at, true, events.action, false);
+        let saved = self.checkpoint.result().progress == crate::reader_book::checkpoint::Outcome::Verified;
+        self.arm_reader_reopen(self.settings, at, saved, false);
+        let repaint = self.reopen_reader_image(home, ui, logical, events, true);
+        // Navigation queued over Opening belongs to the old panel. Leave
+        // cancellation at the front of the queue for the normal dispatch.
+        events.queue.discard_navigation(events.control.back_button());
         if let Some(memory) = self.memory.external_mut() {
-            memory.lend(|memory| memory.runtime.owner.state.note_index_reopen());
+            memory.owner_mut().state.note_index_reopen();
         }
         repaint
     }
