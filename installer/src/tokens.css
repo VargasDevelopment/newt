@@ -1,0 +1,32 @@
+/* Newt design tokens: Paper, Moss & Wild Iris.
+   One file, no dependencies. The website loads it before site.css, and any
+   other Newt page can load the same file. tools/make-tokens.py turns it into
+   studio/tokens.json. Fonts are declared by the page that uses them. */
+
+:root {
+  /* Palette */
+  --paper: #f0ede3; /* light ground */
+  --parchment: #cbc7b8; /* hairlines on Paper; secondary text on Deep Forest */
+  --ink: #292b25; /* text on Paper */
+  --forest: #191d17; /* dark ground */
+  --moss: #79834e; /* the mascot, thin rules, large type only */
+  --iris: #8063a6; /* Wild Iris: discovery. Small or hidden, never a section */
+  --wisteria: #b3a0cf; /* Wild Iris on Deep Forest */
+
+  /* Functional tints, for small text where the palette misses 4.5:1.
+     Each stays in its parent's hue. They are not new palette colours. */
+  --ink-soft: #55584c; /* 6.2:1 on Paper */
+  --moss-deep: #5c6539; /* 5.3:1 on Paper; Moss itself is 3.5:1 */
+  --iris-deep: #72569a; /* 5.1:1 on Paper; Wild Iris itself is 4.2:1 */
+  --parchment-dim: #a9a697; /* 7.0:1 on Deep Forest */
+
+  /* Type: literary, technical, and the face Newt sets books in */
+  --serif: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --sans: "Lexend Deca", "Avenir Next", system-ui, sans-serif;
+  --mono: "Fragment Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Space */
+  --edge: clamp(1.25rem, 4.4vw, 4.5rem); /* page margin */
+  --gap: clamp(1rem, 1.8vw, 1.75rem); /* column gutter of the 12-column grid */
+  --section: clamp(5rem, 11vw, 10.5rem); /* between sections */
+}

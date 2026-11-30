@@ -1,215 +1,549 @@
-/* Calm, paper-like and large: one decision per screen, one obvious button. */
-:root {
-  --paper: #f5f3ee;
-  --ink: #1d1d1b;
-  --muted: #5d5b55;
-  --line: #dcd8cf;
-  --card: #ffffff;
-  --warn: #8a4b00;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  font-size: 18px;
-  line-height: 1.5;
-  color: var(--ink);
-  background: var(--paper);
+/* The Newt install page, in the readnewt.com identity. tokens.css and the
+   fonts are copies of the website's.
+
+   Three marks carry meaning. None of them is a colour:
+     a thick bar and "!" over the title   something stopped
+     a solid Ink block                    do not unplug
+     a full frame                         read this before you choose
+   And two rules, on the Found and consent screens: solid is the firmware that
+   stays, dashed is the slot that changes. */
+
+@import url("./tokens.css");
+
+@font-face {
+  font-family: "Newsreader";
+  src: url("./fonts/newsreader-latin-opsz-normal.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Lexend Deca";
+  src: url("./fonts/lexend-deca-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fragment Mono";
+  src: url("./fonts/fragment-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 1.0625rem;
+  font-weight: 350;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--iris-deep); /* 5.1:1; Wild Iris is 4.2:1 */
+  color: var(--paper);
 }
 
 main {
-  max-width: 34rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
+  max-width: 96rem;
   margin: 0 auto;
-  padding: 2rem 1.25rem 3rem;
+  padding: 0 var(--edge);
 }
+
+h1,
+p,
+ol {
+  margin: 0;
+  padding: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+
+:focus-visible {
+  outline: 3px solid var(--iris);
+  outline-offset: 3px;
+}
+
+/* ---------- Masthead ---------- */
 
 .brand {
   display: flex;
   align-items: flex-end;
-  gap: 0.6rem;
-  margin-bottom: 2rem;
+  padding-block: clamp(1.25rem, 2.6vw, 2.25rem);
 }
 
-/* The approved wordmark crop is black on white: multiplied, its white takes the page's paper. */
+/* Multiply gives an opaque black-on-white wordmark the page's Paper, and
+   leaves the transparent Ink one as it is. Either file works. */
 .brand .mark {
-  height: 2rem;
-  width: auto;
+  flex: none;
+  display: block;
+  width: 5.6rem;
+  height: auto;
   mix-blend-mode: multiply;
 }
 
-.brand .for {
-  color: var(--muted);
-  line-height: 1;
-  padding-bottom: 0.1rem;
+/* The full stop, in the site's proportions (site.css, .wordmark__stop). */
+.brand::after {
+  content: "";
+  flex: none;
+  order: 1;
+  width: 0.42rem;
+  height: 0.42rem;
+  margin: 0 0 0.24rem 0.09rem;
+  border-radius: 50%;
+  background: var(--iris);
 }
 
+.brand .for {
+  order: 2;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+/* ---------- One screen ---------- */
+
 .screen {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  padding: 1.75rem 1.75rem 1.5rem;
+  width: 100%;
+  max-width: 43rem;
+  padding-block: clamp(1.5rem, 4vw, 3.5rem) clamp(2.5rem, 5vw, 4.5rem);
+}
+/* From the site's second column, as its section headings hang. */
+@media (min-width: 60.0625rem) {
+  .screen {
+    margin-left: calc((100% + var(--gap)) / 12);
+  }
 }
 
 h1 {
-  font-size: 1.75rem;
-  line-height: 1.2;
-  margin: 0 0 1rem;
+  font-family: var(--serif);
+  font-optical-sizing: auto;
+  font-weight: 400;
+  font-size: clamp(2.25rem, 5vw, 3.5rem);
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+/* A firmware name keeps to one line while one line is wide enough for it. */
+h1 .name {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.screen > p,
+.screen > ol,
+.screen > .slots,
+.screen > .slot {
+  margin-top: 1.1rem;
+}
+.screen > h1 + * {
+  margin-top: 1.5rem;
+}
+
+p {
+  text-wrap: pretty;
 }
 
 .lead {
-  font-size: 1.05rem;
+  max-width: 34em;
+  font-size: 1.1875rem;
+  line-height: 1.5;
 }
 
-.quiet,
-footer {
-  color: var(--muted);
-  font-size: 0.9rem;
+.quiet {
+  font-size: 0.95rem;
+  color: var(--ink-soft);
 }
 
-.steps {
-  padding-left: 1.4rem;
+/* ---------- Numbered steps ---------- */
+
+.screen ol {
+  list-style-type: ""; /* not "none": Safari then stops calling it a list */
+  counter-reset: step;
+  border-top: 1px solid var(--ink);
+}
+.screen li {
+  counter-increment: step;
+  /* Not a grid: a list item here may hold a link and loose text. */
+  position: relative;
+  padding: 0.8rem 0 0.8rem 2.2rem;
+  border-bottom: 1px solid var(--parchment);
+}
+.screen li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  line-height: 2.05;
+  color: var(--moss-deep);
 }
 
-.steps li {
-  margin: 0.35rem 0;
-}
+/* ---------- Buttons ---------- */
 
 .buttons {
   display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin: 1.5rem 0 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin-top: 1.9rem;
 }
 
 .button {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 3.5rem;
-  padding: 0.85rem 1.25rem;
-  border-radius: 12px;
-  font: inherit;
-  font-size: 1.1rem;
-  font-weight: 600;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3.25rem;
+  max-width: 100%;
+  padding: 0.8em 1.5em 0.85em;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  font-family: var(--sans);
+  font-weight: 450;
+  font-size: 1.05rem;
+  line-height: 1.25;
   text-align: center;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-
 .button.primary {
   background: var(--ink);
-  color: #fff;
-  border: 2px solid var(--ink);
+  color: var(--paper);
 }
-
+.button.primary:hover {
+  background: var(--forest);
+}
 .button.secondary {
-  background: transparent;
+  background: var(--paper);
   color: var(--ink);
-  border: 2px solid var(--line);
+}
+.button.secondary:hover {
+  background: var(--ink);
+  color: var(--paper);
 }
 
-.button:focus-visible,
-.card-path summary:focus-visible {
-  outline: 3px solid #3b6fd8;
-  outline-offset: 2px;
-}
-
+/* The file input is one transparent pixel inside its label, so the label
+   shows the focus. */
 .file {
   position: absolute;
   width: 1px;
   height: 1px;
   opacity: 0;
 }
+label.button:focus-within {
+  outline: 3px solid var(--iris);
+  outline-offset: 3px;
+}
+
+/* ---------- What is on the X3, and what changes ---------- */
 
 .slots {
   display: grid;
-  gap: 0.75rem;
-  margin: 1rem 0;
+  gap: 1.75rem;
 }
-
 .slot {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 0.85rem 1rem;
+  padding-top: 0.9rem;
+  border-top: 4px solid var(--ink);
 }
-
+/* The second of the pair is always the spare: the slot this page writes. */
+.slots > .slot + .slot {
+  border-top-style: dashed;
+}
+.slots .slot-label {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: clamp(2rem, 4.2vw, 2.6rem);
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+}
+.slots .slot-name {
+  margin-top: 0.55rem;
+}
 .slot-label {
-  font-size: 0.8rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-weight: 450;
 }
-
 .slot-name {
-  font-size: 1.2rem;
-  font-weight: 600;
+  font-weight: 500;
+  font-size: 1.3125rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
-
 .slot-note {
-  color: var(--muted);
-  font-size: 0.9rem;
+  margin-top: 0.35rem;
+}
+/* "Chosen" is one row with a size, not a pair. */
+.screen > .slot {
+  border-top-width: 1px;
+}
+.screen > .slot > .slot-note {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  color: var(--ink-soft);
+}
+@media (min-width: 40rem) {
+  .slots {
+    grid-template-columns: 1fr 1fr;
+    gap: 2.25rem;
+  }
+}
+/* With the pair on it, the title steps back so Stays and Replaced lead. */
+.screen:has(> .slots) h1 {
+  font-size: clamp(1.75rem, 3.4vw, 2.25rem);
+  line-height: 1.1;
+}
+/* "Only the spare changes." */
+.slots + .quiet {
+  font-size: 1.0625rem;
+  font-weight: 450;
+  color: var(--ink);
+}
+/* The consent warning: the one plain paragraph that follows the pair. */
+.slots + p:not(.quiet) {
+  padding: 0.9rem 1.1rem;
+  border: 2px solid var(--ink);
+  font-weight: 500;
 }
 
-.progress {
+/* ---------- Working ---------- */
+
+.progress,
+.spinner {
+  display: block;
   width: 100%;
-  height: 1.25rem;
-  margin: 0.5rem 0;
-  accent-color: var(--ink);
+  height: 1.125rem;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.progress {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.progress::-webkit-progress-bar {
+  background: var(--paper);
+}
+.progress::-webkit-progress-value {
+  background: var(--ink);
+}
+.progress::-moz-progress-bar {
+  background: var(--ink);
+}
+
+/* The same bar, when the page cannot say how far along it is. */
+.screen > .spinner {
+  margin-top: 1.9rem;
+}
+.spinner::before {
+  content: "";
+  display: block;
+  width: 25%;
+  height: 100%;
+  background: var(--ink);
+  animation: look 2.4s linear infinite;
+}
+@keyframes look {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(400%);
+  }
+}
+/* Still, and striped: working, amount unknown. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner::before {
+    width: 100%;
+    animation: none;
+    background: repeating-linear-gradient(-45deg, var(--ink) 0 6px, var(--paper) 6px 14px);
+  }
 }
 
 .status {
-  font-size: 1.1rem;
-  font-weight: 600;
+  font-size: 1.3125rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
+/* Do not unplug. The only solid blocks of Ink besides the buttons. */
 .warn {
-  color: var(--warn);
+  padding: 1rem 1.25rem 1.05rem;
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 1.1875rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.screen > .warn {
+  margin-top: 1.75rem;
+}
+/* While the new firmware starts, the sentence about the cable is the lead. */
+.screen:has(> .lead + .status) > .lead {
+  max-width: none;
+  padding: 1rem 1.25rem 1.05rem;
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 500;
+  line-height: 1.4;
 }
 
-.spinner {
-  width: 2.5rem;
-  height: 2.5rem;
-  margin: 1.5rem auto 0.5rem;
-  border: 4px solid var(--line);
-  border-top-color: var(--ink);
+/* ---------- Something stopped ---------- */
+
+/* Every screen that is not a failure has a lead, the pair or a progress bar.
+   If the markup ever says so itself (handoff.md), use that instead. */
+.screen:not(:has(> .lead, > .slots, > .progress)) {
+  padding-top: 0;
+}
+.screen:not(:has(> .lead, > .slots, > .progress)) > h1 {
+  padding-top: clamp(1.25rem, 2.6vw, 2rem);
+  border-top: 8px solid var(--ink);
+}
+.screen:not(:has(> .lead, > .slots, > .progress)) > h1::before {
+  content: "!";
+  content: "!" / "";
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin-bottom: 1rem;
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--sans);
+  font-weight: 600;
+  font-size: 1.375rem;
+  line-height: 1;
+  letter-spacing: 0;
+}
+.screen:not(:has(> .lead, > .slots, > .progress)) > p:not(.quiet, .warn) {
+  font-size: 1.1875rem;
+  font-weight: 450;
+  line-height: 1.45;
+}
+/* Where the problem leaves the X3 (view.ts marks it). Without a mark, the last
+   words before the buttons. */
+.screen:not(:has(> .lead, > .slots, > .progress, > .outcome)) > p:has(+ .buttons),
+.screen > .outcome {
+  padding-block: 0.9rem 0.95rem;
+  border-block: 2px solid var(--ink);
+  font-weight: 500;
+}
+/* "Untested on this layout" comes before a way in, so it is not fine print. */
+.buttons + p.quiet:has(+ .card-path[open]) {
+  padding: 0.9rem 1.1rem;
+  border: 2px solid var(--ink);
+  font-size: 1.0625rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+.buttons + p.quiet {
+  margin-top: 1.5rem;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+/* The version this page carries, on the first screen only. */
+.screen:has(> .steps) > .quiet {
+  margin-top: 1.1rem;
+  font-family: var(--mono);
+  font-size: 0.8125rem;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
-}
+/* ---------- The card ---------- */
 
 .card-path {
-  margin-top: 1.25rem;
-  border-top: 1px solid var(--line);
-  padding-top: 1rem;
+  margin-top: 2.5rem;
+}
+.card-path summary {
+  width: fit-content;
+  padding-block: 0.6rem;
+  font-weight: 450;
+  cursor: pointer;
+}
+.card-path summary:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+.card-path > p {
+  margin-top: 0.4rem;
+}
+.card-path > ol {
+  margin-top: 0.8rem;
+}
+.card-path > .quiet {
+  margin-top: 0.9rem;
 }
 
-.card-path summary {
-  cursor: pointer;
-  font-weight: 600;
-}
+/* ---------- Footer ---------- */
 
 footer {
-  margin-top: 1.5rem;
-  text-align: center;
+  margin-top: auto;
+  padding-block: 1.1rem 1.75rem;
+  border-top: 1px solid var(--parchment);
+  font-size: 0.875rem;
+  line-height: 1.9;
+  text-wrap: balance;
+  color: var(--ink-soft);
 }
 
-a {
-  color: inherit;
+/* ---------- Phones ---------- */
+
+@media (max-width: 30rem) {
+  .buttons {
+    flex-direction: column;
+  }
+  .button {
+    width: 100%;
+  }
 }
 
-h1 .name {
-  white-space: nowrap;
+/* ---------- High contrast ---------- */
+
+@media (forced-colors: active) {
+  /* The bars keep Ink on Paper: without it the fill disappears. */
+  .progress,
+  .spinner {
+    forced-color-adjust: none;
+  }
+  .brand::after {
+    background: CanvasText;
+  }
+  /* Solid blocks lose their fill here, so a thick border stands in. */
+  .warn,
+  .screen:has(> .lead + .status) > .lead {
+    border-width: 6px;
+  }
+  .button.primary {
+    border-width: 4px;
+  }
+  .screen:not(:has(> .lead, > .slots, > .progress)) > h1::before {
+    border: 2px solid CanvasText;
+  }
 }
 
 /* ?debug only (debug.ts). */
@@ -217,4 +551,9 @@ h1 .name {
   position: fixed;
   right: 16px;
   bottom: 16px;
+}
+@media (max-width: 30rem) {
+  .debug-save {
+    width: auto;
+  }
 }

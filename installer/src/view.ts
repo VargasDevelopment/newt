@@ -113,6 +113,8 @@ function page(title: string | [before: string, name: string, after: string], ...
   return h('section', { class: 'screen' }, heading, ...children);
 }
 
+// The line class "outcome" marks says where the problem leaves the X3: the
+// strongest line on the screen (style.css).
 const UNCHANGED = 'Nothing on your X3 changed.';
 
 const FILE_PROBLEMS: Record<FileProblem, [title: string, body: string]> = {
@@ -134,55 +136,55 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
         cardPath(false),
       );
     case 'no-connection':
-      return page("Couldn't talk to your X3", h('p', {}, 'Close other tabs or apps that use it, reconnect the cable, then try again.'), h('p', {}, UNCHANGED), buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')));
+      return page("Couldn't talk to your X3", h('p', {}, 'Close other tabs or apps that use it, reconnect the cable, then try again.'), h('p', { class: 'outcome' }, UNCHANGED), buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')));
     case 'not-x3':
       return page("This isn't an X3", h('p', {}, "The connected device isn't an Xteink X3, so nothing was written."), again);
     case 'newt-file':
-      return page("Newt's file didn't load", h('p', {}, 'Reload this page and try again.'), h('p', {}, UNCHANGED), again);
+      return page("Newt's file didn't load", h('p', {}, 'Reload this page and try again.'), h('p', { class: 'outcome' }, UNCHANGED), again);
     case 'bad-file': {
       const [title, body] = FILE_PROBLEMS[problem.problem];
-      return page(title, h('p', {}, body), h('p', {}, UNCHANGED), again);
+      return page(title, h('p', {}, body), h('p', { class: 'outcome' }, UNCHANGED), again);
     }
     case 'refused':
       if (problem.reason === 'unknown-layout')
         return page(
           'This X3 is set up differently',
           h('p', {}, "Its storage layout isn't one this page knows, so it won't write anything."),
-          h('p', {}, UNCHANGED),
+          h('p', { class: 'outcome' }, UNCHANGED),
           again,
           // Newt's Update and Restart into are unproven on this layout (installer/README.md, "Known tables").
           h('p', { class: 'quiet' }, 'Installing from the card is untested on this layout: nobody has tried it yet.'),
           cardPath(true),
         );
       if (problem.reason === 'changing')
-        return page('Your X3 is in the middle of a change', h('p', {}, 'Restart it and wait for its home screen, then try again.'), h('p', {}, UNCHANGED), again);
+        return page('Your X3 is in the middle of a change', h('p', {}, 'Restart it and wait for its home screen, then try again.'), h('p', { class: 'outcome' }, UNCHANGED), again);
       if (problem.reason === 'kept-damaged')
         return page(
           "Your X3's firmware didn't pass its check",
           h('p', {}, "The firmware set to start is damaged, so your X3 may really start the one in its spare. This page won't write anything."),
-          h('p', {}, UNCHANGED),
+          h('p', { class: 'outcome' }, UNCHANGED),
           again,
         );
       if (problem.reason === 'sequence-exhausted')
-        return page("This page can't switch your X3", h('p', {}, "Its record of which firmware starts can't count any higher, so this page won't write anything."), h('p', {}, UNCHANGED), again);
+        return page("This page can't switch your X3", h('p', {}, "Its record of which firmware starts can't count any higher, so this page won't write anything."), h('p', { class: 'outcome' }, UNCHANGED), again);
       return page(
         "Can't tell what your X3 runs",
         h('p', {}, "So this page won't write anything. Restart your X3, wait for its home screen, and try again."),
-        h('p', {}, UNCHANGED),
+        h('p', { class: 'outcome' }, UNCHANGED),
         again,
         cardPath(false),
       );
     case 'write-stopped':
-      return page('Writing stopped', h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Check the cable and try again.`), spareNoteLine(problem), again);
+      return page('Writing stopped', h('p', { class: 'outcome' }, `Your X3 still starts ${runningName(problem.survey)}. Check the cable and try again.`), spareNoteLine(problem), again);
     case 'check-failed':
-      return page('The check failed', h('p', {}, `What was written couldn't be verified, so it won't be used. Your X3 still starts ${runningName(problem.survey)}.`), spareNoteLine(problem), again);
+      return page('The check failed', h('p', { class: 'outcome' }, `What was written couldn't be verified, so it won't be used. Your X3 still starts ${runningName(problem.survey)}.`), spareNoteLine(problem), again);
     case 'not-selected':
-      return page(['', problem.survey.firmware.name, " wasn't set to start"], h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Try again.`), spareNoteLine(problem), again);
+      return page(['', problem.survey.firmware.name, " wasn't set to start"], h('p', { class: 'outcome' }, `Your X3 still starts ${runningName(problem.survey)}. Try again.`), spareNoteLine(problem), again);
     case 'unconfirmed':
       return page(
         "Couldn't confirm the last step",
-        h('p', {}, `Your X3 will start either ${problem.survey.firmware.name} or ${runningName(problem.survey)}. Both are complete.`),
-        h('p', {}, 'Keep the cable on for a minute. To be sure, run the install again.'),
+        h('p', { class: 'outcome' }, `Your X3 will start either ${problem.survey.firmware.name} or ${runningName(problem.survey)}. Both are complete.`),
+        h('p', { class: 'warn' }, 'Keep the cable on for a minute. To be sure, run the install again.'),
         again,
       );
   }
