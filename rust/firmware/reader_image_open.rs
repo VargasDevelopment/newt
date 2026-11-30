@@ -300,8 +300,6 @@ impl Runtime {
             None => self.prepare_image(home, ui, logical, events, name, Some(*self.selection.digest()), profile),
         }
         };
-        #[cfg(feature = "wake-timing")]
-        home.bus.board.wake_stamp(newt_core::wake_timing::Stage::SourceReady);
         if let Err(error) = prepared {
             if let Some(profile) = profile {
                 profile.terminal(newt_core::reader_work_profile::ReaderOpenTerminal::SourceUnavailable,
@@ -319,6 +317,8 @@ impl Runtime {
             self.publish_notice_image(ui);
             return true;
         }
+        #[cfg(feature = "wake-timing")]
+        home.bus.board.wake_stamp(newt_core::wake_timing::Stage::SourceReady);
         *self.selection.flags_mut() &= !flag::CARD_MISSING;
         if self.saves.source() == newt_core::save_notice::SourceIssue::NoCard as u8 {
             self.saves.set_source(newt_core::save_notice::SourceIssue::None);

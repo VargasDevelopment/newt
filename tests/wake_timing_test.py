@@ -142,6 +142,16 @@ def rust_checks():
     print('PASS: two timeline tests and real bridge off/on snapshots')
 
 
+BOOT_STAGES = ('entry', 'serial', 'probe', 'display_ready', 'sd', 'application',
+               'home_restore', 'reader_restore', 'input_ready')
+PAGE_STAGES = ('page_ready', 'display_start', 'display_return', 'page_complete')
+
+
+def assert_stage_order(page, stages):
+    times = [page['since_entry_us'][stage] for stage in stages]
+    assert all(value is not None for value in times) and times == sorted(times), page
+
+
 def preview_checks():
     import rust_preview
     import preview_driver
@@ -159,11 +169,9 @@ def preview_checks():
             rows = (world/'receipt.txt').read_text().splitlines()
             page = decode_wake_timing(next(row for row in rows if row.startswith('WAKE ')))
             if not page['available']: return 'the real reader never froze the timeline'
-            for stage in ('entry', 'serial', 'probe', 'display_ready', 'sd', 'application',
-                          'home_restore', 'reader_restore', 'input_ready', 'picture_candidate',
-                          'source_ready', 'page_ready', 'display_start', 'display_return', 'page_complete'):
-                if page['stamps'][stage] is None: return stage + ' missing'
-            if page['page_kind'] != 'ordinary': return 'wrong page path'
+            assert page['page_kind'] == 'ordinary', page
+            assert page['stamps']['picture_ready'] is None, page
+            assert_stage_order(page, (*BOOT_STAGES, 'picture_candidate', 'source_ready', *PAGE_STAGES))
     def restored_page(program, picture):
         with tempfile.TemporaryDirectory(prefix='wake-restored-', dir=ROOT/'.build') as directory:
             world = Path(directory)
@@ -184,12 +192,11 @@ def preview_checks():
             assert page['display_calls'] == 1, page
             if picture:
                 assert 'Reader picture: result=shown' in log
-                assert page['stamps']['picture_ready'] is not None
-            stages = ['picture_candidate', 'source_ready']
-            if picture: stages.append('picture_ready')
-            stages += ['page_ready', 'display_start', 'display_return', 'page_complete']
-            times = [page['since_entry_us'][stage] for stage in stages]
-            assert all(value is not None for value in times) and times == sorted(times), page
+            else:
+                assert page['stamps']['picture_ready'] is None, page
+            prep = ('picture_candidate', 'source_ready')
+            if picture: prep += ('picture_ready',)
+            assert_stage_order(page, (*BOOT_STAGES, *prep, *PAGE_STAGES))
     assert first_page(binary) is None
     assert restored_page(binary, True) is None
     assert restored_page(binary, False) is None

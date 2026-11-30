@@ -62,11 +62,11 @@ impl Runtime {
             panel_binary(home, ui, if full && !inverse { Refresh::Full } else { Refresh::Fast }, "reader")?;
         }
         ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, events.control);
+        #[cfg(feature = "wake-timing")]
+        if actual_page && !covered { home.bus.board.wake_timeline().complete(home.bus.board.monotonic_clock().micros()); }
         if ui.press == PressState::Accepted {
             ui.press = if full || inverse { PressState::AnsweredCleanup } else { PressState::AnsweredFast };
         } else if !covered { self.reading_refresh.painted(full || inverse); }
-        #[cfg(feature = "wake-timing")]
-        if actual_page && !covered { home.bus.board.wake_timeline().complete(home.bus.board.monotonic_clock().micros()); }
         ui.home_refresh.invalidate();
         ui.home_cover.release();
         #[cfg(feature = "dev-usb")]

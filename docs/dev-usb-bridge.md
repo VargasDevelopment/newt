@@ -357,12 +357,34 @@ infers freshness from PANEL or from the timestamp values alone.
 Before a real page finishes, the reply is `WAKE version=1 available=0`. After
 that it is `WAKE version=1 available=1 data=HEX`, with exactly 192 lowercase
 hex digits: 24 little-endian u32 words. The first 16 are boot-local microsecond
-stamps: entry, Serial ready, panel probe, display begin, SD mount,
-application owners, home restore, reader restore, input/device info,
-picture candidate, source ready, page ready, picture ready, native display
-start, native display return and first page complete. Each current first-page
-path makes one native display call; inverse RAM cleanup precedes its start. Conditional stages are
-unavailable, never inferred as zero-cost work.
+stamps in wire order:
+
+| Stamp | Boundary |
+| --- | --- |
+| Entry | Rust entry before the retained boot sample |
+| Serial | Console started |
+| Probe | Panel probe returned |
+| Display ready | Display initialization returned |
+| SD | Initial mount attempt returned, including a missing card |
+| Application | Application owners initialized |
+| Home restore | Home and durable preferences restored |
+| Reader restore | Reader boot arbitration returned, before retained state is consumed |
+| Input ready | Input task started, device info read and press state initialized |
+| Picture candidate | Resume-picture eligibility and early checks returned |
+| Source ready | External source preparation succeeded, before the progress reload |
+| Page ready | The composed page has been rotated into the native frame |
+| Picture ready | Cached picture loaded and its publication check passed, before footer composition |
+| Display start | About to call the blocking native refresh |
+| Display return | Blocking native refresh returned |
+| Page complete | The displayed generation has been recorded and the snapshot freezes |
+
+The picture path reaches Picture ready before Page ready. Each current
+first-page path makes one native display call and any inverse RAM cleanup
+precedes it. The embedded sample has no external source preparation. Missing
+conditional stamps remain unset. On a failed automatic open, measure the
+fallback screen by video and leave the device on that screen for readback.
+A subsequent manual open can freeze a page, but its elapsed time includes
+the wait for that press.
 
 The remaining eight words are schema (1), stamp-valid bit mask, flags,
 reset reason, wake cause, CPU MHz, page/restore route and panel/refresh mode.

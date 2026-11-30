@@ -98,13 +98,13 @@ impl Runtime {
         let full = !ui.displayed.valid || ui.displayed.grayscale
             || orientation != ui.displayed.orientation()
             || self.reading_refresh.needs_full(u32::from(binding.settings.refresh_pages));
+        frame::to_native_frame(logical,
+            home.bus.board.frame()?.try_into().map_err(|_| BoardError::Length)?, orientation);
         #[cfg(feature = "wake-timing")]
         {
             home.bus.board.wake_stamp(newt_core::wake_timing::Stage::PageReady);
             home.bus.board.wake_timeline().page(1);
         }
-        frame::to_native_frame(logical,
-            home.bus.board.frame()?.try_into().map_err(|_| BoardError::Length)?, orientation);
         {
             let _action = trace.scope(ActionStage::BlockingDisplay);
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
