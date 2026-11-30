@@ -16,15 +16,24 @@ pub(super) struct ExitBudget {
     limit: u32,
 }
 impl ExitBudget {
-    pub(super) fn new(started: u32, retry: bool) -> Self {
-        Self { started, limit: if retry { 1_000 } else { newt_input_policy::OPEN_BUDGET_MS } }
+    fn new(retry: bool) -> Self {
+        Self { started: millis(), limit: if retry { 5_000 } else { newt_input_policy::OPEN_BUDGET_MS } }
     }
-    pub(super) fn expired(&self) -> bool {
+    fn refusal(&self) -> reader_book::ExitRefusal {
+        if self.expired() { reader_book::ExitRefusal::Deadline }
+        else { reader_book::ExitRefusal::Unverified }
+    }
+    fn expired(&self) -> bool {
         millis().wrapping_sub(self.started) >= self.limit
     }
 }
 impl Authority for ExitBudget {
     fn cancelled(&self) -> bool { self.expired() }
+}
+
+pub(super) enum ExitOutcome {
+    Complete { picture: bool },
+    Refused(reader_book::ExitRefusal),
 }
 
 impl Runtime {
@@ -41,10 +50,12 @@ impl Runtime {
     ) -> bool {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
         self.leave_for_exit_image(now);
-        let budget = ExitBudget::new(now, false);
         self.finish_verification_image(home, ui, logical, events, false);
-        let _ = self.finish_paused_exit_image(home, millis(), true, events.action, &budget);
-        if !budget.expired() { self.save_picture_image(home, ui, logical, events); }
+        if let ExitOutcome::Complete { picture: true } =
+            self.finish_paused_exit_image(home, millis(), true, events.action, false)
+        {
+            self.save_picture_image(home, ui, logical, events);
+        }
         self.publish_notice_image(ui);
         before != (ui.info.storage(), ui.info.page_save_unconfirmed())
     }
@@ -53,9 +64,9 @@ impl Runtime {
     /// lending actual live owners. No parser/source/port loan survives return.
     pub(super) fn finish_exit_image(&mut self, home: &mut Home<'_>, now: u32,
         sleeping: bool, trace: crate::reader_action::Trace<'_>,
-    ) -> Result<(), Error> {
+    ) {
         self.leave_for_exit_image(now);
-        self.finish_paused_exit_image(home, now, sleeping, trace, &ExitBudget::new(now, false))
+        self.finish_paused_exit_image(home, now, sleeping, trace, false);
     }
 
     pub(super) fn leave_for_exit_image(&mut self, now: u32) {
@@ -88,24 +99,26 @@ impl Runtime {
     /// The caller ended the old reading interval before verification. A changed
     /// source may now own a newly opened tracker, so never leave it at old time.
     pub(super) fn finish_paused_exit_image(&mut self, home: &mut Home<'_>, now: u32,
-        sleeping: bool, trace: crate::reader_action::Trace<'_>, cancel: &ExitBudget,
-    ) -> Result<(), Error> {
+        sleeping: bool, trace: crate::reader_action::Trace<'_>, retry: bool,
+    ) -> ExitOutcome {
+        use reader_book::ExitRefusal;
+        let cancel = &ExitBudget::new(retry);
         self.selection.retire_checkpoint_metadata();
         self.checkpoint.begin_operation();
         #[cfg(feature = "embedded-sample")]
         if self.memory.has_sample() {
             self.save_sample_image(home, now);
-            return Ok(());
+            return ExitOutcome::Complete { picture: true };
         }
         if !self.book().is_some_and(|book| book.owner.state.has_progress()) {
             self.closed_exit = ClosedExit::None;
-            return Ok(());
+            return ExitOutcome::Complete { picture: true };
         }
         let allow_cancelled = core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;
-        if cancel.expired() || self.session.as_ref().is_some_and(|session|
+        if self.session.as_ref().is_some_and(|session|
             session.verification.state() != crate::reader_verification::Verification::Verified) {
             self.refuse_checkpoint_image(now, false);
-            return Err(Error::Io);
+            return ExitOutcome::Refused(ExitRefusal::Unverified);
         }
         let mut accepted = self.selection.flags() & flag::ACCEPTED_OPEN_OWED != 0;
         let digest = *self.selection.digest();
@@ -144,7 +157,7 @@ impl Runtime {
                                 } else {
                                     StrictSource::for_live_reader(raw, selection,
                                         &memory.runtime.owner, &mut memory.runtime.reader)
-                                }.ok_or(Error::Io)?;
+                                }.ok_or_else(|| cancel.refusal())?;
                                 // A strict loan exists only for the reader’s already verified selection.
                                 super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                     accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
@@ -153,7 +166,9 @@ impl Runtime {
                             }).map_err(|_| Error::Io)?
                         };
                         let closed = pages_state.close(&mut pages_native, &route);
-                        return if closed.is_ok_and(|outcome| outcome.clean) { result } else { Err(Error::Io) };
+                        return if closed.is_ok_and(|outcome| outcome.clean) || result.is_err() {
+                            Ok(result)
+                        } else { Err(Error::Io) };
                     };
                     let context = &mut **context;
                     let session::Session { route, receipt, pages, whole, block, scratch,
@@ -177,12 +192,13 @@ impl Runtime {
                                 accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
                                 .finish(ports, &mut pages, source_verified, digest, zone, now, sleeping,
                                     allow_cancelled, trace, cancel)
-                        }).map_err(|_| Error::Io)?
+                        }).map_err(|_| Error::Io)
                     }).map_err(|_| Error::Io)?
                 }).and_then(|result| result))
             }
             _ => Err(Error::Io),
         };
+        let result = result.unwrap_or_else(|_| Err(cancel.refusal()));
         let result = result.map(|_| {
             if self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified {
                 if let Some(acknowledged) = self.checkpoint.acknowledged_for(&digest) { *saved = acknowledged; }
@@ -193,14 +209,16 @@ impl Runtime {
         self.home.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
         if accepted { *self.selection.flags_mut() |= flag::ACCEPTED_OPEN_OWED; }
         else { *self.selection.flags_mut() &= !flag::ACCEPTED_OPEN_OWED; }
-        if result.is_err() { self.refuse_checkpoint_image(now, false); }
-        else {
+        if let Err(reason) = result {
+            self.refuse_checkpoint_image(now, false);
+            ExitOutcome::Refused(reason)
+        } else {
             let result_value = self.checkpoint.result();
             self.saves.checkpoint_to(sleeping, ReadingCommitResult {
                 progress: outcome(result_value.progress), destination: outcome(result_value.destination),
             });
+            ExitOutcome::Complete { picture: !cancel.expired() }
         }
-        result
     }
 }
 pub(super) fn outcome(value: reader_book::checkpoint::Outcome) -> SaveOutcome {

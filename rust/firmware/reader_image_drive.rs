@@ -52,8 +52,7 @@ impl RunLoan<'_, '_, '_> {
         digest: [u8; 32], zone: newt_core::time_zone::TimeZone, now: u32, sleeping: bool,
         allow_cancelled: bool, trace: crate::reader_action::Trace<'_>,
         budget: &super::exit::ExitBudget,
-    ) -> Result<(), newt_c3_board::Error> {
-        if budget.expired() { return Err(newt_c3_board::Error::Io); }
+    ) -> Result<(), reader_book::ExitRefusal> {
         let book = &mut *self.memory.runtime;
         let mut breaker = NativeBreak;
         let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
@@ -65,12 +64,12 @@ impl RunLoan<'_, '_, '_> {
         let cancel = crate::reader_action::ObservedAuthority { original: budget, trace };
         let request = reader_book::ExitRequest { zone, cancel: &cancel };
         let mut mounted = MountedCheckpoint::new(self.checkpoint, scope.nvs, scope.facts);
-        mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
+        let result = mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
             self.statistics, now, self.accepted, sleeping, allow_cancelled,
             if sleeping { None } else { self.metadata.as_deref_mut() });
         *self.recovery = resources.recovery;
-        Ok(())
+        result
     }
 
     // Keep one operation's workspace out of sibling source-mode callers.

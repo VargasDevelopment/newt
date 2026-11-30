@@ -103,6 +103,12 @@ impl StatsRequest for BookRequest<'_> {
     fn cancelled(&self) -> bool { self.cancel.cancelled() }
     fn action_boundary(&self, stage: u8) { self.cancel.action_boundary(stage); }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExitRefusal {
+    Deadline,
+    Unverified,
+}
+
 pub(crate) struct ExitRequest<'a> {
     pub(crate) zone: TimeZone,
     pub(crate) cancel: &'a dyn Authority,
@@ -483,7 +489,8 @@ fn observe(
 enum StatsOperation {
     RestoreFinish,
     Lease { idle: bool },
-    Fold,
+    ExitLease,
+    ExitFold,
     Idle,
     Mark { opening: bool, mark: newt_core::reading_stats::StatsMark },
 }
@@ -616,6 +623,11 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     where
         P::Port<'io>: Directory,
     {
+        let exiting = matches!(operation, StatsOperation::ExitLease | StatsOperation::ExitFold);
+        if exiting && request.cancelled() {
+            runtime.fold_owed = true;
+            return false;
+        }
         let book =
             panel_statistics::stats_book(self.checkpoint, digest, source_verified, owner, reader);
         let ready = owner.state.opened() && !request.cancelled();
@@ -631,7 +643,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             (clock, utc)
         };
         let mut cancelled = || request.cancelled();
-        match operation {
+        let complete = match operation {
             StatsOperation::RestoreFinish => {
                 // Frozen noteHomeFinished reads the selected book's committed
                 // finish at every open, while its file check may still be
@@ -647,7 +659,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 statistics::show_finish(ui, finish);
                 true
             }
-            StatsOperation::Lease { idle } => runtime.lease(
+            StatsOperation::Lease { .. } | StatsOperation::ExitLease => runtime.lease(
                 &mut store,
                 book.as_ref(),
                 owner.tracker.stats_marks_mut(),
@@ -655,10 +667,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 now,
                 request.zone(),
                 clock,
-                if idle { Some(&mut cancelled) } else { None },
+                if exiting || matches!(operation, StatsOperation::Lease { idle: true }) { Some(&mut cancelled) } else { None },
                 sha256,
             ),
-            StatsOperation::Fold => runtime.fold(
+            StatsOperation::ExitFold => runtime.fold(
                 &mut store,
                 book.as_ref(),
                 owner.tracker.stats_marks_mut(),
@@ -666,7 +678,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 now,
                 request.zone(),
                 clock,
-                None,
+                Some(&mut cancelled),
                 sha256,
             ),
             StatsOperation::Idle => runtime.idle(
@@ -698,7 +710,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 );
                 true
             }
-        }
+        };
+        if exiting && !complete && request.cancelled() { runtime.fold_owed = true; }
+        complete
     }
 
     #[cfg(feature = "checkpoint-fixture")]

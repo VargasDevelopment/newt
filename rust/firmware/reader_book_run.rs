@@ -333,7 +333,7 @@ where
                                 })
                             } else { None };
                             let source_verified = revision.source_verified() && revision.digest() == opened_digest;
-                            checkpoint.finish_exit_captured(io, card, &mut resources, &reader, source_verified,
+                            let _ = checkpoint.finish_exit_captured(io, card, &mut resources, &reader, source_verified,
                                 &mut owner, &mut ui, opened_digest, request, stats_sha256,
                                 &mut statistics, at, &mut accepted_open_owed,
                                 intent == ReaderUiIntent::Sleep, false, capture);

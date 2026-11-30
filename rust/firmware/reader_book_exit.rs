@@ -12,7 +12,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         mut statistics: &mut ReadingStatsRuntime, at: u32,
         accepted_open_owed: &mut bool, sleeping: bool, allow_cancelled: bool,
         mut capture: Option<&mut crate::reader_exit_metadata::ExitMetadata>,
-    ) where P::Port<'io>: Directory {
+    ) -> Result<(), ExitRefusal> where P::Port<'io>: Directory {
+        if request.cancelled() { return Err(ExitRefusal::Deadline); }
+        if !source_verified { return Err(ExitRefusal::Unverified); }
         let settings = resources.settings;
         self.stats(
             io,
@@ -27,8 +29,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             stats_sha256,
             &mut statistics,
             at,
-            StatsOperation::Lease { idle: false },
+            StatsOperation::ExitLease,
         );
+        if request.cancelled() { return Err(ExitRefusal::Deadline); }
         let candidate = *owner.tracker.snapshot(at);
         let mut peers = newt_core::progress_store::PeerLocators::default();
         if !self.save_with_peers(
@@ -42,7 +45,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             (owner.state.opened() || allow_cancelled) && source_verified,
             capture.as_ref().map(|_| &mut peers),
             request,
-        ) { return; }
+        ) { return Err(ExitRefusal::Deadline); }
         if checkpoint_verified(self.checkpoint) {
             if let (Some(capture), Some(saved)) = (capture.as_mut(),
                 self.checkpoint.acknowledged_for(&opened_digest)) {
@@ -71,8 +74,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             stats_sha256,
             &mut statistics,
             at,
-            StatsOperation::Fold,
+            StatsOperation::ExitFold,
         );
+        // Publish the destination even if a completed checkpoint used the
+        // remaining time. This makes the acknowledged page the one that opens.
         self.destination(
             io,
             card,
@@ -84,6 +89,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             source_verified,
             request,
         );
+        Ok(())
     }
 
     pub(crate) fn observe_exit(&self, intent: Option<ReaderUiIntent>, action_at: u32, digest: Digest,

@@ -17,17 +17,16 @@ impl Runtime {
         loop {
             // An already closed reader stays, as after a failed open.
             let from_panel = self.reader_ui.panel != ReaderPanel::Page && self.opened();
-            let retry_exit = left.then(|| super::exit::ExitBudget::new(millis(), true));
             let Events { queue, control, task, action: trace } = &mut *events;
             let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-                let repaint = self.reader_action_armed(home, ui, logical, &mut events, action, retry_exit.as_ref());
+                let repaint = self.reader_action_armed(home, ui, logical, &mut events, action, left, &mut pending);
                 // A waiting Back or Power (snapshot reason bit 0) exits by itself.
                 (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
             if left {
                 // Keep a pending page from before the exit or from its own timeout.
-                if !pending && !retry_exit.is_some_and(|budget| budget.expired()) {
+                if !pending {
                     self.recovery = None;
                 }
                 ui.home_unseen = true;
@@ -138,7 +137,7 @@ impl Runtime {
 
     fn reader_action_armed(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
-        retry_exit: Option<&super::exit::ExitBudget>,
+        retry_exit: bool, pending: &mut bool,
     ) -> bool {
         let action_at = millis();
         let before = self.book().map(|book| book.reader.info());
@@ -223,11 +222,16 @@ impl Runtime {
                 if self.has_progress() {
                     if self.memory.has_sample() { self.update_home_image(home, events.action); }
                     self.leave_for_exit_image(at);
-                    let budget = super::exit::ExitBudget::new(action_at, false);
-                    let budget = retry_exit.unwrap_or(&budget);
-                    if retry_exit.is_none() { self.finish_verification_image(home, ui, logical, events, false); }
-                    let _ = self.finish_paused_exit_image(home, millis(), false, events.action, budget);
-                    if !budget.expired() { self.save_picture_image(home, ui, logical, events); }
+                    self.finish_verification_image(home, ui, logical, events, false);
+                    match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit) {
+                        super::exit::ExitOutcome::Refused(
+                            crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unverified,
+                        ) => *pending = true,
+                        super::exit::ExitOutcome::Complete { picture: true } => {
+                            self.save_picture_image(home, ui, logical, events);
+                        }
+                        super::exit::ExitOutcome::Complete { picture: false } => {}
+                    }
                 }
                 self.publish_notice_image(ui);
                 let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);

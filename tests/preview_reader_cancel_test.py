@@ -520,11 +520,7 @@ SLEEP_GOES_HOME = (
     '\n                || ui.app.screen != Screen::EpubReading { return repaint; }',
     ' { return repaint; }',
 )
-RECOVERY_CLEAR = (
-    'if !pending && !retry_exit.is_some_and(|budget| budget.expired()) {\n'
-    '                    self.recovery = None;\n'
-    '                }'
-)
+RECOVERY_CLEAR = 'if !pending {\n                    self.recovery = None;\n                }'
 # #199: a page the close couldn't save stays pending.
 UNSAVED_STAYS = (
     'reader_image_action.rs',
