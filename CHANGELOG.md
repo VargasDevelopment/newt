@@ -15,6 +15,20 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.8.1
+
+### Fix
+- **reader**: reopen once after chapter index damage (#248) (#250)
+- **reader**: preserve the index when look-ahead reads fail (#244) (#247)
+- **reader**: bound exit saves on a stalled card (#236) (#246)
+- **reader**: go Home when a settings Save runs out of time (#238) (#245)
+- **storage**: keep book indexes after read expiry (#230) (#242)
+- **reader**: leave the reader closed after any failed open (#241) (#243)
+- **reader**: name a cached page's chapter as Contents does (#237) (#239)
+- **reader**: go Home with the page saved when a Contents or menu action runs out of time (#199) (#229)
+- **reader**: renew open budget on layout progress up to 4,096 pages (#103) (#216)
+- **reader**: only page layout names the page cache (#190) (#223)
+
 ## v0.8.0
 
 ### Feat

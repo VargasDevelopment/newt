@@ -7,6 +7,12 @@
 // Keep each quoted date/change on its own line.
 namespace newt {
 inline constexpr WhatsNewUpdate kWhatsNew[] = {
+    {"Nov 30, 2026",
+     {"A slow SD card no longer closes your book or locks Books.",
+      "Back and Power no longer wait without limit on a slow card.",
+      "Damaged chapter data is rebuilt instead of closing your book.",
+      "After a book fails to open, Back and Power work again.",
+      "Chapter names now match Contents when you turn back and forth."}},
     {"Nov 28, 2026",
      {"Page turns are fast again in books you started before updating.",
       "Jumping from Contents deep into a very long chapter no longer fails."}},
