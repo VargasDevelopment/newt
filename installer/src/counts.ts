@@ -24,7 +24,7 @@ function site(hostname: string): boolean {
 }
 
 function version(value: string | undefined): string | undefined {
-  return value && /^\d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(value) ? value : undefined;
+  return value?.match(/^v?(\d+\.\d+\.\d+(?:-alpha\.\d+)?)$/)?.[1]; // CrossInk writes "v1.6.1".
 }
 
 function previous(image: SlotImage): Pick<Connection, 'from' | 'from_version'> {
@@ -69,7 +69,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
 
     async function post(count: Count): Promise<void> {
       try {
-        const response = await fetch('/install/event', {
+        await fetch('/install/event', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...count, traffic }),
@@ -80,9 +80,8 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
           redirect: 'error',
           keepalive: true,
         });
-        if (!response.ok) stopped = true;
       } catch {
-        stopped = true;
+        // A lost count is only a lost count.
       }
     }
 

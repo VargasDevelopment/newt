@@ -150,7 +150,7 @@ describe('install counts', () => {
   it.each([
     ['CrossPoint', CROSSPOINT, 'crosspoint', '2.0.0'],
     ['CrossInk', { ...CROSSINK, version: '1.6.1' }, 'crossink', '1.6.1'],
-    ['CrossInk with a prefixed version', CROSSINK, 'crossink', undefined],
+    ['CrossInk with a prefixed version', CROSSINK, 'crossink', '1.6.1'],
     ['a known project with hostile version text', { ...CROSSPOINT, version: '1.2.3\nMAC=aa:bb' }, 'crosspoint', undefined],
     ['a lookalike project with a numeric version', { project: 'crosspoint-reader USB=serial', version: '1.2.3' }, 'unknown', undefined],
   ] as const)('only sends allowlisted fields and values from %s', async (_name, spec, from, fromVersion) => {
@@ -257,33 +257,20 @@ describe('install counts', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('lets the install reach done if the attempt sender throws synchronously, and then stays silent', async () => {
+  it.each(['throws', 'rejects', 'answers with an error'])('finishes the install and keeps counting if a send %s', async (failure) => {
     const { fetch, payloads } = browser();
-    fetch
-      .mockImplementationOnce(() => Promise.resolve({ ok: true })) // visit
-      .mockImplementationOnce(() => Promise.resolve({ ok: true })) // connected
-      .mockImplementationOnce(() => { throw new Error('fetch failed'); }); // attempt
-    const session = sessionFor(await running(), ['port', null]);
-    observeCounts(session);
-
-    await install(session);
-
-    expect(session.screen).toMatchObject({ kind: 'done', restarted: true });
-    session.restart();
-    await session.installNewt();
-    expect(payloads()).toEqual([VISIT, CONNECTED, ATTEMPT]);
-  });
-
-  it.each(['rejected', 'HTTP error'])('stops after a %s response', async (failure) => {
-    const { fetch, payloads } = browser();
-    fetch.mockImplementationOnce(() => failure === 'rejected' ? Promise.reject(new Error('gone')) : Promise.resolve({ ok: false }));
+    const fail = () => {
+      if (failure === 'throws') throw new Error('gone');
+      return failure === 'rejects' ? Promise.reject(new Error('gone')) : Promise.resolve({ ok: false });
+    };
+    fetch.mockImplementationOnce(fail).mockImplementationOnce(fail).mockImplementationOnce(fail); // visit, connected, attempt
     const session = sessionFor(await running());
     observeCounts(session);
 
     await install(session);
 
-    expect(session.screen.kind).toBe('done');
-    expect(payloads()).toEqual([VISIT]);
+    expect(session.screen).toMatchObject({ kind: 'done', restarted: true });
+    expect(payloads()).toEqual([VISIT, CONNECTED, ATTEMPT, INSTALLED]);
   });
 
   it('does not need fetch to initialize or install', async () => {
