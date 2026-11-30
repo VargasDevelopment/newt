@@ -9,6 +9,9 @@ const STOP_X: i32 = 317;
 const STOP_Y: i32 = 388;
 const STOP: i32 = 22;
 const STOP_HALO: i32 = 3;
+/// The top row of the stop's halo, in stamp coordinates: landscape's side
+/// slips end above it.
+pub(super) const STOP_TOP: i32 = STOP_Y - STOP / 2 - STOP_HALO;
 
 /// The existing approved masked brand, borrowed for one synchronous paint.
 /// Asset ownership and pixel/selector policy stay shared with Sleep.
