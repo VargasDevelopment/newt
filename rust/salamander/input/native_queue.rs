@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Short operations on the existing synchronized UI queue.
-use super::{Event, PhysicalEvent, QueueItem, UiQueue, np_pending, np_receive, np_peek};
+use super::{Button, Event, PhysicalEvent, QueueItem, UiQueue, np_pending, np_receive, np_peek};
 #[cfg(feature = "dev-usb")]
 use super::np_send_ticket;
 
@@ -18,6 +18,21 @@ impl UiQueue<'_> {
         // SAFETY: the synchronized queue remains live; native copies named
         // fields into this private output and never removes the queued item.
         (unsafe { np_peek(self.queue.as_ptr(), &mut event) } != 0).then_some(event.button)
+    }
+
+    /// Retire only leading physical navigation. Back, Power and DEV tickets
+    /// still belong to the dispatch loop.
+    #[inline(never)]
+    pub fn discard_navigation(&mut self, back: Button) {
+        let mut event = Event::default();
+        // SAFETY: the sole queue consumer may remove the same head it peeked.
+        unsafe {
+            while np_peek(self.queue.as_ptr(), &mut event) != 0 && event.ticket == 0
+                && event.button != back as u8 && event.button != super::super::CANCEL_BACK
+                && event.button != Button::Power as u8 {
+                np_receive(self.queue.as_ptr(), &mut event);
+            }
+        }
     }
 
     /// One unchanged DEV ticket sent to the existing 32-entry input queue.

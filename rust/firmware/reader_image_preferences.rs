@@ -25,9 +25,7 @@ impl Runtime {
             if let Some(memory) = self.memory.sample_mut() {
                 memory.with_tracker(|tracker| tracker.pause(at));
             }
-        if let Some(memory) = self.memory.external_mut() {
-                memory.lend(|loan| loan.runtime.owner.pause(at));
-            }
+            self.pause_external_reader(at);
         }
         let proposed = self.reader_ui.draft;
         if !self.reader_ui.preferences_writable || !home.preferences.save(&mut home.nvs, proposed) {
@@ -39,25 +37,43 @@ impl Runtime {
         let session_checkpoint = self.has_progress();
         if session_checkpoint {
             let saved = self.checkpoint_reflow_image(home, ui, logical, events, proposed, at);
-            self.saves.set_checkpoint_saved(saved);
-            // armCheckpoint uses the acknowledgement only after a complete
-            // save; otherwise the still-live candidate owns retry geometry.
-            if let Some(reading) = self.reading() {
-                let mut candidate = *reading.tracker.snapshot(at);
-                candidate.locator = self.reflow_anchor_for(candidate.book, candidate.locator);
-                let attempted = self.checkpoint.attempted_sequence_for(&candidate);
-                self.recovery = Some(PendingRecovery::for_reflow(
-                    candidate, self.saved, proposed, saved, attempted));
-            }
+            self.arm_reader_reopen(proposed, at, saved, true);
         }
         // setSettings closes the reader and its session before another
         // allocation can start. The selected physical FD remains selected.
         if self.close_for_reflow_image(home).is_err() { crate::app_power::stop(); }
         self.settings = proposed;
+        self.reopen_reader_image(home, ui, logical, events, session_checkpoint);
+    }
+
+    pub(super) fn pause_external_reader(&mut self, at: u32) {
+        if let Some(memory) = self.memory.external_mut() {
+            memory.owner_mut().pause(at);
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn arm_reader_reopen(&mut self, proposed: newt_reader_ui::ViewSettings,
+        at: u32, saved: bool, reflow: bool,
+    ) {
+        self.saves.set_checkpoint_saved(saved);
+        // Keep the live candidate for an interrupted reopen or unconfirmed save.
+        if let Some(reading) = self.reading() {
+            let mut candidate = *reading.tracker.snapshot(at);
+            if reflow { candidate.locator = self.reflow_anchor_for(candidate.book, candidate.locator); }
+            let attempted = self.checkpoint.attempted_sequence_for(&candidate);
+            self.recovery = Some(PendingRecovery::for_reflow(
+                candidate, self.saved, proposed, saved, attempted));
+        }
+    }
+
+    pub(super) fn reopen_reader_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, session_checkpoint: bool,
+    ) -> bool {
         self.reader_ui.panel = ReaderPanel::Page;
         self.reader_ui.selected = 0;
         self.reader_ui.notice = ReaderUiNotice::None;
-        self.open_selected_image(home, ui, logical, events, session_checkpoint);
+        self.open_selected_image(home, ui, logical, events, session_checkpoint)
     }
 
     fn checkpoint_reflow_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,

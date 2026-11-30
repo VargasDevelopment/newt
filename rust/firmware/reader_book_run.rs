@@ -52,7 +52,7 @@ where
         owner.open_physical(indexed, &mut reader, &mut *revision, book_identity, saved, policy,
             opened_at, &mut resources.owner())
     } else { owner.state.opened() || owner.state.has_progress() };
-    let result = if opened {
+    let mut result = if opened {
         // The selected identity outlives revocable receipt authority.
         let opened_digest = digest;
         let info = request.info;
@@ -410,6 +410,8 @@ where
     } else {
         Err(BookFailure::Open(owner.state.status()))
     };
+    let index_removed = resources.pages.0.take_index_removed();
+    if let Ok(exit) = &mut result { exit.index_removed = index_removed; }
     *recovery = resources.recovery;
     #[cfg(feature = "checkpoint-fixture")]
     if matches!(route, Route::WholeLoop) { owner.close(&mut reader); }

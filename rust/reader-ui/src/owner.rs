@@ -9,6 +9,7 @@ pub struct ReaderOwnerState {
     has_progress: bool,
     status: Status,
     readable_spines: u32,
+    index_reopened: bool,
 }
 impl Default for ReaderOwnerState {
     fn default() -> Self {
@@ -16,6 +17,7 @@ impl Default for ReaderOwnerState {
             has_progress: false,
             status: Status::NotFound,
             readable_spines: 0,
+            index_reopened: false,
         }
     }
 }
@@ -27,8 +29,11 @@ impl ReaderOwnerState {
             has_progress,
             status,
             readable_spines,
+            index_reopened: false,
         }
     }
+    pub fn index_reopened(&self) -> bool { self.index_reopened }
+    pub fn note_index_reopen(&mut self) { self.index_reopened = true; }
     pub fn readable_spines(&self) -> u32 {
         self.readable_spines
     }

@@ -572,11 +572,35 @@ fn consumed_block_damage_can_revoke_both_index_copies_across_cold_boot() {
             }).unwrap();
         assert!(value.is_none());
         assert!(ReadScope::invalidate_index(&mut access, &BOOK.digest));
+        assert!(store.take_index_removed());
+        assert!(!store.take_index_removed());
     });
     card.boot();
     assert!(!card.model.files.contains_key(&path));
     assert!(!card.model.files.contains_key(&format!("{ROOT}/Index/{}", backup(&name))));
     with_store(&mut card, |store| assert!(read(store, &BOOK, |_, _| ()).is_none()));
+}
+
+#[test]
+fn attempt_exhaustion_cannot_revoke_a_healthy_index() {
+    use newt_core::page_cache::ReadScope;
+    let mut card = Card::default();
+    with_store(&mut card, |store| write(store, BOOK)).unwrap();
+    let name = leaf(&BOOK.digest);
+    with_store(&mut card, |store| {
+        let mut access = store.access();
+        // A nested query gets the outer scope's remaining attempts. There is
+        // enough to attach, then no allowance to complete the record read.
+        assert!(access.begin_cache_read(false, 4));
+        let (value, _) = access.query_index(name.as_bytes(), &BOOK.digest, false, &mut [0; 8256],
+            &mut || true, |verified| Reader::open(verified, &BOOK).and_then(|index| index.spine(verified, 0)))
+            .expect("the query attached");
+        assert!(value.is_none());
+        assert!(!ReadScope::invalidate_index(&mut access, &BOOK.digest));
+        assert!(access.finish_cache_read());
+    });
+    card.boot();
+    with_store(&mut card, |store| assert!(read(store, &BOOK, |_, _| ()).is_some()));
 }
 
 /// Drop only the reservation hint to measure allocation independently of batching.

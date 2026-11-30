@@ -36,6 +36,12 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
     pub fn invalidate_index(&mut self, digest: &[u8;32]) -> bool {
         self.access().remove_index(digest, false)
     }
+    /// Report removal once while suppressing fallback probes until the next open.
+    pub fn take_index_removed(&mut self) -> bool {
+        if self.file.state.index_read != IndexRead::Removed { return false; }
+        self.file.state.index_read = IndexRead::Unavailable;
+        true
+    }
     /// A foreground loan, without producer policy. Dropping it owes nothing.
     pub fn access(&mut self) -> ChapterCacheAccess<'_, 'a, S> {
         ChapterCacheAccess {
@@ -208,13 +214,19 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         true
     }
     /// CacheReadAuthority::finish: the checked exit of one read scope.
-    #[inline(never)]
+    #[inline(always)]
     pub fn finish_cache_read(&mut self) -> bool {
+        self.finish_index_cache_read(true)
+    }
+    #[inline(never)]
+    pub(super) fn finish_index_cache_read(&mut self, source_live: bool) -> bool {
         let fresh = self.file.finish_immutable_read();
         let timely = self.file.port.route.finish_cache_read();
         let state = &mut self.file.port.state.index_read;
         if *state == IndexRead::Reading {
-            *state = if timely { IndexRead::Idle } else { IndexRead::Spare };
+            // A checked read can still fail when decoding an index record.
+            if !timely { *state = IndexRead::Spare; }
+            else if !fresh || !source_live { *state = IndexRead::Idle; }
         }
         self.file.settle(timely && fresh)
     }
@@ -438,7 +450,8 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     // Only a structural or checksum check can prove an invalid payload.
     fn invalid_payload(&mut self) -> bool {
         self.state.lookup = Lookup::Invalid;
-        self.file.port.state.index_read.fault();
+        let index = &mut self.file.port.state.index_read;
+        if *index == IndexRead::Reading { *index = IndexRead::Damaged; }
         false
     }
     /// Directory entries come from SD readback, never from input writes; the

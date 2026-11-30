@@ -135,6 +135,35 @@ impl Runtime {
         }
     }
 
+    #[inline(never)]
+    fn reopen_after_index_damage(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>,
+    ) -> bool {
+        self.acknowledge_and_restart_image(home, ui, logical, newt_reader_ui::SlowWork::Opening,
+            events.control, events.action);
+        let book = self.selection.book_id();
+        if !self.finish_verification_image(home, ui, logical, events, false)
+            || self.selection.book_id() != book {
+            self.publish_notice_image(ui);
+            return true;
+        }
+        let at = millis();
+        self.pause_external_reader(at);
+        // Lend the failed owner for the same checked save as a sleep checkpoint.
+        self.closed_exit = ClosedExit::Cancelled;
+        self.finish_paused_exit_image(home, at, true, events.action, false);
+        let saved = self.checkpoint.result().progress == crate::reader_book::checkpoint::Outcome::Verified;
+        self.arm_reader_reopen(self.settings, at, saved, false);
+        let repaint = self.reopen_reader_image(home, ui, logical, events, true);
+        // Navigation queued over Opening belongs to the old panel. Leave
+        // cancellation at the front of the queue for the normal dispatch.
+        events.queue.discard_navigation(events.control.back_button());
+        if let Some(memory) = self.memory.external_mut() {
+            memory.owner_mut().state.note_index_reopen();
+        }
+        repaint
+    }
+
     fn reader_action_armed(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
         retry_exit: bool, pending: &mut bool,
@@ -174,6 +203,8 @@ impl Runtime {
             let cache_first = self.turn_tries_cache_first(action);
             match self.operate_action_image(home, ui, logical, events, action, cache_first) {
                 Ok(mut exit) => {
+                    // A slow turn can replace the first operation’s exit.
+                    let index_removed = exit.index_removed;
                     self.finish_slow_turn_image(home, ui, logical, events, action, before, cache_first, &mut exit);
                     let after = self.book().map(|book| book.reader.info());
                     if events.control.cancelled() && !events.control.timed_out()
@@ -182,6 +213,11 @@ impl Runtime {
                         return true;
                     }
                     self.note_closed_exit_image(events, had_progress);
+                    if (index_removed || exit.index_removed) && had_progress && !events.control.cancelled()
+                        && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))
+                        && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
+                        return self.reopen_after_index_damage(home, ui, logical, events);
+                    }
                     self.finish_pending_mark_image(home, ui, logical, events, &mut exit);
                     self.observe_operation(&exit);
                     self.update_home_image(home, events.action);

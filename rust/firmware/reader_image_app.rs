@@ -230,6 +230,7 @@ impl Runtime {
 
     /// Acknowledge foreground work and, once its frame is up, give the work a
     /// fresh open budget.
+    #[inline(never)]
     pub(super) fn acknowledge_and_restart_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, work: newt_reader_ui::SlowWork,
         control: &newt_input_policy::UiControl<'_>, trace: crate::reader_action::Trace<'_>,

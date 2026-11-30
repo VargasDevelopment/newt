@@ -220,6 +220,7 @@ pub struct BookExit {
     /// Frozen readerPreferenceUnavailable: a failed verification is not an
     /// assertion that the durable record stayed unchanged.
     pub preferences_unavailable: bool,
+    pub index_removed: bool,
 }
 
 /// The sole book entry uses the mounted Home scope's State resources.

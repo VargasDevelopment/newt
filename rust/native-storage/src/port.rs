@@ -639,9 +639,13 @@ impl<S: Native> Operation<'_, '_, S> {
         }
         let mut interrupted = 0;
         while !out.is_empty() {
-            if !self.port.route.step() || !self.read_check(lease, token) {
+            if !self.port.route.step() {
+                if self.port.state.index_read == IndexRead::Reading {
+                    self.port.state.index_read = IndexRead::Spare;
+                }
                 return false;
             }
+            if !self.read_check(lease, token) { return false; }
             let fd = self.port.state.fd.unwrap();
             let seek = self.io(|s| s.seek(fd, offset));
             if !self.settle(seek == Ok(u64::from(offset))) {
