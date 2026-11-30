@@ -210,7 +210,8 @@ fn the_newt_dresses_for_each_holiday_on_its_dates_only() {
         assert_eq!(*a, !b);
     }
     // Golden for the owner-approved outfit (#117): pixels it changes and the
-    // whole frame. Night is the firmware's full inversion of this same frame.
+    // whole frame, with the wordmark's full stop. Night is the firmware's full
+    // inversion of this same frame.
     let plain = draw(HolidayHat::None, false);
     let changed: u32 = dressed
         .iter()
@@ -222,7 +223,7 @@ fn the_newt_dresses_for_each_holiday_on_its_dates_only() {
     });
     assert_eq!(
         (changed, fnv),
-        (6049, 0x82dd_0881_ff64_8c53),
+        (6049, 0x47f1_1b54_6c43_beef),
         "the Thanksgiving outfit differs from the reviewed art"
     );
 }
@@ -252,6 +253,98 @@ fn holiday_outfits_are_off_by_default_and_gate_each_holiday_independently() {
         assert_eq!(HolidayHat::chosen(StatsClock::default(), outfits), HolidayHat::None);
         for (today, natural) in dates {
             assert_eq!(HolidayHat::chosen(today, outfits), if natural == want { want } else { HolidayHat::None });
+        }
+    }
+}
+
+/// The wordmark's full stop on Sleep and Quick Start's stamp. The master
+/// circle is centred at (661.6, 159.45), 47.1 across, in the wordmark crop;
+/// the stamp's letters fit the crop's at scale 0.4746, offset (2.85, 312.04).
+fn stamp_stop() -> (f64, f64, f64) {
+    let (scale, left, top) = (0.4746, 2.85, 312.04);
+    (left + 661.6 * scale, top + 159.45 * scale, 47.1 * scale)
+}
+
+#[test]
+fn the_stamp_wordmark_ends_in_a_full_stop_with_the_letters_halo() {
+    let (cx, cy, diameter) = stamp_stop();
+    let landscape = geometry(ViewSettings { orientation: Orientation::LandscapeCw, ..Default::default() });
+    for g in [portrait(), landscape] {
+        let (w, h) = (i32::from(g.width), i32::from(g.height));
+        let (left, top) = ((w - 304) / 2, (h - 416) / 2);
+        for selector in [false, true] {
+            // On paper the stop is the only ink right of the 304 stamp
+            // columns; on ink its halo shows as paper. The selector inverts both.
+            let draw = |background_ink: bool| {
+                let mut frame = [if background_ink != selector { 255 } else { 0 }; FRAME_BYTES];
+                draw_brand_stamp(&mut UiCanvas::new(Some(&mut frame), w, h), left, top, selector);
+                move |x: i32, y: i32| (frame[((y * w + x) / 8) as usize] & (0x80 >> ((y * w + x) % 8)) != 0) != selector
+            };
+            let (ink, on_ink) = (draw(false), draw(true));
+            let dot: Vec<(i32, i32)> = (top..top + 416)
+                .flat_map(|y| (left + 304..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| ink(x, y))
+                .collect();
+            assert!(dot.iter().all(|&(x, y)| on_ink(x, y)));
+            let n = dot.len() as f64;
+            let mean = |f: fn(&(i32, i32)) -> i32| dot.iter().map(|p| f64::from(f(p)) + 0.5).sum::<f64>() / n;
+            let span = |f: fn(&(i32, i32)) -> i32| dot.iter().map(f).max().unwrap() - dot.iter().map(f).min().unwrap() + 1;
+            assert!((mean(|p| p.0) - f64::from(left) - cx).abs() <= 0.5, "centre x");
+            assert!((mean(|p| p.1) - f64::from(top) - cy).abs() <= 0.5, "centre y");
+            assert_eq!((span(|p| p.0), span(|p| p.1)), (22, 22), "{diameter:.2} snapped to whole pixels");
+            assert!((n - core::f64::consts::PI * 121.0).abs() < 22.0, "a disc, not a box: {n}");
+            // Halo: paper everywhere within 3 px of the stop's ink, and inside the clip.
+            for &(x, y) in &dot {
+                for (dx, dy) in (-3..=3).flat_map(|dx| (-3..=3).map(move |dy| (dx, dy))) {
+                    let (hx, hy) = (x + dx, y + dy);
+                    if dx * dx + dy * dy <= 9 && !dot.contains(&(hx, hy)) {
+                        assert!(!on_ink(hx, hy), "halo at {hx},{hy}");
+                        assert!((16..w - 16).contains(&hx) && (16..h - 16).contains(&hy), "inside the clip");
+                    }
+                }
+            }
+        }
+    }
+    // Quick Start draws the same stamp portrait at (112, 84): the halo ends
+    // above its paragraph at 84 + 416 + 12.
+    assert!(84.0 + cy + diameter / 2.0 + 3.0 < f64::from(84 + 416 + 12));
+}
+
+#[test]
+fn the_full_stop_leaves_the_letters_and_mascot_and_clears_hats_and_text() {
+    let (cx, cy, _) = stamp_stop();
+    let landscape = geometry(ViewSettings { orientation: Orientation::LandscapeCw, ..Default::default() });
+    let hats = [HolidayHat::None, HolidayHat::Witch, HolidayHat::Thanksgiving, HolidayHat::Christmas];
+    for g in [portrait(), landscape] {
+        let (w, h) = (i32::from(g.width), i32::from(g.height));
+        let (sx, sy) = ((w - 304) / 2 + cx.round() as i32, (h - 416) / 2 + cy.round() as i32);
+        // The stop and its halo: the disc of 28 px around its pixel-corner centre.
+        let stop = |x: i32, y: i32| (2 * (x - sx) + 1).pow(2) + (2 * (y - sy) + 1).pow(2) <= 28 * 28;
+        let render = |hat| {
+            let mut frame = [0; FRAME_BYTES];
+            let mut info = DeviceInfo::default();
+            info.hat = hat;
+            render_sleep_ui(&info, Some(&mut frame), g, false);
+            frame
+        };
+        let plain = render(HolidayHat::None);
+        let area = |frame: &[u8; FRAME_BYTES]| -> Vec<u8> {
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| stop(x, y))
+                .map(|(x, y)| frame[((y * w + x) / 8) as usize] & (0x80 >> ((y * w + x) % 8))).collect()
+        };
+        // Nothing drawn after the stamp (hats, "Power to wake") touches the stop.
+        for hat in hats {
+            assert_eq!(area(&render(hat)), area(&plain), "{hat:?} in {w}x{h}");
+        }
+        if w < h {
+            // Everything outside the stop is the reviewed frame from before it.
+            let mut rest = plain;
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| stop(x, y)) {
+                rest[((y * w + x) / 8) as usize] &= !(0x80 >> ((y * w + x) % 8));
+            }
+            let fnv = rest.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            // The frame before the stop, with the same disc cleared.
+            assert_eq!(fnv, 0x3352_8eca_ee65_c284, "letters, mascot and text are unchanged");
         }
     }
 }

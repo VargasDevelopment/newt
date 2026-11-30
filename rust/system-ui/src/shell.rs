@@ -234,7 +234,7 @@ pub fn draw_canonical_wordmark(frame: Option<&mut Frame>, plane: HomePlane) {
         return;
     };
     for y in 12..40 {
-        for x in 28..114 {
+        for x in 28..122 {
             pixel(frame, plane, x, y, base_tone(x, y));
         }
     }

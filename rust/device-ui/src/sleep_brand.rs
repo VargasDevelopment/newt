@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MIT
 use super::{UiCanvas, kSleepBrand, kSleepBrandMaskRuns, MASK_FIRST};
 
+/// The wordmark's full stop, right of the stamp's 304 columns: the master
+/// circle (crop centre 661.6,159.45, diameter 47.1) at the scale and offset
+/// that fit the stamp's letters to the crop's (0.4746; 2.85, 312.04). Centre
+/// on a pixel corner, diameter in pixels; the halo is the mask's 3 px.
+const STOP_X: i32 = 317;
+const STOP_Y: i32 = 388;
+const STOP: i32 = 22;
+const STOP_HALO: i32 = 3;
+
 /// The existing approved masked brand, borrowed for one synchronous paint.
 /// Asset ownership and pixel/selector policy stay shared with Sleep.
 pub fn draw_brand_stamp(c: &mut UiCanvas<'_>, left: i32, top: i32, selector: bool) {
@@ -19,6 +28,16 @@ pub fn draw_brand_stamp(c: &mut UiCanvas<'_>, left: i32, top: i32, selector: boo
                 if opaque {
                     let black = kSleepBrand[index / 8] & (0x80 >> (index & 7)) != 0;
                     c.pixel(left + x, top + y, black != selector);
+                }
+            }
+        }
+        // Drawn, not stored: a disc and its halo cost less than a wider bitmap.
+        let r = STOP / 2 + STOP_HALO;
+        for y in -r..r {
+            for x in -r..r {
+                let d = (2 * x + 1) * (2 * x + 1) + (2 * y + 1) * (2 * y + 1);
+                if d <= 4 * r * r {
+                    c.pixel(left + STOP_X + x, top + STOP_Y + y, (d <= STOP * STOP) != selector);
                 }
             }
         }
