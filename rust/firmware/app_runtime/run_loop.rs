@@ -197,7 +197,10 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             events.action.begin();
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
+            let updated = ui.app.about == app::AboutView::Updated;
             let dispatched = ui.dispatch(home, reader, logical, action, events)?;
+            // The Updated page follows a whole install, so its Home starts from a clear.
+            if updated && ui.app.screen == Screen::Home { ui.ui_refresh.owe_full(); }
             let work_changed = match dispatched.work {
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),

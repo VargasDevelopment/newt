@@ -19,6 +19,10 @@ impl UiRefresh {
                 .min(FAST_PAINTS_BEFORE_FULL)
         };
     }
+    /// The next paint clears, whatever the budget has counted.
+    pub fn owe_full(&mut self) {
+        self.fast_paints = FAST_PAINTS_BEFORE_FULL;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,5 +60,22 @@ impl ReadingRefresh {
             self.initial = false;
         }
         self.fast.painted(full);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FAST_PAINTS_BEFORE_FULL, UiRefresh};
+
+    #[test]
+    fn a_clear_is_owed_until_a_full_paint_pays_it() {
+        let mut budget = UiRefresh::default();
+        budget.owe_full();
+        budget.painted(false);
+        assert!(budget.needs_full());
+        budget.painted(true);
+        assert!(!budget.needs_full());
+        for _ in 0..FAST_PAINTS_BEFORE_FULL { budget.painted(false); }
+        assert!(budget.needs_full());
     }
 }
