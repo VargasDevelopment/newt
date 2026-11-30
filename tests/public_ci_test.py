@@ -648,5 +648,42 @@ class InstallPageWorkflow(unittest.TestCase):
                 self.assertFalse(allowed({**base, **PUBLIC, 'event.repository.private': None}))
 
 
+class ReadnewtWorkflow(unittest.TestCase):
+    """readnewt.yml: the site's rebuild after a published release, confirmed on the live site."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = workflow('readnewt.yml')
+        cls.job = cls.workflow['jobs']['rebuild']
+
+    def test_only_published_releases_or_a_manual_run_and_only_in_the_public_repository(self):
+        self.assertEqual(self.workflow['on'], {'release': {'types': ['released']}, 'workflow_dispatch': ''})
+        self.assertEqual(list(self.workflow['jobs']), ['rebuild'])
+        base, allowed = {'success': True, 'repository': 'VargasDevelopment/newt'}, trust_expression(self.job['if'])
+        for event_name in ('release', 'workflow_dispatch'):
+            self.assertTrue(allowed(where({**base, **PUBLIC}, event_name)), event_name)
+            self.assertFalse(allowed(where({**base, **PRIVATE}, event_name)), event_name)
+            self.assertFalse(allowed(where({**base, **PUBLIC, 'repository': 'someone/newt'}, event_name)))
+
+    def test_no_permissions_no_actions_and_one_step_holds_the_secret(self):
+        self.assertEqual(self.workflow['permissions'], {})
+        self.assertNotIn('permissions', self.job)
+        self.assertFalse([step for step in self.job['steps'] if 'uses' in step])
+        # The only reference anywhere in the workflow, job and workflow env included.
+        self.assertEqual(json.dumps(self.workflow).count('secrets.'), 1)
+        start = next(step for step in self.job['steps'] if step['name'] == "Start the site's build")
+        self.assertEqual(start['env'], {'HOOK': '${{ secrets.READNEWT_DEPLOY_HOOK }}'})
+
+    def test_a_failed_rebuild_fails_the_job(self):
+        for each in (self.job, *self.job['steps']):
+            self.assertNotIn('continue-on-error', each)
+        last = self.job['steps'][-1]['run']
+        # A fake site: the job passes only on the released version.
+        for served, passes in (('1.2.3', True), ('1.2.2', False), ('1.2.30', False)):
+            script = f"curl() {{ echo 'version={served}'; }}; sleep() {{ :; }}\n" + last
+            result = subprocess.run(['bash', '-c', script], env={**os.environ, 'VERSION': '1.2.3'}, capture_output=True)
+            self.assertEqual(result.returncode == 0, passes, served)
+
+
 if __name__ == '__main__':
     unittest.main()

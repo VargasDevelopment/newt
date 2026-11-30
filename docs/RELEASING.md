@@ -584,6 +584,14 @@ release with no step of its own. If a deploy fails, rerun it in Actions; the
 page keeps serving the previous release meanwhile. To try the same site
 locally, see `installer/README.md`, "Try the site locally".
 
+[readnewt.com/install](https://readnewt.com/install/) serves the page too, with
+its own copy of the same three files. `.github/workflows/readnewt.yml` starts
+that site's rebuild on each published release, and by hand, and passes only when
+the live site offers the release. It holds one secret, `READNEWT_DEPLOY_HOOK`,
+which can only start that build. If it fails, the site keeps offering the
+previous release: rerun it in Actions, and read the site's build log if it fails
+again.
+
 ## Releases in the public repository
 
 - **Who.** The Lead prepares each release as a pull request (What's new and
@@ -604,6 +612,7 @@ locally, see `installer/README.md`, "Try the site locally".
   commit, build ID and image SHA-256, so anyone can rebuild and compare.
 - **What stays manual.** Preparing a release, the bench install check and its
   receipt, publishing (`release_publish.py --publish`) and Pages settings. CI's only writes are the release tag, the
-  nightly tag and its pre-release, and the Pages deployment. CI never
-  publishes a release, and neither releases nor nightlies need a new secret,
-  token or credential: CI uses the job's own short-lived token.
+  nightly tag and its pre-release, and the Pages deployment; after a release
+  it also starts readnewt.com's build. CI never publishes a release, and neither releases nor nightlies need a secret,
+  token or credential: CI uses the job's own short-lived token. The one stored
+  secret only starts that build ([Install page](#install-page)).
