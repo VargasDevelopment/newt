@@ -325,7 +325,7 @@ export function render(root: HTMLElement, screen: Screen, actions: Actions, newt
             'An install counts once it is written, checked, set to start and the restart is sent. ',
             'A page opened with ?internal is marked as a test. ',
             'Your browser sends the counts to readnewt.com, which Cloudflare hosts; your X3 sends nothing. ',
-            'They carry no identifier, and no IP address is stored with them. Cloudflare keeps its own short-term security logs of requests to this site. ',
+            'They carry no identifier, and no IP address is stored with them. Cloudflare keeps its own security logs of requests to this site. ',
             'To avoid counting, turn on Global Privacy Control or Do Not Track, or ',
             link('open this page without counting', optOutHref),
             '.',
