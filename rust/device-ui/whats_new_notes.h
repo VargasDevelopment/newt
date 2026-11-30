@@ -8,12 +8,12 @@
 namespace newt {
 inline constexpr WhatsNewUpdate kWhatsNew[] = {
     {"Nov 30, 2026",
-     {"Books with one very long chapter that timed out can now open.",
-      "A slow SD card no longer closes your book or locks Books.",
-      "Back and Power no longer wait without limit on a slow card.",
-      "Damaged chapter data is rebuilt instead of closing your book.",
-      "After a book fails to open, Back and Power work again.",
-      "Chapter names now match Contents when you turn back and forth."}},
+     {"Better support for books with very long chapters.",
+      "If Contents or Reading settings stall, Newt returns Home. Press Read to continue.",
+      "Back and Power respond more reliably on slow SD cards.",
+      "Improved recovery from chapter-loading errors.",
+      "Back and Power now work when book preparation fails.",
+      "More accurate chapter names when turning pages backward."}},
     {"Nov 28, 2026",
      {"Page turns are fast again in books you started before updating.",
       "Jumping from Contents deep into a very long chapter no longer fails."}},
