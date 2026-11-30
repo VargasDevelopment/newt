@@ -151,6 +151,7 @@ EMBEDDED_DATA = {"x509_crt_bundle": "mbedTLS's DER certificate bundle; its text 
 # reviewed size and SHA-256: changed bytes fail until reviewed again. The Rust
 # Sunset icon's runs spelled esp_vfs_dev_uart_register+0x2c (#26).
 PINNED_GLYPHS = {
+    "newt_device_ui::assets::kThanksgivingPumpkinRuns": (721, "184610c6e7d2c03bc2cea8383fb1807b3854c14dc9338475b23f28a723040203"),
     "newt_device_ui::assets::kSunsetRuns": (368, "5e708a9c9c2bdcc26e4c472acb387ad8c5c8242478b4fae2253341216f3dae56"),
 }
 CONSOLE_REGISTER_DATA = {
@@ -385,19 +386,20 @@ def validate_console_registers(linked, table, loaded, link_map, code=CONSOLE_REG
                                        literals=literals, numbers=numbers)
 
 
-def pinned_glyphs(name, address, size, loaded):
+def pinned_glyphs(name, address, section, size, loaded):
     """A pinned object must still hold exactly its reviewed bytes."""
-    if name not in PINNED_GLYPHS:
-        return
-    data = next((contents[address - start:address - start + size] for _, start, contents, _ in loaded
-                 if start <= address and address + size <= start + len(contents)), b"")
+    # The C3 maps DROM read-only even when the SDK's output section has SHF_WRITE.
+    if section != ".flash.rodata" or not 0x3c000000 <= address <= address + size <= 0x3c800000:
+        raise RuntimeError(f"Reviewed glyph data must be in read-only flash: {name}")
+    data = next((contents[address - start:address - start + size] for output, start, contents, _ in loaded
+                 if output == section and start <= address and address + size <= start + len(contents)), b"")
     if (len(data), hashlib.sha256(data).hexdigest()) != PINNED_GLYPHS[name]:
         raise RuntimeError(f"Reviewed glyph data changed: {name}; review its bytes and pin them again")
 
 
 def validate_crash_output(functions, symbols, sections, elf, link_map, reviewed=CRASH_REFERENCES,
                           registers=(CONSOLE_REGISTER_CODE, CONSOLE_REGISTER_DATA),
-                          update_entry=(UPDATE_MODE, WITHHOLD), literals=(), rust_app=False):
+                          update_entry=(UPDATE_MODE, WITHHOLD), literals=(), rust_app=False, relocation_elf=None):
     table = symbol_table(symbols)
     words = [entry for entry in table if entry[4] == CRASH_WORD]
     if len(words) != 1 or words[0][3] != 4 or not words[0][2].endswith("bss"):
@@ -453,11 +455,18 @@ def validate_crash_output(functions, symbols, sections, elf, link_map, reviewed=
     headers = section_headers(sections)
     loaded = loaded_sections(sections, elf)
     numbers = decimal_power_ranges(table, loaded) if rust_app else []
-    glyphs = []
-    for address, flags, _, size, name in table:
+    glyphs, pinned = [], {}
+    for address, flags, section, size, name in table:
         if size and "O" in flags and registers[1].get(name) == _GLYPHS:
-            pinned_glyphs(name, address, size, loaded)
+            if name in PINNED_GLYPHS:
+                pinned_glyphs(name, address, section, size, loaded)
+                pinned[name] = (address, address + size)
             glyphs.append((address, address + size))
+    if relocation_elf is not None and pinned.keys() != PINNED_GLYPHS.keys():
+        raise RuntimeError(f"Missing reviewed glyph data: {sorted(PINNED_GLYPHS.keys() - pinned.keys())}")
+    if pinned:
+        from wifi_link_image import validate_glyph_relocations
+        validate_glyph_relocations(relocation_elf, elf, pinned.values())
     at = {name: address for address, _, _, _, name in table}
     glyphs += [(at[f"_binary_{n}_start"], at[f"_binary_{n}_end"]) for n in EMBEDDED_DATA if f"_binary_{n}_end" in at]
     glyphs += [(int(m[1], 16), int(m[1], 16) + int(m[2], 16)) for m in

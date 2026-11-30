@@ -101,21 +101,15 @@ def section_headers(data: bytes) -> list:
     headers = [struct.unpack_from("<10I", data, offset + index * size) for index in range(count)]
     table = headers[names][4]
     return [{"name": data[table + name:data.index(b"\0", table + name)].decode(), "type": kind, "flags": flags,
-             "address": address, "offset": start, "size": length, "link": link, "info": info}
-            for name, kind, flags, address, start, length, link, info, *_ in headers]
+             "address": address, "offset": start, "size": length, "link": link, "info": info, "entsize": entsize}
+            for name, kind, flags, address, start, length, link, info, _, entsize in headers]
 
 
 def elf_sections(data: bytes) -> dict:
     return {header.pop("name"): header for header in section_headers(data)}
 
 
-def relocations(side: bytes, elf: bytes) -> dict:
-    """{instruction address: [(type, S+A)]} for code, from the side ELF that
-    tools/rust_app_link.py links from the same inputs with -Wl,--emit-relocs.
-    Its relocations describe firmware.elf only if it loads exactly the same
-    bytes at the same addresses, so any difference stops the check, as does a
-    side ELF that keeps no code relocations (firmware.elf itself, or a
-    stripped copy)."""
+def matching_loaded_sections(side: bytes, elf: bytes) -> list:
     ours, theirs = elf_sections(elf), section_headers(side)
     loaded = {header["name"]: header for header in theirs if header["flags"] & 2}
     if set(loaded) != {name for name, section in ours.items() if section["flags"] & 2}:
@@ -126,6 +120,36 @@ def relocations(side: bytes, elf: bytes) -> dict:
                 section["type"] != 8 and side[header["offset"]:header["offset"] + header["size"]]
                 != elf[section["offset"]:section["offset"] + section["size"]]):
             raise RuntimeError(f"{STOPPED}: the relocation image's {name} differs from firmware.elf's")
+    return theirs
+
+
+def validate_glyph_relocations(side, elf, ranges):
+    """DROM glyph bytes must have no relocation sites in the matching side link."""
+    if side is None:
+        raise RuntimeError("Reviewed glyph data requires firmware.relocs.elf")
+    headers = matching_loaded_sections(side, elf)
+    flash, = (index for index, header in enumerate(headers) if header["name"] == ".flash.rodata")
+    tables = [header for header in headers if header["type"] in (4, 9) and header["info"] == flash]
+    if not tables:
+        raise RuntimeError("Missing linked flash data relocations")
+    for header in tables:
+        record = struct.Struct("<IIi" if header["type"] == 4 else "<II")
+        start, size = header["offset"], header["size"]
+        if header["entsize"] != record.size or not size or size % record.size or start + size > len(side):
+            raise RuntimeError("Invalid linked flash data relocations")
+        for address, *_ in record.iter_unpack(memoryview(side)[start:start + size]):
+            if any(address < high and address + 4 > low for low, high in ranges):
+                raise RuntimeError("Reviewed glyph data contains a relocation")
+
+
+def relocations(side: bytes, elf: bytes) -> dict:
+    """{instruction address: [(type, S+A)]} for code, from the side ELF that
+    tools/rust_app_link.py links from the same inputs with -Wl,--emit-relocs.
+    Its relocations describe firmware.elf only if it loads exactly the same
+    bytes at the same addresses, so any difference stops the check, as does a
+    side ELF that keeps no code relocations (firmware.elf itself, or a
+    stripped copy)."""
+    theirs = matching_loaded_sections(side, elf)
     found, highs, lows = {}, {}, []
     for header in theirs:
         if header["type"] != 4 or not theirs[header["info"]]["flags"] & 4:  # RELA for a code section
