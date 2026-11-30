@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4072848,
+      "flash_bytes": 4073056,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "59a2f3850829bbc46b4c69e7769a351ce06d6ae0",
+      "source_revision": "4de3f75496fa23e81aa2c2679bbbc58aab06712c",
       "before": 4072592,
-      "after": 4072848,
-      "reason": "For #248, a clean pinned regional DEV USB build measured 4,072,848 B. The extra 256 B save the shown page and reopen once after a foreground read proves chapter index damage and removes the index. RAM remains 124,096 B, RTC 300 B, and lent Wi-Fi RAM 22,528 B. All measured static stack frames are unchanged, including the 496 B selected open frame.",
+      "after": 4073056,
+      "reason": "For #248, a clean pinned regional DEV USB build measured 4,072,592 B on main and 4,073,056 B with the fix. The extra 464 B checkpoint the reading session and reopen once after foreground navigation proves chapter index damage. RAM remains 124,096 B, RTC 300 B, and lent Wi-Fi RAM 22,528 B. All 331 measured static stack frames are unchanged, including the 496 B selected open frame.",
       "reviewer": "Codex (implementation and resource measurement)",
       "owner_approval": "2026-11-30: approved up to 512 B of flash growth for #248 with RAM and stack unchanged."
     },
