@@ -9,8 +9,9 @@ The counts contain no identifiers and use no cookies or browser storage.
 They are off on other hosts, including GitHub Pages and localhost, and when
 the URL contains `?nocount` or the browser enables Global Privacy Control or
 Do Not Track. `?internal` marks test traffic and `?debug` alone counts as
-public traffic. A counted install means the page wrote, checked, and selected
-the firmware for the next boot. The X3 sends no counts.
+public traffic. A counted install means the page wrote, checked and
+selected the firmware, sent the restart and reached Done. It doesn't confirm a
+boot. The X3 sends no counts.
 
 Everything stays in this folder: `node_modules/` here, the pnpm store under
 the worktree's `.build/pnpm-store` (`pnpm-workspace.yaml`). Versions are exact

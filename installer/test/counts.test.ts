@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observeCounts } from '../src/counts.ts';
 import { sha256Hex } from '../src/digest.ts';
-import { appImage, CROSSINK, CROSSPOINT, NEWT, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
+import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { checkFile, checkNewt } from '../src/image.ts';
 import { type Screen, Session } from '../src/session.ts';
 import { OtaState } from '../src/slots.ts';
@@ -185,22 +185,26 @@ describe('install counts', () => {
     expect(observeCounts(sessionFor(new FakeX3()))).toBeUndefined();
   });
 
-  it('reports a selection as installed even when the restart could not be sent', async () => {
+  it('counts one outcome per attempt, only when the page is done', async () => {
     const { payloads } = browser();
     const device = await running();
-    const session = sessionFor(device);
-    let atReset: unknown[] = [];
-    device.reset = async () => {
-      atReset = payloads();
-      throw new Error('port gone');
-    };
+    const session = sessionFor(device, ['port', 'port']);
     observeCounts(session);
+    let beforeDone: unknown[] = [];
+    session.subscribe(({ kind }) => {
+      if (kind === 'starting') beforeDone = payloads();
+    });
 
     await install(session);
+    expect(beforeDone).toEqual([VISIT, CONNECTED, ATTEMPT]);
+    expect(payloads()).toEqual([...beforeDone, INSTALLED]);
 
+    session.restart();
+    device.flash.set(otadata([5, OtaState.Valid], [6, OtaState.Valid]), X3_LAYOUT.otadata);
+    device.reset = () => Promise.reject(new Error('port gone'));
+    await install(session);
     expect(session.screen).toMatchObject({ kind: 'done', restarted: false });
-    expect(atReset).toEqual([VISIT, CONNECTED, ATTEMPT, INSTALLED]);
-    expect(payloads()).toEqual([...atReset, { event: 'restart_unsent', ...DETAILS }]);
+    expect(payloads()).toEqual([VISIT, CONNECTED, ATTEMPT, INSTALLED, CONNECTED, ATTEMPT, { event: 'restart_unsent', ...DETAILS }]);
   });
 
   it('counts not-picked, then an already-running survey on Try again without an attempt', async () => {

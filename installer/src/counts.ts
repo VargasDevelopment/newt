@@ -87,7 +87,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
     let stopped = false;
     let details: Connection | undefined;
     let connectionReported = false;
-    let attempt: 'ready' | 'writing' | 'selected' | 'finished' = 'ready';
+    let attempted = false;
     const visit = session.screen.kind === 'unsupported' ? 'unsupported' : 'supported';
 
     session.subscribe((screen) => {
@@ -107,23 +107,17 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
             void post({ event: 'connected', result: screen.kind === 'already' ? 'already' : 'ready', ...details });
             break;
           case 'consent':
-            attempt = 'ready';
+            attempted = false;
             break;
           case 'writing':
-            if (!details) break;
-            if (screen.step === 'write' && attempt === 'ready') {
-              attempt = 'writing';
-              void post({ event: 'attempt', ...details });
-            } else if (screen.step === 'restart' && attempt === 'writing') {
-              // Otadata readback has selected the verified image. Boot is a separate matter.
-              attempt = 'selected';
-              void post({ event: 'installed', ...details });
-            }
+            if (!details || attempted) break;
+            attempted = true;
+            void post({ event: 'attempt', ...details });
             break;
           case 'done':
-            if (!details || attempt !== 'selected') break;
-            attempt = 'finished';
-            if (!screen.restarted) void post({ event: 'restart_unsent', ...details });
+            // One outcome per attempt, when the page says it is done. A boot is not confirmed.
+            if (!details) break;
+            void post({ event: screen.restarted ? 'installed' : 'restart_unsent', ...details });
             break;
           case 'error':
             switch (screen.problem.code) {
@@ -131,8 +125,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
               case 'check-failed':
               case 'not-selected':
               case 'unconfirmed':
-                if (!details || attempt !== 'writing') break;
-                attempt = 'finished';
+                if (!details) break;
                 void post({ event: 'failed', result: screen.problem.code, ...details });
                 break;
               case 'not-found':
