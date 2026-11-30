@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, HOME, NO_SESSION, POWER, RIGHT,
+    ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, HOME, NO_SESSION, POWER, REFRESHES, RIGHT,
     TO_CHAPTER_END, TO_OTHER_BOOK, check, diag_of, jump_setup, read_problem, reopened, run,
     rust_preview, screen_of, seed, selected_book,
 )
@@ -46,14 +46,16 @@ def stalled_strict_power(binary):
     with tempfile.TemporaryDirectory(prefix='newt-exit-strict-') as td:
         d = Path(td)
         book, *saved = seed(binary, d, 'healthy', 0)
-        shown = diag_of(run(binary, d, TO_CHAPTER_END))
+        reading = run(binary, d, TO_CHAPTER_END, {'work.trace': '1'})
+        shown = diag_of(reading)
         page = [shown['actual_spine'], shown['actual_character']]
         keys = TO_CHAPTER_END + (POWER,)
+        sleep_paint = sum(map(int, REFRESHES.findall(reading))) + 1
         faults = {'card.slow': '/Books/', 'card.slow.operation': 'card-fstat',
-                  'card.slow.skip': '1', 'card.after_press': str(len(keys)), 'card.trace': '/Books/'}
+                  'card.after_refresh': str(sleep_paint), 'card.slow.press': str(len(keys))}
         log = run(binary, d, keys, faults)
-        # Before finish_sleep, paint charges Composition/BlockingDisplay.
-        # With no session there is no verification I/O in the exit stage.
+        # Only the first descriptor probe after the sleep paint can stall.
+        # With no session, verification does not probe the book.
         exit_times = re.findall(r'Reader close us: .* exit=(\d+)', log)
         assert max(map(int, exit_times), default=0) >= BUDGET_US, log
         assert (d / 'exit.txt').read_text().strip() == 'sleep'
@@ -69,19 +71,20 @@ def retry_verifies(binary, *, new_selection=False):
     """Resume a Pending hash, or commit the new selection after a stalled jump."""
     with tempfile.TemporaryDirectory(prefix='newt-exit-verify-') as td:
         d = Path(td)
-        book, _, page, _, jump, _ = jump_setup(binary, d)
+        book, _, page, load, jump, _ = jump_setup(binary, d)
+        keys = load
         if new_selection:
             run(binary, d, TO_OTHER_BOOK + (BACK,))
             assert selected_book(d) != book
             shutil.rmtree(d / 'seed-card')
             shutil.copytree(d / 'card', d / 'seed-card')
-            jump = (CONFIRM, CONFIRM) + jump[1:]
+            keys = (CONFIRM, CONFIRM) + jump[1:]
         faults = {'telemetry': 'none', 'card.slow': '.receipt' if new_selection else '/Books/',
-                  'card.slow.press': str(len(jump))}
-        log = run(binary, d, jump, faults)
+                  'card.slow.press': str(len(keys))}
+        log = run(binary, d, keys, faults)
         assert max(map(int, ACTION_TOTAL.findall(log)), default=0) >= BUDGET_US, log
         if screen_of(log) != HOME:
-            return f'timed-out jump left screen {screen_of(log)}'
+            return f'timed-out Contents action left screen {screen_of(log)}'
         if new_selection and selected_book(d) != book:
             return 'the retry left the previous book selected'
         if reopened(binary, d) != (book, *page):
@@ -92,7 +95,7 @@ def retry_commits_selection(binary):
     return retry_verifies(binary, new_selection=True)
 
 
-def stalled_admission(binary):
+def stalled_admission(binary, *, cold_binary=None):
     """Only progress admission, after the stalled read, can prevent a late save."""
     with tempfile.TemporaryDirectory(prefix='newt-exit-admission-') as td:
         d = Path(td)
@@ -116,7 +119,7 @@ def stalled_admission(binary):
             return 'progress admission allowed a late write'
         if resume.read_bytes() != intent:
             return 'the deferred exit published a Home destination'
-        if problem := read_problem(run(binary, d, (), from_seed=False), book, saved):
+        if problem := read_problem(run(cold_binary or binary, d, (), from_seed=False), book, saved):
             return f'cold boot did not restore the acknowledged reading destination: {problem}'
 
 
@@ -162,6 +165,9 @@ def main():
 
     if not negative_controls(__file__):
         return
+    def cold_restore_control(broken):
+        return stalled_admission(binary, cold_binary=broken)
+
     for case, edits, expected in (
         (stalled_receipt, [NO_DEADLINE], 'stalled receipt reads'),
         (stalled_strict_power, [NO_SESSION, NO_DEADLINE], 'without reporting the unconfirmed page'),
@@ -169,7 +175,7 @@ def main():
         (retry_commits_selection, [SKIP_RETRY_VERIFICATION], 'previous book selected'),
         (stalled_admission, [NO_ADMISSION_CHECK], 'late write'),
         (stalled_admission, [NO_DEFERRED_RETURN], 'published a Home destination'),
-        (stalled_admission, [NO_DURABLE_RESTORE], 'cold boot did not restore'),
+        (cold_restore_control, [NO_DURABLE_RESTORE], 'cold boot did not restore'),
         (stalled_receipt, [DROP_TIMED_OUT_PAGE], 'lost the pending page'),
     ):
         problem = case(rust_preview.control(edits, optimize=False))
