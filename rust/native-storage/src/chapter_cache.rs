@@ -179,7 +179,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     /// and generation; its bytes stay untrusted until the query verifies them.
     pub fn begin_page_read(&mut self, opening: bool, query: Option<&mut Query<'_>>) -> bool {
         if !self.begin_cache_read(opening, CACHE_READ_ATTEMPTS) {
-            return false;
+            return self.file.settle(false);
         }
         let Some(query) = query else {
             return true; // a presence probe grants no consumption capability
@@ -216,7 +216,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if *state == IndexRead::Reading {
             *state = if timely { IndexRead::Idle } else { IndexRead::Spare };
         }
-        timely && fresh
+        self.file.settle(timely && fresh)
     }
     pub fn close(&mut self) {
         self.adopt_legacy();
@@ -351,39 +351,35 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         valid
     }
     fn validate_payload(&mut self) -> bool {
-        self.state.lookup = Lookup::Invalid;
+        self.state.lookup = Lookup::Unknown;
         if self.envelope_name().is_some() {
             return self.page_hint(false, None);
         }
         if self.file.bytes() < FOOTER_BYTES {
-            return false;
+            return self.invalid_payload();
         }
         let bytes = self.file.bytes() - FOOTER_BYTES;
         let mut footer = [0; FOOTER_BYTES as usize];
         if !self.file.read(bytes, &mut footer) {
-            self.state.lookup = Lookup::Unknown;
             return false;
         }
         if &footer[8..] != b"NTCC" || get32(&footer[4..]) != bytes {
-            return false;
+            return self.invalid_payload();
         }
         // The full CRC stays mandatory. A transient batch keeps the stack flat
         // and retains no index; refusal rejects optional data unpublished.
         let Some(mut scratch) = Self::scratch() else {
-            self.state.lookup = Lookup::Unknown;
             return false;
         };
         let mut crc = u32::MAX;
         let mut at = 0;
         while at < bytes {
             if !self.file.port.route.cache_read_live() {
-                self.state.lookup = Lookup::Unknown;
                 return false;
             }
             let take = (bytes - at).min(BLOCK_BYTES);
             let batch = &mut scratch.as_mut()[..take as usize];
             if !self.file.read(at, batch) {
-                self.state.lookup = Lookup::Unknown;
                 return false;
             }
             if self.file.producing() && !self.file.allowed() {
@@ -400,7 +396,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             if self.file.writing() {
                 self.file.settle(false);
             }
-            return false;
+            return self.invalid_payload();
         }
         if self.file.producing() && !self.file.allowed() {
             return false;
@@ -411,25 +407,25 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     /// Foreground: a presence and extent hint only. Every producer admission,
     /// including a retained lease, proves the complete candidate first.
     fn page_hint(&mut self, complete: bool, cancel: Option<&dyn Authority>) -> bool {
-        self.state.lookup = Lookup::Invalid;
+        self.state.lookup = Lookup::Unknown;
         let mut route = [0; 32];
         let extent = self.file.bytes();
-        if extent < MANIFEST_BYTES || !self.envelope_route(&mut route,true) {
+        if extent < MANIFEST_BYTES {
+            return self.invalid_payload();
+        }
+        if !self.envelope_route(&mut route, true) {
             return false;
         }
         let mut manifest = [0; MANIFEST_BYTES as usize];
         if !self.file.read(extent - MANIFEST_BYTES, &mut manifest) {
-            self.state.lookup = Lookup::Unknown;
             return false;
         }
         let mut payload = 0;
         if !envelope::inspect_for(self.envelope_name(), &manifest, extent, &route, &mut payload) {
-            self.file.port.state.index_read.fault();
-            return false;
+            return self.invalid_payload();
         }
         if complete || self.file.producing() {
             let Some(mut scratch) = Self::scratch() else {
-                self.state.lookup = Lookup::Unknown;
                 return false;
             };
             if !self.verify_page_payload(&route, payload, scratch.as_mut(), cancel) {
@@ -438,6 +434,12 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         }
         self.state.payload = payload;
         true
+    }
+    // Only a structural or checksum check can prove an invalid payload.
+    fn invalid_payload(&mut self) -> bool {
+        self.state.lookup = Lookup::Invalid;
+        self.file.port.state.index_read.fault();
+        false
     }
     /// Directory entries come from SD readback, never from input writes; the
     /// finished candidate then gets a second full readback before promotion.
@@ -619,22 +621,20 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         scratch: &mut [u8],
         cancel: Option<&dyn Authority>,
     ) -> bool {
-        self.state.lookup = Lookup::Invalid;
+        self.state.lookup = Lookup::Unknown;
         let mut manifest = [0; MANIFEST_BYTES as usize];
         let extent = self.file.bytes();
         if !self
             .file
             .read(extent.wrapping_sub(MANIFEST_BYTES), &mut manifest)
         {
-            self.state.lookup = Lookup::Unknown;
             return false;
         }
         let mut checked = 0;
         if !envelope::inspect_for(self.envelope_name(), &manifest, extent, route, &mut checked)
             || checked != payload
         {
-            self.file.port.state.index_read.fault();
-            return false;
+            return self.invalid_payload();
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
         let mut at = 0;
@@ -643,21 +643,17 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             let data = &mut scratch.as_mut()[..take as usize];
             let mut entry = [0; 4];
             if !self.file.read(at, data) || !self.file.read(payload + 4 * block, &mut entry) {
-                self.state.lookup = Lookup::Unknown;
                 return false;
             }
             let Some(checked_block) = self.readback_crc(route, block, data, &mut whole, cancel)
             else {
-                self.state.lookup = Lookup::Unknown;
                 return false;
             };
             if u32::from_le_bytes(entry) != checked_block {
-                self.file.port.state.index_read.fault();
-                return false;
+                return self.invalid_payload();
             }
             directory = envelope::crc(directory, &entry);
             if !self.file.allowed() {
-                self.state.lookup = Lookup::Unknown;
                 return false;
             }
             at += take;
@@ -666,11 +662,9 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             || whole ^ u32::MAX != get32(&manifest[24..])
             || directory ^ u32::MAX != get32(&manifest[20..])
         {
-            self.file.port.state.index_read.fault();
-            return false;
+            return self.invalid_payload();
         }
         if !self.file.allowed() {
-            self.state.lookup = Lookup::Unknown;
             return false;
         }
         true
@@ -1017,12 +1011,14 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
 /// generation and name, inside a live immutable cache-read scope.
 impl<S: Native> envelope::RawRead for ChapterCacheAccess<'_, '_, S> {
     fn verified(&mut self, valid: bool) -> bool {
-        if !valid { self.file.port.state.index_read.fault(); }
-        valid && (self.file.port.state.index_read != IndexRead::Reading
-            || self.file.port.route.cache_read_live())
+        if !valid {
+            return self.invalid_payload();
+        }
+        self.file.port.state.index_read != IndexRead::Reading
+            || self.file.port.route.cache_read_live()
     }
     fn read(&mut self, query: &Query<'_>, offset: u32, out: &mut [u8]) -> bool {
-        query.active
+        let read = query.active
             && self.file.immutable_read()
             && self.file.generation() == query.generation
             && self.file.envelope_read()
@@ -1030,7 +1026,9 @@ impl<S: Native> envelope::RawRead for ChapterCacheAccess<'_, '_, S> {
             && self.file.port.route.cache_read_live()
             && self.file.read(offset, out)
             && self.file.generation() == query.generation
-            && (self.file.port.state.index_read == IndexRead::Reading || self.file.port.route.cache_read_live())
+            && (self.file.port.state.index_read == IndexRead::Reading || self.file.port.route.cache_read_live());
+        // An incomplete producer read cannot authorize index invalidation.
+        self.file.settle(read)
     }
 }
 
