@@ -544,7 +544,8 @@ pub fn check() {
                 source.reload_closed_receipt(digest),
                 "reload_closed_receipt must restore matching stored receipt"
             );
-            assert_eq!(source.digest(), digest);
+            let source_verified = source.digest() == digest;
+            assert!(source_verified);
 
             // Seed selection on SD so MountedCheckpoint can commit progress + stats.
             let selected_record = newt_core::sd_resume::SdResumeRecord::new(c"generated.epub", digest).unwrap();
@@ -581,11 +582,11 @@ pub fn check() {
             };
             {
                 let mut mounted = MountedCheckpoint::new(&mut checkpoint, &mut flash, &mut facts);
-                mounted.finish_exit_captured(
-                    io, &mut card, &mut resources, &reader, &source,
+                assert!(mounted.finish_exit_captured(
+                    io, &mut card, &mut resources, &reader, source_verified,
                     &mut owner, &mut ui, digest, &cancel_exit, &hash,
                     &mut statistics, 5_000, &mut accepted_owed, false, false, None,
-                );
+                ).is_ok());
             }
             assert_ne!(
                 checkpoint.result().progress,
@@ -597,11 +598,11 @@ pub fn check() {
             checkpoint.begin_operation();
             {
                 let mut mounted = MountedCheckpoint::new(&mut checkpoint, &mut flash, &mut facts);
-                mounted.finish_exit_captured(
-                    io, &mut card, &mut resources, &reader, &source,
+                assert!(mounted.finish_exit_captured(
+                    io, &mut card, &mut resources, &reader, source_verified,
                     &mut owner, &mut ui, digest, &cancel_exit, &hash,
                     &mut statistics, 5_000, &mut accepted_owed, false, true, None,
-                );
+                ).is_ok());
             }
             assert_eq!(
                 checkpoint.result().progress,
