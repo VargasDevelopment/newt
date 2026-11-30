@@ -107,7 +107,7 @@ NO_DEADLINE = (
 DROP_TIMED_OUT_PAGE = (
     'reader_image_action.rs',
     'if !pending && !retry_exit.is_some_and(|budget| budget.expired()) {',
-    'if !pending {',
+    'if retry_exit.is_some_and(|budget| budget.expired()) || !pending {',
 )
 
 
