@@ -744,11 +744,17 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         ready: bool,
         peers: Option<&mut newt_core::progress_store::PeerLocators>,
         request: &impl StatsRequest,
-    ) {
+    ) -> bool {
+        let mut quiet = || !request.cancelled();
+        let mut admission = newt_core::durable::Admission {
+            quiet: Some(&mut quiet), entered: false, deferred: false,
+        };
         self.save_admitted_core(io, card, resources, digest, candidate, reading,
-            accepted_open, ready, peers, request, None);
+            accepted_open, ready, peers, request, Some(&mut admission));
+        if admission.deferred { self.checkpoint.refuse(); }
         PendingRecovery::complete_checkpoint(&mut resources.recovery, self.checkpoint,
             candidate, resources.settings, digest);
+        !admission.deferred
     }
 
     fn save_admitted_core<'io, P: CardPort>(

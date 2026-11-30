@@ -6,7 +6,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     pub(crate) fn finish_exit_captured<'io, P: CardPort>(
         &mut self, io: &'io UiIo, card: &mut P,
         mut resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        reader: &PhasedReader<'_, '_>, revision: &impl newt_reader_ui::SourceOperations,
+        reader: &PhasedReader<'_, '_>, source_verified: bool,
         mut owner: &mut ExternalOwner, mut ui: &mut ReaderUiState,
         opened_digest: Digest, request: &impl StatsRequest, stats_sha256: Sha256<'_>,
         mut statistics: &mut ReadingStatsRuntime, at: u32,
@@ -22,7 +22,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &mut owner,
             &mut ui,
             &opened_digest,
-            revision.source_verified() && revision.digest() == opened_digest,
+            source_verified,
             request,
             stats_sha256,
             &mut statistics,
@@ -31,7 +31,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         );
         let candidate = *owner.tracker.snapshot(at);
         let mut peers = newt_core::progress_store::PeerLocators::default();
-        self.save_with_peers(
+        if !self.save_with_peers(
             io,
             card,
             resources,
@@ -39,12 +39,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             candidate,
             false,
             *accepted_open_owed,
-            (owner.state.opened() || allow_cancelled)
-                && revision.source_verified()
-                && revision.digest() == opened_digest,
+            (owner.state.opened() || allow_cancelled) && source_verified,
             capture.as_ref().map(|_| &mut peers),
             request,
-        );
+        ) { return; }
         if checkpoint_verified(self.checkpoint) {
             if let (Some(capture), Some(saved)) = (capture.as_mut(),
                 self.checkpoint.acknowledged_for(&opened_digest)) {
@@ -68,7 +66,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &mut owner,
             &mut ui,
             &opened_digest,
-            revision.source_verified() && revision.digest() == opened_digest,
+            source_verified,
             request,
             stats_sha256,
             &mut statistics,
@@ -83,7 +81,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             settings,
             sleeping,
             false,
-            revision.source_verified() && revision.digest() == opened_digest,
+            source_verified,
             request,
         );
     }
