@@ -62,9 +62,9 @@ async function screens(): Promise<[name: string, screen: Screen, offer?: NewtOff
     ['error-boot-slot-not-app', error({ code: 'refused', reason: 'boot-slot-not-app' })],
     ['error-kept-damaged', error({ code: 'refused', reason: 'kept-damaged' })],
     ['error-sequence-exhausted', error({ code: 'refused', reason: 'sequence-exhausted' })],
-    ['error-write-stopped', error({ code: 'write-stopped', survey: fresh })],
-    ['error-check-failed', error({ code: 'check-failed', survey: fresh })],
-    ['error-not-selected', error({ code: 'not-selected', survey: fresh })],
+    ['error-write-stopped', error({ code: 'write-stopped', survey: replacing })],
+    ['error-check-failed', error({ code: 'check-failed', survey: replacing })],
+    ['error-not-selected', error({ code: 'not-selected', survey: replacing })],
     ['error-unconfirmed', error({ code: 'unconfirmed', survey: fresh })],
   ];
 }

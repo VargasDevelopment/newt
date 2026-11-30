@@ -30,8 +30,8 @@ and locked (`pnpm-lock.yaml`).
 checks it is an ESP32-C3 app image that fits a slot, then names it
 ("CrossInk v1.6.1", "CrossPoint 2.0.0", or "Another firmware").
 
-Every failure has its own screen in plain words, and says whether the X3 is
-unchanged.
+Every failure has its own screen in plain words. It says what the X3 starts
+and, after a write began, what happened to the firmware in the spare.
 
 ## Safety rules
 
@@ -71,9 +71,9 @@ The order of writes:
    sequence that boots the spare, state *new*) into the sector the next boot
    does **not** follow, so a torn write leaves the old record booting.
 4. Read otadata back, twice at most: the planned bytes mean selected; the old
-   bytes mean not selected (unchanged); anything else, or no read, means
-   *unconfirmed*. The page never calls that "not saved": it says either
-   firmware may start and both are whole.
+   bytes mean not selected (the boot selection is unchanged); anything else,
+   or no read, means *unconfirmed*. The page never calls that "not saved": it
+   says either firmware may start and both are whole.
 5. Reset once, then keep the port open for 30 s, so a page closing early does
    not reset the X3 before Newt confirms its new slot (`CONFIRM_SECONDS`, as
    `tools/bench_device.py`).
