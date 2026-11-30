@@ -70,7 +70,7 @@ Newt runs only on the X3.
 ## Install
 
 The easiest way is the install page, in Chrome or Edge on a computer:
-[vargasdevelopment.github.io/newt](https://vargasdevelopment.github.io/newt/).
+[readnewt.com/install](https://readnewt.com/install/).
 It works from the stock firmware and others, on an X3 with its usual storage
 layout. Your current firmware stays as the spare until Newt's first update.
 

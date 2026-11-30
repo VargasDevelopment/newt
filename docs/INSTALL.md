@@ -26,7 +26,7 @@ what doesn't.
 You need a computer with Chrome or Edge, and a USB cable that carries data.
 
 1. Open the install page:
-   [vargasdevelopment.github.io/newt](https://vargasdevelopment.github.io/newt/).
+   [readnewt.com/install](https://readnewt.com/install/).
 2. Connect your X3 and wake it. Click **Install Newt**.
 3. Pick your X3 in the list. It shows as "USB JTAG/serial debug unit".
 4. The page checks your X3 and shows what stays and what it replaces. Click
@@ -43,7 +43,7 @@ group that owns the serial port (usually `dialout`, or `uucp` on Arch), then
 log out and back in.
 
 **To report a problem**, open the page as
-[vargasdevelopment.github.io/newt/?debug](https://vargasdevelopment.github.io/newt/?debug).
+[readnewt.com/install/?debug](https://readnewt.com/install/?debug).
 It adds a **Save debug log** button. Put the error message in your issue
 and keep the log in case we ask for it. Don't post the log publicly: it
 holds your X3's hardware address.
