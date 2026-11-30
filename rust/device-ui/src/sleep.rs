@@ -402,6 +402,7 @@ fn landscape_title(ink: &mut Ink<'_, '_>, home: &HomeData<'_>, column: i32, bott
 }
 #[inline]
 pub fn render_sleep_extras(
+    info: &DeviceInfo<'_>,
     e: &SleepExtras,
     home: &HomeData<'_>,
     frame: Option<&mut Frame>,
@@ -412,9 +413,10 @@ pub fn render_sleep_extras(
     if !valid_geometry(g) || !sleep_extras_shown(e) {
         return;
     }
-    paint_sleep_extras(e, home, frame, g, selector);
+    paint_sleep_extras(info, e, home, frame, g, selector);
 }
 fn paint_sleep_extras(
+    info: &DeviceInfo<'_>,
     e: &SleepExtras,
     home: &HomeData<'_>,
     frame: &mut Frame,
@@ -436,6 +438,11 @@ fn paint_sleep_extras(
     };
     if let Some(m) = m {
         mark(&mut c, left, top, m, selector);
+    }
+    // The save warning's band crosses where the slips stand, and it matters
+    // more, so the slips wait for a sleep without it.
+    if info.storage().is_some() {
+        return;
     }
     let mut ink = Ink {
         c: &mut c,

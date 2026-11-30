@@ -86,10 +86,10 @@ fn off_extras_leave_every_byte_untouched_and_invalid_geometry_is_rejected() {
     let mut frame = [0xa5; FRAME_BYTES];
     let home = HomeData::default();
     let e = SleepExtras::default();
-    render_sleep_extras(&e, &home, Some(&mut frame), portrait(), false);
+    render_sleep_extras(&DeviceInfo::default(), &e, &home, Some(&mut frame), portrait(), false);
     assert!(frame.iter().all(|v| *v == 0xa5));
     assert!(!sleep_inverted(&e));
-    render_sleep_extras(&e, &home, None, portrait(), true);
+    render_sleep_extras(&DeviceInfo::default(), &e, &home, None, portrait(), true);
     let mut bad = portrait();
     bad.width = 0;
     render_sleep_ui(&DeviceInfo::default(), Some(&mut frame), bad, false);
@@ -104,8 +104,8 @@ fn dots_have_independent_pixel_expectations_and_selector_complements() {
     };
     let mut dark = [0; FRAME_BYTES];
     let mut light = [255; FRAME_BYTES];
-    render_sleep_extras(&e, &HomeData::default(), Some(&mut dark), portrait(), false);
-    render_sleep_extras(&e, &HomeData::default(), Some(&mut light), portrait(), true);
+    render_sleep_extras(&DeviceInfo::default(), &e, &HomeData::default(), Some(&mut dark), portrait(), false);
+    render_sleep_extras(&DeviceInfo::default(), &e, &HomeData::default(), Some(&mut light), portrait(), true);
     for (a, b) in dark.iter().zip(light) {
         assert_eq!(*a, !b);
     }
@@ -390,7 +390,7 @@ fn sleep_panels_keep_clear_of_the_stamp_its_stop_and_the_marks() {
             }
             for habit in habits {
                 let e = SleepExtras { habit, ..Default::default() };
-                keep(painted(|f| render_sleep_extras(&e, &HomeData::default(), Some(f), g, selector)));
+                keep(painted(|f| render_sleep_extras(&DeviceInfo::default(), &e, &HomeData::default(), Some(f), g, selector)));
             }
             // Grow what is kept by CLEAR px in every direction.
             let at = |x: i32, y: i32| (y * w + x) as usize;
@@ -412,9 +412,38 @@ fn sleep_panels_keep_clear_of_the_stamp_its_stop_and_the_marks() {
                 for (week, days, streak) in [(false, 0, 0), (true, 0b101_1011, 0), (true, 127, 12)] {
                     let e = SleepExtras { progress: title.is_some(), week, days, streak, habit: ReadingHabit::None };
                     let home = HomeData { book_title: title, chapter_title: chapter, percent: 42, reading_available: true, ..HomeData::default() };
-                    let panels = painted(|f| render_sleep_extras(&e, &home, Some(f), g, selector));
+                    let panels = painted(|f| render_sleep_extras(&DeviceInfo::default(), &e, &home, Some(f), g, selector));
                     let hit = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).find(|&(x, y)| panels[at(x, y)] && near[at(x, y)]);
                     assert_eq!(hit, None, "{orientation:?} selector {selector} title {} week {week} streak {streak}", title.is_some());
+                }
+            }
+        }
+    }
+}
+
+/// The save warning survives every option: the firmware's order, the screen
+/// then its extras, leaves the warning's band as it is without extras.
+#[test]
+fn sleep_extras_never_cover_the_save_warning() {
+    let (long, short, chapter) = sleep_titles();
+    let info = DeviceInfo::default().with_storage_notice(Some(newt_core::save_notice::READING_SAVE_UNCONFIRMED.to_bytes_with_nul()), true);
+    for orientation in [Orientation::Portrait, Orientation::LandscapeCw, Orientation::LandscapeCcw] {
+        let g = geometry(ViewSettings { orientation, ..Default::default() });
+        let (stride, h) = (usize::from(g.width) / 8, usize::from(g.height));
+        let band = (h - 150) * stride..(h - 55) * stride;
+        for selector in [false, true] {
+            let mut plain = [0; FRAME_BYTES];
+            render_sleep_ui(&info, Some(&mut plain), g, selector);
+            let mut bare = [0; FRAME_BYTES];
+            render_sleep_ui(&DeviceInfo::default(), Some(&mut bare), g, selector);
+            assert_ne!(plain[band.clone()], bare[band.clone()], "the warning is drawn");
+            for title in [long, short] {
+                for (days, streak) in [(0b101_1011, 0), (127, 12)] {
+                    let e = SleepExtras { progress: true, week: true, days, streak, habit: ReadingHabit::Night };
+                    let home = HomeData { book_title: Some(title), chapter_title: chapter, percent: 42, reading_available: true, ..HomeData::default() };
+                    let mut frame = plain;
+                    render_sleep_extras(&info, &e, &home, Some(&mut frame), g, selector);
+                    assert_eq!(frame[band.clone()], plain[band.clone()], "{orientation:?} selector {selector} streak {streak}");
                 }
             }
         }
@@ -438,7 +467,7 @@ fn landscape_slips_stand_level_on_one_line() {
                     // No chapter and no percent leaves the title without its progress line.
                     let chapter = if percent < 0 { [0; 96] } else { chapter };
                     let home = HomeData { book_title: Some(title), chapter_title: chapter, percent, reading_available: true, ..HomeData::default() };
-                    let panels = painted(|f| render_sleep_extras(&e, &home, Some(f), g, false));
+                    let panels = painted(|f| render_sleep_extras(&DeviceInfo::default(), &e, &home, Some(f), g, false));
                     // Rows each side of the stamp's 304 columns: (top, bottom).
                     let rows = |columns: core::ops::Range<i32>| {
                         let ys: Vec<i32> = (0..i32::from(g.height))
