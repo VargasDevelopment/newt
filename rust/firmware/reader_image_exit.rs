@@ -221,7 +221,6 @@ fn strict_exit_matches(
     budget: &ExitBudget,
     yield_now: &dyn Fn(),
 ) -> bool {
-    use newt_core::zip_window::source::BookSource;
     use newt_native_storage::{sd_source::SdSourceState, source_file::FileBookSource};
 
     let mut path = [0; b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES];
@@ -234,12 +233,11 @@ fn strict_exit_matches(
     if budget.expired() || !file.open(path) { return false; }
     let mut source = FileBookSource::new(Some(budget));
     let mut digest = [0; 32];
-    let matches = source.bind(&mut file) && {
-        let raw: &mut dyn BookSource = &mut source;
-        // SAFETY: this runs on the UI task under the live Home SDK, and
-        // the cadence callback yields time without reentering the source.
-        unsafe { crate::reader_hash::hash_source(raw, &mut digest, &mut || yield_now(), None) }
-    } && digest == *selection.digest();
+    // SAFETY: this runs on the UI task under the live Home SDK, and the
+    // cadence callback only yields time without reentering the source.
+    let matches = source.bind(&mut file)
+        && unsafe { crate::reader_hash::hash_source(&mut source, &mut digest, &mut || yield_now(), None) }
+        && digest == *selection.digest();
     source.release();
     file.release_checked() && matches && !budget.expired()
 }
