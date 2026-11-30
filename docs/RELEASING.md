@@ -612,8 +612,7 @@ again.
   commit, build ID and image SHA-256, so anyone can rebuild and compare.
 - **What stays manual.** Preparing a release, the bench install check and its
   receipt, publishing (`release_publish.py --publish`) and Pages settings. CI's only writes are the release tag, the
-  nightly tag and its pre-release, and the Pages deployment. CI never
-  publishes a release, and neither releases nor nightlies need a secret,
+  nightly tag and its pre-release, and the Pages deployment; after a release
+  it also starts readnewt.com's build. CI never publishes a release, and neither releases nor nightlies need a secret,
   token or credential: CI uses the job's own short-lived token. The one stored
-  secret starts readnewt.com's rebuild after a release
-  ([Install page](#install-page)).
+  secret only starts that build ([Install page](#install-page)).

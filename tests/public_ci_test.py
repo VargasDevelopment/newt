@@ -669,8 +669,10 @@ class ReadnewtWorkflow(unittest.TestCase):
         self.assertEqual(self.workflow['permissions'], {})
         self.assertNotIn('permissions', self.job)
         self.assertFalse([step for step in self.job['steps'] if 'uses' in step])
-        self.assertEqual([step['name'] for step in self.job['steps'] if 'secrets.' in json.dumps(step)],
-                         ["Start the site's build"])
+        # The only reference anywhere in the workflow, job and workflow env included.
+        self.assertEqual(json.dumps(self.workflow).count('secrets.'), 1)
+        start = next(step for step in self.job['steps'] if step['name'] == "Start the site's build")
+        self.assertEqual(start['env'], {'HOOK': '${{ secrets.READNEWT_DEPLOY_HOOK }}'})
 
     def test_a_failed_rebuild_fails_the_job(self):
         for each in (self.job, *self.job['steps']):

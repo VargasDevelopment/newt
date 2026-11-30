@@ -3,10 +3,11 @@ name: readnewt.com
 # readnewt.com serves the install page with its own copy of the latest
 # release's newt.bin, newt.manifest and NOTICES.txt, which its build fetches and
 # checks. Each published release starts that build; this job then passes only
-# when the live site offers the release, so a failed rebuild fails here. Until
-# then the site keeps offering the previous release. A manual run rebuilds the
-# site from the latest release. It runs only in the public repository
-# (docs/RELEASING.md, "Install page").
+# when the live site offers the release, so a rebuild that fails after a new
+# release fails here. Until then the site keeps offering the previous release.
+# A manual run rebuilds the site from the latest release; when the site already
+# offers it, passing shows only that the build was asked for. It runs only in
+# the public repository (docs/RELEASING.md, "Install page").
 on:
   release:
     types: [released]
