@@ -91,27 +91,31 @@ class ReadmeStop(unittest.TestCase):
             with self.subTest(path.name):
                 header, rgba = install.decoded(path.read_bytes())
                 width = int.from_bytes(header[:4], 'big')
-                self.assertEqual((width, int.from_bytes(header[4:8], 'big')), (cut_w + 2 * pad, cut_h))
+                self.assertEqual((width, int.from_bytes(header[4:8], 'big')), (cut_w + pad, cut_h))
                 weight = cx = cy = 0
+                shown = set()
                 for y in range(cut_h):
                     row = rgba[y * (4 * width + 1) + 1:(y + 1) * (4 * width + 1)]
                     cut = rgb[y * (3 * cut_w + 1) + 1:(y + 1) * (3 * cut_w + 1)]
                     for x in range(width):
                         pixel, alpha = tuple(row[4 * x:4 * x + 3]), row[4 * x + 3]
-                        if pad <= x < pad + cut_w:
-                            r, g, b = cut[3 * (x - pad):3 * (x - pad) + 3]
+                        if alpha >= 64:
+                            shown.add(x)
+                        if x < cut_w:
+                            r, g, b = cut[3 * x:3 * x + 3]
                             self.assertEqual((pixel, alpha), (ink, 255 - (r + g + b + 1) // 3))
                         elif alpha:
-                            self.assertGreaterEqual(x, pad + cut_w)
                             self.assertEqual(pixel, colour)
                             weight, cx, cy = weight + alpha, cx + alpha * (x + 0.5), cy + alpha * (y + 0.5)
-                self.assertAlmostEqual(cx / weight - pad, float(backdrop.STOP_CENTRE[0]), delta=0.01)
+                # What is seen, letters and stop, centres in the image.
+                self.assertLessEqual(abs(min(shown) + max(shown) - (width - 1)), 1)
+                self.assertAlmostEqual(cx / weight, float(backdrop.STOP_CENTRE[0]), delta=0.01)
                 self.assertAlmostEqual(cy / weight, float(backdrop.STOP_CENTRE[1]), delta=0.01)
                 self.assertAlmostEqual(2 * (weight / 255 / 3.141592653589793) ** 0.5,
                                        float(backdrop.STOP_DIAMETER), delta=0.05)
 
     def test_the_docs_show_the_letters_at_their_old_size(self):
-        width = 628 + 2 * install.PAD
+        width = 628 + install.PAD
         for doc in ('README.md', 'docs/INSTALL.md'):
             with self.subTest(doc):
                 shown = re.search(r'<img src="[^"]*newt-wordmark-light\.png"[^>]*width="(\d+)"',

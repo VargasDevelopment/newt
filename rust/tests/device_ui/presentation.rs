@@ -223,7 +223,7 @@ fn the_newt_dresses_for_each_holiday_on_its_dates_only() {
     });
     assert_eq!(
         (changed, fnv),
-        (6049, 0x47f1_1b54_6c43_beef),
+        (6049, 0xc40e_8c5a_1871_d497),
         "the Thanksgiving outfit differs from the reviewed art"
     );
 }
@@ -257,11 +257,35 @@ fn holiday_outfits_are_off_by_default_and_gate_each_holiday_independently() {
     }
 }
 
+/// The stamp's rows below the mascot hold the word, drawn this far left of the
+/// bitmap's columns: the letters and the full stop centre together.
+const WORD_LEFT: i32 = 16;
+const WORD_TOP: i32 = 308;
+
+/// The centring is of what is seen, the full stop included, not of the bitmap.
+#[test]
+fn the_mascot_and_the_whole_word_centre_on_the_screen() {
+    let landscape = geometry(ViewSettings { orientation: Orientation::LandscapeCw, ..Default::default() });
+    for g in [portrait(), landscape] {
+        let (w, h) = (i32::from(g.width), i32::from(g.height));
+        let top = (h - 416) / 2;
+        let mut frame = [0; FRAME_BYTES];
+        render_sleep_ui(&DeviceInfo::default(), Some(&mut frame), g, false);
+        let ink = |x: i32, y: i32| frame[((y * w + x) / 8) as usize] & (0x80 >> ((y * w + x) % 8)) != 0;
+        for (name, rows) in [("mascot", 0..WORD_TOP), ("word", WORD_TOP..416)] {
+            let seen: Vec<i32> = (0..w).filter(|&x| rows.clone().any(|y| ink(x, top + y))).collect();
+            // Both are an odd number of columns wide: half a pixel off at most.
+            assert!((seen[0] + seen[seen.len() - 1] - (w - 1)).abs() <= 1, "{name} in {w}x{h}: {seen:?}");
+        }
+    }
+}
+
 /// The wordmark's full stop on Sleep and Quick Start's stamp. The master
 /// circle is centred at (661.6, 159.45), 47.1 across, in the wordmark crop;
-/// the stamp's letters fit the crop's at scale 0.4746, offset (2.85, 312.04).
+/// the stamp's letters fit the crop's at scale 0.4746, offset (2.85, 312.04),
+/// drawn WORD_LEFT.
 fn stamp_stop() -> (f64, f64, f64) {
-    let (scale, left, top) = (0.4746, 2.85, 312.04);
+    let (scale, left, top) = (0.4746, 2.85 - f64::from(WORD_LEFT), 312.04);
     (left + 661.6 * scale, top + 159.45 * scale, 47.1 * scale)
 }
 
@@ -273,8 +297,8 @@ fn the_stamp_wordmark_ends_in_a_full_stop_with_the_letters_halo() {
         let (w, h) = (i32::from(g.width), i32::from(g.height));
         let (left, top) = ((w - 304) / 2, (h - 416) / 2);
         for selector in [false, true] {
-            // On paper the stop is the only ink right of the 304 stamp
-            // columns; on ink its halo shows as paper. The selector inverts both.
+            // On paper the stop is the only ink right of the letters and their
+            // halo; on ink its halo shows as paper. The selector inverts both.
             let draw = |background_ink: bool| {
                 let mut frame = [if background_ink != selector { 255 } else { 0 }; FRAME_BYTES];
                 draw_brand_stamp(&mut UiCanvas::new(Some(&mut frame), w, h), left, top, selector);
@@ -282,8 +306,8 @@ fn the_stamp_wordmark_ends_in_a_full_stop_with_the_letters_halo() {
             };
             let (ink, on_ink) = (draw(false), draw(true));
             let dot: Vec<(i32, i32)> = (top..top + 416)
-                .flat_map(|y| (left + 304..w).map(move |x| (x, y)))
-                .filter(|&(x, y)| ink(x, y))
+                .flat_map(|y| (left + 300 - WORD_LEFT..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| y >= top + WORD_TOP && ink(x, y))
                 .collect();
             assert!(dot.iter().all(|&(x, y)| on_ink(x, y)));
             let n = dot.len() as f64;
@@ -337,13 +361,20 @@ fn the_full_stop_leaves_the_letters_and_mascot_and_clears_hats_and_text() {
             assert_eq!(area(&render(hat)), area(&plain), "{hat:?} in {w}x{h}");
         }
         if w < h {
-            // Everything outside the stop is the reviewed frame from before it.
+            // Everything outside the stop is the reviewed frame from before it,
+            // once the word moves back to the bitmap's columns.
             let mut rest = plain;
-            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| stop(x, y)) {
+            let row = (w / 8) as usize;
+            let top = (h - 416) / 2;
+            for y in (top + WORD_TOP..top + 416).map(|y| y as usize * row) {
+                rest.copy_within(y..y + row - 2, y + (WORD_LEFT / 8) as usize);
+                rest[y..y + 2].fill(0);
+            }
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| stop(x - WORD_LEFT, y)) {
                 rest[((y * w + x) / 8) as usize] &= !(0x80 >> ((y * w + x) % 8));
             }
             let fnv = rest.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-            // The frame before the stop, with the same disc cleared.
+            // The frame before the stop, with the stop's disc cleared.
             assert_eq!(fnv, 0x3352_8eca_ee65_c284, "letters, mascot and text are unchanged");
         }
     }
@@ -362,7 +393,7 @@ fn sleep_titles() -> (&'static [u8], &'static [u8], [u8; 96]) {
     let mut chapter = [0u8; 96];
     chapter[..18].copy_from_slice(b"Chapter 3: Orchard");
     (b"A very long title about the quiet orchard and the letters we carried home from the shore\0",
-     b"The Small Lantern\0", chapter)
+     b"The Lantern\0", chapter)
 }
 
 /// The class behind the half-covered stop: no sleep panel (title, week,
@@ -395,7 +426,7 @@ fn sleep_panels_keep_clear_of_the_stamp_its_stop_and_the_marks() {
             // Grow what is kept by CLEAR px in every direction.
             let at = |x: i32, y: i32| (y * w + x) as usize;
             let (left, top) = ((w - 304) / 2, (h - 416) / 2);
-            assert!(kept[at(left + 317, top + 388)] && !kept[at(w / 2, 20)], "the stop is kept, the backdrop is not");
+            assert!(kept[at(left + 317 - WORD_LEFT, top + 388)] && !kept[at(w / 2, 20)], "the stop is kept, the backdrop is not");
             let mut rows = kept.clone();
             for y in 0..h {
                 for x in 0..w {

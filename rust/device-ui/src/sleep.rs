@@ -453,10 +453,10 @@ fn paint_sleep_extras(
         return;
     }
     // The title and week slips stand level on one line 8 px above the full
-    // stop's halo, which keeps the right of the wordmark its own. Each is
+    // stop's halo, in mirrored columns that clear the wordmark. Each is
     // whole 28 px lines plus 18 px of padding, so side by side their tops
     // are level or whole lines apart, never nearly level.
-    let column = left - 28;
+    let column = left - 44;
     let line = top + brand::STOP_TOP - 8;
     if e.progress {
         landscape_title(&mut ink, home, column, line);
@@ -466,7 +466,7 @@ fn paint_sleep_extras(
         let counted = count(e, &mut n);
         let sw = 204;
         let sh = if counted { 2 * 28 } else { 28 } + 18;
-        let x = left + 312 + (column - sw) / 2;
+        let x = left + 328 + (column - sw) / 2;
         let y = line - sh;
         ink.slip(x, y, sw, sh);
         ink.dots(e.days, x + 16, y + 11);

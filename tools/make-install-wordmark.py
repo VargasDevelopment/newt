@@ -36,9 +36,10 @@ OUTPUT = ROOT / 'installer/src/newt-wordmark.png'
 # README theme images: path -> (ink colour, full stop colour).
 THEMED = {ROOT / 'docs/newt-wordmark-light.png': ((0, 0, 0), (0x80, 0x63, 0xa6)),        # Wild Iris
           ROOT / 'docs/newt-wordmark-dark.png': ((255, 255, 255), (0xb3, 0xa0, 0xcf))}  # Wisteria
-# Columns added on each side of the crop; README and docs/INSTALL.md show the
-# images at half width, (628 + 2 * PAD) / 2, so the letters keep their size.
-PAD = 64
+# Columns added right of the crop for the full stop: with them the letters and
+# the stop together centre in the image. README and docs/INSTALL.md show the
+# images at half width, (628 + PAD) / 2, so the letters keep their size.
+PAD = 66
 SOURCE_W = 1024
 
 
@@ -67,7 +68,7 @@ def stop_alpha():
         if (value * unit).denominator != 1:
             raise ValueError('The full stop needs a finer unit')
         return int(value * unit)
-    cx, cy = exact(backdrop.STOP_CENTRE[0] + PAD), exact(backdrop.STOP_CENTRE[1])
+    cx, cy = exact(backdrop.STOP_CENTRE[0]), exact(backdrop.STOP_CENTRE[1])
     r = exact(backdrop.STOP_DIAMETER / 2)
     alpha = {}
     for y in range((cy - r) // unit, (cy + r) // unit + 1):
@@ -81,16 +82,16 @@ def stop_alpha():
 
 
 def themed(width, scanlines, ink, stop):
-    """RGBA scanlines PAD wider each side: `ink` with alpha from each RGB pixel's
+    """RGBA scanlines PAD wider: `ink` with alpha from each RGB pixel's
     ink coverage, and the full stop in `stop`."""
     dot, blank = stop_alpha(), bytes(ink) + b'\0'
     rows = []
     for y, start in enumerate(range(0, len(scanlines), width * 3 + 1)):
         rgb = scanlines[start + 1:start + 1 + width * 3]
-        row = bytearray(b'\0') + blank * PAD
+        row = bytearray(b'\0')
         for i in range(0, len(rgb), 3):
             row += bytes(ink) + bytes((255 - (rgb[i] + rgb[i + 1] + rgb[i + 2] + 1) // 3,))
-        for x in range(PAD + width, 2 * PAD + width):
+        for x in range(width, width + PAD):
             row += bytes(stop) + bytes((dot[x, y],)) if (x, y) in dot else blank
         rows.append(bytes(row))
     return b''.join(rows)
@@ -129,7 +130,7 @@ def main():
     args = parser.parse_args()
     width, height, scanlines = crop()
     images = {OUTPUT: (ihdr(width, height, 2), scanlines)}
-    images.update({path: (ihdr(width + 2 * PAD, height, 6), themed(width, scanlines, *colours))
+    images.update({path: (ihdr(width + PAD, height, 6), themed(width, scanlines, *colours))
                    for path, colours in THEMED.items()})
     failed = False
     for path, expected in images.items():

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/newt-wordmark-dark.png">
-    <img src="docs/newt-wordmark-light.png" alt="Newt" width="378">
+    <img src="docs/newt-wordmark-light.png" alt="Newt" width="347">
   </picture>
 </p>
 
