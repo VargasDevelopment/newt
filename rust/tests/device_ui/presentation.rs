@@ -348,3 +348,110 @@ fn the_full_stop_leaves_the_letters_and_mascot_and_clears_hats_and_text() {
         }
     }
 }
+
+/// The pixels `draw` paints: those that come out the same over paper and over ink.
+fn painted(draw: impl Fn(&mut [u8; FRAME_BYTES])) -> Vec<bool> {
+    let (mut paper, mut ink) = ([0; FRAME_BYTES], [255; FRAME_BYTES]);
+    draw(&mut paper);
+    draw(&mut ink);
+    (0..FRAME_BYTES * 8).map(|i| (paper[i / 8] ^ ink[i / 8]) & (0x80 >> (i % 8)) == 0).collect()
+}
+
+/// A title that folds to two rows, a one-row title, and a chapter.
+fn sleep_titles() -> (&'static [u8], &'static [u8], [u8; 96]) {
+    let mut chapter = [0u8; 96];
+    chapter[..18].copy_from_slice(b"Chapter 3: Orchard");
+    (b"A very long title about the quiet orchard and the letters we carried home from the shore\0",
+     b"The Small Lantern\0", chapter)
+}
+
+/// The class behind the half-covered stop: no sleep panel (title, week,
+/// streak line) may paint over the stamp's letters and mascot, the full stop
+/// and its halo, a holiday hat, a habit mark or "Power to wake", or come
+/// within CLEAR px of them, in either orientation and with every option.
+/// Night only inverts the finished frame and the selector only the tones,
+/// so neither moves a pixel; both selectors are still checked.
+#[test]
+fn sleep_panels_keep_clear_of_the_stamp_its_stop_and_the_marks() {
+    const CLEAR: i32 = 6;
+    let (long, short, chapter) = sleep_titles();
+    let habits = [ReadingHabit::Morning, ReadingHabit::Afternoon, ReadingHabit::Evening, ReadingHabit::Night];
+    let hats = [HolidayHat::None, HolidayHat::Witch, HolidayHat::Thanksgiving, HolidayHat::Christmas];
+    for orientation in [Orientation::Portrait, Orientation::LandscapeCw, Orientation::LandscapeCcw] {
+        let g = geometry(ViewSettings { orientation, ..Default::default() });
+        let (w, h) = (i32::from(g.width), i32::from(g.height));
+        for selector in [false, true] {
+            let mut kept = vec![false; FRAME_BYTES * 8];
+            let mut keep = |set: Vec<bool>| kept.iter_mut().zip(set).for_each(|(k, p)| *k |= p);
+            for hat in hats {
+                let mut info = DeviceInfo::default();
+                info.hat = hat;
+                keep(painted(|f| render_sleep_ui(&info, Some(f), g, selector)));
+            }
+            for habit in habits {
+                let e = SleepExtras { habit, ..Default::default() };
+                keep(painted(|f| render_sleep_extras(&e, &HomeData::default(), Some(f), g, selector)));
+            }
+            // Grow what is kept by CLEAR px in every direction.
+            let at = |x: i32, y: i32| (y * w + x) as usize;
+            let (left, top) = ((w - 304) / 2, (h - 416) / 2);
+            assert!(kept[at(left + 317, top + 388)] && !kept[at(w / 2, 20)], "the stop is kept, the backdrop is not");
+            let mut rows = kept.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    rows[at(x, y)] = (x - CLEAR..=x + CLEAR).any(|nx| (0..w).contains(&nx) && kept[at(nx, y)]);
+                }
+            }
+            let mut near = rows.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    near[at(x, y)] = (y - CLEAR..=y + CLEAR).any(|ny| (0..h).contains(&ny) && rows[at(x, ny)]);
+                }
+            }
+            for title in [Some(long), Some(short), None] {
+                for (week, days, streak) in [(false, 0, 0), (true, 0b101_1011, 0), (true, 127, 12)] {
+                    let e = SleepExtras { progress: title.is_some(), week, days, streak, habit: ReadingHabit::None };
+                    let home = HomeData { book_title: title, chapter_title: chapter, percent: 42, reading_available: true, ..HomeData::default() };
+                    let panels = painted(|f| render_sleep_extras(&e, &home, Some(f), g, selector));
+                    let hit = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).find(|&(x, y)| panels[at(x, y)] && near[at(x, y)]);
+                    assert_eq!(hit, None, "{orientation:?} selector {selector} title {} week {week} streak {streak}", title.is_some());
+                }
+            }
+        }
+    }
+}
+
+/// Landscape's title and week slips stand on one line 8 px above the stop's
+/// halo (y 422 at 792x528), and their tops are level or whole 28 px lines
+/// apart, so they never sit nearly level. Every title length, with and
+/// without its progress line, against the week with and without the streak.
+#[test]
+fn landscape_slips_stand_level_on_one_line() {
+    let (long, short, chapter) = sleep_titles();
+    for orientation in [Orientation::LandscapeCw, Orientation::LandscapeCcw] {
+        let g = geometry(ViewSettings { orientation, ..Default::default() });
+        let w = i32::from(g.width);
+        for title in [long, short] {
+            for percent in [42, -1] {
+                for (days, streak) in [(0b101_1011, 0), (127, 12)] {
+                    let e = SleepExtras { progress: true, week: true, days, streak, habit: ReadingHabit::None };
+                    // No chapter and no percent leaves the title without its progress line.
+                    let chapter = if percent < 0 { [0; 96] } else { chapter };
+                    let home = HomeData { book_title: Some(title), chapter_title: chapter, percent, reading_available: true, ..HomeData::default() };
+                    let panels = painted(|f| render_sleep_extras(&e, &home, Some(f), g, false));
+                    // Rows each side of the stamp's 304 columns: (top, bottom).
+                    let rows = |columns: core::ops::Range<i32>| {
+                        let ys: Vec<i32> = (0..i32::from(g.height))
+                            .filter(|&y| columns.clone().any(|x| panels[(y * w + x) as usize]))
+                            .collect();
+                        (ys[0], ys[ys.len() - 1])
+                    };
+                    let ((lt, lb), (rt, rb)) = (rows(0..(w - 304) / 2), rows((w + 304) / 2..w));
+                    let case = format!("{orientation:?} {} rows {percent}% streak {streak}", if title == long { 2 } else { 1 });
+                    assert_eq!((lb, rb), (421, 421), "{case}");
+                    assert_eq!((lt - rt) % 28, 0, "{case}: tops {lt} and {rt}");
+                }
+            }
+        }
+    }
+}
