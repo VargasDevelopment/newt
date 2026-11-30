@@ -12,6 +12,7 @@ pub use newt_core::producer_visit::MissingProbe;
 #[path = "port_state.rs"]
 mod state;
 pub use state::{FilePortState, LoanError, CloseOutcome};
+use state::IndexRead;
 
 /// Short exclusive loan. It owns no descriptor/name allocation and has no Drop.
 /// The backend must be the same native source domain that owns the live fd.
@@ -75,6 +76,14 @@ impl<S: Native> Operation<'_, '_, S> {
             p.record_failure();
         }
     }
+    fn producer_io_failure(&mut self) {
+        if let Some(p) = self.producer {
+            p.record_io_failure();
+        }
+    }
+    pub fn promoted(&self) -> bool {
+        self.port.state.promoted
+    }
     fn settle(&mut self, ok: bool) -> bool {
         if !ok {
             self.producer_failure()
@@ -105,7 +114,7 @@ impl<S: Native> Operation<'_, '_, S> {
         self.boundary();
         let r = self.port.native.close(fd);
         if r.is_err() {
-            self.producer_failure()
+            self.producer_io_failure()
         }
         r
     }
@@ -153,6 +162,11 @@ impl<S: Native> Operation<'_, '_, S> {
         self.port.state.generation = self.port.state.generation.wrapping_add(1);
         let fd = self.port.state.fd.take();
         let temporary = self.port.state.owns.then(|| self.port.state.path);
+        if self.port.state.owns && newt_core::book_index::FileName::parse(self.suffix().as_bytes()).is_some() {
+            self.port.state.path.truncate(self.port.state.final_bytes-3);
+            // Cannot fail: it rewrites the three bytes just truncated.
+            let _ = self.port.state.path.write_str("IDX");
+        }
         self.port.state.token = 0;
         self.port.state.owns = false;
         self.port.state.writing = false;
@@ -170,7 +184,7 @@ impl<S: Native> Operation<'_, '_, S> {
             self.boundary();
             let ok = self.port.native.unlink(&path).is_ok();
             if !ok {
-                self.producer_failure();
+                self.producer_io_failure();
                 self.port.state.failed = true
             }
         }
@@ -193,13 +207,14 @@ impl<S: Native> Operation<'_, '_, S> {
             || self.port.state.owns
             || self.port.state.token != 0
             || !self.allowed()
+            || (directory.unwrap_or(self.port.directory)=="Index" && !newt_core::book_index::FileName::parse(suffix.as_bytes())
+                .is_some_and(|name|name.kind()==newt_core::book_index::FileKind::Index))
             || suffix.is_empty()
             || suffix.len() > 127
-            || suffix.contains("..")
+            || suffix.as_bytes().windows(2).any(|pair| pair == b"..")
             || suffix.ends_with(".bak")
-            || !suffix
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'.')
+            || (!newt_core::book_index::FileName::parse(suffix.as_bytes()).is_some()
+                && !suffix.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'.'))
         {
             return false;
         }
@@ -216,26 +231,32 @@ impl<S: Native> Operation<'_, '_, S> {
         true
     }
     pub fn same_name(&self, name: &str) -> bool {
+        if self.port.state.owns {
+            if let Some(current)=newt_core::book_index::FileName::parse(self.suffix().as_bytes()) {
+                return current.with_kind(newt_core::book_index::FileKind::Index).as_str()==name;
+            }
+        }
         self.suffix() == name
     }
     pub fn suffix(&self) -> &str {
         &self.port.state.path[self.port.state.final_bytes - self.port.state.suffix_bytes..self.port.state.final_bytes]
     }
-    // Exact native pageRead discriminator; namespace membership is separately
+    // Native pageRead discriminator, widened to every block-envelope file
+    // (pages and book indexes); page namespace membership is separately
     // checked by the existing canonical helper in belongs_to_page_namespace.
-    fn page_read(&self) -> bool {
+    fn envelope_read(&self) -> bool {
         self.port.state.fd.is_some()
             && !self.port.state.writing
-            && self.suffix().len() == 69
-            && self.suffix().ends_with(".fibp")
+            && newt_core::cache_names::namespace::envelope_kind(self.suffix().as_bytes()).is_some()
     }
     pub fn belongs_to_page_namespace(&self) -> bool {
         use newt_core::cache_names::namespace::{Kind as NameKind, PageName};
         PageName::parse(self.canonical().rsplit('/').next().map(str::as_bytes)).kind
             == NameKind::Page
     }
+    /// The displayed page only; an open book index is pinned by its own census.
     pub fn pinned_page(&self) -> Option<&str> {
-        self.page_read()
+        (self.envelope_read() && self.suffix().ends_with(".fibp"))
             .then(|| self.port.state.path[..self.port.state.final_bytes].rsplit('/').next())
             .flatten()
     }
@@ -252,6 +273,8 @@ impl<S: Native> Operation<'_, '_, S> {
             self.port.state.invalid = true;
             return false;
         }
+        // FAT fstat has no directory-entry time. Freshness must use the
+        // path timestamp here, as it does in stable().
         let Ok(p) = self.io(|s| s.stat(path, false)) else {
             return self.settle(false);
         };
@@ -275,10 +298,7 @@ impl<S: Native> Operation<'_, '_, S> {
         let path = self.port.state.path;
         let mut opened = self.io(|s| s.open(&path, Open::ReadNonblock));
         if opened == Err(Error::Missing) && self.canonical().len() + 4 < 256 {
-            let mut backup = self.canonical();
-            if backup.write_str(".bak").is_err() {
-                return self.fail();
-            }
+            let Some(backup)=self.backup_name() else {return self.fail();};
             let mut names = Vec::new();
             if names.try_reserve_exact(1).is_err() {
                 return self.fail();
@@ -348,6 +368,7 @@ impl<S: Native> Operation<'_, '_, S> {
         true
     }
     pub fn begin(&mut self, bytes: u32, fixed: bool) -> bool {
+        self.port.state.promoted = false;
         if self.port.state.fd.is_some() || self.port.state.owns || self.canonical().is_empty() {
             return false;
         }
@@ -358,13 +379,21 @@ impl<S: Native> Operation<'_, '_, S> {
             return false;
         }
         for _ in 0..32 {
-            let nonce = self.port.native.next_nonce();
             self.port.state.path.truncate(self.port.state.final_bytes);
-            if write!(self.port.state.path, ".{nonce:08x}.tmp").is_err() {
+            let short=newt_core::book_index::FileName::parse(self.suffix().as_bytes());
+            let named=if short.is_some() {
+                self.port.state.path.truncate(self.port.state.path.len()-3);
+                self.port.state.path.write_str("TMP").is_ok()
+            } else {
+                let nonce=self.port.native.next_nonce();
+                write!(self.port.state.path,".{nonce:08x}.tmp").is_ok()
+            };
+            if !named {
                 self.port.state.path.truncate(self.port.state.final_bytes);
                 return false;
             }
             let path = self.port.state.path;
+            if short.is_some() && !matches!(self.io(|s|s.unlink(&path)),Ok(())|Err(Error::Missing)) {return false;}
             match self.io(|s| s.open(&path, Open::CreateExclusive)) {
                 Ok(fd) => {
                     self.port.state.fd = Some(fd);
@@ -470,7 +499,7 @@ impl<S: Native> Operation<'_, '_, S> {
     }
     fn finish_path_check(&mut self) -> bool {
         let fresh = self.read_freshness(self.port.state.generation);
-        if fresh == Freshness::PathFailed && self.page_read() && self.allowed() {
+        if fresh == Freshness::PathFailed && self.envelope_read() && self.allowed() {
             self.release();
         }
         fresh == Freshness::Fresh
@@ -531,7 +560,7 @@ impl<S: Native> Operation<'_, '_, S> {
     pub fn defer_page_path_check(&mut self) -> bool {
         if self.port.state.immutable_depth == 0
             || self.port.state.defer_depth == 0
-            || !self.page_read()
+            || !self.envelope_read()
             || self.port.state.failed
             || self.port.state.deferred_failed
             || !self.allowed()
@@ -615,9 +644,11 @@ impl<S: Native> Operation<'_, '_, S> {
             }
             let fd = self.port.state.fd.unwrap();
             let seek = self.io(|s| s.seek(fd, offset));
-            if !self.settle(seek == Ok(u64::from(offset)))
-                || (token.is_some() && !self.read_check(lease, token))
-            {
+            if !self.settle(seek == Ok(u64::from(offset))) {
+                self.port.state.index_read.fault();
+                return false;
+            }
+            if token.is_some() && !self.read_check(lease, token) {
                 return false;
             }
             let chunk = if token.is_none() && self.port.state.immutable_depth != 0 && !self.port.state.writing {
@@ -637,14 +668,22 @@ impl<S: Native> Operation<'_, '_, S> {
                 interrupted = 0
             }
             let Ok(got) = r else {
+                self.port.state.index_read.fault();
                 self.producer_failure();
                 return false;
             };
+            if got != want { self.port.state.index_read.fault(); }
             if got == 0 || got > want {
                 self.producer_failure();
                 return false;
             }
-            if !self.port.route.cache_read_live() || !self.read_check(lease, token) {
+            // A late foreground index read can still prove checksum damage.
+            // Look-ahead must stop at the budget boundary so its failure
+            // latches before the producer can invalidate the index.
+            if (!self.port.route.cache_read_live()
+                && !(self.producer.is_none() && self.port.state.index_read == IndexRead::Reading))
+                || !self.read_check(lease, token)
+            {
                 return false;
             }
             offset = offset.wrapping_add(got as u32);
@@ -693,6 +732,40 @@ impl<S: Native> Operation<'_, '_, S> {
         }
         self.stable(lease)
     }
+    /// Index publication owns this cursor until a read-back or a new writer.
+    /// Other stores keep their pinned 1 KiB polling and seek boundaries.
+    pub(crate) fn write_indexed(&mut self, mut offset: u32, mut input: &[u8], append: bool,
+        position: &mut Option<u32>,
+    ) -> bool {
+        let lease = self.port.state.generation;
+        if !self.port.state.writing || !self.stable(lease) { return false; }
+        let mut interrupted = 0;
+        while !input.is_empty() {
+            if !self.stable(lease) { return self.poison(); }
+            let Some(fd) = self.port.state.fd else { return self.poison(); };
+            if *position != Some(offset) && self.io(|native| native.seek(fd, offset)) != Ok(u64::from(offset)) {
+                *position = None;
+                return self.poison();
+            }
+            let want = input.len().min(4096);
+            self.port.state.synced = false;
+            let result = self.io(|native| native.write(fd, &input[..want]));
+            if result == Err(Error::Interrupted) {
+                *position = None;
+                interrupted += 1;
+                if interrupted < 4 { continue; }
+            }
+            if result.is_ok() { interrupted = 0; }
+            let Ok(got) = result else { *position = None; return self.poison(); };
+            if got == 0 || got > want || !self.allowed() { *position = None; return self.poison(); }
+            if append { self.port.state.bytes = self.port.state.bytes.wrapping_add(got as u32); }
+            offset = offset.wrapping_add(got as u32);
+            *position = Some(offset);
+            if !self.stable(lease) { return self.poison(); }
+            input = &input[got..];
+        }
+        self.stable(lease)
+    }
     pub fn sync(&mut self) -> bool {
         if !self.port.state.writing || !self.stable(self.port.state.generation) {
             return self.fail();
@@ -734,11 +807,9 @@ impl<S: Native> Operation<'_, '_, S> {
             return false;
         }
         {
-            let names = self.port.state.names.as_mut().expect("transaction names");
-            names[1] = names[0];
-            if names[1].write_str(".bak").is_err() {
-                return false;
-            }
+            let Some(backup)=self.backup_name() else {return false;};
+            let Some(names)=self.port.state.names.as_mut() else {return false;};
+            names[1]=backup;
         }
         if !matches!(
             self.named_io(|s, _, names| s.stat(&names[0], false)),
@@ -796,6 +867,7 @@ impl<S: Native> Operation<'_, '_, S> {
         true
     }
     pub fn commit(&mut self, maximum: u32, retain: bool) -> bool {
+        self.port.state.promoted = false;
         if !self.port.state.writing || !self.port.state.synced || !self.stable(self.port.state.generation) {
             return self.fail();
         }
@@ -809,6 +881,7 @@ impl<S: Native> Operation<'_, '_, S> {
         if !self.allowed() || !self.promote() {
             return self.fail();
         }
+        self.port.state.promoted = true;
         self.port.state.names = None;
         self.port.state.owns = false;
         self.port.state.writing = false;
@@ -823,6 +896,16 @@ impl<S: Native> Operation<'_, '_, S> {
     }
     pub fn producing(&self) -> bool {
         self.producer.is_some()
+    }
+    #[cfg(feature = "page-turn-trace")]
+    pub(crate) fn trace_micros(&self) -> u32 {
+        self.producer.map_or(0, |p| p.trace_micros())
+    }
+    #[cfg(feature = "page-turn-trace")]
+    pub(crate) fn emit_segment(&self, trace: newt_core::page_turn_trace::SegmentTrace) {
+        if let Some(p) = self.producer {
+            p.emit_segment(trace);
+        }
     }
     pub fn detach_producer(&mut self) {
         self.producer = None;
@@ -872,7 +955,9 @@ impl<S: Native> Operation<'_, '_, S> {
         if self.port.native.close(fd).is_ok() {
             true
         } else {
-            self.poison()
+            self.producer_io_failure();
+            self.port.state.failed = true;
+            false
         }
     }
     pub fn resume_producer_write(&mut self) -> bool {
@@ -893,7 +978,15 @@ impl<S: Native> Operation<'_, '_, S> {
             return self.poison();
         }
         let path = self.port.state.path;
-        self.port.state.fd = self.io(|s| s.open(&path, Open::ReadWriteNonblock)).ok();
+        match self.io(|s| s.open(&path, Open::ReadWriteNonblock)) {
+            Ok(fd) => self.port.state.fd = Some(fd),
+            Err(Error::Cancelled) => return self.poison(),
+            Err(_) => {
+                self.producer_io_failure();
+                self.port.state.failed = true;
+                return false;
+            }
+        }
         if !self.stable(self.port.state.generation) {
             return self.poison();
         }

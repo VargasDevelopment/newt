@@ -119,6 +119,9 @@ pub struct Application<'sdk> {
     pub last_battery_read: u32,
     pub first_screen: FirstScreen,
     pub press: PressState,
+    /// A timed-out reader action went Home: presses made before Home is on the
+    /// panel are stale. The run loop clears it at the drain after that paint (#199).
+    pub home_unseen: bool,
     pub firmware_switch: crate::firmware_switch::State,
     #[cfg(feature = "dev-usb")]
     pub bridge: &'static mut Bridge,
@@ -126,6 +129,8 @@ pub struct Application<'sdk> {
     pub panels: &'static mut PanelRing,
     #[cfg(feature = "dev-usb")]
     pub runtime_lows: crate::runtime_lows::RuntimeLows,
+    #[cfg(feature = "dev-usb")]
+    pub usb_link: crate::usb_link_row::UsbLinkRow,
     #[cfg(feature = "dev-usb")]
     pub device_fingerprint: u64,
 }
@@ -161,7 +166,7 @@ impl<'sdk> Application<'sdk> {
             displayed: DisplayReceipt::default(), ui_refresh: UiRefresh::default(),
             home_refresh: crate::reading_storage::initialize(home_refresh, HomeRefresh::default),
             home_cover: HomeCover::default(), hardware,
-            last_battery_read: 0, first_screen: FirstScreen::Owed, press: PressState::Idle,
+            last_battery_read: 0, first_screen: FirstScreen::Owed, press: PressState::Idle, home_unseen: false,
             firmware_switch: crate::firmware_switch::State::new(),
             #[cfg(feature = "dev-usb")]
             bridge: crate::reading_storage::initialize(bridge, || Bridge::new(boot)),
@@ -169,6 +174,8 @@ impl<'sdk> Application<'sdk> {
             panels: crate::reading_storage::initialize(panels, PanelRing::default),
             #[cfg(feature = "dev-usb")]
             runtime_lows: crate::runtime_lows::RuntimeLows::default(),
+            #[cfg(feature = "dev-usb")]
+            usb_link: crate::usb_link_row::UsbLinkRow::default(),
             #[cfg(feature = "dev-usb")]
             device_fingerprint,
         })
@@ -372,6 +379,8 @@ impl<'sdk> Application<'sdk> {
     }
 
     /// Apps opened: one card scan, read-only. No card is no offer.
+    /// Kept out of the shared work dispatch frame.
+    #[inline(never)]
     pub fn enter_apps(&mut self, home: &mut Home<'_>) -> bool {
         let Self { prompt, installed, .. } = self;
         home.with_storage_io(|_, io| {
@@ -381,6 +390,8 @@ impl<'sdk> Application<'sdk> {
     }
 
     /// Install chosen: the record session reads the card again (app_store).
+    /// Kept out of the shared work dispatch frame.
+    #[inline(never)]
     pub fn install_app(&mut self, home: &mut Home<'_>) -> bool {
         let Self { prompt, installed, tiny, .. } = self;
         home.with_storage_io(|home, io| card_app::install(prompt, installed, tiny,

@@ -15,6 +15,75 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.8.0
+
+### Feat
+- **reader**: restore verified resume points in background page-cache fills (#168) (#208)
+- **reader**: capture resume points into interior v4 cache segments (#168) (#202)
+### Fix
+- **reader**: name Pages caches by a new engine revision after the v0.7.0 envelope change (#217) (#218)
+- **reader**: give each pass of a Contents jump its own open budget (#188) (#201)
+
+## v0.7.2
+
+### Fix
+- **about**: note the Home fix in What's new
+- **home**: keep a book's title and progress across a position policy change (#204) (#205)
+
+## v0.7.1
+
+### Fix
+- **about**: say what's new in plain words
+
+## v0.7.0
+
+### Feat
+- **reader**: say where a picture is skipped, with its alt text (#179) (#198)
+- **reader**: fill current-chapter page cache target-first with progress outcomes (#168) (#195)
+- **cache**: add the resume-point section to the segment format (#168) (#192)
+- **reader**: add opt-in page-turn trace, layout counter, and fixtures (#168) (#178)
+- **reader**: support small caps and text-transform (#43) (#172)
+- **reader**: read every EPUB through a durable book index (#60) (#149)
+### Fix
+- **release**: scan printable runs with plausible addresses in e-mail guard (#169) (#185)
+- **cache**: close a held page read before a producer pause (#194) (#196)
+- **dev-usb**: end a DEV session only after 250 ms without the host (#170) (#193)
+- **reader**: keep the page-turn cache on with any slim bar or refresh (#187) (#189)
+- **covers**: free the reader's receipt for Home cover work (#182) (#183)
+- **covers**: find covers in books past 1,024 ZIP entries (#177) (#181)
+- **reader**: index books past the catalog's 1,024-entry cap (#174) (#176)
+- **reader**: open long books after an index spill reopen (#171) (#173)
+- **reader**: reserve ink extents for oversized and shifted inline runs (#148) (#163)
+- **health**: add linker relocations to the Wi-Fi link check's references (#60) (#167)
+### Perf
+- **layout**: restore the plain-text fast path lost in #172 (NEWT-217) (#180)
+- **dev-usb**: bulk-read hardware RX FIFO into PUT data buffer (#135) (#164)
+
+## v0.6.0
+
+### Feat
+- **sleep**: make holiday outfits opt-in under Sleep screen (#128) (#143)
+- **core**: build the book index with a bounded external sort (#60) (#142)
+- **reader**: add the book index store (#60) (#139)
+- **update**: return from test builds to the official release (#20) (#131)
+- **reader**: check each ZIP member when it opens (#60) (#134)
+- **dev-usb**: stage files across the card with raw PUT blocks (#113) (#121)
+### Fix
+- **test**: build each preview control in its own folder (#162)
+- **epub**: bound Expat entity expansion limits (#153) (#157)
+- **release**: use fixed-width YYMMDDHHMM nightly identifiers (#154) (#155)
+- **ci**: give host and firmware checks descriptive names (#5) (#151)
+- **ci**: check PR titles without rerunning the gate (#98) (#150)
+- **dev-usb**: name the pinned interpreter before device access (#113) (#147)
+- **ui**: say holiday outfits are a choice in What's new (#128) (#144)
+- **reader**: keep reflow round-trip anchor (#115) (#141)
+- **reader**: keep 4-digit page counters from clipping in the footer (#101) (#138)
+- **reader**: handle interrupted changed-book reimport cleanly (#124) (#136)
+- **reader**: carry forward unconsumed PNG bytes across read boundaries (#126) (#137)
+- **reader**: verify and seed stats on demand for Mark as finished (#125) (#130)
+- **update**: create the card update folder automatically (#127) (#132)
+- **reader**: prefer newer durable progress over an admitted sleep record (#111) (#129)
+
 ## v0.5.0
 
 ### Feat

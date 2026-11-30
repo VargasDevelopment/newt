@@ -3,6 +3,8 @@ use crate::member_check::Checked;
 use crate::zip_container::{self as zip, Directory, Entry, InflateScratch, Reader, Status};
 use crate::zip_record_rules::*;
 use crate::zip_window::{arena::Arena, source::BookSource, window::ZipDirectoryWindow};
+/// Bump with any admission rule change.
+pub const POLICY_VERSION: u32 = 1;
 pub const EXTERNAL_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const SOURCE_READ_BYTES: usize = 32768;
 pub const INFLATE_SLACK: u64 = 65536;
@@ -32,6 +34,15 @@ pub enum WorkKind {
     ActionBoundary,
     OpenRoute,
     CacheMiss,
+    IndexStage,
+    IndexResult,
+    IndexCounts,
+    IndexIo,
+    LayoutProgress,
+    #[cfg(feature = "page-turn-trace")]
+    LayoutBegin,
+    #[cfg(any(feature = "page-turn-trace", all(feature = "dev-usb", not(target_os = "none"))))]
+    LayoutEnd,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkEvent {
@@ -64,7 +75,7 @@ pub type Yield<'a> = Option<&'a dyn WorkYield>;
 #[path = "admission_work.rs"]
 mod work;
 pub use work::{ScopedWork, WorkYield};
-pub use work::{ActionScope, action_boundary, open_route, cache_miss};
+pub use work::{ActionScope, action_boundary, open_route, cache_miss, layout_begin, layout_end, layout_progress};
 /// Read-only phase observation. Callers must not nest scopes or reenter parsing.
 pub struct WorkScope<'a> {
     observer: Observer,
@@ -163,12 +174,26 @@ pub fn inspect<S: BookSource + ?Sized>(
     parse: &mut Arena<'_>,
     scan: &mut [u8; 4099],
 ) -> Status {
+    walk_central(source, parse, scan, CATALOG_MAX_ENTRIES, |_| Status::Ok)
+}
+/// Catalog admission later allocates one `Entry` per member, so it keeps
+/// this cap. The index streams members and passes `book_index::MAX_MEMBERS`.
+const CATALOG_MAX_ENTRIES: u32 = 1024;
+
+/// Shares admission's central walk; the ordinary call eliminates the visitor.
+pub fn walk_central<S: BookSource + ?Sized>(
+    source: &mut ScheduledSource<'_, S>,
+    parse: &mut Arena<'_>,
+    scan: &mut [u8; 4099],
+    max_entries: u32,
+    mut visit: impl FnMut(crate::book_index::Member) -> Status,
+) -> Status {
     let mut d = Directory::default();
     let status = zip::locate(source, scan, &mut d);
     if status != Status::Ok {
         return status;
     }
-    if d.entries == 0 || d.entries > 1024 || d.size > 1024 * 1024 {
+    if d.entries == 0 || u32::from(d.entries) > max_entries || d.size > 1024 * 1024 {
         return Status::Unsupported;
     }
     let end = u64::from(d.offset) + u64::from(d.size);
@@ -225,6 +250,7 @@ pub fn inspect<S: BookSource + ?Sized>(
             ZipCentralRecordRule::Unsupported => return Status::Unsupported,
             ZipCentralRecordRule::Ok => (),
         }
+        let mut hash = crate::book_index::NameHash::new();
         let mut n = 0u64;
         while n < u64::from(name) {
             let mut a = [0; 64];
@@ -235,8 +261,14 @@ pub fn inspect<S: BookSource + ?Sized>(
             if a[..take].contains(&0) {
                 return Status::Unsupported;
             }
+            hash.add(&a[..take]);
             n += take as u64;
         }
+        let status = visit(crate::book_index::Member {
+            hash: hash.finish(), local_offset: le32(&h, 42), compressed,
+            uncompressed, method, flags, contents_spine: crate::book_index::NONE,
+        });
+        if status != Status::Ok { return status; }
         at += record;
     }
     if at == end {
@@ -413,14 +445,19 @@ impl<'a, S: BookSource + ?Sized> ChapterSource<'a, S> {
         self.reader.with_source(operation)
     }
     pub fn finish(&mut self) -> bool {
-        if self.policy.is_some_and(|policy| policy.cancelled()) { return false; }
+        self.finish_checked().0
+    }
+    /// Like `finish`, also reporting whether exact EOF was verified before any
+    /// post-EOF cancellation check returned false.
+    pub fn finish_checked(&mut self) -> (bool, bool) {
+        if self.policy.is_some_and(|policy| policy.cancelled()) { return (false, false); }
         let mut extra = [0];
         let ended = self.consumed == self.length && self.reader.read(&mut extra) == 0;
         if let Some(policy) = self.policy {
             policy.result(ended);
-            if policy.cancelled() { return false; }
+            if policy.cancelled() { return (false, ended); }
         }
-        ended
+        (ended, ended)
     }
 }
 impl<S: BookSource + ?Sized> BookSource for ChapterSource<'_, S> {

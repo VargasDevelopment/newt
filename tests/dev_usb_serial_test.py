@@ -29,6 +29,41 @@ def rejects(callback, text):
         raise AssertionError('Expected bounded protocol failure')
 
 
+
+def interpreter_validation():
+    approved = (ROOT / '.toolchain/platformio/penv').resolve()
+    serial = SimpleNamespace(__version__='3.5', __file__=str(approved/'lib/serial/__init__.py'))
+    with patch.dict(sys.modules, {'serial': serial}), patch.object(module.sys, 'prefix', str(approved)):
+        assert module.approved_serial() is serial
+        serial.__version__ = '0.0'
+        rejects(module.approved_serial, str(ROOT/'.toolchain/platformio/penv/bin/python'))
+        serial.__version__ = '3.5'
+    argv = ['dev-usb.py', 'live', '--port', '/dev/mock-only', '--expect-build', 'fixture']
+    with patch.dict(sys.modules, {'serial': serial}), \
+         patch.object(module.sys, 'prefix', str(ROOT/'.build/unapproved-python')), \
+         patch.object(module.sys, 'argv', argv), \
+         patch.object(module, 'lease_port', side_effect=AssertionError('USB boundary reached')) as lease, \
+         patch.object(module, 'SerialClient', side_effect=AssertionError('Serial opened')) as driver:
+        rejects(module.main, str(ROOT/'.toolchain/platformio/penv/bin/python'))
+        lease.assert_not_called()
+        driver.assert_not_called()
+
+
+
+def interpreter_control():
+    original = module.approved_serial
+    def accepts_another_interpreter():
+        with patch.object(module.sys, 'prefix', str((ROOT/'.toolchain/platformio/penv').resolve())):
+            return original()
+    with patch.object(module, 'approved_serial', accepts_another_interpreter):
+        try:
+            interpreter_validation()
+        except AssertionError as error:
+            assert str(error) == 'USB boundary reached', str(error)
+        else:
+            raise AssertionError('Interpreter control survived')
+
+
 def serial_open_validation(platform='linux', post_error=None, linux_driver=True):
     device = SimpleNamespace(lines={'dtr': False, 'rts': False}, resets=0, opens=0)
     instances = []
@@ -312,6 +347,19 @@ def diagnostic_validation():
         assert sum(b' DIAG' in data for data in peer.writes) == 1
 
 
+def session_refresh_validation():
+    # The device ends a session after 60 s without a request (#170): a request
+    # 55 s after the last send says HELLO again first; one sent sooner does not.
+    for idle, refreshed in ((module.SESSION_REFRESH_SECONDS - 1, False), (module.SESSION_REFRESH_SECONDS, True)):
+        peer = DiagnosticPeer(None)
+        peer.hello('diagnostic-fixture')
+        peer.last_sent -= idle
+        peer.request('STATUS')
+        commands = [data.decode().split()[-1] for data in peer.writes]
+        assert commands == ['HELLO', 'HELLO', 'STATUS'] + ['HELLO', 'HELLO', 'STATUS'] * refreshed + ['STATUS'], commands
+        assert peer.session == (4 if refreshed else 2) and peer.expected_build == 'diagnostic-fixture'
+
+
 def diagnostic_v2_validation():
     def framed(boot, session, identifier, body):
         payload = f'!N1 {boot} {session} {identifier} {body}'.encode()
@@ -517,9 +565,12 @@ def main():
     diagnostic_validation()
     wake_request_validation()
     diagnostic_v2_validation()
+    session_refresh_validation()
     command_bound_validation()
     freshness_validation()
     dirty_session_recovery()
+    interpreter_validation()
+    interpreter_control()
     serial_open_validation()
     for number in (errno.ENOTTY, errno.EINVAL, errno.EIO):
         serial_open_validation(post_error=number)
@@ -541,7 +592,7 @@ def main():
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--press', 'sleep', '--listen', '1']):
         result = subprocess.run([sys.executable, str(script), *args], capture_output=True)
         assert result.returncode == 2 and not result.stdout
-    print('PASS: fake serial protocol: Linux open without a reset (old-sequence control fails), double HELLO/random-ID freshness, bounded commands, strict diagnostics and CLI refusals; no device access')
+    print('PASS: fake serial protocol: Linux open without a reset (old-sequence control fails), double HELLO/random-ID freshness, HELLO again after 55 s idle, bounded commands, strict diagnostics and CLI refusals; no device access')
 
 
 if __name__ == '__main__':

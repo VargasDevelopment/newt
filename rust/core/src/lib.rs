@@ -101,6 +101,9 @@ pub mod book_semantic_index;
 
 pub mod page_cache;
 pub mod page_envelope;
+pub mod resume_point;
+pub mod book_index;
+pub mod book_index_build;
 pub mod page_cache_access;
 
 pub mod cache_names;
@@ -127,6 +130,7 @@ pub mod update_release;
 
 pub mod update_online;
 pub mod dev_put;
+pub mod dev_link;
 
 pub mod update_card;
 
@@ -143,3 +147,5 @@ pub mod save_notice;
 pub mod reader_work_profile;
 pub mod selection_authority;
 pub mod cover;
+#[cfg(feature = "page-turn-trace")]
+pub mod page_turn_trace;

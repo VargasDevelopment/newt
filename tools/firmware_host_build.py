@@ -85,13 +85,13 @@ class Build:
                    NEWT_DEV_BUILD_ID=build_id, NEWT_DEV_BUILD_DATE='host')
         return env
 
-    def dependencies(self, extra_features=()):
+    def dependencies(self, extra_features=(), *, manifest=ROOT / 'rust/Cargo.toml'):
         """Build the firmware's dependency crates; records their rlibs."""
         packages = tomllib.loads((FIRMWARE / 'Cargo.toml').read_text())['dependencies']
         target = self.out / 'target'
         result = self.run([self.cargo, 'build', '--lib', *[v for p in packages for v in ('-p', p)],
              '--features', ','.join((*BASE_FEATURES, *extra_features)),
-             '--target', HOST, '--manifest-path', ROOT / 'rust/Cargo.toml',
+             '--target', HOST, '--manifest-path', manifest,
              '--offline', '--frozen', '--locked', '--jobs', '2', '--target-dir', target,
              '--message-format=json'])
         for line in result.stdout.splitlines():
@@ -107,7 +107,7 @@ class Build:
         return [v for p in (sdk / 'include', sdk / 'third_party/expat',
                 sdk / 'third_party/miniz', sdk / 'third_party/libunibreak') for v in ('-I', p)]
 
-    def parser_objects(self, board):
+    def parser_objects(self, board, *, bridge=None):
         """The pinned Expat/libunibreak/XML bridge natives plus `board`, the
         caller's Board fake source. The SDK bytes must match the Rust gate's pins."""
         # The phased reader gate's own pin file, read directly: importing its
@@ -118,7 +118,7 @@ class Build:
                 'native product source: ' + relative
         sdk = ROOT / 'vendor/freeink-sdk/libs/book/FreeInkBook'
         for name in (*NATIVE, 'bridge', 'board'):
-            source = (ROOT / 'rust/target-expat/native/expat_bridge.c' if name == 'bridge'
+            source = ((bridge or ROOT / 'rust/target-expat/native/expat_bridge.c') if name == 'bridge'
                       else board if name == 'board' else sdk / 'src/vendor' / (name + '.c'))
             self.c99(name, source, *self.book_includes(), '-I', SALAMANDER / 'board/native')
 

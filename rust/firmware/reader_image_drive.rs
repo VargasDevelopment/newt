@@ -12,6 +12,7 @@ use newt_reader_ui::{PhysicalOpen, SourceOperations, ViewSettings};
 pub(super) struct Opening {
     pub(super) accepted_save: bool,
     pub(super) at: u32,
+    pub(super) indexed: newt_phased_reader::index_build::Indexed,
 }
 
 pub(super) struct RunLoan<'op, 'm, 'p> {
@@ -26,12 +27,13 @@ pub(super) struct RunLoan<'op, 'm, 'p> {
     pub(super) settings: &'op mut ViewSettings,
 }
 #[derive(Clone, Copy)]
-pub(super) struct Turn {
-    pub(super) initialize: bool,
+pub(super) struct Turn<'a> {
+    pub(super) indexed: Option<&'a newt_phased_reader::index_build::Indexed>,
     pub(super) paint_first: bool,
     pub(super) accepted_save: bool,
     pub(super) step: Option<BookStep>,
     pub(super) open: PhysicalOpen,
+    pub(super) cache_only: bool,
     pub(super) settings: ViewSettings,
 }
 /// Deliberately excludes the console and clock. The producer's real input
@@ -46,10 +48,11 @@ pub(super) struct Ports<'op, 'io, 'scope, 'sdk> {
 }
 impl RunLoan<'_, '_, '_> {
     pub(super) fn finish<'io>(self, scope: Ports<'_, 'io, '_, '_>,
-        pages: &mut ReaderPages<'_, OsNative<'io>>, source: &impl SourceOperations,
+        pages: &mut ReaderPages<'_, OsNative<'io>>, source_verified: bool,
         digest: [u8; 32], zone: newt_core::time_zone::TimeZone, now: u32, sleeping: bool,
-        trace: crate::reader_action::Trace<'_>,
-    ) -> Progress {
+        allow_cancelled: bool, trace: crate::reader_action::Trace<'_>,
+        budget: &super::exit::ExitBudget,
+    ) -> Result<(), reader_book::ExitRefusal> {
         let book = &mut *self.memory.runtime;
         let mut breaker = NativeBreak;
         let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
@@ -57,16 +60,16 @@ impl RunLoan<'_, '_, '_> {
             storage: &mut self.memory.storage, parser: newt_target_expat::Expat::default(),
             breaker: &mut breaker, hash: &mut hash, settings: *self.settings,
             open: PhysicalOpen::Selected { digest, spine: book.owner.tracker.snapshot(now).locator.spine },
-            recovery: *self.recovery };
-        let cancel = crate::reader_action::ObservedAuthority { original: &boot::NoCancel, trace };
+            cache_only: false, recovery: *self.recovery };
+        let cancel = crate::reader_action::ObservedAuthority { original: budget, trace };
         let request = reader_book::ExitRequest { zone, cancel: &cancel };
         let mut mounted = MountedCheckpoint::new(self.checkpoint, scope.nvs, scope.facts);
-        mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source,
+        let result = mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
-            self.statistics, now, self.accepted, sleeping,
+            self.statistics, now, self.accepted, sleeping, allow_cancelled,
             if sleeping { None } else { self.metadata.as_deref_mut() });
         *self.recovery = resources.recovery;
-        *book.owner.tracker.snapshot(now)
+        result
     }
 
     // Keep one operation's workspace out of sibling source-mode callers.
@@ -75,16 +78,17 @@ impl RunLoan<'_, '_, '_> {
         pages: &mut ReaderPages<'_, OsNative<'io>>, source: &mut impl SourceOperations,
         request: &BookRequest<'_>, callbacks: &ProducerCallbacks<'_>,
         pause: &mut ProducerPauseFn<'_, 'io, Sdk552, FirmwareCard>,
-        visit: Option<(&mut [u8; 256], &mut u16)>, turn: Turn,
+        visit: Option<(&mut [u8; 256], &mut u16)>, turn: Turn<'_>,
         yielded: &dyn Fn(), observed: &dyn Fn(WorkEvent),
         saves: &mut newt_core::save_notice::ReadingSaveNotice, title_deferred: bool,
+        index_trim_owed: &mut bool,
     ) -> Result<BookExit, BookFailure> {
         let mut breaker = NativeBreak;
         let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
         let mut resources = Resources { panel: scope.panel, pages,
             storage: &mut self.memory.storage, parser: newt_target_expat::Expat::default(),
             breaker: &mut breaker, hash: &mut hash, settings: turn.settings,
-            open: turn.open, recovery: *self.recovery };
+            open: turn.open, cache_only: turn.cache_only, recovery: *self.recovery };
         let book = &mut *self.memory.runtime;
         let mut mounted = MountedCheckpoint::new(self.checkpoint, scope.nvs, scope.facts);
         let mut next = turn.step;
@@ -105,8 +109,8 @@ impl RunLoan<'_, '_, '_> {
                 &mut book.owner, self.ui, source, &mut resources,
                 scope.preferences, &mut mounted, &crate::reader_hash::package_hash,
                 self.statistics, self.accepted, self.recovery, request.identity, request.saved, digest,
-                callbacks, ledger, turn.initialize, turn.paint_first, reader_book::run::Route::Short, turn.accepted_save,
-                parts, Some(self.metadata), title_deferred, Some(saves), |between, _, _| {
+                callbacks, ledger, turn.indexed, turn.paint_first, reader_book::run::Route::Short, turn.accepted_save,
+                parts, Some(self.metadata), title_deferred, Some(saves), index_trim_owed, |between, _, _| {
                     if let Some(Err(status)) = between.composed { paint_failure = Some(status); }
                     next.take()
                 }, pause)

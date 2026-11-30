@@ -59,6 +59,11 @@ pub enum Open {
 /// Implementations cannot reenter the currently borrowed port; see CONTRACT.md.
 pub trait Native {
     fn open(&mut self, path: &str, mode: Open) -> Result<i32>;
+    /// Borrow a terminated path so native adapters can avoid a stack copy.
+    fn open_cstr(&mut self, path: &core::ffi::CStr, mode: Open) -> Result<i32> {
+        let path = path.to_str().map_err(|_| Error::Other)?;
+        self.open(path, mode)
+    }
     fn close(&mut self, fd: i32) -> Result<()>;
     fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize>;
     fn write(&mut self, fd: i32, input: &[u8]) -> Result<usize>;
@@ -110,6 +115,10 @@ pub struct ProducerPolicy<'a> {
     authority: &'a dyn Authority,
     failed: core::cell::Cell<bool>,
     cancellation_observed: core::cell::Cell<bool>,
+    #[cfg(feature = "page-turn-trace")]
+    trace_micros: Option<&'a dyn Fn() -> u32>,
+    #[cfg(feature = "page-turn-trace")]
+    on_segment: Option<&'a dyn Fn(newt_core::page_turn_trace::SegmentTrace)>,
 }
 impl<'a> ProducerPolicy<'a> {
     pub fn new(authority: &'a dyn Authority) -> Self {
@@ -117,6 +126,30 @@ impl<'a> ProducerPolicy<'a> {
             authority,
             failed: core::cell::Cell::new(false),
             cancellation_observed: core::cell::Cell::new(false),
+            #[cfg(feature = "page-turn-trace")]
+            trace_micros: None,
+            #[cfg(feature = "page-turn-trace")]
+            on_segment: None,
+        }
+    }
+    #[cfg(feature = "page-turn-trace")]
+    pub fn with_trace(
+        mut self,
+        micros: &'a dyn Fn() -> u32,
+        on_segment: &'a dyn Fn(newt_core::page_turn_trace::SegmentTrace),
+    ) -> Self {
+        self.trace_micros = Some(micros);
+        self.on_segment = Some(on_segment);
+        self
+    }
+    #[cfg(feature = "page-turn-trace")]
+    pub(crate) fn trace_micros(&self) -> u32 {
+        self.trace_micros.map_or(0, |clock| clock())
+    }
+    #[cfg(feature = "page-turn-trace")]
+    pub(crate) fn emit_segment(&self, trace: newt_core::page_turn_trace::SegmentTrace) {
+        if let Some(sink) = self.on_segment {
+            sink(trace);
         }
     }
     pub fn failed(&self) -> bool {
@@ -131,6 +164,12 @@ impl<'a> ProducerPolicy<'a> {
             self.failed.set(true);
             self.authority.failure();
         }
+    }
+    /// Unconditionally record a confirmed native I/O error that ran despite an
+    /// already-observed cancellation (such as cleanup close or unlink).
+    pub fn record_io_failure(&self) {
+        self.failed.set(true);
+        self.authority.failure();
     }
     pub fn boundary(&self) -> bool {
         if self.failed.get() || self.cancellation_observed.get() {

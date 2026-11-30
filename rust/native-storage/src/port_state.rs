@@ -25,8 +25,25 @@ pub struct FilePortState {
     pub(super) invalid: bool,
     pub(super) deferred_fresh: bool,
     pub(super) deferred_failed: bool,
+    pub(super) promoted: bool,
     pub(super) defer_depth: u8,
     pub(super) immutable_depth: u8,
+    pub(super) index_read: IndexRead,
+}
+/// Evidence for the current index query and its immediate invalidation decision.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum IndexRead {
+    #[default]
+    Idle,
+    Reading,
+    Spare,
+    Unavailable,
+}
+impl IndexRead {
+    /// Once a check finds damage, expiry cannot spare the index.
+    pub(super) fn fault(&mut self) {
+        if *self == Self::Reading { *self = Self::Idle; }
+    }
 }
 impl FilePortState {
     pub fn new() -> Self {
@@ -49,8 +66,10 @@ impl FilePortState {
             invalid: false,
             deferred_fresh: false,
             deferred_failed: false,
+            promoted: false,
             defer_depth: 0,
             immutable_depth: 0,
+            index_read: IndexRead::Idle,
         }
     }
     /// Name a freshly created state through the one existing operation body.

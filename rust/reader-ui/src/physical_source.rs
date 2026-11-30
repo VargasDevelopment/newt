@@ -94,6 +94,19 @@ impl<'a> ReaderSource<'a> {
         self.mode = ReaderSourceMode::Revision;
         Some(imported)
     }
+    /// Reopen an already-verified receipt after a cancelled deferred-path check
+    /// closed the receipt handle. Fails closed unless the stored receipt still
+    /// matches `expected` and passes validation.
+    pub fn reload_closed_receipt(&mut self, expected: Digest) -> bool {
+        if !matches!(self.mode, ReaderSourceMode::Closed)
+            || !self.revision.reload_held_receipt(expected)
+        {
+            return false;
+        }
+        self.digest = expected;
+        self.mode = ReaderSourceMode::Revision;
+        true
+    }
     /// One frozen producer receipt scope over this same selected source owner.
     /// The caller records cancellation.result inside work, before settlement.
     pub fn with_producer_read(
@@ -107,6 +120,11 @@ impl<'a> ReaderSource<'a> {
         let status = work(self);
         let fresh = self.revision.finish_immutable_read();
         (status, fresh)
+    }
+    /// The index pass verifies and reads the held physical bytes independently
+    /// of the optional receipt's block checks. The source cannot escape its loan.
+    pub fn with_held_source<R>(&mut self, work: impl FnOnce(&mut dyn BookSource) -> R) -> Option<R> {
+        self.revision.with_held_source(work)
     }
     pub fn reset(&mut self) {
         self.revision.retain_source_for_reopen(false);

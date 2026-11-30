@@ -2,10 +2,24 @@
 //! media and binds route/block position; it does not authenticate a writer.
 #![forbid(unsafe_code)]
 
-// Pages written under v1 can contain split lines and duplicate character
-// starts; pages written under v2 can drop links past a page's link slots.
-// Regenerate them in place through normal cache admission.
-const VERSION: u32 = 3;
+// Pages (.fibp) written under v1 can contain split lines and duplicate
+// character starts; v2 can drop links past a page's link slots; v3 can place
+// oversized inline runs over the previous line or past the top margin; v4
+// predates CSS small-caps and text-transform layout; v5 skips pictures with no
+// note. Book indexes (.IDX and legacy .fibx) carry no rendered page layout and
+// stay valid from v3 onward.
+pub const VERSION: u32 = 6;
+const INDEX_MIN_VERSION: u32 = 3;
+
+pub fn is_index_name(name: Option<&[u8]>) -> bool {
+    name.map(c_string).is_some_and(|n| {
+        crate::book_index::FileName::parse(n)
+            .is_some_and(|f| f.kind() == crate::book_index::FileKind::Index)
+            || (n.len() == 69
+                && crate::cache_names::namespace::hex(&n[..64])
+                && &n[64..69] == b".fibx")
+    })
+}
 
 pub const BLOCK_BYTES: u32 = 4096;
 pub const MANIFEST_BYTES: u32 = 64;
@@ -28,7 +42,7 @@ pub fn crc(mut value: u32, input: &[u8]) -> u32 {
     value
 }
 
-pub fn blocks(bytes: u32) -> u32 {
+pub const fn blocks(bytes: u32) -> u32 {
     bytes.wrapping_add(BLOCK_BYTES - 1) / BLOCK_BYTES
 }
 
@@ -42,11 +56,13 @@ pub fn payload_for_extent(extent: u32) -> u32 {
     if blocks(payload) == count { payload } else { 0 }
 }
 
+/// Page and legacy bench names carry a full hex route. Product index queries
+/// use Query::for_index with the verified digest; an 8.3 name cannot supply it.
 pub fn route(name: Option<&[u8]>, out: &mut Route, canonical: bool) -> bool {
     let Some(name) = name.map(c_string) else {
         return false;
     };
-    if (canonical && name.len() != 69) || name.len() < 69 || &name[64..69] != b".fibp" {
+    if (canonical && name.len() != 69) || name.len() < 69 || !matches!(&name[64..69], b".fibp" | b".fibx") {
         return false;
     }
     fn digit(c: u8) -> Option<u8> {
@@ -108,8 +124,21 @@ pub fn manifest(
 }
 
 pub fn inspect(input: &[u8; 64], extent: u32, route: &Route, bytes: &mut u32) -> bool {
+    inspect_for(None, input, extent, route, bytes)
+}
+
+pub fn inspect_for(
+    name: Option<&[u8]>,
+    input: &[u8; 64],
+    extent: u32,
+    route: &Route,
+    bytes: &mut u32,
+) -> bool {
+    let version = get32(input, 4);
+    let version_ok = version == VERSION
+        || (is_index_name(name) && (INDEX_MIN_VERSION..=VERSION).contains(&version));
     if &input[..4] != b"NTBE"
-        || get32(input, 4) != VERSION
+        || !version_ok
         || get32(input, 12) != BLOCK_BYTES
         || get32(input, 60) != crc(u32::MAX, &input[..60]) ^ u32::MAX
         || &input[28..60] != route
@@ -131,6 +160,9 @@ pub fn inspect(input: &[u8; 64], extent: u32, route: &Route, bytes: &mut u32) ->
 /// The native owner verifies its live descriptor generation on every raw call.
 /// It lends that owner per operation; this state retains no mutable source loan.
 pub trait RawRead {
+    /// Record checked damage before rejecting bytes that arrived too late.
+    fn verified(&mut self, valid: bool) -> bool { valid }
+
     fn read(&mut self, query: &Query<'_>, offset: u32, out: &mut [u8]) -> bool;
 }
 
@@ -157,6 +189,13 @@ impl<'n> Query<'n> {
             active,
             bound: false,
         }
+    }
+    /// An 8.3 index name carries only forty bits. The caller supplies all
+    /// thirty-two route bytes from its verified book digest instead.
+    pub fn for_index(name:Option<&'n [u8]>,digest:&Route)->Self {
+        let expected=crate::book_index::FileName::new(digest,crate::book_index::FileKind::Index);
+        Self { name,route:*digest,generation:0,extent:0,payload:0,
+            active:name.map(c_string)==Some(expected.as_bytes().as_slice()),bound:false }
     }
     pub fn raw(&self, from: &mut impl RawRead, offset: u32, out: &mut [u8]) -> bool {
         self.active
@@ -195,6 +234,10 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
             ready: false,
         }
     }
+    pub fn for_index(name:Option<&'n [u8]>,digest:&Route,
+        directory:&'a mut [u8;4160],window:&'a mut [u8;4096])->Self {
+        Self {query:Query::for_index(name,digest),directory,window,loaded:u32::MAX,ready:false}
+    }
     pub fn attach(&mut self, from: &mut impl RawRead) -> bool {
         let payload = payload_for_extent(self.query.extent);
         if payload == 0 {
@@ -210,13 +253,14 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
         let header: &[u8; 64] = self.directory[bytes..bytes + 64]
             .try_into()
             .expect("manifest extent");
-        if !inspect(
+        let valid = inspect_for(
+            self.query.name,
             header,
             self.query.extent,
             &self.query.route,
             &mut self.query.payload,
-        ) || crc(u32::MAX, &self.directory[..bytes]) ^ u32::MAX != get32(header, 20)
-        {
+        ) && crc(u32::MAX, &self.directory[..bytes]) ^ u32::MAX == get32(header, 20);
+        if !from.verified(valid) {
             return false;
         }
         self.ready = true;
@@ -261,9 +305,9 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
                     self.ready = false;
                     return -1;
                 }
-                if block_crc(&self.query.route, block, &self.window[..length as usize])
-                    != get32(self.directory, 4 * block as usize)
-                {
+                let valid = block_crc(&self.query.route, block, &self.window[..length as usize])
+                    == get32(self.directory, 4 * block as usize);
+                if !from.verified(valid) {
                     self.ready = false;
                     return -1;
                 }
@@ -289,5 +333,32 @@ impl<'n, 'a> VerifiedStore<'n, 'a> {
     }
     pub fn end_write(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod index_route_tests {
+    use super::*;
+    use crate::book_index::{FileName,FileKind};
+    #[test]
+    fn colliding_short_names_keep_distinct_full_digest_routes() {
+        let a=[17;32];let mut b=a;b[31]^=1;
+        let name=FileName::new(&a,FileKind::Index);
+        assert_eq!(name,FileName::new(&b,FileKind::Index));
+        let first=Query::for_index(Some(name.as_bytes()),&a);
+        let second=Query::for_index(Some(name.as_bytes()),&b);
+        assert!(first.active&&second.active);
+        assert_eq!(first.route,a);assert_eq!(second.route,b);
+        let mut footer=[0;64];manifest(&mut footer,1,&a,0,0);
+        assert!(inspect(&footer,69,&first.route,&mut 0));
+        assert!(!inspect(&footer,69,&second.route,&mut 0));
+    }
+    #[test]
+    fn index_query_needs_the_canonical_name_for_its_digest() {
+        let digest=[7;32];let name=FileName::new(&digest,FileKind::Index);
+        assert!(Query::for_index(Some(name.as_bytes()),&digest).active);
+        assert!(!Query::for_index(Some(name.with_kind(FileKind::Temporary).as_bytes()),&digest).active);
+        assert!(!Query::for_index(Some(b"AAAAAAAA.IDX"),&digest).active);
+        assert!(!Query::for_index(None,&digest).active);
     }
 }

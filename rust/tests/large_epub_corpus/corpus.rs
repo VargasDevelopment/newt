@@ -7,6 +7,8 @@
 //! plus the built-in sample's bounded chapter layout for image fallback.
 //!
 //! Driven by `tests/large_epub_corpus_test.py` via `NEWT_LARGE_EPUB_MANIFEST`.
+mod index_agreement;
+
 use newt_core::{
     admission,
     chapter_layout::types as layout,
@@ -118,6 +120,7 @@ impl phase_storage::ReadScope for MemStore {
     }
 }
 impl CachePresence for MemStore {
+    fn with_index<R>(&mut self, _: &[u8; 32], _: impl FnOnce(&mut dyn newt_phased_reader::index_build::Store) -> R) -> Option<R> { None }
     fn present(&mut self, _: &[u8], _: bool) -> bool { !self.bytes.is_empty() }
 }
 struct TestHash;
@@ -508,6 +511,7 @@ fn parse_opt_u32(s: &str) -> Option<u32> {
 
 #[test]
 fn large_epub_corpus_boundaries() {
+    index_agreement::small_cases();
     println!(
         "SIZES ptr_bits={} bank={} Entry={} ManifestItem={} TocEntry={} CssRule={} State={} EntityFilter={}",
         usize::BITS, BANK_BYTES, size_of::<Entry>(), size_of::<ManifestItem>(),
@@ -530,6 +534,9 @@ fn large_epub_corpus_boundaries() {
         });
         let path = Path::new(path_str);
         let (admit_status, cat_hw, parse_hw, admit_ms) = run_admit(path);
+        if admit_status == Status::Ok {
+            index_agreement::agreement(&mut FileSource::open(path), name);
+        }
         let open = run_open_phased(path, mode);
         let open_status = open.open_status.unwrap();
         let flag = |opt: Option<bool>| opt.map_or("-", |v| if v { "1" } else { "0" });
@@ -596,4 +603,6 @@ fn large_epub_corpus_boundaries() {
         }
     }
     assert!(failures.is_empty(), "corpus mismatches:\n{}", failures.join("\n"));
+    // Shared-rule controls must reach their target corpus row first.
+    index_agreement::navigation_declarations_agree();
 }

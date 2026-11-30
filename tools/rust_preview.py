@@ -16,6 +16,7 @@ path (app_runtime/home_cover.rs) is copied in for its edit.
 the input fake, a software reset on each restart (exit 75), until the presses
 are used up and the loop is idle.
 """
+import atexit
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zlib
 
 sys.dont_write_bytecode = True
@@ -55,18 +57,41 @@ def native_io(text: str) -> str:
     text = text.replace('#include "native_io.h"', '#include "native_io.h"\n'
                         'extern char *fixture_path(const char *);\n'
                         'extern void preview_io_open(int32_t, const char *);\n'
+                        'extern int preview_io_admit(void);\n'
+                        'extern int preview_io_close(int32_t);\n'
                         'extern void preview_io_list(const char *);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
+                        'extern void preview_io_fstat(int32_t);\n'
+                        'extern int preview_index_error(int32_t, uint32_t, int);\n'
                         'extern int preview_stat_fault(const char *);', 1)
     text = text.replace('    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;', 1)
+    # The card's three open files, and a refused close that still frees its slot.
+    text = text.replace('    const int fd = open(path, flags, 0600);',
+                        '    if (!preview_io_admit()) return failure(ENFILE);\n'
+                        '    const int fd = open(path, flags, 0600);', 1)
+    text = text.replace('int32_t newt_io_close(int32_t fd) { return status(close(fd)); }',
+                        'int32_t newt_io_close(int32_t fd) {\n'
+                        '    const int refused = preview_io_close(fd);\n'
+                        '    const int32_t result = status(close(fd));\n'
+                        '    return refused && result == N_OK ? failure(EIO) : result;\n}', 1)
     text = text.replace('    DIR *dir = opendir(path);', '    preview_io_list(path);\n    DIR *dir = opendir(path);', 1)
+    text = text.replace('int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {',
+                        'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {\n'
+                        '    preview_io_fstat(fd);', 1)
     text = text.replace('int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {',
                         'int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {\n'
                         '    if (preview_stat_fault(path)) return failure(EIO);', 1)
     # A refused read or write moves nothing; a dropped sync reports the medium failed.
     text = text.replace('    const ssize_t result = read(fd, data, bytes);',
-                        '    if (preview_io_fault("card-read", fd) == 1) return failure(EIO);\n'
-                        '    const ssize_t result = read(fd, data, bytes);', 1)
+                        '    const int fault = preview_io_fault("card-read", fd);\n'
+                        '    if (fault == 1) return failure(EIO);\n'
+                        '    const int error = preview_index_error(fd, 0, 0);\n'
+                        '    if (error) return failure(error);\n'
+                        '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);', 1)
+    text = text.replace('    const off_t result = lseek(fd, (off_t)at, SEEK_SET);',
+                        '    const int error = preview_index_error(fd, at, 1);\n'
+                        '    if (error) return failure(error);\n'
+                        '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);', 1)
     text = text.replace('    const ssize_t result = write(fd, data, bytes);',
                         '    if (preview_io_fault("card-write", fd) == 1) return failure(EIO);\n'
                         '    const ssize_t result = write(fd, data, bytes);', 1)
@@ -80,8 +105,17 @@ def download(text: str) -> str:
     text = text.replace('#include <unistd.h>', '#include <unistd.h>\n'
                         'extern char *fixture_path(const char *);\nextern uint32_t nb_millis(void);\n'
                         'extern void preview_io_open(int32_t, const char *);\n'
+                        'extern int preview_io_admit(void);\n'
+                        'extern int preview_io_close(int32_t);\n'
                         'extern int preview_io_fault(const char *, int32_t);', 1)
     text = text.replace('    *fd = result;', '    preview_io_open(result, path);\n    *fd = result;', 1)
+    text = text.replace('    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);',
+                        '    if (!preview_io_admit()) return ENFILE;\n'
+                        '    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);', 1)
+    text = text.replace('    const int result = close(fd);',
+                        '    const int refused = preview_io_close(fd);\n'
+                        '    const int result = close(fd);\n'
+                        '    if (refused && result == 0) return EIO;', 1)
     text = text.replace('    const ssize_t result = write(fd, bytes, count);',
                         '    if (preview_io_fault("card-write", fd) == 1) return EIO;\n'
                         '    const ssize_t result = write(fd, bytes, count);', 1)
@@ -91,6 +125,13 @@ def download(text: str) -> str:
     start = text.index('uint32_t newt_download_millis(void) {')
     text = text[:start] + 'uint32_t newt_download_millis(void) { return nb_millis(); }\n'
     return relocate(text)
+
+
+def expat_bridge(text: str) -> str:
+    """expat_bridge.c with the preview parser-allocation fault hook."""
+    text = text.replace('#include <stdint.h>', '#include <stdint.h>\nextern int preview_xml_fail(void);', 1)
+    return text.replace('void *newt_xml_create(void) {\n',
+                        'void *newt_xml_create(void) {\n  if (preview_xml_fail()) return NULL;\n', 1)
 
 
 def build(edits=None, *, wake_timing=False) -> Path:
@@ -110,7 +151,9 @@ def build(edits=None, *, wake_timing=False) -> Path:
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
     build.dependencies((*DEPENDENCY_FEATURES, *(('newt-c3-board/wake-timing',) if wake_timing else ())))
-    build.parser_objects(PREVIEW / 'fakes/board.c')
+    (work / 'expat_bridge.c').write_text(
+        expat_bridge((ROOT / 'rust/target-expat/native/expat_bridge.c').read_text()))
+    build.parser_objects(PREVIEW / 'fakes/board.c', bridge=work / 'expat_bridge.c')
     build.generate_sources()
     build.wire_sources()
     (work / 'download.c').write_text(download((host_build.SALAMANDER / 'native_io/native/download.c').read_text()))
@@ -172,18 +215,58 @@ def _control_command(command, optimize):
         '-Cdebug-assertions=no', '-Coverflow-checks=no']
 
 
-def control(edits, *, optimize: bool = True, work: Path | None = None) -> Path:
+# A control's folder: controls/<edits key>-<owner pid>-<random>.
+CONTROL_FOLDER = re.compile(r'[0-9a-f]{8}-([0-9]+)-[^/]+')
+_owned_controls: list[Path] = []
+
+
+def _owner_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # another user's process: alive
+        pass
+    return True
+
+
+def sweep_controls(controls: Path) -> None:
+    """Remove controls whose owner process is gone: a phase killed before its
+    exit cleanup leaks its folders. A live owner's folder is never removed; a
+    reused pid only delays removal until that process exits too. Anything
+    else, such as an older checkout's controls/<edits key>, is left alone."""
+    for entry in controls.iterdir():
+        owner = CONTROL_FOLDER.fullmatch(entry.name)
+        if owner and not _owner_alive(int(owner.group(1))):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def _remove_owned_controls() -> None:
+    for folder in _owned_controls:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def control(edits, *, optimize: bool = True, dependencies=(), work: Path | None = None) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
-    may skip root optimization; the positive preview stays optimized."""
-    control_work = WORK if work is None else Path(work)
-    link = json.loads((LINK if work is None else control_work / 'link.json').read_text())
+    may skip root optimization; the positive preview stays optimized.
+
+    Gate phases run at once and may ask for the same control, so each call
+    links into a folder of its own that no other call touches; this process
+    removes it on exit. Controls are never reused: a complete build-input
+    identity is hard to state, and a stale control could pass for a real one."""
+    work = WORK if work is None else work
+    link = json.loads((work / 'link.json').read_text())
     command = _control_command(link['command'], optimize)
-    source = control_work / 'source'
-    key = '%08x' % zlib.crc32(json.dumps((edits, optimize)).encode())
-    out = control_work / 'controls' / key
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
+    key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies)).encode())
+    controls = work / 'controls'
+    controls.mkdir(parents=True, exist_ok=True)
+    sweep_controls(controls)
+    out = Path(tempfile.mkdtemp(prefix=f'{key}-{os.getpid()}-', dir=controls))
+    if not _owned_controls:
+        atexit.register(_remove_owned_controls)
+    _owned_controls.append(out)
+    source = work / 'source'
     copies = out / 'source'
     shutil.copytree(source, copies)
     rewire = lambda text: text.replace(json.dumps(str(source))[1:-1] + '/', json.dumps(str(copies))[1:-1] + '/')
@@ -205,8 +288,26 @@ def control(edits, *, optimize: bool = True, work: Path | None = None) -> Path:
             raise ValueError(f'{name}: the control text must occur exactly once')
         path.write_text(text.replace(old, new))
     host = out / 'host.rs'
-    host.write_text(rewire((control_work / 'host.rs').read_text()))
+    host.write_text(rewire((work / 'host.rs').read_text()))
     env = {**os.environ, **link['environment']}
+    if dependencies:
+        workspace = out / 'rust'
+        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        for name, old, new in dependencies:
+            path = workspace / name
+            source = path.read_text()
+            if source.count(old) != 1:
+                raise ValueError(f'{name}: the control text must occur exactly once')
+            path.write_text(source.replace(old, new))
+        build = host_build.Build(out, ROOT, host_build.logged_runner(out, env, timeout=900))
+        env.update(build.environment(env, 'host-preview'))
+        build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
+        for i, arg in enumerate(command):
+            if arg.startswith('-Ldependency='):
+                command[i] = f'-Ldependency={build.deps}'
+            elif i and command[i - 1] == '--extern':
+                name = arg.split('=', 1)[0]
+                command[i] = f'{name}={build.libraries[name]}'
     program = out / 'firmware'
     subprocess.run([*command, host, '-o', program], cwd=ROOT, env=env, check=True,
                    capture_output=True, text=True, timeout=900)

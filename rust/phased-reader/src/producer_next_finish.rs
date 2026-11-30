@@ -11,7 +11,15 @@ impl<C: ?Sized, S: CacheStorage, F: BookSource + newt_core::producer_policy::Pro
         reader: &mut PhasedReader<'_, '_>, spine: u32, backend: &mut B,
         breaker: &mut dyn LineBreak, route: &mut Route<'_>, prepared_pages: Option<&mut u32>,
     ) -> Status {
-        let mut status = self.select_next(reader, spine, backend);
+        self.produce_next_selected(reader, spine, backend, breaker, route, prepared_pages,
+            |owner, reader, spine, backend| owner.select_next(reader, spine, backend))
+    }
+    fn produce_next_selected<B: ProducerBackend + ?Sized>(&mut self,
+        reader: &mut PhasedReader<'_, '_>, spine: u32, backend: &mut B,
+        breaker: &mut dyn LineBreak, route: &mut Route<'_>, prepared_pages: Option<&mut u32>,
+        select: impl FnOnce(&mut Self, &mut PhasedReader<'_, '_>, u32, &mut B) -> Status,
+    ) -> Status {
+        let mut status = select(self, reader, spine, backend);
         if status == Status::Ok {
             self.state.language = reader.book_language();
             if !self.state.identify(route, spine) { status = Status::IoError; }
@@ -20,7 +28,7 @@ impl<C: ?Sized, S: CacheStorage, F: BookSource + newt_core::producer_policy::Pro
         let mut chars = 0;
         if status == Status::Ok {
             status = self.with_index(|owner, mut memory| {
-                let mut last = NextPass { status: Status::Ok, pages: 0, chars: 0, restyle: false };
+                let mut last = NextPass { status: Status::Ok, pages: 0, chars: 0, restyle: false, layout_done: false };
                 while last.status == Status::Ok && owner.writer.cancellation().checkpoint() {
                     last = owner.next_pass(reader, spine, backend, breaker, true, &mut memory)?;
                     if last.status != Status::Ok || !last.restyle { break; }
@@ -37,7 +45,12 @@ impl<C: ?Sized, S: CacheStorage, F: BookSource + newt_core::producer_policy::Pro
                             &mut a.state.name, &mut |b, d| route.hash.hash(b, d)) {
                             return Ok(Status::Unsupported);
                         }
-                        Ok(if crate::producer_store::with_source_store(a.store, a.source, reader.source_bytes, true, a.guard_attempted.as_deref_mut(), |store| a.writer.cache.begin(store, &a.state.name[..69], a.state.generation, &memory)) {
+                        Ok(if crate::producer_store::with_source_store(a.store, a.source, reader.source_bytes, true, a.guard_attempted.as_deref_mut(), |store| {
+                            let ok = a.writer.cache.begin(store, &a.state.name[..69], a.state.generation, &memory);
+                            #[cfg(feature = "page-turn-trace")]
+                            if ok { store.trace_segment_begin(0); }
+                            ok
+                        }) {
                             Status::Ok
                         } else { Status::Unsupported })
                     })?;
@@ -52,7 +65,14 @@ impl<C: ?Sized, S: CacheStorage, F: BookSource + newt_core::producer_policy::Pro
                 if status == Status::Ok && owner.writer.cancellation().step(|| newt_core::zip_window::source::validate(owner.source, reader.source_bytes) == Status::Ok) {
                     owner.with_unbuffered(|_, mut a| {
                         a.writer.cache.set_total_chars(chars);
-                        Ok(if pages == 0 || crate::producer_store::with_source_store(a.store, a.source, reader.source_bytes, true, a.guard_attempted.as_deref_mut(), |store| a.writer.cache.finish(store, &a.state.name[..69], &memory)) {
+                        Ok(if pages == 0 || crate::producer_store::with_source_store(a.store, a.source, reader.source_bytes, true, a.guard_attempted.as_deref_mut(), |store| {
+                            #[cfg(feature = "page-turn-trace")]
+                            store.trace_segment_layout_done();
+                            let ok = a.writer.cache.finish(store, &a.state.name[..69], &memory);
+                            #[cfg(feature = "page-turn-trace")]
+                            if ok { store.trace_segment_end(a.writer.cache.page_count()); }
+                            ok
+                        }) {
                             Status::Ok
                         } else { Status::IoError })
                     })
@@ -76,5 +96,19 @@ impl<C: ?Sized, S: CacheStorage, F: BookSource + newt_core::producer_policy::Pro
         }
         self.drop_styles();
         status
+    }
+}
+
+impl<C: ?Sized, S: crate::phase_storage::ReadScope, F: BookSource + newt_core::producer_policy::ProducerReceipt + ?Sized>
+    Producer<'_, '_, '_, C, S, F>
+{
+    #[inline(always)]
+    pub fn produce_next_indexed<B: ProducerBackend + ?Sized>(&mut self, reader: &mut PhasedReader<'_, '_>,
+        spine: u32, backend: &mut B, breaker: &mut dyn LineBreak, route: &mut Route<'_>,
+        prepared_pages: Option<&mut u32>,
+    ) -> Status {
+        let digest = route.digest;
+        self.produce_next_selected(reader, spine, backend, breaker, route, prepared_pages,
+            |owner, reader, spine, backend| owner.select_next_indexed(reader, digest, spine, backend))
     }
 }

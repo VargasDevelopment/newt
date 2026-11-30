@@ -88,10 +88,6 @@ def main():
              '-fsanitize=address,undefined', '-fno-sanitize-recover=all', *include,
              '-I', workspace / 'salamander/board/native', '-c', source, '-o', obj])
         objects.append(obj)
-    spec = importlib.util.spec_from_file_location('short_turn_fixtures', workspace / 'tests/reader_checkpoint/fixtures.py')
-    fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixture)
-    epub = fixture.write(out / 'fixtures')
     command = [rustc, '--edition=2024', '--target', HOST, '-Copt-level=1',
                '-Clinker=' + str(clang), '-Clink-arg=--no-default-config',
                '-Clink-arg=--ld-path=/usr/bin/x86_64-linux-gnu-ld.bfd',
@@ -102,17 +98,28 @@ def main():
     command += ['-Clink-arg=-fsanitize=address,undefined', '-Clink-arg=-fno-sanitize-recover=all',
                 *['-Clink-arg=' + arg for arg in crypto_flags()[2:]]]
     run([*command, HERE / 'host.rs', '-o', out / 'positive'])
-    result = run([out / 'positive', epub])
-    assert result.stdout.startswith('PASS actual short open/action/finished')
 
-    def run_recovery(command, *, witness=None):
-        result = run(command, succeeds=witness is None)
+    def run_checked(argv, *, witness=None):
+        result = run(argv, succeeds=witness is None)
         if witness is not None:
             assert result.returncode == 101 and witness in result.stderr, result.stderr
         return result.stdout
 
-    check_recovery(run_recovery, command, workspace, out, out / 'positive', controls=True)
-    composition_controls(run, command, epub, workspace, out)
+    check_short_turn(run_checked, command, workspace, out, out / 'positive', controls=True)
+    check_recovery(run_checked, command, workspace, out, out / 'positive', controls=True)
+
+
+def check_short_turn(run, command, workspace, out, positive, *, controls):
+    spec = importlib.util.spec_from_file_location('short_turn_fixtures',
+                                                  workspace / 'tests/reader_checkpoint/fixtures.py')
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+    epub = fixture.write(out / 'short-turn-fixtures')
+    short = run([positive, epub])
+    assert short.startswith('PASS actual short open/action/finished'), short
+    print(short, end='')
+    if controls:
+        composition_controls(run, command, epub, workspace, out)
 
 
 def check_recovery(run, command, workspace, out, positive, *, controls):
@@ -127,11 +134,62 @@ def check_recovery(run, command, workspace, out, positive, *, controls):
     fixtures.write_run_budget(dense)
     upgrade = run([positive, dense, '--cache-upgrade'])
     assert 'PASS old Pages data misses, saved content resumes, and only Pages rebuilds' in upgrade
+    assert 'PASS v0.7.2 and v0.8.0 Pages stay untouched, saved content resumes, and Pages rebuild under new names' in upgrade
     resume = run([positive, dense, '--boot-resume'])
     assert 'PASS boot restore policy reopens sleep and power-on pages under the durable settings' in resume
-    print(policy + upgrade + resume, end='')
+    pictures = out / 'fixtures/pictures.epub'
+    write_pictures(pictures)
+    restore = run([positive, pictures, '--picture-restore'])
+    assert 'PASS picture pages reopen' in restore, restore
+    cache_cancel = run([positive, '--cache-only-cancel'])
+    assert 'PASS cache_only cold-miss/hit and cancelled live exit save/reload' in cache_cancel, cache_cancel
+    print(policy + upgrade + resume + restore + cache_cancel, end='')
     if controls:
         recovery_controls(run, command, dense, workspace, out)
+
+
+def write_pictures(path):
+    """Generated CC0 EPUB for #179's restore checks; see picture_restore.rs.
+
+    Spine 0 holds only pictures, spine 1 opens with more than a page of them,
+    spine 2 has three pictures (one decorative, alt="", which takes no
+    position) before long text.
+    """
+    import zipfile
+    words = ' '.join(f'word{n}' for n in range(600))
+    chapters = [
+        ''.join(f'<p><img src="p.png" alt="Plate {n}, the harbor at dusk"/></p>' for n in range(40)),
+        ''.join(f'<img src="p.png" alt="Chart {n}"/>' for n in range(40)) + '<p>The survey ends here.</p>',
+        '<p>Before the pictures.</p><img src="p.png"/><img src="p.png" alt=""/>'
+        '<img src="p.png" alt="Pier"/><img src="p.png" alt="Lamp"/>'
+        + ''.join(f'<p>{words}</p>' for _ in range(3)),
+    ]
+    with zipfile.ZipFile(path, 'w') as zf:
+        zf.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
+        zf.writestr('META-INF/container.xml',
+                    '<?xml version="1.0"?><container version="1.0" '
+                    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+                    '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+                    '</rootfiles></container>')
+        items, spine = [], []
+        for n, body in enumerate(chapters):
+            zf.writestr(f'OEBPS/c{n}.xhtml', '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>c</title></head>'
+                        f'<body>{body}</body></html>')
+            items.append(f'<item id="c{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>')
+            spine.append(f'<itemref idref="c{n}"/>')
+        zf.writestr('OEBPS/nav.xhtml', '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+                    '<head><title>Contents</title></head><body><nav epub:type="toc"><ol>'
+                    + ''.join(f'<li><a href="c{n}.xhtml">Part {n}</a></li>' for n in range(len(chapters)))
+                    + '</ol></nav></body></html>')
+        zf.writestr('OEBPS/content.opf', '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+                    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    '<dc:identifier id="id">urn:newt-test:picture-restore-cc0</dc:identifier>'
+                    '<dc:title>Harbor Plates</dc:title><dc:language>en</dc:language></metadata><manifest>'
+                    '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+                    + ''.join(items) + '</manifest><spine>' + ''.join(spine) + '</spine></package>')
 
 
 def composition_controls(run, command, epub, workspace, out):
@@ -140,18 +198,35 @@ def composition_controls(run, command, epub, workspace, out):
     source = driver.read_text()
     # Mutate reached short-route code, without enabling the retired comparison.
     paint = source[source.index('Some(checkpoint.paint('):source.index(')) } else { None };') + 2]
-    guard = 'Route::Short => break Some(ReaderUiIntent::Repaint),'
+    repaint_guard = 'Route::Short => break Some(ReaderUiIntent::Repaint),'
+    mark_guard = 'Route::Short => break Some(ReaderUiIntent::MarkFinished),'
+    mark_step = source.index('BookStep::MarkFinished(mark) => {')
+    mark_step_end = source.index('BookStep::Sleep(plane) => {', mark_step)
     repaint = source.index('ReaderUiWork::Intent(ReaderUiIntent::Repaint) => {')
     mark = source.index('ReaderUiWork::Intent(ReaderUiIntent::MarkFinished) => {')
-    controls = {
-        'eager-open': source.replace('Route::Short => paint_first', 'Route::Short => initialize || paint_first', 1),
-        'eager-action': source[:repaint] + source[repaint:mark].replace(guard,
-            'Route::Short => { composed = ' + paint + '; },', 1) + source[mark:],
-        'eager-finished': source[:mark] + source[mark:].replace(guard,
-            'Route::Short => { composed = ' + paint + '; },', 1),
-    }
-    for name, changed in controls.items():
-        assert changed != source
+    controls = (
+        ('eager-open',
+         source.replace('Route::Short => paint_first', 'Route::Short => initialize || paint_first', 1),
+         'short open leaves composition'),
+        ('eager-action',
+         source[:repaint] + source[repaint:mark].replace(repaint_guard,
+             'Route::Short => { composed = ' + paint + '; },', 1) + source[mark:],
+         'short action must not compose'),
+        ('eager-finished',
+         source[:mark] + source[mark:].replace(mark_guard,
+             'Route::Short => { composed = ' + paint + '; },', 1),
+         'short action must not compose'),
+        ('mark-returns-repaint-early',
+         source[:mark] + source[mark:].replace(mark_guard, repaint_guard, 1),
+         'short mark-finished returns explicit intent before mark settles'),
+        ('eager-mark-step',
+         source[:mark_step] + source[mark_step:mark_step_end].replace(
+             'break Some(ReaderUiIntent::Repaint);', 'composed = ' + paint + '; continue;', 1)
+         + source[mark_step_end:],
+         'short mark-finished step must not compose before image paint'),
+    )
+    for name, changed, witness in controls:
+        assert changed != source, name
         child = out / name
         child.mkdir()
         replacement = child / 'driver.rs'
@@ -161,10 +236,8 @@ def composition_controls(run, command, epub, workspace, out):
         host = child / 'host.rs'
         host.write_text(paths((HERE / 'host.rs').read_text(), HERE, {book: generated_book}))
         run([*command, host, '-o', child / 'program'])
-        result = run([child / 'program', epub], succeeds=False)
-        assert result.returncode == 101 and ('short open leaves composition' in result.stderr
-                or 'short action must not compose' in result.stderr), result.stderr
-    print('PASS real firmware short-driver composition; 3 compiled duplicate-composition controls rejected')
+        run([child / 'program', epub], witness=witness)
+    print('PASS real firmware short-driver composition and MarkFinished intent; 5 compiled controls rejected')
 
 def recovery_controls(run, command, dense, workspace, out):
     policy = workspace / 'firmware/reader_restore_policy.rs'
@@ -221,7 +294,24 @@ def recovery_controls(run, command, dense, workspace, out):
         host.write_text(paths((HERE / 'host.rs').read_text(), HERE, {target: replacement}))
         run([*command, host, '-o', child / 'program'])
         run([child / 'program', *arguments], witness=witness)
-    print('PASS compiled restore policy, boot resume, wake orientation and old Pages producer controls rejected')
+    # #103: dropping allow_cancelled in reader_book_exit refuses cancelled live exit saves.
+    book = workspace / 'firmware/reader_book.rs'
+    exit_src = workspace / 'firmware/reader_book_exit.rs'
+    exit_text = exit_src.read_text()
+    needle = '(owner.state.opened() || allow_cancelled)'
+    assert exit_text.count(needle) == 1
+    child = out / 'no-allow-cancelled-exit'
+    child.mkdir()
+    replacement = child / 'reader_book_exit.rs'
+    replacement.write_text(exit_text.replace(needle, 'owner.state.opened()', 1))
+    generated_book = child / 'book.rs'
+    generated_book.write_text(paths(book.read_text(), book.parent, {exit_src: replacement}))
+    host = child / 'host.rs'
+    host.write_text(paths((HERE / 'host.rs').read_text(), HERE, {book: generated_book}))
+    run([*command, host, '-o', child / 'program'])
+    run([child / 'program', '--cache-only-cancel'],
+        witness='cancelled live exit must verify and commit unsaved progress')
+    print('PASS compiled restore policy, boot resume, wake orientation, old Pages producer and cancelled-exit controls rejected')
 
 
 if __name__ == '__main__':

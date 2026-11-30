@@ -42,7 +42,18 @@ impl Reader for Runtime {
     fn paint(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
-        self.paint_image(home, ui, logical, events, force)
+        let painted = self.paint_image(home, ui, logical, events, force);
+        #[cfg(all(feature = "dev-usb", not(target_os = "none")))]
+        if matches!(painted, Ok(true)) && ui.app.screen == Screen::EpubReading
+            && let Some(book) = self.book()
+        {
+            let page = book.reader.info();
+            let _ = crate::app_runtime::trace::row(&mut home.bus.log, 96, format_args!(
+                "Reader page: spine={} page={} count={} character={}\n",
+                page.spine, page.page, page.page_count, page.char_start,
+            ));
+        }
+        painted
     }
 
     fn visit_home(&mut self, paint: &mut dyn FnMut(HomeView<'_>)) {
@@ -215,5 +226,16 @@ impl Runtime {
             self.wake.completed_paint(ui.app.screen, ui.displayed.generation);
         }
         painted
+    }
+
+    /// Acknowledge foreground work and, once its frame is up, give the work a
+    /// fresh open budget.
+    pub(super) fn acknowledge_and_restart_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, work: newt_reader_ui::SlowWork,
+        control: &newt_input_policy::UiControl<'_>, trace: crate::reader_action::Trace<'_>,
+    ) {
+        if self.acknowledge_work_image(home, ui, logical, work, control, trace) {
+            control.restart(super::millis());
+        }
     }
 }

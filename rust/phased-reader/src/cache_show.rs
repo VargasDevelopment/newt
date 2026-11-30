@@ -108,7 +108,7 @@ pub(crate) fn query_open_page<'page>(
     index: &ReaderMemory<'_>,
     memory: &'page mut CachedPageMemory<'_>,
     miss: &Miss,
-) -> Result<(Page<'page>, u32, u32), Status> {
+) -> Result<(Page<'page>, u32, u32, bool), Status> {
     if !valid_index(&cache, index) {
         miss.set(CacheMissReason::Index);
         return Err(Status::Stale);
@@ -158,10 +158,14 @@ pub(crate) fn query_open_page<'page>(
         return Err(Status::Stale);
     }
     page.index = first + number;
+    let replay = segment.is_none()
+        && cache.page_count() <= segment::PAGES
+        && index.anchors.len() < newt_core::page_cache::Profile::Small.max_anchors();
     Ok((
         page,
         segment.map_or(cache.page_count(), |s| s.pages),
         cache.total_chars(),
+        replay,
     ))
 }
 

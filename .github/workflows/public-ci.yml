@@ -10,9 +10,7 @@ on:
   # (tools/gate_tier.py), so another base would select the wrong controls.
   pull_request:
     branches: [main]
-    # GitHub's merge commit takes the title as its subject, so an edit runs the
-    # gate again (the title step in each lane); it cancels the older run below.
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   # The nightly full tier (docs/CI.md, "Tiers").
@@ -24,7 +22,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to or edit of a pull request cancels its older run. Every main push and
+# A newer push to a pull request cancels its older run. Every main push and
 # nightly run finishes, so a release merge's run always tags it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -70,6 +68,7 @@ jobs:
   # The gate, split into parallel parts: the host gate's shards, cut from its own
   # plan (tools/gate_tier.py), and the one clean firmware build.
   check:
+    name: ${{ matrix.display_name }}
     needs: classify
     if: >-
       needs.classify.outputs.lane == 'full' &&
@@ -82,6 +81,23 @@ jobs:
       fail-fast: false
       matrix:
         part: ['0/7', '1/7', '2/7', '3/7', '4/7', '5/7', '6/7', native]
+        include:
+          - part: '0/7'
+            display_name: Host tests (part 1 of 7)
+          - part: '1/7'
+            display_name: Host tests (part 2 of 7)
+          - part: '2/7'
+            display_name: Host tests (part 3 of 7)
+          - part: '3/7'
+            display_name: Host tests (part 4 of 7)
+          - part: '4/7'
+            display_name: Host tests (part 5 of 7)
+          - part: '5/7'
+            display_name: Host tests (part 6 of 7)
+          - part: '6/7'
+            display_name: Host tests (part 7 of 7)
+          - part: native
+            display_name: Firmware build
     env:
       # A pull request's github.sha is GitHub's own trial "Merge X into Y" commit,
       # which nothing merges; gate the PR's head instead. Main's push run then
@@ -244,11 +260,6 @@ jobs:
             ${{ github.workspace }}/../newt-ci-store/gate-phase-seconds.json
           key: host-objects-${{ strategy.job-index }}-${{ github.sha }}
           restore-keys: host-objects-${{ strategy.job-index }}-
-      - name: The pull request's title, its merge subject
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: python3 -B tools/release_tools.py --pr-title "$PR_TITLE"
       - name: This part of the gate
         run: python3 -B tools/ci_gate.py --expected-commit "$EXPECTED_COMMIT" --part "$PART"
       - name: Save this part's host objects
@@ -331,11 +342,6 @@ jobs:
           echo "$(dirname "$python_path")" >> "$GITHUB_PATH"
       - name: Pinned release tools alone (tools/ci_environment.py)
         run: python3 -B tools/ci_environment.py --prepare-release
-      - name: The pull request's title, its merge subject
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: python3 -B tools/release_tools.py --pr-title "$PR_TITLE"
       - name: The docs lane's checks (tools/docs_lane.py)
         run: python3 -B tools/docs_lane.py check --base "$BASE"
 

@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 3989200,
+      "flash_bytes": 4072464,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "d4700ed6804f57ba2c0ae69662e76b0923438bc8",
-      "before": 3988384,
-      "after": 3989200,
-      "reason": "#101 adaptive reader footer slots for 4+ digit page counters: derive a page-independent chapter upper bound directly from newt_ui_canvas::atlas digit advances and kerning ('0'..'9' and digit->'/' plus '/total') so Portrait expands cleanly into unused overall-percent space without clipping or jumping across pages, while keeping 1..=999 chapters unchanged. Measured main 3d168ea8 3,988,384 -> 3,989,200 B (+816 B; +384 B over the earlier +432 B '8'-filled estimate for the atlas advance/kerning scan), clean pinned-Python firmware-build.py --clean --health-report of committed d4700ed6804f57ba2c0ae69662e76b0923438bc8. RAM unchanged at 124,096 B; RTC unchanged at 300 B (.rtc_noinit 208 B); lent Wi-Fi unchanged at 22,528 B; selected compiler stack frames (0/16/32/48/480 B vs 0/16/32/48/656 B ceilings) and floors unchanged.",
-      "reviewer": "Newt Lead (2026-11-25; cross-family review: Astra)"
+      "source_revision": "5e335b73fea515bd9775dd7554494f4e0bd5d066",
+      "before": 4072320,
+      "after": 4072464,
+      "reason": "For #238, a clean pinned regional DEV USB build of 5e335b73 measured 4,072,464 B (+144 B over the ceiling main has at 0b3baa36). A Reading settings Save that runs out of time goes Home with the settings saved. When the page was saved, Books opens other books. When it was not surely saved, it stays pending for Read. Before, the Save left the reader screen with no book and Books refused them. Linked frame in B: open profile 496 within its tracked 656 B ceiling. RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B are unchanged. No stack ceiling or memory floor moves.",
+      "reviewer": "GPT-6.2 Astra"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

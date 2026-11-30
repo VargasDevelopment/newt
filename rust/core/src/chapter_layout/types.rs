@@ -6,6 +6,16 @@ pub const ITALIC: u8 = 2;
 pub const UNDERLINE: u8 = 4;
 pub const SUP: u8 = 8;
 pub const SUB: u8 = 16;
+/// Style bits forwarded to `Font` callbacks and emitted `Run.flags`.
+pub const STYLE_MASK: u8 = BOLD | ITALIC | UNDERLINE | SUP | SUB;
+/// Layout-internal case bits carried in `Element.flags` and `Span.flags`;
+/// always stripped via `STYLE_MASK` before `Font` calls and `Run` emission.
+pub(crate) const SMALL_CAPS: u8 = 32;
+pub(crate) const TRANSFORM_SHIFT: u8 = 6;
+pub(crate) const TRANSFORM_MASK: u8 = 0xc0;
+pub(crate) const TRANSFORM_UPPER: u8 = 1;
+pub(crate) const TRANSFORM_LOWER: u8 = 2;
+pub(crate) const TRANSFORM_CAPITALIZE: u8 = 3;
 pub use crate::page_renderer::Font;
 #[derive(Clone, Copy)]
 pub struct Params<'a> {
@@ -24,6 +34,11 @@ pub struct Params<'a> {
     pub widow: u8,
     pub embedded_styles: bool,
     pub focus: bool,
+    pub inline_ascent: bool,
+    /// Newt (#179): lay out a short italic note where a picture can't be
+    /// placed, and give every non-decorative picture one chapter position.
+    /// Off keeps FreeInk's silent skip for the parity traces.
+    pub picture_notes: bool,
     pub stylesheet: Option<CssStylesheet<'a>>,
 }
 impl Default for Params<'_> {
@@ -44,6 +59,8 @@ impl Default for Params<'_> {
             widow: 2,
             embedded_styles: true,
             focus: false,
+            inline_ascent: false,
+            picture_notes: false,
             stylesheet: None,
         }
     }
@@ -123,6 +140,9 @@ impl Font for SplitBackend<'_> {
     fn covers(&mut self, c: u32) -> bool {
         self.font.covers(c)
     }
+    fn ink_extents(&mut self, c: u32, s: u16, f: u8) -> Option<(i16, i16)> {
+        self.font.ink_extents(c, s, f)
+    }
 }
 impl Sink for SplitBackend<'_> {
     fn anchor(&mut self, h: u32, c: u32) {
@@ -158,6 +178,7 @@ pub struct Span {
     pub margin: u16,
     pub link: u8,
 }
+const _: () = assert!(core::mem::size_of::<Span>() == 8);
 #[derive(Clone, Copy, Default)]
 pub struct Line {
     pub start: usize,
@@ -176,6 +197,7 @@ pub struct Element {
     pub indent: i16,
     pub hidden: bool,
 }
+const _: () = assert!(core::mem::size_of::<Element>() == 8);
 impl Default for Element {
     fn default() -> Self {
         Self {
@@ -263,5 +285,35 @@ impl Storage<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Newt (#179): what stands in for a picture the reader can't draw. Layout and
+/// the chapter character counter both decide through `of`, so a picture takes
+/// a position in one exactly when it does in the other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PictureNote<'x> {
+    /// alt="" (or blank) marks a decorative picture: no note, no position.
+    Decorative,
+    /// No alt at all: "[Picture]".
+    Plain,
+    /// Trimmed alt, at most `MAX_ALT` bytes; `cut` when it was longer.
+    Alt { text: &'x [u8], cut: bool },
+}
+impl<'x> PictureNote<'x> {
+    /// Keeps a note short; layout still stops a note that would start a
+    /// second page (engine `note_fills_its_page`).
+    pub const MAX_ALT: usize = 160;
+    pub fn of(alt: Option<&'x [u8]>) -> Self {
+        let Some(alt) = alt.map(<[u8]>::trim_ascii) else { return Self::Plain };
+        if alt.is_empty() {
+            return Self::Decorative;
+        }
+        if alt.len() <= Self::MAX_ALT {
+            return Self::Alt { text: alt, cut: false };
+        }
+        // Back off to a UTF-8 boundary so the cut never splits a character.
+        let end = (0..=Self::MAX_ALT).rev().find(|&i| alt[i] & 0xc0 != 0x80).unwrap_or(0);
+        Self::Alt { text: alt[..end].trim_ascii_end(), cut: true }
     }
 }

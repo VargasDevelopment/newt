@@ -39,7 +39,7 @@ UNIT_TESTS = (("sd_shared_bus_test.cpp", "sd-shared-bus-tests"),)
 # policy tests, build boundaries, generator checks, the native unit binary and
 # the preview contracts, with their prerequisites, in the complete gate's order.
 # The Rust families run only in the complete gate.
-QUICK = ("bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --negative-controls", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "legacy_nvs_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
+QUICK = ("bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --negative-controls", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "legacy_nvs_test.py", "reader_recovery_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_procedure_cache_test.py",
          "python_runtime_test.py", "reading_acceptance_test.py", "reading_latency_test.py",
          "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
@@ -47,7 +47,7 @@ QUICK = ("bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py
          "ci_workflow_test.py", "public_ci_test.py", "docs_lane_test.py", "ci_persist_test.py", "gate_runner_test.py", "gate_tier_test.py", "gate_performance_test.py", "host_wide_jobs_test.py", "gate_stop_test.py", "procedure_closure_test.py",
          "code_health.py", "native_sleep_guard_test.py",
          "native_reader_stack_test.py", "native_rollback_hook_test.py", "native_timer_task_test.py", "native_flash_writers_test.py", "native_crash_output_test.py", "wifi_link_test.py", "next_boot_test.py", "heap_clear_test.py", "build_scope_test.py", "rust_app_build_test.py",
-         "freeink_patch_destination_test.py", "toolchain_share_test.py",
+         "freeink_patch_destination_test.py", "toolchain_share_test.py", "rust_preview_control_test.py --negative-controls",
          "native_output_test.py", "make-reader-fixture.py --check", "make-builtin-app.py --check", "newt_package_test.py", "newt_delivery_test.py",
          "library_preview_test.py", REVIEWED_UI_TEST, "system_ui_rule_test.py",
          *(name for _, name in UNIT_TESTS), "gate_previews.py")
@@ -125,6 +125,10 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("dev_put_test.py")
     test("dev_usb_live_capture_test.py")
     test("wake_timing_test.py")
+    test("producer_fill_policy_test.py")
+    # Its controls are a phase of their own too: on CI the two together came
+    # within 15 of the 360 CPU seconds (#216's gate, 345.4).
+    test("producer_fill_policy_test.py", "--negative-controls", full_only=True)
     test("large_epub_corpus_test.py", "--full")
     # Its controls are a phase of their own: together the two outgrow one
     # phase's CPU budget (tools/gate-cpu-budgets.json).
@@ -172,6 +176,9 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     # cargo jobs at most). Landing and the target probes share a Cargo target.
     shared_target = (ROOT / ".build/rust/target",)
     test("legacy_nvs_test.py")
+    # Reader recovery shares legacy NVS's startup graph but runs in its own phase, so
+    # neither nears the CPU budget.
+    test("reader_recovery_test.py")
     run(ROOT / "rust/check.py", "--landing", uses=shared_target)
     # Landing's contract and source-privacy test, split out to fit the CPU budget (#337).
     run(ROOT / "rust/tests/landing_test.py")
@@ -187,6 +194,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     run(ROOT / "rust/check.py", "--target-probes", uses=shared_target)
     test("freeink_patch_destination_test.py")
     test("toolchain_share_test.py")
+    test("rust_preview_control_test.py", "--negative-controls")
     test("native_output_test.py")
     for tool in ("make-reader-fixture.py", "make-builtin-app.py"):
         run(ROOT / "tools" / tool, "--check", bytecode=True)
@@ -205,6 +213,20 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_wake_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_finish_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_reimport_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_cache_identity_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_chapter_label_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_reflow_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_work_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_work_full_test.py", preview, after=("compile newt-preview",), full_only=True)
+    test("preview_reader_cancel_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_exit_budget_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_save_timeout_test.py", preview, after=("compile newt-preview",))
+    test("preview_index_budget_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_failed_open_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_inline_ascent_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_small_caps_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_picture_notes_test.py", preview, after=("compile newt-preview",))
+    test("preview_holiday_outfits_test.py", preview, after=("compile newt-preview",))
     test("preview_card_app_test.py", preview, after=("compile newt-preview",))
     test("preview_cover_test.py", preview, after=("compile newt-preview",))
     test("preview_cover_status_test.py", preview, after=("compile newt-preview",))

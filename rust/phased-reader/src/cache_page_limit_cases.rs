@@ -21,6 +21,7 @@ impl CacheStorage for Files {
     fn end_write(&mut self) -> bool { true }
 }
 impl CachePresence for Files {
+    fn with_index<R>(&mut self, _: &[u8; 32], _: impl FnOnce(&mut dyn crate::index_build::Store) -> R) -> Option<R> { None }
     fn present(&mut self, _: &[u8], _: bool) -> bool { panic!("unexpected presence probe") }
 }
 impl ReadScope for Files {
@@ -152,7 +153,7 @@ fn settled_oversize_chapters_are_denied_before_cache_io_or_writes() {
             })?;
             Ok(producer.produce_current(&mut reader, &mut parser, &mut breaker, &mut route))
         });
-        assert_eq!(result, Ok(Status::Unsupported));
+        assert_eq!(result, Ok(newt_core::producer_visit::CurrentOutcome::NoProgress(Status::Unsupported)));
         assert!(files.names.is_empty(), "no segment file may begin");
         assert_eq!((files.writes, files.probes, hash.0), (0, 0, 0));
     }

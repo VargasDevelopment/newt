@@ -92,14 +92,22 @@ fn hold_styles(storage: &mut Storage<'_>) -> u32 {
 fn query(storage: &mut Storage<'_>, lender: &mut Lender, store: &mut Store,
     source: &mut Source, published: &Cell<bool>) -> Result<(u32, u32), Status> {
     let returned = lender.returned.clone();
-    storage.cache_page(lender, store, b"cache", false, 17,
+    let mut replayed_anchors = Vec::new();
+    let result = storage.cache_page(lender, store, b"cache", false, 17,
         crate::CacheRequest { spine: 7, target: 1, anchor: false, staged: false,
             build_on_miss: false, cache_only: false }, None, None, source, 37,
-        &crate::reader::cache_show::Miss::default(), |_, page, pages, chars| {
+        &crate::reader::cache_show::Miss::default(), &mut replayed_anchors,
+        |seen, anchors| { seen.extend_from_slice(anchors); },
+        |seen, _, page, pages, chars, replayed| {
             assert!(returned.get(), "native parse must return before cached publication");
+            assert!(replayed && seen.len() == 1 && seen[0].hash == 99 && seen[0].chars == 4);
             assert_eq!(page.runs[0].text.get(page.bytes), b"x");
             published.set(true); (pages, chars)
-        })
+        });
+    if result.is_err() {
+        assert!(replayed_anchors.is_empty(), "failed or unfinished query must not replay anchors");
+    }
+    result
 }
 fn run(mut store: Store, fail_at: usize, expected: Result<(u32, u32), Status>) -> (usize, usize) {
     let mut bank = Box::new(Bank([0; BANK_BYTES]));

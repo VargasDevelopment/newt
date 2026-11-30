@@ -334,6 +334,21 @@ impl PhasedReader<'_, '_> {
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
     ) -> Status {
+        self.layout_phased_selected(source, spine, target, mode, storage, lender, backend, breaker,
+            |reader, source, spine, phase, backend| reader.select_physical(source, spine, phase, backend, false))
+    }
+    fn layout_phased_selected<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+        &mut self,
+        source: &mut S,
+        spine: u32,
+        target: u32,
+        mode: Target,
+        storage: &mut PhaseStorage<'_>,
+        lender: &mut impl BuildLoan,
+        backend: &mut B,
+        breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
+        mut select: impl FnMut(&mut Self, &mut S, u32, &mut Phase<'_>, &mut B) -> Result<bool, Status>,
+    ) -> Status {
         self.pending = None;
         self.pending_cached = false;
         self.pending_undeclared = None;
@@ -385,7 +400,7 @@ impl PhasedReader<'_, '_> {
                 self.selections[inactive]
                     .navigation
                     .stage_required_toc(required);
-                let result = self.select_physical(source, spine, phase, backend, false);
+                let result = select(self, source, spine, phase, backend);
                 match result {
                     Ok(u) => {
                         self.styles_ready = true;
@@ -427,6 +442,12 @@ impl PhasedReader<'_, '_> {
                     Ok(v) => v,
                     Err(e) => break Err(e),
                 };
+                #[cfg(any(test, feature = "page-turn-trace", not(target_os = "none")))]
+                {
+                    self.last_layout_pages = self.last_layout_pages.saturating_add(pages);
+                    self.total_layout_pages =
+                        self.total_layout_pages.saturating_add(u64::from(pages));
+                }
                 if verdict.stopped {
                     status =
                         phase.settle(source, backend, selected, spine, verdict, self.on_yield)?;
@@ -515,6 +536,7 @@ impl PhasedReader<'_, '_> {
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
     ) -> Status {
+        self.reset_last_layout_pages();
         if self.plan.is_none() {
             return Status::Unsupported;
         }
@@ -538,8 +560,24 @@ impl PhasedReader<'_, '_> {
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
     ) -> Status {
+        self.capture_chapter_selected(source, spine, toc_index, storage, lender, backend, breaker,
+            |reader, source, spine, phase, backend| reader.select_physical(source, spine, phase, backend, false))
+    }
+    fn capture_chapter_selected<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+        &mut self,
+        source: &mut S,
+        spine: u32,
+        toc_index: u16,
+        storage: &mut PhaseStorage<'_>,
+        lender: &mut impl BuildLoan,
+        backend: &mut B,
+        breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
+        mut select: impl FnMut(&mut Self, &mut S, u32, &mut Phase<'_>, &mut B) -> Result<bool, Status>,
+    ) -> Status {
+        self.reset_last_layout_pages();
+        if self.plan.is_none() { return Status::Unsupported; }
         if toc_index == NO_TOC {
-            return self.capture_phased(
+            return self.layout_phased_selected(
                 source,
                 spine,
                 0,
@@ -548,12 +586,10 @@ impl PhasedReader<'_, '_> {
                 lender,
                 backend,
                 breaker,
+                &mut select,
             );
         }
-        if self.plan.is_none() {
-            return Status::Unsupported;
-        }
-        let status = self.layout_phased(
+        let status = self.layout_phased_selected(
             source,
             spine,
             u32::from(toc_index),
@@ -562,6 +598,7 @@ impl PhasedReader<'_, '_> {
             lender,
             backend,
             breaker,
+            &mut select,
         );
         if status != Status::Ok {
             return status;
@@ -574,6 +611,9 @@ impl PhasedReader<'_, '_> {
             let selected = &self.selections[self.active ^ 1];
             let page = selected.navigation.staged_resolved_page();
             let target = selected.navigation.target_by_toc(toc_index);
+            // The anchor scan streams the whole chapter like a layout pass, so it
+            // is its own phase: the firmware renews a jump's budget per phase (#188).
+            let _work = WorkScope::new_scoped(self.on_yield, self.work, WorkPhase::Layout);
             let status = phase.stream(backend, |io| {
                 validate_exact_anchor_stream(
                     source,
@@ -599,7 +639,7 @@ impl PhasedReader<'_, '_> {
         self.selections[self.active ^ 1]
             .navigation
             .stage_required_toc(toc_index);
-        self.layout_phased(
+        self.layout_phased_selected(
             source,
             spine,
             page,
@@ -608,6 +648,7 @@ impl PhasedReader<'_, '_> {
             lender,
             backend,
             breaker,
+            &mut select,
         )
     }
 }

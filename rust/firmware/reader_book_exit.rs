@@ -6,13 +6,15 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     pub(crate) fn finish_exit_captured<'io, P: CardPort>(
         &mut self, io: &'io UiIo, card: &mut P,
         mut resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        reader: &PhasedReader<'_, '_>, revision: &impl newt_reader_ui::SourceOperations,
+        reader: &PhasedReader<'_, '_>, source_verified: bool,
         mut owner: &mut ExternalOwner, mut ui: &mut ReaderUiState,
         opened_digest: Digest, request: &impl StatsRequest, stats_sha256: Sha256<'_>,
         mut statistics: &mut ReadingStatsRuntime, at: u32,
-        accepted_open_owed: &mut bool, sleeping: bool,
+        accepted_open_owed: &mut bool, sleeping: bool, allow_cancelled: bool,
         mut capture: Option<&mut crate::reader_exit_metadata::ExitMetadata>,
-    ) where P::Port<'io>: Directory {
+    ) -> Result<(), ExitRefusal> where P::Port<'io>: Directory {
+        if request.cancelled() { return Err(ExitRefusal::Deadline); }
+        if !source_verified { return Err(ExitRefusal::Unavailable); }
         let settings = resources.settings;
         self.stats(
             io,
@@ -22,16 +24,17 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &mut owner,
             &mut ui,
             &opened_digest,
-            revision.source_verified() && revision.digest() == opened_digest,
+            source_verified,
             request,
             stats_sha256,
             &mut statistics,
             at,
-            StatsOperation::Lease { idle: false },
+            StatsOperation::ExitLease,
         );
+        if request.cancelled() { return Err(ExitRefusal::Deadline); }
         let candidate = *owner.tracker.snapshot(at);
         let mut peers = newt_core::progress_store::PeerLocators::default();
-        self.save_with_peers(
+        if !self.save_with_peers(
             io,
             card,
             resources,
@@ -39,10 +42,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             candidate,
             false,
             *accepted_open_owed,
-            owner.state.opened() && revision.source_verified() && revision.digest() == opened_digest,
+            (owner.state.opened() || allow_cancelled) && source_verified,
             capture.as_ref().map(|_| &mut peers),
             request,
-        );
+        ) { return Err(ExitRefusal::Deadline); }
         if checkpoint_verified(self.checkpoint) {
             if let (Some(capture), Some(saved)) = (capture.as_mut(),
                 self.checkpoint.acknowledged_for(&opened_digest)) {
@@ -66,13 +69,15 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &mut owner,
             &mut ui,
             &opened_digest,
-            revision.source_verified() && revision.digest() == opened_digest,
+            source_verified,
             request,
             stats_sha256,
             &mut statistics,
             at,
-            StatsOperation::Fold,
+            StatsOperation::ExitFold,
         );
+        // Publish the destination even if a completed checkpoint used the
+        // remaining time. This makes the acknowledged page the one that opens.
         self.destination(
             io,
             card,
@@ -80,9 +85,11 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &opened_digest,
             settings,
             sleeping,
-            revision.source_verified() && revision.digest() == opened_digest,
+            false,
+            source_verified,
             request,
         );
+        Ok(())
     }
 
     pub(crate) fn observe_exit(&self, intent: Option<ReaderUiIntent>, action_at: u32, digest: Digest,

@@ -73,7 +73,8 @@ pub enum StatsCondition {
 pub const CACHE_ROOT: &str = "/newt-sd/Newt/Cache";
 
 pub struct BookRequest<'a> {
-    /// The card path to open.
+    /// Only the whole-book fixture opens a path; short operations hold a source.
+    #[cfg(feature = "checkpoint-fixture")]
     pub path: &'a str,
     /// The catalog filename; its SHA-256 names the cache route (cacheRouteKey).
     pub filename: &'a str,
@@ -102,6 +103,12 @@ impl StatsRequest for BookRequest<'_> {
     fn cancelled(&self) -> bool { self.cancel.cancelled() }
     fn action_boundary(&self, stage: u8) { self.cancel.action_boundary(stage); }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExitRefusal {
+    Deadline,
+    Unavailable,
+}
+
 pub(crate) struct ExitRequest<'a> {
     pub(crate) zone: TimeZone,
     pub(crate) cancel: &'a dyn Authority,
@@ -161,9 +168,13 @@ pub enum BookStep {
     Action(Action),
     Idle { checkpoint: bool, admitted: bool },
     Save,
-    /// Settings reflow checkpoints the live position without publishing a new
-    /// reading destination; reopening happens after this loan ends.
-    ReflowCheckpoint,
+    /// Settings reflow checkpoints the anchor locator and marks the reading
+    /// destination as an anchor for the proposed settings; reopening runs
+    /// after this loan ends.
+    ReflowCheckpoint {
+        anchor: newt_core::progress::Locator,
+        settings: ViewSettings,
+    },
     /// Mark as finished / not finished after verification and any owed
     /// selection/progress commit have settled.
     MarkFinished(newt_core::reading_stats::StatsMark),
@@ -390,17 +401,24 @@ where
     runtime.reader.on_yield = on_yield;
     let mut resources = Resources {
         panel, pages, storage: &mut storage, parser: Expat::default(), breaker,
-        hash: identity, settings: preferences.settings(), open, recovery: None,
+        hash: identity, settings: preferences.settings(), open, cache_only: false, recovery: None,
     };
     let digest = revision.digest();
     let mut statistics = ReadingStatsRuntime::default();
     let mut accepted_open = false;
     let mut recovery = None;
+    // Fixture-only: the imported revision owns this source loan; BookSource
+    // cannot release its descriptor. Missing indexes that spill are refused;
+    // product opens use SelectedSource::with_index_source/open_releasing.
+    let indexed = newt_phased_reader::index_build::open(&mut revision, &digest, resources.storage,
+        resources.panel, &mut resources.parser, resources.pages, on_yield,
+        newt_phased_reader::index_build::Verification::Verified).map_err(BookFailure::Open)?;
+    let mut index_trim_owed = indexed.built();
     let result = run::drive(io, card, request, &mut runtime.reader, &mut runtime.owner,
         &mut runtime.ui, &mut revision, &mut resources,
         preferences, checkpoint, stats_sha256, &mut statistics, &mut accepted_open,
         &mut recovery, book_identity, saved, digest, &producer, Some(producer_ledger),
-        true, true, run::Route::WholeLoop, true, None, None, false, None, next, pause);
+        Some(&indexed), true, run::Route::WholeLoop, true, None, None, false, None, &mut index_trim_owed, next, pause);
     revision.reset();
     result
 }
@@ -471,7 +489,8 @@ fn observe(
 enum StatsOperation {
     RestoreFinish,
     Lease { idle: bool },
-    Fold,
+    ExitLease,
+    ExitFold,
     Idle,
     Mark { opening: bool, mark: newt_core::reading_stats::StatsMark },
 }
@@ -566,7 +585,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                         source_verified, false, session_present, false, false, &|| false);
                 }
                 self.destination(io, card, resources.pages, digest, resources.settings,
-                    true, source_verified, request);
+                    true, false, source_verified, request);
             }
             PendingRecovery::complete_checkpoint(&mut resources.recovery, self.checkpoint,
                 candidate, resources.settings, digest);
@@ -604,8 +623,14 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     where
         P::Port<'io>: Directory,
     {
+        let exiting = matches!(operation, StatsOperation::ExitLease | StatsOperation::ExitFold);
         let book =
             panel_statistics::stats_book(self.checkpoint, digest, source_verified, owner, reader);
+        let can_defer_fold = exiting && book.is_some() && runtime.condition == StatsCondition::Seeded;
+        if exiting && request.cancelled() {
+            runtime.fold_owed |= can_defer_fold;
+            return false;
+        }
         let ready = owner.state.opened() && !request.cancelled();
         let mut access = resources.pages.0.access();
         let mut medium = MountedStateMedium::new(io, Some(&mut access));
@@ -619,7 +644,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             (clock, utc)
         };
         let mut cancelled = || request.cancelled();
-        match operation {
+        let complete = match operation {
             StatsOperation::RestoreFinish => {
                 // Frozen noteHomeFinished reads the selected book's committed
                 // finish at every open, while its file check may still be
@@ -635,7 +660,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 statistics::show_finish(ui, finish);
                 true
             }
-            StatsOperation::Lease { idle } => runtime.lease(
+            StatsOperation::Lease { .. } | StatsOperation::ExitLease => runtime.lease(
                 &mut store,
                 book.as_ref(),
                 owner.tracker.stats_marks_mut(),
@@ -643,10 +668,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 now,
                 request.zone(),
                 clock,
-                if idle { Some(&mut cancelled) } else { None },
+                if exiting || matches!(operation, StatsOperation::Lease { idle: true }) { Some(&mut cancelled) } else { None },
                 sha256,
             ),
-            StatsOperation::Fold => runtime.fold(
+            StatsOperation::ExitFold => runtime.fold(
                 &mut store,
                 book.as_ref(),
                 owner.tracker.stats_marks_mut(),
@@ -654,7 +679,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 now,
                 request.zone(),
                 clock,
-                None,
+                Some(&mut cancelled),
                 sha256,
             ),
             StatsOperation::Idle => runtime.idle(
@@ -686,7 +711,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 );
                 true
             }
-        }
+        };
+        if can_defer_fold && !complete && request.cancelled() { runtime.fold_owed = true; }
+        complete
     }
 
     #[cfg(feature = "checkpoint-fixture")]
@@ -732,11 +759,17 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         ready: bool,
         peers: Option<&mut newt_core::progress_store::PeerLocators>,
         request: &impl StatsRequest,
-    ) {
+    ) -> bool {
+        let mut quiet = || !request.cancelled();
+        let mut admission = newt_core::durable::Admission {
+            quiet: Some(&mut quiet), entered: false, deferred: false,
+        };
         self.save_admitted_core(io, card, resources, digest, candidate, reading,
-            accepted_open, ready, peers, request, None);
+            accepted_open, ready, peers, request, Some(&mut admission));
+        if admission.deferred { self.checkpoint.refuse(); }
         PendingRecovery::complete_checkpoint(&mut resources.recovery, self.checkpoint,
             candidate, resources.settings, digest);
+        !admission.deferred
     }
 
     fn save_admitted_core<'io, P: CardPort>(
@@ -772,6 +805,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         digest: &Digest,
         settings: ViewSettings,
         reading: bool,
+        anchor: bool,
         source_verified: bool, request: &impl StatsRequest,
     ) {
         let _action = StatsActionScope::new(request, crate::reader_action::ActionStage::DESTINATION);
@@ -781,7 +815,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         let nvs = NvsBlobBackend::new(&mut *self.nvs);
         let mut store = ReadingStateRouter::new(nvs, &mut *self.facts, &mut medium, &mut native);
         self.checkpoint
-            .publish_destination(&mut store, digest, settings, reading, source_verified);
+            .publish_destination(&mut store, digest, settings, reading, anchor, source_verified);
     }
 }
 

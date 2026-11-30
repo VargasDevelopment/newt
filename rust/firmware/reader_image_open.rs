@@ -126,16 +126,8 @@ impl Runtime {
                 super::picture_work::answer_slow(&mut scope, ui, logical, settings, key,
                     events.control, events.action, idle, wake);
                 return source.with_source_observed(&mut native, Some(&cancel), file_observer, |raw| {
-                    let mut digest = [0; 32];
-                    // SAFETY: this Home owns the pinned SDK; raw is the same
-                    // selected physical descriptor throughout the bounded hash.
-                    let hashed = unsafe { crate::reader_hash::hash_source(raw, &mut digest,
-                        &mut || duty.yield_now(), hash_observer) };
-                    if !hashed || cancel.cancelled() { return Err(BookFailure::Source); }
-                    if expected.is_some_and(|expected| digest != expected) {
-                        return Err(BookFailure::Open(Status::Stale));
-                    }
-                    Ok(digest)
+                    super::standalone_open::verify(raw, expected, &|| duty.yield_now(),
+                        &|| !cancel.cancelled(), hash_observer)
                 }).map_err(|_| BookFailure::Source)?;
             };
             let context = &mut **context;
@@ -223,6 +215,7 @@ impl Runtime {
         control.with_open(at, |control, owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
             let opened = self.open_selected_armed(home, ui, logical, &mut events, profile, prepared, session_checkpoint, at, owned);
+            if !self.opened() { self.reflow_anchor = None; }
             let snapshot = events.control.snapshot(millis());
             if let Some(profile) = profile { super::profile::finish(self, profile, snapshot, &mut home.bus.log); }
             opened
@@ -234,6 +227,8 @@ impl Runtime {
         events: &mut Events<'_, '_>, profile: Option<&ReaderWorkProfile>,
         prepared: Option<[u8; 32]>, session_checkpoint: bool, at: u32, owned: bool,
     ) -> bool {
+        if !session_checkpoint { self.reflow_anchor = None; }
+        self.closed_exit = ClosedExit::None;
         let recovery_open = self.recovery.is_some();
         // This open answers an interrupted one's owed reopen.
         if matches!(self.memory, ReaderBacking::Interrupted) { self.memory = ReaderBacking::Closed; }
@@ -251,8 +246,7 @@ impl Runtime {
                 if self.receipt_present_image(home, name) { newt_reader_ui::SlowWork::Opening }
                 else { newt_reader_ui::SlowWork::FirstOpen }
             } else { newt_reader_ui::SlowWork::Opening };
-            self.acknowledge_work_image(home, ui, logical, work, events.control, events.action);
-            events.control.restart(millis());
+            self.acknowledge_and_restart_image(home, ui, logical, work, events.control, events.action);
         }
         if !was_active {
             if self.selection.flags() & flag::CARD_MISSING != 0 && !recovery_open {
@@ -282,7 +276,7 @@ impl Runtime {
                     // Explicit bench cut: no ROM sample or sample backing.
                     self.progress_ready = false;
                     self.home.reading_available = false;
-                    self.open_failed(BookFailure::Open(Status::Unsupported));
+                    self.fail_open(BookFailure::Open(Status::Unsupported));
                     self.publish_notice_image(ui);
                     return true;
                 }
@@ -319,7 +313,7 @@ impl Runtime {
                     || (error == BookFailure::Source && self.source.as_ref().is_some_and(|s| s.bound())) {
                     self.note_home_cover_changed();
                 }
-                self.open_failed(error);
+                self.fail_open(error);
             }
             self.observe_wake_attempt(newt_wake_evidence::Attempt::SourceUnavailable, attempted_policy);
             self.publish_notice_image(ui);
@@ -362,13 +356,20 @@ impl Runtime {
         let admitted = self.admit_image_memory(home, ui);
         self.restore_failure = newt_reader_ui::RestoreFailure::Unavailable;
         if let Err(attempt) = admitted {
-            self.open_failed(BookFailure::Open(Status::OutOfMemory));
+            self.fail_open(BookFailure::Open(Status::OutOfMemory));
             self.observe_wake_attempt(attempt, attempted_policy);
             self.publish_notice_image(ui);
             return true;
         }
-        let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
-            accepted_save: !recovery_open || session_checkpoint, at }), None, true, profile, None);
+        let result = match self.index_image(home, logical, events, profile) {
+            Ok(indexed) => {
+                let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
+                    accepted_save: !recovery_open || session_checkpoint, at, indexed }), None, true, profile, None);
+                self.invalidate_failed_index(home);
+                result
+            }
+            Err(error) => Err(error),
+        };
         match result {
             Ok(exit) => {
                 self.restore_failure = newt_reader_ui::RestoreFailure::None;
@@ -381,10 +382,7 @@ impl Runtime {
                 true
             }
             Err(error) => {
-                if !self.interrupted_open(home, events) {
-                    self.open_failed(error);
-                    self.memory = ReaderBacking::Closed;
-                }
+                if !self.interrupted_open(home, events) { self.fail_open(error); }
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, attempted_policy);
                 self.publish_notice_image(ui);
                 true
@@ -433,6 +431,14 @@ impl Runtime {
                 RestorePolicy::Validated
             } else { RestorePolicy::AllowInitialFallback }
         }, |pending| pending.policy())
+    }
+
+    /// Record an open failure and drop any admitted backing so subsequent
+    /// presses use the unavailable-reader dispatch instead of a dead loan.
+    #[inline(never)]
+    pub(super) fn fail_open(&mut self, failure: BookFailure) {
+        self.open_failed(failure);
+        self.memory = ReaderBacking::Closed;
     }
 
     pub(super) fn open_failed(&mut self, failure: BookFailure) {

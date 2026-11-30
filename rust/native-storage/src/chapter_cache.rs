@@ -1,9 +1,9 @@
 //! Native chapter cache storage owner (`Pages/` and `Meta/`). MIT.
 //! Child of port: shares the actual native owner, not a second filesystem loan.
 //! Pages/ holds block-envelope pages; every other record is footered in Meta/.
-use super::{Authority, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
+use super::{Authority, IndexRead, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
 use newt_sdk_heap::Bytes;
-use newt_core::cache_names::namespace::{PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, hex};
+use newt_core::cache_names::namespace::{PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, envelope_kind, hex};
 use newt_core::page_cache::CacheStorage;
 use newt_core::page_envelope::{self as envelope, BLOCK_BYTES, MANIFEST_BYTES, MAX_EXTENT, Query};
 
@@ -30,6 +30,11 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
         owner: &'a mut ChapterCacheState, native: &'a mut S, route: &'a Route<'a>,
     ) -> core::result::Result<Self, LoanError> {
         Ok(Self { file: FilePort::lend(&mut owner.file, native, route, "Pages")?, state: &mut owner.state })
+    }
+    /// A failed source verification revokes this digest's derived index too.
+    #[inline(never)]
+    pub fn invalidate_index(&mut self, digest: &[u8;32]) -> bool {
+        self.access().remove_index(digest, false)
     }
     /// A foreground loan, without producer policy. Dropping it owes nothing.
     pub fn access(&mut self) -> ChapterCacheAccess<'_, 'a, S> {
@@ -92,7 +97,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         let lease = self.file.generation();
         if self.state.read_active
             && valid_name(name).is_some()
-            && self.file.page_read()
+            && self.file.envelope_read()
             && self.same(name)
         {
             return self.file.allowed() && self.file.released_cleanly(lease);
@@ -117,7 +122,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if self.state.read_active && self.same(name) {
             self.file.begin_immutable_read();
             let found = self.file_size(name) >= 0
-                && (!self.file.page_read() || self.page_hint(true, Some(cancel)));
+                && (!self.file.envelope_read() || self.page_hint(true, Some(cancel)));
             let fresh = self.file.finish_immutable_read();
             if cancel.cancelled() {
                 return MissingProbe::Stopped;
@@ -184,7 +189,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         } else {
             -1
         };
-        if size < 0 || !self.file.page_read() {
+        if size < 0 || !self.file.envelope_read() {
             query.finish();
             self.finish_cache_read();
             return false;
@@ -203,9 +208,15 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         true
     }
     /// CacheReadAuthority::finish: the checked exit of one read scope.
+    #[inline(never)]
     pub fn finish_cache_read(&mut self) -> bool {
         let fresh = self.file.finish_immutable_read();
-        self.file.port.route.finish_cache_read() && fresh
+        let timely = self.file.port.route.finish_cache_read();
+        let state = &mut self.file.port.state.index_read;
+        if *state == IndexRead::Reading {
+            *state = if timely { IndexRead::Idle } else { IndexRead::Spare };
+        }
+        timely && fresh
     }
     pub fn close(&mut self) {
         self.adopt_legacy();
@@ -218,14 +229,17 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     }
     /// A producer pause owns its suspended provisional writer. Durable state
     /// borrows the freed descriptor without resetting that transaction.
-    pub fn release_for_state(&mut self) {
-        if !self.file.producing() {
-            self.close();
+    /// False when the close failed; the next release would forget that.
+    pub fn release_for_state(&mut self) -> bool {
+        if self.file.producing() {
+            return true;
         }
+        self.close();
+        self.file.released_cleanly(self.file.generation())
     }
     /// Keeps exactly a validated page descriptor; metadata opens displace it.
     pub fn close_metadata(&mut self) {
-        if !self.state.read_active || !self.file.page_read() {
+        if !self.state.read_active || !self.file.envelope_read() {
             self.close();
         }
     }
@@ -237,7 +251,14 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     pub fn producing(&self) -> bool {
         self.file.producing()
     }
+    /// A producer pause may find the validated read descriptor that `exists()`
+    /// keeps after a segment check (between segments, nothing is writing). The
+    /// port accepts only idle or a live writer, and State needs the descriptor,
+    /// so drop that read first; the next lookup reopens and revalidates it.
     pub fn suspend_producer_write(&mut self) -> bool {
+        if self.state.read_active && !self.file.writing() {
+            self.close();
+        }
         self.file.suspend_producer_write()
     }
     pub fn resume_producer_write(&mut self) -> bool {
@@ -258,12 +279,21 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     }
 
     fn same(&self, name: &[u8]) -> bool {
-        self.file.suffix().as_bytes() == c_str(name)
+        core::str::from_utf8(c_str(name)).is_ok_and(|name|self.file.same_name(name))
     }
-    /// FilePort::pageName: the final suffix, when it is a 69-byte `.fibp` name.
-    fn page_name(&self) -> Option<&[u8]> {
-        let suffix = self.file.suffix();
-        (suffix.len() == 69 && suffix.ends_with(".fibp")).then_some(suffix.as_bytes())
+    /// FilePort::pageName, widened: the final suffix when it names a
+    /// block-envelope file (a page or a book index).
+    fn envelope_name(&self) -> Option<&[u8]> {
+        let suffix = self.file.suffix().as_bytes();
+        envelope_kind(suffix).is_some().then_some(suffix)
+    }
+    fn envelope_route(&mut self,out:&mut envelope::Route,canonical:bool)->bool {
+        if self.envelope_name().and_then(newt_core::book_index::FileName::parse).is_some() {
+            // The short filename cannot supply identity. Use the full digest
+            // in the payload header; checked query callers independently bind
+            // their expected digest before trusting any index records.
+            self.file.read(newt_core::book_index::DIGEST_AT,out)
+        } else {envelope::route(self.envelope_name(),out,canonical)}
     }
     fn page_query_size(&mut self, name: &[u8]) -> i64 {
         if self.state.read_active && self.same(name) {
@@ -300,7 +330,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         // their directory and consumed blocks under the same time/attempt scope.
         let bytes = self.file.bytes();
         if !self.file.port.route.cache_read_live()
-            || (self.page_name().is_none()
+            || (self.envelope_name().is_none()
                 && !self.file.port.route.cache_read_size(bytes.saturating_sub(FOOTER_BYTES))) {
             return self.file.settle(false);
         }
@@ -322,7 +352,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     }
     fn validate_payload(&mut self) -> bool {
         self.state.lookup = Lookup::Invalid;
-        if self.page_name().is_some() {
+        if self.envelope_name().is_some() {
             return self.page_hint(false, None);
         }
         if self.file.bytes() < FOOTER_BYTES {
@@ -384,7 +414,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.state.lookup = Lookup::Invalid;
         let mut route = [0; 32];
         let extent = self.file.bytes();
-        if extent < MANIFEST_BYTES || !envelope::route(self.page_name(), &mut route, true) {
+        if extent < MANIFEST_BYTES || !self.envelope_route(&mut route,true) {
             return false;
         }
         let mut manifest = [0; MANIFEST_BYTES as usize];
@@ -393,7 +423,8 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             return false;
         }
         let mut payload = 0;
-        if !envelope::inspect(&manifest, extent, &route, &mut payload) {
+        if !envelope::inspect_for(self.envelope_name(), &manifest, extent, &route, &mut payload) {
+            self.file.port.state.index_read.fault();
             return false;
         }
         if complete || self.file.producing() {
@@ -419,7 +450,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         let Some(mut scratch) = Self::scratch() else {
             return false;
         };
-        if !envelope::route(self.page_name(), &mut route, false) {
+        if !self.envelope_route(&mut route,false) {
             return false;
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
@@ -431,15 +462,50 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         for block in 0..count {
             let take = BLOCK_BYTES.min(payload - at);
             let data = &mut scratch.as_mut()[..take as usize];
-            if !self.file.read(at, data) || !self.file.allowed() {
+            #[cfg(feature = "page-turn-trace")]
+            let read_started = self.file.trace_micros();
+            let read_ok = self.file.read(at, data);
+            #[cfg(feature = "page-turn-trace")]
+            {
+                self.state.trace.seal.read_us = self
+                    .state
+                    .trace
+                    .seal
+                    .read_us
+                    .wrapping_add(self.file.trace_micros().wrapping_sub(read_started));
+            }
+            if !read_ok || !self.file.allowed() {
                 return false;
             }
+            #[cfg(feature = "page-turn-trace")]
+            let crc_started = self.file.trace_micros();
             let Some(checked) = self.readback_crc(&route, block, data, &mut whole, None) else {
                 return false;
             };
             let entry = checked.to_le_bytes();
             directory = envelope::crc(directory, &entry);
-            if !self.file.write(payload + 4 * block, &entry, true) {
+            #[cfg(feature = "page-turn-trace")]
+            {
+                self.state.trace.seal.crc_us = self
+                    .state
+                    .trace
+                    .seal
+                    .crc_us
+                    .wrapping_add(self.file.trace_micros().wrapping_sub(crc_started));
+            }
+            #[cfg(feature = "page-turn-trace")]
+            let dir_started = self.file.trace_micros();
+            let dir_ok = self.file.write(payload + 4 * block, &entry, self.file.bytes() == payload + 4 * block);
+            #[cfg(feature = "page-turn-trace")]
+            {
+                self.state.trace.seal.dir_us = self
+                    .state
+                    .trace
+                    .seal
+                    .dir_us
+                    .wrapping_add(self.file.trace_micros().wrapping_sub(dir_started));
+            }
+            if !dir_ok {
                 return false;
             }
             at += take;
@@ -455,11 +521,94 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             directory ^ u32::MAX,
             whole ^ u32::MAX,
         );
-        if !self.file.write(payload + 4 * count, &manifest, true) || !self.file.sync() {
+        #[cfg(feature = "page-turn-trace")]
+        let manifest_started = self.file.trace_micros();
+        let manifest_ok = self.file.write(payload + 4 * count, &manifest, self.file.bytes() == payload + 4 * count);
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace.seal.dir_us = self
+                .state
+                .trace
+                .seal
+                .dir_us
+                .wrapping_add(self.file.trace_micros().wrapping_sub(manifest_started));
+        }
+        if !manifest_ok {
             return false;
         }
+        #[cfg(feature = "page-turn-trace")]
+        let sync_started = self.file.trace_micros();
+        let synced = self.file.sync();
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace.seal.sync_us = self.file.trace_micros().wrapping_sub(sync_started);
+        }
+        if !synced {
+            return false;
+        }
+        #[cfg(feature = "page-turn-trace")]
+        let verify_started = self.file.trace_micros();
         let verified = self.verify_page_payload(&route, payload, scratch.as_mut(), None);
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace.seal.verify_us = self.file.trace_micros().wrapping_sub(verify_started);
+        }
         self.file.settle(verified)
+    }
+    fn begin_cache_write(&mut self, name: &[u8], extent: u32) -> bool {
+        self.state.last_published = false;
+        self.forget_absent_name(name);
+        let lease = self.reset();
+        if self.file.generation() != lease {
+            return false;
+        }
+        let Some(text) = valid_name(name) else {
+            return false;
+        };
+        if !self.file.name(text, false, cache_folder(Some(name))) {
+            return false;
+        }
+        if self.file.producing() {
+            let page = text.len() == 69 && hex(&text.as_bytes()[..64]) && text.ends_with(".fibp");
+            // write() and finalize_page() spend the credit; one census entry
+            // per file, temporary included.
+            if !page || self.file.write_credit() == 0 || self.state.entries == 0 {
+                return false;
+            }
+            self.state.entries -= 1;
+        }
+        if !self.file.begin(extent, extent != 0) {
+            return false;
+        }
+        self.state.crc = u32::MAX;
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace = state::SegmentTraceState {
+                started_us: self.file.trace_micros(),
+                ..state::SegmentTraceState::default()
+            };
+        }
+        true
+    }
+    /// Reserve payload and envelope together; physical size stays fixed while
+    /// logical payload grows, so publication never exposes an allocated tail.
+    fn begin_index_write(&mut self, name: &[u8], payload: u32) -> bool {
+        if payload == 0 || payload > MAX_BYTES || !newt_core::book_index::FileName::parse(name)
+            .is_some_and(|file| file.kind() == newt_core::book_index::FileKind::Index) {
+            return false;
+        }
+        self.begin_cache_write(name, payload + 4 * envelope::blocks(payload) + MANIFEST_BYTES)
+    }
+    /// The attempt owns the cursor; a cache read-back invalidates it.
+    fn write_indexed(&mut self, bytes: &[u8], position: &mut Option<u32>) -> bool {
+        let payload = self.state.payload;
+        if bytes.len() > MAX_BYTES.wrapping_sub(payload) as usize || !self.spend(bytes.len() as u64) {
+            return self.file.poison();
+        }
+        if !self.file.write_indexed(payload, bytes, self.file.bytes() == payload, position) { return false; }
+        self.state.crc = envelope::crc(self.state.crc, bytes);
+        self.state.payload += bytes.len() as u32;
+        true
     }
     /// Reads the complete wire. A damaged committed candidate is an optional
     /// miss, so production repairs it; finalization settles writer failure.
@@ -481,7 +630,10 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             return false;
         }
         let mut checked = 0;
-        if !envelope::inspect(&manifest, extent, route, &mut checked) || checked != payload {
+        if !envelope::inspect_for(self.envelope_name(), &manifest, extent, route, &mut checked)
+            || checked != payload
+        {
+            self.file.port.state.index_read.fault();
             return false;
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
@@ -500,6 +652,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
                 return false;
             };
             if u32::from_le_bytes(entry) != checked_block {
+                self.file.port.state.index_read.fault();
                 return false;
             }
             directory = envelope::crc(directory, &entry);
@@ -513,6 +666,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             || whole ^ u32::MAX != get32(&manifest[24..])
             || directory ^ u32::MAX != get32(&manifest[20..])
         {
+            self.file.port.state.index_read.fault();
             return false;
         }
         if !self.file.allowed() {
@@ -562,7 +716,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     /// damaged Meta/ file stays a miss and an older value never shadows it.
     fn legacy_name(&mut self, name: &str) -> bool {
         self.state.legacy =
-            self.page_name().is_none() && self.file.absent() && self.file.name(name, false, None);
+            self.envelope_name().is_none() && self.file.absent() && self.file.name(name, false, None);
         self.state.legacy
     }
     /// Copies a validated legacy record into Meta/ when its read ends outside
@@ -646,7 +800,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
             return -1;
         }
         let named = self.file.name(text, false, cache_folder(Some(name)));
-        let maximum = if self.page_name().is_some() {
+        let maximum = if self.envelope_name().is_some() {
             MAX_EXTENT
         } else {
             MAX_BYTES + FOOTER_BYTES
@@ -685,7 +839,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         }
         // file_size sets the payload this bound reads.
         if self.file_size(name) < 0
-            || self.file.page_read()
+            || self.file.envelope_read()
             || offset > self.state.payload
             || dst.len() > (self.state.payload - offset) as usize
         {
@@ -702,31 +856,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         -1
     }
     fn begin_write(&mut self, name: &[u8]) -> bool {
-        self.forget_absent_name(name);
-        let lease = self.reset();
-        if self.file.generation() != lease {
-            return false;
-        }
-        let Some(text) = valid_name(name) else {
-            return false;
-        };
-        if !self.file.name(text, false, cache_folder(Some(name))) {
-            return false;
-        }
-        if self.file.producing() {
-            let page = text.len() == 69 && hex(&text.as_bytes()[..64]) && text.ends_with(".fibp");
-            // write() and finalize_page() spend the credit; one census entry
-            // per file, temporary included.
-            if !page || self.file.write_credit() == 0 || self.state.entries == 0 {
-                return false;
-            }
-            self.state.entries -= 1;
-        }
-        if !self.file.begin(0, false) {
-            return false;
-        }
-        self.state.crc = u32::MAX;
-        true
+        self.begin_cache_write(name, 0)
     }
     fn write(&mut self, bytes: &[u8]) -> bool {
         let payload = self.state.payload;
@@ -734,7 +864,9 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         {
             return self.file.poison();
         }
-        if !self.file.write(payload, bytes, true) {
+        #[cfg(feature = "page-turn-trace")]
+        let started = self.file.trace_micros();
+        if !self.file.write(payload, bytes, self.file.bytes() == payload) {
             return false;
         }
         if self.file.producing() {
@@ -750,6 +882,15 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
             }
         } else {
             self.state.crc = envelope::crc(self.state.crc, bytes);
+        }
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace.seal.write_us = self
+                .state
+                .trace
+                .seal
+                .write_us
+                .wrapping_add(self.file.trace_micros().wrapping_sub(started));
         }
         self.state.payload += bytes.len() as u32;
         true
@@ -771,12 +912,33 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
             ChapterCacheAccess { file, state }.end_write())
     }
     fn end_write(&mut self) -> bool {
+        self.state.last_published = false;
         if !self.file.writing() {
             return false;
         }
         let lease = self.file.generation();
-        let committed = if self.page_name().is_some() {
-            self.finalize_page() && self.file.commit(MAX_EXTENT, false)
+        let committed = if self.envelope_name().is_some() {
+            #[cfg(feature = "page-turn-trace")]
+            let fin_started = self.file.trace_micros();
+            let finalized = self.finalize_page();
+            #[cfg(feature = "page-turn-trace")]
+            {
+                self.state.trace.seal.finalize_us =
+                    self.file.trace_micros().wrapping_sub(fin_started);
+            }
+            if finalized {
+                #[cfg(feature = "page-turn-trace")]
+                let commit_started = self.file.trace_micros();
+                let committed = self.file.commit(MAX_EXTENT, false);
+                #[cfg(feature = "page-turn-trace")]
+                {
+                    self.state.trace.seal.commit_us =
+                        self.file.trace_micros().wrapping_sub(commit_started);
+                }
+                committed
+            } else {
+                false
+            }
         } else {
             let mut footer = [0; FOOTER_BYTES as usize];
             footer[..4].copy_from_slice(&(self.state.crc ^ u32::MAX).to_le_bytes());
@@ -790,6 +952,11 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
                 && self.validate()
                 && self.file.commit(MAX_BYTES + FOOTER_BYTES, false)
         };
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace.bytes = self.state.payload;
+        }
+        self.state.last_published = committed || self.file.promoted();
         if !committed {
             self.file.settle(false);
             // Not close(): see adopt_legacy.
@@ -801,21 +968,69 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         self.state.read_active = false;
         true
     }
+    #[cfg(feature = "page-turn-trace")]
+    fn trace_micros(&self) -> u32 {
+        self.file.trace_micros()
+    }
+    #[cfg(feature = "page-turn-trace")]
+    fn trace_segment_begin(&mut self, idx: u32) {
+        self.state.trace.idx = idx;
+        self.state.trace.active = true;
+    }
+    #[cfg(feature = "page-turn-trace")]
+    fn trace_add_tee_us(&mut self, us: u32) {
+        self.state.trace.tee_us = self.state.trace.tee_us.wrapping_add(us);
+    }
+    #[cfg(feature = "page-turn-trace")]
+    fn trace_segment_layout_done(&mut self) {
+        let wall = self
+            .file
+            .trace_micros()
+            .wrapping_sub(self.state.trace.started_us);
+        self.state.trace.layout_us = wall.saturating_sub(self.state.trace.tee_us);
+    }
+    #[cfg(feature = "page-turn-trace")]
+    fn trace_segment_end(&mut self, pages: u32) {
+        if self.state.trace.active {
+            self.state.trace.active = false;
+            self.file.emit_segment(newt_core::page_turn_trace::SegmentTrace {
+                idx: self.state.trace.idx,
+                pages,
+                bytes: self.state.trace.bytes,
+                layout_us: self.state.trace.layout_us,
+                tee_us: self.state.trace.tee_us,
+                seal: self.state.trace.seal,
+            });
+        }
+    }
+    fn last_write_published(&self) -> bool {
+        self.state.last_published
+    }
+    fn producer_can_begin(&self) -> bool {
+        !self.file.producing()
+            || (self.state.entries > 0
+                && self.file.write_credit() >= u64::from(newt_core::cache_names::namespace::PAGE_CANDIDATE))
+    }
 }
 
 /// The original's query read callback: the retained descriptor, its
 /// generation and name, inside a live immutable cache-read scope.
 impl<S: Native> envelope::RawRead for ChapterCacheAccess<'_, '_, S> {
+    fn verified(&mut self, valid: bool) -> bool {
+        if !valid { self.file.port.state.index_read.fault(); }
+        valid && (self.file.port.state.index_read != IndexRead::Reading
+            || self.file.port.route.cache_read_live())
+    }
     fn read(&mut self, query: &Query<'_>, offset: u32, out: &mut [u8]) -> bool {
         query.active
             && self.file.immutable_read()
             && self.file.generation() == query.generation
-            && self.file.page_read()
+            && self.file.envelope_read()
             && self.same(query.name.unwrap_or_default())
             && self.file.port.route.cache_read_live()
             && self.file.read(offset, out)
             && self.file.generation() == query.generation
-            && self.file.port.route.cache_read_live()
+            && (self.file.port.state.index_read == IndexRead::Reading || self.file.port.route.cache_read_live())
     }
 }
 
@@ -838,3 +1053,10 @@ fn get32(bytes: &[u8]) -> u32 {
 
 #[path = "chapter_cache_census.rs"]
 mod census;
+
+#[path = "index_build.rs"]
+mod index_build;
+pub use index_build::{IndexBuildStore, IndexWorkState};
+
+#[path = "chapter_cache_read_scope.rs"]
+mod read_scope;

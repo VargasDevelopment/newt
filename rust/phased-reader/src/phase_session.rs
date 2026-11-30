@@ -10,6 +10,10 @@ use newt_core::{chapter_layout::types::LineBreak, preferences::ViewSettings,
 #[path = "phase_session_cases.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "cache_anchor_cases.rs"]
+mod anchor_replay_tests;
+
 #[path = "phase_session/operation.rs"]
 mod operation;
 
@@ -20,7 +24,12 @@ pub struct OperationPhased<'op, 'sel, 'plan, 'bank, B: ParserBackend + ?Sized, L
     pub backend: &'op mut B,
     pub breaker: &'op mut dyn LineBreak,
     staged: Option<(u32, u64, bool, bool)>,
+    verify_limit: u64,
 }
+/// Compressed chapter bytes a cache-only turn may verify before Loading shows:
+/// 32 blocks, about 0.3 s at the X3's measured 1 KiB-step SD rate (#106), so a
+/// typical chapter still turns with no Loading screen (#103).
+pub const QUICK_VERIFY_BYTES: u64 = 32 * crate::imported_revision::BLOCK_BYTES as u64;
 impl<B: ParserBackend + ?Sized, L: BuildLoan> session::Reader
     for OperationPhased<'_, '_, '_, '_, B, L>
 {
@@ -35,10 +44,9 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan> session::Reader
         self.reader.close();
         self.storage.discard_styles();
     }
-    fn strict_open(&mut self, source: &mut dyn BookSource) -> Status {
-        session::Reader::close(self);
-        self.reader
-            .open_phased(source, self.storage, self.lender, self.backend)
+    fn strict_open(&mut self, _source: &mut dyn BookSource) -> Status {
+        // Physical selection needs the cache-owned index capability.
+        Status::Unsupported
     }
     fn spine_count(&self) -> u32 {
         self.reader.selection().spines
@@ -52,14 +60,6 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan> session::Reader
         // The legacy external-lease API cannot compose the SDK owner safely.
         // Session::stage_owned is the supported route for this adapter.
         Err(Status::Unsupported)
-    }
-    fn stage_original_verified(
-        &mut self,
-        revision: &mut ImportedRevision<'_>,
-        spine: u32,
-        plain: bool,
-    ) -> Option<Result<(), Status>> {
-        Some(self.stage_verified_physical(revision, spine, plain))
     }
     fn discard_owned_stage(&mut self) {
         self.staged = None;
@@ -89,6 +89,14 @@ pub struct PhasedChapterCache<'a, C> {
 impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
     session::Cache<OperationPhased<'_, '_, '_, '_, B, L>> for PhasedChapterCache<'_, C>
 {
+    fn strict_open(&mut self, r: &mut OperationPhased<'_, '_, '_, '_, B, L>, source: &mut dyn BookSource,
+        digest: &Digest) -> Status {
+        r.reader.open_indexed(source, self.store, digest, r.storage, r.lender, r.backend)
+    }
+    fn stage_original_verified(&mut self, r: &mut OperationPhased<'_, '_, '_, '_, B, L>,
+        revision: &mut ImportedRevision<'_>, spine: u32, plain: bool) -> Option<Result<(), Status>> {
+        Some(r.stage_verified_indexed(revision, self.store, spine, plain))
+    }
     fn stored(
         &mut self,
         digest: &Digest,
@@ -106,6 +114,8 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
             self.store.present(name, opening)
         })
     }
+    // Cache production ends before import stages the selected index entry.
+    #[inline(never)]
     fn build(
         &mut self,
         source: &mut dyn BookSource,
@@ -128,8 +138,8 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
             Ok(v) => v,
             Err(e) => return session::Build::Failed(e),
         };
-        let result = CacheBuild { name: &name, generation }.build_phased(
-            r.reader, source, spine, self.store, r.storage, r.lender, r.backend, r.breaker,
+        let result = CacheBuild { name: &name, generation }.build_indexed(
+            r.reader, source, digest, spine, self.store, r.storage, r.lender, r.backend, r.breaker,
         );
         if result.verified_empty { session::Build::Empty }
         else if result.status == Status::Ok { session::Build::Ready }
@@ -157,6 +167,7 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         request: CacheRequest,
         r: &mut OperationPhased<'_, 'trace, '_, '_, B, L>,
     ) -> CapturedPage<'trace> {
+        r.reader.reset_last_layout_pages();
         if r.reader.pending.is_some() {
             return CapturedPage::failed(Status::Unsupported);
         }
@@ -268,8 +279,8 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         let _action = ActionScope::new(trace, ActionStage::OrdinaryFallback);
         admission::open_route(trace, ReaderOpenRoute::OrdinaryPage);
         r.staged = None;
-        let status = r.reader.capture_phased(
-            source,
+        let status = r.reader.capture_indexed(
+            source, self.store, digest,
             request.spine,
             request.target,
             if request.anchor {
@@ -295,6 +306,11 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
     ) -> Status {
         let trace = r.reader.on_yield;
         let miss = cache_show::Miss::default();
+        if request.staged && !r.staged.is_some_and(|v| v.0 == request.spine) {
+            miss.set(CacheMissReason::Capture);
+            miss.publish(trace);
+            return Status::Unsupported;
+        }
         let bytes = r.reader.source_bytes;
         let certified = cache_show::segment_of(r.reader, request.spine, request.target);
         // Whole chapters and segments use the same checked opening scope.
@@ -313,20 +329,29 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             source,
             bytes,
             &miss,
-            |source, page, pages, chars| {
-                if request.staged && !staged.is_some_and(|v| v.0 == request.spine) {
-                    return Status::Unsupported;
-                }
+            reader,
+            |reader, anchors| {
+                // Whole-chapter replay writes only to the staging slot after
+                // the checked read scope succeeds; active flips only in publish.
                 if !request.staged {
-                    let (left, right) = reader.selections.split_at_mut(1);
-                    if reader.active == 0 {
-                        right[0].copy_from(&left[0]);
-                    } else {
-                        left[0].copy_from(&right[0]);
-                    }
+                    copy_active_selection(reader);
+                }
+                let nav = &mut reader.selections[reader.active ^ 1].navigation;
+                nav.begin_anchors();
+                for anchor in anchors {
+                    nav.observe_anchor(anchor.hash, anchor.chars);
+                }
+            },
+            |reader, source, page, pages, chars, replayed| {
+                if !request.staged && !replayed {
+                    copy_active_selection(reader);
                 }
                 let status = prepare_cached(reader, source, page, request.spine, pages, chars);
-                if status == Status::Ok && request.staged {
+                if status != Status::Ok {
+                    if replayed && request.staged {
+                        reader.selections[reader.active ^ 1].navigation.begin_anchors();
+                    }
+                } else if request.staged {
                     reader.pending_undeclared = staged.take().map(|v| v.2);
                 }
                 status
@@ -343,6 +368,16 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         status
     }
 
+}
+
+#[inline(never)]
+fn copy_active_selection(reader: &mut PhasedReader<'_, '_>) {
+    let (left, right) = reader.selections.split_at_mut(1);
+    if reader.active == 0 {
+        right[0].copy_from(&left[0]);
+    } else {
+        left[0].copy_from(&right[0]);
+    }
 }
 
 fn prepare_cached(
@@ -414,6 +449,8 @@ impl<'trace, B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresen
             newt_core::admission::WorkKind::OpenRoute, ReaderOpenRoute::CacheHit as i32)); }
         result
     }
+    // Page capture workspace must not burden opening or chapter/menu requests.
+    #[inline(never)]
     pub fn capture_page_owned_traced(&mut self, request: CacheRequest) -> CapturedPage<'trace> {
         let before = session::stamp(self.revision);
         let digest = *self.revision.digest();
@@ -431,12 +468,9 @@ impl<'trace, B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresen
 }
 
 impl<B: ParserBackend + ?Sized, L: BuildLoan> OperationPhased<'_, '_, '_, '_, B, L> {
-    fn stage_verified_physical(
-        &mut self,
-        revision: &mut ImportedRevision<'_>,
-        spine: u32,
-        plain: bool,
-    ) -> Result<(), Status> {
+    fn stage_verified_indexed<C: ReadScope>(&mut self, revision: &mut ImportedRevision<'_>,
+        store: &mut C, spine: u32, plain: bool) -> Result<(), Status> {
+        let digest = *revision.digest();
         // Range verification needs the actual ImportedRevision capability, not
         // a downcast or a second source alias captured beside the same source.
         self.staged = None;
@@ -454,13 +488,15 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan> OperationPhased<'_, '_, '_, '_, B,
         }
         let r = &mut self.reader;
         let backend = &mut self.backend;
+        let verify_limit = self.verify_limit;
         let undeclared = self.storage.with_loan(self.lender, |phase| {
-            let undeclared = r.select_physical(revision, spine, phase, *backend, plain)?;
+            let undeclared = r.select_indexed(revision, store, &digest, spine, phase, *backend, plain)?;
             let entry = r.staged_selection().entry;
             admission::open_route(r.on_yield, ReaderOpenRoute::CanonicalSelected);
             {
                 let _action = ActionScope::new(r.on_yield, ActionStage::ChapterVerify);
                 let (at, count) = session::chapter_range(revision, &entry)?;
+                if count > verify_limit { return Err(Status::Unsupported); }
                 if !revision.verify_range(at, count) { return Err(Status::Stale); }
             }
             Ok(undeclared)
@@ -480,7 +516,8 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
     pub fn prepare_menu_owned(&mut self, focus: u32) -> Status {
         let before = session::stamp(self.revision);
         let r = &mut self.reader;
-        let status = r.reader.prepare_chapter_menu_phased(self.revision, focus,
+        let digest = *self.revision.digest();
+        let status = r.reader.prepare_chapter_menu_indexed(self.revision, self.cache.store, &digest, focus,
             r.storage, r.lender, r.backend);
         if before != session::stamp(self.revision) || (status == Status::Ok && !self.revision.good()) {
             let active = r.reader.active;
@@ -490,10 +527,12 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
         status
     }
     pub fn capture_chapter_owned(&mut self, spine: u32, toc: u16) -> Status {
+        self.reader.reader.reset_last_layout_pages();
         if self.revision.provisional() { return Status::Unsupported; }
         let before = session::stamp(self.revision);
         let r = &mut self.reader;
-        let status = r.reader.capture_chapter_phased(self.revision, spine, toc,
+        let digest = *self.revision.digest();
+        let status = r.reader.capture_chapter_indexed(self.revision, self.cache.store, &digest, spine, toc,
             r.storage, r.lender, r.backend, r.breaker);
         if before != session::stamp(self.revision) || (status == Status::Ok && !self.revision.good()) {
             // Pure resolution failure preserves the previous plan. Only a

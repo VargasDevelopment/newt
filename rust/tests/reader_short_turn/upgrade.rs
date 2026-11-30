@@ -67,14 +67,61 @@ fn seed_old_pages(card: &card::Card, files: &BTreeMap<String, Vec<u8>>, version:
     (format!("{path}.bak"), old)
 }
 
-pub fn resume(bytes: Vec<u8>) {
-    for old_version in [1u32, 2] {
-        resume_from(bytes.clone(), old_version);
-    }
-    println!("PASS old Pages data misses, saved content resumes, and only Pages rebuilds");
+fn seed_old_index(card: &card::Card, files: &BTreeMap<String, Vec<u8>>, version: u32) -> (String, Vec<u8>) {
+    let (path, current) = files
+        .iter()
+        .find(|(path, _)| path.contains("/Index/") && path.ends_with(".IDX"))
+        .unwrap();
+    let mut old = current.clone();
+    let manifest = old.len() - page_envelope::MANIFEST_BYTES as usize;
+    assert_eq!(&old[manifest..manifest + 4], b"NTBE");
+    old[manifest + 4..manifest + 8].copy_from_slice(&version.to_le_bytes());
+    let checksum = page_envelope::crc(u32::MAX, &old[manifest..manifest + 60]) ^ u32::MAX;
+    old[manifest + 60..].copy_from_slice(&checksum.to_le_bytes());
+    card.seed(path, old.clone());
+    (path.clone(), old)
 }
 
-fn resume_from(bytes: Vec<u8>, old_version: u32) {
+/// The names earlier releases gave this fixture's one Pages file, for the
+/// generated book and the portrait settings below: v0.7.2 (engine revision 4)
+/// and v0.8.0 (revision 5, which also named the slim bar and refresh cadence).
+/// They are pinned, not derived, so a build that still uses either revision
+/// finds a valid file here and fails the expected miss.
+const PREVIOUS_PAGES: [&str; 2] = [
+    "/newt-sd/Newt/Cache/Pages/\
+    0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-\
+    fbb5de215d61f9b3efb01fe306f23259b893d12c6c1e23501ca5c6caf6e417cd.fibp",
+    "/newt-sd/Newt/Cache/Pages/\
+    0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-\
+    03d5fcd9133b273e7dac135c7def36f80e591b4e4e7dea05f9b1fadab0c497b2.fibp",
+];
+
+/// Earlier releases wrote current-format Pages under their own names. Move
+/// this build's Pages file to `name`; its bytes stay as written.
+fn seed_previous_names(card: &card::Card, name: &str) -> BTreeMap<String, Vec<u8>> {
+    let pages: Vec<String> = card.0.borrow().model.files.keys()
+        .filter(|path| path.contains("/Pages/")).cloned().collect();
+    let [path] = pages.as_slice() else { panic!("expected one Pages file, found {pages:?}") };
+    let file = card.0.borrow_mut().model.files.remove(path).unwrap();
+    card.seed(name, file.durable.clone());
+    BTreeMap::from([(name.to_owned(), file.durable)])
+}
+
+#[derive(Clone, Copy)]
+enum Previous { Envelope(u32), Names(&'static str) }
+
+pub fn resume(bytes: Vec<u8>) {
+    for old_version in [1u32, 2, 3, 4, 5] {
+        resume_from(bytes.clone(), Previous::Envelope(old_version));
+    }
+    println!("PASS old Pages data misses, saved content resumes, and only Pages rebuilds");
+    for name in PREVIOUS_PAGES {
+        resume_from(bytes.clone(), Previous::Names(name));
+    }
+    println!("PASS v0.7.2 and v0.8.0 Pages stay untouched, saved content resumes, and Pages rebuild under new names");
+}
+
+fn resume_from(bytes: Vec<u8>, previous: Previous) {
     let mut tokens = [0u8; 2];
     // SAFETY: the existing host Board fake treats these as disjoint tokens.
     let (mut board, pending, _) = unsafe { newt_c3_board::Board::acquire_x3_optional_sd(
@@ -114,6 +161,11 @@ fn resume_from(bytes: Vec<u8>, old_version: u32) {
         assert_eq!(with_state(&mut card, io, &digest, |state|
             state.save(&mut saved, None, None, false, None)), Commit::Saved);
         with_pages(&mut card, io, &route, |pages| {
+            // The initial open owns the index, so the later Pages-only
+            // upgrade starts from the same durable precondition as firmware.
+            newt_phased_reader::index_build::open(&mut source, &digest, &mut storage,
+                panel, &mut parser, pages, None,
+                newt_phased_reader::index_build::Verification::Verified).unwrap();
             let mut cache = PhasedChapterCache { store: pages, hash: &mut Hash, settings };
             assert_eq!(reader.open_phased(&mut source, &mut storage, panel, &mut parser), Status::Ok);
             let mut operation = OperationPhased::new(&mut reader, &mut storage, panel, &mut parser, &mut breaker);
@@ -121,8 +173,23 @@ fn resume_from(bytes: Vec<u8>, old_version: u32) {
         });
         let mut files = card_files(&card);
         assert!(files.keys().any(|path| path.contains("/State/")));
-        let (backup, legacy) = seed_old_pages(&card, &files, old_version);
-        assert_ne!(card_files(&card), files);
+        let (index_version, backup) = match previous {
+            Previous::Envelope(old_version) => {
+                let index_version = if old_version >= 4 { old_version } else { 3 };
+                let (index_path, old_index) = seed_old_index(&card, &files, index_version);
+                files.insert(index_path, old_index);
+                let backup = seed_old_pages(&card, &files, old_version);
+                assert_ne!(card_files(&card), files);
+                (index_version, Some(backup))
+            }
+            Previous::Names(name) => {
+                // The index name and format did not change with the revision.
+                files.retain(|path, _| !path.contains("/Pages/"));
+                files.extend(seed_previous_names(&card, name));
+                assert_eq!(card_files(&card), files);
+                (newt_core::page_envelope::VERSION, None)
+            }
+        };
 
         // Recreate the card owners from durable bytes only.
         let mut card = card.cold_bytes();
@@ -142,18 +209,22 @@ fn resume_from(bytes: Vec<u8>, old_version: u32) {
             let mut ports = PhysicalOwner { storage: &mut storage, panel, backend: &mut parser, breaker: &mut breaker,
                 cache: PhasedChapterCache { store: pages, hash: &mut Hash, settings },
                 open: PhysicalOpen::Import, cache_only: false };
-            assert!(!owner.open_physical(&mut reader, &mut source, book, restored,
+            let indexed = newt_phased_reader::index_build::open(&mut source, &digest, ports.storage,
+                ports.panel, ports.backend, ports.cache.store, None,
+                newt_phased_reader::index_build::Verification::Verified).unwrap();
+            assert!(!indexed.built(), "v{index_version} .IDX book index must stay admitted, not rebuild");
+            assert!(!owner.open_physical(&indexed, &mut reader, &mut source, book, restored,
                 RestorePolicy::ExactPage, now(), &mut ports));
             assert_eq!(owner.restore_failure, RestoreFailure::InvalidCheckpoint);
             let cold = reader_restore_policy::boot_restore_policy(
                 Some(reader_restore_policy::DurableCheckpoint::PageStart), None, settings);
             for policy in [RestorePolicy::Validated, cold] {
-                assert!(owner.open_physical(&mut reader, &mut source, book, restored, policy, now(), &mut ports));
+                assert!(owner.open_physical(&indexed, &mut reader, &mut source, book, restored, policy, now(), &mut ports));
                 assert_eq!(reader.page_plan().unwrap().text(), expected_text);
                 assert_eq!(reader.info().char_start, page.char_start);
             }
             let outside = Progress { locator: Locator { character: u32::MAX, ..restored.locator }, ..restored };
-            assert!(!owner.open_physical(&mut reader, &mut source, book, outside,
+            assert!(!owner.open_physical(&indexed, &mut reader, &mut source, book, outside,
                 cold, now(), &mut ports));
             assert_eq!(owner.restore_failure, RestoreFailure::InvalidCheckpoint);
         });
@@ -187,11 +258,18 @@ fn resume_from(bytes: Vec<u8>, old_version: u32) {
                 miss.as_micros(), started.elapsed().as_micros(), rebuild.as_micros());
         });
         // The normal Pages transaction keeps the previous NTBE as a backup.
-        assert!(files.insert(backup, legacy).is_none());
+        // Previous-revision files are never opened, so only new Pages appear.
+        if let Some((backup, legacy)) = backup {
+            assert!(files.insert(backup, legacy).is_none());
+        }
         let rebuilt = card_files(&card);
         let changed: Vec<_> = files.iter().filter(|(name, bytes)| rebuilt.get(*name) != Some(*bytes))
             .map(|(name, _)| name).collect();
         let added: Vec<_> = rebuilt.keys().filter(|name| !files.contains_key(*name)).collect();
-        assert!(changed.is_empty() && added.is_empty(), "unexpected card changes: {changed:?}, added: {added:?}");
+        let added_ok = match previous {
+            Previous::Envelope(_) => added.is_empty(),
+            Previous::Names(_) => !added.is_empty() && added.iter().all(|name| name.contains("/Pages/")),
+        };
+        assert!(changed.is_empty() && added_ok, "unexpected card changes: {changed:?}, added: {added:?}");
     }).unwrap();
 }

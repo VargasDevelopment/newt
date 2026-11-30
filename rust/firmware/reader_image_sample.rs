@@ -66,8 +66,8 @@ impl Runtime {
         let guard = if (largest as usize) < bytes { Some(newt_wake_evidence::Attempt::LargestBlockGuard) }
             else if (free as usize) < required { Some(newt_wake_evidence::Attempt::FreeHeapGuard) } else { None };
         if let Some(guard) = guard {
-            self.saves.set_reader(ReaderIssue::Memory);
             self.observe_wake_attempt(guard, policy);
+            self.fail_open(BookFailure::Open(Status::OutOfMemory));
             let _ = writeln!(home.bus.log, "Newt sample unavailable: insufficient reader heap headroom");
             self.publish_notice_image(ui);
             return true;
@@ -107,7 +107,7 @@ impl Runtime {
             }
             Err(error) => {
                 self.restore_failure = error.restore;
-                self.open_failed(BookFailure::Open(error.status));
+                self.fail_open(BookFailure::Open(error.status));
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, policy);
                 if error.restore == RestoreFailure::InvalidCheckpoint {
                     self.recovery = None;
@@ -123,8 +123,15 @@ impl Runtime {
     }
 
     pub(super) fn save_sample_image(&mut self, home: &mut Home<'_>, now: u32) -> bool {
+        self.save_sample_at(home, now, None)
+    }
+
+    pub(super) fn save_sample_at(&mut self, home: &mut Home<'_>, now: u32,
+        anchor: Option<newt_core::progress::Locator>,
+    ) -> bool {
         let Some(memory) = self.memory.sample() else { return false; };
-        let candidate = *memory.view().tracker.snapshot(now);
+        let mut candidate = *memory.view().tracker.snapshot(now);
+        if let Some(locator) = anchor { candidate.locator = locator; }
         self.checkpoint.begin_operation();
         let result = home.with_state_store(|_, store|
             self.checkpoint.save_sample(store, candidate, self.progress_ready));
@@ -150,7 +157,7 @@ impl Runtime {
                 progress,
                 attempted_sequence,
                 settings: self.settings,
-                policy: RestorePolicy::ExactPage,
+                policy: if anchor.is_some() { RestorePolicy::Validated } else { RestorePolicy::ExactPage },
             });
         } else { self.recovery = None; }
         self.last_progress.set(now);

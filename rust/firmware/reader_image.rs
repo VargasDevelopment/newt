@@ -43,6 +43,10 @@ mod home_stats;
 mod crossink_hash;
 #[path = "reader_image_producer.rs"]
 mod producer;
+#[path = "reader_image_index.rs"]
+mod index;
+#[path = "reader_image_sources.rs"]
+mod sources;
 #[path = "reader_image_operation.rs"]
 mod operation;
 #[path = "reader_image_idle_save.rs"]
@@ -51,6 +55,8 @@ mod idle_save;
 mod drive;
 #[path = "reader_image_hints.rs"]
 mod hints;
+#[path = "reader_index_invalidation.rs"]
+mod index_invalidation;
 #[path = "reader_image_verification.rs"]
 mod verification;
 #[path = "reader_image_changed.rs"]
@@ -69,6 +75,8 @@ mod picture;
 mod picture_native;
 #[path = "reader_image_picture_work.rs"]
 mod picture_work;
+#[path = "reader_standalone_open.rs"]
+mod standalone_open;
 #[path = "reader_image_open.rs"]
 mod open;
 #[path = "reader_image_work.rs"]
@@ -140,6 +148,25 @@ fn verified_name_digest(io: &newt_native_io::UiIo, name: &[u8], digest: &mut [u8
     loaded && closed.is_ok_and(|outcome| outcome.clean)
 }
 
+/// RAM-only reading position preserved across back-to-back layout reflows.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ReflowAnchor {
+    book: core::num::NonZeroU64,
+    locator: newt_core::progress::Locator,
+}
+
+/// A live turn or jump stopped and closed the owner, but its progress stays
+/// savable: the next Back, Sleep or auto-sleep exit checkpoints the retained
+/// position through the closed owner (#103).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ClosedExit {
+    None,
+    /// Back or Power cancelled the action; only that queued exit runs next.
+    Cancelled,
+    /// The action timed out; Back and Sleep exit without the live-reader loan.
+    TimedOut,
+}
+
 /// The four reader allocations exist only while an admitted reader owns them.
 /// Nothing in this owner borrows the Board, panel, native backend or authority.
 pub struct Runtime {
@@ -156,6 +183,7 @@ pub struct Runtime {
     checkpoint: ReaderCheckpoint,
     statistics: ReadingStatsRuntime,
     recovery: Option<crate::reader_book::PendingRecovery>,
+    reflow_anchor: Option<ReflowAnchor>,
     saves: ReadingSaveNotice,
     cadence: YieldCadence,
     wake: WakeEvidence,
@@ -164,6 +192,8 @@ pub struct Runtime {
     standalone_status: newt_core::zip_container::Status,
     restore_failure: newt_reader_ui::RestoreFailure,
     progress_ready: bool,
+    index_trim_owed: bool,
+    closed_exit: ClosedExit,
     exit_metadata: Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
     settings: newt_reader_ui::ViewSettings,
     last_progress: core::cell::Cell<u32>,
@@ -194,11 +224,12 @@ impl Runtime {
                 reading_available: false, ..HomeData::default() }), source: None, session: None,
             picture: crate::reading_storage::initialize(picture, newt_core::resume_picture::Mark::new),
             checkpoint: ReaderCheckpoint::new(CheckpointRestore::Latest),
-            statistics: ReadingStatsRuntime::default(), recovery: None,
+            statistics: ReadingStatsRuntime::default(), recovery: None, reflow_anchor: None,
             saves: ReadingSaveNotice::default(), cadence: YieldCadence::new(), wake: WakeEvidence::default(),
             cover_generation: 0, reading_refresh: newt_core::refresh::ReadingRefresh::default(),
             standalone_status: newt_core::zip_container::Status::NotFound,
-            restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false,
+            restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
+            closed_exit: ClosedExit::None,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
             last_progress: core::cell::Cell::new(0),
             #[cfg(feature="dev-usb")]
@@ -218,8 +249,34 @@ impl Runtime {
         { 0 }
     }
     fn reading(&self) -> Option<ReadingView<'_>> { self.memory.reading(self.standalone_status) }
-    fn opened(&self) -> bool { self.reading().is_some_and(|view| view.opened) }
-    fn has_progress(&self) -> bool { self.reading().is_some_and(|view| view.has_progress) }
+    // Read the owner state directly: reading() also builds a page view.
+    fn opened(&self) -> bool {
+        match &self.memory {
+            ReaderBacking::External(memory) => memory.view().owner.state.opened(),
+            #[cfg(feature = "embedded-sample")]
+            ReaderBacking::Sample(_) => self.standalone_status == newt_core::zip_container::Status::Ok,
+            _ => false,
+        }
+    }
+    fn has_progress(&self) -> bool {
+        match &self.memory {
+            ReaderBacking::External(memory) => memory.view().owner.state.has_progress(),
+            #[cfg(feature = "embedded-sample")]
+            ReaderBacking::Sample(_) => true,
+            _ => false,
+        }
+    }
+    pub(super) fn reflow_anchor_for(
+        &mut self,
+        book: u64,
+        fallback: newt_core::progress::Locator,
+    ) -> newt_core::progress::Locator {
+        let Some(book) = core::num::NonZeroU64::new(book) else { return fallback; };
+        let anchor = self.reflow_anchor.filter(|saved| saved.book == book)
+            .unwrap_or(ReflowAnchor { book, locator: fallback });
+        self.reflow_anchor = Some(anchor);
+        anchor.locator
+    }
     pub fn progress(&self) -> &Progress { &self.saved }
     pub fn selection(&self) -> &SelectionAuthority { &self.selection }
     pub(crate) fn cover_generation(&self) -> u32 { self.cover_generation }

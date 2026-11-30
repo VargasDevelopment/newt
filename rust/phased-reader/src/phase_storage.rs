@@ -2,6 +2,7 @@
 //! No allocation and no retained bank-derived references in reader state.
 use crate::{canonical, resources::*, styles};
 use core::mem::{align_of, size_of};
+use newt_core::book_index_build::{Cursor, CURSORS, JoinState, POSITION_WORDS, WRITER_PREFIX};
 use newt_core::member_check::Checked;
 use newt_core::{
     chapter_layout::types::{self as layout, LineBreak},
@@ -15,6 +16,8 @@ use newt_core::{
 };
 
 mod sleep_scratch;
+mod scratch_value;
+pub use scratch_value::{scratch_value, ScratchValue};
 pub mod bounded;
 pub mod bounded_chapters;
 
@@ -38,8 +41,9 @@ pub struct ParseResources<'a, B: ParserBackend + ?Sized> {
 }
 
 // This cursor is private to this file, used only to initialize the concrete
-// phase arrays below. Taking a prefix removes it permanently from the cursor;
-// no reset, raw-pointer escape, arbitrary destructor, or overlapping view API.
+// phase arrays below. Each prefix is disjoint while its typed loan is live;
+// a short reborrow may reuse its bytes after those views end. Dropless views use one/array;
+// scratch_value instead keeps the byte loan until its initialized T is dropped.
 struct Parts<'a>(&'a mut [u8]);
 impl<'a> Parts<'a> {
     fn bytes(&mut self, count: usize, alignment: usize) -> Result<&'a mut [u8], Status> {
@@ -88,6 +92,13 @@ impl<'a> Parts<'a> {
             .try_into()
             .map_err(|_| Status::OutOfMemory)
     }
+}
+// Each piece is carved in place, so no 7.5 KB temporary lands on the stack.
+fn carve_join_state<'a>(parts: &mut Parts<'a>) -> Result<JoinState<'a>, Status> {
+    let positions = parts.array::<u64>(POSITION_WORDS)?.try_into().map_err(|_| Status::OutOfMemory)?;
+    let cursors = parts.array::<Cursor>(CURSORS)?.try_into().map_err(|_| Status::OutOfMemory)?;
+    let saved = parts.fixed::<WRITER_PREFIX>()?;
+    Ok(JoinState::new(positions, cursors, saved))
 }
 // Only Parts initializes typed tail backing, using the same checked lane.
 fn tail_array<'storage, T: Copy + Default>(
@@ -162,6 +173,14 @@ struct Home {
     state: SlotState,
     seal: u32,
 }
+const _: () = assert!(
+    size_of::<Home>()
+        == if cfg!(target_pointer_width = "64") {
+            1824
+        } else {
+            1812
+        }
+);
 impl Home {
     fn with_slot<R>(&mut self, operation: impl FnOnce(&mut styles::Slot<'_>) -> R) -> R {
         let mut slot = styles::Slot {
@@ -214,6 +233,7 @@ fn seal(home: &Home) -> u32 {
         mix(d.display_none as u32);
         mix(d.underline as u32);
         mix(d.vert_align as u32);
+        mix(u32::from(d.text_case));
     }
     h
 }
@@ -339,6 +359,22 @@ pub struct Phase<'a> {
     held: &'a mut bool,
 }
 impl Phase<'_> {
+    /// The index builder's join and publish state, carved from the parse bank
+    /// after the OPF pass. It borrows the whole Phase, and every inflate and
+    /// XML resource is carved through `&mut self` too (the crate-private
+    /// `stream`), so none can coexist with it. A doctest cannot name `stream`,
+    /// so this proof shows the shared rule with a second `&mut self` loan:
+    ///
+    /// ```compile_fail,E0499
+    /// fn overlap(phase: &mut newt_phased_reader::phase_storage::Phase<'_>) {
+    ///     let state = phase.join_state();
+    ///     let parse_again = phase.join_state();
+    ///     drop((state, parse_again));
+    /// }
+    /// ```
+    pub fn join_state(&mut self) -> Result<JoinState<'_>, Status> {
+        carve_join_state(&mut Parts(&mut *self.parse))
+    }
     pub(crate) fn stream<B: ParserBackend + ?Sized, R>(
         &mut self,
         backend: &mut B,
@@ -406,7 +442,7 @@ impl Phase<'_> {
         )
     }
 
-    /// Actual counted admission/selection. The scratch lifetime ends at open,
+    /// Parser-oracle counted admission/selection. The scratch lifetime ends at open,
     /// before style paths reclaim those parse bytes.
     pub(crate) fn metadata_counted<
         S: crate::zip_window::source::BookSource + ?Sized,
@@ -782,25 +818,7 @@ impl<'a> newt_core::page_cache::IndexAllocation<'a> for IndexParts<'a> {
         self.0.array(count)
     }
 }
-/// One checked cache read, as pinned ChapterPageCache readEntry/locate:
-/// beginRead(query), attach, the SDK read, query.finish, finishRead.
-/// `opening` is `!hasPage`; `scratch` is the parse loan beyond the
-/// index, where a native store places its verified query. `read` gets the
-/// store to read from; Ok's bool is the checked exit. A scope that could not
-/// begin or attach is Err(Stale). No default success implementation: the
-/// caller supplies real scope authority. Check source_live after admission
-/// before attach, then after query cleanup before the checked exit, including
-/// failures; the read callback has no raw source capability.
-pub trait ReadScope: newt_core::page_cache::CacheStorage {
-    fn query<R>(
-        &mut self,
-        name: &[u8],
-        opening: bool,
-        scratch: &mut [u8],
-        source_live: &mut dyn FnMut() -> bool,
-        read: impl FnOnce(&mut dyn newt_core::page_cache::CacheStorage) -> R,
-    ) -> Result<(R, bool), Status>;
-}
+pub use newt_core::page_cache::ReadScope;
 
 /// Created only inside ReadScope::query; it cannot revalidate the raw source.
 pub(crate) struct ScopedRead<'a>(pub(crate) &'a mut dyn newt_core::page_cache::CacheStorage);
@@ -813,7 +831,7 @@ impl newt_core::page_cache::CacheStorage for ScopedRead<'_> {
     fn end_write(&mut self) -> bool { false }
 }
 impl Storage<'_> {
-    pub(crate) fn cache_page<C: ReadScope, R>(
+    pub(crate) fn cache_page<C: ReadScope, T, R>(
         &mut self,
         lender: &mut impl BuildLoan,
         store: &mut C,
@@ -826,11 +844,15 @@ impl Storage<'_> {
         source: &mut dyn crate::zip_window::source::BookSource,
         bytes: u64,
         miss: &crate::reader::cache_show::Miss,
+        ctx: &mut T,
+        on_anchors: impl FnOnce(&mut T, &[newt_core::page_cache::Anchor]),
         after_return: impl FnOnce(
+            &mut T,
             &mut dyn crate::zip_window::source::BookSource,
             newt_core::chapter_layout::types::Page<'_>,
             u32,
             u32,
+            bool,
         ) -> R,
     ) -> Result<R, Status> {
         use newt_core::page_cache::PageMemory;
@@ -848,6 +870,7 @@ impl Storage<'_> {
         };
         let memory_loan = &mut memory;
         let store_loan = &mut *store;
+        let ctx_loan = &mut *ctx;
         let mut source_live = || super::reader::validate(source, bytes) == Status::Ok;
         let result = lender.with_parse(move |native| {
             // Consume these references so this is an FnOnce whose result may
@@ -857,11 +880,12 @@ impl Storage<'_> {
             query_lent(
                 native, store, name, opening, generation, request, located, certified,
                 &mut source_live, memory, miss,
+                |anchors| on_anchors(ctx_loan, anchors),
             )
         }).map_err(|error| { miss.set(newt_core::reader_action_profile::CacheMissReason::Lease); error })??;
         // Capture checks the source after the parse return.
-        let (page, pages, chars) = result;
-        Ok(after_return(source, page, pages, chars))
+        let (page, pages, chars, replayed) = result;
+        Ok(after_return(ctx, source, page, pages, chars, replayed))
     }
 }
 
@@ -878,7 +902,8 @@ fn query_lent<'page>(
     source_live: &mut dyn FnMut() -> bool,
     memory: &'page mut crate::CachedPageMemory<'_>,
     miss: &crate::reader::cache_show::Miss,
-) -> Result<(layout::Page<'page>, u32, u32), Status> {
+    on_anchors: impl FnOnce(&[newt_core::page_cache::Anchor]),
+) -> Result<(layout::Page<'page>, u32, u32, bool), Status> {
     use newt_core::page_cache::PageCacheReader;
     let padding = native.as_ptr().align_offset(16);
     let end = padding.checked_add(BANK_BYTES).ok_or_else(|| {
@@ -908,7 +933,10 @@ fn query_lent<'page>(
                 &records,
                 memory,
                 miss,
-            ),
+            ).map(|(page, pages, chars, replay)| {
+                let anchors = replay.then_some(&*records.anchors);
+                (page, pages, chars, anchors)
+            }),
             Err(e) => { miss.set(newt_core::reader_action_profile::CacheMissReason::Open); Err(e) },
         }
     }).map_err(|error| { miss.set(newt_core::reader_action_profile::CacheMissReason::Attach); error })?;
@@ -918,7 +946,14 @@ fn query_lent<'page>(
         if page.is_ok() { miss.set(newt_core::reader_action_profile::CacheMissReason::Finish); }
         return Err(Status::Stale);
     }
-    page
+    let (page, pages, chars, anchors) = page?;
+    let replayed = if let Some(anchors) = anchors {
+        on_anchors(anchors);
+        true
+    } else {
+        false
+    };
+    Ok((page, pages, chars, replayed))
 }
 
 #[cfg(test)]
@@ -928,6 +963,47 @@ mod empty_array_tests;
 #[cfg(test)]
 #[path = "phase_storage_cache_cases.rs"]
 mod cache_scope_tests;
+
+#[cfg(test)]
+mod join_state_tests {
+    use super::*;
+    #[test]
+    fn the_index_join_state_leaves_most_of_the_parse_bank_free() {
+        #[repr(align(16))]
+        struct Bank([u8; BANK_BYTES]);
+        let mut bank = Bank([0; BANK_BYTES]);
+        let mut parts = Parts(&mut bank.0);
+        assert!(carve_join_state(&mut parts).is_ok());
+        // 4,096 B positions + 64 x 48 B cursors + 384 B writer prefix, no padding.
+        assert_eq!(BANK_BYTES - parts.0.len(), newt_core::book_index_build::JOIN_STATE_BYTES);
+        assert_eq!(parts.0.len(), 41_600);
+    }
+
+    #[test]
+    fn seal_detects_tampering_in_text_case() {
+        #[repr(align(16))]
+        struct Bank([u8; BANK_BYTES]);
+        let mut bank = Bank([0; BANK_BYTES]);
+        let (_, bytes) = top::<Home>(&mut bank.0).unwrap();
+        let home = init_home(bytes);
+        home.with_slot(|slot| {
+            slot.rules[0] = CssRule {
+                elem_hash: 1,
+                class_hash: 2,
+                decl: newt_core::css::CssDecl {
+                    text_case: newt_core::css::SMALL_CAPS_ON,
+                    ..newt_core::css::CssDecl::default()
+                },
+            };
+            slot.count = 1;
+            slot.state = styles::State::Settled;
+        });
+        let sealed = home.seal;
+        assert_eq!(sealed, seal(home));
+        home.rules[0].decl.text_case = newt_core::css::SMALL_CAPS_NORMAL;
+        assert_ne!(sealed, seal(home));
+    }
+}
 
 #[path = "producer_storage.rs"]
 pub mod producer;
@@ -966,3 +1042,28 @@ pub(crate) fn with_writer_index<R>(
 
 #[path = "producer_cache_read.rs"]
 mod producer_cache_read;
+
+include!("phase_index.rs");
+
+/// After the nav inflater returns, mapping and verified reads share the parse
+/// bank. Keep 8 KiB spare for scalar/alignment changes, independently of TOC
+/// strings and entries in the shared bank.
+pub const CONTENTS_BATCH_ROWS: usize = 2000;
+const CONTENTS_QUERY_BYTES: usize = 4160 + 4096;
+const _: () = assert!(CONTENTS_BATCH_ROWS * (12 + 4) + CONTENTS_QUERY_BYTES + 8192 <= BANK_BYTES);
+
+#[path = "phase_navigation_indexed.rs"]
+mod navigation_indexed;
+#[path = "phase_styles_indexed.rs"]
+mod styles_indexed;
+impl Phase<'_> {
+    pub(crate) fn with_index_open<R>(&mut self,
+        operation: impl FnOnce(&mut [u8], &mut [u8; 4099]) -> Result<R, Status>,
+    ) -> Result<R, Status> {
+        *self.held = false;
+        let query = Parts(self.parse).bytes(CONTENTS_QUERY_BYTES, 16)?;
+        let (shared, _) = top::<Home>(self.shared)?;
+        let scan = Parts(shared).fixed::<4099>()?;
+        operation(query, scan)
+    }
+}

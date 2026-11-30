@@ -19,10 +19,11 @@ pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::N
     accepted_open: &mut bool, recovery: &mut Option<PendingRecovery>,
     book_identity: u64, saved: Progress, digest: Digest,
     producer: &ProducerCallbacks<'_>, producer_ledger: Option<&mut [u8; 256]>,
-    initialize: bool, paint_first: bool, route: Route, accepted_save: bool,
+    indexed: Option<&newt_phased_reader::index_build::Indexed>, paint_first: bool, route: Route, accepted_save: bool,
     visit_parts: Option<VisitParts<'_>>,
     _metadata: Option<&mut Option<newt_sdk_heap::Fixed<crate::reader_exit_metadata::ExitMetadata>>>,
     title_deferred: bool, mut saves: Option<&mut newt_core::save_notice::ReadingSaveNotice>,
+    index_trim_owed: &mut bool,
     mut next: F, pause: &mut ProducerPauseFn<'_, 'io, N, P>,
 ) -> Result<BookExit, BookFailure>
 where
@@ -32,6 +33,7 @@ where
 {
     #[cfg(feature = "checkpoint-fixture")]
     let mut metadata = _metadata;
+    let initialize = indexed.is_some();
     checkpoint.checkpoint.begin_operation();
     let (mut reader, mut owner, mut ui) = (reader, owner, ui);
     if initialize {
@@ -45,9 +47,9 @@ where
     let policy = request.policy;
     let opened_at = now();
     let mut action_at = opened_at;
-    let opened = if initialize {
+    let opened = if let Some(indexed) = indexed {
         let _action = StatsActionScope::new(request, crate::reader_action::ActionStage::OrdinaryFallback);
-        owner.open_physical(&mut reader, &mut *revision, book_identity, saved, policy,
+        owner.open_physical(indexed, &mut reader, &mut *revision, book_identity, saved, policy,
             opened_at, &mut resources.owner())
     } else { owner.state.opened() || owner.state.has_progress() };
     let result = if opened {
@@ -142,7 +144,7 @@ where
                     });
                     continue;
                 }
-                BookStep::Idle { .. } | BookStep::Save | BookStep::ReflowCheckpoint => {
+                BookStep::Idle { .. } | BookStep::Save | BookStep::ReflowCheckpoint { .. } => {
                     let idle = matches!(step, BookStep::Idle { .. });
                     let requested = matches!(step, BookStep::Idle { checkpoint: true, .. });
                     let entered = matches!(step, BookStep::Idle { admitted: true, .. });
@@ -178,8 +180,15 @@ where
                             continue;
                         }
                         action_at = now();
-                        let candidate = *owner.tracker.snapshot(action_at);
-                        let commit_reading = !matches!(step, BookStep::ReflowCheckpoint);
+                        let mut candidate = *owner.tracker.snapshot(action_at);
+                        let reflow = match step {
+                            BookStep::ReflowCheckpoint { anchor, settings } => Some((anchor, settings)),
+                            _ => None,
+                        };
+                        if let Some((anchor, _)) = reflow {
+                            candidate.locator = anchor;
+                        }
+                        let commit_reading = reflow.is_none();
                         checkpoint.save_admitted_core(
                             io,
                             card,
@@ -201,10 +210,12 @@ where
                                     revision.with_producer_source(|source| source.is_some()),
                                     false, false, &|| false);
                             }
-                            if commit_reading {
-                                checkpoint.destination(io, card, resources.pages, &opened_digest,
-                                    resources.settings, true, revision.source_verified(), request);
-                            }
+                            let (destination_settings, anchor) = match reflow {
+                                Some((_, settings)) => (settings, true),
+                                None => (resources.settings, false),
+                            };
+                            checkpoint.destination(io, card, resources.pages, &opened_digest,
+                                destination_settings, true, anchor, revision.source_verified(), request);
                         }
                         PendingRecovery::complete_checkpoint(&mut resources.recovery, checkpoint.checkpoint,
                             candidate, resources.settings, &opened_digest);
@@ -266,6 +277,10 @@ where
                                 owner.tracker.snapshot(now()), None,
                             );
                             if repaint || restored.is_err() { composed = Some(restored); }
+                        } else if quiet_from.is_none() && *index_trim_owed && !request.cancel.cancelled() {
+                            // Index housekeeping yields to page production: it runs only on
+                            // a pass where the producer did no work, so it never delays pages.
+                            *index_trim_owed = trim_index(resources.pages, request, producer.wait, &opened_digest);
                         }
                     }
                     continue;
@@ -317,10 +332,11 @@ where
                                     slot.as_deref_mut()
                                 })
                             } else { None };
-                            checkpoint.finish_exit_captured(io, card, &mut resources, &reader, &*revision,
+                            let source_verified = revision.source_verified() && revision.digest() == opened_digest;
+                            let _ = checkpoint.finish_exit_captured(io, card, &mut resources, &reader, source_verified,
                                 &mut owner, &mut ui, opened_digest, request, stats_sha256,
                                 &mut statistics, at, &mut accepted_open_owed,
-                                intent == ReaderUiIntent::Sleep, capture);
+                                intent == ReaderUiIntent::Sleep, false, capture);
                             break Some(intent);
                         }
                     }
@@ -398,4 +414,17 @@ where
     #[cfg(feature = "checkpoint-fixture")]
     if matches!(route, Route::WholeLoop) { owner.close(&mut reader); }
     result
+}
+
+/// Trims the index folder to its grant with the open index pinned; true while the
+/// trim is still owed. Only input-cancelled trims resume; a failed delete waits for
+/// the next built index, so a bad card can't retry on every idle pass.
+// Keep census scratch and the pinned name out of the shared drive frame.
+#[inline(never)]
+fn trim_index<N: newt_native_storage::Native + newt_native_storage::page_entries::PageEntries>(
+    pages: &mut crate::reader_pages::ReaderPages<'_, N>, request: &BookRequest<'_>, wait: Option<fn()>, digest: &Digest,
+) -> bool {
+    let pinned = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
+    pages.0.index_trim(request.cancel, request.now, wait, pinned.as_bytes()).outcome
+        == newt_native_storage::MissingProbe::Stopped
 }

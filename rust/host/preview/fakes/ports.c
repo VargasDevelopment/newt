@@ -3,7 +3,7 @@
  * real firmware, over one preview folder ($NEWT_PREVIEW_DIR):
  *
  *   script.txt    codes still to play: buttons 0-6, 7 (a minute with no press),
- *                 or 8 then a button (pressed before the screen settles)
+ *                 8 then a queued button, or 9 then a button during page caching
  *   fixture.conf  key=value lines (fixture.c)
  *   card/         the SD card, as /newt-sd
  *   nvs/NS/KEY    one NVS blob per file
@@ -13,9 +13,9 @@
  *   exit.txt      why the run ended: idle, sleep, restart or freeze
  *
  * Input runs the firmware's real producer task as a coroutine: a scripted
- * press is one producer poll that sees that button held, made only once the
- * screen has settled (no refresh, press or card write for SETTLE_MS of fake
- * time). After the last press settles, the fake connects as a DEV USB host
+ * press is one input poll that sees that button held. Ordinary presses wait
+ * for SETTLE_MS with no refresh, press or card I/O; code 9 waits for a page
+ * producer yield. After the last press settles, the fake connects as a DEV USB host
  * and asks the firmware for its DIAG, STATUS and FRAME replies, as tools/dev-usb.py
  * does on a device, then ends the run. Nothing here decides what a screen is.
  */
@@ -38,6 +38,7 @@
 #define RUN_LIMIT_MS (30u * 60u * 1000u)
 #define WAIT_MINUTE 7
 #define QUEUED 8
+#define DURING_PRODUCER 9
 
 uint32_t nb_millis(void);
 void preview_advance(uint32_t ms);
@@ -60,7 +61,17 @@ void fixture_unexpected(const char *name) {
 /* ---- the script ---- */
 static uint8_t script[1024];
 static size_t script_count, script_next;
-static int script_loaded;
+static int script_loaded, producer_active;
+static FILE *serial_log;
+enum work_operation { CARD_OPEN, CARD_READ, CARD_WRITE, CARD_SYNC, PANEL_REFRESH, WORK_OPERATIONS };
+static unsigned work[WORK_OPERATIONS];
+
+static void trace_work(void) {
+    if (serial_log && preview_conf_is("work.trace", "1"))
+        fprintf(serial_log, "Preview work: step=%zu opens=%u reads=%u writes=%u syncs=%u refreshes=%u\n",
+                script_next, work[CARD_OPEN], work[CARD_READ], work[CARD_WRITE], work[CARD_SYNC], work[PANEL_REFRESH]);
+    memset(work, 0, sizeof work);
+}
 static void load_script(void) {
     if (script_loaded) return;
     script_loaded = 1;
@@ -117,6 +128,7 @@ void preview_finish(int code, const char *reason) {
     const uint8_t *panel = preview_panel(&valid);
     if (valid) { write_file("panel.bin", panel, 99 * 528); write_frame(panel); }
     preview_save_retained();
+    trace_work();
     FILE *rest = fopen(preview_path("script.txt"), "w");
     for (size_t i = script_next; rest && i < script_count; ++i) fprintf(rest, "%u\n", script[i]);
     if (rest) fclose(rest);
@@ -140,9 +152,14 @@ static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
+static void press_buttons(void);
+/* "refresh.press=N": refresh N of this boot also presses "card.button", as a
+ * hand would while the panel updates. */
 void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
+    ++work[PANEL_REFRESH];
+    if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
 }
@@ -259,8 +276,11 @@ static void reply(const char *text) {
     }
     dev_step++;
 }
-static FILE *serial_log;
-void nsc_begin(void) { serial_log = fopen(preview_path("serial.log"), "ab"); }
+/* Line-buffered, so a run the firmware stops (abort) keeps its rows. */
+void nsc_begin(void) {
+    serial_log = fopen(preview_path("serial.log"), "ab");
+    if (serial_log) setvbuf(serial_log, NULL, _IOLBF, 0);
+}
 void nsc_set_tx_timeout_ms(uint32_t ms) { (void)ms; }
 void nsc_flush(void) { if (serial_log) fflush(serial_log); }
 uint8_t nsc_wake_transmitter(void) { return 1; }
@@ -286,6 +306,7 @@ int32_t nsc_available_for_write(void) {
     return (int32_t)(256 - cover_usb_used);
 }
 uint8_t nsc_connected(void) { return (uint8_t)connected; }
+uint8_t nsc_link_present(void) { return (uint8_t)connected; }
 int32_t nsc_available(void) {
     if (cover_input_pending()) { cover_trace("cover-input.txt"); return 1; }
     /* Input arriving inside prepare, before any cover handle opens. */
@@ -296,7 +317,17 @@ int32_t nsc_available(void) {
 int32_t nsc_read_byte(void) { return request_next < request_length ? (uint8_t)request[request_next++] : -1; }
 uint32_t nsc_put_rx_begin(void) { return 1; }
 void nsc_put_rx_end(uint32_t previous) { (void)previous; }
-int32_t nsc_put_rx_read_byte(void) { return nsc_read_byte(); }
+size_t nsc_put_rx_read(uint8_t *out, size_t max_len, uint8_t *queue_empty) {
+    if (!out || max_len == 0) return 0;
+    size_t available = request_next < request_length ? request_length - request_next : 0;
+    size_t count = available < max_len ? available : max_len;
+    if (count > 0) {
+        memcpy(out, request + request_next, count);
+        request_next += count;
+    }
+    if (queue_empty && request_next >= request_length) *queue_empty = 1;
+    return count;
+}
 size_t nsc_write(const uint8_t *data, size_t length) {
     if (cover_usb_model()) {
         size_t free_bytes = (size_t)nsc_available_for_write();
@@ -313,6 +344,8 @@ size_t nsc_write(const uint8_t *data, size_t length) {
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n') {
             line[line_length] = 0;
+            if (strncmp(line, "PC start: ", 10) == 0) producer_active = 1;
+            if (strncmp(line, "PC finish: ", 11) == 0) producer_active = 0;
             if (connected && strncmp(line, "!N1 ", 4) == 0) reply(line);
             line_length = 0;
         } else if (line_length + 1 < sizeof line) {
@@ -336,8 +369,23 @@ void nb_delay_ms(uint32_t ms) {
     settled += ms ? ms : 1;
     load_script();
     if (nb_millis() - step_at > RUN_LIMIT_MS) { fputs("preview never settled\n", stderr); preview_finish(71, "unsettled"); }
-    if (settled < SETTLE_MS || owner.count) return;
+    if (owner.count) return;
+    /* A producer yield is an input opportunity even while the card is busy. */
+    if (script_next < script_count && script[script_next] == DURING_PRODUCER) {
+        if (!producer_active) return;
+        if (script_next + 1 >= script_count || !task_started || task_suspended)
+            fixture_unexpected("producer press");
+        trace_work();
+        const uint8_t button = script[script_next + 1];
+        script_next += 2;
+        step_at = nb_millis();
+        settled = 0;
+        press(button);
+        return;
+    }
+    if (settled < SETTLE_MS) return;
     if (script_next < script_count) {
+        trace_work();
         step_at = nb_millis();
         /* The reader keeps reading time across an idle minute, as on a device. */
         if (script[script_next] == WAIT_MINUTE) {
@@ -459,9 +507,9 @@ int32_t newt_nvs_visit(uint8_t (*visit)(void *, const char *, const char *, uint
 /* ---- the card: native_io.c's POSIX calls, relocated, plus these hooks ---- */
 static char descriptors[256][4096];
 static int cover_heap_dropped;
-/* "card.trace=TEXT": each file open or folder listing of a card path holding
- * TEXT appends "open PATH" or "list PATH" to card-trace.txt, so a test can
- * see which card work a boot did. */
+/* "card.trace=TEXT": each file open, close or folder listing of a card path
+ * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
+ * "list PATH" to card-trace.txt, so a test can see which card work a boot did. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
@@ -506,10 +554,22 @@ static void edit_file(const char *path) {
     fclose(file);
     utimensat(AT_FDCWD, host, (struct timespec[2]){before.st_atim, before.st_mtim}, 0);
 }
+/* The device mounts the card with three open files (board.cpp's SD.begin), so
+ * FAT refuses a fourth open; the preview card refuses it too (#182). */
+enum { CARD_FILES = 3 };
+static int card_files;
+/* Only a close of a counted descriptor frees a slot, so a double close or a
+ * close of -1 cannot let a fourth file in. */
+static unsigned char card_counted[256];
+int preview_io_admit(void) {
+    ++work[CARD_OPEN];
+    return card_files < CARD_FILES;
+}
 void preview_io_open(int32_t fd, const char *path) {
     const char *drop = preview_conf("cover.heap.drop.on");
     if (fd >= 0 && drop && *drop && strstr(path, drop)) cover_heap_dropped = 1;
     cover_usb_work = 1;
+    if (fd >= 0 && fd < 256) { card_counted[fd] = 1; ++card_files; }
     if (fd >= 0 && fd < 256) snprintf(descriptors[fd], sizeof descriptors[fd], "%s", path);
     trace_card("open", path);
     change_file(path);
@@ -543,34 +603,132 @@ static int open_fault(const char *path) {
     press(button && *button ? atoi(button) : 0);
     return 0;
 }
+static void press_buttons(void) {
+    const char *button = preview_conf("card.button");
+    if (!button || !*button) { press(0); return; }
+    for (char *end; *button; button = *end == ',' ? end + 1 : end) {
+        const long code = strtol(button, &end, 10);
+        if (end == button) break;
+        press((uint8_t)code);
+    }
+}
 /* "card.back=TEXT": the first card read of a path holding TEXT presses Back
- * (or "card.button=N"), optionally once refreshes >= "card.after_refresh",
- * as a hand would while that work still reads, on any boot.
- * "card.slow=TEXT": stalls that read past the 20 s work budget instead. */
+ * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
+ * once refreshes >= "card.after_refresh" and the script pressed
+ * "card.after_press" keys, as a hand would while that work still reads, on any
+ * boot.
+ * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
+ * press on the same read comes as the stall ends. "card.slow.ms" overrides
+ * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
+ * restricts the stall to reads starting at that offset. "card.slow.operation"
+ * can select card-fstat instead of card-read, and "card.slow.press" limits
+ * the stall to one script step. "card.slow.producer=1"
+ * restricts it to look-ahead and "card.slow.every=1" stalls every matching read.
+ * "card.back.close=TEXT": card.back waits for the first close of a path holding
+ * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
-static void card_back(const char *path) {
+static unsigned card_slow_seen;
+static void card_back(const char *operation, int32_t fd, const char *path) {
     const char *text = preview_conf("card.back");
     const char *slow = preview_conf("card.slow");
     const char *after = preview_conf("card.after_refresh");
+    const char *pressed = preview_conf("card.after_press");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
-    if (!card_slow_used && slow && *slow && strstr(path, slow)) {
-        card_slow_used = 1;
-        preview_advance(20001);
-        return;
+    if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
+    const char *offset = preview_conf("card.slow.offset");
+    const char *slow_operation = preview_conf("card.slow.operation");
+    const long slow_press = preview_conf_long("card.slow.press", -1);
+    if ((!card_slow_used || preview_conf_is("card.slow.every", "1"))
+        && slow && *slow && strstr(path, slow)
+        && (slow_press < 0 || script_next == (size_t)slow_press)
+        && strcmp(operation, slow_operation && *slow_operation ? slow_operation : "card-read") == 0
+        && (!preview_conf_is("card.slow.producer", "1") || producer_active)
+        && (!offset || !*offset || lseek(fd, 0, SEEK_CUR) == (off_t)strtoul(offset, NULL, 10))) {
+        const char *skip = preview_conf("card.slow.skip");
+        if (!skip || card_slow_seen++ >= (unsigned)atoi(skip)) {
+            card_slow_used = 1;
+            trace_card("stall", path);
+            preview_advance((uint32_t)preview_conf_long("card.slow.ms", 20001));
+        }
     }
+    const char *close = preview_conf("card.back.close");
+    if ((close && *close) || strcmp(operation, "card-read") != 0) return;
     if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
-    const char *button = preview_conf("card.button");
     card_back_used = 1;
-    press(button && *button ? atoi(button) : 0);
+    press_buttons();
+}
+void preview_io_fstat(int32_t fd) {
+    if (fd >= 0 && fd < 256 && preview_conf_is("card.slow.operation", "card-fstat")) {
+        card_back("card-fstat", fd, descriptors[fd]);
+    }
+}
+size_t preview_script_step(void) { return script_next; }
+/* "xml.fail.after=N": parsers cannot be allocated once the script pressed N
+ * keys. "xml.slow.after=N": from N keys they can be again, and the first one
+ * takes past the 20 s work budget. */
+int preview_xml_fail(void) {
+    static int slow_used;
+    const long slow = preview_conf_long("xml.slow.after", -1);
+    if (slow >= 0 && (long)script_next >= slow) {
+        if (!slow_used) { slow_used = 1; preview_advance(20001); }
+        return 0;
+    }
+    long after = preview_conf_long("xml.fail.after", -1);
+    return after >= 0 && (long)script_next >= after;
+}
+
+/* Fail each matching syscall at this index offset. */
+int preview_index_error(int32_t fd, uint32_t offset, int seek) {
+    const char *path = preview_conf("card.index.error");
+    const char *at = preview_conf("card.index.error.offset");
+    if (!path || !*path || !at || fd < 0 || fd >= 256
+        || !strstr(descriptors[fd], path)
+        || (seek ? offset : (uint32_t)lseek(fd, 0, SEEK_CUR)) != strtoul(at, NULL, 10)) return 0;
+    const char *kind = preview_conf("card.index.error.kind");
+    if (!kind || seek != (strcmp(kind, "seek-eio") == 0)) return 0;
+    trace_card(kind, descriptors[fd]);
+    const char *delay = preview_conf("card.index.error.ms");
+    if (delay && *delay) preview_advance((unsigned)atoi(delay));
+    return strcmp(kind, "read-cancelled") == 0 ? ECANCELED : EIO;
 }
 /* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
+    if (strcmp(operation, "card-read") == 0) ++work[CARD_READ];
+    else if (strcmp(operation, "card-write") == 0) ++work[CARD_WRITE];
+    else if (strcmp(operation, "card-sync") == 0) ++work[CARD_SYNC];
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
-    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) card_back(descriptors[fd]);
+    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
+        if (preview_conf_is("card.trace.reads", "1")) trace_card("read", descriptors[fd]);
+        const int had_stall = card_slow_used;
+        card_back(operation, fd, descriptors[fd]);
+        if (!had_stall && card_slow_used && preview_conf_is("card.slow.short", "1")) {
+            trace_card("read-short", descriptors[fd]);
+            return 3;
+        }
+    }
     char what[4200];
     snprintf(what, sizeof what, "%s:%s", operation, fd >= 0 && fd < 256 ? descriptors[fd] : "");
     return preview_store_fault_at(what, script_next);
+}
+/* A close frees its counted slot even when it fails; "card-close:PATH" in
+ * store.refuse then reports the close failed, as a FAT close whose flush fails does. */
+int preview_io_close(int32_t fd) {
+    if (fd >= 0 && fd < 256 && card_counted[fd]) { card_counted[fd] = 0; --card_files; }
+    const char *pressed = preview_conf("card.back.close");
+    if (pressed && *pressed && card_slow_used && !card_back_used && fd >= 0 && fd < 256
+        && strstr(descriptors[fd], pressed) && task_started && !task_suspended) {
+        card_back_used = 1;
+        press_buttons();
+    }
+    char what[4200];
+    snprintf(what, sizeof what, "card-close:%s", fd >= 0 && fd < 256 ? descriptors[fd] : "");
+    const int refused = preview_store_fault_at(what, script_next) == 1;
+    if (fd >= 0 && fd < 256) {
+        trace_card(refused ? "close-refused" : "close", descriptors[fd]);
+        descriptors[fd][0] = 0;
+    }
+    return refused;
 }
 /* "card-stat:PATH" in store.refuse fails every stat; "card.stat.once=TEXT"
  * fails only the first stat whose path holds TEXT (transient SD read glitch). */

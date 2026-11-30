@@ -87,6 +87,15 @@ pub struct Member {
 // Four sit in every style source record inside the shared bank.
 const _: () = assert!(core::mem::size_of::<Member>() == 16);
 impl Member {
+    pub fn from_checked(entry: &Checked) -> Self {
+        let link = if !matches!(entry.method, 0 | 8) { Link::Unsupported }
+            else if entry.method == 0 && entry.compressed_size != entry.uncompressed_size { Link::Damaged }
+            else if entry.uncompressed_size > EXTERNAL_BYTES { Link::WorkLimit }
+            else if !crate::admission::inflate_input_bounded(entry) { Link::ResourceLimit }
+            else { Link::Resolved };
+        Self { record: CheckedRecord::from(entry), link, checked: link == Link::Resolved }
+    }
+    pub fn unresolved(link: Link) -> Self { Self { link, ..Self::default() } }
     fn checked(&self) -> Option<Checked> {
         (self.link == Link::Resolved && self.checked).then(|| self.record.member())
     }
@@ -134,6 +143,7 @@ fn priority(d: &CssDecl) -> u8 {
         || d.margin_bottom_pct >= 0
         || d.underline >= 0
         || d.vert_align >= 0
+        || d.text_case != 0
     {
         1
     } else {
@@ -892,7 +902,7 @@ pub fn local_href(href: Option<&[u8]>) -> bool {
 }
 struct SourceScan<'a, 'b, 'c, 'd, 's> {
     out: &'a mut Sources<'b>,
-    book: &'a Book<'c, 's>,
+    book: Option<&'a Book<'c, 's>>,
     directory: Option<&'a [u8]>,
     arena: &'a mut Arena<'d>,
     status: Status,
@@ -902,6 +912,7 @@ struct SourceScan<'a, 'b, 'c, 'd, 's> {
     links: usize,
     /// Catalog index of each resolved link, checked after the scan.
     members: [u16; 4],
+    paths: [Option<newt_core::zip_window::arena::ByteRange>; 4],
     stop: bool,
 }
 impl SourceScan<'_, '_, '_, '_, '_> {
@@ -919,13 +930,20 @@ impl SourceScan<'_, '_, '_, '_, '_> {
             return out;
         }
         self.arena.release(mark);
-        let path = resolve_href(self.arena, Some(dir), Some(href), None);
-        if let Some(path) = path.and_then(|r| self.arena.view(r)) {
+        let resolved = resolve_href(self.arena, Some(dir), Some(href), None);
+        if let Some(path) = resolved.and_then(|r| self.arena.view(r)) {
             let path = c_bytes(path);
+            let Some(book) = self.book else {
+                // Retain the resolved path until the chapter stream releases
+                // the source. Index lookup and local-name comparison happen then.
+                self.paths[self.links] = resolved;
+                out.link = Link::Resolved;
+                return out;
+            };
             let (mut css, mut contradictory) = (false, false);
-            for item in self.book.manifest {
-                if item.href.and_then(|r| self.book.arena.c_string(r)) == Some(path) {
-                    if item.media_type.and_then(|r| self.book.arena.c_string(r))
+            for item in book.manifest {
+                if item.href.and_then(|r| book.arena.c_string(r)) == Some(path) {
+                    if item.media_type.and_then(|r| book.arena.c_string(r))
                         == Some(b"text/css")
                     {
                         css = true;
@@ -935,7 +953,7 @@ impl SourceScan<'_, '_, '_, '_, '_> {
                 }
             }
             if css && !contradictory {
-                if let Some((index, entry)) = self.book.catalog.and_then(|z| z.find(path)) {
+                if let Some((index, entry)) = book.catalog.and_then(|z| z.find(path)) {
                     if matches!(entry.method, 0 | 8) {
                         out.link = if entry.method == 0
                             && entry.compressed_size != entry.uncompressed_size
@@ -1075,8 +1093,41 @@ pub struct ResolveScratch<'a, 'storage> {
     pub decoder: Option<InflateScratch<'a>>,
     pub xml: Resources<'a>,
 }
+#[inline(always)]
 pub fn resolve<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     book: &Book<'_, '_>,
+    source: &mut S,
+    chapter: &Checked,
+    href: Option<&[u8]>,
+    backend: &mut B,
+    scratch: ResolveScratch<'_, '_>,
+    on_yield: newt_core::admission::Yield<'_>,
+    out: &mut Sources<'_>,
+    policy: Option<&dyn crate::xml_session::SourcePolicy>,
+) -> Status {
+    resolve_book(Some(book), None, source, chapter, href, backend, scratch, on_yield, out, policy)
+}
+
+pub type StyleLookup<'a> = dyn Fn(&mut dyn BookSource, &[u8]) -> Result<Member, Status> + 'a;
+
+#[inline(always)]
+pub fn resolve_indexed<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+    lookup: &StyleLookup<'_>,
+    source: &mut S,
+    chapter: &Checked,
+    href: Option<&[u8]>,
+    backend: &mut B,
+    scratch: ResolveScratch<'_, '_>,
+    on_yield: newt_core::admission::Yield<'_>,
+    out: &mut Sources<'_>,
+    policy: Option<&dyn crate::xml_session::SourcePolicy>,
+) -> Status {
+    resolve_book(None, Some(lookup), source, chapter, href, backend, scratch, on_yield, out, policy)
+}
+
+fn resolve_book<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+    book: Option<&Book<'_, '_>>,
+    lookup: Option<&StyleLookup<'_>>,
     source: &mut S,
     chapter: &Checked,
     href: Option<&[u8]>,
@@ -1110,6 +1161,7 @@ pub fn resolve<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         head: 0,
         links: 0,
         members: [0; 4],
+        paths: [None; 4],
         stop: false,
     };
     let mut status = match crate::admission::ChapterSource::open(
@@ -1146,7 +1198,7 @@ pub fn resolve<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     // The scan cannot read members while the chapter streams, so stylesheets
     // are checked here. A damaged one is skipped, as a missing one is; a read
     // failure fails the scan, as it did when the stylesheet was opened.
-    if let Some(catalog) = book.catalog {
+    if let Some(catalog) = book.and_then(|book| book.catalog) {
         let SourceScan { out, members, links, .. } = &mut handler;
         for (member, &index) in out.links[..*links].iter_mut().zip(members.iter()) {
             if member.link != Link::Resolved {
@@ -1159,6 +1211,16 @@ pub fn resolve<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
                     break;
                 }
                 None | Some(Err(_)) => *member = Member { link: Link::Damaged, ..Member::default() },
+            }
+        }
+    }
+    if let Some(lookup) = lookup {
+        for row in 0..handler.links {
+            let Some(path) = handler.paths[row].and_then(|path| handler.arena.view(path)) else { continue; };
+            match lookup(&mut tracked, c_bytes(path)) {
+                Ok(member) => handler.out.links[row] = member,
+                Err(error @ (Status::IoError | Status::Stale)) => { status = error; break; }
+                Err(_) => handler.out.links[row] = Member::unresolved(Link::Damaged),
             }
         }
     }
@@ -1186,4 +1248,90 @@ pub fn reconcile_capture(old: &Sources<'_>, again: &mut Sources<'_>) -> Status {
     }
     again.links = old.links;
     Status::Ok
+}
+
+#[cfg(test)]
+mod text_case_priority_tests {
+    use super::*;
+    use crate::css::{SMALL_CAPS_MASK, SMALL_CAPS_ON, TEXT_TRANSFORM_MASK, TEXT_TRANSFORM_SHIFT, TEXT_TRANSFORM_UPPERCASE};
+    use newt_core::css::cascade_for;
+
+    struct EmptySource;
+    impl BookSource for EmptySource {
+        fn size(&self) -> u64 {
+            0
+        }
+        fn read_at(&mut self, _: u64, _: &mut [u8]) -> i32 {
+            0
+        }
+    }
+
+    #[test]
+    fn small_caps_and_text_transform_rules_survive_rule_compaction() {
+        let mut css = [0u8; EMBEDDED];
+        let mut len = 0usize;
+        // 70 priority-0 filler rules force compaction past MAX_RULES = 64.
+        for i in 0..70u32 {
+            let mut rule = [0u8; 32];
+            let tens = b'0' + ((i / 10) as u8);
+            let ones = b'0' + ((i % 10) as u8);
+            let bytes = [
+                b'.', b'n', tens, ones, b'{', b'c', b'o', b'l', b'o', b'r', b':', b'r', b'e', b'd',
+                b'}', b'\n',
+            ];
+            rule[..bytes.len()].copy_from_slice(&bytes);
+            css[len..len + bytes.len()].copy_from_slice(&bytes);
+            len += bytes.len();
+        }
+        let tail = b".sc{font-variant:small-caps}\n.up{text-transform:uppercase}\n";
+        css[len..len + tail.len()].copy_from_slice(tail);
+        len += tail.len();
+
+        let mut sources = Sources {
+            links: [Member::default(); 4],
+            start: [0; 8],
+            length: [0; 8],
+            issues: 0,
+            used: len,
+            events: 1,
+            external_mask: 0,
+            text: &mut css,
+        };
+        sources.length[0] = len as u16;
+
+        let mut text = [0u8; RULE_BYTES];
+        let mut marks = [0u8; RULE_BYTES / 4];
+        let mut batch = [0u8; RULE_BYTES];
+        let mut sdk = [CssRule::default(); SDK_BATCH];
+        let mut pending = [CssRule::default(); MAX_RULES];
+        let mut chunk = [0u8; 256];
+        let mut scratch = BuildScratch {
+            text: &mut text,
+            marks: &mut marks,
+            batch: &mut batch,
+            sdk: &mut sdk,
+            pending: &mut pending,
+            chunk: &mut chunk,
+        };
+        let mut rules = [CssRule::default(); MAX_RULES];
+        let mut slot = Slot {
+            rules: &mut rules,
+            count: 0,
+            hash: ID,
+            spine: 0,
+            issues: 0,
+            state: State::Empty,
+        };
+        let mut empty = EmptySource;
+        let status = build(&mut empty, &sources, Some(&mut scratch), None, None, &mut slot, 0, None);
+        assert_eq!(status, Status::Ok);
+        let sheet = slot.sheet();
+        let sc = cascade_for(&sheet, Some(b"span"), Some(b"sc"), None);
+        assert_eq!(sc.text_case & SMALL_CAPS_MASK, SMALL_CAPS_ON);
+        let up = cascade_for(&sheet, Some(b"span"), Some(b"up"), None);
+        assert_eq!(
+            (up.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
+            TEXT_TRANSFORM_UPPERCASE
+        );
+    }
 }

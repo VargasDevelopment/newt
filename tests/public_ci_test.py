@@ -33,8 +33,8 @@ import release_tag
 from release_tools import release_python
 
 WORKFLOWS = ROOT / '.github/workflows'
-# The step each lane runs on a pull request: its title becomes the merge subject.
-TITLE_STEP = {'name': "The pull request's title, its merge subject", 'if': "github.event_name == 'pull_request'",
+# The standalone required check: the title becomes the merge subject.
+TITLE_STEP = {'name': "The pull request's title, its merge subject",
               'env': {'PR_TITLE': '${{ github.event.pull_request.title }}'},
               'run': 'python3 -B tools/release_tools.py --pr-title "$PR_TITLE"'}
 # Each tier's controls(script) for gate_plan.plan: a pull request's local tier
@@ -127,6 +127,10 @@ class PublicWorkflow(unittest.TestCase):
         parts = self.check['strategy']['matrix']['part']
         count = len(parts) - 1
         self.assertEqual(parts, [f'{index}/{count}' for index in range(count)] + ['native'])
+        self.assertEqual(self.check['name'], '${{ matrix.display_name }}')
+        self.assertEqual(self.check['strategy']['matrix']['include'], [
+            *({'part': f'{index}/7', 'display_name': f'Host tests (part {index+1} of 7)'} for index in range(7)),
+            {'part': 'native', 'display_name': 'Firmware build'}])
         self.assertEqual(self.check['strategy']['fail-fast'], 'false')
         self.assertEqual(self.check['env']['PART'], '${{ matrix.part }}')
         gate = self.step('This part of the gate')
@@ -137,6 +141,19 @@ class PublicWorkflow(unittest.TestCase):
         self.assertEqual(ci_gate.commands(ROOT, python, 'push', 'native'), native)
         for part in parts[:-1]:
             self.assertEqual(ci_gate.commands(ROOT, python, 'push', part), [(host[0], [*host[1], '--shard', part])])
+
+    def test_required_check_names_stay_exact(self):
+        jobs = {'gate': self.workflow['jobs']['gate'],
+                'pr-title': workflow('pr-title.yml')['jobs']['pr-title']}
+        def require_names(candidate):
+            self.assertEqual({key: job.get('name', key) for key, job in candidate.items()},
+                             {'gate': 'gate', 'pr-title': 'pr-title'})
+        require_names(jobs)
+        # Run the same check with each required context renamed: it must fail.
+        for key in jobs:
+            renamed = {**jobs, key: {**jobs[key], 'name': 'All checks passed'}}
+            with self.subTest(context=key), self.assertRaises(AssertionError):
+                require_names(renamed)
 
     def test_shards_run_every_phase_of_the_tier_exactly_once(self):
         count = len(self.check['strategy']['matrix']['part']) - 1
@@ -381,36 +398,47 @@ class PublicWorkflow(unittest.TestCase):
         self.assertEqual(job['env']['EXPECTED_COMMIT'], '${{ github.event.pull_request.head.sha }}')
         self.assertEqual(job['env']['BASE'], '${{ github.event.pull_request.base.sha }}')
         self.assertEqual([steps[name]['run'] for name in names[prepare:]],
-                         ['python3 -B tools/ci_environment.py --prepare-release', TITLE_STEP['run'],
+                         ['python3 -B tools/ci_environment.py --prepare-release',
                           'python3 -B tools/docs_lane.py check --base "$BASE"'])
 
-    def test_each_lane_checks_the_pull_request_title_and_an_edit_runs_it_again(self):
-        """GitHub's merge commit takes the title as its subject, so both lanes check the title the
-        event carries, and an edit starts a new run that cancels the older one."""
-        def checked(workflow):
-            for name in ('check', 'docs'):
-                steps = [step for step in workflow['jobs'][name]['steps']
-                         if step.get('name') == TITLE_STEP['name']]
-                if steps != [TITLE_STEP]:
-                    return False
-            types = workflow['on']['pull_request'].get('types', [])
-            return {'opened', 'synchronize', 'reopened', 'edited'} <= set(types)
-        self.assertTrue(checked(self.workflow))
-        self.assertTrue(trust_expression(TITLE_STEP['if'])({'event_name': 'pull_request'}))
-        for event in ('push', 'schedule', 'workflow_dispatch'):
-            self.assertFalse(trust_expression(TITLE_STEP['if'])({'event_name': event}))
+    def test_standalone_title_check_runs_on_every_edit_without_skips_or_cancellation(self):
+        title = workflow('pr-title.yml')
+        docs = self.workflow['jobs']['docs']
+        # Reuse only the already-pinned Python and release-tools bootstrap.
+        environment = {key: value for key, value in docs['env'].items() if key != 'BASE'}
+        checkout = {'name': "Check out the pull request's head", 'uses': docs['steps'][0]['uses'],
+                    'with': {'ref': '${{ env.EXPECTED_COMMIT }}', 'fetch-depth': '1',
+                             'persist-credentials': 'false', 'set-safe-directory': 'false'}}
+        expected = {'name': 'Pull request title',
+                    'on': {'pull_request': {'branches': ['main'],
+                           'types': ['opened', 'synchronize', 'reopened', 'edited']}},
+                    'permissions': {'contents': 'read'},
+                    'jobs': {'pr-title': {'name': 'pr-title', 'runs-on': 'ubuntu-24.04',
+                             'timeout-minutes': '10', 'env': environment,
+                             'steps': [checkout, *docs['steps'][1:4], TITLE_STEP]}}}
+        def checked(candidate):
+            return candidate == expected
+        self.assertTrue(checked(title))
+        # An absent trigger, skipped step/job, or cancelled run must not satisfy it.
+        for event in ('opened', 'synchronize', 'reopened', 'edited'):
+            changed = json.loads(json.dumps(title))
+            changed['on']['pull_request']['types'].remove(event)
+            self.assertFalse(checked(changed), event)
+        for change in ('job-if', 'step-if', 'paths', 'concurrency', 'continue-on-error', 'missing-title'):
+            changed = json.loads(json.dumps(title))
+            job = changed['jobs']['pr-title']
+            if change == 'job-if': job['if'] = 'false'
+            elif change == 'step-if': job['steps'][-1]['if'] = 'false'
+            elif change == 'paths': changed['on']['pull_request']['paths'] = ['docs/**']
+            elif change == 'concurrency': changed['concurrency'] = {'group': 'title', 'cancel-in-progress': 'true'}
+            elif change == 'continue-on-error': job['continue-on-error'] = 'true'
+            else: job['steps'].pop()
+            self.assertFalse(checked(changed), change)
+        self.assertEqual(self.workflow['on']['pull_request']['types'], ['opened', 'synchronize', 'reopened'])
+        self.assertNotIn('--pr-title', self.text)
         self.assertEqual(self.workflow['concurrency'], {
             'group': '${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
             'cancel-in-progress': 'true'})
-        # Controls: a lane without the step, or a title edit that starts no run, is caught.
-        for job in ('check', 'docs'):
-            mutated = json.loads(json.dumps(self.workflow))
-            mutated['jobs'][job]['steps'] = [step for step in mutated['jobs'][job]['steps']
-                                             if step.get('name') != TITLE_STEP['name']]
-            self.assertFalse(checked(mutated), job)
-        mutated = json.loads(json.dumps(self.workflow))
-        mutated['on']['pull_request']['types'].remove('edited')
-        self.assertFalse(checked(mutated))
 
     def test_the_nightly_job_builds_and_publishes_after_the_gate_as_releases_are_built(self):
         jobs = self.workflow['jobs']
@@ -473,7 +501,7 @@ git() {
 }
 python3() {
     local version=0.2.0
-    if [[ "$revision" == stamped ]]; then version=0.2.1-dev.20261122.1234; fi
+    if [[ "$revision" == stamped ]]; then version=10.10.11-dev.2611222359; fi
     mkdir -p "$(dirname "$image")"
     printf '%-32s%-24s' "$version" "$version" > "$image"
     if [[ "$EXTRA_COPY" == yes ]]; then printf 'Version: %s' "$version" >> "$image"; fi

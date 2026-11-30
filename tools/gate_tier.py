@@ -41,9 +41,11 @@ RUST_PACKETS = {'slot_vectors_test.py': 'rust/tests/slot_vectors/',
                 'app_store_test.py': 'rust/tests/app_store/',
                 'dev_put_test.py': 'rust/tests/dev_put/',
                 'dev_usb_live_capture_test.py': 'rust/tests/dev_usb_live_capture/',
-                'large_epub_corpus_test.py': 'rust/tests/large_epub_corpus/'}
-# Extra non-tests/ files owned by a specific test packet (not shared by all rust:* families).
-PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',)}
+                'large_epub_corpus_test.py': 'rust/tests/large_epub_corpus/',
+                'producer_fill_policy_test.py': 'rust/tests/producer_fill_policy/'}
+# Extra non-tests/ files owned by a test (not shared by all rust:* families).
+PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
+                 'preview_reader_work_full_test.py': ('reader-work-baseline.json',)}
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
 TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.md'))
