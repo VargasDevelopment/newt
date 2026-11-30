@@ -32,7 +32,7 @@
       "before": 4072464,
       "after": 4072592,
       "reason": "For #244, a clean pinned regional DEV USB build measured 4,072,592 B. The extra 128 B keep failed look-ahead index reads from making Contents or chapter jumps close the reader, while retaining repair after confirmed corruption. RAM remains 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B. The selected opening stack frame remains 496 B.",
-      "reviewer": "GPT-6.2 Sol (self-review)"
+      "reviewer": "Claude Opus 5.5"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
