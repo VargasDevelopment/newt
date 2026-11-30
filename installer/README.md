@@ -1,8 +1,17 @@
 # Newt install page
 
 A static page that installs Newt, or another X3 firmware, into the X3's spare
-app slot over Web Serial, with no tools to install. No backend, no tracking,
-no analytics: it talks only to the X3 and to its own files.
+app slot over Web Serial, with no tools to install. On `readnewt.com` it sends
+install counts to `/install/event`. The page's footer describes the counts and
+links to an opt-out.
+
+The counts contain no identifiers and use no cookies or browser storage.
+They are off on every other host, such as localhost, and when
+the URL contains `?nocount` or the browser enables Global Privacy Control or
+Do Not Track. `?internal` marks test traffic and `?debug` alone counts as
+public traffic. A counted install means the page wrote, checked and
+selected the firmware, sent the restart and reached Done. It doesn't confirm a
+boot. The X3 sends no counts.
 
 Everything stays in this folder: `node_modules/` here, the pnpm store under
 the worktree's `.build/pnpm-store` (`pnpm-workspace.yaml`). Versions are exact

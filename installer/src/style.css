@@ -510,6 +510,13 @@ footer {
   text-wrap: balance;
   color: var(--ink-soft);
 }
+/* What the page counts: a paragraph to read, not a line of links. */
+footer > p {
+  max-width: 46rem;
+  margin-top: 0.75rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
 
 /* ---------- Phones ---------- */
 

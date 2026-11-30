@@ -1,6 +1,6 @@
 // The page's ?debug mode: everything esptool-js and the page print, with
 // times, kept so the visitor can save it as one file and send it to us. Off by
-// default; nothing leaves the browser unless the visitor sends the file.
+// default. The debug log stays in the browser unless the visitor shares the file.
 export const debugEnabled = new URLSearchParams(location.search).has('debug');
 
 export function startDebugLog(): void {

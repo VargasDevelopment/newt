@@ -1,5 +1,6 @@
 // The page: Web Serial and fetch wiring around the session and the view.
 import './style.css';
+import { observeCounts } from './counts.ts';
 import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
@@ -58,9 +59,11 @@ const actions = {
   retry: () => void session.retry(),
 };
 
-const show = () => render(root, session.screen, actions, offer);
+let optOutHref: string | undefined;
+const show = () => render(root, session.screen, actions, offer, optOutHref);
 if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
 session.subscribe(show);
+optOutHref = observeCounts(session);
 void newt.then((firmware) => {
   offer = firmware ? { status: 'ready', name: firmware.name } : { status: 'failed' };
   show();

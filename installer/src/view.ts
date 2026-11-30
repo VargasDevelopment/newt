@@ -300,19 +300,37 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer): HTMLElem
   }
 }
 
-export function render(root: HTMLElement, screen: Screen, actions: Actions, newt: NewtOffer): void {
+export function render(root: HTMLElement, screen: Screen, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
   root.replaceChildren(
     h('header', { class: 'brand' }, h('img', { class: 'mark', src: wordmark, alt: 'Newt', width: '628', height: '210' }), h('span', { class: 'for' }, 'for Xteink X3')),
     screenPage(screen, actions, newt),
     h(
       'footer',
       {},
-      'Books and settings are never erased. This page runs only in your browser. ',
+      'Books and settings are never erased. Installation runs in your browser. ',
+      // Every footer link opens a new tab: leaving mid-install strands the X3.
       link('Install guide', GUIDE_URL),
       ' · ',
       link('Newt on GitHub', REPO_URL),
       ' · ',
-      h('a', { href: 'NOTICES.txt' }, 'Notices'),
+      link('Notices', 'NOTICES.txt'),
+      optOutHref
+        ? h(
+            'p',
+            {},
+            'This page counts: visits, whether you came from another readnewt.com page, and whether your browser can install; ',
+            'whether an X3 connected, or why not; that an install started, and how it ended; ',
+            'whether it installs Newt, and which of its versions, or another firmware; ',
+            'and which firmware your X3 ran before, with its version, if this page recognises it. ',
+            'An install counts once it is written, checked, set to start and the restart is sent. ',
+            'A page opened with ?internal is marked as a test. ',
+            'Your browser sends the counts to readnewt.com, which Cloudflare hosts; your X3 sends nothing. ',
+            'They carry no identifier, and no IP address is stored with them. Cloudflare keeps its own security logs of requests to this site. ',
+            'To avoid counting, turn on Global Privacy Control or Do Not Track, or ',
+            link('open this page without counting', optOutHref),
+            '.',
+          )
+        : h('p', {}, 'This page sends no install counts.'),
     ),
   );
 }
