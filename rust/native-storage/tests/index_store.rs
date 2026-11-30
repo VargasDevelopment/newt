@@ -572,6 +572,8 @@ fn consumed_block_damage_can_revoke_both_index_copies_across_cold_boot() {
             }).unwrap();
         assert!(value.is_none());
         assert!(ReadScope::invalidate_index(&mut access, &BOOK.digest));
+        assert!(store.take_index_removed());
+        assert!(!store.take_index_removed());
     });
     card.boot();
     assert!(!card.model.files.contains_key(&path));

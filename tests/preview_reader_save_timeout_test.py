@@ -231,9 +231,9 @@ UNCONFIRMED_DROPPED = (
 # A Save out of time before its page write skips the reflow.
 REFLOW_SKIPPED = (
     'reader_image_preferences.rs',
-    '            self.saves.set_checkpoint_saved(saved);\n',
+    '            self.arm_reader_reopen(proposed, at, saved, true);\n',
     '            if !saved && events.control.timed_out() { return; }\n'
-    '            self.saves.set_checkpoint_saved(saved);\n',
+    '            self.arm_reader_reopen(proposed, at, saved, true);\n',
 )
 
 

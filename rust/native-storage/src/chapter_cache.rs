@@ -36,7 +36,12 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
     pub fn invalidate_index(&mut self, digest: &[u8;32]) -> bool {
         self.access().remove_index(digest, false)
     }
-    pub fn index_removed(&self) -> bool { self.file.state.index_read == IndexRead::Removed }
+    /// Report removal once while suppressing fallback probes until the next open.
+    pub fn take_index_removed(&mut self) -> bool {
+        if self.file.state.index_read != IndexRead::Removed { return false; }
+        self.file.state.index_read = IndexRead::Unavailable;
+        true
+    }
     /// A foreground loan, without producer policy. Dropping it owes nothing.
     pub fn access(&mut self) -> ChapterCacheAccess<'_, 'a, S> {
         ChapterCacheAccess {

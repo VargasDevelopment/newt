@@ -652,6 +652,10 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
     const char *pressed = preview_conf("card.after_press");
     if (after && *after && refreshes < (unsigned)atoi(after)) return;
     if (pressed && *pressed && script_next < (size_t)atoi(pressed)) return;
+    /* Snapshot the real panel while a named card read is in flight. */
+    const char *freeze = preview_conf("card.freeze");
+    if (freeze && *freeze && strcmp(operation, "card-read") == 0 && strstr(path, freeze))
+        preview_freeze_at("card.read");
     const char *offset = preview_conf("card.slow.offset");
     const char *slow_operation = preview_conf("card.slow.operation");
     const long slow_press = preview_conf_long("card.slow.press", -1);

@@ -203,6 +203,8 @@ impl Runtime {
             let cache_first = self.turn_tries_cache_first(action);
             match self.operate_action_image(home, ui, logical, events, action, cache_first) {
                 Ok(mut exit) => {
+                    // A slow turn can replace the first operation’s exit.
+                    let index_removed = exit.index_removed;
                     self.finish_slow_turn_image(home, ui, logical, events, action, before, cache_first, &mut exit);
                     let after = self.book().map(|book| book.reader.info());
                     if events.control.cancelled() && !events.control.timed_out()
@@ -211,7 +213,8 @@ impl Runtime {
                         return true;
                     }
                     self.note_closed_exit_image(events, had_progress);
-                    if exit.index_removed && had_progress && !events.control.cancelled()
+                    if (index_removed || exit.index_removed) && had_progress && !events.control.cancelled()
+                        && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))
                         && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
                         return self.reopen_after_index_damage(home, ui, logical, events);
                     }
