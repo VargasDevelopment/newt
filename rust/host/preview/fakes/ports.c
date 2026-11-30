@@ -397,13 +397,6 @@ void nb_delay_ms(uint32_t ms) {
         }
         if (!task_started || task_suspended) { fputs("no input task for a scripted press\n", stderr); preview_finish(72, "no-input"); }
         settled = 0;
-        /* Atomically replace the selected path before a scripted press. Its
-         * existing descriptor still refers to the original file. */
-        const char *replace = preview_conf("card.replace");
-        if (replace && *replace && (long)script_next + 1 == preview_conf_long("card.replace.press", -1)) {
-            if (rename(preview_path("replacement.epub"), fixture_path(replace)) != 0)
-                fixture_unexpected("card replacement");
-        }
         press(script[script_next++]);
         /* A queued press joins this one before the UI runs, so one input drain
          * sees both, as when a reader presses faster than the panel redraws. */

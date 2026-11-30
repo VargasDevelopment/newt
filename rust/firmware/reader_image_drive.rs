@@ -47,7 +47,6 @@ pub(super) struct Ports<'op, 'io, 'scope, 'sdk> {
     pub(super) facts: &'op mut newt_native_storage::reading_state::StateFacts,
 }
 impl RunLoan<'_, '_, '_> {
-    #[inline(always)]
     pub(super) fn finish<'io>(self, scope: Ports<'_, 'io, '_, '_>,
         pages: &mut ReaderPages<'_, OsNative<'io>>, source_verified: bool,
         digest: [u8; 32], zone: newt_core::time_zone::TimeZone, now: u32, sleeping: bool,
