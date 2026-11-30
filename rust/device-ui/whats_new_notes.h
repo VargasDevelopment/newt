@@ -8,7 +8,8 @@
 namespace newt {
 inline constexpr WhatsNewUpdate kWhatsNew[] = {
     {"Nov 30, 2026",
-     {"A slow SD card no longer closes your book or locks Books.",
+     {"Books with one very long chapter that timed out can now open.",
+      "A slow SD card no longer closes your book or locks Books.",
       "Back and Power no longer wait without limit on a slow card.",
       "Damaged chapter data is rebuilt instead of closing your book.",
       "After a book fails to open, Back and Power work again.",
