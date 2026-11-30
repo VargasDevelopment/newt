@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observeCounts } from '../src/counts.ts';
 import { sha256Hex } from '../src/digest.ts';
-import { appImage, CROSSINK, CROSSPOINT, NEWT, type AppSpec } from '../src/fixtures.ts';
+import { appImage, CROSSINK, CROSSPOINT, NEWT, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { checkFile, checkNewt } from '../src/image.ts';
-import { Session } from '../src/session.ts';
+import { type Screen, Session } from '../src/session.ts';
 import { OtaState } from '../src/slots.ts';
-import { FakeX3, x3 } from './fake-device.ts';
+import { FakeX3, type Faults, x3 } from './fake-device.ts';
 
+const SPARE = X3_LAYOUT.slots[0].offset; // running() boots app1
 const SITE = 'https://readnewt.com/install/';
 const NEXT = { version: '0.1.0-alpha.12', build: 'abc1234abc12' };
 const SAME = { ...NEWT, newt: NEXT };
@@ -45,11 +46,12 @@ async function running(spec: AppSpec = CROSSPOINT) {
   return x3([NEWT, spec], [[5, OtaState.Valid], [6, OtaState.Valid]]);
 }
 
-function sessionFor(device: FakeX3, ports: ('port' | null)[] = ['port'], supported = true, newt = pageFile()) {
+function sessionFor(devices: FakeX3 | FakeX3[], ports: ('port' | null)[] = ['port'], supported = true, newt = pageFile()) {
+  const queue = [devices].flat();
   return new Session(
     {
       requestPort: async () => ports.shift() ?? null,
-      open: async () => device,
+      open: async () => (queue.length > 1 ? queue.shift() : queue[0]) ?? new FakeX3(),
       newt,
       wait: async () => {},
     },
@@ -66,7 +68,7 @@ async function install(session: Session<'port'>) {
 
 describe('install counts', () => {
   it('counts a successful install once, without waiting for any response', async () => {
-    const { fetch, payloads } = browser(`${SITE}?debug`, { referrer: 'https://www.readnewt.com/books?private=not-sent' });
+    const { fetch, payloads } = browser(`${SITE}?debug`, { referrer: 'https://readnewt.com/books?private=not-sent' });
     fetch.mockImplementation(() => new Promise(() => {}));
     const device = await running();
     const session = sessionFor(device);
@@ -108,6 +110,79 @@ describe('install counts', () => {
       VISIT, CONNECTED, ATTEMPT, { event: 'failed', result: 'check-failed', ...DETAILS },
       CONNECTED, ATTEMPT, INSTALLED,
     ]);
+  });
+
+  it.each([
+    ['write-stopped', { write: () => true }],
+    ['not-selected', { write: (offset) => offset !== SPARE }],
+    ['unconfirmed', { read: (offset) => offset === X3_LAYOUT.otadata }],
+  ] satisfies [string, Faults][])('counts %s as failed, never as installed', async (result, faults) => {
+    const { payloads } = browser();
+    const device = await running();
+    const session = sessionFor(device);
+    observeCounts(session);
+
+    await session.installNewt();
+    session.next();
+    device.faults = faults;
+    await session.install();
+
+    expect(session.screen).toMatchObject({ kind: 'error', problem: { code: result } });
+    expect(payloads()).toEqual([VISIT, CONNECTED, ATTEMPT, { event: 'failed', result, ...DETAILS }]);
+  });
+
+  it.each([
+    ['no-connection', (device: FakeX3) => { device.faults.read = () => true; }],
+    ['not-x3', (device: FakeX3) => { device.chip = 'ESP32-S3'; }],
+    ['refused', (device: FakeX3) => { device.flash.fill(0, 0x8000, 0x9000); }],
+  ] as const)('counts %s without a survey', async (result, prepare) => {
+    const { payloads } = browser();
+    const device = await running();
+    prepare(device);
+    const session = sessionFor(device);
+    observeCounts(session);
+
+    await session.installNewt();
+
+    expect(payloads()).toEqual([VISIT, { event: 'connect_failed', result, traffic: 'public' }]);
+  });
+
+  it('counts no attempt for a cancelled install, and the second X3 with its own firmware', async () => {
+    const { payloads } = browser();
+    const devices = [await running(), await running(CROSSINK)];
+    const session = sessionFor(devices, ['port', 'port']);
+    observeCounts(session);
+
+    await session.installNewt();
+    session.next();
+    await session.cancel();
+    await install(session);
+
+    const second = { ...DETAILS, from: 'crossink', from_version: '1.6.1' };
+    expect(payloads()).toEqual([
+      VISIT, CONNECTED,
+      { event: 'connected', result: 'ready', ...second }, { event: 'attempt', ...second }, { event: 'installed', ...second },
+    ]);
+  });
+
+  it('never throws into the session', async () => {
+    const { payloads } = browser();
+    const session = sessionFor(await running());
+    let listener: ((screen: Screen) => void) | undefined;
+    observeCounts({ screen: session.screen, subscribe: (added) => ((listener = added), () => true) });
+    await session.installNewt();
+    if (session.screen.kind !== 'summary') throw new Error(session.screen.kind);
+    const { firmware, plan } = session.screen.survey;
+    const broken = { firmware, get plan(): typeof plan { throw new Error('gone'); } };
+
+    expect(() => listener?.({ kind: 'summary', survey: broken })).not.toThrow();
+    expect(payloads()).toEqual([VISIT]);
+  });
+
+  it('never throws into the page when it starts', () => {
+    browser();
+    vi.stubGlobal('document', undefined);
+    expect(observeCounts(sessionFor(new FakeX3()))).toBeUndefined();
   });
 
   it('reports a selection as installed even when the restart could not be sent', async () => {
@@ -152,6 +227,7 @@ describe('install counts', () => {
     ['CrossInk', { ...CROSSINK, version: '1.6.1' }, 'crossink', '1.6.1'],
     ['CrossInk with a prefixed version', CROSSINK, 'crossink', '1.6.1'],
     ['a known project with hostile version text', { ...CROSSPOINT, version: '1.2.3\nMAC=aa:bb' }, 'crosspoint', undefined],
+    ['a known project with too long a version', { ...CROSSPOINT, version: '1.2.3456' }, 'crosspoint', undefined],
     ['a lookalike project with a numeric version', { project: 'crosspoint-reader USB=serial', version: '1.2.3' }, 'unknown', undefined],
   ] as const)('only sends allowlisted fields and values from %s', async (_name, spec, from, fromVersion) => {
     const { payloads } = browser();
@@ -227,7 +303,7 @@ describe('install counts', () => {
   });
 
   it('counts an unsupported visit and keeps internal and debug in the opt-out link', () => {
-    const href = 'https://www.readnewt.com/install/?internal&debug&other=private';
+    const href = 'https://readnewt.com/install/?internal&debug&other=private';
     const { payloads } = browser(href, { referrer: 'https://readnewt.com.example.org/' });
     const session = sessionFor(new FakeX3(), [], false);
     const optOut = observeCounts(session);
@@ -245,6 +321,8 @@ describe('install counts', () => {
     ['localhost', 'http://localhost:4173/', {}, {}],
     ['the screenshot gallery host', 'file:///dist-gallery/gallery.html', {}, {}],
     ['a lookalike host', 'https://readnewt.com.example.org/install/', {}, {}],
+    ['a lookalike ending', 'https://notreadnewt.com/install/', {}, {}],
+    ['a subdomain', 'https://www.readnewt.com/install/', {}, {}],
     ['nocount', `${SITE}?nocount&internal`, {}, {}],
     ['Global Privacy Control', SITE, { globalPrivacyControl: true }, {}],
     ['Do Not Track', SITE, { doNotTrack: '1' }, {}],

@@ -25,6 +25,7 @@ export const NEWT_BIN_URL = 'firmware/newt.bin';
 const CROSSPOINT_URL = 'https://github.com/crosspoint-reader/crosspoint-reader/releases';
 const CROSSINK_URL = 'https://github.com/uxjulia/CrossInk/releases';
 const REPO_URL = 'https://github.com/VargasDevelopment/newt';
+const PAGES_URL = 'https://vargasdevelopment.github.io/newt/';
 const GUIDE_URL = `${REPO_URL}/blob/main/docs/INSTALL.md`;
 
 type Child = Node | string | null | false;
@@ -308,21 +309,29 @@ export function render(root: HTMLElement, screen: Screen, actions: Actions, newt
       'footer',
       {},
       'Books and settings are never erased. Installation runs in your browser. ',
+      // Every footer link opens a new tab: leaving mid-install strands the X3.
       link('Install guide', GUIDE_URL),
       ' · ',
       link('Newt on GitHub', REPO_URL),
       ' · ',
-      h('a', { href: 'NOTICES.txt' }, 'Notices'),
+      link('Notices', 'NOTICES.txt'),
       optOutHref
         ? h(
             'p',
             {},
-            'This page counts visits and installs: whether you came from readnewt.com, whether your browser can install, ',
-            'whether an X3 connected, how an install ended, which firmware you chose, and which firmware the X3 ran, if Newt knows it, with its version. ',
-            'A link with ?internal is marked as a test. Your browser sends the counts to readnewt.com, which Cloudflare hosts; your X3 sends nothing. ',
+            'This page counts: visits, whether you came from another readnewt.com page, and whether your browser can install; ',
+            'whether an X3 connected, or why not; that an install started, and how it ended; ',
+            'whether it installs Newt, and which of its versions, or another firmware; ',
+            'and which firmware your X3 ran before, with its version, if this page recognises it. ',
+            'An install counts once it is written, checked and set to start. ',
+            'A page opened with ?internal is marked as a test. ',
+            'Your browser sends the counts to readnewt.com, which Cloudflare hosts; your X3 sends nothing. ',
             'They carry no identifier, and no IP address is stored with them. ',
-            'Global Privacy Control and Do Not Track turn counting off. ',
-            h('a', { href: optOutHref }, 'Open this page without counting.'),
+            'To avoid counting, turn on Global Privacy Control or Do Not Track, ',
+            link('open this page without counting', optOutHref),
+            ', or use ',
+            link('the copy on GitHub Pages', PAGES_URL),
+            '.',
           )
         : h('p', {}, 'This page sends no install counts.'),
     ),

@@ -1,9 +1,9 @@
 # Newt install page
 
 A static page that installs Newt, or another X3 firmware, into the X3's spare
-app slot over Web Serial, with no tools to install. On `readnewt.com` and
-`www.readnewt.com` it sends install counts to `/install/event`. The page's
-footer describes the counts and links to an opt-out.
+app slot over Web Serial, with no tools to install. On `readnewt.com` it sends
+install counts to `/install/event`. The page's footer describes the counts and
+links to an opt-out.
 
 The counts contain no identifiers and use no cookies or browser storage.
 They are off on other hosts, including GitHub Pages and localhost, and when

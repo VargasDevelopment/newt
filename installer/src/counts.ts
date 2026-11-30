@@ -20,11 +20,11 @@ type Count =
     ));
 
 function site(hostname: string): boolean {
-  return hostname === 'readnewt.com' || hostname === 'www.readnewt.com';
+  return hostname === 'readnewt.com';
 }
 
 function version(value: string | undefined): string | undefined {
-  return value?.match(/^v?(\d+\.\d+\.\d+(?:-alpha\.\d+)?)$/)?.[1]; // CrossInk writes "v1.6.1".
+  return value?.match(/^v?(\d{1,3}\.\d{1,3}\.\d{1,3}(?:-alpha\.\d{1,3})?)$/)?.[1]; // The endpoint's format; CrossInk writes "v1.6.1".
 }
 
 function previous(image: SlotImage): Pick<Connection, 'from' | 'from_version'> {
@@ -49,7 +49,6 @@ function connection({ firmware, plan }: Survey): Connection {
 // Call after the page's other listeners. Return the opt-out link for the footer
 // only when the page can count. A failed observer stays silent for this load.
 export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscribe'>): string | undefined {
-  let stopped = false;
   try {
     const params = new URLSearchParams(location.search);
     if (!site(location.hostname) || params.has('nocount')) return;
@@ -85,6 +84,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
       }
     }
 
+    let stopped = false;
     let details: Connection | undefined;
     let connectionReported = false;
     let attempt: 'ready' | 'writing' | 'selected' | 'finished' = 'ready';
@@ -98,7 +98,6 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
           case 'connecting':
             details = undefined;
             connectionReported = false;
-            attempt = 'ready';
             break;
           case 'summary':
           case 'already':
@@ -158,9 +157,8 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
     });
 
     void post({ event: 'visit', result: visit, arrived });
-    return stopped ? undefined : `?${optOut}`;
+    return `?${optOut}`;
   } catch {
-    stopped = true;
     return undefined;
   }
 }
