@@ -25,7 +25,6 @@ export const NEWT_BIN_URL = 'firmware/newt.bin';
 const CROSSPOINT_URL = 'https://github.com/crosspoint-reader/crosspoint-reader/releases';
 const CROSSINK_URL = 'https://github.com/uxjulia/CrossInk/releases';
 const REPO_URL = 'https://github.com/VargasDevelopment/newt';
-const PAGES_URL = 'https://vargasdevelopment.github.io/newt/';
 const GUIDE_URL = `${REPO_URL}/blob/main/docs/INSTALL.md`;
 
 type Child = Node | string | null | false;
@@ -327,10 +326,8 @@ export function render(root: HTMLElement, screen: Screen, actions: Actions, newt
             'A page opened with ?internal is marked as a test. ',
             'Your browser sends the counts to readnewt.com, which Cloudflare hosts; your X3 sends nothing. ',
             'They carry no identifier, and no IP address is stored with them. Cloudflare keeps its own short-term security logs of requests to this site. ',
-            'To avoid counting, turn on Global Privacy Control or Do Not Track, ',
+            'To avoid counting, turn on Global Privacy Control or Do Not Track, or ',
             link('open this page without counting', optOutHref),
-            ', or use ',
-            link('the copy on GitHub Pages', PAGES_URL),
             '.',
           )
         : h('p', {}, 'This page sends no install counts.'),

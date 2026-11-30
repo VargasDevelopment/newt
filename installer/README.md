@@ -6,7 +6,7 @@ install counts to `/install/event`. The page's footer describes the counts and
 links to an opt-out.
 
 The counts contain no identifiers and use no cookies or browser storage.
-They are off on other hosts, including GitHub Pages and localhost, and when
+They are off on every other host, such as localhost, and when
 the URL contains `?nocount` or the browser enables Global Privacy Control or
 Do Not Track. `?internal` marks test traffic and `?debug` alone counts as
 public traffic. A counted install means the page wrote, checked and
