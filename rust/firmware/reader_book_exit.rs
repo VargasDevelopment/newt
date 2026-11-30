@@ -14,7 +14,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         mut capture: Option<&mut crate::reader_exit_metadata::ExitMetadata>,
     ) -> Result<(), ExitRefusal> where P::Port<'io>: Directory {
         if request.cancelled() { return Err(ExitRefusal::Deadline); }
-        if !source_verified { return Err(ExitRefusal::Unverified); }
+        if !source_verified { return Err(ExitRefusal::Unavailable); }
         let settings = resources.settings;
         self.stats(
             io,

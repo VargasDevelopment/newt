@@ -582,11 +582,11 @@ pub fn check() {
             };
             {
                 let mut mounted = MountedCheckpoint::new(&mut checkpoint, &mut flash, &mut facts);
-                let _ = mounted.finish_exit_captured(
+                assert!(mounted.finish_exit_captured(
                     io, &mut card, &mut resources, &reader, source_verified,
                     &mut owner, &mut ui, digest, &cancel_exit, &hash,
                     &mut statistics, 5_000, &mut accepted_owed, false, false, None,
-                );
+                ).is_ok());
             }
             assert_ne!(
                 checkpoint.result().progress,
@@ -598,11 +598,11 @@ pub fn check() {
             checkpoint.begin_operation();
             {
                 let mut mounted = MountedCheckpoint::new(&mut checkpoint, &mut flash, &mut facts);
-                let _ = mounted.finish_exit_captured(
+                assert!(mounted.finish_exit_captured(
                     io, &mut card, &mut resources, &reader, source_verified,
                     &mut owner, &mut ui, digest, &cancel_exit, &hash,
                     &mut statistics, 5_000, &mut accepted_owed, false, true, None,
-                );
+                ).is_ok());
             }
             assert_eq!(
                 checkpoint.result().progress,

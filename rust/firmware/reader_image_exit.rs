@@ -9,8 +9,8 @@ use newt_native_storage::{Authority, RouteState, chapter_cache::{ChapterCacheSta
 use newt_phased_reader::imported_revision::RevisionPorts;
 use newt_reader_ui::{SourceOperations, StrictSource};
 
-// A timed-out action gets only enough extra time for a responsive card to
-// checkpoint. Ordinary Back and Power share their verification budget.
+// Save preparation gets its own budget after verification. A retry after
+// a timed-out action uses a shorter save budget.
 pub(super) struct ExitBudget {
     started: u32,
     limit: u32,
@@ -21,7 +21,7 @@ impl ExitBudget {
     }
     fn refusal(&self) -> reader_book::ExitRefusal {
         if self.expired() { reader_book::ExitRefusal::Deadline }
-        else { reader_book::ExitRefusal::Unverified }
+        else { reader_book::ExitRefusal::Unavailable }
     }
     fn expired(&self) -> bool {
         millis().wrapping_sub(self.started) >= self.limit
@@ -118,7 +118,7 @@ impl Runtime {
         if self.session.as_ref().is_some_and(|session|
             session.verification.state() != crate::reader_verification::Verification::Verified) {
             self.refuse_checkpoint_image(now, false);
-            return ExitOutcome::Refused(ExitRefusal::Unverified);
+            return ExitOutcome::Refused(ExitRefusal::Unavailable);
         }
         let mut accepted = self.selection.flags() & flag::ACCEPTED_OPEN_OWED != 0;
         let digest = *self.selection.digest();

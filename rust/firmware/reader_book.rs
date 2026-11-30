@@ -106,7 +106,7 @@ impl StatsRequest for BookRequest<'_> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExitRefusal {
     Deadline,
-    Unverified,
+    Unavailable,
 }
 
 pub(crate) struct ExitRequest<'a> {
@@ -624,12 +624,13 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         P::Port<'io>: Directory,
     {
         let exiting = matches!(operation, StatsOperation::ExitLease | StatsOperation::ExitFold);
-        if exiting && request.cancelled() {
-            runtime.fold_owed = true;
-            return false;
-        }
         let book =
             panel_statistics::stats_book(self.checkpoint, digest, source_verified, owner, reader);
+        let can_defer_fold = exiting && book.is_some() && runtime.condition == StatsCondition::Seeded;
+        if exiting && request.cancelled() {
+            runtime.fold_owed |= can_defer_fold;
+            return false;
+        }
         let ready = owner.state.opened() && !request.cancelled();
         let mut access = resources.pages.0.access();
         let mut medium = MountedStateMedium::new(io, Some(&mut access));
@@ -711,7 +712,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 true
             }
         };
-        if exiting && !complete && request.cancelled() { runtime.fold_owed = true; }
+        if can_defer_fold && !complete && request.cancelled() { runtime.fold_owed = true; }
         complete
     }
 

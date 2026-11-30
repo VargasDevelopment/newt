@@ -225,7 +225,7 @@ impl Runtime {
                     self.finish_verification_image(home, ui, logical, events, false);
                     match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit) {
                         super::exit::ExitOutcome::Refused(
-                            crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unverified,
+                            crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unavailable,
                         ) => *pending = true,
                         super::exit::ExitOutcome::Complete { picture: true } => {
                             self.save_picture_image(home, ui, logical, events);

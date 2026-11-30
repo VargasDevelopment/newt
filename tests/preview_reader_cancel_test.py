@@ -461,7 +461,7 @@ STOPPED_EXIT_SKIPS_CHECKPOINT = (
     'reader_image_exit.rs',
     'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;',
     'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;\n'
-    '        if allow_cancelled { return Ok(()); }',
+    '        if allow_cancelled { return ExitOutcome::Complete { picture: true }; }',
 )
 TIMED_OUT_EXIT_REFUSED = (
     'reader_image_exit.rs',
