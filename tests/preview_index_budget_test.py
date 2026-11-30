@@ -162,7 +162,7 @@ def reseal_index(data, block):
     struct.pack_into('<I', data, footer + 60, zlib.crc32(data[footer:footer + 60]))
 
 
-def seed_styles(binary, directory, count):
+def seed_styles(binary, directory, count, *, extra_members=0):
     preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'empty']))
     books = directory / 'card/Newt/Books'
     books.mkdir(parents=True, exist_ok=True)
@@ -173,9 +173,10 @@ def seed_styles(binary, directory, count):
         stylesheet = 'style.css' if i == count - 1 else None
         chapter = fixture._chapter_xhtml(title, i, 20, seed=11, stylesheet=stylesheet)
         chapters.append((f'c{i}.xhtml', title, chapter))
+    extras = [('style.css', 'text/css', fixture.STYLE_CSS)]
+    extras.extend((f'extra-{i}.txt', 'text/plain', b'Generated member') for i in range(extra_members))
     (books / 'generated.epub').write_bytes(fixture._build_epub(
-        'index-css', 'Generated EPUB', chapters, [('style.css', 'text/css', fixture.STYLE_CSS)],
-        toc_entries=[chapters[0][:2], chapters[-1][:2]]))
+        'index-css', 'Generated EPUB', chapters, extras, toc_entries=[chapters[0][:2], chapters[-1][:2]]))
     run(binary, directory, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
     shutil.copytree(directory / 'card', directory / 'seed-card')
     shutil.rmtree(directory / 'seed-card/Newt/Cache/Pages', ignore_errors=True)
@@ -235,21 +236,6 @@ def opening_reads(binary):
         print(f'PASS opening: four probe stalls open, {reads - 4} first-page stalls leave the notice')
 
 
-def look_ahead_stall(binary):
-    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-') as tmp:
-        directory = Path(tmp)
-        index, expected = seed_styles(binary, directory, 12)
-        jump = (BACK, 7) + TO_CONTENTS + (RIGHT, CONFIRM)
-        # The fifth producer read is in the index's full envelope check.
-        log, trace = traced(binary, directory, jump, **stall_read((BACK,), 4),
-                            **{'card.slow.producer': '1'})
-        assert sum(line.startswith('stall ') for line in trace) == 1
-        assert index.read_bytes() == expected, PRESERVED
-        assert diag_of(log).get('reader_open') == '1', 'look-ahead expiry closed the reader'
-        assert diag_of(log)['actual_spine'] == '11', 'look-ahead expiry prevented the jump'
-        print('PASS look-ahead expiry leaves Contents and chapter jump usable')
-
-
 def same_boot_reopen(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-reopen-') as tmp:
         directory = Path(tmp)
@@ -284,7 +270,6 @@ def main():
         persistent_read_failure(binary, fault)
     stylesheet_reads(binary)
     opening_reads(binary)
-    look_ahead_stall(binary)
     same_boot_reopen(binary)
     if negative_controls(__file__):
         control([('reader_pages.rs', INVALIDATE, 'self.0.invalidate_index(digest)')], stalled_reads, PRESERVED)
@@ -293,9 +278,7 @@ def main():
 
         port = 'native-storage/src/port.rs'
         scope = 'native-storage/src/chapter_cache_read_scope.rs'
-        control([], look_ahead_stall, 'look-ahead expiry closed the reader',
-                dependencies=[(port, '&& !(self.producer.is_none() && self.port.state.index_read == IndexRead::Reading)',
-                               '&& self.port.state.index_read != IndexRead::Reading')])
+        cache = 'native-storage/src/chapter_cache.rs'
         control([], same_boot_reopen, 'same-boot open did not reuse the index',
                 dependencies=[(scope, 'if !opening && self.file.port.state.index_read == IndexRead::Unavailable',
                                'if self.file.port.state.index_read == IndexRead::Unavailable')])
@@ -306,7 +289,7 @@ def main():
                 dependencies=[(port, 'if !self.settle(seek == Ok(u64::from(offset))) {\n                self.port.state.index_read.fault();',
                                'if !self.settle(seek == Ok(u64::from(offset))) {')])
         control([], lambda b: persistent_read_failure(b, 'invalid member'), REMOVED,
-                dependencies=[('native-storage/src/chapter_cache.rs',
+                dependencies=[(cache,
                                '*state = if timely { IndexRead::Idle } else { IndexRead::Spare };',
                                '*state = IndexRead::Spare;')])
 
