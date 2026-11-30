@@ -442,22 +442,20 @@ def main() -> None:
     flash_writers = validate_flash_writers(functions)
     crash_args = {}
     if args.rust_app:
-        from object_relocations import literal_string_ranges, pinned_run_ranges
+        from object_relocations import literal_string_ranges
         from wifi_link_image import Image
         def read(name, *arguments):
             return subprocess.run([str(args.toolchain_bin / f"riscv32-esp-elf-{name}"), *map(str, arguments)],
                                   check=True, capture_output=True, text=True).stdout
         layout = Image(elf.read_bytes(), read("nm", "-C", elf), text, elf.with_name("firmware.map").read_text())
-        def read_object(path):
-            return read("readelf", "-rWS", ROOT / path)
-        literals = literal_string_ranges(layout, read_object, ROOT)
-        pinned_runs = pinned_run_ranges(layout, read_object, ROOT)
+        literals = literal_string_ranges(layout, lambda path: read("readelf", "-rWS", ROOT / path), ROOT)
         reviewed = {**CRASH_REFERENCES,
                     CRASH_WORD: CRASH_REFERENCES[CRASH_WORD] - {SETUP} | {"nb_allow_reading_crash_output"},
                     "nb_allow_reading_crash_output": {RUST_SELECTOR}}
         code, data = rust_registers(CONSOLE_REGISTER_CODE, CONSOLE_REGISTER_DATA, functions, args.reading_only)
         crash_args = dict(reviewed=reviewed, registers=(code, data), update_entry=(RUST_UPDATE, "nb_withhold_console"),
-                          literals=literals, pinned_runs=pinned_runs, rust_app=True)
+                          literals=literals, rust_app=True,
+                          relocation_elf=elf.with_name("firmware.relocs.elf").read_bytes())
         if args.reading_only:
             if RUST_UPDATE in functions or "nb_withhold_console" in functions:
                 raise RuntimeError("Reading-only image contains an update-mode entry")

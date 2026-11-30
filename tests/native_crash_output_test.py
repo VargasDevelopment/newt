@@ -160,12 +160,14 @@ def tool(name, *arguments):
 class Fixture:
     """One linked image: the gate source and IDF's objects, each editable."""
 
-    def __init__(self, scratch: Path, gate=GATE, objects=None, setup=SETUP, wraps=WRAPS):
+    def __init__(self, scratch: Path, gate=GATE, objects=None, setup=SETUP, wraps=WRAPS, *, emit_relocs=False):
         self.elf = scratch / "fixture.elf"
         (scratch / "crash_output.h").write_text(gate)
         (scratch / "setup.cpp").write_text(setup)
         (scratch / "layout.ld").write_text(LAYOUT)
         flags = ["-march=rv32imc_zicsr_zifencei", "-mabi=ilp32", "-Os", "-fno-exceptions", "-fno-rtti"]
+        if emit_relocs:
+            flags.append("-Wl,--emit-relocs")
         sources = [scratch / "setup.cpp"]
         for name, code in (OBJECTS if objects is None else objects).items():
             (scratch / f"{name}.S").write_text(".text\n" + code)
@@ -202,13 +204,19 @@ class DecimalPowerImageMode(unittest.TestCase):
 
     def test_pinned_glyphs_must_hold_their_reviewed_bytes(self):
         runs = bytes(range(16))
-        loaded = [(".rodata", 0x3c000000, bytes(8) + runs, {"READONLY", "CONTENTS", "ALLOC"})]
+        loaded = [(".flash.rodata", 0x3c000000, bytes(8) + runs, {"CONTENTS", "ALLOC", "DATA"})]
         with mock.patch.object(guard, "PINNED_GLYPHS", {"kRuns": (16, hashlib.sha256(runs).hexdigest())}):
-            guard.pinned_glyphs("kRuns", 0x3c000008, 16, loaded)
-            guard.pinned_glyphs("kOther", 0x3c000000, 4, loaded)
+            guard.pinned_glyphs("kRuns", 0x3c000008, ".flash.rodata", 16, loaded)
             for address, size in ((0x3c000007, 16), (0x3c000008, 15), (0x3c000010, 16)):
                 with self.assertRaisesRegex(RuntimeError, "Reviewed glyph data changed: kRuns"):
-                    guard.pinned_glyphs("kRuns", address, size, loaded)
+                    guard.pinned_glyphs("kRuns", address, ".flash.rodata", size, loaded)
+
+    def test_pinned_glyphs_must_be_in_read_only_flash(self):
+        runs = bytes(range(16))
+        loaded = [(".dram0.data", 0x3fc80000, runs, {"DATA", "CONTENTS", "ALLOC"})]
+        with mock.patch.object(guard, "PINNED_GLYPHS", {"kRuns": (16, hashlib.sha256(runs).hexdigest())}):
+            with self.assertRaisesRegex(RuntimeError, "must be in read-only flash: kRuns"):
+                guard.pinned_glyphs("kRuns", 0x3fc80000, ".dram0.data", 16, loaded)
 
     def check(self, contents, *, rust_app=False, protected=None):
         table = [(0x3fc80000, "g     O", ".dram0.bss", 4, guard.CRASH_WORD),
@@ -253,10 +261,10 @@ class DecimalPowerImageMode(unittest.TestCase):
 
 
 class CrashOutputGuard(unittest.TestCase):
-    def link(self, gate=GATE, setup=SETUP, wraps=WRAPS, **objects):
+    def link(self, gate=GATE, setup=SETUP, wraps=WRAPS, *, emit_relocs=False, **objects):
         scratch = tempfile.TemporaryDirectory(prefix="newt-crash-output-")
         self.addCleanup(scratch.cleanup)
-        return Fixture(Path(scratch.name), gate, {**OBJECTS, **objects}, setup, wraps)
+        return Fixture(Path(scratch.name), gate, {**OBJECTS, **objects}, setup, wraps, emit_relocs=emit_relocs)
 
     def reject(self, fixture, message):
         with self.assertRaisesRegex(RuntimeError, message):
@@ -319,12 +327,11 @@ class CrashOutputGuard(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exact read-only"):
                 guard.decimal_power_ranges(table, data)
 
-    def test_literal_ranges_never_exempt_a_named_callback(self):
+    def test_merged_literal_never_exempts_a_named_callback(self):
         fixture = self.link(reader=table("writers", "esp_core_dump_flash_custom_write") + function("readerTask"))
         address, _, _, size, _ = next(entry for entry in guard.symbol_table(fixture.inputs()[1]) if entry[4] == "writers")
-        for kind in ("literals", "pinned_runs"):
-            with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, "stores the address of esp_core_dump_flash_custom_write"):
-                guard.validate_crash_output(*fixture.inputs(), REVIEWED, REGISTERS, **{kind: [(address, address + size)]})
+        with self.assertRaisesRegex(RuntimeError, "stores the address of esp_core_dump_flash_custom_write"):
+            guard.validate_crash_output(*fixture.inputs(), REVIEWED, REGISTERS, literals=[(address, address + size)])
 
     def test_glyph_bytes_equal_to_an_address_pass(self):
         # A run table's bytes may spell a protected address by chance; the
@@ -338,6 +345,21 @@ class CrashOutputGuard(unittest.TestCase):
                             + reader)
         with self.assertRaisesRegex(RuntimeError, rf"{OUTSIDE}: .* stores the address of esp_core_dump_flash_custom_write$"):
             guard.validate_crash_output(*fixture.inputs(), REVIEWED, reviewed)
+
+    def test_pinned_glyphs_must_hold_no_relocations(self):
+        runs = ROM["esp_rom_output_tx_one_char"].to_bytes(4, "little")
+        registers = (REGISTERS[0], {**REGISTERS[1], "kRuns": guard._GLYPHS})
+
+        def check(word):
+            reader = table("kRuns", word) + function("readerTask")
+            firmware = self.link(reader=reader)
+            side = self.link(emit_relocs=True, reader=reader).elf.read_bytes()
+            return guard.validate_crash_output(*firmware.inputs(), REVIEWED, registers, relocation_elf=side)
+
+        with mock.patch.object(guard, "PINNED_GLYPHS", {"kRuns": (4, hashlib.sha256(runs).hexdigest())}):
+            check(hex(int.from_bytes(runs, "little")))
+            with self.assertRaisesRegex(RuntimeError, "Reviewed glyph data contains a relocation"):
+                check("esp_rom_output_tx_one_char")
 
     def test_embedded_file_bytes_equal_to_an_address_pass(self):
         # The certificate bundle's DER bytes may spell a protected address by
