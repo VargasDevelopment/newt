@@ -142,11 +142,11 @@ first-party `actions/*` only, pinned to full SHAs in
 `docs/toolchain-linux-lock.json` pins (checked against its SHA-256), not from
 a third-party action; pnpm comes from corepack.
 
-**The install page.** `.github/workflows/install-page.yml` builds the install
-page from each published release and deploys it to the public repository's
-GitHub Pages ([RELEASING.md](RELEASING.md#install-page)). Its jobs run only in
-the public repository, by visibility and name. The build job reads
-(`contents: read`); only the deploy job writes, with `pages: write` and
+**The old install page address.** `.github/workflows/install-page.yml` deploys
+a redirect to readnewt.com/install to the public repository's GitHub Pages when
+the redirect changes on `main`, and by hand
+([RELEASING.md](RELEASING.md#install-page)). Its one job runs only in the public
+repository, by visibility and name, with `contents: read`, `pages: write` and
 `id-token: write`. Its two Pages actions, `actions/upload-pages-artifact` and
 `actions/deploy-pages`, are pinned to full SHAs in the workflow itself rather
 than in the tool lock, whose hash keys the toolchain caches;
