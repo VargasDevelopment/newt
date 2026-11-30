@@ -520,16 +520,21 @@ SLEEP_GOES_HOME = (
     '\n                || ui.app.screen != Screen::EpubReading { return repaint; }',
     ' { return repaint; }',
 )
+RECOVERY_CLEAR = (
+    'if !pending && !retry_exit.is_some_and(|budget| budget.expired()) {\n'
+    '                    self.recovery = None;\n'
+    '                }'
+)
 # #199: a page the close couldn't save stays pending.
 UNSAVED_STAYS = (
     'reader_image_action.rs',
-    'if !pending { self.recovery = None; }',
+    RECOVERY_CLEAR,
     'let _ = pending;',
 )
 # #199: the timeout drops a position that was already pending.
 PENDING_DROPPED = (
     'reader_image_action.rs',
-    'if !pending { self.recovery = None; }',
+    RECOVERY_CLEAR,
     'let _ = pending; self.recovery = None;',
 )
 # #199: a press made before Home shows acts on it.
