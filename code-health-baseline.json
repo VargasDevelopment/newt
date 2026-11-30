@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4073056,
+      "flash_bytes": 4073104,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,12 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "4de3f75496fa23e81aa2c2679bbbc58aab06712c",
+      "source_revision": "a082f24014310aa313da9e391e99cd51438d9247",
       "before": 4072592,
-      "after": 4073056,
-      "reason": "For #248, a clean pinned regional DEV USB build measured 4,072,592 B on main and 4,073,056 B with the fix. The extra 464 B checkpoint the reading session and reopen once after foreground navigation proves chapter index damage. RAM remains 124,096 B, RTC 300 B, and lent Wi-Fi RAM 22,528 B. All 331 measured static stack frames are unchanged, including the 496 B selected open frame.",
-      "reviewer": "Codex (implementation and resource measurement)",
-      "owner_approval": "2026-11-30: approved up to 512 B of flash growth for #248 with RAM and stack unchanged."
+      "after": 4073104,
+      "reason": "For #248, a clean pinned regional DEV USB build measured 4,072,592 B on main and 4,073,104 B with the fix. The extra 512 B give foreground index damage one checkpoint-and-reopen attempt and keep a past removal from trapping Back or Power. RAM measured 124,096 B, RTC 300 B, and lent Wi-Fi RAM 22,528 B. All 331 measured static stack entries match main, including the 496 B selected-open frame.",
+      "reviewer": "Codex (implementation and resource measurement)"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
