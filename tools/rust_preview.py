@@ -93,7 +93,8 @@ def native_io(text: str) -> str:
                         '    if (error) return failure(error);\n'
                         '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);', 1)
     text = text.replace('    const ssize_t result = write(fd, data, bytes);',
-                        '    if (preview_io_fault("card-write", fd) == 1) return failure(EIO);\n'
+                        '    const int fault = preview_io_fault("card-write", fd);\n'
+                        '    if (fault == 1 || fault == 4) return failure(fault == 4 ? ENOSPC : EIO);\n'
                         '    const ssize_t result = write(fd, data, bytes);', 1)
     text = text.replace('return status(fsync(fd));',
                         'if (preview_io_fault("card-sync", fd) == 2) return failure(EIO); return status(fsync(fd));', 1)

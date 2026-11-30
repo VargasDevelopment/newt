@@ -5,8 +5,15 @@ use newt_core::{page_cache::{CacheStorage, ReadScope}, page_cache_access::Verifi
 
 impl<N: Native> ReadScope for ChapterCacheAccess<'_, '_, N> {
     fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool {
-        let spare = matches!(self.file.port.state.index_read, IndexRead::Spare | IndexRead::Unavailable);
-        self.remove_index(digest, spare)
+        match self.file.port.state.index_read {
+            IndexRead::Spare | IndexRead::Unavailable => self.remove_index(digest, true),
+            IndexRead::Reading | IndexRead::Damaged => {
+                if !self.remove_index(digest, false) { return false; }
+                self.file.port.state.index_read = IndexRead::Removed;
+                true
+            }
+            _ => false,
+        }
     }
     #[inline(always)]
     fn query<R>(&mut self, name: &[u8], opening: bool, scratch: &mut [u8],
@@ -41,7 +48,9 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
 
     #[inline(never)]
     fn begin_index_read(&mut self, opening: bool, query: &mut Query<'_>) -> bool {
-        if !opening && self.file.port.state.index_read == IndexRead::Unavailable { return false; }
+        if !opening && matches!(self.file.port.state.index_read, IndexRead::Unavailable | IndexRead::Removed) {
+            return false;
+        }
         self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };
         let held = self.begin_page_read(opening, Some(query));
         if !held { self.file.port.state.index_read.fault(); }
@@ -66,14 +75,14 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
         let entered = held && live();
         if !entered || !verified.attach(self) {
             verified.query.finish();
-            live();
-            if held { self.finish_cache_read(); }
+            let fresh = live();
+            if held { self.finish_index_cache_read(entered && fresh); }
             return Err(Status::Stale);
         }
         let value = read(&mut VerifiedAccess { store: &mut verified, source: self });
         verified.query.finish();
         let source_fresh = live();
-        let finished = self.finish_cache_read();
+        let finished = self.finish_index_cache_read(source_fresh);
         Ok((value, source_fresh && finished))
     }
 }

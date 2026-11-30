@@ -100,6 +100,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         BookExit {
             intent, action_at, digest,
             idle_quiet_from: None,
+            index_removed: false,
             progress: if owner.state.opened() {
                 *owner.tracker.snapshot(now())
             } else { recovery.map(|pending| pending.progress).unwrap_or_else(|| *owner.tracker.snapshot(now())) },

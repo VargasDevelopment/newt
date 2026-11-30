@@ -135,6 +135,21 @@ impl Runtime {
         }
     }
 
+    #[inline(never)]
+    fn reopen_after_index_damage(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>,
+    ) -> bool {
+        // The failed action can latch the owner closed before its exit save.
+        self.closed_exit = ClosedExit::Cancelled;
+        self.finish_exit_image(home, millis(), false, events.action);
+        self.reader_ui.panel = ReaderPanel::Page;
+        let repaint = self.open_selected_image(home, ui, logical, events, true);
+        if let Some(memory) = self.memory.external_mut() {
+            memory.lend(|memory| memory.runtime.owner.state.note_index_reopen());
+        }
+        repaint
+    }
+
     fn reader_action_armed(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
         retry_exit: bool, pending: &mut bool,
@@ -182,6 +197,10 @@ impl Runtime {
                         return true;
                     }
                     self.note_closed_exit_image(events, had_progress);
+                    if exit.index_removed && had_progress && !events.control.cancelled()
+                        && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
+                        return self.reopen_after_index_damage(home, ui, logical, events);
+                    }
                     self.finish_pending_mark_image(home, ui, logical, events, &mut exit);
                     self.observe_operation(&exit);
                     self.update_home_image(home, events.action);

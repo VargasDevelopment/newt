@@ -201,9 +201,8 @@ pub(crate) fn with_source_store<'window, 'ctx, 'pause, C: ?Sized, S: CacheStorag
 impl<C: ?Sized, S: crate::phase_storage::ReadScope> crate::phase_storage::ReadScope
     for ProducerStore<'_, '_, '_, '_, C, S>
 {
-    fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool {
-        self.state.used == 0 && self.cancellation.checkpoint() && self.base.invalidate_index(digest)
-    }
+    // A speculative read cannot revoke an index the foreground reader uses.
+    fn invalidate_index(&mut self, _: &[u8; 32]) -> bool { false }
     #[inline(always)]
     fn query<R>(&mut self, name: &[u8], opening: bool, scratch: &mut [u8],
         live: &mut dyn FnMut() -> bool, read: impl FnOnce(&mut dyn CacheStorage) -> R,

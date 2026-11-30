@@ -540,19 +540,25 @@ static void change_file(const char *path) {
 static int edit_used;
 static void edit_file(const char *path) {
     const char *target = preview_conf("card.edit"), *on = preview_conf("card.edit.on");
-    if (edit_used || !target || !*target || !on || !*on || !strstr(path, on)) return;
-    edit_used = 1;
+    long after = preview_conf_long("card.edit.after_press", 0);
+    if (after > 0 && (producer_active || (long)script_next < after)) return;
+    long again = preview_conf_long("card.edit.again", -1);
+    if ((edit_used && (edit_used != 1 || (long)script_next != again))
+        || !target || !*target || !on || !*on || !strstr(path, on)) return;
+    ++edit_used;
     const char *host = fixture_path(target);
     struct stat before;
     FILE *file = stat(host, &before) == 0 ? fopen(host, "r+b") : NULL;
     if (!file) return;
-    if (fseek(file, before.st_size / 2, SEEK_SET) == 0) {
+    long offset = preview_conf_long("card.edit.offset", before.st_size / 2);
+    if (offset >= 0 && offset < before.st_size && fseek(file, offset, SEEK_SET) == 0) {
         int middle = fgetc(file);
-        fseek(file, before.st_size / 2, SEEK_SET);
+        fseek(file, offset, SEEK_SET);
         fputc(middle ^ 1, file);
     }
     fclose(file);
     utimensat(AT_FDCWD, host, (struct timespec[2]){before.st_atim, before.st_mtim}, 0);
+    if (after > 0) trace_card("edit", path);
 }
 /* The device mounts the card with three open files (board.cpp's SD.begin), so
  * FAT refuses a fourth open; the preview card refuses it too (#182). */
@@ -565,6 +571,16 @@ int preview_io_admit(void) {
     ++work[CARD_OPEN];
     return card_files < CARD_FILES;
 }
+/* Truncate a cache file on its first matching open from the chosen press. */
+static void truncate_index(const char *path) {
+    static int used;
+    const char *target = preview_conf("card.truncate");
+    long after = preview_conf_long("card.truncate.after_press", 0);
+    if (!used && (long)script_next >= after && target && *target && strstr(path, target)) {
+        used = 1;
+        if (truncate(fixture_path(path), 8192) == 0) trace_card("truncate", path);
+    }
+}
 void preview_io_open(int32_t fd, const char *path) {
     const char *drop = preview_conf("cover.heap.drop.on");
     if (fd >= 0 && drop && *drop && strstr(path, drop)) cover_heap_dropped = 1;
@@ -574,6 +590,7 @@ void preview_io_open(int32_t fd, const char *path) {
     trace_card("open", path);
     change_file(path);
     edit_file(path);
+    truncate_index(path);
 }
 /* "open.back=TEXT", "open.eio=TEXT" or "open.slow=TEXT": once a wake has
  * refreshed the panel (at least "open.after_refresh", default 1), the card read
@@ -682,6 +699,7 @@ int preview_index_error(int32_t fd, uint32_t offset, int seek) {
     const char *path = preview_conf("card.index.error");
     const char *at = preview_conf("card.index.error.offset");
     if (!path || !*path || !at || fd < 0 || fd >= 256
+        || (preview_conf_is("card.index.error.producer", "1") && !producer_active)
         || !strstr(descriptors[fd], path)
         || (seek ? offset : (uint32_t)lseek(fd, 0, SEEK_CUR)) != strtoul(at, NULL, 10)) return 0;
     const char *kind = preview_conf("card.index.error.kind");
@@ -691,15 +709,31 @@ int preview_index_error(int32_t fd, uint32_t offset, int seek) {
     if (delay && *delay) preview_advance((unsigned)atoi(delay));
     return strcmp(kind, "read-cancelled") == 0 ? ECANCELED : EIO;
 }
-/* "card-write:PATH" or "card-sync:PATH": 0 go on, 1 refuse, 2 drop the sync. */
+/* 0 go on, 1 refuse, 2 drop the sync, 3 short read, 4 full card. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
     if (strcmp(operation, "card-read") == 0) ++work[CARD_READ];
     else if (strcmp(operation, "card-write") == 0) ++work[CARD_WRITE];
     else if (strcmp(operation, "card-sync") == 0) ++work[CARD_SYNC];
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
+    int writing = strcmp(operation, "card-write") == 0;
+    if (fd >= 0 && fd < 256 && (writing || strcmp(operation, "card-read") == 0)) {
+        const char *remove = preview_conf(writing ? "card.remove.write" : "card.remove.read");
+        const long after = preview_conf_long("card.remove.after_press", 0);
+        if (remove && *remove && strstr(descriptors[fd], remove) && (long)script_next >= after
+            && rename(preview_path("card"), preview_path("removed-card")) == 0) {
+            trace_card("removed", descriptors[fd]);
+            return 1;
+        }
+        const char *full = preview_conf("card.full");
+        if (writing && full && *full && strstr(descriptors[fd], full)) {
+            trace_card("full", descriptors[fd]);
+            return 4;
+        }
+    }
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
         if (preview_conf_is("card.trace.reads", "1")) trace_card("read", descriptors[fd]);
+        if (preview_conf_long("card.edit.after_press", 0) > 0) edit_file(descriptors[fd]);
         const int had_stall = card_slow_used;
         card_back(operation, fd, descriptors[fd]);
         if (!had_stall && card_slow_used && preview_conf_is("card.slow.short", "1")) {

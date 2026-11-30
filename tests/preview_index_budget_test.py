@@ -136,18 +136,22 @@ def persistent_read_failure(binary, fault):
         assert INDEX_OUTCOME.findall(log) == ['0'], 'the index header did not hit'
         if marker:
             assert any(row.startswith(marker) for row in trace), 'the later block did not fail'
-        assert diag_of(log).get('reader_open') == '0'
-        assert not index.exists(), REMOVED
+        assert diag_of(log).get('reader_open') == ('1' if fault == 'late short read' else '0')
+        damaged = fault in ('late corrupt block', 'invalid member')
+        if damaged:
+            assert not index.exists(), REMOVED
+        else:
+            assert index.exists() and index.read_bytes() == expected, PRESERVED
 
-        # The persistent failure was on the old file. Let its replacement be read.
+        # Clear I/O injection so the next open can consume the index.
         clear = {'card.index.error': ''}
         log, _ = traced(binary, directory, (), from_seed=False, **clear)
         if diag_of(log).get('reader_open') != '1':
             log, _ = traced(binary, directory, (BACK,), from_seed=False, **clear)
         assert_open(log)
-        assert INDEX_OUTCOME.findall(log) == ['1']
+        assert INDEX_OUTCOME.findall(log) == (['1'] if damaged else ['0'])
         assert index.read_bytes() == expected
-        print(f'PASS {fault}: the next open rebuilt the index')
+        print(f"PASS {fault}: the next open {'rebuilt' if damaged else 'reused'} the index")
 
 
 def reseal_index(data, block):
@@ -274,24 +278,24 @@ def main():
     if negative_controls(__file__):
         control([('reader_pages.rs', INVALIDATE, 'self.0.invalidate_index(digest)')], stalled_reads, PRESERVED)
         control([('reader_pages.rs', INVALIDATE, '{ let _ = digest; false }')],
-                lambda binary: persistent_read_failure(binary, 'late native error'), REMOVED)
+                lambda binary: persistent_read_failure(binary, 'late corrupt block'), REMOVED)
 
         port = 'native-storage/src/port.rs'
         scope = 'native-storage/src/chapter_cache_read_scope.rs'
         cache = 'native-storage/src/chapter_cache.rs'
         control([], same_boot_reopen, 'same-boot open did not reuse the index',
-                dependencies=[(scope, 'if !opening && self.file.port.state.index_read == IndexRead::Unavailable',
-                               'if self.file.port.state.index_read == IndexRead::Unavailable')])
+                dependencies=[(scope, 'if !opening && matches!(self.file.port.state.index_read, IndexRead::Unavailable | IndexRead::Removed)',
+                               'if matches!(self.file.port.state.index_read, IndexRead::Unavailable | IndexRead::Removed)')])
         control([], same_boot_reopen, 'same-boot Contents and jump failed',
                 dependencies=[(scope, 'self.file.port.state.index_read = if opening { IndexRead::Idle } else { IndexRead::Reading };',
                                'if !opening { self.file.port.state.index_read = IndexRead::Reading; }')])
-        control([], lambda b: persistent_read_failure(b, 'slow seek error'), REMOVED,
-                dependencies=[(port, 'if !self.settle(seek == Ok(u64::from(offset))) {\n                self.port.state.index_read.fault();',
-                               'if !self.settle(seek == Ok(u64::from(offset))) {')])
+        control([], lambda b: persistent_read_failure(b, 'fast native error'), PRESERVED,
+                dependencies=[(port, 'let Ok(got) = r else {\n                self.port.state.index_read.fault();',
+                               'let Ok(got) = r else {')])
         control([], lambda b: persistent_read_failure(b, 'invalid member'), REMOVED,
                 dependencies=[(cache,
-                               '*state = if timely { IndexRead::Idle } else { IndexRead::Spare };',
-                               '*state = IndexRead::Spare;')])
+                               'if !timely { *state = IndexRead::Spare; }',
+                               'if timely || !timely { *state = IndexRead::Spare; }')])
 
 
 if __name__ == '__main__':

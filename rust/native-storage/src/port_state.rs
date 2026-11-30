@@ -38,9 +38,11 @@ pub(super) enum IndexRead {
     Reading,
     Spare,
     Unavailable,
+    Damaged,
+    Removed,
 }
 impl IndexRead {
-    /// Once a check finds damage, expiry cannot spare the index.
+    /// A failed read cannot certify the bytes returned by this query.
     pub(super) fn fault(&mut self) {
         if *self == Self::Reading { *self = Self::Idle; }
     }

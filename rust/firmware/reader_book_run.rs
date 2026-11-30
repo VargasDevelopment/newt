@@ -406,6 +406,7 @@ where
             resources.recovery, preferences.unavailable(), &statistics,
             accepted_open_owed, now);
         exit.idle_quiet_from = idle_quiet_from;
+        exit.index_removed = resources.pages.0.index_removed();
         Ok(exit)
     } else {
         Err(BookFailure::Open(owner.state.status()))

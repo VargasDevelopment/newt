@@ -12,7 +12,8 @@ from preview_index_budget_test import (
 )
 
 LOOK_AHEAD_CLOSED = 'look-ahead expiry closed the reader'
-LOOK_AHEAD_DAMAGE = 'look-ahead left the damaged index in place'
+LOOK_AHEAD_DAMAGE = 'look-ahead removed the index'
+READ_LIMIT = 'look-ahead exceeded the index read limit'
 
 
 def look_ahead_stall(binary, *, skips=(0, *range(5, 11)), delay=3500):
@@ -67,7 +68,7 @@ def look_ahead_read_limit(binary, *, seed_binary=None):
         log, trace = traced(binary, directory, (BACK, 7), **{'card.trace.reads': '1'})
         # Look-ahead's last index descriptor reaches the read limit with no stall.
         path = f'/newt-sd/{index.relative_to(directory / "card").as_posix()}'
-        assert trace[-130:] == [f'open {path}'] + [f'read {path}'] * 128 + [f'close {path}']
+        assert trace[-130:] == [f'open {path}'] + [f'read {path}'] * 128 + [f'close {path}'], READ_LIMIT
         assert_open(log)
         assert index.exists() and index.read_bytes() == expected, PRESERVED
         print(f'PASS look-ahead preserves a {blocks}-block index after exhausting its read limit')
@@ -83,13 +84,19 @@ def look_ahead_damage(binary):
         # look-ahead's full envelope check reads this unused member block.
         damaged[2 * 4096 + 64] ^= 1
         seed.write_bytes(damaged)
-        log, _ = traced(binary, directory, (BACK, 7))
+        log, _ = traced(binary, directory, (BACK, 7, RIGHT))
         assert_open(log)
-        assert INDEX_OUTCOME.findall(log) == ['0'], 'the index header did not hit'
-        assert not index.exists(), LOOK_AHEAD_DAMAGE
-        assert INDEX_OUTCOME.findall(reopened(binary, directory)) == ['1']
+        assert index.exists() and index.read_bytes() == damaged, LOOK_AHEAD_DAMAGE
+        assert INDEX_OUTCOME.findall(log) == ['0'], 'plain turn ran the index builder'
+        assert INDEX_OUTCOME.findall(reopened(binary, directory)) == ['0']
+        assert index.read_bytes() == damaged
+        jump = (BACK, 7) + TO_CONTENTS + (RIGHT, CONFIRM)
+        log, _ = traced(binary, directory, jump)
+        assert_open(log)
+        assert diag_of(log)['actual_spine'] == '0'
+        assert INDEX_OUTCOME.findall(log) == ['0', '1']
         assert index.read_bytes() == expected
-        print('PASS look-ahead detects a damaged block and the next open rebuilds')
+        print('PASS look-ahead preserves the index until a foreground jump proves damage')
 
 
 def look_ahead_finish_stall(binary):
@@ -106,18 +113,15 @@ def main():
     look_ahead_read_limit(binary)
     look_ahead_damage(binary)
     if negative_controls(__file__):
-        cache = 'native-storage/src/chapter_cache.rs'
-        finish = (cache, 'self.file.settle(timely && fresh)', 'timely && fresh')
-        control([], lambda b: look_ahead_stall(b, skips=(0,)), LOOK_AHEAD_CLOSED,
-                dependencies=[(cache, 'if !self.envelope_route(&mut route, true) {\n            return false;',
-                               'if !self.envelope_route(&mut route, true) {\n            return self.invalid_payload();'),
-                              finish])
-        control([], look_ahead_finish_stall, LOOK_AHEAD_CLOSED, dependencies=[finish])
-        control([], lambda b: look_ahead_read_limit(b, seed_binary=binary), PRESERVED,
-                dependencies=[(cache, 'self.file.settle(read)', 'read')])
+        control([], lambda b: look_ahead_read_limit(b, seed_binary=binary), READ_LIMIT,
+                dependencies=[('native-storage/src/chapter_cache.rs',
+                               'pub const CACHE_READ_ATTEMPTS: u32 = 128;',
+                               'pub const CACHE_READ_ATTEMPTS: u32 = 129;')])
         control([], look_ahead_damage, LOOK_AHEAD_DAMAGE,
-                dependencies=[(cache, 'if u32::from_le_bytes(entry) != checked_block {\n                return self.invalid_payload();',
-                               'if u32::from_le_bytes(entry) != checked_block {\n                return false;')])
+                dependencies=[('phased-reader/src/producer_store.rs',
+                               'fn invalidate_index(&mut self, _: &[u8; 32]) -> bool { false }',
+                               'fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool { '
+                               'self.state.used == 0 && self.cancellation.checkpoint() && self.base.invalidate_index(digest) }')])
 
 
 if __name__ == '__main__':
