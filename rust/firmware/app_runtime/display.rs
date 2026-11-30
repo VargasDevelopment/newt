@@ -113,7 +113,8 @@ impl DisplayReceipt {
             binary_panel(board, panels, if full && !inverse { Refresh::Full } else { Refresh::Fast },
                 if inverse { "leave-overlay-inverse" } else { "ui" })?;
         }
-        budget.painted(full);
+        // Leaving an overlay drives every pixel once; only a clearing waveform pays the debt.
+        budget.painted(full && !inverse);
         self.completed(board, Orientation::Portrait, false, false, started, control);
         Ok(())
     }
@@ -239,7 +240,9 @@ pub fn home(
         direct(runtime, board, info, &data, logical, style, cover, identity, &mut panels)?
     };
     policy.remember(runtime.rest.app, info, &data);
-    budget.painted(true);
+    // An overlay base clears only after a resync; crediting every Home visit would put off
+    // the clear forever when moving between Home and other screens.
+    budget.painted(!overlay || cleanup);
     shown.completed(board, Orientation::Portrait, gray, overlay, started, control);
     // One number-only row per full Home composition: why a cover is absent.
     #[cfg(feature = "dev-usb")]
