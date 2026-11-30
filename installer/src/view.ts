@@ -87,6 +87,26 @@ function spareName({ plan }: Survey): string {
   return firmwareName(plan.images[plan.target]);
 }
 
+// What a failed install did to the firmware the spare held; null when it held none.
+export function spareNote(code: 'write-stopped' | 'check-failed' | 'not-selected', survey: Survey): string | null {
+  const { kind } = survey.plan.images[survey.plan.target];
+  if (kind === 'empty' || kind === 'invalid') return null;
+  const old = spareName(survey);
+  switch (code) {
+    case 'write-stopped':
+      return `The spare may no longer hold ${old}.`;
+    case 'check-failed':
+      return `The spare no longer holds ${old}.`;
+    case 'not-selected':
+      return `The spare now holds ${survey.firmware.name}, in place of ${old}.`;
+  }
+}
+
+function spareNoteLine(problem: Extract<Problem, { code: 'write-stopped' | 'check-failed' | 'not-selected' }>): Child {
+  const note = spareNote(problem.code, problem.survey);
+  return note && h('p', {}, note);
+}
+
 // A title, with any firmware name in it kept on one line ("0.1.0-alpha.11" never breaks at its hyphen).
 function page(title: string | [before: string, name: string, after: string], ...children: Child[]): HTMLElement {
   const heading = typeof title === 'string' ? h('h1', {}, title) : h('h1', {}, title[0], h('span', { class: 'name' }, title[1]), title[2]);
@@ -153,11 +173,11 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
         cardPath(false),
       );
     case 'write-stopped':
-      return page('Writing stopped', h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Check the cable and try again.`), again);
+      return page('Writing stopped', h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Check the cable and try again.`), spareNoteLine(problem), again);
     case 'check-failed':
-      return page('The check failed', h('p', {}, `What was written didn't match, so it won't be used. Your X3 still starts ${runningName(problem.survey)}.`), again);
+      return page('The check failed', h('p', {}, `What was written didn't match, so it won't be used. Your X3 still starts ${runningName(problem.survey)}.`), spareNoteLine(problem), again);
     case 'not-selected':
-      return page(['', problem.survey.firmware.name, " wasn't set to start"], h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Try again.`), again);
+      return page(['', problem.survey.firmware.name, " wasn't set to start"], h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Try again.`), spareNoteLine(problem), again);
     case 'unconfirmed':
       return page(
         "Couldn't confirm the last step",

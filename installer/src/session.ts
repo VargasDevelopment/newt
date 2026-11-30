@@ -45,9 +45,9 @@ export type Problem =
   | { readonly code: 'newt-file' } // the page's newt.bin is missing or does not match its manifest
   | { readonly code: 'bad-file'; readonly problem: FileProblem }
   | { readonly code: 'refused'; readonly reason: RefusalReason }
-  | { readonly code: 'write-stopped'; readonly survey: Survey } // the X3 is unchanged
-  | { readonly code: 'check-failed'; readonly survey: Survey } // the X3 is unchanged
-  | { readonly code: 'not-selected'; readonly survey: Survey } // readback shows the old selection: unchanged
+  | { readonly code: 'write-stopped'; readonly survey: Survey } // starts as before; the spare may be partly overwritten
+  | { readonly code: 'check-failed'; readonly survey: Survey } // starts as before; the spare is overwritten
+  | { readonly code: 'not-selected'; readonly survey: Survey } // starts as before (readback shows the old selection); the spare holds the new firmware
   | { readonly code: 'unconfirmed'; readonly survey: Survey }; // either firmware may start; both are whole
 
 export type Step = 'write' | 'check' | 'select' | 'restart';
