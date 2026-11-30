@@ -346,14 +346,12 @@ describe('failures while installing', () => {
   });
 
   it.each([
-    ['write-stopped', 'The spare may no longer hold CrossInk v1.6.1.'],
-    ['check-failed', 'The spare no longer holds CrossInk v1.6.1.'],
-    ['not-selected', 'The spare now holds Newt 0.1.0-alpha.12, in place of CrossInk v1.6.1.'],
-  ] as const)('%s: names what the spare lost, and nothing when it held none', async (code, sentence) => {
-    const { survey: replacing } = await surveyed([CROSSPOINT, CROSSINK]);
-    expect(spareNote(code, replacing)).toBe(sentence);
-    const { survey: fresh } = await surveyed([CROSSPOINT, null]);
-    expect(spareNote(code, fresh)).toBeNull();
+    ['write-stopped', "The spare's old firmware may be damaged or gone."],
+    ['check-failed', "The spare's old firmware was written over."],
+    ['not-selected', 'The spare now holds Newt 0.1.0-alpha.12, written over its old firmware.'],
+  ] as const)('%s: says what the spare lost, whatever it held, and nothing when it held none', async (code, sentence) => {
+    for (const held of [CROSSINK, NEXT_NEWT]) expect(spareNote(code, (await surveyed([CROSSPOINT, held])).survey)).toBe(sentence);
+    expect(spareNote(code, (await surveyed([CROSSPOINT, null])).survey)).toBeNull();
   });
 
   it('a selection write that reports failure but landed: done', async () => {

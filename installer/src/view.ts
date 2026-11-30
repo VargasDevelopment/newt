@@ -87,18 +87,18 @@ function spareName({ plan }: Survey): string {
   return firmwareName(plan.images[plan.target]);
 }
 
-// What a failed install did to the firmware the spare held; null when it held none.
-export function spareNote(code: 'write-stopped' | 'check-failed' | 'not-selected', survey: Survey): string | null {
-  const { kind } = survey.plan.images[survey.plan.target];
+// What a failed install did to the firmware the spare held; null when it held none. It names no
+// old firmware: the same image may have been written again, and some have no name.
+export function spareNote(code: 'write-stopped' | 'check-failed' | 'not-selected', { firmware, plan }: Survey): string | null {
+  const { kind } = plan.images[plan.target];
   if (kind === 'empty' || kind === 'invalid') return null;
-  const old = spareName(survey);
   switch (code) {
     case 'write-stopped':
-      return `The spare may no longer hold ${old}.`;
+      return "The spare's old firmware may be damaged or gone.";
     case 'check-failed':
-      return `The spare no longer holds ${old}.`;
+      return "The spare's old firmware was written over.";
     case 'not-selected':
-      return `The spare now holds ${survey.firmware.name}, in place of ${old}.`;
+      return `The spare now holds ${firmware.name}, written over its old firmware.`;
   }
 }
 
@@ -175,7 +175,7 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
     case 'write-stopped':
       return page('Writing stopped', h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Check the cable and try again.`), spareNoteLine(problem), again);
     case 'check-failed':
-      return page('The check failed', h('p', {}, `What was written didn't match, so it won't be used. Your X3 still starts ${runningName(problem.survey)}.`), spareNoteLine(problem), again);
+      return page('The check failed', h('p', {}, `What was written couldn't be verified, so it won't be used. Your X3 still starts ${runningName(problem.survey)}.`), spareNoteLine(problem), again);
     case 'not-selected':
       return page(['', problem.survey.firmware.name, " wasn't set to start"], h('p', {}, `Your X3 still starts ${runningName(problem.survey)}. Try again.`), spareNoteLine(problem), again);
     case 'unconfirmed':
