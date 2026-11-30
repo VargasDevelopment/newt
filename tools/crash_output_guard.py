@@ -397,7 +397,7 @@ def pinned_glyphs(name, address, size, loaded):
 
 def validate_crash_output(functions, symbols, sections, elf, link_map, reviewed=CRASH_REFERENCES,
                           registers=(CONSOLE_REGISTER_CODE, CONSOLE_REGISTER_DATA),
-                          update_entry=(UPDATE_MODE, WITHHOLD), literals=(), rust_app=False):
+                          update_entry=(UPDATE_MODE, WITHHOLD), literals=(), pinned_runs=(), rust_app=False):
     table = symbol_table(symbols)
     words = [entry for entry in table if entry[4] == CRASH_WORD]
     if len(words) != 1 or words[0][3] != 4 or not words[0][2].endswith("bss"):
@@ -463,13 +463,14 @@ def validate_crash_output(functions, symbols, sections, elf, link_map, reviewed=
     glyphs += [(int(m[1], 16), int(m[1], 16) + int(m[2], 16)) for m in
                re.finditer(r"^ \.gcc_except_table\S*\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s", link_map, re.M)]
     glyphs += numbers
+    literal_ranges = (*literals, *pinned_runs)
     for section, start, contents, flags in loaded:
         if "CODE" in flags or section in UNWIND_SECTIONS:
             continue
         for offset in range(-start % 4, len(contents) - 3, 4):
             name, inside = owners.at(struct.unpack_from("<I", contents, offset)[0])
             address = start + offset
-            literal = (bool(name) and any(low <= address and address + 4 <= high for low, high in literals)
+            literal = (bool(name) and any(low <= address and address + 4 <= high for low, high in literal_ranges)
                        and not any(at < address + 4 and address < at + size for at, flags, _, size, _ in table
                                    if size and "O" in flags))
             if name and not literal and not any(low <= address and address + 4 <= high for low, high in glyphs):
@@ -485,6 +486,7 @@ def validate_crash_output(functions, symbols, sections, elf, link_map, reviewed=
             "console_registers": validate_console_registers(linked, table, loaded, link_map, *registers,
                                                              literals=literals, numbers=numbers),
             "merged_string_ranges": literals,
+            "pinned_run_ranges": pinned_runs,
             "checked_decimal_power_ranges": numbers,
             "referrers": {name: sorted(callers) for name, callers in reviewed.items()},
             "aliases": {alias: name for alias, name in sorted(aliases.items())}, "data_references": 0,

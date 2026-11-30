@@ -7,6 +7,7 @@ members built under the project's .build output root; all other archives
 (including the SDK in .toolchain) remain conservative. Missing or ambiguous
 member evidence stops the check.
 """
+import hashlib
 import re
 from pathlib import Path
 
@@ -98,4 +99,36 @@ def literal_string_ranges(image, read, project_root):
         index = bisect_right(starts, at)
         end = min(at + entry["size"], starts[index] if index < len(starts) else at + entry["size"])
         ranges.append((at, end))
+    return ranges
+
+
+# kThanksgivingPumpkin's immutable runs in rust/device-ui/src/assets.rs.
+# Rust promotes the slice to an anonymous object; its symbol name is unstable.
+PINNED_RUNS = {
+    721: "184610c6e7d2c03bc2cea8383fb1807b3854c14dc9338475b23f28a723040203",
+}
+
+
+def pinned_run_ranges(image, read, project_root):
+    """Only exact reviewed run bytes in an owned, relocation-free input."""
+    cache, ranges = {}, []
+    for entry in image.inputs:
+        name, size = entry["name"], entry["size"]
+        if not name.startswith(".rodata..Lanon.") or size not in PINNED_RUNS:
+            continue
+        if entry["output"] != ".flash.rodata":
+            continue
+        section = image.sections[".flash.rodata"]
+        start = entry["address"]
+        relative = start - section["address"]
+        # The linker combines typed storage in this flash output. The verified
+        # input's flags below supply the read-only proof.
+        if section["type"] != 1 or section["flags"] & 6 != 2 or not 0 <= relative <= section["size"] - size:
+            continue
+        offset = section["offset"] + relative
+        if hashlib.sha256(image.elf[offset:offset + size]).hexdigest() != PINNED_RUNS[size]:
+            continue
+        metadata = object_metadata(entry["path"], read, cache, project_root)
+        if metadata and metadata["flags"].get(name) == "A" and not metadata["relocations"].get(name):
+            ranges.append((start, start + size))
     return ranges

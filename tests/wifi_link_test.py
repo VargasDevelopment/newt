@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import wifi_lent_heap  # noqa: E402
 import wifi_link_image  # noqa: E402
-from object_relocations import literal_string_ranges, member_text
+from object_relocations import literal_string_ranges, member_text, pinned_run_ranges
 spec = importlib.util.spec_from_file_location("wifi_link", ROOT / "tools/verify-wifi-link.py")
 link = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(link)
@@ -537,6 +537,25 @@ class ObjectMetadata(unittest.TestCase):
         relocated = "Relocation section '.rela.rodata.str1.1' at offset 0x0:\n00000000 00000a01 R_RISCV_32 x + 0\n"
         for metadata in (section.replace("AMS", "AMSW"), section.replace("AMS", "AM"), section + relocated):
             self.assertEqual(literal_string_ranges(image, lambda _: header + metadata, ROOT), [])
+
+    def test_pinned_anonymous_runs_require_exact_read_only_relocation_free_bytes(self):
+        import hashlib
+        from object_relocations import PINNED_RUNS
+
+        runs = bytes(range(16))
+        name = ".rodata..Lanon.test.1"
+        path = ".build/rust-app/target/libapp.a(app.o)"
+        entry = dict(name=name, address=0x1001, size=len(runs), output=".flash.rodata", path=path)
+        section = dict(type=1, flags=3, address=0x1000, size=17, offset=0)
+        image = SimpleNamespace(inputs=[entry], sections={".flash.rodata": section}, elf=b" " + runs)
+        metadata = f"File: libapp.a(app.o)\n  [ 1] {name} PROGBITS 00000000 000040 000010 00 A 0 0 1\n"
+        relocated = f"Relocation section '.rela{name}' at offset 0x0:\n00000004 00000a01 R_RISCV_32 x + 0\n"
+        with mock.patch.dict(PINNED_RUNS, {16: hashlib.sha256(runs).hexdigest()}):
+            self.assertEqual(pinned_run_ranges(image, lambda _: metadata, ROOT), [(0x1001, 0x1011)])
+            self.assertEqual(pinned_run_ranges(image, lambda _: metadata + relocated, ROOT), [])
+            self.assertEqual(pinned_run_ranges(image, lambda _: metadata.replace("00 A", "00 WA"), ROOT), [])
+            image.elf = image.elf[:-1] + b"!"
+            self.assertEqual(pinned_run_ranges(image, lambda _: metadata, ROOT), [])
 
     def test_project_archive_words_still_require_relocations_for_pointers(self):
         path = ".build/rust-app/target/libapp.a(app.o)"

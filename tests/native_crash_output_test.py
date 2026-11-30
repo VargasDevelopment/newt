@@ -319,11 +319,12 @@ class CrashOutputGuard(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exact read-only"):
                 guard.decimal_power_ranges(table, data)
 
-    def test_merged_literal_never_exempts_a_named_callback(self):
+    def test_literal_ranges_never_exempt_a_named_callback(self):
         fixture = self.link(reader=table("writers", "esp_core_dump_flash_custom_write") + function("readerTask"))
         address, _, _, size, _ = next(entry for entry in guard.symbol_table(fixture.inputs()[1]) if entry[4] == "writers")
-        with self.assertRaisesRegex(RuntimeError, "stores the address of esp_core_dump_flash_custom_write"):
-            guard.validate_crash_output(*fixture.inputs(), REVIEWED, REGISTERS, literals=[(address, address + size)])
+        for kind in ("literals", "pinned_runs"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, "stores the address of esp_core_dump_flash_custom_write"):
+                guard.validate_crash_output(*fixture.inputs(), REVIEWED, REGISTERS, **{kind: [(address, address + size)]})
 
     def test_glyph_bytes_equal_to_an_address_pass(self):
         # A run table's bytes may spell a protected address by chance; the
