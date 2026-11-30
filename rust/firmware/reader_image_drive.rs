@@ -48,10 +48,11 @@ pub(super) struct Ports<'op, 'io, 'scope, 'sdk> {
 }
 impl RunLoan<'_, '_, '_> {
     pub(super) fn finish<'io>(self, scope: Ports<'_, 'io, '_, '_>,
-        pages: &mut ReaderPages<'_, OsNative<'io>>, source: &impl SourceOperations,
+        pages: &mut ReaderPages<'_, OsNative<'io>>, source_verified: bool,
         digest: [u8; 32], zone: newt_core::time_zone::TimeZone, now: u32, sleeping: bool,
         allow_cancelled: bool, trace: crate::reader_action::Trace<'_>,
-    ) -> Progress {
+        budget: &super::exit::ExitBudget,
+    ) -> Result<(), reader_book::ExitRefusal> {
         let book = &mut *self.memory.runtime;
         let mut breaker = NativeBreak;
         let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
@@ -60,15 +61,15 @@ impl RunLoan<'_, '_, '_> {
             breaker: &mut breaker, hash: &mut hash, settings: *self.settings,
             open: PhysicalOpen::Selected { digest, spine: book.owner.tracker.snapshot(now).locator.spine },
             cache_only: false, recovery: *self.recovery };
-        let cancel = crate::reader_action::ObservedAuthority { original: &boot::NoCancel, trace };
+        let cancel = crate::reader_action::ObservedAuthority { original: budget, trace };
         let request = reader_book::ExitRequest { zone, cancel: &cancel };
         let mut mounted = MountedCheckpoint::new(self.checkpoint, scope.nvs, scope.facts);
-        mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source,
+        let result = mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
             self.statistics, now, self.accepted, sleeping, allow_cancelled,
             if sleeping { None } else { self.metadata.as_deref_mut() });
         *self.recovery = resources.recovery;
-        *book.owner.tracker.snapshot(now)
+        result
     }
 
     // Keep one operation's workspace out of sibling source-mode callers.

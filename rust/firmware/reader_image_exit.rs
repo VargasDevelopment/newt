@@ -5,9 +5,36 @@ use crate::{app_image::Home, home_startup::CardPort, reader_book,
     reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
 use newt_c3_board::Error;
 use newt_core::{selection_authority::flag, save_notice::{ReadingCommitResult, SaveOutcome}};
-use newt_native_storage::{RouteState, chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
+use newt_native_storage::{Authority, RouteState, chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
 use newt_phased_reader::imported_revision::RevisionPorts;
-use newt_reader_ui::StrictSource;
+use newt_reader_ui::{SourceOperations, StrictSource};
+
+// Save preparation gets its own budget after verification. A retry after
+// a timed-out action uses a shorter save budget.
+pub(super) struct ExitBudget {
+    started: u32,
+    limit: u32,
+}
+impl ExitBudget {
+    fn new(retry: bool) -> Self {
+        Self { started: millis(), limit: if retry { 5_000 } else { newt_input_policy::OPEN_BUDGET_MS } }
+    }
+    fn refusal(&self) -> reader_book::ExitRefusal {
+        if self.expired() { reader_book::ExitRefusal::Deadline }
+        else { reader_book::ExitRefusal::Unavailable }
+    }
+    fn expired(&self) -> bool {
+        millis().wrapping_sub(self.started) >= self.limit
+    }
+}
+impl Authority for ExitBudget {
+    fn cancelled(&self) -> bool { self.expired() }
+}
+
+pub(super) enum ExitOutcome {
+    Complete { picture: bool },
+    Refused(reader_book::ExitRefusal),
+}
 
 impl Runtime {
     pub(super) fn publish_notice_image(&mut self, ui: &mut crate::app_image::Application<'_>) {
@@ -24,8 +51,11 @@ impl Runtime {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
-        let _ = self.finish_paused_exit_image(home, millis(), true, events.action);
-        self.save_picture_image(home, ui, logical, events);
+        if let ExitOutcome::Complete { picture: true } =
+            self.finish_paused_exit_image(home, millis(), true, events.action, false)
+        {
+            self.save_picture_image(home, ui, logical, events);
+        }
         self.publish_notice_image(ui);
         before != (ui.info.storage(), ui.info.page_save_unconfirmed())
     }
@@ -34,9 +64,9 @@ impl Runtime {
     /// lending actual live owners. No parser/source/port loan survives return.
     pub(super) fn finish_exit_image(&mut self, home: &mut Home<'_>, now: u32,
         sleeping: bool, trace: crate::reader_action::Trace<'_>,
-    ) -> Result<(), Error> {
+    ) {
         self.leave_for_exit_image(now);
-        self.finish_paused_exit_image(home, now, sleeping, trace)
+        self.finish_paused_exit_image(home, now, sleeping, trace, false);
     }
 
     pub(super) fn leave_for_exit_image(&mut self, now: u32) {
@@ -69,24 +99,26 @@ impl Runtime {
     /// The caller ended the old reading interval before verification. A changed
     /// source may now own a newly opened tracker, so never leave it at old time.
     pub(super) fn finish_paused_exit_image(&mut self, home: &mut Home<'_>, now: u32,
-        sleeping: bool, trace: crate::reader_action::Trace<'_>,
-    ) -> Result<(), Error> {
+        sleeping: bool, trace: crate::reader_action::Trace<'_>, retry: bool,
+    ) -> ExitOutcome {
+        use reader_book::ExitRefusal;
+        let cancel = &ExitBudget::new(retry);
         self.selection.retire_checkpoint_metadata();
         self.checkpoint.begin_operation();
         #[cfg(feature = "embedded-sample")]
         if self.memory.has_sample() {
             self.save_sample_image(home, now);
-            return Ok(());
+            return ExitOutcome::Complete { picture: true };
         }
         if !self.book().is_some_and(|book| book.owner.state.has_progress()) {
             self.closed_exit = ClosedExit::None;
-            return Ok(());
+            return ExitOutcome::Complete { picture: true };
         }
         let allow_cancelled = core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;
         if self.session.as_ref().is_some_and(|session|
             session.verification.state() != crate::reader_verification::Verification::Verified) {
             self.refuse_checkpoint_image(now, false);
-            return Err(Error::Io);
+            return ExitOutcome::Refused(ExitRefusal::Unavailable);
         }
         let mut accepted = self.selection.flags() & flag::ACCEPTED_OPEN_OWED != 0;
         let digest = *self.selection.digest();
@@ -99,7 +131,6 @@ impl Runtime {
                     let mut source_native = scope.card.port(scope.io);
                     let mut receipt_native = scope.card.port(scope.io);
                     let mut pages_native = scope.card.port(scope.io);
-                    let cancel = boot::NoCancel;
                     let yield_now = || {
                         cadence.service(clock.millis(), || crate::app_power::delay_ms(1),
                             || clock.millis());
@@ -114,66 +145,60 @@ impl Runtime {
                         let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
                         let Some(key) = reader_book::route_key(filename, &mut hash, &mut key) else { return Err(Error::Io); };
                         let route_state = RouteState::new(reader_book::CACHE_ROOT, key);
-                        let route = route_state.lend(&cancel, millis);
+                        let route = route_state.lend(cancel, millis);
                         let mut pages_state = ChapterCacheState::new();
                         let result = {
                             let mut pages = ReaderPages(ChapterCacheStorage::lend(&mut pages_state,
                                 &mut pages_native, &route).map_err(|_| Error::Io)?);
-                            source.with_source(&mut source_native, Some(&cancel), |raw| {
-                                let mut authorize = |raw: &mut dyn newt_core::zip_window::source::BookSource,
-                                    expected: &[u8; 32], _scratch: &mut [u8], allowed: &dyn Fn() -> bool| {
-                                    if !allowed() { return false; }
-                                    let mut digest = [0; 32];
-                                    // SAFETY: the same Home SDK and selected FD
-                                    // remain live throughout this required capability.
-                                    (unsafe { crate::reader_hash::hash_source(raw, &mut digest,
-                                        &mut || yield_now(), None) }) && allowed() && digest == *expected
-                                };
-                                let strict = if allow_cancelled {
+                            source.with_source(&mut source_native, Some(cancel), |raw| {
+                                if allow_cancelled {
                                     StrictSource::for_cancelled_exit(raw, selection,
                                         &memory.runtime.owner, &mut memory.runtime.reader)
                                 } else {
                                     StrictSource::for_live_reader(raw, selection,
                                         &memory.runtime.owner, &mut memory.runtime.reader)
-                                }.ok_or(Error::Io)?;
-                                let allowed = || !newt_native_storage::Authority::cancelled(&cancel);
-                                let mut strict = strict.with_reopen_authorizer(&mut authorize, &allowed);
-                                Ok(super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
+                                }.ok_or_else(|| cancel.refusal())?;
+                                // A strict loan exists only for the reader’s already verified selection.
+                                super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                     accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
-                                    .finish(ports, &mut pages, &mut strict, digest, zone, now, sleeping,
-                                        allow_cancelled, trace))
+                                    .finish(ports, &mut pages, true, digest, zone, now, sleeping,
+                                        allow_cancelled, trace, cancel)
                             }).map_err(|_| Error::Io)?
                         };
                         let closed = pages_state.close(&mut pages_native, &route);
-                        return if closed.is_ok_and(|outcome| outcome.clean) { result } else { Err(Error::Io) };
+                        return if closed.is_ok_and(|outcome| outcome.clean) || result.is_err() {
+                            Ok(result)
+                        } else { Err(Error::Io) };
                     };
                     let context = &mut **context;
                     let session::Session { route, receipt, pages, whole, block, scratch,
                         source: state, .. } = context;
-                    let route = route.lend(&cancel, millis);
+                    let route = route.lend(cancel, millis);
                     let mut receipt = SdRevisionStorage::lend(receipt, &mut receipt_native, &route)
                         .map_err(|_| Error::Io)?;
                     let mut pages = ReaderPages(ChapterCacheStorage::lend(pages,
                         &mut pages_native, &route).map_err(|_| Error::Io)?);
                     let mut whole = whole.borrow_with_yield(&yield_now);
                     let mut block = block.borrow_with_yield(&yield_now);
-                    source.with_source(&mut source_native, Some(&cancel), |source| {
+                    source.with_source(&mut source_native, Some(cancel), |source| {
                         session::with_source(state, RevisionPorts { source: Some(source),
                             store: &mut receipt, whole: &mut whole, block: Some(&mut block),
                             scratch }, |revision| {
                             if allow_cancelled && revision.digest() != digest {
                                 revision.reload_closed_receipt(digest);
                             }
+                            let source_verified = revision.source_verified() && revision.digest() == digest;
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                 accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
-                                .finish(ports, &mut pages, revision, digest, zone, now, sleeping,
-                                    allow_cancelled, trace)
+                                .finish(ports, &mut pages, source_verified, digest, zone, now, sleeping,
+                                    allow_cancelled, trace, cancel)
                         }).map_err(|_| Error::Io)
                     }).map_err(|_| Error::Io)?
                 }).and_then(|result| result))
             }
             _ => Err(Error::Io),
         };
+        let result = result.unwrap_or_else(|_| Err(cancel.refusal()));
         let result = result.map(|_| {
             if self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified {
                 if let Some(acknowledged) = self.checkpoint.acknowledged_for(&digest) { *saved = acknowledged; }
@@ -184,14 +209,16 @@ impl Runtime {
         self.home.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
         if accepted { *self.selection.flags_mut() |= flag::ACCEPTED_OPEN_OWED; }
         else { *self.selection.flags_mut() &= !flag::ACCEPTED_OPEN_OWED; }
-        if result.is_err() { self.refuse_checkpoint_image(now, false); }
-        else {
+        if let Err(reason) = result {
+            self.refuse_checkpoint_image(now, false);
+            ExitOutcome::Refused(reason)
+        } else {
             let result_value = self.checkpoint.result();
             self.saves.checkpoint_to(sleeping, ReadingCommitResult {
                 progress: outcome(result_value.progress), destination: outcome(result_value.destination),
             });
+            ExitOutcome::Complete { picture: !cancel.expired() }
         }
-        result
     }
 }
 pub(super) fn outcome(value: reader_book::checkpoint::Outcome) -> SaveOutcome {

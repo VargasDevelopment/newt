@@ -461,7 +461,7 @@ STOPPED_EXIT_SKIPS_CHECKPOINT = (
     'reader_image_exit.rs',
     'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;',
     'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;\n'
-    '        if allow_cancelled { return Ok(()); }',
+    '        if allow_cancelled { return ExitOutcome::Complete { picture: true }; }',
 )
 TIMED_OUT_EXIT_REFUSED = (
     'reader_image_exit.rs',
@@ -520,16 +520,17 @@ SLEEP_GOES_HOME = (
     '\n                || ui.app.screen != Screen::EpubReading { return repaint; }',
     ' { return repaint; }',
 )
+RECOVERY_CLEAR = 'if !pending {\n                    self.recovery = None;\n                }'
 # #199: a page the close couldn't save stays pending.
 UNSAVED_STAYS = (
     'reader_image_action.rs',
-    'if !pending { self.recovery = None; }',
+    RECOVERY_CLEAR,
     'let _ = pending;',
 )
 # #199: the timeout drops a position that was already pending.
 PENDING_DROPPED = (
     'reader_image_action.rs',
-    'if !pending { self.recovery = None; }',
+    RECOVERY_CLEAR,
     'let _ = pending; self.recovery = None;',
 )
 # #199: a press made before Home shows acts on it.
