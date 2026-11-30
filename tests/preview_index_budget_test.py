@@ -18,6 +18,8 @@ INDEX_PATH = '/Cache/Index/'
 INDEX_OUTCOME = re.compile(r'Reader index: outcome=(\d+) ')
 PRESERVED = 'index bytes changed or disappeared'
 REMOVED = 'failed index read left the bad index in place'
+LOOK_AHEAD_CLOSED = 'look-ahead expiry closed the reader'
+LOOK_AHEAD_DAMAGE = 'look-ahead left the damaged index in place'
 INVALIDATE = 'self.0.access().invalidate_index(digest)'
 
 
@@ -162,7 +164,7 @@ def reseal_index(data, block):
     struct.pack_into('<I', data, footer + 60, zlib.crc32(data[footer:footer + 60]))
 
 
-def seed_styles(binary, directory, count):
+def seed_styles(binary, directory, count, *, extra_members=0):
     preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'empty']))
     books = directory / 'card/Newt/Books'
     books.mkdir(parents=True, exist_ok=True)
@@ -173,9 +175,10 @@ def seed_styles(binary, directory, count):
         stylesheet = 'style.css' if i == count - 1 else None
         chapter = fixture._chapter_xhtml(title, i, 20, seed=11, stylesheet=stylesheet)
         chapters.append((f'c{i}.xhtml', title, chapter))
+    extras = [('style.css', 'text/css', fixture.STYLE_CSS)]
+    extras.extend((f'extra-{i}.txt', 'text/plain', b'Generated member') for i in range(extra_members))
     (books / 'generated.epub').write_bytes(fixture._build_epub(
-        'index-css', 'Generated EPUB', chapters, [('style.css', 'text/css', fixture.STYLE_CSS)],
-        toc_entries=[chapters[0][:2], chapters[-1][:2]]))
+        'index-css', 'Generated EPUB', chapters, extras, toc_entries=[chapters[0][:2], chapters[-1][:2]]))
     run(binary, directory, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
     shutil.copytree(directory / 'card', directory / 'seed-card')
     shutil.rmtree(directory / 'seed-card/Newt/Cache/Pages', ignore_errors=True)
@@ -239,15 +242,42 @@ def look_ahead_stall(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-') as tmp:
         directory = Path(tmp)
         index, expected = seed_styles(binary, directory, 12)
-        jump = (BACK, 7) + TO_CONTENTS + (RIGHT, CONFIRM)
-        # The fifth producer read is in the index's full envelope check.
-        log, trace = traced(binary, directory, jump, **stall_read((BACK,), 4),
-                            **{'card.slow.producer': '1'})
-        assert sum(line.startswith('stall ') for line in trace) == 1
-        assert index.read_bytes() == expected, PRESERVED
-        assert diag_of(log).get('reader_open') == '1', 'look-ahead expiry closed the reader'
-        assert diag_of(log)['actual_spine'] == '11', 'look-ahead expiry prevented the jump'
+        contents = (BACK, 7) + TO_CONTENTS
+        jump = contents + (RIGHT, CONFIRM)
+        for keys, spine in [(contents, '0'), (jump, '11')]:
+            clean, _ = traced(binary, directory, keys)
+            panel = (directory / 'panel.bin').read_bytes()
+            assert diag_of(clean)['actual_spine'] == spine
+            # Digest, last full-envelope read, then the verified query's
+            # directory and block reads.
+            for skip in (0, 4, 5, 6):
+                log, trace = traced(binary, directory, keys, **stall_read((BACK,), skip),
+                                    **{'card.slow.producer': '1'})
+                assert sum(line.startswith('stall ') for line in trace) == 1
+                assert diag_of(log).get('reader_open') == '1', LOOK_AHEAD_CLOSED
+                assert diag_of(log) == diag_of(clean)
+                assert (directory / 'panel.bin').read_bytes() == panel
+                assert index.exists() and index.read_bytes() == expected, PRESERVED
         print('PASS look-ahead expiry leaves Contents and chapter jump usable')
+
+
+def look_ahead_damage(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-index-look-ahead-damage-') as tmp:
+        directory = Path(tmp)
+        index, expected = seed_styles(binary, directory, 12, extra_members=550)
+        seed = directory / 'seed-card' / index.relative_to(directory / 'card')
+        damaged = bytearray(expected)
+        # The first page uses the header, spine and selected members. Only
+        # look-ahead's full envelope check reads this unused member block.
+        damaged[2 * 4096 + 64] ^= 1
+        seed.write_bytes(damaged)
+        log, _ = traced(binary, directory, (BACK, 7))
+        assert_open(log)
+        assert INDEX_OUTCOME.findall(log) == ['0'], 'the index header did not hit'
+        assert not index.exists(), LOOK_AHEAD_DAMAGE
+        assert INDEX_OUTCOME.findall(reopened(binary, directory)) == ['1']
+        assert index.read_bytes() == expected
+        print('PASS look-ahead detects a damaged block and the next open rebuilds')
 
 
 def same_boot_reopen(binary):
@@ -285,6 +315,7 @@ def main():
     stylesheet_reads(binary)
     opening_reads(binary)
     look_ahead_stall(binary)
+    look_ahead_damage(binary)
     same_boot_reopen(binary)
     if negative_controls(__file__):
         control([('reader_pages.rs', INVALIDATE, 'self.0.invalidate_index(digest)')], stalled_reads, PRESERVED)
@@ -293,9 +324,14 @@ def main():
 
         port = 'native-storage/src/port.rs'
         scope = 'native-storage/src/chapter_cache_read_scope.rs'
-        control([], look_ahead_stall, 'look-ahead expiry closed the reader',
-                dependencies=[(port, '&& !(self.producer.is_none() && self.port.state.index_read == IndexRead::Reading)',
-                               '&& self.port.state.index_read != IndexRead::Reading')])
+        cache = 'native-storage/src/chapter_cache.rs'
+        control([], look_ahead_stall, LOOK_AHEAD_CLOSED,
+                dependencies=[(cache, 'if !self.envelope_route(&mut route, true) {\n            return false;',
+                               'if !self.envelope_route(&mut route, true) {\n            return self.invalid_payload();'),
+                              (cache, 'self.file.settle(timely && fresh)', 'timely && fresh')])
+        control([], look_ahead_damage, LOOK_AHEAD_DAMAGE,
+                dependencies=[(cache, 'if u32::from_le_bytes(entry) != checked_block {\n                return self.invalid_payload();',
+                               'if u32::from_le_bytes(entry) != checked_block {\n                return false;')])
         control([], same_boot_reopen, 'same-boot open did not reuse the index',
                 dependencies=[(scope, 'if !opening && self.file.port.state.index_read == IndexRead::Unavailable',
                                'if self.file.port.state.index_read == IndexRead::Unavailable')])
