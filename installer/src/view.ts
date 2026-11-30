@@ -300,19 +300,34 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer): HTMLElem
   }
 }
 
-export function render(root: HTMLElement, screen: Screen, actions: Actions, newt: NewtOffer): void {
+export function render(root: HTMLElement, screen: Screen, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
   root.replaceChildren(
     h('header', { class: 'brand' }, h('img', { class: 'mark', src: wordmark, alt: 'Newt', width: '628', height: '210' }), h('span', { class: 'for' }, 'for Xteink X3')),
     screenPage(screen, actions, newt),
     h(
       'footer',
       {},
-      'Books and settings are never erased. This page runs only in your browser. ',
+      'Books and settings are never erased. Installation runs in your browser. ',
       link('Install guide', GUIDE_URL),
       ' · ',
       link('Newt on GitHub', REPO_URL),
       ' · ',
       h('a', { href: 'NOTICES.txt' }, 'Notices'),
+      optOutHref
+        ? h(
+            'p',
+            {},
+            'This page counts visits, whether your browser can install, and whether your browser says you came from readnewt.com. ',
+            'It counts X3 connection and install attempts and their results, including whether Newt was already installed or a restart could not be sent. ',
+            'It reports whether you chose Newt or another firmware and the version if you chose this page’s Newt file. ',
+            'It reports what was running on your X3 (Newt, CrossPoint, CrossInk or unknown) and its version if recognized and in the expected format. ',
+            'An install counts once the file is written, checked and set to start. Links with ?internal mark test traffic. ',
+            'Your browser sends these counts to readnewt.com, hosted by Cloudflare. ',
+            'The counts include no identifiers, and no IP address is stored with them. ',
+            'Global Privacy Control and Do Not Track turn off counting. ',
+            h('a', { href: optOutHref }, 'Open this page without counting.'),
+          )
+        : h('p', {}, 'This page sends no install counts.'),
     ),
   );
 }
