@@ -199,8 +199,10 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 && matches!(action, Action::Previous | Action::Next);
             let updated = ui.app.about == app::AboutView::Updated;
             let dispatched = ui.dispatch(home, reader, logical, action, events)?;
-            // The Updated page follows a whole install, so its Home starts from a clear.
-            if updated && ui.app.screen == Screen::Home { ui.ui_refresh.owe_full(); }
+            // The Updated page follows a whole install, so its Home starts from a clear. Later
+            // presses wait for that paint: one could otherwise spend the clear elsewhere.
+            let left_updated = updated && ui.app.screen == Screen::Home;
+            if left_updated { ui.ui_refresh.owe_full(); }
             let work_changed = match dispatched.work {
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),
@@ -212,7 +214,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             if !cancellation {
                 reader.consumed_input(physical, button, action, before.2, before.0, ui.app.screen, before.1);
             }
-            if ui.app.screen == Screen::Sleeping { break; }
+            if left_updated || ui.app.screen == Screen::Sleeping { break; }
         }
         if home_painted { ui.home_unseen = false; }
         let dropped = events.control.take_dropped();
