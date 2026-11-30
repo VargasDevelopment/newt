@@ -128,6 +128,9 @@ impl Runtime {
                     let Some(context) = context.as_mut() else {
                         let Ok(filename) = CStr::from_bytes_until_nul(&selection.identity().filename) else { return Err(Error::Io); };
                         let Ok(filename) = filename.to_str() else { return Err(Error::Io); };
+                        if !strict_exit_matches(&mut source_native, selection, cancel, &yield_now) {
+                            return Err(Error::Io);
+                        }
                         let mut key = [0; 64];
                         let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
                         let Some(key) = reader_book::route_key(filename, &mut hash, &mut key) else { return Err(Error::Io); };
@@ -208,4 +211,33 @@ pub(super) fn outcome(value: reader_book::checkpoint::Outcome) -> SaveOutcome {
         reader_book::checkpoint::Outcome::Verified => SaveOutcome::Verified,
         reader_book::checkpoint::Outcome::Unconfirmed => SaveOutcome::Unconfirmed,
     }
+}
+
+// Opening the current path catches a replacement that the old FD cannot see.
+#[inline(never)]
+fn strict_exit_matches(
+    native: &mut newt_native_io::OsNative<'_>,
+    selection: &newt_core::selection_authority::SelectionAuthority,
+    budget: &ExitBudget,
+    yield_now: &dyn Fn(),
+) -> bool {
+    use newt_native_storage::{sd_source::SdSourceState, source_file::FileBookSource};
+
+    let mut path = [0; b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES];
+    if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"),
+        Some(&selection.identity().filename), Some(&mut path)) { return false; }
+    let Some(path) = CStr::from_bytes_until_nul(&path).ok().and_then(|path| path.to_str().ok())
+        else { return false; };
+    let mut state = SdSourceState::new();
+    let mut file = state.lend(native);
+    if budget.expired() || !file.open(path) { return false; }
+    let mut source = FileBookSource::new(Some(budget));
+    let mut digest = [0; 32];
+    // SAFETY: this runs on the UI task under the live Home SDK, and the
+    // cadence callback only yields time without reentering the source.
+    let matches = source.bind(&mut file)
+        && unsafe { crate::reader_hash::hash_source(&mut source, &mut digest, &mut || yield_now(), None) }
+        && digest == *selection.digest();
+    source.release();
+    file.release_checked() && matches && !budget.expired()
 }

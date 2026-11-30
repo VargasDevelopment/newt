@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """A stalled reader exit leaves the shown page pending for Read (#236)."""
+from io import BytesIO
 from pathlib import Path
+import shutil
 import sys
 import tempfile
+import zipfile
 
 from preview_reader_cancel_test import (
     ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, HOME, NO_SESSION, POWER, RIGHT,
-    TO_CHAPTER_END, check, diag_of, jump_setup, read_problem, reopened, run, rust_preview, screen_of, seed,
+    TO_CHAPTER_END, check, diag_of, jump_setup, page_turn_fixtures, preview_driver, read_problem,
+    reopened, run, rust_preview, screen_of, seed,
 )
 from gate_tier import negative_controls
 
@@ -58,6 +62,43 @@ def stalled_strict_power(binary):
             return f'Power lost the pending page on warm wake and opened {problem}'
 
 
+def replaced_strict_back(binary):
+    """A same-size replacement must not get progress from the still-open descriptor."""
+    with tempfile.TemporaryDirectory(prefix='newt-exit-replacement-') as td:
+        d = Path(td)
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
+        path = 'Newt/Books/book.epub'
+        book = d / 'card' / path
+        book.parent.mkdir(parents=True, exist_ok=True)
+        contents = BytesIO(page_turn_fixtures.build_book('l'))
+        with zipfile.ZipFile(contents, 'a') as archive:
+            archive.comment = b'first'
+        original = contents.getvalue()
+        replacement = original[:-5] + b'other'
+        book.write_bytes(original)
+        run(binary, d, (CONFIRM, CONFIRM, BACK), from_seed=False)
+        shutil.copytree(d / 'card', d / 'seed-card')
+        record, = (d / 'card/Newt/State').glob('nb*.nrs')
+        saved = record.read_bytes()
+        keys = TO_CHAPTER_END + (BACK,)
+        clean = run(binary, d, keys)
+        assert screen_of(clean) == HOME and record.read_bytes() != saved, clean
+
+        source = d / 'replacement.epub'
+        source.write_bytes(replacement)
+        log = run(binary, d, keys, {'card.replace': f'/newt-sd/{path}', 'card.replace.press': str(len(keys))})
+        assert book.read_bytes() == replacement
+        if screen_of(log) != HOME:
+            return f'replacing the book left screen {screen_of(log)}'
+        if record.read_bytes() != saved:
+            return 'Back wrote the original book’s page after the book was replaced'
+
+
+BYPASS_IDENTITY = (
+    'reader_image_exit.rs',
+    'if !strict_exit_matches(&mut source_native, selection, cancel, &yield_now) {',
+    'if false && !strict_exit_matches(&mut source_native, selection, cancel, &yield_now) {',
+)
 NO_DEADLINE = (
     'reader_image_exit.rs',
     'millis().wrapping_sub(self.started) >= self.limit',
@@ -73,7 +114,9 @@ DROP_TIMED_OUT_PAGE = (
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     check(stalled_receipt, binary)
-    check(stalled_strict_power, rust_preview.control([NO_SESSION], optimize=False))
+    strict = rust_preview.control([NO_SESSION], optimize=False)
+    check(stalled_strict_power, strict)
+    check(replaced_strict_back, strict)
 
     if not negative_controls(__file__):
         return
@@ -81,6 +124,7 @@ def main():
         (stalled_receipt, [NO_DEADLINE], 'stalled receipt reads'),
         (stalled_strict_power, [NO_SESSION, NO_DEADLINE], 'without reporting the unconfirmed page'),
         (stalled_receipt, [DROP_TIMED_OUT_PAGE], 'lost the pending page'),
+        (replaced_strict_back, [NO_SESSION, BYPASS_IDENTITY], 'after the book was replaced'),
     ):
         problem = case(rust_preview.control(edits, optimize=False))
         if not problem or expected not in problem:
