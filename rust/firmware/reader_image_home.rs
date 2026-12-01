@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! The derived title and position used by Home and the sleep screen.
+use super::{Runtime, session::Session};
 use crate::app_image::Home;
 use newt_core::{progress::Locator, save_notice::ReadingSaveNotice,
     selection_authority::{SelectionAuthority, flag}};
 use newt_device_ui::HomeData;
 use newt_native_storage::Native;
+use crate::home_startup::CardPort;
 
 pub(super) struct Projection {
     title: &'static mut [u8; 256],
@@ -25,16 +27,21 @@ impl Projection {
     }
 
     #[inline(never)]
-    pub(super) fn resolve(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority) {
+    pub(super) fn resolve(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority,
+        session: Option<&mut Session>,
+    ) {
         let Some((book, at, present)) = self.pending else { return; };
         if !selection.active() || selection.book_id() != book
             || selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
         let Some(filename) = newt_core::library_name::name_bytes(&selection.identity().filename)
             .and_then(|name| core::str::from_utf8(name).ok()) else { return; };
         let Self { title, data, pending } = self;
-        let _ = home.with_storage_io(|_, io| {
+        let _ = home.with_storage_io(|home, io| {
             // A card that is out answers nothing: the lookup stays owed.
             if io.port().stat("/newt-sd/Newt", false).is_err() { return; }
+            // A failed open can leave the card's three open files taken.
+            if let Some(session) = session
+                && session.release_pages(&mut home.card.port(io), &super::boot::NoCancel, super::millis) != Ok(true) { return; }
             *pending = None;
             let _ = super::checkpoint::with_ownerless_pages(io, filename,
                 |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, title, data));
@@ -87,14 +94,20 @@ impl Projection {
     }
 
     pub(super) fn live_page(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority,
-        label: &[u8],
+        session: Option<&mut Session>, label: &[u8],
     ) -> (&mut [u8; 256], &mut HomeData<'static>) {
         // A page with no usable label keeps the saved Home chapter as before.
-        if !self.data.set_chapter(Some(label)) { self.resolve(home, selection); }
+        if !self.data.set_chapter(Some(label)) { self.resolve(home, selection, session); }
         self.replace()
     }
 
     pub(super) fn title_to_publish(&self) -> Option<&[u8; 256]> {
         (self.title[0] != 0).then_some(self.title)
+    }
+}
+
+impl Runtime {
+    pub(super) fn resolve_home(&mut self, home: &mut Home<'_>) {
+        self.projection.resolve(home, &self.selection, self.session.as_deref_mut());
     }
 }

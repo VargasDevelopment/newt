@@ -2,7 +2,7 @@
 //! Actual automatic Home/shelf cover producer, joined to the single idle owner.
 use super::{Runtime,millis,cover_idle::{CoverIdleState,CoverResume,CoverResult,Step,shelf_view},
     cover_resume::CoverResumeOwner};
-use crate::{app_image::{Home,Application,Events,Reader},home_startup::CardPort};
+use crate::{app_image::{Home,Application,Events},home_startup::CardPort};
 use core::ffi::CStr;
 use newt_core::{app::Screen,frame::Frame,reader_scheduler::YieldCadence};
 use newt_input_policy::native::UiQueue;
@@ -98,7 +98,7 @@ impl Runtime{
         }
         let mut home_eligible=false;
         if screen==Screen::Home&&ui.home_cover.held().is_none(){
-            let view = self.home_view(home);
+            let view = self.home_facts();
             home_eligible = view.cover_eligible && view.identity.is_some_and(|i| i.valid());
         }
         let shelf=screen==Screen::Library&&!ui.library.no_card&&!ui.library.loading

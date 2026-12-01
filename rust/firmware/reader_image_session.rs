@@ -81,6 +81,15 @@ impl Session {
         }
     }
 
+    /// Frees the third of the card's three open files, for one record at a time.
+    #[inline(never)]
+    pub(super) fn release_pages<N: Native>(&mut self, native: &mut N,
+        cancel: &dyn Authority, now: fn() -> u32,
+    ) -> Result<bool, LoanError> {
+        let route = self.route.lend(cancel, now);
+        Ok(ChapterCacheStorage::lend(&mut self.pages, native, &route)?.access().release_for_state())
+    }
+
     /// Home's cover job needs two of the card's three open files while the
     /// selected source stays open (#182), so close Pages and the receipt.
     /// The next open or reader operation reloads both. Ok(false) is a failed
@@ -90,8 +99,8 @@ impl Session {
     pub(super) fn release_for_cover<N: Native>(&mut self, native: &mut N,
         cancel: &dyn Authority, now: fn() -> u32,
     ) -> Result<bool, LoanError> {
+        let pages = self.release_pages(native, cancel, now)?;
         let route = self.route.lend(cancel, now);
-        let pages = ChapterCacheStorage::lend(&mut self.pages, native, &route)?.access().release_for_state();
         let receipt = self.receipt.close(native, &route)?.clean;
         self.release_failed |= !(pages && receipt);
         Ok(pages && receipt)

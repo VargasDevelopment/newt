@@ -193,9 +193,7 @@ impl Runtime {
         self.open_selected_image(home, ui, logical, events, false);
         // A failed resume pays Home's lookup here, not behind the next press.
         // A paused one does not: it reopens, or sleeps and looks up then.
-        if !self.opened() && !matches!(self.memory, ReaderBacking::Interrupted) {
-            self.projection.resolve(home, &self.selection);
-        }
+        if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }
     }
 
     pub(super) fn open_selected_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -491,7 +489,8 @@ impl Runtime {
         let book = memory.view();
         if !book.owner.state.opened() { return; }
         let title = book.reader.selection().title();
-        let (stored_title, data) = self.projection.live_page(home, &self.selection, book.reader.current_section().label);
+        let (stored_title, data) = self.projection.live_page(home, &self.selection,
+            self.session.as_deref_mut(), book.reader.current_section().label);
         if self.selection.flags() & flag::TITLE_DEFERRED == 0 {
             stored_title.fill(0);
             let n = title.len().min(stored_title.len() - 1);

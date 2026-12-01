@@ -61,6 +61,7 @@ void fixture_unexpected(const char *name) {
 /* ---- the script ---- */
 static uint8_t script[1024];
 static size_t script_count, script_next;
+static int card_out, card_returned;
 static int script_loaded, producer_active;
 static FILE *serial_log;
 enum work_operation { CARD_OPEN, CARD_READ, CARD_WRITE, CARD_SYNC, PANEL_REFRESH, WORK_OPERATIONS };
@@ -397,9 +398,11 @@ void nb_delay_ms(uint32_t ms) {
         }
         if (!task_started || task_suspended) { fputs("no input task for a scripted press\n", stderr); preview_finish(72, "no-input"); }
         settled = 0;
-        if ((long)script_next == preview_conf_long("card.return.press", -1)
-            && (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0))
-            fixture_unexpected("card return");
+        if (card_out && (long)script_next == preview_conf_long("card.return.press", -1)) {
+            card_out = 0, card_returned = 1;
+            if (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0)
+                fixture_unexpected("card return");
+        }
         press(script[script_next++]);
         /* A queued press joins this one before the UI runs, so one input drain
          * sees both, as when a reader presses faster than the panel redraws. */
@@ -727,7 +730,7 @@ int preview_io_fault(const char *operation, int32_t fd) {
     if (fd >= 0 && fd < 256 && (writing || strcmp(operation, "card-read") == 0)) {
         const char *remove = preview_conf(writing ? "card.remove.write" : "card.remove.read");
         const long after = preview_conf_long("card.remove.after_press", 0);
-        if (remove && *remove && strstr(descriptors[fd], remove) && (long)script_next >= after
+        if (remove && *remove && !card_returned && strstr(descriptors[fd], remove) && (long)script_next >= after
             && rename(preview_path("card"), preview_path("removed-card")) == 0) {
             trace_card("removed", descriptors[fd]);
             /* "card.return.press=N" puts the card back just before press N.
@@ -735,6 +738,7 @@ int preview_io_fault(const char *operation, int32_t fd) {
             if (preview_conf_long("card.return.press", -1) >= 0) {
                 FILE *slot = fopen(preview_path("card"), "w");
                 if (slot) fclose(slot);
+                card_out = 1;
             }
             return 1;
         }

@@ -32,11 +32,7 @@ impl Runtime {
         home.with_storage_io(|home, io| {
             let mut native = home.card.port(io);
             if let Some(session) = self.session.as_mut() {
-                let session = &mut **session;
-                let route = session.route.lend(&NoCancel, millis);
-                let mut pages = newt_native_storage::chapter_cache::ChapterCacheStorage::lend(
-                    &mut session.pages, &mut native, &route).map_err(|_| Error::Io)?;
-                pages.access().release_for_state();
+                session.release_pages(&mut native, &NoCancel, millis).map_err(|_| Error::Io)?;
             }
             let mut medium = MountedStateMedium::<OsNative<'_>>::new(io, None);
             let mut store = ReadingStateRouter::new(NvsBlobBackend::new(&mut home.nvs),
@@ -225,7 +221,7 @@ impl Runtime {
         };
         let reopen = (report.restored || durable) && ui.app.screen == Screen::EpubReading;
         if reopen { self.wake.attempt = Attempt::Pending; }
-        else { self.projection.resolve(home, &self.selection); }
+        else { self.resolve_home(home); }
         // W1 consumes BOTH native magics once after this method returns.
         reopen
     }

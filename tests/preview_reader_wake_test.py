@@ -257,10 +257,52 @@ def card_returns_after_wake_open(binary):
         keys = (BACK, RIGHT, LEFT)
         preview_driver.write_conf(kept, {'open.eio': '/Books/'})
         expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
-        preview_driver.write_conf(pulled, {'card.remove.read': '/Books/', 'card.return.press': '1'})
+        preview_driver.write_conf(pulled, {'card.remove.read': '/Books/', 'card.return.press': '1',
+                                           'card.trace': '/newt-sd'})
         frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
+        assert 'removed /newt-sd/Newt/Books/' in (pulled / 'card-trace.txt').read_text()
         if frames[-1] != expected[-1]:
             return 'a card pulled during the wake and put back leaves Home without its book details'
+
+
+def late_failed_open_keeps_home(binary):
+    """An open that fails after its records are open leaves all the card's open
+    files taken; Home still shows what a start on Home shows. It looks it up
+    before any press."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-late-') as scratch:
+        root = Path(scratch)
+        wake, home = root / 'wake', root / 'home'
+        wake.mkdir()
+        projection_seed(binary, wake)
+        progress, = (wake / 'card/Newt/State').glob('nb*.nrs')
+        data, slot = durable_slot(progress, b'NWTR')
+        struct.pack_into('<I', data, slot + 40, 99)  # no such chapter
+        struct.pack_into('<I', data, slot + 68, binascii.crc32(data[slot + 20:slot + 68]))
+        write_slot(progress, data, slot)
+        intent_path = wake / 'card/Newt/State/newt-resume.nrs'
+        intent, destination = durable_slot(intent_path, b'NWBR')
+        struct.pack_into('<I', intent, destination + 40, u32(data, slot + 68))
+        fnv = 2166136261
+        for byte in intent[destination + 20:destination + 48]:
+            fnv = ((fnv ^ byte) * 16777619) & 0xffffffff
+        struct.pack_into('<I', intent, destination + 48, fnv)
+        write_slot(intent_path, intent, destination)
+        (wake / 'retained.bin').unlink(missing_ok=True)
+        shutil.copytree(wake, home)
+        (home / 'card/Newt/State/newt-resume.nrs').unlink()
+        started, _ = rust_preview.run(binary, home, (RIGHT, LEFT))
+        preview_driver.write_conf(wake, {'card.trace': '/newt-sd/Newt'})
+        _, log = rust_preview.run(binary, wake, (), boot_kind='power-on')
+        diag = diag_fields(log)
+        if diag.get('restored') != '1' or diag.get('reader_open') != '0':
+            return f'fixture did not fail the restored open ({diag})'
+        trace = (wake / 'card-trace.txt').read_text()
+        if 'open /newt-sd/Newt/Cache/Meta/' not in trace:
+            return 'a failed wake leaves the lookup for the next press'
+        (wake / 'retained.bin').unlink(missing_ok=True)
+        woken, _ = rust_preview.run(binary, wake, (BACK, RIGHT, LEFT), boot_kind='power-on')
+        if woken[-1] != started[-1]:
+            return 'a late failed open changes Home'
 
 
 def u32(data, offset):
@@ -825,14 +867,12 @@ CASES = [
     (cold_resume_skips_home_records, [
         ('reader_image_boot.rs',
          '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
-         '        else { self.projection.resolve(home, &self.selection); }',
+         '        else { self.resolve_home(home); }',
          '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
-         '        self.projection.resolve(home, &self.selection);')]),
+         '        self.resolve_home(home);')]),
     (deferred_home_records_on_fallback, [
-        ('reader_image_app.rs',
-         '        self.projection.resolve(home, &self.selection);\n        let data',
-         '        let _ = home;\n        let data'),
-        ('reader_image_paint.rs', '        self.projection.resolve(home, &self.selection);\n', '')]),
+        ('reader_image_app.rs', '        self.resolve_home(home);\n', '        let _ = home;\n'),
+        ('reader_image_paint.rs', '        self.resolve_home(home);\n', '')]),
     (turned_page_home_matches_unslept, [
         ('reader_image_home.rs',
          '        self.pending = None;\n        (self.title, self.data)',
@@ -846,6 +886,14 @@ CASES = [
         ('reader_image_home.rs',
          '            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }\n',
          '')]),
+    (late_failed_open_keeps_home, [
+        ('reader_image_home.rs',
+         '            if let Some(session) = session\n'
+         '                && session.release_pages(&mut home.card.port(io), &super::boot::NoCancel, super::millis) '
+         '!= Ok(true) { return; }\n',
+         '            let _ = (session, home);\n'),
+        ('reader_image_open.rs',
+         '        if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }\n', '')]),
     (home_from_pre_picture_metadata, [
         ('reader_image_boot.rs',
          '    for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {',

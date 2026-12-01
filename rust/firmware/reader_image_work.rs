@@ -311,7 +311,7 @@ impl Runtime {
                 .unwrap_or(Load::Failed);
             self.saves.set_progress_unavailable(!self.progress_ready);
             self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));
-            self.projection.resolve(home, &self.selection);
+            self.resolve_home(home);
         } else {
             #[cfg(feature = "embedded-sample")]
             self.load_sample_home(home);

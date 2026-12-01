@@ -88,7 +88,7 @@ impl Runtime {
     ) -> Result<bool, Error> {
         let extras = self.sleep_extras_image(home, ui);
         // Before the panel starts: the lookup reads the card.
-        self.projection.resolve(home, &self.selection);
+        self.resolve_home(home);
         let started = display::refresh_start(&mut home.bus.board);
         let mut gray = false;
         if home.bus.board.gray_encoding(GrayMode::Direct)? == GrayEncoding::AbsolutePlanes

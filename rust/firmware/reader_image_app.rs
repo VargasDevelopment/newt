@@ -56,24 +56,8 @@ impl Reader for Runtime {
     }
 
     fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_> {
-        self.projection.status(&self.selection, &self.saves, self.progress_ready());
-        let verified = self.selection.selection_verified(&mut || match self.session.as_ref() {
-            // Frozen sourceVerified() explicitly accepts the absent session;
-            // an existing session must attest its actual bound source.
-            None => true,
-            Some(session) => session.verification.state() == Verification::Verified
-                && self.source.as_ref().is_some_and(|source| source.bound()),
-        });
-        let cover_generation = self.cover_generation();
-        self.projection.resolve(home, &self.selection);
-        let data = self.projection.view(&self.selection, false);
-        HomeView {
-            cover_eligible: self.selection.active() && verified
-                && data.flags & newt_stage_home::CARD_FLAGS == 0,
-            data,
-            identity: self.selection.active().then(|| self.selection.identity()),
-            cover_generation,
-        }
+        self.resolve_home(home);
+        self.home_facts()
     }
 
     fn facts(&self) -> ReaderFacts {
@@ -201,6 +185,27 @@ impl Reader for Runtime {
 }
 
 impl Runtime {
+    /// Home's view without its owed lookup: the idle cover job asks on every pass.
+    pub(super) fn home_facts(&mut self) -> HomeView<'_> {
+        self.projection.status(&self.selection, &self.saves, self.progress_ready());
+        let verified = self.selection.selection_verified(&mut || match self.session.as_ref() {
+            // Frozen sourceVerified() explicitly accepts the absent session;
+            // an existing session must attest its actual bound source.
+            None => true,
+            Some(session) => session.verification.state() == Verification::Verified
+                && self.source.as_ref().is_some_and(|source| source.bound()),
+        });
+        let cover_generation = self.cover_generation();
+        let data = self.projection.view(&self.selection, false);
+        HomeView {
+            cover_eligible: self.selection.active() && verified
+                && data.flags & newt_stage_home::CARD_FLAGS == 0,
+            data,
+            identity: self.selection.active().then(|| self.selection.identity()),
+            cover_generation,
+        }
+    }
+
     /// All actual working-frame call sites share one notification boundary.
     pub(super) fn acknowledge_work_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, work: newt_reader_ui::SlowWork,
