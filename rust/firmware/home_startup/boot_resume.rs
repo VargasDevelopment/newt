@@ -72,10 +72,12 @@ impl Target {
     pub fn committed_book(&self) -> u64 {
         if self.loaded == Load::Loaded(()) { self.intent.book } else { 0 }
     }
+    pub fn committed_checkpoint(&self) -> Option<u32> {
+        (self.committed_book() != 0).then_some(self.intent.checkpoint)
+    }
 
     /// Resolve the acknowledged peer even when the newest progress has the
-    /// same CRC. The callback is the real selection.loadCheckpoint operation,
-    /// on this same backend, and must retain its schema/extent validation.
+    /// same CRC. The callback supplies the peer from a strict progress check.
     #[inline(never)]
     pub fn load_committed<B: Backend>(
         &mut self,

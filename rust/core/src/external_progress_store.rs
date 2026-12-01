@@ -85,16 +85,22 @@ impl<'a, B: Backend> ExternalProgressStore<'a, B> {
         }
     }
     pub fn load(&mut self, out: &mut Progress) -> Load<()> {
+        self.load_with_peer(out, None)
+    }
+    pub fn load_with_peer(&mut self, out: &mut Progress, peer: Option<(u32, &mut Option<Progress>)>) -> Load<()> {
         if !self.supported() {
             return Load::Failed;
         }
         let namespace = self.namespace;
         let mut checked = Checked::new(self, None);
-        let result = ProgressStore::in_namespace(
+        let mut slots = ProgressStore::in_namespace(
             &mut checked,
             core::str::from_utf8(&namespace).expect("hex"),
-        )
-        .load();
+        );
+        let result = match peer {
+            Some((checkpoint, peer)) => slots.load_peers(checkpoint, peer),
+            None => slots.load(),
+        };
         match result {
             Load::Loaded(value) => {
                 *out = value;

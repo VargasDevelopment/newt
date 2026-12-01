@@ -299,9 +299,11 @@ impl Runtime {
     }
 
     /// The caller supplies Home's actual durable router after RTC arbitration.
-    pub fn load_progress<B: StatsBackend>(&mut self, store: &mut B, trace: crate::reader_action::Trace<'_>) -> Load<()> {
+    pub fn load_progress<B: StatsBackend>(&mut self, store: &mut B, trace: crate::reader_action::Trace<'_>,
+        peer: Option<(u32, &mut Option<Progress>)>,
+    ) -> Load<()> {
         let _action = trace.scope(crate::reader_action::ActionStage::ProgressLoad);
-        let loaded = self.selection.load_progress(store, &mut self.saved);
+        let loaded = self.selection.load_progress_with_peer(store, &mut self.saved, peer);
         self.progress_ready = matches!(loaded, Load::Loaded(()) | Load::Empty);
         self.projection.set_reading_available(self.progress_ready);
         // Frozen loadReaderProgress: each load, boot's too, sets the notice.

@@ -29,6 +29,7 @@ sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
+from page_turn_fixtures import _build_epub, _chapter_xhtml  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, POWER, WAIT_MINUTE = 0, 1, 2, 3, 6, 7
 # From Home: Library, open its first SD book, sleep.
@@ -126,6 +127,69 @@ def projection_seed(binary, directory):
     preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
     rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
     preview_driver.fresh(directory)
+
+
+def counted_picture_seed(binary, directory, chapters):
+    options = preview_driver.parse(['--library-fixture', 'healthy', '--telemetry', 'sample'])
+    preview_driver.world(binary, directory, options)
+    books = directory / 'card/Newt/Books'
+    for path in books.glob('*.epub'):
+        path.unlink()
+    sections = [(f'c{i}.xhtml', f'Chapter {i + 1}',
+                 _chapter_xhtml(f'Chapter {i + 1}', i, 8, seed=106)) for i in range(chapters)]
+    (books / 'Probe.epub').write_bytes(_build_epub('wake-probe', 'Generated wake probe', sections))
+    rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, WAIT_MINUTE, POWER))
+    preview_driver.fresh(directory)
+    # Seed bound complete counts so an eager Home lookup actually walks them.
+    semantic, = (directory / 'card/Newt/Cache/Meta').glob('*-00000002.ntsm')
+    payload = bytearray(semantic.read_bytes()[:328])
+    assert payload[:8] == b'NTSM0001'
+    struct.pack_into('<I', payload, 12, chapters)
+    payload.extend(struct.pack('<I', 3000) * chapters)
+    semantic.write_bytes(payload + struct.pack('<II4s', binascii.crc32(payload), len(payload), b'NTCC'))
+
+
+def cold_resume_has_one_progress_scan(binary):
+    observed = []
+    for chapters in (2, 64):
+        with tempfile.TemporaryDirectory(prefix='newt-wake-count-', dir=ROOT / '.build') as scratch:
+            directory = Path(scratch)
+            counted_picture_seed(binary, directory, chapters)
+            (directory / 'retained.bin').unlink(missing_ok=True)
+            preview_driver.write_conf(directory, {'card.trace': '/newt-sd/Newt',
+                                                   'card.trace.reads': '1', 'card.trace.paint': '1'})
+            _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+            trace = (directory / 'card-trace.txt').read_text().splitlines()
+        if SHOWN not in log or diag_fields(log).get('reader_open') != '1':
+            return f'{chapters}-chapter fixture did not resume a picture and open the reader'
+        reads = [line for line in trace[:trace.index('paint /newt-sd/Newt')] if line.startswith('read ')]
+        progress = [line for line in reads if line.startswith('read /newt-sd/Newt/State/nb')]
+        # The boot peer snapshot and the existing live progress recheck
+        # each read nine chunks. The other 45 are shared by both fixtures.
+        if len(progress) > 18 or len(reads) > 63:
+            return f'{chapters}-chapter wake read {len(progress)} progress chunks and {len(reads)} total before its picture'
+        observed.append(len(reads))
+    if observed[1] > observed[0]:
+        return f'before-picture host reads grew with chapter count ({observed})'
+
+
+def cold_resume_refuses_unknown_peer_schema(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-wake-peer-', dir=ROOT / '.build') as scratch:
+        directory = Path(scratch)
+        projection_seed(binary, directory)
+        (directory / 'retained.bin').unlink(missing_ok=True)
+        progress, = (directory / 'card/Newt/State').glob('nb*.nrs')
+        raw, newest = durable_slot(progress, b'NWTR')
+        older = next(at for at in range(512, len(raw), 512)
+                     if at != newest and raw[at:at + 4] == b'NRSK'
+                     and raw[at + 20:at + 24] == b'NWTR'
+                     and raw[at + 4:at + 12] != raw[newest + 4:newest + 12])
+        struct.pack_into('<I', raw, older + 24, 2)
+        write_slot(progress, raw, older)
+        _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+    diag = diag_fields(log)
+    if diag.get('restored') != '0' or diag.get('reader_open') != '0' or diag.get('progress_ready') != '1':
+        return f'cold boot accepted an unknown checkpoint peer or discarded valid progress ({diag})'
 
 
 def cold_resume_skips_home_records(binary):
@@ -900,6 +964,15 @@ CASES = [
          '        if !events.control.cancelled() || events.control.timed_out() { return false; }',
          '        if !events.control.cancelled() { return false; }')]),
     (read_after_cancel, []),
+    (cold_resume_has_one_progress_scan, [
+        ('reader_image_boot.rs',
+         '                            |_, saved, _| {\n'
+         '                                let Some(peer) = peer else { return Load::Empty; };\n'
+         '                                *saved = peer;\n'
+         '                                Load::Loaded(())\n'
+         '                            }',
+         '                            |store, saved, at| selection.load_checkpoint(store, saved, at)')]),
+    (cold_resume_refuses_unknown_peer_schema, []),
     (cold_resume_skips_home_records, [
         ('reader_image_boot.rs',
          '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
@@ -1012,6 +1085,11 @@ def main():
             if edit not in built:
                 built[edit] = rust_preview.control([edit], optimize=False)
             assert case(built[edit]) is not None, f'{case.__name__}: passes with {edit[0]} changed'
+    unchecked_peer = rust_preview.control([], optimize=False, dependencies=[
+        ('core/src/progress_store.rs',
+         'let acknowledged = if self.slots.unknown_schema { Load::Failed } else {',
+         'let acknowledged = if false { Load::Failed } else {')])
+    assert cold_resume_refuses_unknown_peer_schema(unchecked_peer) is not None
     print(f'PASS: {len(CASES)} wake and cold-start flows run the firmware; each control fails')
 
 

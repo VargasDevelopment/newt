@@ -17,6 +17,7 @@ struct Slots {
     bytes: [[u8; BYTES]; 2],
     sizes: [usize; 2],
     snapshot: Option<[BlobRead; 2]>,
+    unknown_schema: bool,
 }
 
 impl Default for Slots {
@@ -25,6 +26,7 @@ impl Default for Slots {
             bytes: [[0; BYTES]; 2],
             sizes: [0; 2],
             snapshot: None,
+            unknown_schema: false,
         }
     }
 }
@@ -33,6 +35,7 @@ impl Slots {
     fn read<B: Backend>(&mut self, backend: &mut B, strict: bool) -> Option<bool> {
         let snapshot = self.snapshot.take();
         let mut present = false;
+        self.unknown_schema = false;
         for (index, key) in SLOT_KEYS.iter().enumerate() {
             self.sizes[index] = 0;
             match snapshot.map_or_else(
@@ -46,14 +49,14 @@ impl Slots {
                     if observed == BYTES {
                         self.sizes[index] = BYTES;
                     }
-                    if strict
-                        && (observed < 8
+                    if observed < 8
                             || observed > BYTES
                             || &self.bytes[index][..4] != b"NWTR"
                             || get32(&self.bytes[index], 4) != 1
-                            || (observed >= 48 && get32(&self.bytes[index], 44) != 0))
+                            || (observed >= 48 && get32(&self.bytes[index], 44) != 0)
                     {
-                        return None;
+                        if strict { return None; }
+                        self.unknown_schema = true;
                     }
                 }
             }
@@ -129,50 +132,53 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
     }
 
     pub fn load(&mut self) -> Load<Progress> {
-        match self.begin(true) {
-            StorageOpen::Missing => return Load::Empty,
-            StorageOpen::Opened => {}
-            _ => return Load::Failed,
-        }
-        let transaction = Transaction(self.backend);
-        let Some(present) = self.slots.read(transaction.0, false) else {
-            return Load::Failed;
-        };
-        match self.slots.select() {
-            Selection::Ambiguous => Load::Ambiguous,
-            Selection::First(value) | Selection::Second(value) => Load::Loaded(value),
-            Selection::None => {
-                if present {
-                    Load::Failed
-                } else {
-                    Load::Empty
-                }
-            }
-        }
+        self.load_snapshot(None, None)
     }
 
     pub fn load_checkpoint(&mut self, checkpoint: u32) -> Load<Progress> {
+        self.load_snapshot(Some(checkpoint), None)
+    }
+
+    /// Boot needs the tolerant latest position and the strict acknowledged
+    /// peer from the same checked transaction. A refused peer cannot replace
+    /// the latest position.
+    pub fn load_peers(&mut self, checkpoint: u32, peer: &mut Option<Progress>) -> Load<Progress> {
+        self.load_snapshot(Some(checkpoint), Some(peer))
+    }
+
+    #[inline(never)]
+    fn load_snapshot(&mut self, checkpoint: Option<u32>, mut peer: Option<&mut Option<Progress>>) -> Load<Progress> {
+        if let Some(out) = peer.as_deref_mut() { *out = None; }
         match self.begin(true) {
             StorageOpen::Missing => return Load::Empty,
             StorageOpen::Opened => {}
             _ => return Load::Failed,
         }
         let transaction = Transaction(self.backend);
-        let Some(present) = self.slots.read(transaction.0, true) else {
+        let strict = checkpoint.is_some() && peer.is_none();
+        let Some(present) = self.slots.read(transaction.0, strict) else {
             return Load::Failed;
         };
-        match self.slots.select() {
+        let value = match self.slots.select() {
             Selection::Ambiguous => return Load::Ambiguous,
             Selection::None => return if present { Load::Failed } else { Load::Empty },
-            _ => {}
-        }
-        match self.slots.checkpoint(checkpoint) {
-            Err(()) => Load::Ambiguous,
-            Ok(None) => Load::Empty,
-            Ok(Some(index)) => {
-                Progress::decode(self.slots.slot(index)).map_or(Load::Failed, Load::Loaded)
+            Selection::First(value) | Selection::Second(value) => value,
+        };
+        if let Some(checkpoint) = checkpoint {
+            let acknowledged = if self.slots.unknown_schema { Load::Failed } else {
+                match self.slots.checkpoint(checkpoint) {
+                    Err(()) => Load::Ambiguous,
+                    Ok(None) => Load::Empty,
+                    Ok(Some(index)) => Progress::decode(self.slots.slot(index)).map_or(Load::Failed, Load::Loaded),
+                }
+            };
+            if let Some(out) = peer {
+                if let Load::Loaded(value) = acknowledged { *out = Some(value); }
+            } else {
+                return acknowledged;
             }
         }
+        Load::Loaded(value)
     }
 
     pub fn load_peer_locators(&mut self, out: &mut PeerLocators) -> Load<()> {

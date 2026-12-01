@@ -121,7 +121,7 @@ impl Runtime {
             });
             if selected { ui.catalog = None; self.index_trim_owed = false; }
             let loaded = selected && self.with_store(home, |this, store| {
-                let loaded = this.load_progress(store, events.action);
+                let loaded = this.load_progress(store, events.action, None);
                 matches!(loaded, Load::Loaded(()) | Load::Empty)
             }).unwrap_or(false);
             self.recovery = None;
@@ -307,7 +307,7 @@ impl Runtime {
         if self.selection.flags() & flag::CARD_MISSING == 0 || self.recovery.is_some()
             || !self.resume_card_image(home) { return; }
         if self.selection.active() || self.selection.selection_blocked() {
-            let loaded = self.with_store(home, |this, store| this.load_progress(store, trace))
+            let loaded = self.with_store(home, |this, store| this.load_progress(store, trace, None))
                 .unwrap_or(Load::Failed);
             self.saves.set_progress_unavailable(!self.progress_ready);
             self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));

@@ -77,7 +77,7 @@ impl Runtime {
                 if !this.selection.check_selection(store, &mut || false, &mut card) {
                     *this.selection.flags_mut() |= flag::CARD_MISSING;
                 }
-                this.load_progress(store, trace)
+                this.load_progress(store, trace, None)
             });
             match restored {
                 Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(())),
@@ -102,7 +102,9 @@ impl Runtime {
                 match selected {
                     Load::Loaded(identity) => {
                         self.restore_boot_identity(&identity);
-                        let loaded = self.load_progress(store, trace);
+                        let mut peer = None;
+                        let loaded = self.load_progress(store, trace,
+                            target.committed_checkpoint().map(|checkpoint| (checkpoint, &mut peer)));
                         self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));
                         let ready = matches!(loaded, Load::Loaded(()) | Load::Empty);
                         let selection = &mut self.selection;
@@ -111,7 +113,11 @@ impl Runtime {
                         let verified = selection.selection_verified(&mut || self.session.is_none());
                         durable = target.load_committed(store, power_on, selection.active(),
                             &mut self.saved, ready, verified,
-                            |store, saved, at| selection.load_checkpoint(store, saved, at)).is_some();
+                            |_, saved, _| {
+                                let Some(peer) = peer else { return Load::Empty; };
+                                *saved = peer;
+                                Load::Loaded(())
+                            }).is_some();
                     }
                     Load::Empty => {}
                     _ => *self.selection.flags_mut() |= flag::UNAVAILABLE,

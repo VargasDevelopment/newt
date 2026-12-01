@@ -5,8 +5,13 @@ use crate::{durable::{Admission, Backend, Commit, Load}, external_progress_store
 
 impl SelectionAuthority {
     pub fn load_progress<B: Backend>(&mut self, backend: &mut B, saved: &mut Progress) -> Load<()> {
+        self.load_progress_with_peer(backend, saved, None)
+    }
+    pub fn load_progress_with_peer<B: Backend>(&mut self, backend: &mut B, saved: &mut Progress,
+        peer: Option<(u32, &mut Option<Progress>)>,
+    ) -> Load<()> {
         let mut store = ExternalProgressStore::new(backend, Some(&self.digest));
-        let result = if self.selection_blocked() { Load::Failed } else { store.load(saved) };
+        let result = if self.selection_blocked() { Load::Failed } else { store.load_with_peer(saved, peer) };
         self.set(flag::SAVED_PRESENT, result == Load::Loaded(()));
         if result == Load::Empty { *saved = Progress { book: store.book_id(), ..Progress::default() }; }
         result

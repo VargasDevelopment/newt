@@ -281,7 +281,7 @@ impl Runtime {
                     return true;
                 }
             }
-            let _ = self.with_store(home, |this, store| this.load_progress(store, events.action));
+            let _ = self.with_store(home, |this, store| this.load_progress(store, events.action, None));
         }
         let mut attempted_policy = self.restore_policy_image();
         let name = self.selection.identity().filename;
