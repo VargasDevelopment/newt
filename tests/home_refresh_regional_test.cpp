@@ -18,7 +18,8 @@ constexpr BinaryGrayRegion kStageRegions[] = {
 [[maybe_unused]] constexpr BinaryGrayRegion kSameStageRegions[] = {
     {568,374,8,108}, {568,210,8,108}, {568,46,8,108}};
 void require(bool okay, const char* message) {
-  if (!okay) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
+  // _Exit skips the leak check, so a failed test always ends with status 1.
+  if (!okay) { std::fprintf(stderr, "FAIL: %s\n", message); std::_Exit(1); }
 }
 void startupReset() {
   FreeInkDisplay ordinary(0, 0, 0, 0, 0, 0);
