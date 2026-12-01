@@ -77,8 +77,9 @@ impl Runtime {
     #[inline(never)]
     pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>) {
         use newt_phased_reader::semantic_metadata::{PositionProjection, ReaderSemanticMetadata};
-        if self.selection.flags() & flag::TITLE_DEFERRED != 0 || self.title[0] == 0 { return; }
-        let Self { selection, session, title, .. } = self;
+        if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
+        let Self { selection, session, projection, .. } = self;
+        let Some(title) = projection.title_to_publish() else { return; };
         let Some(session) = session.as_mut() else { return; };
         let session::Session { route, pages, verification, .. } = &mut **session;
         if verification.state() != crate::reader_verification::Verification::Verified
@@ -96,7 +97,7 @@ impl Runtime {
             // One digest has one spine count, so any complete record is this
             // book's; a title-only record ignores the count.
             let current = ReaderSemanticMetadata::load_position(&mut pages, &digest, 0, 0,
-                &mut stored, &mut position) && (position.canonical_spines != 0 || stored == **title);
+                &mut stored, &mut position) && (position.canonical_spines != 0 || stored == *title);
             let published = current
                 || ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None);
             pages.0.access().close();

@@ -98,7 +98,8 @@ impl Runtime{
         }
         let mut home_eligible=false;
         if screen==Screen::Home&&ui.home_cover.held().is_none(){
-            self.visit_home(&mut|view|home_eligible=view.cover_eligible&&view.identity.is_some_and(|i|i.valid()));
+            let view = self.home_view(home);
+            home_eligible = view.cover_eligible && view.identity.is_some_and(|i| i.valid());
         }
         let shelf=screen==Screen::Library&&!ui.library.no_card&&!ui.library.loading
             &&ui.catalog.as_ref().is_some_and(|c|c.status()==newt_library_current::LibraryStatus::Ok&&c.size()!=0);

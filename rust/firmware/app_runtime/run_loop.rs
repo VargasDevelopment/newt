@@ -287,9 +287,8 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
     ui.settle_press(reader);
     let result = match ui.app.screen {
         Screen::Home => {
-            let mut result = Ok(None);
-            reader.visit_home(&mut |view| result = ui.paint_home(home, view, logical, force, status_only, events.control, events.action));
-            result
+            let view = reader.home_view(home);
+            ui.paint_home(home, view, logical, force, status_only, events.control, events.action)
         }
         Screen::Library => {
             let shelf_state = reader.library_cover_state();

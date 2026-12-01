@@ -5,7 +5,7 @@ use crate::{app_image::{Application, Events, Home, PressState},
     reader_book::{self, BookStep}, app_runtime::display};
 use newt_core::{app::Screen, frame::{self, Frame}, preferences::Orientation};
 use newt_c3_board::{Error, Refresh, grayscale::{GrayEncoding, GrayMode, GrayPlane}};
-use newt_device_ui::{HomeData, HomePlane, HomeStyle, SleepExtras};
+use newt_device_ui::{HomePlane, HomeStyle, SleepExtras};
 
 impl Runtime {
     pub(super) fn paint_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -137,12 +137,7 @@ impl Runtime {
                             newt_device_ui::frost_sleep_backdrop_in_place(logical, scratch, g, plane))
                             .map_err(|_| Error::Length)?;
                     }
-                    let data = HomeData { clock: None, book_title: Some(self.title.as_slice()),
-                        chapter_title: self.home.chapter_title, percent: self.home.percent,
-                        reading_available: self.home.reading_available,
-                        progress_unavailable: self.home.progress_unavailable,
-                        fixture_cover: self.home.fixture_cover, flags: self.home.flags,
-                        device_description: self.home.device_description };
+                    let data = self.projection.view(home, &self.selection, true);
                     let selector = plane != HomePlane::Monochrome;
                     newt_device_ui::render_sleep_ui(&ui.info, Some(logical), g, selector);
                     newt_device_ui::render_sleep_extras(&ui.info, extras, &data, Some(logical), g, selector);
@@ -164,12 +159,9 @@ impl Runtime {
                 Err(error) => self.open_failed(error),
             }
         }
+        let mut data = self.projection.view(home, &self.selection, true);
         let marker = home.clock.begin_paint();
-        let data = HomeData { clock: home.clock.shown(marker), book_title: Some(self.title.as_slice()),
-            chapter_title: self.home.chapter_title, percent: self.home.percent,
-            reading_available: self.home.reading_available, progress_unavailable: self.home.progress_unavailable,
-            fixture_cover: self.home.fixture_cover, flags: self.home.flags,
-            device_description: self.home.device_description };
+        data.clock = home.clock.shown(marker);
         let mut state = ui.app;
         state.screen = Screen::Home;
         let g = newt_core::preferences::geometry(newt_core::preferences::ViewSettings {

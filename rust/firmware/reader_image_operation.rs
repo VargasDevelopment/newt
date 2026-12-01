@@ -56,24 +56,7 @@ impl Runtime {
         let hash_observer = observations.as_ref().map(|o| o as &dyn crate::reader_hash::SourceHashObserver);
         let info = snapshot_info(&ui.info);
         let app = ui.app;
-        let mut clock_text = [0; 9];
         let marker = home.clock.begin_paint();
-        let shown = home.clock.shown(marker).and_then(|clock| {
-            let bytes = clock.to_bytes_with_nul();
-            if bytes.len() > clock_text.len() { return None; }
-            clock_text[..bytes.len()].copy_from_slice(bytes);
-            CStr::from_bytes_with_nul(&clock_text[..bytes.len()]).ok()
-        });
-        let mut sleep_home = newt_device_ui::HomeData {
-            clock: shown, book_title: Some(self.title.as_slice()), chapter_title: self.home.chapter_title,
-            percent: self.home.percent, reading_available: self.home.reading_available,
-            progress_unavailable: self.home.progress_unavailable, fixture_cover: self.home.fixture_cover,
-            flags: self.home.flags, device_description: self.home.device_description,
-        };
-        sleep_home.set_clock_format(home.clock.format());
-        let sleep_style = newt_device_ui::HomeStyle::default();
-        let scene = sleep_extras.map(|extras| reader_book::sleep::Scene {
-            state: &app, home: &sleep_home, style: &sleep_style, extras });
         let view_valid = self.book().is_some_and(|book| book.owner.state.opened()
             && book.ui.panel == newt_reader_ui::ReaderPanel::Page)
             && app.screen == Screen::EpubReading && self.selection.active()
@@ -115,6 +98,20 @@ impl Runtime {
         let mut producer_metadata_owed = false;
         let was_accepted = accepted;
         let title_deferred = self.selection.flags() & flag::TITLE_DEFERRED != 0;
+        let mut clock_text = [0; 9];
+        let sleep_style = newt_device_ui::HomeStyle::default();
+        let mut sleep_home;
+        let scene = if let Some(extras) = sleep_extras {
+            sleep_home = self.projection.view(home, &self.selection, true);
+            sleep_home.clock = home.clock.shown(marker).and_then(|clock| {
+                let bytes = clock.to_bytes_with_nul();
+                if bytes.len() > clock_text.len() { return None; }
+                clock_text[..bytes.len()].copy_from_slice(bytes);
+                CStr::from_bytes_with_nul(&clock_text[..bytes.len()]).ok()
+            });
+            sleep_home.set_clock_format(home.clock.format());
+            Some(reader_book::sleep::Scene { state: &app, home: &sleep_home, style: &sleep_style, extras })
+        } else { None };
         let Self { memory, reader_ui, source, session: context, checkpoint, statistics, recovery,
             cadence, exit_metadata, selection, idle, saves, index_trim_owed, settings: current_settings, .. } = self;
         let (Some(memory), Some(source)) = (memory.external_mut(), source.as_mut()) else {

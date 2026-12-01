@@ -19,6 +19,7 @@ import binascii
 import functools
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -119,6 +120,85 @@ def read_after_cancel(binary):
     reopened, _ = play(binary, (*WAKE_IN_BOOK, BACK), **BACK_AT_OPEN)
     if reopened != page(binary):
         return 'Read after the cancel does not show the book page'
+
+
+def projection_seed(binary, directory):
+    preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
+    rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
+    preview_driver.fresh(directory)
+
+
+def cold_resume_skips_home_records(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-home-cold-') as scratch:
+        directory = Path(scratch)
+        projection_seed(binary, directory)
+        progress, = (directory / 'card/Newt/State').glob('nb*.nrs')
+        durable, slot = durable_slot(progress, b'NWTR')
+        saved = str(u32(durable, slot + 44))
+        assert int(saved) > 0, 'fixture must save a position past the first page'
+        (directory / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(directory, {'card.trace': '/newt-sd/Newt', 'card.trace.reads': '1'})
+        _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+        trace = (directory / 'card-trace.txt').read_text().splitlines()
+    diag = diag_fields(log)
+    if diag.get('restored') != '1' or diag.get('reader_open') != '1' or diag.get('actual_character') != saved:
+        return f'cold boot did not open at the durable position ({diag})'
+    first_book = next(i for i, line in enumerate(trace) if line.startswith('open /newt-sd/Newt/Books/'))
+    # The host fake has file reads, so Virtual X3 measures the separate FAT block count.
+    reads = sum(line.startswith('read /newt-sd/Newt/Cache/Meta/') for line in trace[:first_book])
+    if reads != 0:
+        return f'confirmed cold resume reads {reads} Home metadata chunks before opening the book'
+
+
+def deferred_home_records_on_fallback(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-home-fallback-') as scratch:
+        root = Path(scratch)
+        seed = root / 'seed'
+        seed.mkdir()
+        projection_seed(binary, seed)
+        expected = {}
+        for records in ('valid', 'missing', 'corrupt'):
+            for route in ('home', 'failed-open', 'sleep', 'interrupted-by-power'):
+                directory = root / f'{records}-{route}'
+                shutil.copytree(seed, directory)
+                meta = directory / 'card/Newt/Cache/Meta'
+                semantic = list(meta.glob('*.ntsm')) + list(meta.glob('*.ntpe'))
+                assert semantic
+                for path in semantic:
+                    if records == 'missing':
+                        path.unlink()
+                    elif records == 'corrupt':
+                        path.write_bytes(b'broken')
+                if route in ('home', 'sleep'):
+                    # Keep the same selected book and progress and ask startup
+                    # to show Home with no saved destination or retained words.
+                    (directory / 'retained.bin').unlink(missing_ok=True)
+                    (directory / 'card/Newt/State/newt-resume.nrs').unlink()
+                    keys = () if route == 'home' else (POWER,)
+                    frames, _ = rust_preview.run(binary, directory, keys)
+                    expected[records, route] = frames[-1]
+                    continue
+                if route == 'failed-open':
+                    preview_driver.write_conf(directory, {'open.eio': '/Books/'})
+                    frames, log = rust_preview.run(binary, directory, (BACK,), boot_kind='deep-sleep')
+                    diag = diag_fields(log)
+                    if diag.get('restored') != '1' or diag.get('reader_open') != '0':
+                        return f'fixture did not fail a restored open ({diag})'
+                    reference = expected[records, 'home']
+                else:
+                    preview_driver.write_conf(directory, {'open.back': '/Books/', 'open.button': str(POWER)})
+                    frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
+                    reference = expected[records, 'sleep']
+                    if (directory / 'exit.txt').read_text().strip() != 'sleep':
+                        return 'Power did not reach sleep during the restored open'
+                if frames[-1] != reference:
+                    return f'{route} lost the saved Home projection with {records} metadata'
+        if expected['valid', 'home'] == expected['missing', 'home']:
+            return 'fixture Home frame does not show its cached projection'
+        if expected['valid', 'sleep'] == expected['missing', 'sleep']:
+            return 'fixture sleep frame does not show its cached projection'
+        if any(expected['missing', route] != expected['corrupt', route] for route in ('home', 'sleep')):
+            return 'corrupt Home metadata did not use the missing-record fallback'
 
 
 def u32(data, offset):
@@ -680,6 +760,16 @@ CASES = [
          '        if !events.control.cancelled() || events.control.timed_out() { return false; }',
          '        if !events.control.cancelled() { return false; }')]),
     (read_after_cancel, []),
+    (cold_resume_skips_home_records, [
+        ('reader_image_boot.rs',
+         '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
+         '        else { self.projection.resolve(home, &self.selection); }',
+         '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
+         '        self.projection.resolve(home, &self.selection);')]),
+    (deferred_home_records_on_fallback, [
+        ('reader_image_home.rs',
+         '        self.resolve(home, selection);\n        let book_title',
+         '        if sleep { self.resolve(home, selection); }\n        let book_title')]),
     (home_from_pre_picture_metadata, [
         ('reader_image_boot.rs',
          '    for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {',

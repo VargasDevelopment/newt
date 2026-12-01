@@ -73,6 +73,8 @@ impl Runtime {
         let previous_saved = self.saved;
         let previous_ready = self.progress_ready;
         let previous_saves = self.saves;
+        // Keep the old projection available if this replacement rolls back.
+        self.projection.resolve(home, &self.selection);
         // Changed bytes revoke the old RAM window even if reimport fails. The
         // old durable checkpoint remains protected by the existing store.
         self.recovery = None;
@@ -135,11 +137,9 @@ impl Runtime {
                 if self.book().is_some_and(|book| book.owner.state.opened()) {
                     self.commit_verified_image(home, events.action);
                 } else {
-                    self.title.fill(0);
-                    self.home.reading_available = self.progress_ready;
-                    self.home.progress_unavailable = true;
-                    self.home.percent = -1;
-                    self.home.clear_chapter();
+                    self.projection.clear_title();
+                    self.projection.set_reading_available(self.progress_ready);
+                    self.projection.clear_position();
                     let finished = self.with_store(home, |this, store| {
                         let mut facts = newt_core::reading_stats::BookFacts::default();
                         this.selection.active()
@@ -148,7 +148,7 @@ impl Runtime {
                             && newt_core::reading_stats::book_finish(&facts)
                                 != newt_core::reading_stats::BookFinish::No
                     }).unwrap_or(false);
-                    self.home.set_finished(finished);
+                    self.projection.set_finished(finished);
                 }
             }
             let opened = self.book().is_some_and(|book| book.owner.state.opened());

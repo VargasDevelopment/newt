@@ -206,7 +206,7 @@ impl Runtime {
         });
         // The exit fold may commit the finish (#319); Home and the sleep
         // screen are composed after this, so follow the row again here.
-        self.home.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
+        self.projection.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
         if accepted { *self.selection.flags_mut() |= flag::ACCEPTED_OPEN_OWED; }
         else { *self.selection.flags_mut() &= !flag::ACCEPTED_OPEN_OWED; }
         if let Err(reason) = result {

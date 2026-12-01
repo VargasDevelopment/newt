@@ -27,14 +27,15 @@ pub(super) fn with_operation<R>(memory: &mut SampleMemory, status: &mut Status,
 
 impl Runtime {
     pub(super) fn load_sample_home(&mut self, home: &mut Home<'_>) -> bool {
+        let (title, data) = self.projection.replace();
         let sample = home.with_state_store(|_, store| sample_epub::load_home_progress(
-            &mut newt_core::progress_store::ProgressStore::new(store), &mut self.saved, &mut self.home));
+            &mut newt_core::progress_store::ProgressStore::new(store), &mut self.saved, data));
         self.progress_ready = sample.ready;
-        self.home.set_finished(false);
+        data.set_finished(false);
         self.reader_ui.finish = newt_reader_ui::ReaderFinishRow::Hidden;
         self.saves.set_progress_unavailable(!self.progress_ready);
-        self.title.fill(0);
-        self.title[..newt_stage_home::SAMPLE_TITLE.len()].copy_from_slice(newt_stage_home::SAMPLE_TITLE);
+        title.fill(0);
+        title[..newt_stage_home::SAMPLE_TITLE.len()].copy_from_slice(newt_stage_home::SAMPLE_TITLE);
         sample.loaded
     }
 
@@ -100,7 +101,7 @@ impl Runtime {
                 } else {
                     match home.bus.board.frame() { Ok(stage) => logical.copy_from_slice(stage), Err(_) => crate::app_power::stop() }
                     self.last_progress.set(now);
-                    self.home.set_finished(false);
+                    self.projection.set_finished(false);
                     self.reader_ui.finish = newt_reader_ui::ReaderFinishRow::Hidden;
                     if !self.saves.unconfirmed() { self.recovery = None; }
                 }
