@@ -158,7 +158,7 @@ def deferred_home_records_on_fallback(binary):
         projection_seed(binary, seed)
         expected = {}
         for records in ('valid', 'missing', 'corrupt'):
-            for route in ('home', 'failed-open', 'sleep', 'interrupted-by-power'):
+            for route in ('home', 'failed-open', 'back-home', 'sleep', 'interrupted-by-power'):
                 directory = root / f'{records}-{route}'
                 shutil.copytree(seed, directory)
                 meta = directory / 'card/Newt/Cache/Meta'
@@ -185,6 +185,10 @@ def deferred_home_records_on_fallback(binary):
                     if diag.get('restored') != '1' or diag.get('reader_open') != '0':
                         return f'fixture did not fail a restored open ({diag})'
                     reference = expected[records, 'home']
+                elif route == 'back-home':
+                    preview_driver.write_conf(directory, BACK_AT_OPEN)
+                    frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
+                    reference = expected[records, 'home']
                 else:
                     preview_driver.write_conf(directory, {'open.back': '/Books/', 'open.button': str(POWER)})
                     frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
@@ -199,6 +203,64 @@ def deferred_home_records_on_fallback(binary):
             return 'fixture sleep frame does not show its cached projection'
         if any(expected['missing', route] != expected['corrupt', route] for route in ('home', 'sleep')):
             return 'corrupt Home metadata did not use the missing-record fallback'
+
+
+def turned_page_home_matches_unslept(binary):
+    """A wake that turns a page shows the Home and sleep screens of the same
+    pages read without the sleep: the lookup it skipped never comes back."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-turned-') as scratch:
+        root = Path(scratch)
+        seed, plain = root / 'seed', root / 'plain'
+        seed.mkdir()
+        projection_seed(binary, seed)
+        for exit_key in (BACK, POWER):
+            shutil.rmtree(plain, ignore_errors=True)
+            plain.mkdir()
+            preview_driver.world(binary, plain, preview_driver.parse(['--library-fixture', 'healthy']))
+            unslept, _ = rust_preview.run(binary, plain, (CONFIRM, CONFIRM, RIGHT, RIGHT, exit_key))
+            woken = root / f'woken-{exit_key}'
+            shutil.copytree(seed, woken)
+            frames, _ = rust_preview.run(binary, woken, (RIGHT, exit_key), boot_kind='deep-sleep')
+            if frames[-1] != unslept[-1]:
+                return f'a wake and a turned page change the screen after key {exit_key}'
+
+
+def no_progress_wake_matches_home(binary):
+    """With no saved progress, a wake whose open fails shows the Home that a
+    start on Home shows: no chapter or percent."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-unread-') as scratch:
+        root = Path(scratch)
+        wake, home = root / 'wake', root / 'home'
+        wake.mkdir()
+        projection_seed(binary, wake)
+        progress, = (wake / 'card/Newt/State').glob('nb*.nrs')
+        progress.unlink()
+        shutil.copytree(wake, home)
+        (home / 'retained.bin').unlink(missing_ok=True)
+        (home / 'card/Newt/State/newt-resume.nrs').unlink()
+        started, _ = rust_preview.run(binary, home, ())
+        preview_driver.write_conf(wake, {'open.eio': '/Books/'})
+        woken, _ = rust_preview.run(binary, wake, (BACK,), boot_kind='deep-sleep')
+        if woken[-1] != started[-1]:
+            return 'a wake with no saved progress changes Home'
+
+
+def card_returns_after_wake_open(binary):
+    """A card pulled during the wake's open, then put back: Home shows the
+    book's saved details again without a restart."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-card-') as scratch:
+        root = Path(scratch)
+        kept, pulled = root / 'kept', root / 'pulled'
+        kept.mkdir()
+        projection_seed(binary, kept)
+        shutil.copytree(kept, pulled)
+        keys = (BACK, RIGHT, LEFT)
+        preview_driver.write_conf(kept, {'open.eio': '/Books/'})
+        expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
+        preview_driver.write_conf(pulled, {'card.remove.read': '/Books/', 'card.return.press': '1'})
+        frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
+        if frames[-1] != expected[-1]:
+            return 'a card pulled during the wake and put back leaves Home without its book details'
 
 
 def u32(data, offset):
@@ -767,9 +829,23 @@ CASES = [
          '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
          '        self.projection.resolve(home, &self.selection);')]),
     (deferred_home_records_on_fallback, [
+        ('reader_image_app.rs',
+         '        self.projection.resolve(home, &self.selection);\n        let data',
+         '        let _ = home;\n        let data'),
+        ('reader_image_paint.rs', '        self.projection.resolve(home, &self.selection);\n', '')]),
+    (turned_page_home_matches_unslept, [
         ('reader_image_home.rs',
-         '        self.resolve(home, selection);\n        let book_title',
-         '        if sleep { self.resolve(home, selection); }\n        let book_title')]),
+         '        self.pending = None;\n        (self.title, self.data)',
+         '        (self.title, self.data)')]),
+    (no_progress_wake_matches_home, [
+        ('reader_image_boot.rs',
+         'Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, '
+         'loaded == Load::Loaded(())),',
+         'Ok(_) => self.projection.defer(self.selection.book_id(), self.saved.locator, true),')]),
+    (card_returns_after_wake_open, [
+        ('reader_image_home.rs',
+         '            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }\n',
+         '')]),
     (home_from_pre_picture_metadata, [
         ('reader_image_boot.rs',
          '    for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {',

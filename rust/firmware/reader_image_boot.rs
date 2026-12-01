@@ -84,7 +84,7 @@ impl Runtime {
                 this.load_progress(store, trace)
             });
             match restored {
-                Ok(loaded) => self.projection.defer(self.saved.locator, loaded == Load::Loaded(())),
+                Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(())),
                 Err(_) => *self.selection.flags_mut() |= flag::CARD_MISSING,
             }
         } else {
@@ -107,7 +107,7 @@ impl Runtime {
                     Load::Loaded(identity) => {
                         self.restore_boot_identity(&identity);
                         let loaded = self.load_progress(store, trace);
-                        self.projection.defer(self.saved.locator, loaded == Load::Loaded(()));
+                        self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));
                         let ready = matches!(loaded, Load::Loaded(()) | Load::Empty);
                         let selection = &mut self.selection;
                         // Frozen sourceVerified() is true before an optional
@@ -231,7 +231,8 @@ impl Runtime {
     }
 }
 
-/// Frozen loadSdHomeProgress without its cancel hook. Missing or corrupt
+/// Frozen loadSdHomeProgress without its cancel hook: Home, sleep or a card's
+/// return draws straight after it and needs its answer. Missing or corrupt
 /// records leave the fallback that load_progress set.
 /// Tries current-policy records first (exact counts when complete, else exit
 /// chapter weights), then falls back to pre-picture policy records as estimates.

@@ -191,6 +191,11 @@ impl Runtime {
     ) {
         if ui.app.screen != Screen::EpubReading { return; }
         self.open_selected_image(home, ui, logical, events, false);
+        // A failed resume pays Home's lookup here, not behind the next press.
+        // A paused one does not: it reopens, or sleeps and looks up then.
+        if !self.opened() && !matches!(self.memory, ReaderBacking::Interrupted) {
+            self.projection.resolve(home, &self.selection);
+        }
     }
 
     pub(super) fn open_selected_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,

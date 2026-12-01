@@ -4,13 +4,15 @@ use crate::app_image::Home;
 use newt_core::{progress::Locator, save_notice::ReadingSaveNotice,
     selection_authority::{SelectionAuthority, flag}};
 use newt_device_ui::HomeData;
+use newt_native_storage::Native;
 
 pub(super) struct Projection {
     title: &'static mut [u8; 256],
     data: &'static mut HomeData<'static>,
-    // Keep the locator from the progress load, before resume arbitration can
-    // give the reader a different locator. Home's display is advisory.
-    pending: Option<(Locator, bool)>,
+    // Keep the book and the locator from the progress load, before resume
+    // arbitration can give the reader a different locator. A book change that
+    // rolls back finds its own lookup still owed. Home's display is advisory.
+    pending: Option<(u64, Locator, bool)>,
 }
 
 impl Projection {
@@ -18,18 +20,25 @@ impl Projection {
         Self { title, data, pending: None }
     }
 
-    pub(super) fn defer(&mut self, at: Locator, present: bool) {
-        self.pending = Some((at, present));
+    pub(super) fn defer(&mut self, book: u64, at: Locator, present: bool) {
+        self.pending = Some((book, at, present));
     }
 
     #[inline(never)]
     pub(super) fn resolve(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority) {
-        let Some((at, present)) = self.pending.take() else { return; };
-        if !selection.active() || selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
+        let Some((book, at, present)) = self.pending else { return; };
+        if !selection.active() || selection.book_id() != book
+            || selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
         let Some(filename) = newt_core::library_name::name_bytes(&selection.identity().filename)
             .and_then(|name| core::str::from_utf8(name).ok()) else { return; };
-        let _ = home.with_storage_io(|_, io| super::checkpoint::with_ownerless_pages(io, filename,
-            |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, self.title, self.data)));
+        let Self { title, data, pending } = self;
+        let _ = home.with_storage_io(|_, io| {
+            // A card that is out answers nothing: the lookup stays owed.
+            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }
+            *pending = None;
+            let _ = super::checkpoint::with_ownerless_pages(io, filename,
+                |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, title, data));
+        });
     }
 
     pub(super) fn status(&mut self, selection: &SelectionAuthority, saves: &ReadingSaveNotice, ready: bool) {
@@ -41,8 +50,7 @@ impl Projection {
     }
 
     #[inline(never)]
-    pub(super) fn view(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority, sleep: bool) -> HomeData<'_> {
-        self.resolve(home, selection);
+    pub(super) fn view(&mut self, selection: &SelectionAuthority, sleep: bool) -> HomeData<'_> {
         let book_title = if sleep { self.title.as_slice() }
             else if !selection.active() { newt_stage_home::SAMPLE_TITLE }
             else if self.title[0] == 0 { b"Your SD book" }
@@ -69,10 +77,7 @@ impl Projection {
     pub(super) fn set_reading_available(&mut self, value: bool) { self.data.reading_available = value; }
     pub(super) fn set_finished(&mut self, value: bool) { self.data.set_finished(value); }
 
-    pub(super) fn take(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority) -> HomeData<'static> {
-        self.resolve(home, selection);
-        core::mem::take(self.data)
-    }
+    pub(super) fn take(&mut self) -> HomeData<'static> { core::mem::take(self.data) }
 
     pub(super) fn restore(&mut self, data: HomeData<'static>) { *self.data = data; }
 
@@ -90,6 +95,6 @@ impl Projection {
     }
 
     pub(super) fn title_to_publish(&self) -> Option<&[u8; 256]> {
-        (self.pending.is_none() && self.title[0] != 0).then_some(self.title)
+        (self.title[0] != 0).then_some(self.title)
     }
 }

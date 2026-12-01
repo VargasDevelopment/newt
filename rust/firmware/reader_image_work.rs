@@ -100,7 +100,7 @@ impl Runtime {
         let previous_identity = *self.selection.identity();
         let previous_flags = self.selection.flags();
         let previous_saved = self.saved;
-        let previous_home = self.projection.take(home, &self.selection);
+        let previous_home = self.projection.take();
         let previous_notice = self.saves;
         let previous_ready = self.progress_ready;
         let previous_settings = self.settings;
@@ -310,7 +310,7 @@ impl Runtime {
             let loaded = self.with_store(home, |this, store| this.load_progress(store, trace))
                 .unwrap_or(Load::Failed);
             self.saves.set_progress_unavailable(!self.progress_ready);
-            self.projection.defer(self.saved.locator, loaded == Load::Loaded(()));
+            self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));
             self.projection.resolve(home, &self.selection);
         } else {
             #[cfg(feature = "embedded-sample")]

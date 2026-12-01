@@ -65,7 +65,8 @@ impl Reader for Runtime {
                 && self.source.as_ref().is_some_and(|source| source.bound()),
         });
         let cover_generation = self.cover_generation();
-        let data = self.projection.view(home, &self.selection, false);
+        self.projection.resolve(home, &self.selection);
+        let data = self.projection.view(&self.selection, false);
         HomeView {
             cover_eligible: self.selection.active() && verified
                 && data.flags & newt_stage_home::CARD_FLAGS == 0,

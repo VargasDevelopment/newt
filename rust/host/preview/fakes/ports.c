@@ -397,6 +397,9 @@ void nb_delay_ms(uint32_t ms) {
         }
         if (!task_started || task_suspended) { fputs("no input task for a scripted press\n", stderr); preview_finish(72, "no-input"); }
         settled = 0;
+        if ((long)script_next == preview_conf_long("card.return.press", -1)
+            && (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0))
+            fixture_unexpected("card return");
         press(script[script_next++]);
         /* A queued press joins this one before the UI runs, so one input drain
          * sees both, as when a reader presses faster than the panel redraws. */
@@ -727,6 +730,12 @@ int preview_io_fault(const char *operation, int32_t fd) {
         if (remove && *remove && strstr(descriptors[fd], remove) && (long)script_next >= after
             && rename(preview_path("card"), preview_path("removed-card")) == 0) {
             trace_card("removed", descriptors[fd]);
+            /* "card.return.press=N" puts the card back just before press N.
+             * Until then a file in its place refuses every path on it. */
+            if (preview_conf_long("card.return.press", -1) >= 0) {
+                FILE *slot = fopen(preview_path("card"), "w");
+                if (slot) fclose(slot);
+            }
             return 1;
         }
         const char *full = preview_conf("card.full");

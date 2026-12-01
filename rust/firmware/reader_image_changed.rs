@@ -73,8 +73,6 @@ impl Runtime {
         let previous_saved = self.saved;
         let previous_ready = self.progress_ready;
         let previous_saves = self.saves;
-        // Keep the old projection available if this replacement rolls back.
-        self.projection.resolve(home, &self.selection);
         // Changed bytes revoke the old RAM window even if reimport fails. The
         // old durable checkpoint remains protected by the existing store.
         self.recovery = None;

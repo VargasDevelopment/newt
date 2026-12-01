@@ -102,7 +102,7 @@ impl Runtime {
         let sleep_style = newt_device_ui::HomeStyle::default();
         let mut sleep_home;
         let scene = if let Some(extras) = sleep_extras {
-            sleep_home = self.projection.view(home, &self.selection, true);
+            sleep_home = self.projection.view(&self.selection, true);
             sleep_home.clock = home.clock.shown(marker).and_then(|clock| {
                 let bytes = clock.to_bytes_with_nul();
                 if bytes.len() > clock_text.len() { return None; }

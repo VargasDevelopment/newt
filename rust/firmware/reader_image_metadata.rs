@@ -89,7 +89,7 @@ impl Runtime {
             let route = route.lend(&boot::NoCancel, millis);
             let mut native = scope.io.port();
             let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return false; };
-            // The boot load's storage type, so one copy of the record code serves both.
+            // Home's lookup uses this storage type, so one copy of the record code serves both.
             let mut pages = ReaderPages(pages);
             if pages.0.access().pinned_page().is_some() { return false; }
             let mut stored = [0; 256];

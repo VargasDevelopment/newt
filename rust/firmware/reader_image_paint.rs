@@ -87,6 +87,8 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> Result<bool, Error> {
         let extras = self.sleep_extras_image(home, ui);
+        // Before the panel starts: the lookup reads the card.
+        self.projection.resolve(home, &self.selection);
         let started = display::refresh_start(&mut home.bus.board);
         let mut gray = false;
         if home.bus.board.gray_encoding(GrayMode::Direct)? == GrayEncoding::AbsolutePlanes
@@ -137,7 +139,7 @@ impl Runtime {
                             newt_device_ui::frost_sleep_backdrop_in_place(logical, scratch, g, plane))
                             .map_err(|_| Error::Length)?;
                     }
-                    let data = self.projection.view(home, &self.selection, true);
+                    let data = self.projection.view(&self.selection, true);
                     let selector = plane != HomePlane::Monochrome;
                     newt_device_ui::render_sleep_ui(&ui.info, Some(logical), g, selector);
                     newt_device_ui::render_sleep_extras(&ui.info, extras, &data, Some(logical), g, selector);
@@ -159,7 +161,7 @@ impl Runtime {
                 Err(error) => self.open_failed(error),
             }
         }
-        let mut data = self.projection.view(home, &self.selection, true);
+        let mut data = self.projection.view(&self.selection, true);
         let marker = home.clock.begin_paint();
         data.clock = home.clock.shown(marker);
         let mut state = ui.app;
