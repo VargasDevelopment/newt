@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS_CHECKS = (
     ('tests/repo_files_test.py',),
     ('tools/make-install-wordmark.py', '--check'),  # tests/installer_test.py runs it
+    ('tests/wordmark_stop_test.py',),
 )
 # Sources that name a lane path or the docs folder but are no check of this
 # repository's docs text, and why.

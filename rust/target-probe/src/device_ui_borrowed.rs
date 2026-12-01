@@ -37,13 +37,14 @@ pub fn paint_sleep(
     selector: bool,
 ) {
     render_sleep_ui(info, Some(frame), geometry, selector);
-    render_sleep_extras(extras, home, Some(frame), geometry, selector);
+    render_sleep_extras(info, extras, home, Some(frame), geometry, selector);
 }
 // Night inversion belongs to renderSleepScene's caller, after the complete paint.
 #[inline(never)]
 #[unsafe(no_mangle)]
-pub fn paint_off(home: &HomeData<'_>, frame: &mut Frame, geometry: Geometry, selector: bool) {
+pub fn paint_off(info: &DeviceInfo<'_>, home: &HomeData<'_>, frame: &mut Frame, geometry: Geometry, selector: bool) {
     render_sleep_extras(
+        info,
         &SleepExtras::default(),
         home,
         Some(frame),

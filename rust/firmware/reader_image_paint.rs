@@ -145,7 +145,7 @@ impl Runtime {
                         device_description: self.home.device_description };
                     let selector = plane != HomePlane::Monochrome;
                     newt_device_ui::render_sleep_ui(&ui.info, Some(logical), g, selector);
-                    newt_device_ui::render_sleep_extras(extras, &data, Some(logical), g, selector);
+                    newt_device_ui::render_sleep_extras(&ui.info, extras, &data, Some(logical), g, selector);
                     if newt_device_ui::sleep_inverted(extras) { for byte in logical { *byte = !*byte; } }
                     return Ok(());
                 }
@@ -193,7 +193,7 @@ impl Runtime {
         }
         let selector = plane != HomePlane::Monochrome;
         newt_device_ui::render_sleep_ui(&ui.info, Some(logical), g, selector);
-        newt_device_ui::render_sleep_extras(extras, &data, Some(logical), g, selector);
+        newt_device_ui::render_sleep_extras(&ui.info, extras, &data, Some(logical), g, selector);
         if newt_device_ui::sleep_inverted(extras) { for byte in logical { *byte = !*byte; } }
         Ok(())
     }

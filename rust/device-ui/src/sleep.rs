@@ -381,7 +381,7 @@ fn landscape_title(ink: &mut Ink<'_, '_>, home: &HomeData<'_>, column: i32, bott
         .max(width(second, 21, true))
         .max(width(&r, 19, false))
         + 32;
-    let h = rows * 28 + if r[0] != 0 { 26 } else { 0 } + 18;
+    let h = (rows + i32::from(r[0] != 0)) * 28 + 18;
     let x = 20 + (column - w) / 2;
     let y = bottom - h;
     ink.slip(x, y, w, h);
@@ -402,6 +402,7 @@ fn landscape_title(ink: &mut Ink<'_, '_>, home: &HomeData<'_>, column: i32, bott
 }
 #[inline]
 pub fn render_sleep_extras(
+    info: &DeviceInfo<'_>,
     e: &SleepExtras,
     home: &HomeData<'_>,
     frame: Option<&mut Frame>,
@@ -412,9 +413,10 @@ pub fn render_sleep_extras(
     if !valid_geometry(g) || !sleep_extras_shown(e) {
         return;
     }
-    paint_sleep_extras(e, home, frame, g, selector);
+    paint_sleep_extras(info, e, home, frame, g, selector);
 }
 fn paint_sleep_extras(
+    info: &DeviceInfo<'_>,
     e: &SleepExtras,
     home: &HomeData<'_>,
     frame: &mut Frame,
@@ -437,6 +439,11 @@ fn paint_sleep_extras(
     if let Some(m) = m {
         mark(&mut c, left, top, m, selector);
     }
+    // The save warning's band crosses where the slips stand, and it matters
+    // more, so the slips wait for a sleep without it.
+    if info.storage().is_some() {
+        return;
+    }
     let mut ink = Ink {
         c: &mut c,
         selector,
@@ -445,21 +452,26 @@ fn paint_sleep_extras(
         portrait(&mut ink, e, home, w, top + 420);
         return;
     }
-    let column = left - 28;
+    // The title and week slips stand level on one line 8 px above the full
+    // stop's halo, in mirrored columns that clear the wordmark. Each is
+    // whole 28 px lines plus 18 px of padding, so side by side their tops
+    // are level or whole lines apart, never nearly level.
+    let column = left - 44;
+    let line = top + brand::STOP_TOP - 8;
     if e.progress {
-        landscape_title(&mut ink, home, column, top + 404);
+        landscape_title(&mut ink, home, column, line);
     }
     if e.week {
         let mut n = [0; 16];
         let counted = count(e, &mut n);
         let sw = 204;
-        let sh = 48;
-        let x = left + 312 + (column - sw) / 2;
-        let y = top + 404 - sh;
-        ink.slip(x, y, sw, sh + if counted { 22 } else { 0 });
+        let sh = if counted { 2 * 28 } else { 28 } + 18;
+        let x = left + 328 + (column - sw) / 2;
+        let y = line - sh;
+        ink.slip(x, y, sw, sh);
         ink.dots(e.days, x + 16, y + 11);
         if counted {
-            ink.text(x + (sw - width(&n, 17, false)) / 2, y + 41, &n, 17, false);
+            ink.text(x + (sw - width(&n, 17, false)) / 2, y + 43, &n, 17, false);
         }
     }
 }

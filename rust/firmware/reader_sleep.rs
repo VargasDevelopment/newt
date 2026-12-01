@@ -113,7 +113,7 @@ impl<N: Native + newt_native_storage::page_entries::PageEntries> Resources<'_, '
                     .map_err(|_| Status::OutOfMemory)?;
                 let selector = plane != HomePlane::Monochrome;
                 render_sleep_ui(info, Some(frame), size, selector);
-                render_sleep_extras(scene.extras, scene.home, Some(frame), size, selector);
+                render_sleep_extras(info, scene.extras, scene.home, Some(frame), size, selector);
                 if sleep_inverted(scene.extras) {
                     for byte in &mut *frame {
                         *byte = !*byte;

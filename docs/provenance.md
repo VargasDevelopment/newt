@@ -26,11 +26,16 @@ read the brand source and from the Rust firmware build's linker map (commit
 | File | What it is | Made by |
 | --- | --- | --- |
 | `assets/frosted-home/source/assets/newt-brand-reference.png` | the source art: the Newt mascot and wordmark; every file below comes from it | owner-approved original |
-| `docs/newt-wordmark-light.png`, `docs/newt-wordmark-dark.png` | the README's wordmark | `tools/make-install-wordmark.py` |
+| `docs/newt-wordmark-light.png`, `docs/newt-wordmark-dark.png` | the README's wordmark, with its full stop | `tools/make-install-wordmark.py` |
 | `installer/src/newt-wordmark.png` | the install page's wordmark | `tools/make-install-wordmark.py` |
-| `rust/device-ui/src/assets.rs` (`kSleepBrand`, `kSleepBrandMaskRuns`) | the sleep screen's brand stamp | pinned literal from the brand reference (converted from the retired `src/sleep_brand_data.inc`) |
-| `assets/frosted-home/stage-backdrop.bin`, `rust/stage-home/assets/frosted-home/stage-backdrop.bin` | Home's backdrop: the blurred mascot with the wordmark (the copy under `rust/stage-home/` is linked into `newt.bin`) | `tools/make-stage-backdrop.py` |
-| `rust/system-ui/src/data.rs` (`BASE_MAP`, `BASE_TILES`), from `assets/frosted-home/resources.json.zlib` | Frosted Home's base raster, with the wordmark baked in | pinned literal (converted from the retired `src/frosted_home_data.inc`) |
+| `rust/device-ui/src/assets.rs` (`kSleepBrand`, `kSleepBrandMaskRuns`) | the sleep screen's brand stamp (`rust/device-ui/src/sleep_brand.rs` draws its full stop) | pinned literal from the brand reference (converted from the retired `src/sleep_brand_data.inc`) |
+| `assets/frosted-home/stage-backdrop.bin`, `rust/stage-home/assets/frosted-home/stage-backdrop.bin` | Home's backdrop: the blurred mascot with the wordmark and its full stop (the copy under `rust/stage-home/` is linked into `newt.bin`) | `tools/make-stage-backdrop.py` |
+| `rust/system-ui/src/data.rs` (`BASE_MAP`, `BASE_TILES`), from `assets/frosted-home/resources.json.zlib` | Frosted Home's base raster, with the wordmark baked in | pinned literal (converted from the retired `src/frosted_home_data.inc`); `tools/make-stage-backdrop.py` adds the full stop |
+
+The wordmark ends in a full stop: a plain circle, diameter 47.1, centred at
+(661.6, 159.45) in the coordinates of the approved 628x210 wordmark crop
+(`STOP_CENTRE` and `STOP_DIAMETER` in `tools/make-stage-backdrop.py`). It has
+no artwork file; each image above that shows it draws it from those numbers.
 
 A firmware build from this source links the last three into `newt.bin` and
 shows the sleep stamp and the Home backdrop, so whoever distributes a
