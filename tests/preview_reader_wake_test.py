@@ -269,20 +269,21 @@ def card_returns_after_home_lookup(binary):
     """A card pulled during Home's lookup, then put back: Home and the sleep
     screen show the book's saved details again."""
     with tempfile.TemporaryDirectory(prefix='newt-home-lookup-') as scratch:
-        root = Path(scratch)
-        kept, pulled = root / 'kept', root / 'pulled'
-        kept.mkdir()
-        projection_seed(binary, kept)
-        shutil.copytree(kept, pulled)
-        keys = (RIGHT, LEFT, POWER)
-        preview_driver.write_conf(kept, {'open.back': '/Books/'})
-        expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
-        preview_driver.write_conf(pulled, {'open.back': '/Books/', 'card.remove.read': '.ntsm',
-                                           'card.return.press': '0', 'card.trace': '/newt-sd'})
-        frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
-        assert 'removed ' in (pulled / 'card-trace.txt').read_text()
-        if frames[-2:] != expected[-2:]:
-            return "a card pulled during Home's lookup and put back leaves Home or sleep without its book details"
+        seed = Path(scratch) / 'seed'
+        seed.mkdir()
+        projection_seed(binary, seed)
+        for name, keys in (('Home', (RIGHT, LEFT)), ('sleep', (RIGHT, LEFT, POWER))):
+            kept, pulled = Path(scratch) / f'kept-{name}', Path(scratch) / f'pulled-{name}'
+            shutil.copytree(seed, kept)
+            shutil.copytree(seed, pulled)
+            preview_driver.write_conf(kept, {'open.back': '/Books/'})
+            expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
+            preview_driver.write_conf(pulled, {'open.back': '/Books/', 'card.remove.read': '.ntsm',
+                                               'card.return.press': '0', 'card.trace': '/newt-sd'})
+            frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
+            assert 'removed ' in (pulled / 'card-trace.txt').read_text()
+            if frames[-1] != expected[-1]:
+                return f"a card pulled during Home's lookup and put back leaves {name} without its book details"
 
 
 def card_out_home_rests(binary):
