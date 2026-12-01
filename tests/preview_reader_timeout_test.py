@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Real-firmware preview tests of an action that runs out of time (#199), with
+negative controls. A Contents load or jump goes Home as Back does, with the
+shown page saved; a page it couldn't save is dropped; Power still sleeps.
+
+It uses the card, stall and Home helpers of preview_reader_cancel_test.py.
+"""
+import sys
+import tempfile
+from pathlib import Path
+
+from preview_reader_cancel_test import (
+    BACK, HOME, LIBRARY, NO_SESSION, POWER, TO_OTHER_BOOK, check, check_controls,
+    diag_of, jump_setup, other_book_problem, read_problem, reopened, run, rust_preview, screen_of, timeout_stall,
+)
+from preview_reader_stale_press_test import IDLE_BEFORE_DRAIN
+from gate_tier import negative_controls
+
+
+def timed_out_action_goes_home(binary):
+    """A Contents load or jump that runs out of time shows the Home that Back
+    shows, with the page saved and the book closed; Read and Books work."""
+    with tempfile.TemporaryDirectory(prefix='newt-timeout-home-') as td:
+        d = Path(td)
+        book, saved, page, *actions, record = jump_setup(binary, d)
+        run(binary, d, actions[0][:2] + (BACK,))
+        home = (d / 'frame.pbm').read_bytes()
+        for what, keys in zip(('load', 'jump'), actions):
+            stall = timeout_stall(binary, d, keys)
+            log = run(binary, d, keys, stall)
+            if screen_of(log) != HOME or diag_of(log).get('reader_open') == '1':
+                return f'a timed-out {what} ended on screen {screen_of(log)} with {diag_of(log)}'
+            if (d / 'frame.pbm').read_bytes() != home:
+                return f'a timed-out {what} shows another Home than Back does'
+            if list(reopened(binary, d)) != [book, *page]:
+                return f'a timed-out {what} did not save the shown page {page}'
+            if problem := read_problem(run(binary, d, keys + (BACK,), stall), book, page):
+                return f'Read after a timed-out {what}: {problem}'
+            if problem := other_book_problem(run(binary, d, keys + TO_OTHER_BOOK, stall), book):
+                return f'Books after a timed-out {what}: {problem}'
+
+
+def power_timeout_sleeps(binary):
+    """Power whose own work ran out of time in the menu still sleeps."""
+    with tempfile.TemporaryDirectory(prefix='newt-power-timeout-') as td:
+        d = Path(td)
+        book, saved, page, load, *_ = jump_setup(binary, d)
+        log = run(binary, d, load[:3] + (POWER,))
+        exit_kind = (d / 'exit.txt').read_text().strip()
+        if exit_kind != 'sleep':
+            return f'a timed-out Power press in the menu ended {exit_kind!r} on screen {screen_of(log)}'
+
+
+def unsaved_page_is_dropped(binary):
+    """When the close can't save the page, Read opens the saved one and Books
+    opens another book, also after a sleep. A position that was already pending
+    before the load stays pending, and Books refuses another book."""
+    with tempfile.TemporaryDirectory(prefix='newt-timeout-unsaved-') as td:
+        d = Path(td)
+        book, saved, page, load, jump, record = jump_setup(binary, d)
+        refuse = {'store.refuse': f'card-write:/newt-sd/Newt/State/{record}'}
+        # Only this book's progress writes from the Contents load on fail.
+        once = {**timeout_stall(binary, d, load), **refuse, 'store.refuse.after': str(len(load))}
+        log = run(binary, d, load, once)
+        if screen_of(log) != HOME:
+            return f'a timed-out load with its save refused ended on screen {screen_of(log)}'
+        assert list(reopened(binary, d)) == [book, *saved], 'the close saved the page'
+        for what, then in (('', ()), ('a sleep and ', (POWER, rust_preview.WAKE))):
+            if problem := read_problem(run(binary, d, load + then + (BACK,), once), book, saved):
+                return f'after an unsaved timeout, {what}Read opened {problem}'
+            if problem := other_book_problem(run(binary, d, load + then + TO_OTHER_BOOK, once), book):
+                return f'after an unsaved timeout, {what}Books opened {problem}'
+        # The exit before the load already left the page pending.
+        pending = load[:2] + (BACK, BACK) + load[2:]
+        twice = {**timeout_stall(binary, d, pending), **refuse, 'store.refuse.after': '3'}
+        log = run(binary, d, pending + TO_OTHER_BOOK, twice)
+        if screen_of(log) != LIBRARY or diag_of(log).get('reader_open') == '1':
+            return f'Books opened over a pending position (screen={screen_of(log)}, {diag_of(log)})'
+        if problem := read_problem(run(binary, d, pending + (BACK,), twice), book, page):
+            return f'Read over a pending position opened {problem}'
+
+
+# #199: a timed-out action leaves its closed reader on screen.
+STAYS_IN_READER = (
+    'reader_image_action.rs',
+    'if !from_panel || !timed_out',
+    'if true || !from_panel || !timed_out',
+)
+# Power's own work reads no card in the preview, so this stands in for a stall
+# there: it runs the action out of time.
+POWER_TIMES_OUT = (
+    'reader_image_action.rs',
+    'match self.operate_action_image(home, ui, logical, events, action, cache_first) {',
+    'let result = self.operate_action_image(home, ui, logical, events, action, cache_first);\n'
+    '            if action == Action::Sleep { events.control.cancelled_at(millis().wrapping_add(20_001)); }\n'
+    '            match result {',
+)
+# #199: an action that left the reader's screen goes Home too.
+SLEEP_GOES_HOME = (
+    'reader_image_action.rs',
+    '\n                || ui.app.screen != Screen::EpubReading { return repaint; }',
+    ' { return repaint; }',
+)
+RECOVERY_CLEAR = 'if !pending {\n                    self.recovery = None;\n                }'
+# #199: a page the close couldn't save stays pending.
+UNSAVED_STAYS = (
+    'reader_image_action.rs',
+    RECOVERY_CLEAR,
+    'let _ = pending;',
+)
+# #199: the timeout drops a position that was already pending.
+PENDING_DROPPED = (
+    'reader_image_action.rs',
+    RECOVERY_CLEAR,
+    'let _ = pending; self.recovery = None;',
+)
+# #199: presses after Home showed still do nothing.
+NEVER_CLEARED = (
+    'app_runtime/run_loop.rs',
+    'if home_painted { ui.home_unseen = false; }',
+    'let _ = home_painted;',
+)
+
+
+def main():
+    binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
+    strict = rust_preview.control([NO_SESSION], optimize=False)
+    check(timed_out_action_goes_home, binary)
+    check(timed_out_action_goes_home, strict)
+    check(unsaved_page_is_dropped, binary)
+    check(power_timeout_sleeps, rust_preview.control([POWER_TIMES_OUT], optimize=False))
+    if not negative_controls(__file__):
+        return
+    check_controls(
+        (timed_out_action_goes_home, [STAYS_IN_READER], 'stays-in-reader'),
+        # Without its clear, skipping idle would loop instead of failing the test.
+        (timed_out_action_goes_home, [NEVER_CLEARED, IDLE_BEFORE_DRAIN], 'never-cleared'),
+        (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
+        (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),
+        (unsaved_page_is_dropped, [PENDING_DROPPED], 'pending-dropped'),
+    )
+
+
+if __name__ == '__main__':
+    main()
