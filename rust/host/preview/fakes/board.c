@@ -18,6 +18,7 @@
 
 /* ports.c */
 void preview_settle_reset(void);
+void preview_trace_panel(const char *operation);
 void preview_finish(int code, const char *reason);
 
 static uint8_t pixels[99 * 528]; /* The panel's native frame buffer. */
@@ -55,6 +56,7 @@ int32_t nb_frame(void *d, struct nb_frame *out) {
     if (!out) return NB_NULL;
     *out = (struct nb_frame){0};
     if (!d || lent) return NB_NULL;
+    preview_trace_panel("frame");
     *out = (struct nb_frame){pixels, sizeof pixels, 792, 528, 99};
     return NB_OK;
 }
@@ -62,6 +64,7 @@ int32_t nb_lend_build(void *d, struct nb_storage *out) {
     if (!out) return NB_NULL;
     *out = (struct nb_storage){0};
     if (!d || lent) return NB_NULL;
+    preview_trace_panel("lend");
     lent = 1;
     *out = (struct nb_storage){pixels, sizeof pixels};
     return NB_OK;

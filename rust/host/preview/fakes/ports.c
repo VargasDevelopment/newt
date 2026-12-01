@@ -155,6 +155,7 @@ static uint32_t settled;
 static unsigned refreshes, open_back_refreshes;
 static void press_buttons(void);
 static void trace_card(const char *operation, const char *path);
+void preview_trace_panel(const char *operation);
 /* "refresh.press=N": refresh N of this boot also presses "card.button", as a
  * hand would while the panel updates. */
 void preview_settle_reset(void) {
@@ -162,6 +163,7 @@ void preview_settle_reset(void) {
     ++refreshes;
     ++work[PANEL_REFRESH];
     if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
+    preview_trace_panel("refresh");
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
@@ -528,6 +530,11 @@ static void trace_card(const char *operation, const char *path) {
     fclose(file);
 }
 void preview_io_list(const char *path) { trace_card("list", path); }
+/* "card.trace.panel=1" adds a row for each panel refresh, frame buffer loan
+ * ("frame") and parse loan of it ("lend") between the card work around it. */
+void preview_trace_panel(const char *operation) {
+    if (preview_conf_is("card.trace.panel", "1")) trace_card(operation, "/newt-sd/ panel");
+}
 /* "card.change=TEXT": the second open of a card path holding TEXT finds its
  * last byte changed, as if the file were replaced between two reads. */
 static int change_opens;

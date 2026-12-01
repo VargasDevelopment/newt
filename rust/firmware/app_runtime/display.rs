@@ -24,6 +24,8 @@ pub struct DisplayReceipt {
     pub valid: bool,
     pub grayscale: bool,
     pub overlay: bool,
+    /// The boot's open left its page in the SDK frame for the first paint.
+    pub composed: bool,
     #[cfg(feature = "dev-usb")]
     pub refresh_ms: u32,
 }

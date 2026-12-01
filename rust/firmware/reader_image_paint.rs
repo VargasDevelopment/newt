@@ -11,6 +11,7 @@ impl Runtime {
     pub(super) fn paint_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
+        let composed = core::mem::take(&mut ui.displayed.composed);
         if ui.app.screen == Screen::Sleeping { return self.paint_sleep_image(home, ui, logical, events); }
         if !matches!(ui.app.screen, Screen::EpubReading | Screen::Reading) { return Ok(false); }
         let started = display::refresh_start(&mut home.bus.board);
@@ -23,19 +24,24 @@ impl Runtime {
             }
         } else if self.memory.is_closed() {
             self.paint_unavailable(ui, logical);
-        } else { match self.operate_image(home, ui, logical, events, None, None, true, None, None) {
-            Ok(exit) => {
-                self.observe_operation(&exit);
+        } else {
+            // The boot's open already composed this page (#106).
+            let operated = if composed { self.checkpoint.begin_operation(); Ok(()) }
+            else {
+                self.operate_image(home, ui, logical, events, None, None, true, None, None)
+                    .map(|exit| self.observe_operation(&exit))
+            };
+            match operated {
                 // compose_native wrote the logical image in SDK polarity.
                 // Return it before rotating into that same SDK frame.
-                for (out, byte) in logical.iter_mut().zip(home.bus.board.frame()?) { *out = !*byte; }
+                Ok(()) => for (out, byte) in logical.iter_mut().zip(home.bus.board.frame()?) { *out = !*byte; },
+                Err(error) => {
+                    self.open_failed(error);
+                    self.publish_notice_image(ui);
+                    self.paint_unavailable(ui, logical);
+                }
             }
-            Err(error) => {
-                self.open_failed(error);
-                self.publish_notice_image(ui);
-                self.paint_unavailable(ui, logical);
-            }
-        } }
+        }
         let orientation = self.settings.orientation;
         let full = force || !ui.displayed.valid || ui.displayed.grayscale
             || ui.displayed.orientation() != orientation

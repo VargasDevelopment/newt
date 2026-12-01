@@ -533,6 +533,40 @@ def cold_picture_is_checked(binary):
         return 'power-on does not replace a stale picture with the real page'
 
 
+def wake_composes_its_page_once(binary):
+    """The boot's open composes the page that its picture is checked against.
+    Nothing composes it again unless the open also changed the save notice
+    drawn on it."""
+    with tempfile.TemporaryDirectory(prefix='newt-composed-') as scratch:
+        directory = Path(scratch)
+        preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(directory, {'telemetry': 'sample'})
+        rust_preview.run(binary, directory, SLEEP_IN_BOOK)
+        refused = directory / 'refused'
+        shutil.copytree(directory, refused)
+        preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.trace': '/newt-sd',
+                                              'card.trace.panel': '1'})
+        frames, log = rust_preview.run(binary, directory, (), 'deep-sleep')
+        assert SHOWN in log and MISS not in log, log
+        trace = (directory / 'card-trace.txt').read_text().splitlines()
+        loans = 0
+        opened = trace[trace.index('refresh /newt-sd/ panel'):]
+        for line in opened[opened.index('close /newt-sd/Newt/Stats/newt-stats.nrs') + 1:]:
+            if line != 'frame /newt-sd/ panel':
+                break
+            loans += 1
+        # Compose, read it back, rotate it. A second compose adds two.
+        if loans > 4:
+            return f'the wake composes its page again ({loans} frame loans after the open)'
+        # A refused NVS save changes the notice after the open's compose.
+        preview_driver.write_conf(refused, {'telemetry': 'sample', 'store.refuse': 'nvs'})
+        redrawn = directory / 'redrawn'
+        shutil.copytree(refused, redrawn)
+        noticed = rust_preview.run(binary, refused, (), 'deep-sleep')[0][-1]
+        if noticed != rust_preview.run(binary, redrawn, (RIGHT, LEFT), 'deep-sleep')[0][-1]:
+            return 'the wake does not draw the notice its open raised'
+
+
 @functools.cache
 def play_cw(binary, keys, **conf):
     """Same fresh SD-library world as play(), configured for clockwise landscape."""
@@ -1032,6 +1066,15 @@ CASES = [
          '        let holds = !self.picture.stale() && home.with_storage_io(|_, io| {',
          '        let holds = home.with_storage_io(|_, io| {')]),
     (cold_picture_is_checked, [UNCHECKED]),
+    (wake_composes_its_page_once, [
+        # The first paint always composes again.
+        ('reader_image_paint.rs',
+         '        let composed = core::mem::take(&mut ui.displayed.composed);',
+         '        let composed = core::mem::take(&mut ui.displayed.composed) && false;'),
+        # A changed notice keeps the page composed without it.
+        ('reader_image_open.rs',
+         '            && notice == (ui.info.storage(), ui.info.page_save_unconfirmed());',
+         '            && notice.1 == notice.1;')]),
     (clockwise_wake_open_buttons, [PUBLISH_BACK_SYNC]),
     (clockwise_reopen_from_home_picture_buttons, [PUBLISH_BACK_SYNC]),
     (durable_beats_stale_rtc, [
