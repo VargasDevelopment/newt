@@ -154,12 +154,14 @@ static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
 static void press_buttons(void);
+static void trace_card(const char *operation, const char *path);
 /* "refresh.press=N": refresh N of this boot also presses "card.button", as a
  * hand would while the panel updates. */
 void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
     ++work[PANEL_REFRESH];
+    if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
