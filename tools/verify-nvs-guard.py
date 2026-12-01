@@ -454,7 +454,8 @@ def main() -> None:
                     "nb_allow_reading_crash_output": {RUST_SELECTOR}}
         code, data = rust_registers(CONSOLE_REGISTER_CODE, CONSOLE_REGISTER_DATA, functions, args.reading_only)
         crash_args = dict(reviewed=reviewed, registers=(code, data), update_entry=(RUST_UPDATE, "nb_withhold_console"),
-                          literals=literals, rust_app=True)
+                          literals=literals, rust_app=True,
+                          relocation_elf=elf.with_name("firmware.relocs.elf").read_bytes())
         if args.reading_only:
             if RUST_UPDATE in functions or "nb_withhold_console" in functions:
                 raise RuntimeError("Reading-only image contains an update-mode entry")
