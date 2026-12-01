@@ -20,6 +20,35 @@ constexpr BinaryGrayRegion kStageRegions[] = {
 void require(bool okay, const char* message) {
   if (!okay) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
 }
+void startupReset() {
+  FreeInkDisplay ordinary(0, 0, 0, 0, 0, 0);
+  ordinary.setDisplayX3();
+  ordinary.begin();
+  auto& ordinaryBus = *freeink::EpdBus::recording;
+  require(ordinaryBus.resets == std::vector<uint16_t>{50}, "begin without a probe resets the panel");
+
+  FreeInkDisplay probed(0, 0, 0, 0, 0, 0);
+  probed.setDisplayX3();
+  probed.beginAfterUc8279Probe();
+  auto& probedBus = *freeink::EpdBus::recording;
+  const bool uc8279 = BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279;
+  require(probedBus.resets.size() == (uc8279 ? 0u : 1u), "only UC8279 reuses the probe reset");
+  require(!ordinaryBus.writes.empty() && ordinaryBus.writes.size() == probedBus.writes.size(),
+          "probe handoff still runs the full initialization script");
+  for (size_t i = 0; i < ordinaryBus.writes.size(); ++i) {
+    const auto& expected = ordinaryBus.writes[i];
+    const auto& actual = probedBus.writes[i];
+    require(actual.command == expected.command && actual.bytes == expected.bytes,
+            "probe handoff keeps initialization register writes");
+  }
+
+  probed.deepSleep();
+  probedBus.resets.clear();
+  probed.beginAfterUc8279Probe();
+  require(probedBus.resets == std::vector<uint16_t>{50}, "later begin after sleep resets the panel");
+  probed.releaseBuffers();
+  ordinary.releaseBuffers();
+}
 unsigned refreshes(const freeink::EpdBus& bus) {
   unsigned count = 0;
   for (const auto& write : bus.writes) count += write.command == 0x12;
@@ -49,6 +78,7 @@ int main() {
 #else
   constexpr const char* controller = "UC8253";
 #endif
+  startupReset();
   FreeInkDisplay display(0, 0, 0, 0, 0, 0);
   display.setDisplayX3(); display.begin();
   auto& bus = *freeink::EpdBus::recording;

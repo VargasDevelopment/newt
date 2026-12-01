@@ -20,8 +20,7 @@ impl<'a> Board<'a> {
         let mut board = unsafe { Self::borrow_raw(display) }?;
         board.select_x3()?;
         board.release_sd_rail();
-        let probe = board.probe_panel()?;
-        board.begin_display()?;
+        let probe = board.acquire_panel()?;
         Ok((board, PendingInput::from_exclusive(input), probe))
     }
 

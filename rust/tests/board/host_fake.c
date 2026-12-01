@@ -68,12 +68,11 @@ int32_t nb_mount_sd(void) {
     mounts++;
     return fault == 24 ? NB_IO : fault == 25 ? NB_MODE : fault == 26 ? -781 : NB_OK;
 }
-int32_t nb_probe_panel(struct nb_probe *p) {
-    if (!p) return NB_NULL;
+int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
+    if (!d || !p) return NB_NULL;
     *p = (struct nb_probe){{0xa1, 0xb2, 0xc3}, 0xfe, 1, 1, 0};
-    return NB_OK;
+    return fault == 1 ? NB_FRAME : NB_OK;
 }
-int32_t nb_begin(void *d) { return !d ? NB_NULL : fault == 1 ? NB_FRAME : NB_OK; }
 int32_t nb_frame(void *d, struct nb_frame *out) {
     assert(!lent);
     if (!out) return NB_NULL;

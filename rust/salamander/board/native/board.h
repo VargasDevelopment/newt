@@ -16,7 +16,7 @@ extern "C" {
  * ACTIVE mutation after task publication. No callback behavior is erased here.
  * Caller retains native queue/gate/counters until task death. No pointer retained
  * by this bridge. No foreign unwind; no overlapping object/output storage.
- * Every boot: select_x3 -> release_sd -> probe -> begin -> mount_sd -> input_begin.
+ * Every boot: select_x3 -> release_sd -> acquire_panel -> mount_sd -> input_begin.
  * No source/parser/frame loans across display/power; stop tasks before power. */
 enum { NB_OK = 0, NB_NULL = 1, NB_FRAME = 2, NB_MODE = 3, NB_IO = 4, NB_LENGTH = 5 };
 struct nb_frame { uint8_t *data; size_t len; uint16_t width, height, stride; };
@@ -24,8 +24,8 @@ struct nb_probe { uint8_t ver[3], verdict, valid, timed_out, promoted; };
 struct nb_boot { uint32_t reset, wake, power_on, deep_sleep_reset; };
 int32_t nb_select_x3(void *display);
 void nb_release_sd(void);
-int32_t nb_probe_panel(struct nb_probe *out);
-int32_t nb_begin(void *display);
+/* Probe and begin together so the reset evidence cannot outlive this call. */
+int32_t nb_acquire_panel(void *display, struct nb_probe *out);
 /* Idle bus only; pinned shared-SPI setup, no formatting, three VFS slots.
  * A successful mount attempts Update folders; their errors don't change status. */
 int32_t nb_mount_sd(void);

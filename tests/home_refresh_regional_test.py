@@ -7,6 +7,7 @@ import sys
 import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from host_common import COMPILER
+from gate_tier import negative_controls
 
 ROOT = Path(__file__).resolve().parents[1]
 STUBS = ROOT / 'vendor/freeink-sdk/libs/display/FreeInkDisplay/test/host/pro_stubs'
@@ -33,6 +34,8 @@ def run_suite():
     board += '\n#define FREEINK_DRIVER_UC8253_X3 1\n#define FREEINK_DRIVER_UC8279 1\n#define FREEINK_FB_PSRAM 0\n'
     (BUILD / 'BoardConfig.h').write_text(board)
     bus = (STUBS / 'EpdBus.h').read_text()
+    bus = bus.replace('void reset(uint16_t=0) {}',
+                      'std::vector<uint16_t> resets;\n  void reset(uint16_t ms=0) { resets.push_back(ms); }')
     bus = bus.replace('class EpdBus {\n public:', '''class EpdBus {
  public:
   inline static EpdBus* recording = nullptr;
@@ -139,6 +142,21 @@ void use(FreeInkDisplay& display) {
                             '-o', str(binary)]
                 subprocess.run(command, check=True, cwd=ROOT)
                 subprocess.run([str(binary)], check=True, cwd=ROOT)
+                if uc8279 and enabled and single and negative_controls(__file__):
+                    driver = BUILD / 'src/driver/Uc8279Driver.cpp'
+                    original = driver.read_text()
+                    reset = 'if (!reuseProbeReset) bus.reset(50);'
+                    assert original.count(reset) == 1
+                    try:
+                        driver.write_text(original.replace(reset, '(void)reuseProbeReset;'))
+                        subprocess.run(command, check=True, cwd=ROOT)
+                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
+                        assert result.returncode == 1 and (
+                            'FAIL: begin without a probe resets the panel' in result.stderr
+                        ), result.stderr
+                        print('PASS: reset control rejects UC8279 begin skipping reset without a probe', flush=True)
+                    finally:
+                        driver.write_text(original)
 
     # Existing upstream real-driver tests exercise the unchanged default-off
     # behavior. Keep their temporary compilation directories project-local.

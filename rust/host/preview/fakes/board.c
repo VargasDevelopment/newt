@@ -32,14 +32,10 @@ void preview_advance(uint32_t ms) { millis_value += ms; }
 
 int32_t nb_select_x3(void *d) { return d ? NB_OK : NB_NULL; }
 void nb_release_sd(void) {}
-int32_t nb_probe_panel(struct nb_probe *p) {
-    if (!p) return NB_NULL;
-    *p = (struct nb_probe){{0xa1, 0xb2, 0xc3}, 0xfe, 1, 0, 0};
-    return NB_OK;
-}
 /* E-ink keeps its picture without power: a boot starts with the last one. */
-int32_t nb_begin(void *d) {
-    if (!d) return NB_NULL;
+int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
+    if (!d || !p) return NB_NULL;
+    *p = (struct nb_probe){{0xa1, 0xb2, 0xc3}, 0xfe, 1, 0, 0};
     FILE *file = fopen(preview_path("panel.bin"), "rb");
     if (file) { refreshed = fread(shown, sizeof shown, 1, file) == 1; fclose(file); }
     return NB_OK;
