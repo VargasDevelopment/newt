@@ -515,7 +515,8 @@ static char descriptors[256][4096];
 static int cover_heap_dropped;
 /* "card.trace=TEXT": each file open, close or folder listing of a card path
  * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
- * "list PATH" to card-trace.txt, so a test can see which card work a boot did. */
+ * "list PATH" to card-trace.txt, so a test can see which card work a boot did;
+ * "card.trace.stats=1" adds "stat PATH". */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
@@ -785,6 +786,7 @@ int preview_io_close(int32_t fd) {
  * fails only the first stat whose path holds TEXT (transient SD read glitch). */
 static int card_stat_once_used;
 int preview_stat_fault(const char *path) {
+    if (preview_conf_is("card.trace.stats", "1")) trace_card("stat", path);
     if (!path) return 0;
     const char *once = preview_conf("card.stat.once");
     if (!card_stat_once_used && once && *once && strstr(path, once)) {

@@ -265,6 +265,41 @@ def card_returns_after_wake_open(binary):
             return 'a card pulled during the wake and put back leaves Home without its book details'
 
 
+def card_returns_after_home_lookup(binary):
+    """A card pulled during Home's lookup, then put back: Home and the sleep
+    screen show the book's saved details again."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-lookup-') as scratch:
+        root = Path(scratch)
+        kept, pulled = root / 'kept', root / 'pulled'
+        kept.mkdir()
+        projection_seed(binary, kept)
+        shutil.copytree(kept, pulled)
+        keys = (RIGHT, LEFT, POWER)
+        preview_driver.write_conf(kept, {'open.back': '/Books/'})
+        expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
+        preview_driver.write_conf(pulled, {'open.back': '/Books/', 'card.remove.read': '.ntsm',
+                                           'card.return.press': '0', 'card.trace': '/newt-sd'})
+        frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
+        assert 'removed ' in (pulled / 'card-trace.txt').read_text()
+        if frames[-2:] != expected[-2:]:
+            return "a card pulled during Home's lookup and put back leaves Home or sleep without its book details"
+
+
+def card_out_home_rests(binary):
+    """With the card out, the idle Home does not keep asking for it."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-out-') as scratch:
+        directory = Path(scratch)
+        projection_seed(binary, directory)
+        preview_driver.write_conf(directory, {
+            'card.remove.read': '/Books/', 'card.return.press': '9',
+            'card.trace': '/newt-sd', 'card.trace.stats': '1'})
+        rust_preview.run(binary, directory, (BACK,), boot_kind='deep-sleep')
+        _, _, out = (directory / 'card-trace.txt').read_text().partition('removed /newt-sd/Newt/Books/')
+        assert 'stat /newt-sd/Newt\n' in out
+        if (stats := out.count('stat /newt-sd/Newt\n')) > 8:
+            return f'the idle Home asked for a missing card {stats} times'
+
+
 def late_failed_open_keeps_home(binary):
     """An open that fails after its records are open leaves all the card's open
     files taken; Home still shows what a start on Home shows. It looks it up
@@ -885,7 +920,14 @@ CASES = [
     (card_returns_after_wake_open, [
         ('reader_image_home.rs',
          '            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }\n',
-         '')]),
+         '            if io.port().stat("/newt-sd/Newt", false).is_err() { *pending = None; return; }\n')]),
+    (card_returns_after_home_lookup, [
+        ('reader_image_home.rs',
+         '            if io.port().stat("/newt-sd/Newt", false).is_ok() { *pending = None; }',
+         '            *pending = None;')]),
+    (card_out_home_rests, [
+        ('reader_cover_producer.rs', '            let view = self.home_facts();',
+         '            let view = crate::app_image::Reader::home_view(self, home);')]),
     (late_failed_open_keeps_home, [
         ('reader_image_home.rs',
          '            if let Some(session) = session\n'
