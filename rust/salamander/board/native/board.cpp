@@ -35,14 +35,6 @@ int32_t nb_select_x3(void *display) {
     return NB_OK;
 }
 void nb_release_sd(void) { BoardConfig::releaseSdRail(); }
-int32_t nb_probe_panel(struct nb_probe *out) {
-    if (!out) return NB_NULL;
-    const bool promoted = freeink::applyXteinkDisplayController();
-    const auto& d = freeink::getXteinkDisplayProbeDiag();
-    *out = {{d.ver[0], d.ver[1], d.ver[2]}, d.verdict,
-            uint8_t(d.valid), uint8_t(d.busyTimedOut), uint8_t(promoted)};
-    return NB_OK; // Inconclusive is evidence, not a transport error.
-}
 // Same pinned SdLibrary::mount setup, then best-effort Update folder creation.
 int32_t nb_mount_sd(void) {
     const auto& board = BoardConfig::ACTIVE;
@@ -93,9 +85,24 @@ int32_t nb_lend_build(void *display, struct nb_storage *out) {
 void nb_return_build(void *display) {
     if (display) static_cast<Display*>(display)->returnBuildStorage();
 }
-int32_t nb_begin(void *display) {
-    if (!display) return NB_NULL;
-    static_cast<Display*>(display)->begin(); // SDK fallible framebuffer allocation.
+int32_t nb_acquire_panel(void *display, struct nb_probe *out) {
+    if (!display || !out) return NB_NULL;
+    const bool promoted = freeink::applyXteinkDisplayController();
+    const auto& probe = freeink::getXteinkDisplayProbeDiag();
+    *out = {{probe.ver[0], probe.ver[1], probe.ver[2]}, probe.verdict,
+            uint8_t(probe.valid), uint8_t(probe.busyTimedOut), uint8_t(promoted)};
+
+    auto& panel = *static_cast<Display*>(display);
+    const auto& pins = BoardConfig::ACTIVE.display;
+    // The X3 probe has just pulsed RST and read only VER. Preload HIGH
+    // while RST is still an input so EpdBus can enable output without a glitch.
+    if (promoted && probe.valid && probe.verBytesRead == 3 && probe.ver[2] == 0x66 &&
+        !probe.busyTimedOut && pins.rst >= 0 && pins.powerEnable < 0 &&
+        gpio_set_level(static_cast<gpio_num_t>(pins.rst), HIGH) == ESP_OK) {
+        panel.beginAfterUc8279Probe();
+    } else {
+        panel.begin();
+    }
     struct nb_frame f{};
     return nb_frame(display, &f);
 }

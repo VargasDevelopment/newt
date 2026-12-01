@@ -125,9 +125,8 @@ pub enum Refresh {
 unsafe extern "C" {
     fn nb_select_x3(display: *mut c_void) -> i32;
     fn nb_release_sd();
-    fn nb_probe_panel(out: *mut Probe) -> i32;
     fn nb_mount_sd() -> i32;
-    fn nb_begin(display: *mut c_void) -> i32;
+    fn nb_acquire_panel(display: *mut c_void, out: *mut Probe) -> i32;
     fn nb_lend_build(display: *mut c_void, out: *mut BuildStorage) -> i32;
     fn nb_return_build(display: *mut c_void);
     fn nb_frame(display: *mut c_void, out: *mut Frame) -> i32;
@@ -218,18 +217,13 @@ impl<'a> Board<'a> {
         // SAFETY: acquisition also excludes other shared bus/rail users.
         unsafe { nb_release_sd() }
     }
-    fn probe_panel(&mut self) -> Result<Probe, Error> {
-        let mut out = Probe::default();
-        // SAFETY: private, valid output and exclusively borrowed shared bus.
-        status(unsafe { nb_probe_panel(&mut out) })?;
-        Ok(out)
-    }
-    fn begin_display(&mut self) -> Result<(), Error> {
+    fn acquire_panel(&mut self) -> Result<Probe, Error> {
         self.display_ready = false;
-        // SAFETY: SDK object's lifetime is covered by this exclusive borrow.
-        status(unsafe { nb_begin(self.display.as_ptr()) })?;
+        let mut probe = Probe::default();
+        // SAFETY: live SDK object and shared bus are exclusively borrowed.
+        status(unsafe { nb_acquire_panel(self.display.as_ptr(), &mut probe) })?;
         self.display_ready = true;
-        Ok(())
+        Ok(probe)
     }
     /// Native row-major 1bpp bytes, MSB first; 1 white, 0 black.
     /// Borrow ends before refresh, begin, sleep, or another framebuffer loan.
