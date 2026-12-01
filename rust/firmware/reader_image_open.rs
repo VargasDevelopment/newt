@@ -190,10 +190,15 @@ impl Runtime {
         logical: &mut newt_core::frame::Frame, events: &mut Events<'_, '_>,
     ) {
         if ui.app.screen != Screen::EpubReading { return; }
+        let notice = (ui.info.storage(), ui.info.page_save_unconfirmed());
         self.open_selected_image(home, ui, logical, events, false);
         // A failed resume pays Home's lookup here, not behind the next press.
         // A paused one does not: it reopens, or sleeps and looks up then.
         if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }
+        // The boot paints next, so an open book's page is still in the frame.
+        // An open that failed holds no book, and a changed notice redraws it.
+        ui.displayed.composed = self.memory.external().is_some()
+            && notice == (ui.info.storage(), ui.info.page_save_unconfirmed());
     }
 
     pub(super) fn open_selected_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
