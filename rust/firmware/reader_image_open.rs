@@ -191,6 +191,9 @@ impl Runtime {
     ) {
         if ui.app.screen != Screen::EpubReading { return; }
         self.open_selected_image(home, ui, logical, events, false);
+        // A failed resume pays Home's lookup here, not behind the next press.
+        // A paused one does not: it reopens, or sleeps and looks up then.
+        if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }
     }
 
     pub(super) fn open_selected_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -272,7 +275,7 @@ impl Runtime {
                 {
                     // Explicit bench cut: no ROM sample or sample backing.
                     self.progress_ready = false;
-                    self.home.reading_available = false;
+                    self.projection.set_reading_available(false);
                     self.fail_open(BookFailure::Open(Status::Unsupported));
                     self.publish_notice_image(ui);
                     return true;
@@ -477,7 +480,8 @@ impl Runtime {
             let page = owner.position_info(view.reader.info(), view.spines).page;
             let section = if owner.opened() { view.reader.current_section() }
                 else { newt_reader_navigation::Section::default() };
-            self.home.note_position(Some(section.label), page.overall_known,
+            let (_, data) = self.projection.replace();
+            data.note_position(Some(section.label), page.overall_known,
                 i32::from(page.overall_percent), false);
             return;
         }
@@ -485,19 +489,20 @@ impl Runtime {
         let book = memory.view();
         if !book.owner.state.opened() { return; }
         let title = book.reader.selection().title();
+        let (stored_title, data) = self.projection.live_page(home, &self.selection,
+            self.session.as_deref_mut(), book.reader.current_section().label);
         if self.selection.flags() & flag::TITLE_DEFERRED == 0 {
-            self.title.fill(0);
-            let n = title.len().min(self.title.len() - 1);
-            self.title[..n].copy_from_slice(&title[..n]);
+            stored_title.fill(0);
+            let n = title.len().min(stored_title.len() - 1);
+            stored_title[..n].copy_from_slice(&title[..n]);
         }
         let position = book.owner.state.position_info(book.reader.info(), book.reader.selection().spines).page;
-        self.home.percent = if position.overall_known { i32::from(position.overall_percent) } else { -1 };
-        self.home.progress_unavailable = !position.overall_known;
-        self.home.reading_available = self.progress_ready;
-        self.home.set_chapter(Some(book.reader.current_section().label));
+        data.percent = if position.overall_known { i32::from(position.overall_percent) } else { -1 };
+        data.progress_unavailable = !position.overall_known;
+        data.reading_available = self.progress_ready;
         // Frozen showBookFinish (#319): the open's restore and each Done mark
         // or fold set the row, so Home follows it; only a No fact shows Mark.
-        self.home.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
+        data.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
         self.publish_title_image(home);
     }
 }

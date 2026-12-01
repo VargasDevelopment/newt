@@ -19,6 +19,7 @@ import binascii
 import functools
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -119,6 +120,225 @@ def read_after_cancel(binary):
     reopened, _ = play(binary, (*WAKE_IN_BOOK, BACK), **BACK_AT_OPEN)
     if reopened != page(binary):
         return 'Read after the cancel does not show the book page'
+
+
+def projection_seed(binary, directory):
+    preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
+    rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
+    preview_driver.fresh(directory)
+
+
+def cold_resume_skips_home_records(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-home-cold-') as scratch:
+        directory = Path(scratch)
+        projection_seed(binary, directory)
+        progress, = (directory / 'card/Newt/State').glob('nb*.nrs')
+        durable, slot = durable_slot(progress, b'NWTR')
+        saved = str(u32(durable, slot + 44))
+        assert int(saved) > 0, 'fixture must save a position past the first page'
+        (directory / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(directory, {'card.trace': '/newt-sd/Newt', 'card.trace.reads': '1'})
+        _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+        trace = (directory / 'card-trace.txt').read_text().splitlines()
+    diag = diag_fields(log)
+    if diag.get('restored') != '1' or diag.get('reader_open') != '1' or diag.get('actual_character') != saved:
+        return f'cold boot did not open at the durable position ({diag})'
+    first_book = next(i for i, line in enumerate(trace) if line.startswith('open /newt-sd/Newt/Books/'))
+    # The host fake has file reads, so Virtual X3 measures the separate FAT block count.
+    reads = sum(line.startswith('read /newt-sd/Newt/Cache/Meta/') for line in trace[:first_book])
+    if reads != 0:
+        return f'confirmed cold resume reads {reads} Home metadata chunks before opening the book'
+
+
+def deferred_home_records_on_fallback(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-home-fallback-') as scratch:
+        root = Path(scratch)
+        seed = root / 'seed'
+        seed.mkdir()
+        projection_seed(binary, seed)
+        expected = {}
+        for records in ('valid', 'missing', 'corrupt'):
+            for route in ('home', 'failed-open', 'back-home', 'sleep', 'interrupted-by-power'):
+                directory = root / f'{records}-{route}'
+                shutil.copytree(seed, directory)
+                meta = directory / 'card/Newt/Cache/Meta'
+                semantic = list(meta.glob('*.ntsm')) + list(meta.glob('*.ntpe'))
+                assert semantic
+                for path in semantic:
+                    if records == 'missing':
+                        path.unlink()
+                    elif records == 'corrupt':
+                        path.write_bytes(b'broken')
+                if route in ('home', 'sleep'):
+                    # Keep the same selected book and progress and ask startup
+                    # to show Home with no saved destination or retained words.
+                    (directory / 'retained.bin').unlink(missing_ok=True)
+                    (directory / 'card/Newt/State/newt-resume.nrs').unlink()
+                    keys = () if route == 'home' else (POWER,)
+                    frames, _ = rust_preview.run(binary, directory, keys)
+                    expected[records, route] = frames[-1]
+                    continue
+                if route == 'failed-open':
+                    preview_driver.write_conf(directory, {'open.eio': '/Books/'})
+                    frames, log = rust_preview.run(binary, directory, (BACK,), boot_kind='deep-sleep')
+                    diag = diag_fields(log)
+                    if diag.get('restored') != '1' or diag.get('reader_open') != '0':
+                        return f'fixture did not fail a restored open ({diag})'
+                    reference = expected[records, 'home']
+                elif route == 'back-home':
+                    preview_driver.write_conf(directory, BACK_AT_OPEN)
+                    frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
+                    reference = expected[records, 'home']
+                else:
+                    preview_driver.write_conf(directory, {'open.back': '/Books/', 'open.button': str(POWER)})
+                    frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
+                    reference = expected[records, 'sleep']
+                    if (directory / 'exit.txt').read_text().strip() != 'sleep':
+                        return 'Power did not reach sleep during the restored open'
+                if frames[-1] != reference:
+                    return f'{route} lost the saved Home projection with {records} metadata'
+        if expected['valid', 'home'] == expected['missing', 'home']:
+            return 'fixture Home frame does not show its cached projection'
+        if expected['valid', 'sleep'] == expected['missing', 'sleep']:
+            return 'fixture sleep frame does not show its cached projection'
+        if any(expected['missing', route] != expected['corrupt', route] for route in ('home', 'sleep')):
+            return 'corrupt Home metadata did not use the missing-record fallback'
+
+
+def turned_page_home_matches_unslept(binary):
+    """A wake that turns a page shows the Home and sleep screens of the same
+    pages read without the sleep: the lookup it skipped never comes back."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-turned-') as scratch:
+        root = Path(scratch)
+        seed, plain = root / 'seed', root / 'plain'
+        seed.mkdir()
+        projection_seed(binary, seed)
+        for exit_key in (BACK, POWER):
+            shutil.rmtree(plain, ignore_errors=True)
+            plain.mkdir()
+            preview_driver.world(binary, plain, preview_driver.parse(['--library-fixture', 'healthy']))
+            unslept, _ = rust_preview.run(binary, plain, (CONFIRM, CONFIRM, RIGHT, RIGHT, exit_key))
+            woken = root / f'woken-{exit_key}'
+            shutil.copytree(seed, woken)
+            frames, _ = rust_preview.run(binary, woken, (RIGHT, exit_key), boot_kind='deep-sleep')
+            if frames[-1] != unslept[-1]:
+                return f'a wake and a turned page change the screen after key {exit_key}'
+
+
+def no_progress_wake_matches_home(binary):
+    """With no saved progress, a wake whose open fails shows the Home that a
+    start on Home shows: no chapter or percent."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-unread-') as scratch:
+        root = Path(scratch)
+        wake, home = root / 'wake', root / 'home'
+        wake.mkdir()
+        projection_seed(binary, wake)
+        progress, = (wake / 'card/Newt/State').glob('nb*.nrs')
+        progress.unlink()
+        shutil.copytree(wake, home)
+        (home / 'retained.bin').unlink(missing_ok=True)
+        (home / 'card/Newt/State/newt-resume.nrs').unlink()
+        started, _ = rust_preview.run(binary, home, ())
+        preview_driver.write_conf(wake, {'open.eio': '/Books/'})
+        woken, _ = rust_preview.run(binary, wake, (BACK,), boot_kind='deep-sleep')
+        if woken[-1] != started[-1]:
+            return 'a wake with no saved progress changes Home'
+
+
+def card_returns_after_wake_open(binary):
+    """A card pulled during the wake's open, then put back: Home shows the
+    book's saved details again without a restart."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-card-') as scratch:
+        root = Path(scratch)
+        kept, pulled = root / 'kept', root / 'pulled'
+        kept.mkdir()
+        projection_seed(binary, kept)
+        shutil.copytree(kept, pulled)
+        keys = (BACK, RIGHT, LEFT)
+        preview_driver.write_conf(kept, {'open.eio': '/Books/'})
+        expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
+        preview_driver.write_conf(pulled, {'card.remove.read': '/Books/', 'card.return.press': '1',
+                                           'card.trace': '/newt-sd'})
+        frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
+        assert 'removed /newt-sd/Newt/Books/' in (pulled / 'card-trace.txt').read_text()
+        if frames[-1] != expected[-1]:
+            return 'a card pulled during the wake and put back leaves Home without its book details'
+
+
+def card_returns_after_home_lookup(binary):
+    """A card pulled during Home's lookup, then put back: Home and the sleep
+    screen show the book's saved details again."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-lookup-') as scratch:
+        seed = Path(scratch) / 'seed'
+        seed.mkdir()
+        projection_seed(binary, seed)
+        for name, keys in (('Home', (RIGHT, LEFT)), ('sleep', (RIGHT, LEFT, POWER))):
+            kept, pulled = Path(scratch) / f'kept-{name}', Path(scratch) / f'pulled-{name}'
+            shutil.copytree(seed, kept)
+            shutil.copytree(seed, pulled)
+            preview_driver.write_conf(kept, {'open.back': '/Books/'})
+            expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
+            preview_driver.write_conf(pulled, {'open.back': '/Books/', 'card.remove.read': '.ntsm',
+                                               'card.return.press': '0', 'card.trace': '/newt-sd'})
+            frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
+            assert 'removed ' in (pulled / 'card-trace.txt').read_text()
+            if frames[-1] != expected[-1]:
+                return f"a card pulled during Home's lookup and put back leaves {name} without its book details"
+
+
+def card_out_home_rests(binary):
+    """With the card out, the idle Home does not keep asking for it."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-out-') as scratch:
+        directory = Path(scratch)
+        projection_seed(binary, directory)
+        preview_driver.write_conf(directory, {
+            'card.remove.read': '/Books/', 'card.return.press': '9',
+            'card.trace': '/newt-sd', 'card.trace.stats': '1'})
+        rust_preview.run(binary, directory, (BACK,), boot_kind='deep-sleep')
+        _, _, out = (directory / 'card-trace.txt').read_text().partition('removed /newt-sd/Newt/Books/')
+        assert 'stat /newt-sd/Newt\n' in out
+        if (stats := out.count('stat /newt-sd/Newt\n')) > 8:
+            return f'the idle Home asked for a missing card {stats} times'
+
+
+def late_failed_open_keeps_home(binary):
+    """An open that fails after its records are open leaves all the card's open
+    files taken; Home still shows what a start on Home shows. It looks it up
+    before any press."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-late-') as scratch:
+        root = Path(scratch)
+        wake, home = root / 'wake', root / 'home'
+        wake.mkdir()
+        projection_seed(binary, wake)
+        progress, = (wake / 'card/Newt/State').glob('nb*.nrs')
+        data, slot = durable_slot(progress, b'NWTR')
+        struct.pack_into('<I', data, slot + 40, 99)  # no such chapter
+        struct.pack_into('<I', data, slot + 68, binascii.crc32(data[slot + 20:slot + 68]))
+        write_slot(progress, data, slot)
+        intent_path = wake / 'card/Newt/State/newt-resume.nrs'
+        intent, destination = durable_slot(intent_path, b'NWBR')
+        struct.pack_into('<I', intent, destination + 40, u32(data, slot + 68))
+        fnv = 2166136261
+        for byte in intent[destination + 20:destination + 48]:
+            fnv = ((fnv ^ byte) * 16777619) & 0xffffffff
+        struct.pack_into('<I', intent, destination + 48, fnv)
+        write_slot(intent_path, intent, destination)
+        (wake / 'retained.bin').unlink(missing_ok=True)
+        shutil.copytree(wake, home)
+        (home / 'card/Newt/State/newt-resume.nrs').unlink()
+        started, _ = rust_preview.run(binary, home, (RIGHT, LEFT))
+        preview_driver.write_conf(wake, {'card.trace': '/newt-sd/Newt'})
+        _, log = rust_preview.run(binary, wake, (), boot_kind='power-on')
+        diag = diag_fields(log)
+        if diag.get('restored') != '1' or diag.get('reader_open') != '0':
+            return f'fixture did not fail the restored open ({diag})'
+        trace = (wake / 'card-trace.txt').read_text()
+        if 'open /newt-sd/Newt/Cache/Meta/' not in trace:
+            return 'a failed wake leaves the lookup for the next press'
+        (wake / 'retained.bin').unlink(missing_ok=True)
+        woken, _ = rust_preview.run(binary, wake, (BACK, RIGHT, LEFT), boot_kind='power-on')
+        if woken[-1] != started[-1]:
+            return 'a late failed open changes Home'
 
 
 def u32(data, offset):
@@ -680,6 +900,43 @@ CASES = [
          '        if !events.control.cancelled() || events.control.timed_out() { return false; }',
          '        if !events.control.cancelled() { return false; }')]),
     (read_after_cancel, []),
+    (cold_resume_skips_home_records, [
+        ('reader_image_boot.rs',
+         '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
+         '        else { self.resolve_home(home); }',
+         '        if reopen { self.wake.attempt = Attempt::Pending; }\n'
+         '        self.resolve_home(home);')]),
+    (deferred_home_records_on_fallback, [
+        ('reader_image_app.rs', '        self.resolve_home(home);\n', '        let _ = home;\n'),
+        ('reader_image_paint.rs', '        self.resolve_home(home);\n', '')]),
+    (turned_page_home_matches_unslept, [
+        ('reader_image_home.rs',
+         '        self.pending = None;\n        (self.title, self.data)',
+         '        (self.title, self.data)')]),
+    (no_progress_wake_matches_home, [
+        ('reader_image_boot.rs',
+         'Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, '
+         'loaded == Load::Loaded(())),',
+         'Ok(_) => self.projection.defer(self.selection.book_id(), self.saved.locator, true),')]),
+    (card_returns_after_wake_open, [
+        ('reader_image_home.rs',
+         '            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }\n',
+         '            if io.port().stat("/newt-sd/Newt", false).is_err() { *pending = None; return; }\n')]),
+    (card_returns_after_home_lookup, [
+        ('reader_image_home.rs',
+         '            if io.port().stat("/newt-sd/Newt", false).is_ok() { *pending = None; }',
+         '            *pending = None;')]),
+    (card_out_home_rests, [
+        ('reader_cover_producer.rs', '            let view = self.home_facts();',
+         '            let view = crate::app_image::Reader::home_view(self, home);')]),
+    (late_failed_open_keeps_home, [
+        ('reader_image_home.rs',
+         '            if let Some(session) = session\n'
+         '                && session.release_pages(&mut home.card.port(io), &super::boot::NoCancel, super::millis) '
+         '!= Ok(true) { return; }\n',
+         '            let _ = (session, home);\n'),
+        ('reader_image_open.rs',
+         '        if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }\n', '')]),
     (home_from_pre_picture_metadata, [
         ('reader_image_boot.rs',
          '    for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {',

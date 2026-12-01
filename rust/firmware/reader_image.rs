@@ -4,7 +4,7 @@
 //! the Board, a parser, a backend or a policy callback between operations.
 use core::ffi::CStr;
 use newt_c3_board::reader_memory::{ReaderMemory, View};
-use newt_core::{clock_format::ClockFormat, durable::Load,
+use newt_core::{durable::Load,
     progress::Progress, sd_resume::SdResumeRecord,
     selection_authority::SelectionAuthority};
 use newt_device_ui::HomeData;
@@ -31,6 +31,8 @@ mod sample_action;
 mod sample_paint;
 #[path = "reader_image_boot.rs"]
 mod boot;
+#[path = "reader_image_home.rs"]
+mod projection;
 #[path = "reader_image_exit.rs"]
 mod exit;
 #[path = "reader_image_checkpoint.rs"]
@@ -175,8 +177,7 @@ pub struct Runtime {
     reader_ui: newt_reader_ui::ReaderUiState,
     pub(crate) selection: SelectionAuthority,
     pub(crate) saved: Progress,
-    title: &'static mut [u8; 256],
-    home: &'static mut HomeData<'static>,
+    projection: projection::Projection,
     picture: &'static mut newt_core::resume_picture::Mark,
     source: Option<Fixed<selected::SelectedSource>>,
     session: Option<Fixed<session::Session>>,
@@ -219,9 +220,9 @@ impl Runtime {
     ) -> Self {
         Self { memory: ReaderBacking::Closed, reader_ui: newt_reader_ui::ReaderUiState::default(),
             selection: SelectionAuthority::new(), saved: Progress::default(),
-            title: crate::reading_storage::initialize(title, || [0; 256]),
-            home: crate::reading_storage::initialize(home, || HomeData { book_title: None,
-                reading_available: false, ..HomeData::default() }), source: None, session: None,
+            projection: projection::Projection::new(crate::reading_storage::initialize(title, || [0; 256]),
+                crate::reading_storage::initialize(home, || HomeData { book_title: None,
+                    reading_available: false, ..HomeData::default() })), source: None, session: None,
             picture: crate::reading_storage::initialize(picture, newt_core::resume_picture::Mark::new),
             checkpoint: ReaderCheckpoint::new(CheckpointRestore::Latest),
             statistics: ReadingStatsRuntime::default(), recovery: None, reflow_anchor: None,
@@ -294,7 +295,7 @@ impl Runtime {
     /// Boot identity is resume evidence only; open still verifies the source.
     /// Call once on this fresh epoch before native selection/session creation.
     pub fn restore_boot_identity(&mut self, identity: &SdResumeRecord) -> bool {
-        self.selection.restore_identity(identity, &mut || {}, &mut || self.title.fill(0))
+        self.selection.restore_identity(identity, &mut || {}, &mut || self.projection.clear_title())
     }
 
     /// The caller supplies Home's actual durable router after RTC arbitration.
@@ -302,39 +303,17 @@ impl Runtime {
         let _action = trace.scope(crate::reader_action::ActionStage::ProgressLoad);
         let loaded = self.selection.load_progress(store, &mut self.saved);
         self.progress_ready = matches!(loaded, Load::Loaded(()) | Load::Empty);
-        self.home.reading_available = self.progress_ready;
+        self.projection.set_reading_available(self.progress_ready);
         // Frozen loadReaderProgress: each load, boot's too, sets the notice.
         self.saves.set_progress_unavailable(!self.progress_ready);
-        self.home.progress_unavailable = true;
-        self.home.percent = -1;
-        self.home.clear_chapter();
+        self.projection.clear_position();
         // Frozen noteHomeFinished (#319): the card's finish fact, never RAM's,
         // so a cold boot shows a finished book at 100%. A damaged record
         // reads finished (Unknown), as frozen; no record or no ledger, not.
         let mut facts = BookFacts::default();
-        self.home.set_finished(self.selection.active()
+        self.projection.set_finished(self.selection.active()
             && stored_book_facts(store, self.selection.digest(), &mut facts) == StatsResult::Done
             && book_finish(&facts) != BookFinish::No);
         loaded
-    }
-
-    pub fn with_home_data<R>(&self, clock: Option<&CStr>, format: ClockFormat,
-        device_description: &[u8], work: impl FnOnce(&HomeData<'_>) -> R,
-    ) -> R {
-        let title = &self.title[..self.title.iter().position(|&b| b == 0).unwrap_or(self.title.len())];
-        let mut data = HomeData {
-            clock,
-            book_title: if !self.selection.active() { Some(newt_stage_home::SAMPLE_TITLE) }
-                else if title.is_empty() { Some(b"Your SD book") } else { Some(title) },
-            chapter_title: self.home.chapter_title,
-            percent: self.home.percent,
-            reading_available: self.home.reading_available,
-            progress_unavailable: self.home.progress_unavailable,
-            fixture_cover: false,
-            flags: self.home.flags,
-            device_description,
-        };
-        data.set_clock_format(format);
-        work(&data)
     }
 }

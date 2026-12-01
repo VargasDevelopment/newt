@@ -7,7 +7,7 @@ use crate::{app_image::{Application, Home}, home_startup::CardPort,
     reading_state_medium::MountedStateMedium,
     retained_runtime::{record::{self, BootSnapshot, SleepRecord, Status}, wake::{Attempt, UNAVAILABLE}}};
 use newt_c3_board::Error;
-use newt_core::{app::Screen, durable::Load, selected_book::SelectedBookStore,
+use newt_core::{app::Screen, durable::Load, progress::Locator, selected_book::SelectedBookStore,
     selection_authority::{flag, CardObservation}};
 use newt_native_io::OsNative;
 use newt_native_storage::{Authority, Native, reading_state::ReadingStateRouter};
@@ -32,11 +32,7 @@ impl Runtime {
         home.with_storage_io(|home, io| {
             let mut native = home.card.port(io);
             if let Some(session) = self.session.as_mut() {
-                let session = &mut **session;
-                let route = session.route.lend(&NoCancel, millis);
-                let mut pages = newt_native_storage::chapter_cache::ChapterCacheStorage::lend(
-                    &mut session.pages, &mut native, &route).map_err(|_| Error::Io)?;
-                pages.access().release_for_state();
+                session.release_pages(&mut native, &NoCancel, millis).map_err(|_| Error::Io)?;
             }
             let mut medium = MountedStateMedium::<OsNative<'_>>::new(io, None);
             let mut store = ReadingStateRouter::new(NvsBlobBackend::new(&mut home.nvs),
@@ -56,9 +52,6 @@ impl Runtime {
         self.reader_ui.preferences_writable = home.preferences.writable();
         let mut target = home.load_boot_resume(power_on, &mut self.saves);
         let mut durable = false;
-        // The progress as loaded, before a durable checkpoint replaces it,
-        // and whether a saved position exists (frozen savedPresent_).
-        let mut home_records = None;
         let retained = home.retained_sd_identity().ok()
             .filter(|identity| record::retained_selection(boot, identity));
         #[cfg(feature = "embedded-sample")]
@@ -87,7 +80,7 @@ impl Runtime {
                 this.load_progress(store, trace)
             });
             match restored {
-                Ok(loaded) => home_records = Some((self.saved, loaded == Load::Loaded(()))),
+                Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(())),
                 Err(_) => *self.selection.flags_mut() |= flag::CARD_MISSING,
             }
         } else {
@@ -110,7 +103,7 @@ impl Runtime {
                     Load::Loaded(identity) => {
                         self.restore_boot_identity(&identity);
                         let loaded = self.load_progress(store, trace);
-                        home_records = Some((self.saved, loaded == Load::Loaded(())));
+                        self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));
                         let ready = matches!(loaded, Load::Loaded(()) | Load::Empty);
                         let selection = &mut self.selection;
                         // Frozen sourceVerified() is true before an optional
@@ -125,16 +118,13 @@ impl Runtime {
                 }
             });
         }
-        if let Some((saved, present)) = home_records { self.load_home_records(home, &saved, present); }
         #[cfg(feature = "embedded-sample")]
         let sample_loaded = !self.selection.active() && !self.selection.selection_blocked()
             && self.load_sample_home(home);
         #[cfg(not(feature = "embedded-sample"))]
         let sample_loaded = false;
         if self.selection.selection_blocked() {
-            self.home.progress_unavailable = true;
-            self.home.percent = -1;
-            self.home.clear_chapter();
+            self.projection.clear_position();
             self.saves.set_progress_unavailable(true);
         }
         let expected = record::RestoreExpectation {
@@ -231,37 +221,22 @@ impl Runtime {
         };
         let reopen = (report.restored || durable) && ui.app.screen == Screen::EpubReading;
         if reopen { self.wake.attempt = Attempt::Pending; }
+        else { self.resolve_home(home); }
         // W1 consumes BOTH native magics once after this method returns.
         reopen
     }
-
-    /// Frozen loadHomeProjection (#317): Home's title, chapter and percent
-    /// come from this book's derived card records, never from the book, so
-    /// Home is complete before any open finishes. A missing or corrupt record
-    /// leaves the fallback that load_progress set.
-    #[inline(never)]
-    pub(super) fn load_home_records(&mut self, home: &mut Home<'_>, saved: &Progress, present: bool) {
-        if !self.selection.active() || self.selection.selection_blocked()
-            || self.selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
-        let name = self.selection.identity().filename;
-        let Some(filename) = newt_core::library_name::name_bytes(&name)
-            .and_then(|name| core::str::from_utf8(name).ok()) else { return; };
-        let digest = *self.selection.digest();
-        let Self { title, home: data, .. } = self;
-        let _ = home.with_storage_io(|_, io| super::checkpoint::with_ownerless_pages(io, filename,
-            |pages| load_sd_home(pages, &digest, saved, present, title, data)));
-    }
 }
 
-/// Frozen loadSdHomeProgress without its cancel hook: boot runs before input.
+/// Frozen loadSdHomeProgress without its cancel hook: Home, sleep or a card's
+/// return draws straight after it and needs its answer. Missing or corrupt
+/// records leave the fallback that load_progress set.
 /// Tries current-policy records first (exact counts when complete, else exit
 /// chapter weights), then falls back to pre-picture policy records as estimates.
-fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &mut S, digest: &[u8; 32],
-    saved: &Progress, present: bool, title: &mut [u8; 256], home: &mut HomeData<'_>,
+pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &mut S, digest: &[u8; 32],
+    at: Locator, present: bool, title: &mut [u8; 256], home: &mut HomeData<'_>,
 ) {
     use newt_core::book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION};
     use newt_phased_reader::semantic_metadata::{PositionProjection, ReaderSemanticMetadata};
-    let at = saved.locator;
     let mut label = [0; newt_reader_navigation::TITLE_BYTES];
     let identified = crate::reader_metadata::load_identity(pages, digest, at, &mut label)
         && home.set_chapter(Some(&label));

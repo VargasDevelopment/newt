@@ -71,7 +71,7 @@ pub trait Reader {
         logical: &mut Frame, events: &mut Events<'_, '_>) -> bool;
     fn paint(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, force: bool) -> Result<bool, Error>;
-    fn visit_home(&mut self, paint: &mut dyn FnMut(HomeView<'_>));
+    fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_>;
     fn facts(&self) -> ReaderFacts;
     fn diagnostics(&self, out: &mut Diagnostics);
     fn idle(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,

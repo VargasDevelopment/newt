@@ -16,7 +16,6 @@ use newt_core::{
     frame::Frame,
     preferences::ViewSettings,
     save_notice::SaveOutcome,
-    selection_authority::flag,
     zip_container::Status,
 };
 
@@ -56,34 +55,9 @@ impl Reader for Runtime {
         painted
     }
 
-    fn visit_home(&mut self, paint: &mut dyn FnMut(HomeView<'_>)) {
-        let flags = self.selection.flags();
-        self.home.set_card(newt_stage_home::card_flags(flags & flag::CARD_MISSING != 0,
-            flags & flag::SAMPLE_CHOSEN != 0, self.selection.active()));
-        self.home.flags = self.saves.project(self.home.flags).flags;
-        self.home.reading_available = self.progress_ready();
-        let verified = self.selection.selection_verified(&mut || match self.session.as_ref() {
-            // Frozen sourceVerified() explicitly accepts the absent session;
-            // an existing session must attest its actual bound source.
-            None => true,
-            Some(session) => session.verification.state() == Verification::Verified
-                && self.source.as_ref().is_some_and(|source| source.bound()),
-        });
-        let title = if !self.selection.active() { Some(newt_stage_home::SAMPLE_TITLE) }
-            else if self.title[0] == 0 { Some(b"Your SD book".as_slice()) }
-            else { Some(self.title.as_slice()) };
-        paint(HomeView {
-            data: newt_stage_home::HomeData {
-                clock: None, book_title: title, chapter_title: self.home.chapter_title,
-                percent: self.home.percent, reading_available: self.home.reading_available,
-                progress_unavailable: self.home.progress_unavailable, fixture_cover: self.home.fixture_cover,
-                flags: self.home.flags, device_description: self.home.device_description,
-            },
-            identity: self.selection.active().then(|| self.selection.identity()),
-            cover_eligible: self.selection.active() && verified
-                && self.home.flags & newt_stage_home::CARD_FLAGS == 0,
-            cover_generation: self.cover_generation(),
-        });
+    fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_> {
+        self.resolve_home(home);
+        self.home_facts()
     }
 
     fn facts(&self) -> ReaderFacts {
@@ -211,6 +185,27 @@ impl Reader for Runtime {
 }
 
 impl Runtime {
+    /// Home's view without its owed lookup: the idle cover job asks on every pass.
+    pub(super) fn home_facts(&mut self) -> HomeView<'_> {
+        self.projection.status(&self.selection, &self.saves, self.progress_ready());
+        let verified = self.selection.selection_verified(&mut || match self.session.as_ref() {
+            // Frozen sourceVerified() explicitly accepts the absent session;
+            // an existing session must attest its actual bound source.
+            None => true,
+            Some(session) => session.verification.state() == Verification::Verified
+                && self.source.as_ref().is_some_and(|source| source.bound()),
+        });
+        let cover_generation = self.cover_generation();
+        let data = self.projection.view(&self.selection, false);
+        HomeView {
+            cover_eligible: self.selection.active() && verified
+                && data.flags & newt_stage_home::CARD_FLAGS == 0,
+            data,
+            identity: self.selection.active().then(|| self.selection.identity()),
+            cover_generation,
+        }
+    }
+
     /// All actual working-frame call sites share one notification boundary.
     pub(super) fn acknowledge_work_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, work: newt_reader_ui::SlowWork,

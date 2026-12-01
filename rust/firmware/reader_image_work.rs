@@ -45,7 +45,7 @@ impl Runtime {
             Work::OpenSample => {
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
                 self.index_trim_owed = false;
-                self.selection.reset(&mut || {}, &mut || self.title.fill(0));
+                self.selection.reset(&mut || {}, &mut || self.projection.clear_title());
                 *self.selection.flags_mut() |= flag::SAMPLE_CHOSEN;
                 ui.catalog = None;
                 ui.app.screen = Screen::EpubReading;
@@ -100,7 +100,7 @@ impl Runtime {
         let previous_identity = *self.selection.identity();
         let previous_flags = self.selection.flags();
         let previous_saved = self.saved;
-        let previous_home = core::mem::take(&mut *self.home);
+        let previous_home = self.projection.take();
         let previous_notice = self.saves;
         let previous_ready = self.progress_ready;
         let previous_settings = self.settings;
@@ -153,7 +153,7 @@ impl Runtime {
                 *self.selection.flags_mut() = (self.selection.flags() & !(rollback | flag::TITLE_DEFERRED))
                     | (previous_flags & rollback);
                 self.saved = previous_saved;
-                *self.home = previous_home;
+                self.projection.restore(previous_home);
                 self.saves = previous_notice;
                 self.publish_notice_image(ui);
                 self.progress_ready = previous_ready;
@@ -310,8 +310,8 @@ impl Runtime {
             let loaded = self.with_store(home, |this, store| this.load_progress(store, trace))
                 .unwrap_or(Load::Failed);
             self.saves.set_progress_unavailable(!self.progress_ready);
-            let saved = self.saved;
-            self.load_home_records(home, &saved, loaded == Load::Loaded(()));
+            self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(()));
+            self.resolve_home(home);
         } else {
             #[cfg(feature = "embedded-sample")]
             self.load_sample_home(home);
