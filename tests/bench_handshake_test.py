@@ -106,7 +106,8 @@ class Handshake(unittest.TestCase):
             handshake(BootingPort(dropped=1), build='other-build')
 
     def test_device_hello_can_arrive_late_on_the_held_port(self):
-        port = BootingPort(dropped=27)
+        # Boot plus a slow title lookup can pass the 30 s hold; the port stays open.
+        port = BootingPort(dropped=40)
         now = 0.0
         read = port.read
 
@@ -124,8 +125,8 @@ class Handshake(unittest.TestCase):
         with patch.dict(sys.modules, serial=opened), patch.object(time, 'monotonic', lambda: now), \
                 contextlib.redirect_stdout(io.StringIO()) as log:
             receipt = device.hello(BUILD)
-        self.assertGreater(now, 27)
-        self.assertLess(now, 30)
+        self.assertGreater(now, 40)
+        self.assertLess(now, 60)
         self.assertIn('First readiness HELLO: +', log.getvalue())
         self.assertTrue(receipt['connection']['held'] and receipt['connection']['closed'])
         self.assertEqual(receipt['protocol']['session'], 3)  # readiness, then the strict pair

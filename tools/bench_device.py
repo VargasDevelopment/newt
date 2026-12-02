@@ -9,9 +9,12 @@ from bench_lease import usb_identity
 from x3_slots import OTADATA, SLOTS
 
 CONFIRM_SECONDS = 30
-# A bench title lookup alone took 27.86 s. Keep polling during the entire
-# existing confirmation hold, including the time previously spent only waiting.
-HELLO_BUDGET = CONFIRM_SECONDS
+# An upper bound, not a measured boot time. Installs answered in 6.74-11.79 s,
+# but a bench title lookup before the first finished screen took 27.86 s, so
+# boot plus lookup can pass the 30 s hold. Polling past the hold is safe: the
+# port stays open until the handshake ends. The step log's timing lines show
+# the real number.
+HELLO_BUDGET = 60
 
 
 class Device:

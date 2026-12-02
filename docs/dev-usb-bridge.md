@@ -70,8 +70,10 @@ The device adapter explicitly declares whether its retained frame is a complete 
 
 ## Firmware rows and listening
 
-The client keeps allowlisted firmware rows from the serial stream. A row is
-kept only when the whole line matches a known format. Examples include:
+The client keeps five firmware rows from the serial stream and drops every
+other unframed line. A row is kept only when the whole line matches its exact
+format. The four number rows take only canonical unsigned numbers (at most 20
+digits); the image-mark row takes only its fixed text:
 
 - `Runtime:` the loop task's stack size and lowest free stack, and the boot's
   lowest free heap (`kind` is one of the fixed observation names).

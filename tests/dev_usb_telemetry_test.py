@@ -105,7 +105,7 @@ def telemetry_validation():
 
 
 def firmware_row_validation():
-    """Number-only firmware rows survive presses and --listen; any other text is dropped."""
+    """Allowlisted firmware rows survive presses and --listen; any other text is dropped."""
     class Peer(module.ProtocolClient):
         def __init__(self, pending=b''):
             super().__init__(0.1)
@@ -235,4 +235,4 @@ def firmware_row_validation():
 if __name__ == '__main__':
     telemetry_validation()
     firmware_row_validation()
-    print('PASS: number-only firmware rows and --listen; bounded recognized PRESS telemetry, literal tags, fragments, windows, partial failures and audit cap; no device access')
+    print('PASS: allowlisted firmware rows and --listen; bounded recognized PRESS telemetry, literal tags, fragments, windows, partial failures and audit cap; no device access')
