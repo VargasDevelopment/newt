@@ -5,15 +5,15 @@
   </picture>
 </p>
 
-<p align="center">Firmware for the Xteink X3 e-reader.</p>
+<p align="center">Strange software for dedicated readers.</p>
 
 <p align="center">
   <img src="docs/photo-desk-sleep.jpg" alt="An X3 running Newt asleep on a desk beside a notebook and a mug" width="720">
 </p>
 
-Newt is a calm, offline-first reader for your X3. It installs into the X3's
-spare app slot, so the firmware you run today stays on the device, and
-Newt's Settings can restart into it.
+Newt is offline-first reading firmware for the Xteink X3. It installs into
+the X3's spare app slot, so the firmware you run today stays on the device,
+and Newt's Settings can restart into it.
 
 Newt is early alpha software. Expect rough edges, and please
 [report what you find](https://github.com/VargasDevelopment/newt/issues).
@@ -183,3 +183,5 @@ logo. The images are listed in
   [docs/provenance.md](docs/provenance.md).
 
 Newt is built on [FreeInk](https://github.com/Free-Ink/freeink-sdk).
+
+<p align="center">Quite readable.</p>
