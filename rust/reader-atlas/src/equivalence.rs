@@ -12,7 +12,7 @@ fn frozen(style: u8, slot: usize) -> u64 {
     u64::from_le_bytes(FROZEN[at..at + 8].try_into().unwrap())
 }
 
-fn digest(hash: &mut u64, value: u64) {
+pub(super) fn digest(hash: &mut u64, value: u64) {
     *hash = (*hash ^ value).wrapping_mul(0x100000001b3);
 }
 
@@ -129,7 +129,7 @@ fn all_sizes_match_frozen_atlas() {
     }
 }
 
-fn check_placement(
+pub(super) fn check_placement(
     hash: &mut u64, atlas: &ReaderAtlas, frame: &mut [u8], blank: &[u8], geometry: Geometry,
     (cp, px, style): (u32, u16, u8), (pen, baseline): (i32, i32),
     (x, y, width, height): (i32, i32, i32, i32),

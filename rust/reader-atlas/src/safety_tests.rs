@@ -77,7 +77,7 @@ fn native_sizes_draw_their_own_bitmaps() {
             for (index,g) in native_face.glyphs.iter().enumerate() {
                 let cp=if index < ASCII { index as u32+32 } else { u32::from(kReaderExtraCodepoints[index-ASCII]) };
                 assert_eq!(glyph_index(cp), index);
-                if semantic(f,a,cp) >= 0 || g.width == 0 || g.height == 0 { continue; }
+                if semantic(f,a,cp,style) >= 0 || g.width == 0 || g.height == 0 { continue; }
                 let (trim, bits) = native.bitmap[native_face.base as usize+usize::from(g.offset)..].split_first().unwrap();
                 if *trim == 0xff { continue; }
                 let (inset_x, inset_y) = (i32::from(trim & 3), i32::from((trim >> 4) & 7));
@@ -90,7 +90,7 @@ fn native_sizes_draw_their_own_bitmaps() {
                 // (left edge, top edge) of the shape: aligned, unaligned, then clipped at the left and top margins.
                 for (left,top) in [(96,300),(99,300),(geometry.margin-w/2-3,geometry.margin-h/2)] {
                     let (pen,baseline)=(left-i32::from(g.left)-inset_x,top+i32::from(g.top)-inset_y);
-                    let overhang=if pen >= geometry.margin && pen+cell(f,a,index,size) <= geometry.width-geometry.margin { geometry.margin/2 } else { 0 };
+                    let overhang=if pen >= geometry.margin && pen+cell(f,a,index,size,style) <= geometry.width-geometry.margin { geometry.margin/2 } else { 0 };
                     let (clip_left,clip_right)=(geometry.margin-overhang,geometry.width-geometry.margin+overhang);
                     frame.fill(0);
                     atlas.draw(&mut frame,geometry,pen,baseline,cp,native.px,style).unwrap();
@@ -111,6 +111,35 @@ fn native_sizes_draw_their_own_bitmaps() {
     }
     assert!(checked > 4*4*300*3);
 }
+/// Layout measures a justified line with kerning across each space but places
+/// the words apart, so a space pair would push the line past the margin.
+#[test]
+fn no_font_kerns_against_the_space() {
+    let mut atlas=ReaderAtlas;
+    let codepoints=(32u32..127).chain(kReaderExtraCodepoints.iter().map(|&c| u32::from(c))).chain(kReaderAddedCodepoints.iter().map(|&c| u32::from(c)));
+    for id in curated::ids() {
+        assert!(select(id));
+        for cp in codepoints.clone() { for style in 0u8..4 {
+            assert_eq!((atlas.kerning(32,cp,30,style),atlas.kerning(cp,32,30,style)),(0,0),"{} U+{cp:04X}",id);
+        }}
+    }
+}
+#[test]
+fn font_selection_changes_layout_and_picture_keys() {
+    let default_layout = layout_digest();
+    let default_picture = picture_font();
+    assert!(select("newt-reading-serif"));
+    assert_ne!(layout_digest(), default_layout);
+    let serif_picture = picture_font();
+    assert_ne!(serif_picture.selection, default_picture.selection);
+    assert_ne!(serif_picture.digest, default_picture.digest);
+
+    assert!(!select("unknown-font"));
+    assert_eq!(active(), "newt-reading-atlas");
+    assert_eq!(layout_digest(), default_layout);
+    assert_eq!(picture_font(), default_picture);
+}
+
 #[test]
 fn non_latin_glyphs_resample_at_native_sizes() {
     let f=ReaderAtlas; let mut frame=[0u8;52272];
@@ -141,7 +170,7 @@ fn ink_extents_matches_draw_for_every_atlas_glyph() {
             for px in [22u16, 30, 75] {
                 let (above, below) = f.ink_extents(cp, px, style).unwrap();
                 let g = shape(fc, ad, style, index, effective_size(px));
-                let draws = semantic(fc, ad, cp) < 0 && g.width > 0 && g.height > 0;
+                let draws = semantic(fc, ad, cp, style) < 0 && g.width > 0 && g.height > 0;
                 assert_eq!(above > 0 || below > 0, draws, "U+{cp:04X} style {style} px {px}");
             }
         }

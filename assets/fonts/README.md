@@ -102,7 +102,59 @@ and PBM (not kept in the repo). All source rasters were held in bounded host inp
 bitmap 195,259 bytes; 200,000-byte host import bound). That bound is separate
 from firmware resource ceilings.
 
-## Generic per-block source rule
+## Curated reading fonts
+
+`tools/import-reader-font.py` renders another reading font into this atlas's
+own tables. Adding a font is a profile, not code: a profile in
+[`profiles/`](profiles/) names the font (`id`, a derivative `name` that avoids
+every Reserved Font Name), records its upstream, and pins its four TTFs by
+SHA-256. TTFs stay outside the repository; the importer refuses any file whose
+bytes differ from its pin.
+
+- **Glyphs.** For each of the 2,041 atlas codepoints, a face's own glyph wins
+  where its character map has one; every other codepoint keeps this atlas's
+  glyph, advance, kerning and native shapes. Coverage never drops below this
+  atlas. Rendering is the pinned FreeType profile above, at 30 px and at the
+  native sizes.
+- **Kerning.** Pairs between the font's own glyphs come from the `kern`
+  feature of its GPOS table (default `latn`, else `DFLT`), rounded half-even
+  to sixteenths. Within a lookup the first matching subtable wins, as in a
+  shaper. Pairs between the font's glyphs and this atlas's are zero, as
+  between this atlas's own sources. Pairs with U+0020 are dropped: layout
+  measures a justified line with kerning across each space but places the
+  words apart, so such a pair would push the line past the margin (Libron
+  kerns 48 Regular pairs against the space; this atlas has none).
+- **Output.** `rust/reader-atlas/fonts/<id>/` holds the generated tables and
+  provenance. Each style stores only its own glyphs and one kerning table.
+  Bitmaps share the default atlas's tight 1-bit packing. An accented glyph
+  can reference a band of its base letter's rows when they match exactly at
+  that size. `fonts/catalog.rs` lists the generated fonts.
+- **Selection.** The daily image uses NewtReadingAtlas. The experimental
+  feature links the curated catalog and selects a font by id. An unknown id
+  selects the default. The layout cache uses the active font's table digest.
+  A resume picture is bound to the active selection and the compiled atlas
+  inputs, including the fallback.
+- **Checks.** `--check` (stdlib only, run by `tools/code_health.py`) binds each
+  font's files to its provenance, its profile and the current fallback tables.
+  `--reproduce DIR` rerenders the pinned Lexend faces found in DIR and compares
+  metrics, ink, kerning and native shapes to the default atlas. The Rust atlas
+  gate also compares all 2,041 codepoints with the frozen Libron output,
+  including all four styles, every size from 8 to 90 px and clipping on every
+  edge.
+
+Rebuilding this atlas through the importer
+(`--reproduce assets/frosted-home/source/assets`, which holds the pinned
+Regular face) reproduces all four faces with no differences. That run uses
+this atlas's own kerning rule, which adds every PairPos subtable of a lookup;
+under the shaper rule above, 99 Regular pairs would change, because this
+atlas counts some Lexend pairs twice (for example ‘J is −112/16 rather than
+−56/16).
+
+**Temporary owner evaluation.** `tools/experimental-font-build.py --font <id>`
+builds the daily image with the `experimental-reader-font` feature, which
+makes that image boot on `<id>`. Publication checks reject it. It goes away
+when readers can choose a font.
+
 
 Lexend comes first, then the matching Noto Sans style. The symbol sources are
 upright Regular in all four faces, in this fixed order per Unicode block:
