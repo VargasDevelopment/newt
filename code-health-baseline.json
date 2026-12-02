@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4073648,
+      "flash_bytes": 4073600,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "95a5454a7a101f1619079f0bdd4e1a664c872db2",
+      "source_revision": "3516f35ca3dd06758c98e673f9e0b7c76bda2761",
       "before": 4073584,
-      "after": 4073648,
-      "reason": "0.9.0 release: What's new notes and version string (+64 B). Clean regional DEV USB build of 95a5454; RAM 124,096 B, Wi-Fi lent 22,528 B and stack frames unchanged.",
+      "after": 4073600,
+      "reason": "0.9.0 release: What's new notes and version string. A clean regional DEV USB build of 3516f35 measured 4,073,600 B of flash (+16 B from main's 4,073,584 B ceiling). The version string adds 0 B because \"0.8.1\" and \"0.9.0\" have the same length. Static RAM was 124,096 B, Wi-Fi lent RAM was 22,528 B and RTC was 300 B before and after. All 330 measured static stack frames were unchanged.",
       "reviewer": "Lead, 2026-12-02"
     },
     "ram_bytes": {
