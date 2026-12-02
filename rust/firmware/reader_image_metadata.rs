@@ -8,11 +8,16 @@ use newt_core::{durable::Load, external_progress_store::ExternalProgressStore,
 use newt_input_policy::native::UiQueue;
 use newt_native_storage::{Authority, chapter_cache::ChapterCacheStorage, reading_state::ReadingStateRouter};
 
-// DEV tickets are queued by the UI loop and dispatched before title work.
-// The concurrent input task is the only producer during this lookup.
-struct TitleLookup<'a, 'queue>(&'a UiQueue<'queue>);
+// A lookup stopped part way can read a present record as missing, and a
+// missing record authorizes a save. The latch keeps any stop seen during the
+// lookup visible to the check after it, whatever the queue does meanwhile.
+struct TitleLookup<'a, 'queue> { queue: &'a UiQueue<'queue>, stopped: core::cell::Cell<bool> }
 impl Authority for TitleLookup<'_, '_> {
-    fn cancelled(&self) -> bool { self.0.physical_at_head() }
+    fn cancelled(&self) -> bool {
+        let stopped = self.stopped.get() || self.queue.physical_at_head();
+        self.stopped.set(stopped);
+        stopped
+    }
 }
 
 impl Runtime {
@@ -111,7 +116,7 @@ impl Runtime {
         let flags = &mut verification.control().flags;
         if !flags.title_due(quiet) { return; }
         let digest = *selection.digest();
-        let lookup = TitleLookup(queue);
+        let lookup = TitleLookup { queue, stopped: core::cell::Cell::new(false) };
         let attempt = home.with_reader_io(|scope| {
             let mut native = scope.io.port();
             let inspected = {
@@ -121,7 +126,8 @@ impl Runtime {
                 if pages.0.access().pinned_page().is_some() { return None; }
                 let inspected = ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title);
                 if lookup.cancelled() {
-                    // close() could adopt a legacy record. A stopped lookup only releases.
+                    // A stopped lookup's result can't authorize a save, and close()
+                    // could adopt a legacy record, so it only releases.
                     pages.0.access().release_for_admission();
                     flags.note_title_interrupted();
                     return None;
