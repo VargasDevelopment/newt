@@ -160,11 +160,12 @@ class Build:
         (self.out / 'io.c').write_text(native)
         return self.out / 'io.c'
 
-    def posix_objects(self, io, ports, extra=()):
-        """io.c, the caller's ports.c, the actual posix_directory.c, any extra
-        C sources, and the fake SHA provider."""
+    def posix_objects(self, io, ports, extra=(), *, directory=None):
+        """Compile the POSIX sources and the caller's fakes."""
+        if directory is None:
+            directory = SALAMANDER / 'native_io/native/posix_directory.c'
         for name, source in [('io', io), ('ports', ports),
-                             ('directory', SALAMANDER / 'native_io/native/posix_directory.c'), *extra]:
+                             ('directory', directory), *extra]:
             self.c99(name, source, '-I', SALAMANDER / 'native_io/native', defines=('-D_DEFAULT_SOURCE',))
         obj = self.out / 'hash.o'
         self.run([self.clang, '--no-default-config', '-std=c++17', '-O1',

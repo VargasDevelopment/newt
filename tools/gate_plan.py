@@ -205,6 +205,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     phases.append(Phase("compile newt-preview", (PYTHON, "-B", str(ROOT / "tools/rust_preview.py")),
                         uses=(preview,)))
     test("library_preview_test.py", preview, bytecode=True, after=("compile newt-preview",))
+    test("preview_library_growth_test.py", preview, after=("compile newt-preview",))
     test("library_cover_prepare_test.py", "--portable-only")
     test(REVIEWED_UI_TEST, preview, after=("compile newt-preview",))
     test("system_ui_rule_test.py", preview, after=("compile newt-preview",))

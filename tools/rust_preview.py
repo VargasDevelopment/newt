@@ -52,82 +52,93 @@ def relocate(text: str) -> str:
     return text.replace('rename(from, to)', 'rename(fixture_path(from), fixture_path(to))')
 
 
+def replace_once(text: str, anchor: str, replacement: str) -> str:
+    count = text.count(anchor)
+    if count != 1:
+        raise ValueError(f'Expected one preview patch anchor, found {count}: {anchor!r}')
+    return text.replace(anchor, replacement)
+
+
 def native_io(text: str) -> str:
     """native_io.c on the preview card, with the store-fault hooks."""
-    text = text.replace('#include "native_io.h"', '#include "native_io.h"\n'
+    text = replace_once(text, '#include "native_io.h"', '#include "native_io.h"\n'
                         'extern char *fixture_path(const char *);\n'
                         'extern void preview_io_open(int32_t, const char *);\n'
                         'extern int preview_io_admit(void);\n'
                         'extern int preview_io_close(int32_t);\n'
                         'extern void preview_io_list(const char *);\n'
+                        'extern void preview_io_entry(void);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
                         'extern void preview_io_fstat(int32_t);\n'
                         'extern int preview_index_error(int32_t, uint32_t, int);\n'
                         'extern int preview_stat_fault(const char *);\n'
-                        'extern int preview_io_rename_exists(const char *);', 1)
-    text = text.replace('    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;', 1)
+                        'extern int preview_io_rename_exists(const char *);')
+    text = replace_once(text, '    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;')
     # The card's three open files, and a refused close that still frees its slot.
-    text = text.replace('    const int fd = open(path, flags, 0600);',
+    text = replace_once(text, '    const int fd = open(path, flags, 0600);',
                         '    if (!preview_io_admit()) return failure(ENFILE);\n'
-                        '    const int fd = open(path, flags, 0600);', 1)
-    text = text.replace('int32_t newt_io_close(int32_t fd) { return status(close(fd)); }',
+                        '    const int fd = open(path, flags, 0600);')
+    text = replace_once(text, 'int32_t newt_io_close(int32_t fd) { return status(close(fd)); }',
                         'int32_t newt_io_close(int32_t fd) {\n'
                         '    const int refused = preview_io_close(fd);\n'
                         '    const int32_t result = status(close(fd));\n'
-                        '    return refused && result == N_OK ? failure(EIO) : result;\n}', 1)
-    text = text.replace('    DIR *dir = opendir(path);', '    preview_io_list(path);\n    DIR *dir = opendir(path);', 1)
-    text = text.replace('int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {',
+                        '    return refused && result == N_OK ? failure(EIO) : result;\n}')
+    text = replace_once(text, '    DIR *dir = opendir(path);', '    preview_io_list(path);\n    DIR *dir = opendir(path);')
+    text = replace_once(text, '    const size_t n = strlen(entry->d_name);',
+                        '    if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) preview_io_entry();\n'
+                        '    const size_t n = strlen(entry->d_name);')
+    text = replace_once(text, 'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {',
                         'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {\n'
-                        '    preview_io_fstat(fd);', 1)
-    text = text.replace('int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {',
+                        '    preview_io_fstat(fd);')
+    text = replace_once(text, 'int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {',
                         'int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {\n'
-                        '    if (preview_stat_fault(path)) return failure(EIO);', 1)
+                        '    if (preview_stat_fault(path)) return failure(EIO);')
     # A refused read or write moves nothing; a dropped sync reports the medium failed.
-    text = text.replace('    const ssize_t result = read(fd, data, bytes);',
+    text = replace_once(text, '    const ssize_t result = read(fd, data, bytes);',
                         '    const int fault = preview_io_fault("card-read", fd);\n'
                         '    if (fault == 1) return failure(EIO);\n'
                         '    const int error = preview_index_error(fd, 0, 0);\n'
                         '    if (error) return failure(error);\n'
-                        '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);', 1)
-    text = text.replace('    const off_t result = lseek(fd, (off_t)at, SEEK_SET);',
+                        '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);')
+    text = replace_once(text, '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);',
                         '    const int error = preview_index_error(fd, at, 1);\n'
                         '    if (error) return failure(error);\n'
-                        '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);', 1)
-    text = text.replace('    const ssize_t result = write(fd, data, bytes);',
+                        '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);')
+    text = replace_once(text, '    const ssize_t result = write(fd, data, bytes);',
                         '    const int fault = preview_io_fault("card-write", fd);\n'
                         '    if (fault == 1 || fault == 4) return failure(fault == 4 ? ENOSPC : EIO);\n'
-                        '    const ssize_t result = write(fd, data, bytes);', 1)
-    text = text.replace('return status(fsync(fd));',
-                        'if (preview_io_fault("card-sync", fd) == 2) return failure(EIO); return status(fsync(fd));', 1)
+                        '    const ssize_t result = write(fd, data, bytes);')
+    text = replace_once(text, 'return status(fsync(fd));',
+                        'if (preview_io_fault("card-sync", fd) == 2) return failure(EIO); return status(fsync(fd));')
     # FAT refuses a rename onto an existing name; the host's would replace it.
-    text = text.replace('    return status(rename(from, to));',
+    text = replace_once(text, '    return status(rename(from, to));',
                         '    if (preview_io_rename_exists(to)) return failure(EEXIST);\n'
-                        '    return status(rename(from, to));', 1)
+                        '    return status(rename(from, to));')
     return relocate(text)
 
 
 def download(text: str) -> str:
     """download.c on the preview card, sharing its clock and card fault hooks."""
-    text = text.replace('#include <unistd.h>', '#include <unistd.h>\n'
+    text = replace_once(text, '#include <unistd.h>', '#include <unistd.h>\n'
                         'extern char *fixture_path(const char *);\nextern uint32_t nb_millis(void);\n'
                         'extern void preview_io_open(int32_t, const char *);\n'
                         'extern int preview_io_admit(void);\n'
                         'extern int preview_io_close(int32_t);\n'
-                        'extern int preview_io_fault(const char *, int32_t);', 1)
-    text = text.replace('    *fd = result;', '    preview_io_open(result, path);\n    *fd = result;', 1)
-    text = text.replace('    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);',
+                        'extern int preview_io_fault(const char *, int32_t);')
+    text = replace_once(text, '    *fd = result;', '    preview_io_open(result, path);\n    *fd = result;')
+    text = replace_once(text, '    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);',
                         '    if (!preview_io_admit()) return ENFILE;\n'
-                        '    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);', 1)
-    text = text.replace('    const int result = close(fd);',
+                        '    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);')
+    text = replace_once(text, '    const int result = close(fd);',
                         '    const int refused = preview_io_close(fd);\n'
                         '    const int result = close(fd);\n'
-                        '    if (refused && result == 0) return EIO;', 1)
-    text = text.replace('    const ssize_t result = write(fd, bytes, count);',
+                        '    if (refused && result == 0) return EIO;')
+    text = replace_once(text, '    const ssize_t result = write(fd, bytes, count);',
                         '    if (preview_io_fault("card-write", fd) == 1) return EIO;\n'
-                        '    const ssize_t result = write(fd, bytes, count);', 1)
-    text = text.replace('    const int result = fsync(fd);',
+                        '    const ssize_t result = write(fd, bytes, count);')
+    text = replace_once(text, '    const int result = fsync(fd);',
                         '    if (preview_io_fault("card-sync", fd) == 2) return EIO;\n'
-                        '    const int result = fsync(fd);', 1)
+                        '    const int result = fsync(fd);')
     start = text.index('uint32_t newt_download_millis(void) {')
     text = text[:start] + 'uint32_t newt_download_millis(void) { return nb_millis(); }\n'
     return relocate(text)
@@ -135,9 +146,18 @@ def download(text: str) -> str:
 
 def expat_bridge(text: str) -> str:
     """expat_bridge.c with the preview parser-allocation fault hook."""
-    text = text.replace('#include <stdint.h>', '#include <stdint.h>\nextern int preview_xml_fail(void);', 1)
-    return text.replace('void *newt_xml_create(void) {\n',
-                        'void *newt_xml_create(void) {\n  if (preview_xml_fail()) return NULL;\n', 1)
+    text = replace_once(text, '#include <stdint.h>', '#include <stdint.h>\nextern int preview_xml_fail(void);')
+    return replace_once(text, 'void *newt_xml_create(void) {\n',
+                        'void *newt_xml_create(void) {\n  if (preview_xml_fail()) return NULL;\n')
+
+
+def posix_directory(text: str) -> str:
+    """Count entries returned through Salamander's borrowed-name listing."""
+    text = replace_once(text, '#include <errno.h>', '#include <errno.h>\n#include <string.h>\n'
+                        'extern void preview_io_entry(void);')
+    return replace_once(text, '    *name=entry ? entry->d_name : NULL;',
+                        '    if (entry && strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) preview_io_entry();\n'
+                        '    *name=entry ? entry->d_name : NULL;')
 
 
 def build(edits=None) -> Path:
@@ -161,8 +181,11 @@ def build(edits=None) -> Path:
     # The entry, fixture, radio, HTTPS and partition fakes sit beside board.c and ports.c.
     others = [(path.stem, path) for path in sorted((PREVIEW / 'fakes').glob('*.c'))
               if path.name not in ('board.c', 'ports.c')]
+    directory = WORK / 'posix_directory.c'
+    directory.write_text(posix_directory(
+        (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
     build.posix_objects(build.native_io(native_io), PREVIEW / 'fakes/ports.c',
-                        extra=[('download', WORK / 'download.c'), *others])
+                        extra=[('download', WORK / 'download.c'), *others], directory=directory)
     build.root(None, features=FEATURES)
     build.link(FIRMWARE)
     # Controls in later processes relink with this exact command and root.
@@ -348,10 +371,12 @@ def boot(binary, directory: Path, keys, kind: str) -> tuple[str, list]:
     result = subprocess.run([str(binary)], env={**os.environ, 'NEWT_PREVIEW_DIR': str(directory)},
                             capture_output=True, text=True, timeout=BOOT_SECONDS)
     reason = (directory / 'exit.txt').read_text() if (directory / 'exit.txt').exists() else ''
-    expected = {'idle': 0, 'sleep': 0, 'freeze': 0, 'restart': 75}
+    expected = {'idle': 0, 'sleep': 0, 'freeze': 0, 'restart': 75, 'power-cut': 76}
     if expected.get(reason) != result.returncode:
         raise RuntimeError(f'preview boot ended {result.returncode} ({reason or "no reason"}): '
                            + result.stderr[-4000:])
+    if reason == 'power-cut':
+        return reason, []
     return reason, [int(key) for key in (directory / 'script.txt').read_text().split()]
 
 
