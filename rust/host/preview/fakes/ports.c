@@ -10,7 +10,7 @@
  *   panel.bin     the panel's last native frame (e-ink keeps it over a boot)
  *   frame.pbm     that frame as the firmware's logical picture
  *   receipt.txt   the firmware's own DEV USB replies at the end of the run
- *   exit.txt      why the run ended: idle, sleep, restart or freeze
+ *   exit.txt      why the run ended: idle, sleep, restart, freeze or power-cut
  *
  * Input runs the firmware's real producer task as a coroutine: a scripted
  * press is one input poll that sees that button held. Ordinary presses wait
@@ -64,10 +64,26 @@ static size_t script_count, script_next;
 static int card_out, card_returned;
 static int script_loaded, producer_active;
 static FILE *serial_log;
-enum work_operation { CARD_OPEN, CARD_READ, CARD_WRITE, CARD_SYNC, PANEL_REFRESH, WORK_OPERATIONS };
+enum work_operation {
+    CARD_OPEN, CARD_READ, CARD_WRITE, CARD_SYNC, PANEL_REFRESH,
+    CARD_LIST, CARD_ENTRY, WORK_OPERATIONS
+};
 static unsigned work[WORK_OPERATIONS];
 
+static void trace_card_work(const char *phase, const unsigned *before) {
+    fprintf(serial_log, "Preview card: phase=%s step=%zu reads=%u opens=%u lists=%u entries=%u\n",
+            phase, script_next, work[CARD_READ] - before[CARD_READ], work[CARD_OPEN] - before[CARD_OPEN],
+            work[CARD_LIST] - before[CARD_LIST], work[CARD_ENTRY] - before[CARD_ENTRY]);
+}
+void preview_title_lookup(uint32_t begin) {
+    static unsigned before[WORK_OPERATIONS];
+    if (!serial_log || !preview_conf_is("card.work", "1")) return;
+    if (begin) memcpy(before, work, sizeof before);
+    else trace_card_work("title", before);
+}
 static void trace_work(void) {
+    static const unsigned zero[WORK_OPERATIONS];
+    if (serial_log && preview_conf_is("card.work", "1")) trace_card_work("step", zero);
     if (serial_log && preview_conf_is("work.trace", "1"))
         fprintf(serial_log, "Preview work: step=%zu opens=%u reads=%u writes=%u syncs=%u refreshes=%u\n",
                 script_next, work[CARD_OPEN], work[CARD_READ], work[CARD_WRITE], work[CARD_SYNC], work[PANEL_REFRESH]);
@@ -533,7 +549,11 @@ static void trace_card(const char *operation, const char *path) {
     fprintf(file, "%s %s\n", operation, path);
     fclose(file);
 }
-void preview_io_list(const char *path) { trace_card("list", path); }
+void preview_io_list(const char *path) {
+    ++work[CARD_LIST];
+    trace_card("list", path);
+}
+void preview_io_entry(void) { ++work[CARD_ENTRY]; }
 /* "card.trace.panel=1" adds a row for each panel refresh, frame buffer loan
  * ("frame") and parse loan of it ("lend") between the card work around it. */
 void preview_trace_panel(const char *operation) {
@@ -770,6 +790,17 @@ int preview_io_fault(const char *operation, int32_t fd) {
         return 1;
     }
     int writing = strcmp(operation, "card-write") == 0;
+    if (writing && fd >= 0 && fd < 256) {
+        /* Leave the bytes of the first matching write on disk, then lose
+         * power before the next. Skip normal close, sync and retained save. */
+        static int wrote;
+        const char *cut = preview_conf("card.cut.write");
+        if (cut && *cut && strstr(descriptors[fd], cut) && wrote++) {
+            write_file("cut-path.txt", descriptors[fd], strlen(descriptors[fd]));
+            write_file("exit.txt", "power-cut", sizeof "power-cut" - 1);
+            _Exit(76);
+        }
+    }
     if (fd >= 0 && fd < 256 && (writing || strcmp(operation, "card-read") == 0)) {
         const char *remove = preview_conf(writing ? "card.remove.write" : "card.remove.read");
         const long after = preview_conf_long("card.remove.after_press", 0);
@@ -862,6 +893,7 @@ uint32_t newt_io_library_scope(uint32_t levels, newt_io_library_scope_callback c
 uint32_t newt_io_library_open(void *scope, uint32_t depth, const char *path) {
     struct folders *f = scope;
     if (depth >= 8 || f->levels[depth].entries) return 0;
+    ++work[CARD_LIST];
     char what[4200];
     snprintf(what, sizeof what, "card-list:%s", path);
     if (preview_store_fault(what) == 1) return 0;
@@ -883,6 +915,7 @@ uint32_t newt_io_library_next(void *scope, uint32_t depth, struct newt_io_librar
     struct folder *level = &f->levels[depth];
     if (level->next == level->count) return 1;
     const char *name = level->entries[level->next++]->d_name;
+    preview_io_entry();
     char path[8192];
     struct stat s;
     snprintf(path, sizeof path, "%s/%s", level->path, name);
@@ -906,6 +939,7 @@ uint32_t newt_io_library_close(void *scope, uint32_t depth) {
 int32_t newt_io_walk_pages(const char *folder, uint32_t sized,
                            uint32_t (*visit)(void *, const uint8_t *, size_t, uint64_t, int64_t, uint32_t), void *context) {
     if (!folder || sized > 1 || !visit || !context) return 0;
+    ++work[CARD_LIST];
     char base[4096];
     snprintf(base, sizeof base, "%s", fixture_path(folder));
     DIR *d = opendir(base);
@@ -916,6 +950,7 @@ int32_t newt_io_walk_pages(const char *folder, uint32_t sized,
         struct dirent *e = readdir(d);
         if (!e && errno) good = 0;
         if (e && (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))) continue;
+        if (e) preview_io_entry();
         uint64_t bytes = 0;
         int64_t time = 0;
         uint32_t regular = 0;

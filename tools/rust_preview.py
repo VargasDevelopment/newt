@@ -60,6 +60,7 @@ def native_io(text: str) -> str:
                         'extern int preview_io_admit(void);\n'
                         'extern int preview_io_close(int32_t);\n'
                         'extern void preview_io_list(const char *);\n'
+                        'extern void preview_io_entry(void);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
                         'extern void preview_io_fstat(int32_t);\n'
                         'extern int preview_index_error(int32_t, uint32_t, int);\n'
@@ -76,6 +77,9 @@ def native_io(text: str) -> str:
                         '    const int32_t result = status(close(fd));\n'
                         '    return refused && result == N_OK ? failure(EIO) : result;\n}', 1)
     text = text.replace('    DIR *dir = opendir(path);', '    preview_io_list(path);\n    DIR *dir = opendir(path);', 1)
+    text = text.replace('    const size_t n = strlen(entry->d_name);',
+                        '    if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) preview_io_entry();\n'
+                        '    const size_t n = strlen(entry->d_name);', 1)
     text = text.replace('int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {',
                         'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {\n'
                         '    preview_io_fstat(fd);', 1)
@@ -348,10 +352,12 @@ def boot(binary, directory: Path, keys, kind: str) -> tuple[str, list]:
     result = subprocess.run([str(binary)], env={**os.environ, 'NEWT_PREVIEW_DIR': str(directory)},
                             capture_output=True, text=True, timeout=BOOT_SECONDS)
     reason = (directory / 'exit.txt').read_text() if (directory / 'exit.txt').exists() else ''
-    expected = {'idle': 0, 'sleep': 0, 'freeze': 0, 'restart': 75}
+    expected = {'idle': 0, 'sleep': 0, 'freeze': 0, 'restart': 75, 'power-cut': 76}
     if expected.get(reason) != result.returncode:
         raise RuntimeError(f'preview boot ended {result.returncode} ({reason or "no reason"}): '
                            + result.stderr[-4000:])
+    if reason == 'power-cut':
+        return reason, []
     return reason, [int(key) for key in (directory / 'script.txt').read_text().split()]
 
 
