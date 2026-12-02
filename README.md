@@ -15,8 +15,9 @@ Newt is offline-first reading firmware for the Xteink X3. It installs into
 the X3's spare app slot, so the firmware you run today stays on the device,
 and Newt's Settings can restart into it.
 
-Newt is early alpha software. Expect rough edges, and please
-[report what you find](https://github.com/VargasDevelopment/newt/issues).
+Newt is actively developed.
+[Suggestions, feedback and bug reports](https://github.com/VargasDevelopment/newt/issues)
+are always welcome.
 
 <p align="center">
   <img src="docs/photo-hand-sleep.jpg" alt="A hand beside the X3 on Newt's sleep screen" height="240">
@@ -74,11 +75,10 @@ The easiest way is the install page, in Chrome or Edge on a computer:
 It works from the stock firmware and others, on an X3 with its usual storage
 layout. Your current firmware stays as the spare until Newt's first update.
 
-If your X3 runs CrossInk, you can also install from the card with `newt.bin`
-from the
+If your X3 runs CrossInk or CrossPoint, you can also install from the card
+with `newt.bin` from the
 [latest release](https://github.com/VargasDevelopment/newt/releases/latest).
-From CrossPoint this is untested. [INSTALL.md](docs/INSTALL.md) walks
-through both.
+[INSTALL.md](docs/INSTALL.md) walks through both.
 
 Copy EPUB books anywhere on the card.
 

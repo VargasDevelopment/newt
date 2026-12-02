@@ -34,9 +34,9 @@ You need a computer with Chrome or Edge, and a USB cable that carries data.
 5. Keep the cable on until Newt's Home appears.
 
 Safari, Firefox and phones can't use the page. On the stock firmware, use
-Chrome or Edge on a computer. On CrossInk you can also install from the
-card (untested from CrossPoint). If something stops, the page says whether
-your X3 changed.
+Chrome or Edge on a computer. On CrossInk or CrossPoint you can also
+install from the card. If something stops, the page says whether your X3
+changed.
 
 **On Linux**, if Chrome sees your X3 but can't open it, add yourself to the
 group that owns the serial port (usually `dialout`, or `uucp` on Arch), then
@@ -58,9 +58,7 @@ If your X3 runs CrossInk or CrossPoint:
 3. On the X3, open Settings, then System, then SD Card Firmware Update, and
    pick `newt.bin`.
 
-This is tested from CrossInk and untested from CrossPoint. If you try it
-from CrossPoint, please tell us how it went. On the stock firmware, use the
-install page.
+On the stock firmware, use the install page.
 
 Copy EPUB books anywhere on the card.
 
@@ -97,8 +95,7 @@ get it before you update.
 
 - **"This X3 is set up differently":** its storage layout is not the X3's
   usual one, which some other installers write. Installing from the card is
-  the other way in, but it is untested on that layout: nobody has tried it
-  yet. If you do, please tell us how it went.
+  the other way in, but it is untested on that layout.
 - **"Your X3 is in the middle of a change":** restart it, wait for its home
   screen, then try again.
 
