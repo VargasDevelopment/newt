@@ -801,9 +801,14 @@ impl<S: Native> Operation<'_, '_, S> {
         }
     }
     fn rollback(&mut self) -> bool {
-        if matches!(self.named_io(|s, _, names| s.stat(&names[0], false)), Err(Error::Missing)) && self.allowed() {
-            let _ = self.named_io(|s, _, names| s.rename_cstr(
-                names[1].as_c_str().ok_or(Error::Other)?, names[0].as_c_str().ok_or(Error::Other)?));
+        // A rename may have moved the old record even when it failed.
+        // Restore a missing canonical name as cleanup, even after cancellation.
+        let Some(names) = self.port.state.names.as_ref() else { return false; };
+        let native = &mut *self.port.native;
+        if matches!(native.stat(&names[0], false), Err(Error::Missing))
+            && let (Some(backup), Some(canonical)) = (names[1].as_c_str(), names[0].as_c_str())
+        {
+            let _ = native.rename_cstr(backup, canonical);
         }
         false
     }
@@ -858,7 +863,7 @@ impl<S: Native> Operation<'_, '_, S> {
             return self.rollback();
         }
         if !self.allowed() {
-            return false;
+            return self.rollback();
         }
         let published = self.named_io(|s, temporary, names| s.rename_cstr(
             temporary.as_c_str().ok_or(Error::Other)?, names[0].as_c_str().ok_or(Error::Other)?)).is_ok();

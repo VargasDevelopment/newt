@@ -49,7 +49,7 @@ QUICK = ("bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py
          "native_reader_stack_test.py", "native_rollback_hook_test.py", "native_timer_task_test.py", "native_flash_writers_test.py", "native_crash_output_test.py", "wifi_link_test.py", "next_boot_test.py", "heap_clear_test.py", "build_scope_test.py", "rust_app_build_test.py",
          "freeink_patch_destination_test.py", "toolchain_share_test.py", "rust_preview_control_test.py --negative-controls",
          "native_output_test.py", "make-reader-fixture.py --check", "make-builtin-app.py --check", "newt_package_test.py", "newt_delivery_test.py",
-         "library_preview_test.py", REVIEWED_UI_TEST, "system_ui_rule_test.py",
+         "record_save_cancel_test.py", "library_preview_test.py", REVIEWED_UI_TEST, "system_ui_rule_test.py",
          *(name for _, name in UNIT_TESTS), "gate_previews.py")
 
 
@@ -179,6 +179,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     # Reader recovery shares legacy NVS's startup graph but runs in its own phase, so
     # neither nears the CPU budget.
     test("reader_recovery_test.py")
+    test("record_save_cancel_test.py")
     run(ROOT / "rust/check.py", "--landing", uses=shared_target)
     # Landing's contract and source-privacy test, split out to fit the CPU budget (#337).
     run(ROOT / "rust/tests/landing_test.py")
