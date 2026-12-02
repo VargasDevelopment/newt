@@ -67,7 +67,7 @@ impl RunLoan<'_, '_, '_> {
         let result = mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
             self.statistics, now, self.accepted, sleeping, allow_cancelled,
-            if sleeping { None } else { self.metadata.as_deref_mut() });
+            self.metadata.as_deref_mut());
         *self.recovery = resources.recovery;
         result
     }

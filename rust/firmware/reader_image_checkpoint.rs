@@ -12,7 +12,7 @@ use newt_native_io::UiIo;
 use newt_native_storage::{chapter_cache::{ChapterCacheState, ChapterCacheStorage}, RouteState};
 
 impl Runtime {
-    /// Only the frozen non-Sleep exit calls this before its verified checkpoint.
+    /// Back and Sleep call this before their verified checkpoint.
     pub(super) fn defer_exit_metadata(&mut self) {
         if self.selection.active() && self.exit_metadata.is_none() {
             self.exit_metadata = Fixed::try_new_with(ExitMetadata::new);
@@ -30,7 +30,7 @@ impl Runtime {
         }
         self.saves.set_fold_owed(self.statistics.fold_owed);
         // Firmware switch has no later Home paint to publish this capture.
-        self.publish_exit_metadata(home);
+        self.publish_exit_metadata(home, &|| false);
         self.saves.exit_saved()
     }
 
@@ -151,22 +151,23 @@ impl Runtime {
     }
 
     /// Move/drop the optional capture even on mismatch, mount or write failure.
-    pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>) {
+    pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>, stop: &dyn Fn() -> bool) {
         let Some(capture) = self.exit_metadata.take() else { return; };
         if !capture.identified || !self.selection.active()
             || capture.digest != *self.selection.digest() { return; }
         let Ok(filename) = CStr::from_bytes_until_nul(&self.selection.identity().filename) else { return; };
         let Ok(filename) = filename.to_str() else { return; };
         let _ = home.with_storage_io(|_, io| {
+            if stop() { return; }
             with_ownerless_pages(io, filename, |pages| {
                 crate::reader_metadata::save_checkpoint(pages, &capture.digest, capture.locator,
                     capture.section_at(capture.locator), &capture.peers,
-                    |at| capture.section_at(at), &|| false)
+                    |at| capture.section_at(at), stop)
             });
-            if capture.estimated {
+            if capture.estimated && !stop() {
                 with_ownerless_pages(io, filename, |pages| {
                     let saved = crate::reader_metadata::estimate::save(
-                        pages, &capture.digest, capture.estimate, &|| false);
+                        pages, &capture.digest, capture.estimate, stop);
                     pages.0.access().close();
                     saved
                 });

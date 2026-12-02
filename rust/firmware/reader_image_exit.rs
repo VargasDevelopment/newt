@@ -51,10 +51,16 @@ impl Runtime {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
+        if self.has_progress() { self.defer_exit_metadata(); }
+        let budget = ExitBudget::new(false);
         if let ExitOutcome::Complete { picture: true } =
             self.finish_paused_exit_image(home, millis(), true, events.action, false)
         {
             self.save_picture_image(home, ui, logical, events);
+            // Home's metadata is optional, so it comes after the saved place
+            // and the picture and stops when the exit's time runs out. A
+            // refused write leaves the older records, which Home rejects.
+            self.publish_exit_metadata(home, &|| budget.expired());
         }
         self.publish_notice_image(ui);
         before != (ui.info.storage(), ui.info.page_save_unconfirmed())

@@ -2,14 +2,14 @@
 """Restore a settled page turn after abrupt power loss in the real host firmware,
 and keep a refused save of the reading place from retrying faster than every 30 s
 or trying a new place sooner than 5 s after the last attempt. Home drawn from the
-card never shows an older place."""
+card never shows an older place, and sleep writes Home's metadata after the place."""
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    BACK, CONFIRM, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview,
+    BACK, CONFIRM, POWER, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview,
 )
 from gate_tier import negative_controls
 
@@ -54,6 +54,12 @@ PRODUCER_FORGETS_REFUSAL = (
 STALE_TITLE = (
     'reader_metadata/identity.rs',
     ' || get32(record, 16) != at.character',
+    '',
+)
+# Sleep left Home's metadata to the next idle pass, as before this change.
+SLEEP_SKIPS_METADATA = (
+    'reader_image_exit.rs',
+    '        if self.has_progress() { self.defer_exit_metadata(); }\n',
     '',
 )
 QUIET = {'power-cut.after-paint-ms': '', 'script.press-after-paint-ms': '', 'script.next-press-after': ''}
@@ -226,10 +232,46 @@ def stale_metadata_home(binary):
     return []
 
 
+def sleep_writes_home_metadata(binary):
+    """Sleep writes Home's metadata after the reading place, best effort. A
+    sleep in a new chapter leaves Home that chapter's title and percent, and a
+    refused metadata write still saves the place and sleeps."""
+    with tempfile.TemporaryDirectory(prefix='newt-reader-sleep-home-') as tmp:
+        world = Path(tmp)
+        lantern_world(binary, world)
+        run(binary, world, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
+        shutil.copytree(world / 'card', world / 'seed-card')
+        # The exit comes 1 s after the turn into chapter 2 paints, before that
+        # turn's own save, so the exit saves the place. The first turn's save
+        # wrote Home's metadata, so the 30 s interval holds back the second's.
+        paced = {**QUIET, 'script.press-after-paint-ms': '1000', 'script.next-press-after': '3'}
+        turns = (BACK, RIGHT, RIGHT)
+        run(binary, world, turns + (BACK,), paced)
+        backed = cold_home(binary, world)
+        place = reopened(binary, world)
+        assert place[1] == '1', f'the turns must end in chapter 2 ({place})'
+        failures = []
+        for refuse in ('', 'card-write:/newt-sd/Newt/Cache/Meta/'):
+            case = 'with Home metadata refused' if refuse else 'in chapter 2'
+            run(binary, world, turns + (POWER,), {**paced, 'store.refuse': refuse})
+            if (world / 'exit.txt').read_text() != 'sleep':
+                failures.append(f'a sleep {case} did not sleep')
+                continue
+            home = cold_home(binary, world)
+            if refuse:
+                assert home != backed, 'the refusal must reach Home metadata'
+            elif home != backed:
+                failures.append(f'Home after a sleep {case} differs from Home after Back there')
+            if (restored := reopened(binary, world)) != place:
+                failures.append(f'a sleep {case} restored {restored[1:]}, expected {place[1:]}')
+    return failures
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     failures = (turns_survive_power_loss(binary) + refused_saves_back_off(binary)
-                + refused_during_page_building(binary) + stale_metadata_home(binary))
+                + refused_during_page_building(binary) + stale_metadata_home(binary)
+                + sleep_writes_home_metadata(binary))
     if failures:
         raise SystemExit('FAIL ' + '\n'.join(failures))
     if negative_controls(__file__):
@@ -246,6 +288,8 @@ def main():
             ('producer forgets a refusal', PRODUCER_FORGETS_REFUSAL, refused_during_page_building,
              'during page building was retried'),
             ('Home trusts a stale title', STALE_TITLE, stale_metadata_home, "older place's title"),
+            ('sleep skips Home metadata', SLEEP_SKIPS_METADATA, sleep_writes_home_metadata,
+             'after a sleep in chapter 2'),
         ]:
             failures = check(rust_preview.control([mutation], optimize=False))
             if not any(symptom in failure for failure in failures):
@@ -254,7 +298,7 @@ def main():
     print('PASS cold boot restores settled turns within and across chapters')
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
-    print('PASS Home from the card never shows an older place')
+    print('PASS Home from the card never shows an older place, and sleep writes its metadata')
 
 
 if __name__ == '__main__':

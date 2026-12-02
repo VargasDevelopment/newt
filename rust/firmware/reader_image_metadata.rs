@@ -66,6 +66,8 @@ impl Runtime {
                     crate::reader_book::metadata::publish(pages, &memory.runtime.reader, &digest,
                         &saved, &peers, verified, title_deferred, has_session, true, false, &stopped)
                 };
+                // Only a stopped write stays owed. A refused one waits for the
+                // next verified reading save; Home rejects the older records.
                 if retry { selection.defer_checkpoint_metadata(); }
                 true
             };

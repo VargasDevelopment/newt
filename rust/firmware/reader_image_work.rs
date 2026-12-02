@@ -19,7 +19,7 @@ impl Runtime {
             return true;
         }
         match work {
-            Work::None => { self.publish_exit_metadata(home); false }
+            Work::None => { self.publish_exit_metadata(home, &|| false); false }
             Work::EnterLibrary => {
                 // Frozen openLibrary: browse, scan, then note the card.
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
@@ -204,7 +204,7 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
     ) -> bool {
-        self.publish_exit_metadata(home);
+        self.publish_exit_metadata(home, &|| false);
         if ui.app.screen != Screen::EpubReading {
             if ui.app.screen == Screen::Home {
                 self.retry_home_title_image(home, events.queue);
