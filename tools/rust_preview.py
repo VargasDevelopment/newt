@@ -258,7 +258,7 @@ def control(edits, *, optimize: bool = True, dependencies=()) -> Path:
     identity is hard to state, and a stale control could pass for a real one."""
     link = json.loads(LINK.read_text())
     command = _control_command(link['command'], optimize)
-    key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies)).encode())
+    key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies), default=bytes.hex).encode())
     controls = WORK / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
@@ -295,10 +295,12 @@ def control(edits, *, optimize: bool = True, dependencies=()) -> Path:
         shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
         for name, old, new in dependencies:
             path = workspace / name
-            source = path.read_text()
+            old = old.encode() if isinstance(old, str) else old
+            new = new.encode() if isinstance(new, str) else new
+            source = path.read_bytes()
             if source.count(old) != 1:
-                raise ValueError(f'{name}: the control text must occur exactly once')
-            path.write_text(source.replace(old, new))
+                raise ValueError(f'{name}: the control input must occur exactly once')
+            path.write_bytes(source.replace(old, new))
         build = host_build.Build(out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
         build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')

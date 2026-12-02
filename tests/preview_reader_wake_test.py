@@ -578,6 +578,9 @@ def font_data_change(binary):
 
 
 ATLAS_CHANGE = ('reader-atlas/src/native.rs', 'g(4,16,0,15,0)', 'g(4,16,0,14,0)')
+BITMAP_CHANGE = ('reader-atlas/native/22px.bin',
+                 bytes.fromhex('70707070707070302020000070707000'),
+                 bytes.fromhex('f0707070707070302020000070707000'))
 ZERO_ATLAS_DIGEST = ('reader-atlas/src/lib.rs',
                      'digest: decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes()),',
                      'digest: [0; 32],')
@@ -1210,10 +1213,12 @@ def main():
     for case, _ in CASES:
         problem = case(binary)
         assert problem is None, f'{case.__name__}: {problem}'
-    changed_atlas = rust_preview.control([], optimize=False, dependencies=[ATLAS_CHANGE])
-    problem = switch_atlas(binary, changed_atlas)
-    assert problem is None, f'switch_atlas: {problem}'
-    total = len(CASES) + 1
+    atlas_changes = (ATLAS_CHANGE, BITMAP_CHANGE)
+    for change in atlas_changes:
+        changed_atlas = rust_preview.control([], optimize=False, dependencies=[change])
+        problem = switch_atlas(binary, changed_atlas)
+        assert problem is None, f'switch_atlas ({change[0]}): {problem}'
+    total = len(CASES) + len(atlas_changes)
     if not negative_controls(__file__):
         print(f'PASS: {total} wake and cold-start flows run the firmware (controls not in this tier)')
         return
