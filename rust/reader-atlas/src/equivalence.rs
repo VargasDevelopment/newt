@@ -20,8 +20,7 @@ fn digest(hash: &mut u64, value: u64) {
 fn all_sizes_match_frozen_atlas() {
     let mut atlas = ReaderAtlas;
     let geometry = Geometry::reader(false);
-    let stride = geometry.width as usize / 8;
-    let blank = std::vec![0u8; stride * geometry.height as usize];
+    let blank = std::vec![0u8; (geometry.width * geometry.height / 8) as usize];
     let mut frame = blank.clone();
     let codepoints: std::vec::Vec<_> = (32..=126)
         .chain(kReaderExtraCodepoints.iter().chain(&kReaderAddedCodepoints).map(|&cp| u32::from(cp)))
@@ -67,28 +66,71 @@ fn all_sizes_match_frozen_atlas() {
                     (99, 220),
                     (geometry.margin - left - width / 2, geometry.margin + top - height / 2),
                 ] {
-                    let y = baseline - top;
-                    let start = y.max(0) as usize * stride;
-                    let end = (y + height).max(0) as usize * stride;
-                    let x = pen + left;
-                    let x0 = x.max(0) as usize / 8;
-                    let x1 = ((x + width).max(0) as usize).div_ceil(8);
-                    atlas.draw(&mut frame, geometry, pen, baseline, cp, px, style).unwrap();
-                    assert!(frame[..start] == blank[..start] && frame[end..] == blank[end..],
-                        "draw escaped rows for style {style}, {px} px, U+{cp:04X}");
-                    digest(&mut hash, (start + x0) as u64);
-                    for row in frame[start..end].chunks_exact_mut(stride) {
-                        assert!(row[..x0] == blank[..x0] && row[x1..] == blank[x1..stride],
-                            "draw escaped columns for style {style}, {px} px, U+{cp:04X}");
-                        for byte in &mut row[x0..x1] {
-                            digest(&mut hash, u64::from(*byte));
-                            *byte = 0;
+                    check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                        (cp, px, style), (pen, baseline), (pen + left, baseline - top, width, height));
+                }
+                // Native-size copies need to agree with the per-pixel path
+                // even when one column or row crosses the corresponding clip.
+                if size == g.px {
+                    for landscape in [false, true] {
+                        let mut geometry = Geometry::reader(landscape);
+                        // An inset of 2 lets glyphs that overhang their advance
+                        // reach the relaxed clip. The product margin also
+                        // exercises cells that overflow and keep the strict clip.
+                        for margin in [geometry.margin, 2] {
+                            geometry.margin = margin;
+                            for right in [geometry.width - margin, geometry.width - margin / 2] {
+                                // Probe either side of the ink edge. Up to
+                                // three blank source columns can follow it.
+                                for dx in -1..=4 {
+                                    let x = right - width + dx;
+                                    check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                                        (cp, px, style), (x - left, 220), (x, 220 - top, width, height));
+                                }
+                            }
+                            for dy in -1..=2 {
+                                let y = geometry.content_bottom - height + dy;
+                                check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                                    (cp, px, style), (96, y + top), (96 + left, y, width, height));
+                                // Probe both clips together at the lower-right corner.
+                                for right in [geometry.width - margin, geometry.width - margin / 2] {
+                                    for dx in -1..=4 {
+                                        let x = right - width + dx;
+                                        check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                                            (cp, px, style), (x - left, y + top), (x, y, width, height));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
             assert_eq!(hash, frozen(style, usize::from(px) - 7),
                 "frozen atlas ink and metrics, style {style}, {px} px");
+        }
+    }
+}
+
+fn check_placement(
+    hash: &mut u64, atlas: &ReaderAtlas, frame: &mut [u8], blank: &[u8], geometry: Geometry,
+    (cp, px, style): (u32, u16, u8), (pen, baseline): (i32, i32),
+    (x, y, width, height): (i32, i32, i32, i32),
+) {
+    let stride = geometry.width as usize / 8;
+    let start = y.clamp(0, geometry.height) as usize * stride;
+    let end = (y + height).clamp(0, geometry.height) as usize * stride;
+    let x0 = x.clamp(0, geometry.width) as usize / 8;
+    let x1 = ((x + width).clamp(0, geometry.width) as usize).div_ceil(8);
+    atlas.draw(frame, geometry, pen, baseline, cp, px, style).unwrap();
+    assert!(frame[..start] == blank[..start] && frame[end..] == blank[end..],
+        "draw escaped rows for style {style}, {px} px, U+{cp:04X}");
+    digest(hash, (start + x0) as u64);
+    for row in frame[start..end].chunks_exact_mut(stride) {
+        assert!(row[..x0] == blank[..x0] && row[x1..] == blank[x1..stride],
+            "draw escaped columns for style {style}, {px} px, U+{cp:04X}");
+        for byte in &mut row[x0..x1] {
+            digest(hash, u64::from(*byte));
+            *byte = 0;
         }
     }
 }

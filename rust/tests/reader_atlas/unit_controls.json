@@ -24,5 +24,18 @@
   ],
   "test": "equivalence::all_sizes_match_frozen_atlas",
   "witness": "frozen atlas ink and metrics"
+ },
+ {
+  "name": "copy-outside-right-clip",
+  "policy": "Permit the native-size byte copy to ink one column beyond the right margin.",
+  "edits": [
+   {
+    "file": "src/lib.rs",
+    "anchor": "left + i64::from(right) <= clip_right",
+    "replacement": "left + i64::from(right) <= clip_right + 1"
+   }
+  ],
+  "test": "equivalence::all_sizes_match_frozen_atlas",
+  "witness": "frozen atlas ink and metrics"
  }
 ]

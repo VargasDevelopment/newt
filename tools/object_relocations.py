@@ -59,9 +59,9 @@ def object_metadata(path, read, cache, project_root):
 def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
     """Address-shaped words proved literal by their original object sections.
 
-    Function starts use the existing object check. An apparent reference into
-    lent RAM also needs an allocated, read-only input section and no overlapping
-    relocation. SDK archives and ambiguous ownership stay conservative.
+    Function starts use the existing object check. Only the native atlas
+    descriptors can contain lent-RAM lookalikes. They still need a read-only
+    input section and no overlapping relocation.
     """
     starts = {node["address"] for node in image.nodes if node["kind"] == "code"}
     paths = {(entry["name"], entry["address"]): entry["path"] for entry in image.inputs}
@@ -70,13 +70,14 @@ def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
         path = paths.get((node["name"], node["address"]), "(")
         if node["kind"] != "data":
             continue
+        section = node["name"]
+        native_atlas = re.fullmatch(r"\.rodata\._ZN17newt_reader_atlas6native6NATIVE17h[0-9a-f]{16}E", section)
         for at, value in image.words(node):
-            if value not in starts and value not in lent:
+            if value not in starts and not (native_atlas and value in lent):
                 continue
             metadata = object_metadata(path, read, objects, project_root)
             if metadata is None:
                 continue
-            section = node["name"]
             offset = at - node["address"]
             relocated = metadata["relocations"].get(section, set())
             if value in lent:

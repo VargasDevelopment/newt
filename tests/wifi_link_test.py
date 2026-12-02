@@ -552,7 +552,7 @@ class ObjectMetadata(unittest.TestCase):
             link.chance_words(image, lambda _: "File: libapp.a(other.o)\n", ROOT)
 
     def test_lent_address_literal_requires_read_only_section_and_no_relocation(self):
-        name = ".rodata.native_glyphs"
+        name = ".rodata._ZN17newt_reader_atlas6native6NATIVE17hc3b6e16c49279703E"
         image = SimpleNamespace(nodes=[dict(kind="data", name=name, address=0x1000)],
                                 inputs=[dict(name=name, address=0x1000, path=".build/libapp.a(app.o)")],
                                 words=lambda _: [(0x1004, 0x3fc91a00)])
@@ -564,6 +564,9 @@ class ObjectMetadata(unittest.TestCase):
         for unverifiable in ("", section.replace(" A ", " WA "), section + relocated,
                              section + relocated.replace("00000004", "00000003")):
             self.assertEqual(link.chance_words(image, lambda _: header + unverifiable, ROOT, lent=lent), set())
+        other = ".rodata.other_descriptors"
+        image.nodes[0]["name"] = image.inputs[0]["name"] = other
+        self.assertEqual(link.chance_words(image, lambda _: header + section.replace(name, other), ROOT, lent=lent), set())
 
     def test_sdk_and_other_non_build_archives_stay_conservative(self):
         image = SimpleNamespace(nodes=[dict(kind="code", name="callback", address=0x42000000),

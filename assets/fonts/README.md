@@ -320,8 +320,11 @@ also supply the layout generation's 32-bit font identity.
 The Rust atlas gate compares the generated font against a frozen host
 fingerprint for every glyph, all four styles and all integer sizes 8–90 px.
 It checks advance, kerning, ink extents and frames with aligned, unaligned
-and clipped placement. The independent 30 px corpus also preserves the
-original frame expectations and checks the draw failure controls.
+and top-left clipped placement. At native sizes the test also straddles the
+right and bottom edges and their corner in portrait and landscape, including
+the ordinary margin and the ink overhang allowance. The independent 30 px
+corpus preserves the original frame expectations and checks the draw failure
+controls.
 Host tests, firmware resource measurements and device acceptance report
 separate evidence.
 
