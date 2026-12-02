@@ -22,7 +22,7 @@ from gate_tier import negative_controls  # noqa: E402
 import update_fixtures  # noqa: E402
 
 BACK, CONFIRM, UP, DOWN = 0, 1, 4, 5
-# A new card shows Quick Start: Start, keep Upright, skip the time zone; the
+# A new card shows Quick Start: Start, keep Portrait, skip the time zone; the
 # Wi-Fi step's Set up Wi-Fi restarts into update mode on its networks page.
 TO_WIFI_STEP = [CONFIRM, CONFIRM, DOWN, CONFIRM]
 SET_UP_WIFI = [*TO_WIFI_STEP, CONFIRM]

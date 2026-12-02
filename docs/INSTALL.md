@@ -15,12 +15,6 @@ You can install it from the stock Xteink firmware, CrossPoint, CrossInk or
 another, on an X3 with its usual storage layout (see
 [If the page refuses](#if-the-page-refuses)).
 
-**Which X3.** Newer X3 units with the UC8279d screen controller (sold from
-about July 2026) are tested. Earlier units with the UC8253 controller are
-untested. If you have one, please
-[tell us](https://github.com/VargasDevelopment/newt/issues) what works and
-what doesn't.
-
 ## With the install page
 
 You need a computer with Chrome or Edge, and a USB cable that carries data.

@@ -146,9 +146,6 @@ Good bug reports include:
 - Your X3 display controller, if known.
 - Reproduction steps and relevant logs or screenshots.
 
-Reports from earlier X3 units using the UC8253 controller are particularly
-helpful.
-
 Security vulnerabilities should be reported privately according to
 [SECURITY.md](SECURITY.md), never through a public issue.
 

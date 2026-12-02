@@ -19,8 +19,10 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / '.build/rust'
 SCRATCH = BUILD / 'tmp'  # check() points this at its own run's folder (run_folder)
+# Sealed inputs outside rust/. newt_core's settings contract test reads the
+# installer's copy of the table.
 SHARED_SOURCE_FILES = ('tools/rust-toolchain.py', 'tools/host_jobs.py', 'tools/rust_gate_families.py',
-                       'tools/python_runtime.py')
+                       'tools/python_runtime.py', 'installer/src/settings-contract.ts')
 _command_seals = ()
 sys.path.insert(0, str(ROOT / 'tools'))
 from rust_gate_families import FAMILIES, ADAPTER_FAMILIES, FOUNDATION_CAMPAIGNS, foundation_partition

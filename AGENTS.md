@@ -151,6 +151,13 @@ entry in that test.
 7. **Keep provenance.** Code or data from elsewhere keeps its license and
    source in [docs/NOTICES.txt](docs/NOTICES.txt) and
    [docs/provenance.md](docs/provenance.md).
+8. **One name for each setting.** A new reader-facing setting enters the
+   settings table (`rust/core/src/settings_contract.rs`) before any surface
+   shows it, and screens read its name and choices from there. The
+   installer's copy (`installer/src/settings-contract.ts`) must match; a test
+   prints the expected file when it doesn't. A line true of only one device,
+   such as where its buttons are, comes from Salamander's device facts and is
+   never a choice's name.
 
 ## Pull requests
 
