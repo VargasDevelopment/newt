@@ -174,14 +174,17 @@ only a Lexend Deca copy of CrossInk's generated header, as the owner chose.
   and `tools/make-frosted-home.py`) were retired when the C++ firmware was
   removed in NEWT-90; the Rust atlases (`rust/reader-atlas/src/data.rs`,
   `rust/ui-canvas/src/data.rs` and `rust/system-ui/src/data.rs`) are pinned
-  literals converted from those verified outputs (`tools/pack-reader-atlas.py --check`
-  verifies the packed reading atlas against `rust/reader-atlas/source/reader_font_data.inc`).
+  data converted from those verified outputs. The 30 px reading atlas stores
+  trimmed, tightly packed 1-bit ink with the original sampling geometry.
+  `tools/pack-reader-atlas.py --check` verifies it against
+  `rust/reader-atlas/source/reader_font_data.inc.zlib`.
 - The native Latin-core shapes at 22, 24, 27 and 34 px
   (`rust/reader-atlas/native/`, `src/native.rs`) are rendered from the pinned
   Lexend Deca TTFs by `tools/make-native-reader-sizes.py` with the pinned
   FreeType 2.14.2 profile; the same pipeline reproduces the pinned 30 px
-  bitmaps byte for byte. `--check` verifies them against
-  `rust/reader-atlas/provenance.json` (see `assets/fonts/README.md`).
+  source coverage byte for byte. The native ink uses the same storage format.
+  `--check` verifies the native files against `rust/reader-atlas/provenance.json`
+  (see `assets/fonts/README.md`).
 - NewtReadingAtlas's original 341 regular glyphs (printable ASCII, Latin-1,
   Latin Extended-A and common punctuation) were imported from the original
   header and are Lexend Deca. `NOTICES.txt` carries CrossInk's MIT notice for

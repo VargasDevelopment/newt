@@ -11,5 +11,18 @@
   ],
   "test": "safety_tests::native_sizes_draw_their_own_bitmaps",
   "witness": "native glyph must draw its own bitmap"
+ },
+ {
+  "name": "skip-cropped-ink",
+  "policy": "Skip the first eligible output column when resampling cropped ink.",
+  "edits": [
+   {
+    "file": "src/lib.rs",
+    "anchor": "let first_col = i64::from(sample_start(inset_x, g.width.into(), width)).max(clip_left - left);",
+    "replacement": "let first_col = i64::from(sample_start(inset_x, g.width.into(), width)).max(clip_left - left) + 1;"
+   }
+  ],
+  "test": "equivalence::all_sizes_match_frozen_atlas",
+  "witness": "frozen atlas ink and metrics"
  }
 ]

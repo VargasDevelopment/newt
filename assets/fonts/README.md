@@ -51,12 +51,19 @@ with **ascent 30, line height 36**; it does not redefine the point size. Sizes
 8–90 use the existing nearest-center resampling, except the Latin-core shapes
 at the reading sizes 22, 24, 27 and 34 px, which are native (below).
 
-The C++ font generator (`tools/make-reader-font.py` and
-`tools/reader_font_extension.py`) was retired when the C++ firmware was removed
-in NEWT-90. The checked-in JSON tables here and their converted Rust literal
-tables in `rust/reader-atlas/src/data.rs` are now pinned literals;
-`python3 tools/pack-reader-atlas.py --check` verifies the packed Rust atlas
-against `rust/reader-atlas/source/reader_font_data.inc`.
+### Bitmap storage
+
+The checked-in JSON tables describe the pinned source coverage. The firmware
+stores only the ink it draws, one bit per pixel in row order, high bit first.
+A trim byte records the number of blank columns and rows removed from each
+edge. Rows share byte boundaries within the glyph. The original dimensions
+and bearings define the sampling grid, so a non-native size selects the same
+source pixel before applying the crop. The same geometry supplies layout's
+ink extents.
+
+`python3 tools/pack-reader-atlas.py --check` verifies the 30 px tables and the
+generated font identity against the pinned source
+`rust/reader-atlas/source/reader_font_data.inc.zlib` and the native provenance.
 
 ### Native reading sizes
 
@@ -71,9 +78,8 @@ pipeline reproduces the pinned 30 px bitmaps byte for byte.
   not change.
 - Every other glyph (non-Latin and the added fallback faces) still resamples
   from 30 px.
-- Native shapes are stored 1-bit, ink where the 2-bit coverage is ≥2 (the level
-  drawing keeps), in rows of (width + 7) / 8 bytes. Each glyph's 16-bit offset
-  is relative to its face's base in that size's bitmap.
+- Native shapes use the same 1-bit format as the 30 px atlas. Each glyph's
+  16-bit offset is relative to its face's base in that size's bitmap.
 - Outputs: `rust/reader-atlas/src/native.rs` and `rust/reader-atlas/native/*.bin`,
   recorded under `native_sizes` in `rust/reader-atlas/provenance.json`.
 - Source mode (`--font-source-dir`) loads the system FreeType library
@@ -294,63 +300,30 @@ Blocks absent from a face table have zero outliers.
 | Geometric Shapes | 0 | 0 | — | 2 | 3 | U+25AE, U+25AF |
 | Miscellaneous Symbols | 0 | 0 | — | 4 | 3 | U+26C8, U+26C6, U+266F |
 
-## Per-block and per-face flash table costs
+## Flash table costs
 
-The following exact byte attribution follows generation order: Regular, Bold,
-Italic, BoldItalic, with sorted codepoints. Existing identical-bitmap reuse is
-charged to its first emitted owner; later faces pay only their records when
-the bitmap is shared. Each face column includes glyph records, 32-bit offsets
-and classes for added glyphs. The CP column is the shared codepoint index.
-Kerning metadata needed for legacy/new pairs is separate because it spans blocks.
+The 30 px tables occupy **434,792 bytes** including
+**283,879 bytes** of packed ink and
+trim bytes. Identical bitmap records share storage within their pool. Native
+bitmaps take **194,876 bytes** plus
+32,736 bytes of glyph records. The table totals exclude descriptors, alignment
+and code. Drawing reads immutable flash directly and uses no glyph buffer,
+dynamic font loading or heap allocation.
 
-| Added block | Regular | Bold | Italic | BoldItalic | Shared CP | All four |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Latin-1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| Latin Extended-A | 85 | 82 | 166 | 161 | 2 | 496 |
-| Latin Extended-B | 26,947 | 29,084 | 27,889 | 30,231 | 416 | 114,567 |
-| Latin Extended Additional | 35,044 | 39,083 | 37,436 | 41,130 | 512 | 153,205 |
-| Greek and Coptic | 12,218 | 12,920 | 12,626 | 13,554 | 242 | 51,560 |
-| Cyrillic | 28,402 | 30,979 | 29,951 | 32,500 | 498 | 122,330 |
-| General Punctuation | 4,327 | 4,507 | 3,382 | 4,511 | 132 | 16,859 |
-| Letterlike Symbols | 9,758 | 6,031 | 6,487 | 5,339 | 160 | 27,775 |
-| Arrows | 14,191 | 1,792 | 1,792 | 1,792 | 224 | 19,791 |
-| Mathematical Operators | 26,617 | 5,284 | 5,362 | 5,540 | 510 | 43,313 |
-| Geometric Shapes | 11,037 | 1,651 | 1,641 | 1,651 | 192 | 16,172 |
-| Miscellaneous Symbols | 35,710 | 4,096 | 4,096 | 4,096 | 512 | 48,510 |
-| Global kerning metadata | 5,948 | 5,983 | 6,148 | 6,160 | 0 | 24,239 |
-| **Total** | **210,284** | **141,492** | **136,976** | **146,665** | **3,400** | **638,817** |
+The layout cache uses the identity generated in
+`rust/reader-atlas/src/identity.rs`. Its SHA-256 binds the generated 30 px
+tables, native records and the four native bitmap files. The first four bytes
+also supply the layout generation's 32-bit font identity.
 
-Added tables total **638,817 bytes**, including the 502,378-byte shared
-bitmap and 3,400-byte codepoint index, before descriptors, alignment and code.
-Original font tables remain unchanged. All data are immutable flash; no runtime
-font loading, synthesis, decompression, cache, per-glyph allocation or heap is
-added. ASCII retains direct lookup; supplemental lookup has at most 20 binary
-probes. The current checkpoint is **700 KiB measured image growth per variant**.
-Repository flash ceilings/protected records are unchanged and require separate
-Lead adoption. Usable app capacity remains 7,016,448 bytes.
+## Verification
 
-A storage-only diagnostic on this corrected profile found that generic bitmap
-substring pooling could reduce the shared bitmap to 472,979 bytes, saving
-**29,399 bytes**. This optimization is **not implemented**; neither are compact
-IDs. The current, reviewed table format is retained.
-
-Current font SHA-256 is `ce2bda740b0031ba41b864e73c9d1107e4c59383b8ae1a64b16fd3fa9d91f553`; the 32-bit identity is
-`0xce2bda74`. It hashes compact sorted-key JSON of the complete
-coverage asset, including source pins, rendering/legacy profile, glyphs,
-kerning and source decisions. Cache identity changes once; source coordinates
-and semantic anchors do not.
-
-## Verification limits
-
-Exact source-derived host oracles cover all added glyphs in four faces, original
-legacy pixels/advances/kerning, mixed lines, centered bold square separators,
-wrapping/page boundaries, spaces, visible unsupported fallback, malformed input
-publication, cached reopen and compiled failure controls. Edge/overlap tests
-use sanitizers and compare clipped pixels with independent source-data drawing.
-Host proof, native compile/resource evidence and device optical/runtime evidence
-are separate. NEWT-9 physical checks and Linux-excluded Mac ImageIO decoding
-remain unestablished by this work.
-
+The Rust atlas gate compares the generated font against a frozen host
+fingerprint for every glyph, all four styles and all integer sizes 8–90 px.
+It checks advance, kerning, ink extents and frames with aligned, unaligned
+and clipped placement. The independent 30 px corpus also preserves the
+original frame expectations and checks the draw failure controls.
+Host tests, firmware resource measurements and device acceptance report
+separate evidence.
 
 ## Viewport overflow evidence
 

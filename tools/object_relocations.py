@@ -56,9 +56,13 @@ def object_metadata(path, read, cache, project_root):
     return cache[path]
 
 
-def chance_words(image, read, project_root=Path.cwd()) -> set:
-    """The addresses of data words in Newt's own objects that equal a function's
-    start where their object has no relocation. `read(path)` is readelf -rW's output."""
+def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
+    """Address-shaped words proved literal by their original object sections.
+
+    Function starts use the existing object check. An apparent reference into
+    lent RAM also needs an allocated, read-only input section and no overlapping
+    relocation. SDK archives and ambiguous ownership stay conservative.
+    """
     starts = {node["address"] for node in image.nodes if node["kind"] == "code"}
     paths = {(entry["name"], entry["address"]): entry["path"] for entry in image.inputs}
     objects, chance = {}, set()
@@ -67,11 +71,23 @@ def chance_words(image, read, project_root=Path.cwd()) -> set:
         if node["kind"] != "data":
             continue
         for at, value in image.words(node):
-            if value not in starts:
+            if value not in starts and value not in lent:
                 continue
             metadata = object_metadata(path, read, objects, project_root)
-            if metadata is not None and at - node["address"] not in metadata["relocations"].get(node["name"], set()):
-                chance.add(at)
+            if metadata is None:
+                continue
+            section = node["name"]
+            offset = at - node["address"]
+            relocated = metadata["relocations"].get(section, set())
+            if value in lent:
+                flags = set(metadata["flags"].get(section, ""))
+                if "A" not in flags or flags & {"W", "X"}:
+                    continue
+                if any(site in relocated for site in range(offset - 3, offset + 4)):
+                    continue
+            elif offset in relocated:
+                continue
+            chance.add(at)
     return chance
 
 

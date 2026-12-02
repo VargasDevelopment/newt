@@ -26,7 +26,8 @@ const _: () = assert!(core::mem::size_of::<AtlasKernClasses>() == 2);
 const _: () = assert!(core::mem::size_of::<AddedKernClasses>() == 4);
 const _: () = assert!(core::mem::size_of::<NativeGlyph>() == 6);
 pub const PROFILE_SIZE: u16 = 30;
-pub const IDENTITY: u32 = 0xce2bda74;
+mod identity;
+pub use identity::{IDENTITY, IDENTITY_SHA256};
 const ASCII: usize = 95;
 const LEGACY: usize = ASCII + kReaderExtraCodepoints.len();
 const COUNT: usize = LEGACY + kReaderAddedCodepoints.len();
@@ -146,39 +147,38 @@ impl Font for ReaderAtlas {
         Some((top.max(0) as i16, (h - top).max(0) as i16))
     }
 }
-/// What `draw` copies or resamples: a glyph's rows and the size they were
-/// rasterized at. Native rows are 1-bit (`packed`); the 30 px atlas keeps 2-bit coverage.
-struct Shape { width: u8, height: u8, left: i8, top: i8, pixels: &'static [u8], px: i32, packed: bool }
+/// Original raster bounds and bearings define the resampling grid and layout.
+struct Shape { width: u8, height: u8, left: i8, top: i8, pixels: &'static [u8], px: i32 }
 /// Latin-core glyphs have native shapes at the other reading sizes; everything else resamples 30 px.
 fn shape(f: &Face, a: &AddedFace, style: u8, index: usize, size: i32) -> Shape {
     if let Some(native) = native::NATIVE.iter().find(|n| i32::from(n.px) == size).filter(|_| index < LEGACY) {
         let face = &native.faces[usize::from(style & 3)];
         let g = &face.glyphs[index];
         let pixels = &native.bitmap[face.base as usize+usize::from(g.offset)..];
-        return Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels, px: size, packed: true };
+        return Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels, px: size };
     }
     let g = glyph(f,a,index);
     let table = if index >= LEGACY { &kReaderAddedBitmap[a.offsets[index-LEGACY] as usize..] } else if index < ASCII { f.bitmap } else { f.extra_bitmap };
-    Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels: &table[usize::from(g.offset)..], px: PROFILE_SIZE.into(), packed: false }
+    Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels: &table[usize::from(g.offset)..], px: PROFILE_SIZE.into() }
 }
-fn nibble(value: u8) -> u8 { ((value>>4)&8) | ((value>>3)&4) | ((value>>2)&2) | ((value>>1)&1) }
-impl Shape {
-    fn stride(&self) -> usize { if self.packed { (usize::from(self.width)+7)/8 } else { (usize::from(self.width)+3)/4 } }
-    /// Eight pixels from `col` (a multiple of 8), first pixel in the high bit; 2-bit coverage inks at 2 and 3.
-    fn ink8(&self, row: usize, col: usize) -> u8 {
-        let source = &self.pixels[row*self.stride()..];
-        if self.packed { return source[col/8]; }
-        let mut ink = nibble(source[col/4])<<4;
-        if col+4 < usize::from(self.width) { ink |= nibble(source[col/4+1]); }
-        ink
+/// First output coordinate whose nearest-center sample is at least `edge`.
+fn sample_start(edge: i32, source: i32, output: i32) -> i32 {
+    (2 * output * edge + source - 1) / (2 * source)
+}
+
+fn sample_center(at: i32, source: i32, output: i32) -> usize {
+    ((2 * at + 1) * source / (2 * output)) as usize
+}
+
+/// Copy up to eight bits from the tight bitmap into the high bits of a byte.
+fn ink8(pixels: &[u8], bit: usize, count: usize) -> u8 {
+    let byte = bit / 8;
+    let shift = bit % 8;
+    let mut ink = pixels[byte] << shift;
+    if shift + count > 8 {
+        ink |= pixels[byte + 1] >> (8 - shift);
     }
-    /// The same ink rule for one pixel, as the resampling path reads it.
-    fn blank(&self, source_row: usize, source_col: usize) -> bool {
-        let row = &self.pixels[source_row*self.stride()..];
-        if self.packed { return row[source_col/8] & (0x80>>(source_col%8)) == 0; }
-        let value = row[source_col/4];
-        ((value>>(6-2*(source_col%4)))&3) < 2
-    }
+    ink & (0xffu16 << (8 - count)) as u8
 }
 impl ReaderAtlas {
     /// Caller owns the exact packed frame; rejection precedes every write.
@@ -191,37 +191,64 @@ impl ReaderAtlas {
         let size = effective_size(px);
         let g = shape(f,a,style,index,size);
         if g.width == 0 || g.height == 0 { return Ok(()); }
-        let width = resized(i32::from(g.width),size,g.px).max(1); let height = resized(i32::from(g.height),size,g.px).max(1);
-        let left = i64::from(pen_x)+i64::from(resized(i32::from(g.left),size,g.px));
-        let top = i64::from(baseline)-i64::from(resized(i32::from(g.top),size,g.px));
-        let overhang = if pen_x >= geometry.margin && i64::from(pen_x)+i64::from(cell(f,a,found,size)) <= i64::from(geometry.width-geometry.margin) { geometry.margin/2 } else { 0 };
-        let clip_left = i64::from(geometry.margin-overhang); let clip_right = i64::from(geometry.width-geometry.margin+overhang);
-        if size == g.px && left >= clip_left && left+i64::from(width) <= clip_right && top >= i64::from(geometry.margin) && top+i64::from(height) <= i64::from(geometry.content_bottom) {
-            for row in 0..usize::from(g.height) {
-                for col in (0..usize::from(g.width)).step_by(8) {
-                    let mut ink = g.ink8(row, col);
-                    let remaining = (usize::from(g.width)-col).min(8);
-                    ink &= (0xffu16 << (8-remaining)) as u8;
-                    let x = left as usize+col; let shift = x%8;
-                    let target = (top as usize+row)*(geometry.width as usize/8)+x/8;
-                    frame[target] |= ink>>shift;
-                    let carry = ((u16::from(ink) << (8-shift)) & 255) as u8;
-                    if carry != 0 { frame[target+1] |= carry; }
+        let Some((&trim, pixels)) = g.pixels.split_first() else { return Ok(()); };
+        if trim == 0xff { return Ok(()); }
+        let inset_x = i32::from(trim & 3);
+        let inset_y = i32::from((trim >> 4) & 7);
+        let right = i32::from(g.width) - i32::from((trim >> 2) & 3);
+        let bottom = i32::from(g.height) - i32::from(trim >> 7);
+        let stored_width = (right - inset_x) as usize;
+
+        let width = resized(i32::from(g.width), size, g.px).max(1);
+        let height = resized(i32::from(g.height), size, g.px).max(1);
+        let left = i64::from(pen_x) + i64::from(resized(i32::from(g.left), size, g.px));
+        let top = i64::from(baseline) - i64::from(resized(i32::from(g.top), size, g.px));
+        let overhang = if pen_x >= geometry.margin && i64::from(pen_x) + i64::from(cell(f, a, found, size)) <= i64::from(geometry.width - geometry.margin) {
+            geometry.margin / 2
+        } else {
+            0
+        };
+        let clip_left = i64::from(geometry.margin - overhang);
+        let clip_right = i64::from(geometry.width - geometry.margin + overhang);
+        let clip_top = i64::from(geometry.margin);
+        let clip_bottom = i64::from(geometry.content_bottom);
+        let frame_stride = geometry.width as usize / 8;
+        if size == g.px && left + i64::from(inset_x) >= clip_left && left + i64::from(right) <= clip_right
+            && top + i64::from(inset_y) >= clip_top && top + i64::from(bottom) <= clip_bottom
+        {
+            let x = (left + i64::from(inset_x)) as usize;
+            let y = (top + i64::from(inset_y)) as usize;
+            let shift = x % 8;
+            for row in 0..(bottom - inset_y) as usize {
+                let target = (y + row) * frame_stride + x / 8;
+                for col in (0..stored_width).step_by(8) {
+                    let ink = ink8(pixels, row * stored_width + col, (stored_width - col).min(8));
+                    let byte = target + col / 8;
+                    frame[byte] |= ink >> shift;
+                    let carry = ((u16::from(ink) << (8 - shift)) & 255) as u8;
+                    if carry != 0 { frame[byte + 1] |= carry; }
                 }
             }
             return Ok(());
         }
-        for row in 0..height {
-            let y = top+i64::from(row);
-            if y < i64::from(geometry.margin) || y >= i64::from(geometry.content_bottom) { continue; }
-            let source_row = ((2*row+1)*i32::from(g.height)/(2*height)) as usize;
-            for col in 0..width {
-                let x = left+i64::from(col);
-                if x < clip_left || x >= clip_right { continue; }
-                let source_col = ((2*col+1)*i32::from(g.width)/(2*width)) as usize;
-                if g.blank(source_row, source_col) { continue; }
-                let bit = (y*i64::from(geometry.width)+x) as usize;
-                frame[bit/8] |= 0x80>>(bit%8);
+
+        // Trim in source coordinates. Cropping before resizing would change
+        // both the rounding and which source pixel a destination pixel samples.
+        let first_col = i64::from(sample_start(inset_x, g.width.into(), width)).max(clip_left - left);
+        let last_col = i64::from(sample_start(right, g.width.into(), width)).min(clip_right - left);
+        let first_row = i64::from(sample_start(inset_y, g.height.into(), height)).max(clip_top - top);
+        let last_row = i64::from(sample_start(bottom, g.height.into(), height)).min(clip_bottom - top);
+        if first_col >= last_col || first_row >= last_row { return Ok(()); }
+        for row in first_row as i32..last_row as i32 {
+            let y = (top + i64::from(row)) as usize;
+            let source_row = sample_center(row, g.height.into(), height);
+            let row_bit = (source_row - inset_y as usize) * stored_width;
+            for col in first_col as i32..last_col as i32 {
+                let source_col = sample_center(col, g.width.into(), width);
+                let source_bit = row_bit + source_col - inset_x as usize;
+                if pixels[source_bit / 8] & (0x80 >> (source_bit % 8)) == 0 { continue; }
+                let x = (left + i64::from(col)) as usize;
+                frame[y * frame_stride + x / 8] |= 0x80 >> (x % 8);
             }
         }
         Ok(())
@@ -230,3 +257,6 @@ impl ReaderAtlas {
 pub mod probe;
 #[cfg(test)]
 mod safety_tests;
+// The exhaustive raster comparison runs in the atlas gate's optimized test.
+#[cfg(all(test, not(debug_assertions)))]
+mod equivalence;
