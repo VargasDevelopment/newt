@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4073584,
+      "flash_bytes": 4073600,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "16fc5b6ff3a9f32997f4ac1cd6ad0397004ddb63",
-      "before": 4073136,
-      "after": 4073584,
-      "reason": "For #276, a clean pinned regional DEV USB build measured 4,073,136 B on main (b777995) and 4,073,584 B with the fix (+448 B). The bytes let a reader's own open rebuild an unreadable receipt from the book after one complete fresh hash, keeping the old receipt as .bak, at most once per book per boot, so a damaged internal record no longer blocks a book until someone deletes files by hand. RAM measured 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B, all unchanged. The selected open_selected_profile frame measured 512 B, within its 656 B baseline and 672 B guard; the other 329 static stack entries are unchanged.",
-      "reviewer": "Codex Astra (independent review READY); Codex review bot (no findings); Lead resource ruling"
+      "source_revision": "3516f35ca3dd06758c98e673f9e0b7c76bda2761",
+      "before": 4073584,
+      "after": 4073600,
+      "reason": "0.9.0 release: What's new notes and version string. A clean regional DEV USB build of 3516f35 measured 4,073,600 B of flash (+16 B from main's 4,073,584 B ceiling). The version string adds 0 B because \"0.8.1\" and \"0.9.0\" have the same length. Static RAM was 124,096 B, Wi-Fi lent RAM was 22,528 B and RTC was 300 B before and after. All 330 measured static stack frames were unchanged.",
+      "reviewer": "Lead, 2026-12-02"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

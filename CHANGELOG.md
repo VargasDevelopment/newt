@@ -15,6 +15,24 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.9.0
+
+### Feat
+- **ui**: end the wordmark with a full stop (#260)
+### Fix
+- **reader**: recover an unreadable receipt from the book itself (#276)
+- **home**: yield title lookup to queued presses (#106) (#273)
+- **bench**: keep polling for HELLO past the confirmation hold (#271)
+- **reader**: defer refused title writes until input or a checkpoint (#231) (#270)
+- **reader**: preserve unreadable book records (#267) (#269)
+- **display**: reuse the confirmed UC8279d probe reset (#265)
+- **reader**: compose the wake's page once (#264)
+- **reader**: read cold resume progress in one scan (#263)
+- **reader**: show the page before Home's lookup on wake (#262)
+- **build**: validate packed glyphs before excluding address collisions (#261)
+- **display**: clear the screen on schedule when moving through Home (#253)
+- **installer**: say when a failed install changed the spare (#254)
+
 ## v0.8.1
 
 ### Fix
