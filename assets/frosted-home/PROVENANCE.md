@@ -1,6 +1,6 @@
 # Frosted Home resources
 
-Owner-approved Home B is preserved in `source/`, including its exact selected scene, raster, artwork, font files and full licenses. `source/freeze-manifest.json` retains upstream handoff SHA-256 values. The canonical PNG SHA-256 is `54e14ba8918c78fb679704289cf71fe776b211184db8e5191419070c71f4457c`.
+The [historical Frosted Home handoff](source/README.md) preserves the original selected scene, raster, artwork, font files and full licenses. Its screen mockups document the retired layout. `source/freeze-manifest.json` retains upstream handoff SHA-256 values. The handoff PNG SHA-256 is `54e14ba8918c78fb679704289cf71fe776b211184db8e5191419070c71f4457c`.
 
 The supplied Inter regular/bold fonts are unmodified, licensed under SIL OFL 1.1 (`source/assets/Inter-OFL.txt`). Their actual PostScript identities are Inter18pt-Regular and Inter18pt-Bold. No other system face substitutes during import. Generated NewtHomeAtlas bitmap coverage is a project-specific raster derivative; the original font files retain their upstream identity and notices. Lexend files remain unmodified reference-compositor dependencies. Reader typography continues to use the existing NewtReadingAtlas, not this Home atlas.
 

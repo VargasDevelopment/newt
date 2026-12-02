@@ -19,7 +19,7 @@
   "drawing_operations_unchanged_from_round10_B": true,
   "files": [
     {
-      "path": "README.md",
+      "path": "frozen-design.md",
       "size_bytes": 8025,
       "sha256": "923ffe877858a2df0944fac7b3321339809bbd617722abbced8de8f180880e01"
     },

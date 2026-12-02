@@ -239,8 +239,7 @@ shows one.
 ## The wordmark
 
 The header shows Newt's wordmark: the approved crop `[200,951,628,210]`
-(Stage Home's `WORDMARK_CROP`, `tools/make-stage-backdrop.py`;
-`assets/frosted-home/source/README.md`) of the frozen
+(Stage Home's `WORDMARK_CROP` in `tools/make-stage-backdrop.py`) of the frozen
 `assets/frosted-home/source/assets/newt-brand-reference.png`.
 `tools/make-install-wordmark.py` cuts it with the standard library after the
 source's freeze-manifest SHA-256 check, keeping its RGB pixels unchanged, and

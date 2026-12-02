@@ -40,8 +40,8 @@ no artwork file; each image above that shows it draws it from those numbers.
 A firmware build from this source links the last three into `newt.bin` and
 shows the sleep stamp and the Home backdrop, so whoever distributes a
 modified build must replace them. Screenshots under `artifacts/` and the
-design mockups in `assets/frosted-home/source/screens/` also show these
-images.
+[historical Frosted Home mockups](../assets/frosted-home/source/screens/)
+also show these images.
 
 ## Where each input ends up
 
