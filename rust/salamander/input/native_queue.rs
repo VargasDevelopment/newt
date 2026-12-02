@@ -14,10 +14,18 @@ impl UiQueue<'_> {
 
     /// Observe the existing head item without consuming a physical or DEV press.
     pub fn peek_button(&self) -> Option<u8> {
+        self.peek().map(|event| event.button)
+    }
+
+    pub fn physical_at_head(&self) -> bool {
+        self.peek().is_some_and(|event| event.ticket == 0)
+    }
+
+    fn peek(&self) -> Option<Event> {
         let mut event = Event::default();
         // SAFETY: the synchronized queue remains live; native copies named
         // fields into this private output and never removes the queued item.
-        (unsafe { np_peek(self.queue.as_ptr(), &mut event) } != 0).then_some(event.button)
+        (unsafe { np_peek(self.queue.as_ptr(), &mut event) } != 0).then_some(event)
     }
 
     /// Retire only leading physical navigation. Back, Power and DEV tickets

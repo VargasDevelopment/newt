@@ -382,7 +382,7 @@ impl Runtime {
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::Succeeded, attempted_policy);
                 self.publish_notice_image(ui);
                 self.update_home_image(home, events.action);
-                self.publish_title_image(home);
+                self.publish_title_image(home, events.queue, false);
                 true
             }
             Err(error) => {

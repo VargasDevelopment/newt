@@ -173,7 +173,7 @@ impl Runtime {
             *self.selection.flags_mut() &= !flag::TITLE_DEFERRED;
             *self.selection.flags_mut() |= flag::COMMIT_OWED | flag::ACCEPTED_OPEN_OWED;
             self.update_home_image(home, events.action);
-            self.publish_title_image(home);
+            self.publish_title_image(home, events.queue, false);
             if self.session.as_ref().is_some_and(|session| session.verification.state()
                 == crate::reader_verification::Verification::Pending) {
                 *self.selection.flags_mut() |= flag::UNCONFIRMED;
@@ -204,6 +204,10 @@ impl Runtime {
     ) -> bool {
         self.publish_exit_metadata(home);
         if ui.app.screen != Screen::EpubReading {
+            if ui.app.screen == Screen::Home {
+                self.retry_home_title_image(home, events.queue);
+                if events.queue.pending() { return false; }
+            }
             if let Some(repaint) = self.service_home_reading_stats_image(home, ui, events) {
                 return repaint;
             }
@@ -276,7 +280,7 @@ impl Runtime {
                 if due && self.last_progress.get() != checkpoint_at {
                     self.rearm_title_image();
                 } else if !events.queue.pending() {
-                    self.publish_title_image(home);
+                    self.publish_title_image(home, events.queue, true);
                 }
                 exit.intent == Some(newt_reader_ui::ReaderUiIntent::Repaint) || before != (self.book().map(|book| book.ui),
                     ui.info.storage(), ui.info.page_save_unconfirmed(), ui.info.battery_known, ui.info.battery_percent)
