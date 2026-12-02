@@ -30,9 +30,21 @@ CASE_NAMES = ('intact', 'renamed', 'deleted', 'emptied', 'emptied and one restor
 # more leeway for open, which includes cache and Stats work. Each allowance
 # stays below the cost of one new read per book. N=0 measures an empty card;
 # the first current book adds a fixed boot path. After deletion, title/open
-# first have a comparable book at N=25. The Library listing is reported
-# separately: filling the 128-book catalog can trigger a fresh list build.
+# first have a comparable book at N=25.
 READS_PER_BOOK = {'boot': 0.25, 'title': 0.125, 'open': 0.5}
+
+# Boot and title visited zero directory entries at every comparable size.
+# Use the corresponding read margins: a few incidental entries are fine,
+# but an extra pass that visits one entry per book must fail.
+ENTRIES_PER_BOOK = {'boot': READS_PER_BOOK['boot'], 'title': READS_PER_BOOK['title']}
+
+# Intact Library reads are 4, 57, 269, 269 at N=1, 25, 100, 129. Gate the
+# observed plateau (100 to 129) with the boot margin; the earlier rungs
+# already grow and cannot pass that limit. Rename at the catalog cap grows
+# from 319 to 701 reads, so leave that path report-only. Library entries
+# also grow (intact 8 to 136), and open entries after a cut grow from 11 to
+# 885, so neither phase has a directory-entry limit.
+INTACT_LIBRARY_SIZES = (100, 129)
 
 
 class CardWork(NamedTuple):
@@ -256,20 +268,25 @@ def sample(binary, scratch, control):
 
 def regressions(data):
     for name in CASE_NAMES:
-        for phase, limit in READS_PER_BOOK.items():
-            # Compare every comparable pair, so a jump near 129 cannot hide
-            # behind the earlier flat rungs.
-            earlier = []
-            for size in SIZES[1:]:
-                if phase not in (work := data.get((name, size), {})):
-                    continue
-                reads = work[phase].reads
-                for small, before in earlier:
-                    rate = (reads - before) / (size - small)
-                    if rate > limit:
-                        yield (phase, f'{name} {phase}, N={small}→{size}: {before}→{reads} reads, '
-                               f'{rate:.3f} per added book exceeds {limit}')
-                earlier.append((size, reads))
+        for metric, limits in (('reads', READS_PER_BOOK), ('entries', ENTRIES_PER_BOOK)):
+            for phase, limit in limits.items():
+                yield from over_budget(data, name, phase, metric, SIZES[1:], limit)
+    yield from over_budget(data, 'intact', 'library', 'reads', INTACT_LIBRARY_SIZES, READS_PER_BOOK['boot'])
+
+
+def over_budget(data, name, phase, metric, sizes, limit):
+    # Compare every comparable pair so a late jump cannot hide behind flat rungs.
+    earlier = []
+    for size in sizes:
+        if phase not in (work := data.get((name, size), {})):
+            continue
+        count = getattr(work[phase], metric)
+        for small, before in earlier:
+            rate = (count - before) / (size - small)
+            if rate > limit:
+                yield (phase, metric, f'{name} {phase}, N={small}→{size}: {before}→{count} {metric}, '
+                       f'{rate:.3f} per added book exceeds {limit}')
+        earlier.append((size, count))
 
 
 def main():
@@ -280,13 +297,14 @@ def main():
     print('Card work (reads, opens, lists, directory entries)')
     with tempfile.TemporaryDirectory(prefix='newt-library-growth-') as tmp:
         data, control_data = sample(binary, Path(tmp), control)
-    problems = [problem for _, problem in regressions(data)]
+    problems = [problem for _, _, problem in regressions(data)]
     assert not problems, '\n'.join(problems)
-    print('PASS library growth read budgets')
+    print('PASS library growth read and directory-entry budgets')
     if control:
-        title_failures = [problem for phase, problem in regressions(control_data) if phase == 'title']
-        assert title_failures, 'the extra scan passed the title lookup budget'
-        print('PASS extra receipt scan rejected: ' + title_failures[0])
+        title_failures = {metric: problem for phase, metric, problem in regressions(control_data) if phase == 'title'}
+        assert set(title_failures) == {'reads', 'entries'}, 'the extra scan passed a title lookup budget'
+        for problem in title_failures.values():
+            print('PASS extra receipt scan rejected: ' + problem)
 
 
 if __name__ == '__main__':
