@@ -173,6 +173,7 @@ impl Runtime {
             *self.selection.flags_mut() &= !flag::TITLE_DEFERRED;
             *self.selection.flags_mut() |= flag::COMMIT_OWED | flag::ACCEPTED_OPEN_OWED;
             self.update_home_image(home, events.action);
+            self.publish_title_image(home);
             if self.session.as_ref().is_some_and(|session| session.verification.state()
                 == crate::reader_verification::Verification::Pending) {
                 *self.selection.flags_mut() |= flag::UNCONFIRMED;
@@ -238,7 +239,8 @@ impl Runtime {
             == crate::reader_verification::Verification::Pending) {
             return self.verify_idle_image(home, ui, logical, events, delay);
         }
-        let due = now.wrapping_sub(self.last_progress.get()) >= 30000;
+        let checkpoint_at = self.last_progress.get();
+        let due = now.wrapping_sub(checkpoint_at) >= 30000;
         let mut admitted = false;
         if due {
             let mut deferred = false;
@@ -256,6 +258,7 @@ impl Runtime {
                 let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
                 self.refuse_checkpoint_image(at, self.selection.flags() & flag::ACCEPTED_OPEN_OWED != 0);
                 self.last_progress.set(at);
+                self.rearm_title_image();
                 self.publish_notice_image(ui);
                 return before != (ui.info.storage(), ui.info.page_save_unconfirmed());
             }
@@ -270,6 +273,11 @@ impl Runtime {
                 self.observe_operation(&exit);
                 self.publish_notice_image(ui);
                 self.update_home_image(home, events.action);
+                if due && self.last_progress.get() != checkpoint_at {
+                    self.rearm_title_image();
+                } else if !events.queue.pending() {
+                    self.publish_title_image(home);
+                }
                 exit.intent == Some(newt_reader_ui::ReaderUiIntent::Repaint) || before != (self.book().map(|book| book.ui),
                     ui.info.storage(), ui.info.page_save_unconfirmed(), ui.info.battery_known, ui.info.battery_percent)
             }

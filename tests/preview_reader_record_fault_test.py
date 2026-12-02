@@ -106,7 +106,7 @@ def main():
         if file == 'reader_image_metadata.rs':
             edits.append((file, '''                Err(Unreadable) => {
                     pages.0.access().release_for_admission();
-                    return false;
+                    return Some(false);
                 }
 ''', ''))
         result = case(rust_preview.control(edits, optimize=False))
