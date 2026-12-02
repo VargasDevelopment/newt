@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 use crate::{home_startup::{CardPort, HomeChoice, HomeRuntime}, nvs};
 use core::fmt::Write;
-use newt_core::{app::{self, Action, AppState, DevicePage, Screen, SettingsNotice, SettingsRow}, clock_format::ClockFormat, durable::Commit, time_zone::{TimeZone,TIME_ZONE_LABELS}, update_online::TestBuilds};
+use newt_core::{app::{self, Action, AppState, DevicePage, Screen, SettingsNotice, SettingsRow}, clock_format::ClockFormat, durable::Commit, settings_contract::TIME_ZONE, time_zone::{TimeZone,TIME_ZONE_LABELS}, update_online::TestBuilds};
 use newt_system_ui::{ListOverlay,ListOverlayResult,dispatch_list_overlay};
 
 /// Required real Root operations; no success defaults. One borrowed capability
@@ -37,7 +37,7 @@ fn zone<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&m
         app.zone_list_open=true;app.list_focus=home.clock.zone() as u8;return true;
     }
     let labels=TIME_ZONE_LABELS.map(|label|Some(label.as_bytes()));
-    let Some(list)=ListOverlay::new(Some(b"Time zone"),&labels) else {return false;};
+    let Some(list)=ListOverlay::new(Some(TIME_ZONE.name.as_bytes()),&labels) else {return false;};
     match dispatch_list_overlay(&list,&mut app.list_focus,action) {
         ListOverlayResult::Unhandled|ListOverlayResult::Clamped=>return false,
         ListOverlayResult::Moved=>return true,

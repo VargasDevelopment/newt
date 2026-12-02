@@ -1,6 +1,7 @@
 use crate::*;
 use crate::{Buffer, assets::*, cstr, para, valid_geometry, width};
 use core::fmt::Write;
+use newt_core::settings_contract::{HOLIDAY_OUTFITS, SLEEP_SCREEN, on_off};
 use newt_system_ui::{SYSTEM_BODY_TOP, clamped_list_buttons};
 use newt_ui_canvas::{book_title, fold_text};
 pub fn sleep_inverted(e: &SleepExtras) -> bool {
@@ -488,21 +489,17 @@ pub fn render_sleep_screen_settings(
         frame,
         bar,
         clamped_list_buttons(Some(b"Back"), Some(confirm), pos, 4),
-        Some(b"Sleep screen"),
+        Some(SLEEP_SCREEN.name.as_bytes()),
     );
+    // In SLEEP_SCREEN's order: progress, week, habit.
     let on = [choices.progress, choices.week, choices.habit];
-    let names = ["Book progress", "Last 7 days", "When you read"];
+    let names = const { SLEEP_SCREEN.labels::<3>().texts };
     let mut buf = [0; 96];
     for i in 0..3 {
-        let _ = write!(
-            Buffer::new(&mut buf),
-            "{}: {}",
-            names[i],
-            if on[i] { "On" } else { "Off" }
-        );
+        let _ = write!(Buffer::new(&mut buf), "{}: {}", names[i], on_off(on[i]));
         page.row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos);
     }
-    page.row(SYSTEM_BODY_TOP, 3, Some(b"Holiday outfits"), pos == 3);
+    page.row(SYSTEM_BODY_TOP, 3, Some(HOLIDAY_OUTFITS.name.as_bytes()), pos == 3);
     let notes = [
         "Shows your book's title and progress. Anyone who sees the device can read it.",
         "Dots for the last 7 days, filled on days you read. A full week also shows your streak.",
@@ -520,7 +517,7 @@ pub fn render_sleep_screen_settings(
             Buffer::new(&mut buf),
             "Could not confirm the save. {} stays {}; after a restart it may change.",
             names[i],
-            if on[i] { "On" } else { "Off" }
+            on_off(on[i])
         );
         &buf[..]
     } else {

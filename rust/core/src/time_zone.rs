@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Fixed Newt time-zone and DST rules; no platform TZ state or allocation. MIT.
+use crate::settings_contract::TIME_ZONE;
 
 pub const TIME_ZONE_COUNT: u32 = 15;
 
@@ -61,24 +62,6 @@ impl TimeZone {
         }
     }
 }
-
-pub static TIME_ZONE_LABELS: [&str; TIME_ZONE_COUNT as usize] = [
-    "UTC",
-    "Hawaii",
-    "Alaska",
-    "US Pacific",
-    "US Mountain",
-    "Arizona",
-    "US Central",
-    "US Eastern",
-    "UK/Ireland",
-    "Central Europe",
-    "Eastern Europe",
-    "India",
-    "China/Singapore",
-    "Japan/Korea",
-    "Australia Eastern",
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClockTime {
@@ -198,96 +181,40 @@ static RULES: [DstRule; 5] = [
     },
 ];
 
+// In stored order; the settings contract holds each zone's id and label.
 struct ZoneRule {
-    id: &'static str,
     standard_minutes: i16,
     dst: Option<RuleFamily>,
 }
 
 static ZONES: [ZoneRule; TIME_ZONE_COUNT as usize] = [
-    ZoneRule {
-        id: "utc",
-        standard_minutes: 0,
-        dst: None,
-    },
-    ZoneRule {
-        id: "hawaii",
-        standard_minutes: -600,
-        dst: None,
-    },
-    ZoneRule {
-        id: "alaska",
-        standard_minutes: -540,
-        dst: Some(RuleFamily::Us),
-    },
-    ZoneRule {
-        id: "us-pacific",
-        standard_minutes: -480,
-        dst: Some(RuleFamily::Us),
-    },
-    ZoneRule {
-        id: "us-mountain",
-        standard_minutes: -420,
-        dst: Some(RuleFamily::Us),
-    },
-    ZoneRule {
-        id: "arizona",
-        standard_minutes: -420,
-        dst: None,
-    },
-    ZoneRule {
-        id: "us-central",
-        standard_minutes: -360,
-        dst: Some(RuleFamily::Us),
-    },
-    ZoneRule {
-        id: "us-eastern",
-        standard_minutes: -300,
-        dst: Some(RuleFamily::Us),
-    },
-    ZoneRule {
-        id: "uk-ireland",
-        standard_minutes: 0,
-        dst: Some(RuleFamily::Uk),
-    },
-    ZoneRule {
-        id: "central-europe",
-        standard_minutes: 60,
-        dst: Some(RuleFamily::Cet),
-    },
-    ZoneRule {
-        id: "eastern-europe",
-        standard_minutes: 120,
-        dst: Some(RuleFamily::Eet),
-    },
-    ZoneRule {
-        id: "india",
-        standard_minutes: 330,
-        dst: None,
-    },
-    ZoneRule {
-        id: "china-singapore",
-        standard_minutes: 480,
-        dst: None,
-    },
-    ZoneRule {
-        id: "japan-korea",
-        standard_minutes: 540,
-        dst: None,
-    },
-    ZoneRule {
-        id: "australia-eastern",
-        standard_minutes: 600,
-        dst: Some(RuleFamily::Au),
-    },
+    ZoneRule { standard_minutes: 0, dst: None }, // UTC
+    ZoneRule { standard_minutes: -600, dst: None }, // Hawaii
+    ZoneRule { standard_minutes: -540, dst: Some(RuleFamily::Us) }, // Alaska
+    ZoneRule { standard_minutes: -480, dst: Some(RuleFamily::Us) }, // US Pacific
+    ZoneRule { standard_minutes: -420, dst: Some(RuleFamily::Us) }, // US Mountain
+    ZoneRule { standard_minutes: -420, dst: None }, // Arizona
+    ZoneRule { standard_minutes: -360, dst: Some(RuleFamily::Us) }, // US Central
+    ZoneRule { standard_minutes: -300, dst: Some(RuleFamily::Us) }, // US Eastern
+    ZoneRule { standard_minutes: 0, dst: Some(RuleFamily::Uk) }, // UK/Ireland
+    ZoneRule { standard_minutes: 60, dst: Some(RuleFamily::Cet) }, // Central Europe
+    ZoneRule { standard_minutes: 120, dst: Some(RuleFamily::Eet) }, // Eastern Europe
+    ZoneRule { standard_minutes: 330, dst: None }, // India
+    ZoneRule { standard_minutes: 480, dst: None }, // China/Singapore
+    ZoneRule { standard_minutes: 540, dst: None }, // Japan/Korea
+    ZoneRule { standard_minutes: 600, dst: Some(RuleFamily::Au) }, // Australia Eastern
 ];
+
+/// Each zone's label at its stored value.
+pub static TIME_ZONE_LABELS: [&str; TIME_ZONE_COUNT as usize] = TIME_ZONE.labels().by_stored();
 
 pub fn time_zone_label(zone: TimeZone) -> &'static str {
     TIME_ZONE_LABELS[zone as usize]
 }
 
 pub fn time_zone_id(zone: TimeZone) -> &'static str {
-    ZONES[zone as usize].id
+    const IDS: [&str; TIME_ZONE_COUNT as usize] = TIME_ZONE.ids().by_stored();
+    IDS[zone as usize]
 }
 
 // Hinnant's civil algorithms, as in the reference, for positive post-1970 days.

@@ -110,7 +110,7 @@ fn sized(path: &Path, settings: ViewSettings) -> std::io::Result<()> {
         assert_eq!((reader.info().page as usize, reader.info().char_start), (page, starts[page]), "{settings:?}");
         peak = peak.max(reader.page_plan().ok_or_else(|| std::io::Error::other("missing page"))?.runs().len());
     }
-    println!("PASS {} {} px: {} pages, peak {peak} of {RUNS} runs", settings.orientation.name(),
+    println!("PASS {} {} px: {} pages, peak {peak} of {RUNS} runs", settings.orientation.id(),
         settings.text_size.px(), starts.len());
     Ok(())
 }

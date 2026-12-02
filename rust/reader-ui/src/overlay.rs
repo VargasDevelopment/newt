@@ -1,6 +1,7 @@
 use crate::*;
 use core::fmt::Write;
 use newt_core::progress::Progress;
+use newt_core::settings_contract::{FULL_REFRESH, Lookup, ORIENTATION, SLIM_PROGRESS_BAR, TEXT_SIZE, on_off};
 use newt_phased_reader::ChapterMenuView;
 /// The menu view borrows canonical navigation for this paint only.
 #[allow(clippy::too_many_arguments)]
@@ -47,6 +48,8 @@ pub fn render_reader_overlay(
     }
     para(&mut c, x + 22, y + 59, &shown, 21, w - 44, y + 89);
     let row_y = y + 100;
+    // One row's text, then the hint line, reuse this.
+    let mut scratch = [0; 64];
     match ui.panel {
         ReaderPanel::Menu => {
             if ready {
@@ -167,40 +170,23 @@ pub fn render_reader_overlay(
             }
         }
         ReaderPanel::Settings => {
-            let mut orientation = [0; 64];
-            let mut refresh = [0; 48];
-            let _ = write!(
-                Buffer::new(&mut orientation),
-                "Orientation: {}",
-                match ui.draft.orientation {
-                    Orientation::Portrait => "Portrait",
-                    Orientation::LandscapeCcw => "Landscape right",
-                    Orientation::LandscapeCw => "Landscape left",
-                }
-            );
-            let _ = write!(
-                Buffer::new(&mut refresh),
-                "Full refresh: every {} page{}",
-                ui.draft.refresh_pages,
-                if ui.draft.refresh_pages == 1 { "" } else { "s" }
-            );
+            let draft = ui.draft;
             let focus = SettingsRow::at(ui.selected);
             for (i, row) in SettingsRow::ALL.into_iter().enumerate() {
-                let label: &[u8] = match row {
-                    SettingsRow::Orientation => &orientation,
-                    SettingsRow::TextSize => match ui.draft.text_size {
-                        TextSize::Px22 => b"Text size: Extra small",
-                        TextSize::Px24 => b"Text size: Small",
-                        TextSize::Px27 => b"Text size: Medium",
-                        TextSize::Px30 => b"Text size: Large",
-                        TextSize::Px34 => b"Text size: Extra large",
-                    },
-                    SettingsRow::SlimProgressBar if ui.draft.slim_progress_bar => b"Slim progress bar: On",
-                    SettingsRow::SlimProgressBar => b"Slim progress bar: Off",
-                    SettingsRow::Refresh => &refresh,
-                    SettingsRow::Save if ui.preferences_writable => b"Save and return",
-                    SettingsRow::Save => b"Save unavailable",
-                    SettingsRow::Cancel => b"Cancel",
+                let setting = match row {
+                    SettingsRow::Orientation => Some((ORIENTATION.name, draft.orientation.label())),
+                    SettingsRow::TextSize => Some((TEXT_SIZE.name, draft.text_size.label())),
+                    SettingsRow::SlimProgressBar => {
+                        Some((SLIM_PROGRESS_BAR.name, on_off(draft.slim_progress_bar)))
+                    }
+                    SettingsRow::Refresh => Some((FULL_REFRESH.name, REFRESH.get(draft.refresh_pages))),
+                    SettingsRow::Save | SettingsRow::Cancel => None,
+                };
+                let label: &[u8] = match (setting, row) {
+                    (Some((name, choice)), _) => joined(&mut scratch, name, ": ", choice),
+                    (None, SettingsRow::Save) if ui.preferences_writable => b"Save and return",
+                    (None, SettingsRow::Save) => b"Save unavailable",
+                    (None, _) => b"Cancel",
                 };
                 let top = row_y + i as i32 * 43;
                 c.focus(x + 18, top, w - 40, Some(label), row == focus);
@@ -220,7 +206,7 @@ pub fn render_reader_overlay(
         (ReaderPanel::Menu, ReaderUiNotice::FinishOpening) => {
             b"Still opening this book. Try again soon."
         }
-        (ReaderPanel::Settings, _) => settings_note(ui),
+        (ReaderPanel::Settings, _) => settings_note(ui, &mut scratch),
         _ => CHOOSE_HINT,
     };
     text(&mut c, x + 22, y + h - 32, hint, 17, false, w - 44);
@@ -232,18 +218,29 @@ pub fn render_reader_overlay(
 
 const CHOOSE_HINT: &[u8] = b"Prev/Next: choose / Select / Back";
 
+/// Full refresh's labels. Its value is a page count, not a typed choice.
+const REFRESH: Lookup<3> = FULL_REFRESH.labels();
+
+/// `first`, `between` and `second` end to end in `out`, cut to fit. Every
+/// formatted line on this panel comes through here, so the formatting code
+/// is in flash once.
+#[inline(never)]
+fn joined<'a>(out: &'a mut [u8; 64], first: &str, between: &str, second: &str) -> &'a [u8] {
+    let _ = write!(Buffer::new(out), "{first}{between}{second}");
+    out
+}
+
 /// Reading settings' hint line: storage and save problems first, then a note
 /// on the focused row.
-fn settings_note(ui: &ReaderUiState) -> &'static [u8] {
+fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
     match (ui.preferences_writable, ui.notice, SettingsRow::at(ui.selected)) {
         (false, _, _) => b"Settings storage unavailable",
         (true, ReaderUiNotice::SaveFailed, _) => b"Could not verify save. Draft kept.",
-        // "Right" and "left" name where the buttons end up.
-        (true, _, SettingsRow::Orientation) => match ui.draft.orientation {
-            Orientation::Portrait => b"Book only. Home stays portrait.",
-            Orientation::LandscapeCcw => b"Buttons on the right. Home stays portrait.",
-            Orientation::LandscapeCw => b"Buttons on the left. Home stays portrait.",
-        },
+        // The device's line, such as where its buttons end up, when it gives one.
+        (true, _, SettingsRow::Orientation) => {
+            let lead = ui.draft.orientation.device_line().unwrap_or("Book only.");
+            joined(out, lead, " ", "Home stays portrait.")
+        }
         (true, _, SettingsRow::TextSize) => b"Book text only. Pages reflow when saved.",
         _ => CHOOSE_HINT,
     }
@@ -271,6 +268,24 @@ mod tests {
     use newt_reader_navigation::{Section, metadata::Metadata};
     use newt_core::{package_parsers::{ManifestItem, PackageResult, TocEntry}, zip_window::arena::Arena};
     use std::boxed::Box;
+
+    #[test]
+    fn orientation_hint_shows_the_device_line_only_when_it_gives_one() {
+        let hint = |orientation| {
+            let ui = ReaderUiState {
+                panel: ReaderPanel::Settings,
+                draft: ViewSettings { orientation, ..Default::default() },
+                ..Default::default()
+            };
+            let mut out = [0; 64];
+            cstr(settings_note(&ui, &mut out)).to_vec()
+        };
+        // The X3 names where its buttons end up in each landscape, and says
+        // nothing about portrait.
+        assert_eq!(hint(Orientation::LandscapeCcw), b"Buttons on the right. Home stays portrait.");
+        assert_eq!(hint(Orientation::LandscapeCw), b"Buttons on the left. Home stays portrait.");
+        assert_eq!(hint(Orientation::Portrait), b"Book only. Home stays portrait.");
+    }
 
     #[test]
     fn contents_overlay_explains_capacity_damage_and_absence() {

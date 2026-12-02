@@ -1,18 +1,20 @@
 //! Reader view settings and NWTP v1-v4 compatibility.
+use crate::settings_contract::{Lookup, ORIENTATION, ORIENTATIONS, TEXT_SIZE, stored_for};
 use crate::wire::{crc32, get32, put32};
 
 pub const BYTES: usize = 24;
 
-/// How the reader holds the X3. The two landscapes share one layout; the
-/// clockwise one is the counterclockwise frame turned half a turn.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// How the reader holds the device. The two landscapes share one layout; the
+/// clockwise one is the counterclockwise frame turned half a turn. Salamander's
+/// device facts say what each one means on the device, such as where its
+/// buttons end up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Orientation {
     Portrait = 0,
-    /// Turned counterclockwise: the front buttons sit right of the text.
-    #[default]
+    /// A quarter turn counterclockwise.
     LandscapeCcw = 1,
-    /// Turned clockwise: the front buttons sit left of the text.
+    /// A quarter turn clockwise.
     LandscapeCw = 2,
 }
 
@@ -36,13 +38,59 @@ impl Orientation {
         }
     }
 
-    /// Dev USB and wake evidence name.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Portrait => "portrait",
-            Self::LandscapeCcw => "landscape-ccw",
-            Self::LandscapeCw => "landscape-cw",
+    /// The device's default, from Salamander's device facts. An id the
+    /// settings contract doesn't know fails the build.
+    pub const DEVICE_DEFAULT: Self = match Self::from_id(salamander_device::DEFAULT_ORIENTATION) {
+        Some(orientation) => orientation,
+        None => panic!("the device's default orientation is not a settings contract id"),
+    };
+
+    /// The settings contract id; also the DEV USB and wake evidence name.
+    pub const fn id(self) -> &'static str {
+        ORIENTATION_IDS[self as usize]
+    }
+
+    pub const fn label(self) -> &'static str {
+        ORIENTATION_LABELS[self as usize]
+    }
+
+    pub const fn from_id(id: &str) -> Option<Self> {
+        match stored_for(&ORIENTATIONS, id) {
+            Some(stored) => Self::from_byte(stored),
+            None => None,
         }
+    }
+
+    /// What the device says a reader notices in this orientation, shown under
+    /// the choice. None when the device says nothing.
+    pub const fn device_line(self) -> Option<&'static str> {
+        DEVICE_LINES[self as usize]
+    }
+}
+
+// Each orientation's id, label and device line at its stored value, worked
+// out when the crate compiles.
+const ORIENTATION_IDS: [&str; Orientation::ALL.len()] = ORIENTATION.ids().by_stored();
+const ORIENTATION_LABELS: [&str; Orientation::ALL.len()] = ORIENTATION.labels().by_stored();
+/// A line for an id the settings contract doesn't know fails the build.
+const DEVICE_LINES: [Option<&str>; Orientation::ALL.len()] = {
+    let lines = salamander_device::ORIENTATION_LINES;
+    let mut by_stored = [None; Orientation::ALL.len()];
+    let mut index = 0;
+    while index < lines.len() {
+        let (id, line) = lines[index];
+        match Orientation::from_id(id) {
+            Some(orientation) => by_stored[orientation as usize] = Some(line),
+            None => panic!("the device has a line for an orientation the settings contract doesn't know"),
+        }
+        index += 1;
+    }
+    by_stored
+};
+
+impl Default for Orientation {
+    fn default() -> Self {
+        Self::DEVICE_DEFAULT
     }
 }
 
@@ -75,6 +123,11 @@ impl TextSize {
         }
     }
 
+    pub const fn label(self) -> &'static str {
+        const LABELS: Lookup<5> = TEXT_SIZE.labels();
+        LABELS.get(self.byte())
+    }
+
     pub const fn from_byte(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Px30),
@@ -95,14 +148,19 @@ pub struct ViewSettings {
     pub text_size: TextSize,
 }
 
+impl ViewSettings {
+    /// The product default; the settings contract's defaults read it.
+    pub const DEFAULT: Self = Self {
+        orientation: Orientation::DEVICE_DEFAULT,
+        slim_progress_bar: true,
+        refresh_pages: 5,
+        text_size: TextSize::Px30,
+    };
+}
+
 impl Default for ViewSettings {
     fn default() -> Self {
-        Self {
-            orientation: Orientation::LandscapeCcw,
-            slim_progress_bar: true,
-            refresh_pages: 5,
-            text_size: TextSize::Px30,
-        }
+        Self::DEFAULT
     }
 }
 

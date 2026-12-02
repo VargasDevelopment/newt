@@ -115,14 +115,22 @@ entry in that test.
    the host over C fakes in `rust/host/preview`. Host code owns only the fakes
    and the frame output. Never re-implement screen state, transitions or
    drawing outside the firmware; `tests/preview_owners_test.py` fails if you do.
-2. **No special books.** A fix must work for books in general. Never
+2. **One name for each setting.** A new reader-facing setting enters the
+   settings contract table before any surface shows it. The table
+   (`rust/core/src/settings_contract.rs`) holds each setting's id, name,
+   choices and default, and screens read them from it. The installer's copy
+   (`installer/src/settings-contract.ts`) must match; a newt_core test prints
+   the expected file when it doesn't. A line that holds only for one device,
+   such as where its buttons are, comes from Salamander's device facts and
+   never becomes a choice's name.
+3. **No special books.** A fix must work for books in general. Never
    special-case a book by title, file name, digest or any other identity. Test
    with several kinds of books and failures. Never put a copyrighted book, or
    its text, in a fixture, log or issue; use
    `tests/fixtures/the-small-lantern.epub` (CC0) or describe the structure.
-3. **Reading works offline.** No feature may make reading need a network or a
+4. **Reading works offline.** No feature may make reading need a network or a
    cloud service.
-4. **Saved choices survive power loss.** A setting the reader chose must come
+5. **Saved choices survive power loss.** A setting the reader chose must come
    back after a cold boot with all RAM lost.
    - Its authority is its durable record: the SD record, or for the four
      device-settings records in NVS (`newt_prefs`, `newt_pause`, `newt_apps`
@@ -134,7 +142,7 @@ entry in that test.
    - A missing or corrupt record means the product default.
    - On SD, a read-back can return bytes that were never synced. If you
      cannot confirm a save, report it as unconfirmed, never as unsaved.
-5. **Test power changes from a cold start.** A change to sleep, wake or
+6. **Test power changes from a cold start.** A change to sleep, wake or
    startup needs host tests for:
    - a cold boot with all RTC and global state gone;
    - a saved choice overriding a stale RTC copy;
@@ -143,12 +151,12 @@ entry in that test.
 
    Drive the real startup code, and include a control that fails when the
    durable restore is removed.
-6. **Memory floors don't move.** Minimum free heap and stack margins protect
+7. **Memory floors don't move.** Minimum free heap and stack margins protect
    stability. A pull request never lowers them. Flash, RAM or stack ceilings
    may grow only with a measured before/after record and a reason
    ([docs/CODE_HEALTH.md](docs/CODE_HEALTH.md#memory-policy)). A feature that
    is off costs the reader nothing.
-7. **Keep provenance.** Code or data from elsewhere keeps its license and
+8. **Keep provenance.** Code or data from elsewhere keeps its license and
    source in [docs/NOTICES.txt](docs/NOTICES.txt) and
    [docs/provenance.md](docs/provenance.md).
 
