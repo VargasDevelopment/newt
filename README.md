@@ -60,12 +60,7 @@ Reading never needs a network. Wi-Fi is used only for updates.
 
 ## Device support
 
-- **Newer X3 units with the UC8279d screen controller** (sold from about
-  July 2026): tested.
-- **Earlier X3 units with the UC8253 controller:** untested. If you have one,
-  a report of what works and what doesn't is very welcome.
-
-Newt runs only on the X3.
+Newt runs on the Xteink X3.
 
 ## Install
 
