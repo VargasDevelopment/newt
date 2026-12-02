@@ -50,19 +50,19 @@ def picture(binary, directory, keys=(POWER,)):
     (directory / 'retained.bin').unlink(missing_ok=True)
     (directory / PICTURE).unlink()
     preview_driver.fresh(directory)
-    _, log = rust_preview.run(binary, directory, keys)
+    rust_preview.run(binary, directory, keys)
     data = (directory / PICTURE).read_bytes()
     # The bare image still has save-status chrome below the content area.
     content_bytes = (528 - 48) * 792 // 8
-    return data[360], data[512:512 + content_bytes], log
+    return data[360], data[512:512 + content_bytes]
 
 
-def cold_restore(binary, directory):
+def cold_restore(binary, restore_binary, directory):
     seed(binary, directory)
     prefs = directory / PREFS
     for slot in prefs.glob('slot?'):
         slot.unlink()
-    font, _, _ = picture(binary, directory)
+    font, _ = picture(binary, directory)
     assert font == DEFAULT, 'missing preferences did not select Lexend'
     # A missing record can be initialized by first-card orientation handling.
     for slot in prefs.glob('slot?'):
@@ -70,12 +70,12 @@ def cold_restore(binary, directory):
     slot = prefs / 'slot0'
     for record in [nwtp(SERIF, damaged=True), nwtp(2)]:
         slot.write_bytes(record)
-        font, _, _ = picture(binary, directory)
+        font, _ = picture(binary, directory)
         assert font == DEFAULT, 'corrupt preferences did not select Lexend'
     slot.write_bytes(nwtp(DEFAULT))
-    _, lexend, _ = picture(binary, directory)
+    _, lexend = picture(binary, directory)
     slot.write_bytes(nwtp(SERIF))
-    font, serif, _ = picture(binary, directory)
+    font, serif = picture(restore_binary, directory)
     if font != SERIF or serif == lexend:
         return 'cold boot did not restore and draw Serif from NVS'
     print('PASS: cold boot restores and draws Serif from NVS; missing and corrupt records draw Lexend')
@@ -87,7 +87,7 @@ def seed_serif(binary, directory):
     for slot in prefs.glob('slot?'):
         slot.unlink()
     (prefs / 'slot0').write_bytes(nwtp(SERIF))
-    font, pixels, _ = picture(binary, directory)
+    font, pixels = picture(binary, directory)
     assert font == SERIF
     return pixels
 
@@ -98,7 +98,7 @@ def explicit_lexend(binary, editor, directory):
     old_picture = (directory / PICTURE).read_bytes()
     assert struct.unpack_from('<I', rtc, 32)[0] & (1 << 24), 'fixture lacks a stale Serif RTC choice'
 
-    font, lexend, _ = picture(editor, directory, (*settings_keys(), POWER))
+    font, lexend = picture(editor, directory, (*settings_keys(), POWER))
     assert font == DEFAULT and lexend != serif, 'verified Save did not apply and draw Lexend'
     old = (directory / PREFS / 'slot0').read_bytes()
     new = (directory / PREFS / 'slot1').read_bytes()
@@ -106,7 +106,7 @@ def explicit_lexend(binary, editor, directory):
     assert struct.unpack_from('<II', new, 4) == (2, 8)
     assert new[16] == DEFAULT and zlib.crc32(new[:20]) == struct.unpack_from('<I', new, 20)[0]
 
-    font, pixels, _ = picture(binary, directory)
+    font, pixels = picture(binary, directory)
     assert (font, pixels) == (DEFAULT, lexend), 'explicit Lexend did not survive cold boot'
 
     (directory / 'retained.bin').unlink()
@@ -127,7 +127,7 @@ def explicit_lexend(binary, editor, directory):
 def refused_save(binary, editor, directory):
     serif = seed_serif(binary, directory)
     preview_driver.write_conf(directory, {'store.refuse': 'nvs-set:newt_prefs'})
-    font, pixels, _ = picture(editor, directory, (*settings_keys(), BACK, BACK, POWER))
+    font, pixels = picture(editor, directory, (*settings_keys(), BACK, BACK, POWER))
     assert not (directory / PREFS / 'slot1').exists(), 'fixture did not refuse the NVS write'
     if (font, pixels) != (SERIF, serif):
         return 'a refused Save changed the active font or page'
@@ -141,7 +141,7 @@ def in_world(case, *args):
 
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    problem = in_world(cold_restore, binary)
+    problem = in_world(cold_restore, binary, binary)
     assert problem is None, problem
     # Submit a font draft via the existing Save entry point until the Settings
     # row is designed. This test build changes only the input to the transaction.
@@ -151,7 +151,7 @@ def main():
     assert problem is None, problem
     if negative_controls(__file__):
         unrestored = rust_preview.control([SKIP_RESTORE], optimize=False)
-        assert in_world(cold_restore, unrestored) == 'cold boot did not restore and draw Serif from NVS'
+        assert in_world(cold_restore, binary, unrestored) == 'cold boot did not restore and draw Serif from NVS'
         early = rust_preview.control([SAVE, APPLY_EARLY], optimize=False)
         assert in_world(refused_save, binary, early) == 'a refused Save changed the active font or page'
         print('PASS: controls catch removal of durable boot restore and applying the font before verification')
