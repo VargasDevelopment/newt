@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4073104,
+      "flash_bytes": 4073136,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "a082f24014310aa313da9e391e99cd51438d9247",
-      "before": 4072592,
-      "after": 4073104,
-      "reason": "For #248, a clean pinned regional DEV USB build measured 4,072,592 B on main and 4,073,104 B with the fix. The extra 512 B give foreground index damage one checkpoint-and-reopen attempt and keep a past removal from trapping Back or Power. RAM measured 124,096 B, RTC 300 B, and lent Wi-Fi RAM 22,528 B. All 331 measured static stack entries match main, including the 496 B selected-open frame.",
-      "reviewer": "Codex (implementation and resource measurement)"
+      "source_revision": "198d597b4cc060c2a236d57e2421fbaedf3253c4",
+      "before": 4073104,
+      "after": 4073136,
+      "reason": "For #273, a clean pinned regional DEV USB build measured 4,072,624 B on main (9cb250d) and 4,073,136 B with the fix, 32 B above the previous 4,073,104 B ceiling. The bytes let a queued press stop a slow title-record lookup, and latch any stop the lookup sees, so a lookup stopped part way can never present a present record as missing and authorize a save over it. RAM measured 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B, all unchanged. All 330 measured static stack entries match main, including the 496 B selected-open frame.",
+      "reviewer": "Claude (independent review READY); Codex review bot (no findings); Lead resource ruling"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

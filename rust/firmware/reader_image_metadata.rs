@@ -5,7 +5,20 @@ use crate::{app_image::{Application, Events, Home}, home_startup::CardPort,
     reader_pages::ReaderPages, reading_state_medium::MountedStateMedium};
 use newt_core::{durable::Load, external_progress_store::ExternalProgressStore,
     progress_store::PeerLocators, selection_authority::flag};
-use newt_native_storage::{chapter_cache::ChapterCacheStorage, reading_state::ReadingStateRouter};
+use newt_input_policy::native::UiQueue;
+use newt_native_storage::{Authority, chapter_cache::ChapterCacheStorage, reading_state::ReadingStateRouter};
+
+// A lookup stopped part way can read a present record as missing, and a
+// missing record authorizes a save. The latch keeps any stop seen during the
+// lookup visible to the check after it, whatever the queue does meanwhile.
+struct TitleLookup<'a, 'queue> { queue: &'a UiQueue<'queue>, stopped: core::cell::Cell<bool> }
+impl Authority for TitleLookup<'_, '_> {
+    fn cancelled(&self) -> bool {
+        let stopped = self.stopped.get() || self.queue.physical_at_head();
+        self.stopped.set(stopped);
+        stopped
+    }
+}
 
 impl Runtime {
     // Metadata's temporary reader/store views must end before the driver runs.
@@ -76,13 +89,22 @@ impl Runtime {
         }
     }
 
+    pub(super) fn retry_home_title_image(&mut self, home: &mut Home<'_>, queue: &UiQueue<'_>) {
+        if self.session.as_mut().is_some_and(|session| session.verification.control().flags.title_interrupted())
+            && millis().wrapping_sub(self.idle.quiet_from) >= super::cover_idle::SETTLE_MS
+            && !queue.pending() {
+            self.publish_title_image(home, queue, true);
+        }
+    }
+
     /// Frozen publishMetadata (#317): after a verified page, the card keeps
     /// this book's title for the next boot's Home. A complete record or one
     /// with the same title is kept, and an unreadable one is never rewritten.
-    /// A refusal waits for input or a checkpoint. A displayed cached page
-    /// stays pinned.
+    /// A refusal waits for input or a checkpoint. A queued physical press
+    /// stops the read and leaves it owed for the next quiet idle pass.
+    /// A displayed cached page stays pinned.
     #[inline(never)]
-    pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>) {
+    pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>, queue: &UiQueue<'_>, quiet: bool) {
         use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
         use newt_phased_reader::semantic_metadata::ReaderSemanticMetadata;
         if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
@@ -90,17 +112,33 @@ impl Runtime {
         let Some(title) = projection.title_to_publish() else { return; };
         let Some(session) = session.as_mut() else { return; };
         let session::Session { route, pages, verification, .. } = &mut **session;
-        if verification.state() != crate::reader_verification::Verification::Verified
-            || !verification.control().flags.title_due() { return; }
+        if verification.state() != crate::reader_verification::Verification::Verified { return; }
+        let flags = &mut verification.control().flags;
+        if !flags.title_due(quiet) { return; }
         let digest = *selection.digest();
+        let lookup = TitleLookup { queue, stopped: core::cell::Cell::new(false) };
         let attempt = home.with_reader_io(|scope| {
-            let route = route.lend(&boot::NoCancel, millis);
             let mut native = scope.io.port();
+            let inspected = {
+                let read_route = route.lend(&lookup, millis);
+                let Ok(storage) = ChapterCacheStorage::lend(pages, &mut native, &read_route) else { return Some(false); };
+                let mut pages = ReaderPages(storage);
+                if pages.0.access().pinned_page().is_some() { return None; }
+                let inspected = ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title);
+                if lookup.cancelled() {
+                    // A stopped lookup's result can't authorize a save, and close()
+                    // could adopt a legacy record, so it only releases.
+                    pages.0.access().release_for_admission();
+                    flags.note_title_interrupted();
+                    return None;
+                }
+                inspected
+            };
+            // Saving and close's legacy adoption both use an uncancellable route.
+            let route = route.lend(&boot::NoCancel, millis);
             let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return Some(false); };
-            // Home's lookup uses this storage type, so one copy of the record code serves both.
             let mut pages = ReaderPages(pages);
-            if pages.0.access().pinned_page().is_some() { return None; }
-            let published = match ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title) {
+            let published = match inspected {
                 Ok(true) => true,
                 Ok(false) | Err(MissingOrInvalid) => ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None),
                 Err(Unreadable) => {
@@ -111,6 +149,6 @@ impl Runtime {
             pages.0.access().close();
             Some(published)
         }).unwrap_or(Some(false));
-        if let Some(published) = attempt { verification.control().flags.note_title_attempt(published); }
+        if let Some(published) = attempt { flags.note_title_attempt(published); }
     }
 }

@@ -226,6 +226,8 @@ uint8_t np_receive(void *queue, struct event *event) {
     *event = owner.queue[owner.head];
     owner.head = (owner.head + 1) % 32;
     owner.count--;
+    if (event->ticket == 0 && preview_conf_is("card.trace.time", "1"))
+        trace_card("physical", preview_conf("card.trace"));
     return 1;
 }
 uint8_t np_peek(void *queue, struct event *event) {
@@ -520,12 +522,14 @@ static int cover_heap_dropped;
 /* "card.trace=TEXT": each file open, close or folder listing of a card path
  * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
  * "list PATH" to card-trace.txt, so a test can see which card work a boot did;
- * "card.trace.stats=1" adds "stat PATH". */
+ * "card.trace.stats=1" adds "stat PATH"; "card.trace.time=1" prefixes
+ * simulated milliseconds and includes physical queue receives. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
     FILE *file = fopen(preview_path("card-trace.txt"), "a");
     if (!file) return;
+    if (preview_conf_is("card.trace.time", "1")) fprintf(file, "%u ", nb_millis());
     fprintf(file, "%s %s\n", operation, path);
     fclose(file);
 }
@@ -649,7 +653,8 @@ static void press_buttons(void) {
  * (or "card.button=N", or "card.button=N,M,..." pressed in turn), optionally
  * once refreshes >= "card.after_refresh" and the script pressed
  * "card.after_press" keys, as a hand would while that work still reads, on any
- * boot.
+ * boot. "card.back.count" allows one injection per matching open, up to
+ * this total.
  * "card.slow=TEXT": stalls that read past the 20 s work budget first, so a
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
  * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
@@ -660,6 +665,7 @@ static void press_buttons(void) {
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
 static int card_back_used, card_slow_used;
+static int card_back_fd = -1;
 static unsigned card_slow_seen;
 static void card_back(const char *operation, int32_t fd, const char *path) {
     const char *text = preview_conf("card.back");
@@ -690,8 +696,11 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
     }
     const char *close = preview_conf("card.back.close");
     if ((close && *close) || strcmp(operation, "card-read") != 0) return;
-    if (card_back_used || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
-    card_back_used = 1;
+    if (card_back_used >= preview_conf_long("card.back.count", 1) || card_back_fd == fd
+        || !text || !*text || !strstr(path, text) || !task_started || task_suspended) return;
+    ++card_back_used;
+    card_back_fd = fd;
+    if (preview_conf_is("card.trace.time", "1")) trace_card("inject", path);
     press_buttons();
 }
 void preview_io_fstat(int32_t fd) {
@@ -779,6 +788,7 @@ int preview_io_fault(const char *operation, int32_t fd) {
 /* A close frees its counted slot even when it fails; "card-close:PATH" in
  * store.refuse then reports the close failed, as a FAT close whose flush fails does. */
 int preview_io_close(int32_t fd) {
+    if (card_back_fd == fd) card_back_fd = -1;
     if (fd >= 0 && fd < 256 && card_counted[fd]) { card_counted[fd] = 0; --card_files; }
     const char *pressed = preview_conf("card.back.close");
     if (pressed && *pressed && card_slow_used && !card_back_used && fd >= 0 && fd < 256

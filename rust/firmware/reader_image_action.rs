@@ -229,7 +229,7 @@ impl Runtime {
                     // the title one bounded try now (#231).
                     if matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep)) {
                         self.rearm_title_image();
-                        self.publish_title_image(home);
+                        self.publish_title_image(home, events.queue, false);
                     }
                     let after = self.book().map(|book| book.reader.info());
                     if before.map(|p| (p.spine, p.page)) != after.map(|p| (p.spine, p.page)) {

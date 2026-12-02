@@ -1,5 +1,5 @@
 {
-  "elf_sha256": "76be0133da3112d3e102751f3aefe9c625fdfa52098af065bcdcdb9c7ec970ac",
+  "elf_sha256": "0e8cc3b49f34b2b81e4cdd9865b63ed0f7eabf640abf8f96211a0ccc9fa202e6",
   "startup_edges": {
     "initArduino": [
       "__udivdi3",
@@ -151,6 +151,9 @@
         "hw_cdc_isr_handler(void*)",
         "ip6_output_if_src",
         "log_printfv",
+        "nsc_put_rx_begin",
+        "nsc_put_rx_end",
+        "nsc_put_rx_read",
         "nsc_wake_transmitter",
         "panic_print_char",
         "sleep_console_usj_pad_backup_and_disable",
@@ -168,7 +171,12 @@
       "data": [
         "newt_reader_atlas::data::kReaderAddedBitmap",
         "newt_reader_atlas::data::kReaderBoldExtraBitmap",
+        "newt_reader_atlas::native::BITMAP_22PX",
+        "newt_reader_atlas::native::BITMAP_24PX",
+        "newt_reader_atlas::native::BITMAP_27PX",
+        "newt_reader_atlas::native::BITMAP_34PX",
         "newt_ui_canvas::data::KERNS",
+        "newt_ui_canvas::data::RUNS",
         "s_context",
         "s_panic_uart",
         "uart_context"
@@ -176,30 +184,34 @@
     },
     "merged_string_ranges": [
       [
-        1008571616,
-        1008571626
+        1008702768,
+        1008702778
       ],
       [
-        1008585032,
-        1008585051
+        1008716264,
+        1008716283
       ],
       [
-        1008659724,
-        1008660236
+        1008790956,
+        1008791468
       ],
       [
-        1008765790,
-        1008777689
+        1008898764,
+        1008912570
       ],
       [
-        1008788864,
-        1008788874
+        1008924424,
+        1008924434
+      ],
+      [
+        1008938172,
+        1008938200
       ]
     ],
     "checked_decimal_power_ranges": [
       [
-        1010152496,
-        1010152696
+        1010580728,
+        1010580928
       ]
     ],
     "referrers": {
@@ -474,9 +486,9 @@
     "limits": "Linked constant and task-argument flow only; runtime free heap, stack watermark and physical reading remain separate gates.",
     "selected_open_frames": {
       "frames": {
-        "newt_app_image::reader_image::open::<impl newt_app_image::reader_image::Runtime>::open_selected_profile": 480
+        "newt_app_image::reader_image::open::<impl newt_app_image::reader_image::Runtime>::open_selected_profile": 496
       },
-      "reserved_bytes": 480,
+      "reserved_bytes": 496,
       "ceiling_bytes": 672,
       "limits": "Local profile and compiler-closure frames only; native-inclusive chains and device watermark remain separate."
     }
