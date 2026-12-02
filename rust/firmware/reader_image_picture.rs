@@ -16,7 +16,8 @@ impl Runtime {
         let saved = self.recovery.as_ref().map_or(&self.saved, |pending| pending.progress());
         if !self.selection.active() || saved.book != self.selection.book_id() { return None; }
         Some(Binding { book: *self.selection.digest(), anchor: saved.locator,
-            settings: self.recovery.as_ref().map_or(self.settings, |pending| pending.settings) })
+            settings: self.recovery.as_ref().map_or(self.settings, |pending| pending.settings),
+            font: newt_reader_atlas::PICTURE_FONT })
     }
 
     #[inline(never)]

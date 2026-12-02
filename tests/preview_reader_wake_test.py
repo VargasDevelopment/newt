@@ -533,6 +533,64 @@ def cold_picture_is_checked(binary):
         return 'power-on does not replace a stale picture with the real page'
 
 
+def cold_picture_round_trip(binary, change, shown=False):
+    """Sleep on page 2, wake from card only, sleep, then cold boot again."""
+    with tempfile.TemporaryDirectory(prefix='newt-picture-cold-') as scratch:
+        directory = Path(scratch)
+        preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(directory, {'telemetry': 'sample'})
+        rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
+        picture = directory / PICTURE
+        data = bytearray(picture.read_bytes())
+        saved = str(u32(data, 76))
+        assert int(saved) > 0, 'fixture must save a position past the first page'
+        change(data)
+        struct.pack_into('<I', data, 508, binascii.crc32(data[:508]))
+        picture.write_bytes(data)
+        redraw(picture)
+
+        (directory / 'retained.bin').unlink()
+        _, log = rust_preview.run(binary, directory, (POWER,), boot_kind='power-on')
+        if (SHOWN in log) != shown or (MISS in log) != shown:
+            return 'first wake did not handle the saved picture as expected'
+        if diag_fields(log).get('character') != saved or SAVES.findall(log) != [WRITTEN]:
+            return 'sleep after the first wake did not save the resumed page and replace the picture'
+
+        (directory / 'retained.bin').unlink()
+        _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+        diag = diag_fields(log)
+        if diag.get('actual_character') != saved or diag.get('reader_open') != '1':
+            return f'next cold boot did not read at the saved position ({diag})'
+        if SHOWN not in log or MISS in log:
+            return 'next cold boot did not reuse the replacement picture'
+
+
+def font_selection_change(binary):
+    def change(data):
+        data[360] ^= 1
+    return cold_picture_round_trip(binary, change)
+
+
+def font_data_change(binary):
+    def change(data):
+        data[8] ^= 1
+    return cold_picture_round_trip(binary, change)
+
+
+def legacy_picture_upgrade(binary):
+    def legacy_v2(data):
+        # v0.8.1's encoder writes version 2, zero at 8..40 and 360..508.
+        # The path, saved page and other header fields are identical.
+        struct.pack_into('<I', data, 4, 2)
+        data[8:40] = bytes(32)
+        data[360:508] = bytes(148)
+    return cold_picture_round_trip(binary, legacy_v2)
+
+
+def mismatch_keeps_wake_destination(binary):
+    return cold_picture_round_trip(binary, lambda data: None, shown=True)
+
+
 def wake_composes_its_page_once(binary):
     """The boot's open composes the page that its picture is checked against.
     Nothing composes it again unless the open also changed the save notice
@@ -1066,6 +1124,12 @@ CASES = [
          '        let holds = !self.picture.stale() && home.with_storage_io(|_, io| {',
          '        let holds = home.with_storage_io(|_, io| {')]),
     (cold_picture_is_checked, [UNCHECKED]),
+    (font_selection_change, []),
+    (font_data_change, []),
+    (legacy_picture_upgrade, []),
+    (mismatch_keeps_wake_destination, [
+        ('reader_image_boot.rs', '        if durable && !report.restored {',
+         '        if false && durable && !report.restored {')]),
     (wake_composes_its_page_once, [
         # The first paint always composes again.
         ('reader_image_paint.rs',
@@ -1133,6 +1197,16 @@ def main():
          'let acknowledged = if self.slots.unknown_schema { Load::Failed } else {',
          'let acknowledged = if false { Load::Failed } else {')])
     assert cold_resume_refuses_unknown_peer_schema(unchecked_peer) is not None
+    # Remove each font field from equality in a generated dependency copy.
+    # Every other binding component stays the same across the two boots.
+    for case, kept in [(font_selection_change, 'digest'), (font_data_change, 'selection')]:
+        missing_field = rust_preview.control([], optimize=False, dependencies=[
+            ('core/src/resume_picture.rs',
+             '#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]\npub struct FontKey',
+             f'impl PartialEq for FontKey {{\n'
+             f'    fn eq(&self, other: &Self) -> bool {{ self.{kept} == other.{kept} }}\n'
+             f'}}\n#[derive(Clone, Copy, Debug, Default, Eq)]\npub struct FontKey')])
+        assert case(missing_field) == 'first wake did not handle the saved picture as expected'
     print(f'PASS: {len(CASES)} wake and cold-start flows run the firmware; each control fails')
 
 

@@ -27,6 +27,29 @@ const _: () = assert!(core::mem::size_of::<AddedKernClasses>() == 4);
 const _: () = assert!(core::mem::size_of::<NativeGlyph>() == 6);
 pub const PROFILE_SIZE: u16 = 30;
 pub const IDENTITY: u32 = 0xce2bda74;
+/// The selection and data of the atlas used to draw a resume picture.
+pub const PICTURE_FONT: newt_core::resume_picture::FontKey = newt_core::resume_picture::FontKey {
+    selection: 0,
+    digest: decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes()),
+};
+const fn decode_digest(hex: &[u8]) -> [u8; 32] {
+    const fn nibble(byte: u8) -> u8 {
+        match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            _ => panic!("invalid atlas digest"),
+        }
+    }
+    assert!(hex.len() == 64);
+    let mut digest = [0; 32];
+    let mut index = 0;
+    while index < digest.len() {
+        digest[index] = (nibble(hex[2 * index]) << 4) | nibble(hex[2 * index + 1]);
+        index += 1;
+    }
+    digest
+}
+
 const ASCII: usize = 95;
 const LEGACY: usize = ASCII + kReaderExtraCodepoints.len();
 const COUNT: usize = LEGACY + kReaderAddedCodepoints.len();

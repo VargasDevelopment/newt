@@ -9,6 +9,7 @@ fn fixture(variant: usize) -> Record {
     for i in 0..32 {
         record.binding.book[i] = (0xa0 ^ (i * 7 + variant)) as u8;
     }
+    record.binding.font = FontKey { selection: variant as u8, digest: [0xd0 ^ variant as u8; 32] };
     record.binding.anchor.spine = (variant * 3 + 1) as u32;
     record.binding.anchor.character = (variant * 997 + 17) as u32;
     record.binding.settings = [
@@ -58,7 +59,7 @@ fn rejects_unchanged(bytes: &[u8; HEADER_BYTES]) {
 }
 
 #[test]
-fn frozen_cpp_fixtures_round_trip_with_exact_wire_layout() {
+fn fixtures_round_trip_with_exact_wire_layout() {
     // IEEE CRC-32 of the exact version 2 fixture headers (bytes 0..507).
     let checksums = [
         0xc14c_ce99,
@@ -72,9 +73,8 @@ fn frozen_cpp_fixtures_round_trip_with_exact_wire_layout() {
         let input = fixture(variant);
         let mut bytes = [0xff; HEADER_BYTES];
         input.encode(&mut bytes);
-        assert_eq!(&bytes[..8], b"NWRP\x02\0\0\0");
-        // Reserved: version 1's firmware digest bound pictures to one build.
-        assert!(bytes[8..40].iter().all(|&b| b == 0));
+        assert_eq!(&bytes[..8], b"NWRP\x03\0\0\0");
+        assert_eq!(&bytes[8..40], &input.binding.font.digest);
         assert_eq!(&bytes[40..72], &input.binding.book);
         assert_eq!(get32(&bytes, 72), input.binding.anchor.spine);
         assert_eq!(get32(&bytes, 76), input.binding.anchor.character);
@@ -97,8 +97,19 @@ fn frozen_cpp_fixtures_round_trip_with_exact_wire_layout() {
         assert_eq!(&bytes[100..100 + length], &input.footer.label[..length]);
         assert!(bytes[100 + length..356].iter().all(|&b| b == 0));
         assert_eq!(get32(&bytes, 356), 0);
-        assert!(bytes[360..508].iter().all(|&b| b == 0));
-        assert_eq!(get32(&bytes, 508), checksum);
+        assert_eq!(bytes[360], input.binding.font.selection);
+        assert!(bytes[361..508].iter().all(|&b| b == 0));
+        assert_eq!(get32(&bytes, 508), Record::crc(&bytes[..508]));
+
+        // Reconstruct the v0.8.1 wire layout and retain the original v2
+        // checksums as a check on the compatibility fixture.
+        let mut legacy = bytes;
+        put32(&mut legacy, 4, 2);
+        legacy[8..40].fill(0);
+        legacy[360] = 0;
+        seal(&mut legacy);
+        assert_eq!(get32(&legacy, 508), checksum);
+        rejects_unchanged(&legacy);
         let mut decoded = fixture((variant + 1) % 6);
         assert!(decoded.decode(&bytes));
         assert_eq!(decoded, input);
@@ -132,9 +143,8 @@ fn valid_checksum_does_not_bypass_header_field_checks() {
         (0, b'X'),
         (4, 0),
         (4, 1),
-        (4, 3),
-        (8, 1),
-        (39, 0x51),
+        (4, 2),
+        (4, 4),
         (80, 3),
         (80, 255),
         (81, 2),
@@ -173,7 +183,7 @@ fn valid_checksum_does_not_bypass_header_field_checks() {
     assert!(output.binding == resized.binding);
     // Every unused label/tail byte must be zero, excluding the frame CRC.
     fixture(0).encode(&mut clean);
-    for at in (100..356).chain(360..508) {
+    for at in (100..356).chain(361..508) {
         let mut bytes = clean;
         bytes[at] = 1;
         seal(&mut bytes);

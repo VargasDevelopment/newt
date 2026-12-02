@@ -8,14 +8,20 @@ pub const LABEL_BYTES: usize = 256;
 pub const HEADER_BYTES: usize = 512;
 pub const FILE_BYTES: usize = HEADER_BYTES + crate::frame::FRAME_BYTES;
 
-/// What the picture shows. It holds no firmware identity, so an update that
-/// draws the same page keeps the picture; one that draws it differently is
-/// caught by the panel mark and repainted once (#105).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FontKey {
+    pub selection: u8,
+    pub digest: [u8; 32],
+}
+
+/// What the picture shows. A firmware update can reuse it if the font and
+/// view match. The panel mark catches other drawing changes (#105).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Binding {
     pub book: [u8; 32],
     pub anchor: Locator,
     pub settings: ViewSettings,
+    pub font: FontKey,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,15 +104,16 @@ pub struct Record {
 
 impl Record {
     pub const MAGIC: u32 = 0x5052_574e;
-    /// Version 1 bound the firmware digest at bytes 8..40; those bytes are
-    /// now reserved zero, so a version 1 picture is rejected once.
-    pub const VERSION: u32 = 2;
+    /// Version 2 carried no font identity. Keeping the path and bumping the
+    /// version makes older firmware ignore our picture after a downgrade.
+    pub const VERSION: u32 = 3;
 
     /// The footer normally comes from assign or decode and has a terminal NUL.
     pub fn encode(&self, bytes: &mut [u8; HEADER_BYTES]) {
         bytes.fill(0);
         put32(bytes, 0, Self::MAGIC);
         put32(bytes, 4, Self::VERSION);
+        bytes[8..40].copy_from_slice(&self.binding.font.digest);
         bytes[40..72].copy_from_slice(&self.binding.book);
         put32(bytes, 72, self.binding.anchor.spine);
         put32(bytes, 76, self.binding.anchor.character);
@@ -124,6 +131,7 @@ impl Record {
         bytes[98..100].copy_from_slice(&(length as u16).to_le_bytes());
         bytes[100..100 + length].copy_from_slice(&self.footer.label[..length]);
         put32(bytes, 356, self.frame_crc);
+        bytes[360] = self.binding.font.selection;
         let checksum = Self::crc(&bytes[..508]);
         put32(bytes, 508, checksum);
     }
@@ -137,7 +145,6 @@ impl Record {
         if get32(bytes, 0) != Self::MAGIC
             || get32(bytes, 4) != Self::VERSION
             || get32(bytes, 508) != Self::crc(&bytes[..508])
-            || bytes[8..40].iter().any(|&byte| byte != 0)
             || bytes[81] > 1
             || bytes[96] > 1
             || length >= LABEL_BYTES
@@ -146,11 +153,13 @@ impl Record {
             return false;
         }
         for (at, &byte) in bytes.iter().enumerate().take(508).skip(100 + length) {
-            if !(356..360).contains(&at) && byte != 0 {
+            if !(356..361).contains(&at) && byte != 0 {
                 return false;
             }
         }
         // Validate first, then fill the caller's record without a second record.
+        self.binding.font.digest.copy_from_slice(&bytes[8..40]);
+        self.binding.font.selection = bytes[360];
         self.binding.book.copy_from_slice(&bytes[40..72]);
         self.binding.anchor.spine = get32(bytes, 72);
         self.binding.anchor.character = get32(bytes, 76);
