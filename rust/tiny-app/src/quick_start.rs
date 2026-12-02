@@ -16,9 +16,10 @@ const BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 18;
 const BRAND_WIDTH: i32 = 304;
 const BRAND_HEIGHT: i32 = 416;
 const OPTION_HEIGHT: i32 = 116;
-// Leaves the cards' note two lines, enough for "Change it later in Reading
-// settings, in a book's menu."
+// Tighter than a list's rows, so the three cards read as one choice.
 const OPTION_GAP: i32 = 10;
+// Where a card's name and pages line start: clear of the drawing's button bar.
+const OPTION_TEXT: i32 = 140;
 /// The Reading step's first rows are one card per orientation.
 const CARDS: usize = Orientation::ALL.len();
 
@@ -86,15 +87,6 @@ fn counter(c: &mut UiCanvas<'_>, step: Step) {
     c.text(LEFT + WIDTH - text_width(Some(&text), 17, false), SYSTEM_TITLE_TOP + 12,
         Some(&text), 17, false, 0, true);
 }
-/// The line under an orientation card's name: the device's own line, such as
-/// where its buttons end up, or else what the pages look like.
-fn card_line(orientation: Orientation) -> &'static [u8] {
-    match orientation.device_line() {
-        Some(line) => line.as_bytes(),
-        None if orientation.is_landscape() => b"Wide pages.",
-        None => b"Tall pages, held like a book.",
-    }
-}
 /// A small page, with a bar on the side where the front buttons sit.
 fn page_preview(c: &mut UiCanvas<'_>, center_x: i32, center_y: i32, orientation: Orientation) {
     let (w, h) = if orientation.is_landscape() { (92, 64) } else { (64, 92) };
@@ -123,9 +115,10 @@ fn option(c: &mut UiCanvas<'_>, top: i32, orientation: Orientation, focused: boo
     c.rect(LEFT, top, border, OPTION_HEIGHT, true);
     c.rect(LEFT + WIDTH - border, top, border, OPTION_HEIGHT, true);
     page_preview(c, LEFT + 66, top + OPTION_HEIGHT / 2, orientation);
-    c.text(LEFT + 132, top + 22, Some(orientation.label().as_bytes()), 24, true, WIDTH - 148, true);
-    c.paragraph(LEFT + 132, top + 56, Some(card_line(orientation)), 21, WIDTH - 148,
-        top + OPTION_HEIGHT - 4);
+    c.text(LEFT + OPTION_TEXT, top + 22, Some(orientation.label().as_bytes()), 24, true,
+        WIDTH - OPTION_TEXT - 16, true);
+    c.paragraph(LEFT + OPTION_TEXT, top + 56, Some(orientation.pages_line().as_bytes()), 21,
+        WIDTH - OPTION_TEXT - 16, top + OPTION_HEIGHT - 4);
 }
 fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
     match state.step {
@@ -138,7 +131,7 @@ fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
                 else { b"Let's set up your X3 for reading. Every step can be skipped." }) + 16
         }
         Step::Reading => {
-            let next = paragraph(c, SYSTEM_BODY_TOP, b"Only books turn; Home stays portrait.") + 16;
+            let next = paragraph(c, SYSTEM_BODY_TOP, b"Books rotate; Home stays in portrait.") + 16;
             let mut top = next;
             for orientation in Orientation::ALL {
                 option(c, top, orientation, state.focus == orientation as u8);
@@ -177,7 +170,7 @@ fn note<'a>(state: &State, facts: &Facts, row: Row, scratch: &'a mut [u8; 128]) 
         return (state.step != Step::Welcome).then_some(text);
     }
     match row {
-        Row::Card(_) => Some(b"Change it later in Reading settings, in a book's menu."),
+        Row::Card(_) => Some(b"Change it in a book's Reading settings."),
         Row::SetUpWifi | Row::ChangeWifi => Some(b"Newt restarts to set up Wi-Fi, then comes back here."),
         Row::Skip if state.step == Step::Wifi => Some(b"Set it up later in Settings, Wi-Fi."),
         _ => None,
@@ -239,11 +232,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_shows_the_device_line_only_when_it_gives_one() {
+    fn pages_line_adds_the_device_note_only_when_it_gives_one() {
         // The X3 names where its buttons end up in each landscape, and says
-        // nothing about portrait.
-        assert_eq!(card_line(Orientation::LandscapeCcw), b"Buttons on the right.");
-        assert_eq!(card_line(Orientation::LandscapeCw), b"Buttons on the left.");
-        assert_eq!(card_line(Orientation::Portrait), b"Tall pages, held like a book.");
+        // nothing more about portrait.
+        assert_eq!(Orientation::LandscapeCcw.pages_line(), "Wide pages, buttons right.");
+        assert_eq!(Orientation::LandscapeCw.pages_line(), "Wide pages, buttons left.");
+        assert_eq!(Orientation::Portrait.pages_line(), "Tall pages, held like a book.");
     }
 }

@@ -62,30 +62,70 @@ impl Orientation {
         }
     }
 
-    /// What the device says a reader notices in this orientation, shown under
-    /// the choice. None when the device says nothing.
-    pub const fn device_line(self) -> Option<&'static str> {
-        DEVICE_LINES[self as usize]
+    /// One sentence on what reading looks like in this orientation, the same
+    /// on any device, ending with the device's note when it gives one:
+    /// "Wide pages, buttons right."
+    pub fn pages_line(self) -> &'static str {
+        let (bytes, used) = &PAGES_LINES[self as usize];
+        core::str::from_utf8(&bytes[..*used]).unwrap_or("")
+    }
+
+    const fn pages(self) -> &'static str {
+        match self {
+            Self::Portrait => "Tall pages, held like a book",
+            Self::LandscapeCcw | Self::LandscapeCw => "Wide pages",
+        }
     }
 }
 
-// Each orientation's id, label and device line at its stored value, worked
-// out when the crate compiles.
+// Each orientation's id, label and pages line at its stored value, worked out
+// when the crate compiles.
 const ORIENTATION_IDS: [&str; Orientation::ALL.len()] = ORIENTATION.ids().by_stored();
 const ORIENTATION_LABELS: [&str; Orientation::ALL.len()] = ORIENTATION.labels().by_stored();
-const DEVICE_LINES: [Option<&str>; Orientation::ALL.len()] = {
-    let lines = salamander_device::ORIENTATION_LINES;
-    let mut by_stored = [None; Orientation::ALL.len()];
+// A pages line longer than this fails the build.
+const PAGES_LINE_MAX: usize = 48;
+static PAGES_LINES: [([u8; PAGES_LINE_MAX], usize); Orientation::ALL.len()] = {
+    let mut by_stored = [([0; PAGES_LINE_MAX], 0); Orientation::ALL.len()];
     let mut index = 0;
-    while index < lines.len() {
-        let (id, line) = lines[index];
-        if let Some(orientation) = Orientation::from_id(id) {
-            by_stored[orientation as usize] = Some(line);
+    while index < Orientation::ALL.len() {
+        let orientation = Orientation::ALL[index];
+        let (bytes, mut used) = by_stored[orientation as usize];
+        let mut bytes = bytes;
+        used = append(&mut bytes, used, orientation.pages());
+        if let Some(note) = device_note(orientation) {
+            used = append(&mut bytes, used, ", ");
+            used = append(&mut bytes, used, note);
         }
+        used = append(&mut bytes, used, ".");
+        by_stored[orientation as usize] = (bytes, used);
         index += 1;
     }
     by_stored
 };
+
+const fn append(out: &mut [u8; PAGES_LINE_MAX], used: usize, text: &str) -> usize {
+    let text = text.as_bytes();
+    let mut index = 0;
+    while index < text.len() {
+        out[used + index] = text[index];
+        index += 1;
+    }
+    used + text.len()
+}
+
+const fn device_note(orientation: Orientation) -> Option<&'static str> {
+    let notes = salamander_device::ORIENTATION_NOTES;
+    let mut index = 0;
+    while index < notes.len() {
+        if let Some(found) = Orientation::from_id(notes[index].0) {
+            if found as u8 == orientation as u8 {
+                return Some(notes[index].1);
+            }
+        }
+        index += 1;
+    }
+    None
+}
 
 // The device's facts must name only orientations the settings contract knows,
 // so a typo there fails the build instead of quietly dropping a choice.
@@ -94,15 +134,15 @@ const _: () = assert!(
     "the device's default orientation is not a settings contract id"
 );
 const _: () = assert!(
-    device_lines_known(),
-    "the device has a line for an orientation the settings contract doesn't know"
+    device_notes_known(),
+    "the device has a note for an orientation the settings contract doesn't know"
 );
 
-const fn device_lines_known() -> bool {
-    let lines = salamander_device::ORIENTATION_LINES;
+const fn device_notes_known() -> bool {
+    let notes = salamander_device::ORIENTATION_NOTES;
     let mut index = 0;
-    while index < lines.len() {
-        if Orientation::from_id(lines[index].0).is_none() {
+    while index < notes.len() {
+        if Orientation::from_id(notes[index].0).is_none() {
             return false;
         }
         index += 1;

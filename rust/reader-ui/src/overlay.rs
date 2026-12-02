@@ -236,10 +236,9 @@ fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
     match (ui.preferences_writable, ui.notice, SettingsRow::at(ui.selected)) {
         (false, _, _) => b"Settings storage unavailable",
         (true, ReaderUiNotice::SaveFailed, _) => b"Could not verify save. Draft kept.",
-        // The device's line, such as where its buttons end up, when it gives one.
+        // The same pages line as Quick start's card, with the device's note.
         (true, _, SettingsRow::Orientation) => {
-            let lead = ui.draft.orientation.device_line().unwrap_or("Book only.");
-            joined(out, lead, " ", "Home stays portrait.")
+            joined(out, ui.draft.orientation.pages_line(), " ", "Home stays in portrait.")
         }
         (true, _, SettingsRow::TextSize) => b"Book text only. Pages reflow when saved.",
         _ => CHOOSE_HINT,
@@ -270,7 +269,7 @@ mod tests {
     use std::boxed::Box;
 
     #[test]
-    fn orientation_hint_shows_the_device_line_only_when_it_gives_one() {
+    fn orientation_hint_names_the_pages_and_the_device_note() {
         let hint = |orientation| {
             let ui = ReaderUiState {
                 panel: ReaderPanel::Settings,
@@ -282,9 +281,9 @@ mod tests {
         };
         // The X3 names where its buttons end up in each landscape, and says
         // nothing about portrait.
-        assert_eq!(hint(Orientation::LandscapeCcw), b"Buttons on the right. Home stays portrait.");
-        assert_eq!(hint(Orientation::LandscapeCw), b"Buttons on the left. Home stays portrait.");
-        assert_eq!(hint(Orientation::Portrait), b"Book only. Home stays portrait.");
+        assert_eq!(hint(Orientation::LandscapeCcw), b"Wide pages, buttons right. Home stays in portrait.");
+        assert_eq!(hint(Orientation::LandscapeCw), b"Wide pages, buttons left. Home stays in portrait.");
+        assert_eq!(hint(Orientation::Portrait), b"Tall pages, held like a book. Home stays in portrait.");
     }
 
     #[test]
