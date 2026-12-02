@@ -4,7 +4,7 @@
 Every holiday outfit (Halloween, Thanksgiving, Christmas) is off by default,
 persisted in the SD card record `newt_holiday` (`card/Newt/State/newt-holiday.nrs`,
 never NVS), and shown only when enabled and the local clock is trusted on a
-matching date. Full AGENTS.md Rule 6 power-lifecycle coverage:
+matching date. Full AGENTS.md Rule 5 power-lifecycle coverage:
 - off by default (including with a pre-existing 0.5.0 `newt_sleep` record);
 - each outfit enabled independently on its date(s) only, and never with an unset clock;
 - cold boot with all RTC and RAM discarded keeps the saved choice;
