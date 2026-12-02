@@ -21,6 +21,7 @@ mod session;
 mod memory;
 use memory::{ReaderBacking, ReadingView};
 
+// A newly moved place saves 5 s after its last attempt; an unmoved or already-tried place waits 30 s.
 const POSITION_CHECKPOINT_MS: u32 = 5000;
 const PERIODIC_CHECKPOINT_MS: u32 = 30000;
 #[path = "reader_image_sample.rs"]
@@ -264,7 +265,9 @@ impl Runtime {
             ReaderBacking::Sample(memory) => memory.view().tracker.snapshot(now).locator,
             _ => return PERIODIC_CHECKPOINT_MS,
         };
-        if live != self.saved.locator { POSITION_CHECKPOINT_MS } else { PERIODIC_CHECKPOINT_MS }
+        // An unconfirmed save's place counts as tried, so a failing card retries every 30 s.
+        let tried = self.recovery.as_ref().map_or(self.saved, |pending| *pending.progress());
+        if live != tried.locator { POSITION_CHECKPOINT_MS } else { PERIODIC_CHECKPOINT_MS }
     }
     // Read the owner state directly: reading() also builds a page view.
     fn opened(&self) -> bool {
