@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Restore a settled page turn after abrupt power loss in the real host firmware,
 and keep a refused save of the reading place from retrying faster than every 30 s
-or trying a new place sooner than 5 s after the last attempt."""
+or trying a new place sooner than 5 s after the last attempt. Home drawn from the
+card never shows an older place."""
 from pathlib import Path
 import shutil
 import sys
@@ -49,6 +50,14 @@ PRODUCER_FORGETS_REFUSAL = (
             Stop::None""",
 )
 
+# Home trusted a title record kept for another place in the same chapter.
+STALE_TITLE = (
+    'reader_metadata/identity.rs',
+    ' || get32(record, 16) != at.character',
+    '',
+)
+QUIET = {'power-cut.after-paint-ms': '', 'script.press-after-paint-ms': '', 'script.next-press-after': ''}
+
 
 def lantern_world(binary, world):
     preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'empty']))
@@ -70,6 +79,16 @@ def traced(world):
 
 def too_soon(tries, gap):
     return [f'{at}->{later}' for at, later in zip(tries, tries[1:]) if later - at < gap]
+
+
+def cold_home(binary, world):
+    """Home drawn from the card's records: no resume record, picture or RTC words."""
+    for record in ('State/newt-resume.nrs', 'Cache/resume.pic'):
+        (world / 'card/Newt' / record).unlink(missing_ok=True)
+    cold_boot(world, QUIET)
+    frames, log = rust_preview.run(binary, world, (), 'power-on')
+    assert diag_of(log)['reader_open'] == '0', 'the book reopened instead of Home'
+    return frames[-1]
 
 
 def turns_survive_power_loss(binary, *, cold_binary=None):
@@ -176,10 +195,41 @@ def refused_during_page_building(binary):
     return []
 
 
+def stale_metadata_home(binary):
+    """A cut can leave Home's metadata a turn behind the saved place. Home drawn
+    from the card then shows the saved place without a title, never the older
+    place's title."""
+    with tempfile.TemporaryDirectory(prefix='newt-reader-stale-home-') as tmp:
+        world = Path(tmp)
+        lantern_world(binary, world)
+        run(binary, world, (CONFIRM, CONFIRM, RIGHT, BACK), from_seed=False)
+        shutil.copytree(world / 'card', world / 'seed-card')
+        homes = {}
+        for name, keys in [('previous', (BACK, RIGHT, BACK)), ('titled', (BACK, RIGHT, RIGHT, BACK))]:
+            run(binary, world, keys, QUIET)
+            homes[name] = cold_home(binary, world)
+        for record in (world / 'card/Newt/Cache/Meta').glob('*.ntci'):
+            record.unlink()
+        homes['untitled'] = cold_home(binary, world)
+        assert len(set(homes.values())) == 3, 'the reference Homes must differ'
+        # The first save after the open writes Home's metadata at once; the
+        # 30 s interval holds back the second turn's, and the cut keeps that.
+        run(binary, world, (BACK, RIGHT, RIGHT), {'power-cut.after-paint-ms': '3100'})
+        assert (world / 'exit.txt').read_text() == 'power-cut'
+        stale = cold_home(binary, world)
+    if stale == homes['titled']:
+        return ["Home after a cut showed the older place's title"]
+    if stale == homes['previous']:
+        return ['Home after a cut showed the previous page']
+    if stale != homes['untitled']:
+        return ['Home after a cut differs from the saved page without its title']
+    return []
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     failures = (turns_survive_power_loss(binary) + refused_saves_back_off(binary)
-                + refused_during_page_building(binary))
+                + refused_during_page_building(binary) + stale_metadata_home(binary))
     if failures:
         raise SystemExit('FAIL ' + '\n'.join(failures))
     if negative_controls(__file__):
@@ -195,6 +245,7 @@ def main():
             ('no 5 s floor', NO_FLOOR, refused_saves_back_off, 'under 5 s apart'),
             ('producer forgets a refusal', PRODUCER_FORGETS_REFUSAL, refused_during_page_building,
              'during page building was retried'),
+            ('Home trusts a stale title', STALE_TITLE, stale_metadata_home, "older place's title"),
         ]:
             failures = check(rust_preview.control([mutation], optimize=False))
             if not any(symptom in failure for failure in failures):
@@ -203,6 +254,7 @@ def main():
     print('PASS cold boot restores settled turns within and across chapters')
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
+    print('PASS Home from the card never shows an older place')
 
 
 if __name__ == '__main__':
