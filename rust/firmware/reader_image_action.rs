@@ -225,6 +225,12 @@ impl Runtime {
                     self.finish_pending_mark_image(home, ui, logical, events, &mut exit);
                     self.observe_operation(&exit);
                     self.update_home_image(home, events.action);
+                    // Leaving closes the book before any quiet pass, so give
+                    // the title one bounded try now (#231).
+                    if matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep)) {
+                        self.rearm_title_image();
+                        self.publish_title_image(home);
+                    }
                     let after = self.book().map(|book| book.reader.info());
                     if before.map(|p| (p.spine, p.page)) != after.map(|p| (p.spine, p.page)) {
                         self.reflow_anchor = None;

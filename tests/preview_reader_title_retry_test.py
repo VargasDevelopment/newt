@@ -37,8 +37,9 @@ def title_retry(binary, operation, *, baseline=None, full=True):
                 ((BACK, WAIT_MINUTE), READER, 2),
                 # A cache hit keeps the new displayed page pinned.
                 ((BACK, RIGHT), READER, 1),
+                # Leaving a pinned page skips the title, as a quiet pass does.
                 ((BACK, RIGHT, BACK), HOME, 1),
-                ((BACK, CONFIRM, QUEUED, BACK, QUEUED, BACK), HOME, 1),
+                ((BACK, CONFIRM, QUEUED, BACK, QUEUED, BACK), HOME, 2),
             ]
         else:
             # Reach the preview's simulated settle limit quickly if the control spins.
