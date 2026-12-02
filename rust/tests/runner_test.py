@@ -20,11 +20,13 @@ import run_support as support
 
 
 def seed_native_headers(root):
+    # Fixtures build only some sources; copy any other shared source the
+    # check reads, such as native headers and the installer's settings copy.
     for name in checker.SHARED_SOURCE_FILES:
-        if name.startswith('include/'):
-            header = root / name
-            header.parent.mkdir(parents=True, exist_ok=True)
-            header.write_bytes((ROOT / name).read_bytes())
+        source = root / name
+        if name.startswith('include/') or not source.exists():
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes((ROOT / name).read_bytes())
 
 
 class RunnerTest(unittest.TestCase):

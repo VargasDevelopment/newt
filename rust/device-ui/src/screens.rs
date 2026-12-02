@@ -1,7 +1,9 @@
 use crate::*;
 use crate::{Buffer, cstr, para, text, width};
 use core::fmt::Write;
-use newt_core::time_zone::{TIME_ZONE_LABELS, TimeZone};
+use newt_core::clock_format::clock_format_label;
+use newt_core::settings_contract::{SLEEP_SCREEN, TIME_FORMAT, TIME_ZONE, WIFI};
+use newt_core::time_zone::{TIME_ZONE_LABELS, TimeZone, time_zone_label};
 use newt_core::update_online::TestBuilds;
 use newt_system_ui::*;
 #[derive(Default, Clone, Copy)]
@@ -100,12 +102,10 @@ fn settings(
     for (i, r) in ROWS.iter().enumerate() {
         let mut b = Buffer::new(&mut label);
         let _ = match r {
-            SettingsRow::TimeZone => write!(b, "Time zone: {}", TIME_ZONE_LABELS[zone as usize]),
-            SettingsRow::TimeFormat => write!(
-                b,
-                "Time format: {}",
-                newt_core::clock_format::clock_format_label(bar.format)
-            ),
+            SettingsRow::TimeZone => write!(b, "{}: {}", const { TIME_ZONE.name }, time_zone_label(zone)),
+            SettingsRow::TimeFormat => {
+                write!(b, "{}: {}", const { TIME_FORMAT.name }, clock_format_label(bar.format))
+            }
             // With no other firmware there is nothing to restart into; the note says how to add one.
             SettingsRow::FirmwareSwitch if info.firmware_switch == FirmwareSwitch::Missing => {
                 b.write_str("Other firmware")
@@ -114,11 +114,11 @@ fn settings(
                 write!(b, "Restart into {}", info.other_firmware.title())
             }
             _ => b.write_str(match r {
-                SettingsRow::SleepScreen => "Sleep screen",
+                SettingsRow::SleepScreen => SLEEP_SCREEN.name,
                 SettingsRow::Diagnostics => "Diagnostics",
                 SettingsRow::ReadingStats => "Reading statistics",
                 SettingsRow::Update => "Update",
-                SettingsRow::Wifi => "Wi-Fi",
+                SettingsRow::Wifi => WIFI.name,
                 SettingsRow::About => "About",
                 SettingsRow::QuickStart => "Quick start",
                 _ => "",
@@ -152,14 +152,14 @@ fn settings(
                     (
                         SettingsNotice::SaveFailed,
                         SettingsNotice::Saved,
-                        TIME_ZONE_LABELS[zone as usize],
+                        time_zone_label(zone),
                         "Whole device. Sets the Home clock.",
                     )
                 } else {
                     (
                         SettingsNotice::FormatSaveFailed,
                         SettingsNotice::FormatSaved,
-                        newt_core::clock_format::clock_format_label(bar.format),
+                        clock_format_label(bar.format),
                         "12-hour: 9:41 PM. 24-hour: 21:41.",
                     )
                 };
@@ -484,7 +484,7 @@ pub fn render_device_ui(
                 settings(frame.as_deref_mut(), bar, state, zone, info);
             }
             let labels = TIME_ZONE_LABELS.map(|v| Some(v.as_bytes()));
-            let list = ListOverlay::new(Some(b"Time zone"), &labels).expect("15 labels");
+            let list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
             render_list_overlay(
                 &list,
                 state.list_focus,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Clock display formatting policy (12-hour and 24-hour). MIT.
+use crate::settings_contract::{Lookup, TIME_FORMAT};
 use core::ffi::CStr;
 
 pub const CLOCK_FORMAT_COUNT: u32 = 2;
@@ -38,17 +39,13 @@ impl ClockFormat {
 }
 
 pub const fn clock_format_label(format: ClockFormat) -> &'static str {
-    match format {
-        ClockFormat::TwentyFourHour => "24-hour",
-        ClockFormat::TwelveHour => "12-hour",
-    }
+    const LABELS: Lookup<2> = TIME_FORMAT.labels();
+    LABELS.get(format as u8)
 }
 
 pub const fn clock_format_id(format: ClockFormat) -> &'static str {
-    match format {
-        ClockFormat::TwentyFourHour => "24h",
-        ClockFormat::TwelveHour => "12h",
-    }
+    const IDS: Lookup<2> = TIME_FORMAT.ids();
+    IDS.get(format as u8)
 }
 
 /// Format a C string using caller-owned storage; allocate nothing.

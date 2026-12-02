@@ -2,7 +2,7 @@
 //! Quick Start screen rendering over Core's typed policy.
 //! No AppState, dispatch or refresh authority.
 use newt_core::{preferences::Orientation, quick_start::{Facts, Notice, ORDER, State, Step},
-    time_zone::{TIME_ZONE_LABELS, time_zone_label}};
+    settings_contract::{TIME_ZONE, WIFI}, time_zone::{TIME_ZONE_LABELS, time_zone_label}};
 use newt_system_ui::{
     SystemBar, SystemPage, SYSTEM_CARD, SYSTEM_CONTENT_LEFT as LEFT,
     SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_BODY_TOP, SYSTEM_ROW_PITCH, SYSTEM_TITLE_TOP,
@@ -16,7 +16,10 @@ const BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 18;
 const BRAND_WIDTH: i32 = 304;
 const BRAND_HEIGHT: i32 = 416;
 const OPTION_HEIGHT: i32 = 116;
-const OPTION_GAP: i32 = 14;
+// Tighter than a list's rows, so the three cards read as one choice.
+const OPTION_GAP: i32 = 10;
+// Where a card's name and pages line start: clear of the drawing's button bar.
+const OPTION_TEXT: i32 = 140;
 /// The Reading step's first rows are one card per orientation.
 const CARDS: usize = Orientation::ALL.len();
 
@@ -56,8 +59,8 @@ fn label<'a>(row: Row, facts: &Facts, scratch: &'a mut [u8; 48]) -> &'a [u8] {
     match row {
         Row::Start => b"Start",
         Row::SkipAll => b"Skip quick start",
-        Row::Card(orientation) => card(orientation).0,
-        Row::Zone => parts(scratch, &[b"Time zone: ", time_zone_label(facts.zone).as_bytes()]),
+        Row::Card(orientation) => orientation.label().as_bytes(),
+        Row::Zone => parts(scratch, &[TIME_ZONE.name.as_bytes(), b": ", time_zone_label(facts.zone).as_bytes()]),
         Row::SetUpWifi => b"Set up Wi-Fi",
         Row::ChangeWifi => b"Change Wi-Fi",
         Row::Next => b"Next",
@@ -83,15 +86,6 @@ fn counter(c: &mut UiCanvas<'_>, step: Step) {
     text[5] = b'0' + index as u8;
     c.text(LEFT + WIDTH - text_width(Some(&text), 17, false), SYSTEM_TITLE_TOP + 12,
         Some(&text), 17, false, 0, true);
-}
-/// Title and line for one orientation's card. "Right" and "left" name where
-/// the front buttons end up, which is what a reader holding it notices.
-fn card(orientation: Orientation) -> (&'static [u8], &'static [u8]) {
-    match orientation {
-        Orientation::Portrait => (b"Upright", b"Tall pages, held like a book."),
-        Orientation::LandscapeCcw => (b"Sideways, buttons right", b"Wide pages, X3 on its side."),
-        Orientation::LandscapeCw => (b"Sideways, buttons left", b"Wide pages, X3 on its side."),
-    }
 }
 /// A small page, with a bar on the side where the front buttons sit.
 fn page_preview(c: &mut UiCanvas<'_>, center_x: i32, center_y: i32, orientation: Orientation) {
@@ -120,10 +114,11 @@ fn option(c: &mut UiCanvas<'_>, top: i32, orientation: Orientation, focused: boo
     c.rect(LEFT, top + OPTION_HEIGHT - border, WIDTH, border, true);
     c.rect(LEFT, top, border, OPTION_HEIGHT, true);
     c.rect(LEFT + WIDTH - border, top, border, OPTION_HEIGHT, true);
-    let (title, line) = card(orientation);
     page_preview(c, LEFT + 66, top + OPTION_HEIGHT / 2, orientation);
-    c.text(LEFT + 132, top + 22, Some(title), 24, true, WIDTH - 148, true);
-    c.paragraph(LEFT + 132, top + 56, Some(line), 21, WIDTH - 148, top + OPTION_HEIGHT - 4);
+    c.text(LEFT + OPTION_TEXT, top + 22, Some(orientation.label().as_bytes()), 24, true,
+        WIDTH - OPTION_TEXT - 16, true);
+    c.paragraph(LEFT + OPTION_TEXT, top + 56, Some(orientation.pages_line().as_bytes()), 21,
+        WIDTH - OPTION_TEXT - 16, top + OPTION_HEIGHT - 4);
 }
 fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
     match state.step {
@@ -136,7 +131,7 @@ fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
                 else { b"Let's set up your X3 for reading. Every step can be skipped." }) + 16
         }
         Step::Reading => {
-            let next = paragraph(c, SYSTEM_BODY_TOP, b"Only books turn; Home stays upright.") + 16;
+            let next = paragraph(c, SYSTEM_BODY_TOP, b"Books rotate; Home stays in portrait.") + 16;
             let mut top = next;
             for orientation in Orientation::ALL {
                 option(c, top, orientation, state.focus == orientation as u8);
@@ -175,7 +170,7 @@ fn note<'a>(state: &State, facts: &Facts, row: Row, scratch: &'a mut [u8; 128]) 
         return (state.step != Step::Welcome).then_some(text);
     }
     match row {
-        Row::Card(_) => Some(b"Change it later in a book's menu."),
+        Row::Card(_) => Some(b"Change it in a book's Reading settings."),
         Row::SetUpWifi | Row::ChangeWifi => Some(b"Newt restarts to set up Wi-Fi, then comes back here."),
         Row::Skip if state.step == Step::Wifi => Some(b"Set it up later in Settings, Wi-Fi."),
         _ => None,
@@ -186,7 +181,7 @@ fn title(step: Step) -> Option<&'static [u8]> {
         Step::Welcome => None,
         Step::Reading => Some(b"How do you read?"),
         Step::TimeZone => Some(b"Your time zone"),
-        Step::Wifi => Some(b"Wi-Fi"),
+        Step::Wifi => Some(WIFI.name.as_bytes()),
         Step::Books => Some(b"Your books"),
         Step::Done => Some(b"You're all set"),
     }
@@ -222,7 +217,7 @@ pub fn render(state: &State, facts: &Facts, bar: &SystemBar,
             render_step(&behind, facts, bar, Some(scratch));
             let labels = TIME_ZONE_LABELS.map(|label| Some(label.as_bytes()));
             // The fixed 15-row source list satisfies ListOverlay's bound.
-            let Some(list) = ListOverlay::new(Some(b"Time zone"), &labels) else { return; };
+            let Some(list) = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels) else { return; };
             render_list_overlay(&list, state.focus, Some(scratch), frame.as_deref_mut());
             draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());
             draw_system_footer(frame, list_overlay_buttons(&list, state.focus), HomePlane::Monochrome);
@@ -230,4 +225,18 @@ pub fn render(state: &State, facts: &Facts, bar: &SystemBar,
         }
     }
     render_step(state, facts, bar, frame);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_line_adds_the_device_note_only_when_it_gives_one() {
+        // The X3 names where its buttons end up in each landscape, and says
+        // nothing more about portrait.
+        assert_eq!(Orientation::LandscapeCcw.pages_line(), "Wide pages, buttons right.");
+        assert_eq!(Orientation::LandscapeCw.pages_line(), "Wide pages, buttons left.");
+        assert_eq!(Orientation::Portrait.pages_line(), "Tall pages, held like a book.");
+    }
 }

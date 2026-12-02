@@ -1,18 +1,20 @@
 //! Reader view settings and NWTP v1-v4 compatibility.
+use crate::settings_contract::{Lookup, ORIENTATION, ORIENTATIONS, TEXT_SIZE, stored_for};
 use crate::wire::{crc32, get32, put32};
 
 pub const BYTES: usize = 24;
 
-/// How the reader holds the X3. The two landscapes share one layout; the
-/// clockwise one is the counterclockwise frame turned half a turn.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// How the reader holds the device. The two landscapes share one layout; the
+/// clockwise one is the counterclockwise frame turned half a turn. Salamander's
+/// device facts say what each one means on the device, such as where its
+/// buttons end up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Orientation {
     Portrait = 0,
-    /// Turned counterclockwise: the front buttons sit right of the text.
-    #[default]
+    /// A quarter turn counterclockwise.
     LandscapeCcw = 1,
-    /// Turned clockwise: the front buttons sit left of the text.
+    /// A quarter turn clockwise.
     LandscapeCw = 2,
 }
 
@@ -36,13 +38,143 @@ impl Orientation {
         }
     }
 
-    /// Dev USB and wake evidence name.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Portrait => "portrait",
-            Self::LandscapeCcw => "landscape-ccw",
-            Self::LandscapeCw => "landscape-cw",
+    /// The device's default, from Salamander's device facts. An id the
+    /// settings contract doesn't know fails the build.
+    pub const DEVICE_DEFAULT: Self = match Self::from_id(salamander_device::DEFAULT_ORIENTATION) {
+        Some(orientation) => orientation,
+        // Unreachable: the assertion below fails the build first.
+        None => Self::Portrait,
+    };
+
+    /// The settings contract id; also the DEV USB and wake evidence name.
+    pub const fn id(self) -> &'static str {
+        ORIENTATION_IDS[self as usize]
+    }
+
+    pub const fn label(self) -> &'static str {
+        ORIENTATION_LABELS[self as usize]
+    }
+
+    pub const fn from_id(id: &str) -> Option<Self> {
+        match stored_for(&ORIENTATIONS, id) {
+            Some(stored) => Self::from_byte(stored),
+            None => None,
         }
+    }
+
+    /// One sentence on what reading looks like in this orientation, the same
+    /// on any device, ending with the device's note when it gives one:
+    /// "Wide pages, buttons right."
+    pub fn pages_line(self) -> &'static str {
+        let (start, end) = (PAGES_BOUNDS[self as usize], PAGES_BOUNDS[self as usize + 1]);
+        PAGES_TEXT.get(start..end).and_then(|bytes| core::str::from_utf8(bytes).ok()).unwrap_or("")
+    }
+
+    const fn pages(self) -> &'static str {
+        match self {
+            Self::Portrait => "Tall pages, held like a book",
+            Self::LandscapeCcw | Self::LandscapeCw => "Wide pages",
+        }
+    }
+}
+
+// Each orientation's id, label and pages line at its stored value, worked out
+// when the crate compiles.
+const ORIENTATION_IDS: [&str; Orientation::ALL.len()] = ORIENTATION.ids().by_stored();
+const ORIENTATION_LABELS: [&str; Orientation::ALL.len()] = ORIENTATION.labels().by_stored();
+// Every pages line, packed end to end so flash holds only their text.
+static PAGES_TEXT: [u8; pages_end(Orientation::ALL.len())] = {
+    let mut text = [0; pages_end(Orientation::ALL.len())];
+    let mut index = 0;
+    while index < Orientation::ALL.len() {
+        let mut used = pages_end(index);
+        let orientation = Orientation::ALL[index];
+        used = append(&mut text, used, orientation.pages());
+        if let Some(note) = device_note(orientation) {
+            used = append(&mut text, used, ", ");
+            used = append(&mut text, used, note);
+        }
+        append(&mut text, used, ".");
+        index += 1;
+    }
+    text
+};
+// Where each orientation's pages line starts in PAGES_TEXT, then where the last ends.
+static PAGES_BOUNDS: [usize; Orientation::ALL.len() + 1] = {
+    let mut bounds = [0; Orientation::ALL.len() + 1];
+    let mut index = 0;
+    while index < bounds.len() {
+        bounds[index] = pages_end(index);
+        index += 1;
+    }
+    bounds
+};
+
+/// The total length of the first `count` orientations' pages lines.
+const fn pages_end(count: usize) -> usize {
+    let mut total = 0;
+    let mut index = 0;
+    while index < count {
+        let orientation = Orientation::ALL[index];
+        total += orientation.pages().len() + ".".len();
+        if let Some(note) = device_note(orientation) {
+            total += ", ".len() + note.len();
+        }
+        index += 1;
+    }
+    total
+}
+
+const fn append(out: &mut [u8], used: usize, text: &str) -> usize {
+    let text = text.as_bytes();
+    let mut index = 0;
+    while index < text.len() {
+        out[used + index] = text[index];
+        index += 1;
+    }
+    used + text.len()
+}
+
+const fn device_note(orientation: Orientation) -> Option<&'static str> {
+    let notes = salamander_device::ORIENTATION_NOTES;
+    let mut index = 0;
+    while index < notes.len() {
+        if let Some(found) = Orientation::from_id(notes[index].0) {
+            if found as u8 == orientation as u8 {
+                return Some(notes[index].1);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+// The device's facts must name only orientations the settings contract knows,
+// so a typo there fails the build instead of quietly dropping a choice.
+const _: () = assert!(
+    Orientation::from_id(salamander_device::DEFAULT_ORIENTATION).is_some(),
+    "the device's default orientation is not a settings contract id"
+);
+const _: () = assert!(
+    device_notes_known(),
+    "the device has a note for an orientation the settings contract doesn't know"
+);
+
+const fn device_notes_known() -> bool {
+    let notes = salamander_device::ORIENTATION_NOTES;
+    let mut index = 0;
+    while index < notes.len() {
+        if Orientation::from_id(notes[index].0).is_none() {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+impl Default for Orientation {
+    fn default() -> Self {
+        Self::DEVICE_DEFAULT
     }
 }
 
@@ -75,6 +207,11 @@ impl TextSize {
         }
     }
 
+    pub const fn label(self) -> &'static str {
+        const LABELS: Lookup<5> = TEXT_SIZE.labels();
+        LABELS.get(self.byte())
+    }
+
     pub const fn from_byte(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Px30),
@@ -95,14 +232,19 @@ pub struct ViewSettings {
     pub text_size: TextSize,
 }
 
+impl ViewSettings {
+    /// The product default; the settings contract's defaults read it.
+    pub const DEFAULT: Self = Self {
+        orientation: Orientation::DEVICE_DEFAULT,
+        slim_progress_bar: true,
+        refresh_pages: 5,
+        text_size: TextSize::Px30,
+    };
+}
+
 impl Default for ViewSettings {
     fn default() -> Self {
-        Self {
-            orientation: Orientation::LandscapeCcw,
-            slim_progress_bar: true,
-            refresh_pages: 5,
-            text_size: TextSize::Px30,
-        }
+        Self::DEFAULT
     }
 }
 

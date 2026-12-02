@@ -93,7 +93,7 @@ def frame(binary: Path, *arguments: str) -> bytes:
 
 def repros(binary: Path) -> None:
     # Quick Start's orientation choice is the book's: the driver plays the
-    # firmware's own Quick Start pages, so Sideways turns the book page.
+    # firmware's own Quick Start pages, so a landscape choice turns the book page.
     for orientation, size in (("portrait", b"528 792"), ("landscape-ccw", b"792 528")):
         page = frame(binary, "--screen", "epub", "--reader-orientation", orientation)
         assert page.split(b"\n", 2)[1] == size, orientation
