@@ -94,7 +94,12 @@ impl Runtime {
         let power = Cell::new((info.charging_known && info.charging)
             || (info.battery_known && info.battery_percent >= 20));
         let battery = Cell::new(ui.last_battery_read);
+        let interval = match step {
+            Some(BookStep::Idle { interval, .. }) => interval,
+            _ => PERIODIC_CHECKPOINT_MS,
+        };
         let progress = &self.last_progress;
+        let checkpoint_due = Cell::new(progress.get().wrapping_add(interval));
         let mut producer_metadata_owed = false;
         let was_accepted = accepted;
         let title_deferred = self.selection.flags() & flag::TITLE_DEFERRED != 0;
@@ -136,7 +141,8 @@ impl Runtime {
                 matches!(step, Some(BookStep::Idle { .. })).then_some(&idle_pending as &dyn Fn() -> bool));
             let producer = super::producer::Poll { duty: &duty, clock, queue,
                 console: &*scope.bus.log, view_valid, card_missing,
-                power: &power, progress, battery: &battery, began: Cell::new(clock.millis()) };
+                power: &power, checkpoint_due: &checkpoint_due,
+                battery: &battery, began: Cell::new(clock.millis()) };
             let entry = |began| producer.entry(began);
             let stopped = |began| producer.stop(began);
             let pause_request = |began, pauses| producer.pause_request(began, pauses);
@@ -166,12 +172,14 @@ impl Runtime {
                         || (ui.info.battery_known && ui.info.battery_percent >= 20));
                     repaint |= before != (ui.info.battery_known, ui.info.battery_percent, ui.info.storage());
                 }
-                if clock.millis().wrapping_sub(progress.get()) >= 30000 {
+                if super::producer::checkpoint_due(clock.millis(), checkpoint_due.get()) {
                     let (reason, changed) = super::idle_save::checkpoint(duty, idle, &clock,
                         &mut ui.hardware, scope.clock.zone(), progress, &mut producer_metadata_owed,
                         cancelled);
                     repaint |= changed;
                     if reason != newt_core::producer_policy::Stop::None { return (reason, repaint); }
+                    // This producer still owns the same live position.
+                    checkpoint_due.set(progress.get().wrapping_add(PERIODIC_CHECKPOINT_MS));
                 }
                 (producer.after_duty(false, false), repaint)
             };

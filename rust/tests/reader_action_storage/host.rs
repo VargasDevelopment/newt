@@ -389,7 +389,7 @@ fn main() {
     assert!(logical.iter().all(|b|*b==0x7d),"withdrawn source cannot touch the returned frame");
     reads.borrow_mut().clear();
     image::execute(&mut runtime,&mut home,&mut ui,&mut logical,&mut events,
-        reader_book::BookStep::Idle { checkpoint:false, admitted:false });
+        reader_book::BookStep::Idle { checkpoint:false, admitted:false, interval:30000 });
     assert_eq!(reader_duty::LAST_RENEW.with(Cell::get), Some(false), "idle passes must never renew foreground open budgets");
     assert_eq!(reads.borrow().as_slice(),&[256;32],"idle keeps compact scratch");
     assert!(logical.iter().all(|b|*b==0x7d),"idle must preserve the published logical frame");

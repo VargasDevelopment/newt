@@ -432,8 +432,11 @@ def sample_admission_refused_closes_existing_owner(binary: Path):
     with tempfile.TemporaryDirectory(prefix='newt-failed-open-sample-adm-') as tmp:
         d = Path(tmp)
         preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
-        # Baseline: record the sample's page-1 place so no magic character count is hardcoded.
-        log = run(binary, d, (BACK, RIGHT), from_seed=False)
+        # The baseline turn may now checkpoint. Give it separate NVS so the
+        # admission sequence starts on the first page.
+        baseline = d / 'baseline'
+        preview_driver.world(binary, baseline, preview_driver.parse(['--library-fixture', 'empty']))
+        log = run(binary, baseline, (BACK, RIGHT), from_seed=False)
         seed = diag_of(log)
         if seed.get('reader_open') != '1' or int(seed.get('actual_character', '0')) == 0:
             return f'sample-admission: baseline page turn did not move ({seed})'

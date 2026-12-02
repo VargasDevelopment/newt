@@ -648,6 +648,7 @@ where
                     let mut step = Some(BookStep::Idle {
                         checkpoint: false,
                         admitted: true,
+                        interval: 30000,
                     });
                     let mut pause = |_: ProducerPause<'_, '_, '_, '_, Flash, card::Card>,
                                      cancelled: &dyn Fn() -> bool| on_duty(cancelled);

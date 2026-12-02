@@ -60,16 +60,14 @@ impl Runtime {
 
     pub(super) fn verify_idle_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &Frame, events: &Events<'_, '_>,
-        delay: &mut u32,
+        delay: &mut u32, due: bool,
     ) -> bool {
         if !self.session.as_ref().is_some_and(|s| s.verification.state() == Verification::Pending) {
             self.invalidate_failed_index(home);
             return false;
         }
-        // `due` deliberately ignores the battery gate: 30 s durable checkpoints
-        // require a verified source (most needed on low battery against sudden
-        // power-off), and this runs at most once per warm-open session.
-        let due = millis().wrapping_sub(self.last_progress.get()) >= 30000;
+        // A due checkpoint needs verification even on low battery, when
+        // sudden power loss is most likely.
         let optional = ui.displayed.valid
             && ((ui.info.charging_known && ui.info.charging)
                 || (ui.info.battery_known && ui.info.battery_percent >= 20));

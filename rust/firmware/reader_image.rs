@@ -20,6 +20,9 @@ mod session;
 #[path = "reader_image_memory.rs"]
 mod memory;
 use memory::{ReaderBacking, ReadingView};
+
+const POSITION_CHECKPOINT_MS: u32 = 5000;
+const PERIODIC_CHECKPOINT_MS: u32 = 30000;
 #[path = "reader_image_sample.rs"]
 #[cfg(feature = "embedded-sample")]
 mod sample;
@@ -253,6 +256,13 @@ impl Runtime {
         { 0 }
     }
     fn reading(&self) -> Option<ReadingView<'_>> { self.memory.reading(self.standalone_status) }
+    fn checkpoint_interval(&self, now: u32) -> u32 {
+        if self.reading().is_some_and(|view| view.tracker.snapshot(now).locator != self.saved.locator) {
+            POSITION_CHECKPOINT_MS
+        } else {
+            PERIODIC_CHECKPOINT_MS
+        }
+    }
     // Read the owner state directly: reading() also builds a page view.
     fn opened(&self) -> bool {
         match &self.memory {

@@ -166,7 +166,7 @@ pub struct Between<'b, 'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BookStep {
     Action(Action),
-    Idle { checkpoint: bool, admitted: bool },
+    Idle { checkpoint: bool, admitted: bool, interval: u32 },
     Save,
     /// Settings reflow checkpoints the anchor locator and marks the reading
     /// destination as an anchor for the proposed settings; reopening runs

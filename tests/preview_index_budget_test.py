@@ -48,14 +48,17 @@ def stalled_reads(binary):
         expected = seed_index.read_bytes()
         index = directory / 'card' / seed_index.relative_to(directory / 'seed-card')
         for label, keys, place in [('Contents', load, saved), ('chapter jump', jump, shown)]:
-            reads = reads_on_press(binary, directory, keys)
+            # Reach Contents before the preceding turn's idle checkpoint.
+            pace = {'script.next-press-ms': '1500' if label == 'Contents' else ''}
+            reads = reads_on_press(binary, directory, keys, **pace)
             for skip in range(reads):
-                log, trace = traced(binary, directory, keys, **stall_read(keys, skip))
+                log, trace = traced(binary, directory, keys, **pace, **stall_read(keys, skip))
                 at, = [i for i, line in enumerate(trace) if line.startswith('stall ')]
                 assert index.exists() and index.read_bytes() == expected, PRESERVED
                 assert trace[at + 1] == trace[at].replace('stall ', 'close ', 1)
                 assert_stale_notice(log)
-                # Contents keeps the old checkpoint. A failed jump saves the shown page.
+                # Contents keeps the old checkpoint. A failed jump keeps
+                # the page shown before the jump, which had quiet time to save.
                 cold = reopened(binary, directory)
                 assert INDEX_OUTCOME.findall(cold) == ['0'], 'the next open rebuilt the index'
                 pos = diag_of(cold)
@@ -72,8 +75,8 @@ def stalled_reads(binary):
         print('PASS cancelled read: index preserved')
 
 
-def reads_on_press(binary, directory, keys):
-    trace_reads = {'card.trace.reads': '1'}
+def reads_on_press(binary, directory, keys, **faults):
+    trace_reads = {'card.trace.reads': '1', **faults}
     _, before = traced(binary, directory, keys[:-1], **trace_reads)
     _, after = traced(binary, directory, keys, **trace_reads)
     reads = sum(line.startswith('read ') for line in after[len(before):])

@@ -14,12 +14,17 @@ pub(super) struct Poll<'a, 'task> {
     pub(super) view_valid: bool,
     pub(super) card_missing: bool,
     pub(super) power: &'a Cell<bool>,
-    pub(super) progress: &'a Cell<u32>,
+    pub(super) checkpoint_due: &'a Cell<u32>,
     pub(super) battery: &'a Cell<u32>,
     pub(super) began: Cell<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reason { None, Card, View, Power, Limit, Input, DevByte, Progress, Battery }
+// These monotonic deadlines are always less than half a clock wrap away.
+pub(super) fn checkpoint_due(now: u32, deadline: u32) -> bool {
+    now.wrapping_sub(deadline) < (1 << 31)
+}
+
 impl Poll<'_, '_> {
     fn reason(&self, began: u32) -> Reason {
         if self.card_missing { return Reason::Card; }
@@ -32,7 +37,7 @@ impl Poll<'_, '_> {
         if self.queue.pending() { return Reason::Input; }
         #[cfg(feature = "dev-usb")]
         if self.console.available() > 0 { return Reason::DevByte; }
-        if now.wrapping_sub(self.progress.get()) >= 30000 { return Reason::Progress; }
+        if checkpoint_due(now, self.checkpoint_due.get()) { return Reason::Progress; }
         if now.wrapping_sub(self.battery.get()) >= 60000 { return Reason::Battery; }
         Reason::None
     }

@@ -40,7 +40,7 @@ WARM_HIT, CACHE_HIT, CACHE_MISS, CACHE_BUILD, ORDINARY_PAGE, PAGE_READY = (
     1 << b for b in (1, 15, 16, 17, 18, 19)
 )
 ABSENT_ENTRY = 2
-WORK = re.compile(r'^Preview work: step=(\d+) opens=(\d+) reads=(\d+) writes=(\d+) syncs=(\d+) refreshes=(\d+)$')
+WORK = re.compile(r'^Preview (?:work|first paint): step=(\d+) opens=(\d+) reads=(\d+) writes=(\d+) syncs=(\d+) refreshes=(\d+)$')
 LAYOUT = re.compile(r'^Reader layout: pages=(\d+)$')
 PAGE = re.compile(r'^Reader page: spine=(\d+) page=(\d+) count=(\d+) character=(\d+)$')
 ROUTE = re.compile(r'^Reader route: flags=(\d+) terminal=(\d+) status=(\d+) cause=\d+ '
@@ -54,6 +54,7 @@ PREFIXES = dict(zip(ROWS, ('Reader action:', 'Reader layout:', 'Reader page:', '
 class Step:
     work: dict
     rows: dict
+    first_paint: dict | None = None
 
     def one(self, key):
         matches = self.rows[key]
@@ -99,22 +100,30 @@ class Step:
         assert not self.rows['starts'], 'warm open restarted the producer'
         return self.one('pages')
 
-    def measures(self):
+    def measures(self, *, through_first_paint=False):
         assert len(self.rows['layouts']) == len(self.rows['actions']), 'missing layout or action row'
-        return dict(self.work, layout_pages=sum(pages for pages, in self.rows['layouts']),
+        work = self.first_paint if through_first_paint else self.work
+        assert work is not None, 'the preview did not record first-paint work'
+        return dict(work, layout_pages=sum(pages for pages, in self.rows['layouts']),
                     producer_starts=len(self.rows['starts']))
 
 
 def parse_log(log, indices):
     steps = {}
+    first_paints = {}
     rows = defaultdict(list)
     for line in log.splitlines():
-        if line.startswith('Preview work:'):
+        if line.startswith(('Preview work:', 'Preview first paint:')):
             work = WORK.fullmatch(line)
             assert work, f'malformed work row: {line}'
             index, *values = map(int, work.groups())
+            counters = dict(zip(METRICS, values))
+            if line.startswith('Preview first paint:'):
+                assert index not in first_paints, f'duplicate first-paint row for step {index}'
+                first_paints[index] = counters
+                continue
             assert index not in steps, f'duplicate work row for step {index}'
-            steps[index] = Step(dict(zip(METRICS, values)), rows)
+            steps[index] = Step(counters, rows, first_paints.pop(index, None))
             rows = defaultdict(list)
         else:
             for kind, prefix in PREFIXES.items():
@@ -123,7 +132,7 @@ def parse_log(log, indices):
                     assert match, f'malformed {kind} row: {line}'
                     rows[kind].append(tuple(map(int, match.groups())))
                     break
-    assert list(steps) == indices and not rows, f'missing or misplaced work rows: expected {indices}, got {list(steps)}'
+    assert list(steps) == indices and not rows and not first_paints, f'missing or misplaced work rows: expected {indices}, got {list(steps)}'
     return steps
 
 
@@ -152,7 +161,10 @@ def world(binary, directory, name, setting):
     books = directory / 'card/Newt/Books'
     books.mkdir(parents=True, exist_ok=True)
     (books / f'book-{name.lower()}.epub').write_bytes(page_turn_fixtures.build_book(name.lower()))
-    preview_driver.write_conf(directory, {'work.trace': '1'})
+    # Keep turn counters scoped to the press. WAIT_MINUTE steps give idle
+    # checkpoints and page production their own measurement windows.
+    preview_driver.write_conf(directory, {'work.trace': '1', 'script.next-press-ms': '1500',
+                                          'script.next-press-after': '3'})
 
 
 def contents(row, label):
@@ -178,10 +190,12 @@ def script(book, setting):
         keys += contents(3, 'boundary-setup')
         keys += [('boundary-back', LEFT), ('boundary-next', RIGHT)]
         keys += contents(1, 'contents-first') + contents(2, 'contents-second')
-    # Four settled presses take about 16 fake seconds. Force the 30-second
-    # checkpoint between groups so its card work belongs to a deliberate idle.
+    # Measure idle checkpoints between groups. A deep Contents move can
+    # also read the next segment, so leave its follow-up outside that sample.
     reading = [step for index, key in enumerate(keys)
-               for step in ([('checkpoint', WAIT_MINUTE), key] if index and index % 4 == 0 else [key])]
+               for step in ([('checkpoint', WAIT_MINUTE), key]
+                            if index and index % 4 == 0 and keys[index - 1][0] != 'contents-first'
+                            else [key])]
     # Leave a new page for each exit to save, after the last periodic checkpoint.
     return opening + reading + [('exit-turn', RIGHT), ('exit', BACK), ('reopen', BACK),
                                 ('sleep-turn', RIGHT), ('sleep', POWER)]
@@ -203,10 +217,17 @@ def same_chapter(before, after, delta):
 
 def sealed_journey(binary, directory, book, setting):
     plan = script(book, setting)
+    reopen = next(i for i, (label, _) in enumerate(plan, 1) if label == 'reopen')
+    # Give the reopened page time to verify and settle before the next turn.
+    preview_driver.write_conf(directory, {'script.next-press-default-at': str(reopen)})
     log = boot(binary, directory, [key for _, key in plan], reason='sleep')
     steps = parse_log(log, list(range(len(plan) + 1)))
     stored = saved_position(directory)
+    # Let wake settle at its usual pace but stop counting after the turn,
+    # before an idle checkpoint can enter its work counters.
+    preview_driver.write_conf(directory, {'script.final-settle-ms': '1500'})
     wake = parse_log(boot(binary, directory, [RIGHT], kind='deep-sleep'), [0, 1])
+    preview_driver.write_conf(directory, {'script.final-settle-ms': ''})
     measured = check_sealed(book, plan, steps, wake, stored)
     if setting == 'A':
         journey_controls(book, plan, log, steps, wake, stored)
@@ -329,6 +350,7 @@ def prefetch_control():
 
 
 def early_journey(binary, directory):
+    preview_driver.write_conf(directory, {'work.trace.first-paint': '1'})
     rapid = [DURING_PRODUCER, RIGHT] * 2
     interrupt_sleep = [DURING_PRODUCER, POWER]
     first = [CONFIRM, CONFIRM, *rapid, *interrupt_sleep]
@@ -354,7 +376,10 @@ def early_journey(binary, directory):
     expect_failure('expected an uncached page', check_early, failed, [0, 2, 4], page[1])
     print('Turns during caching: two misses after open and two after wake, '
           'with three interrupted chapter 0 fills per boot (including Power)')
-    return {label: [step.measures() for step in samples] for label, samples in {
+    # The producer may checkpoint before the next injected press. Use
+    # first-paint counts for turns, leaving the full producer event checks above.
+    return {label: [step.measures(through_first_paint=label.endswith('-turn')) for step in samples]
+            for label, samples in {
         'early-open': [steps[2]], 'early-open-turn': [steps[4], steps[6]],
         'early-wake': [wake[0]], 'early-wake-turn': [wake[2], wake[4]],
     }.items()}

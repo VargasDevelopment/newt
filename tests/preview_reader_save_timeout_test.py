@@ -181,7 +181,10 @@ def closed_sample_stays_in_reader(binary):
             preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))
             return run(binary, d, keys, faults, from_seed=False)
 
-        page = diag_of(play(turned))
+        # The probe can checkpoint, so give it a separate NVS and card.
+        probe = d / 'probe'
+        preview_driver.world(binary, probe, preview_driver.parse(['--library-fixture', 'empty']))
+        page = diag_of(run(binary, probe, turned, from_seed=False))
         assert page['reader_open'] == '1' and page['actual_character'] != '0', page
         want = [page['actual_spine'], page['actual_character']]
         closed = turned + (WAIT_MINUTE, RIGHT)

@@ -81,6 +81,12 @@ void preview_title_lookup(uint32_t begin) {
     if (begin) memcpy(before, work, sizeof before);
     else trace_card_work("title", before);
 }
+static void trace_work_through_paint(void) {
+    if (work[PANEL_REFRESH] == 1 && serial_log && preview_conf_is("work.trace.first-paint", "1"))
+        fprintf(serial_log, "Preview first paint: step=%zu opens=%u reads=%u writes=%u syncs=%u refreshes=%u\n",
+                script_next, work[CARD_OPEN], work[CARD_READ], work[CARD_WRITE], work[CARD_SYNC], work[PANEL_REFRESH]);
+}
+
 static void trace_work(void) {
     static const unsigned zero[WORK_OPERATIONS];
     if (serial_log && preview_conf_is("card.work", "1")) trace_card_work("step", zero);
@@ -169,6 +175,7 @@ static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
+static uint32_t final_press_paint_at;
 static void press_buttons(void);
 static void trace_card(const char *operation, const char *path);
 void preview_trace_panel(const char *operation);
@@ -178,6 +185,9 @@ void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
     ++work[PANEL_REFRESH];
+    trace_work_through_paint();
+    if (!final_press_paint_at && script_next && script_next == script_count)
+        final_press_paint_at = nb_millis();
     if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
     preview_trace_panel("refresh");
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
@@ -406,7 +416,29 @@ void nb_delay_ms(uint32_t ms) {
         press(button);
         return;
     }
-    if (settled < SETTLE_MS) return;
+    /* End at the requested time after the first paint from the final press.
+     * There is no firmware Back, Sleep, or restart on this path. */
+    if (final_press_paint_at && script_next == script_count) {
+        const long cut_ms = preview_conf_long("power-cut.after-paint-ms", -1);
+        if (cut_ms >= 0 && nb_millis() - final_press_paint_at >= (uint32_t)cut_ms) {
+            int valid;
+            const uint8_t *panel = preview_panel(&valid);
+            if (valid) write_file("panel.bin", panel, 99 * 528);
+            write_file("script.txt", "", 0);
+            write_file("exit.txt", "power-cut", sizeof("power-cut") - 1);
+            _Exit(76);
+        }
+        if (cut_ms >= 0) return;
+    }
+    uint32_t settle_ms = SETTLE_MS;
+    if (script_next == script_count) {
+        settle_ms = (uint32_t)preview_conf_long("script.final-settle-ms", SETTLE_MS);
+    } else if ((!script_next || script[script_next - 1] != WAIT_MINUTE)
+        && (long)script_next >= preview_conf_long("script.next-press-after", 0)
+        && (long)script_next != preview_conf_long("script.next-press-default-at", -1)) {
+        settle_ms = (uint32_t)preview_conf_long("script.next-press-ms", SETTLE_MS);
+    }
+    if (settled < settle_ms) return;
     if (script_next < script_count) {
         trace_work();
         step_at = nb_millis();

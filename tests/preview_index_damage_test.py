@@ -13,6 +13,8 @@ from preview_index_budget_test import (
 from preview_reader_cancel_test import ACTION_TOTAL, BUDGET_US, DOWN, GENERATION, HOME, LEFT, NO_SESSION, POWER, screen_of, selected_book
 
 OPEN = (BACK, 7)
+# Let the open settle, then deliver Contents before the turned page can save.
+BEFORE_IDLE_SAVE = {'script.next-press-ms': '1500', 'script.next-press-after': str(len(OPEN) + 1)}
 CONTENTS = OPEN + (RIGHT,) + TO_CONTENTS
 JUMP = CONTENTS + (RIGHT, CONFIRM)
 NEXT_EDGE = (BACK,) + (RIGHT,) * 6
@@ -133,7 +135,7 @@ def failed_reopen(binary, *, unplugged):
         directory = Path(tmp)
         index, expected = seed_styles(binary, directory, 12, extra_members=550)
         before, _ = traced(binary, directory, CONTENTS[:-1])
-        fault = damage(index, directory, CONTENTS, 0)
+        fault = {**damage(index, directory, CONTENTS, 0), **BEFORE_IDLE_SAVE}
         fault['card.remove.write' if unplugged else 'card.full'] = INDEX_PATH
         log, trace = traced(binary, directory, CONTENTS, **fault)
         assert diag_of(log)['reader_open'] == '0'
@@ -154,7 +156,8 @@ def unplugged_before_proof(binary):
         index, expected = seed_styles(binary, directory, 12, extra_members=550)
         saved, _ = traced(binary, directory, OPEN)
         log, trace = traced(binary, directory, CONTENTS, **{
-            'card.remove.read': index.name, 'card.remove.after_press': str(len(CONTENTS)),
+            # Pull the card before the turned page has quiet time to checkpoint.
+            **BEFORE_IDLE_SAVE, 'card.remove.read': index.name, 'card.remove.after_press': str(len(CONTENTS)),
         })
         assert f'removed {index_path(index, directory)}' in trace
         assert INDEX_OUTCOME.findall(log) == ['0']
@@ -194,11 +197,14 @@ def pending_selection(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-pending-selection-') as tmp:
         directory = Path(tmp)
         index, keys = pending_selection_seed(binary, directory)
-        before, _ = traced(binary, directory, keys[:-1])
+        # Observe the last menu frame before the idle checkpoint can publish
+        # the pending selection. The damage run uses the same timing.
+        pace = {'script.next-press-ms': '1500', 'script.final-settle-ms': '1500'}
+        before, _ = traced(binary, directory, keys[:-1], **pace)
         assert_open(before)
         assert selected_book(directory) != position(before)[0], 'selection was already committed'
-        log, _ = traced(binary, directory, keys,
-                        **damage(index, directory, keys, 0), **{'card.full': INDEX_PATH})
+        log, _ = traced(binary, directory, keys, **damage(index, directory, keys, 0),
+                        **pace, **{'card.full': INDEX_PATH})
         assert INDEX_OUTCOME.findall(log) == ['0', '3'], 'rebuild did not fail'
         clear_faults(directory)
         cold, _ = traced(binary, directory, (), from_seed=False)
@@ -210,7 +216,7 @@ def refused_selection_exits(binary, *, seed_binary=None):
     with tempfile.TemporaryDirectory(prefix='newt-index-selection-refused-') as tmp:
         directory = Path(tmp)
         index, keys = pending_selection_seed(seed_binary or binary, directory)
-        fault = {**damage(index, directory, keys, 0),
+        fault = {**damage(index, directory, keys, 0), 'script.next-press-ms': '1500',
                  'store.refuse': 'card-write:/newt-sd/Newt/State/',
                  'store.refuse.after': str(len(keys))}
         failed, _ = traced(binary, directory, keys, **fault)
@@ -265,7 +271,7 @@ def failed_progress_save(binary):
         index, _ = seed_styles(binary, directory, 12, extra_members=550)
         saved, _ = traced(binary, directory, OPEN)
         log, _ = traced(binary, directory, CONTENTS, **damage(index, directory, CONTENTS, 0),
-                        **{'store.refuse': 'card-write:/newt-sd/Newt/State/nb',
+                        **BEFORE_IDLE_SAVE, **{'store.refuse': 'card-write:/newt-sd/Newt/State/nb',
                            'store.refuse.after': str(len(CONTENTS))})
         assert_open(log)
         assert position(log) != position(saved)
