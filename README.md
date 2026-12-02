@@ -60,7 +60,7 @@ Reading never needs a network. Wi-Fi is used only for updates.
 
 ## Device support
 
-Newt runs on the Xteink X3.
+Newt runs only on the Xteink X3.
 
 ## Install
 
