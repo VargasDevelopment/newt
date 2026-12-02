@@ -292,9 +292,14 @@ impl ReaderSemanticMetadata {
         true
     }
     /// Only a confirmed miss or invalid record permits title-only publication.
-    pub fn inspect_title_record(s: &mut impl CacheStorage, d: &Digest) -> Result<(), RecordReadError> {
-        Self::projection_record(s, d, 0, 0, &mut [0; 256], &mut PositionProjection::default(),
-            false, POLICY_VERSION)
+    /// A readable record is current when it is complete or holds `title`.
+    pub fn inspect_title_record(s: &mut impl CacheStorage, d: &Digest, title: &Title) -> Result<bool, RecordReadError> {
+        let mut stored = [0; 256];
+        let mut position = PositionProjection::default();
+        Self::projection_record(s, d, 0, 0, &mut stored, &mut position, false, POLICY_VERSION)?;
+        // One digest has one spine count, so any complete record is this
+        // book's; a title-only record must hold the same title.
+        Ok(position.canonical_spines != 0 || stored == *title)
     }
 
     /// Home can display counts produced by an earlier policy as an estimate.

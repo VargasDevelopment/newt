@@ -72,8 +72,8 @@ impl Runtime {
 
     /// Frozen publishMetadata (#317): after a verified page, the card keeps
     /// this book's title for the next boot's Home. Once per session; a
-    /// valid record is kept. Like the other
-    /// optional records, it never makes the displayed cached page cold.
+    /// complete record or one with the same title is kept, and an unreadable
+    /// one is never rewritten. Like the other optional records, it never makes the displayed cached page cold.
     #[inline(never)]
     pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>) {
         use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
@@ -93,9 +93,9 @@ impl Runtime {
             // Home's lookup uses this storage type, so one copy of the record code serves both.
             let mut pages = ReaderPages(pages);
             if pages.0.access().pinned_page().is_some() { return false; }
-            let published = match ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest) {
-                Ok(()) => true,
-                Err(MissingOrInvalid) => ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None),
+            let published = match ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title) {
+                Ok(true) => true,
+                Ok(false) | Err(MissingOrInvalid) => ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None),
                 Err(Unreadable) => {
                     pages.0.access().release_for_admission();
                     return false;
