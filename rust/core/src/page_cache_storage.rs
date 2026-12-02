@@ -5,6 +5,10 @@ pub trait CacheStorage {
     fn exists(&mut self, name: &[u8]) -> bool { self.file_size(name) >= 0 }
     fn remove(&mut self, name: &[u8]) -> bool;
     fn file_size(&mut self, name: &[u8]) -> i64;
+    /// A store without a checked lookup cannot turn a failed size query into a miss.
+    fn record_size(&mut self, name: &[u8]) -> Result<u32, crate::durable::RecordReadError> {
+        u32::try_from(self.file_size(name)).map_err(|_| crate::durable::RecordReadError::Unreadable)
+    }
     fn read_at(&mut self, name: &[u8], offset: u32, dst: &mut [u8]) -> i32;
     fn begin_write(&mut self, name: &[u8]) -> bool;
     /// Exact payload size, when known before the first write. Stores may reserve it.

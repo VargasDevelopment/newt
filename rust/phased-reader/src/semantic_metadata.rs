@@ -4,6 +4,7 @@
 use crate::SemanticProjection;
 use newt_core::{
     book_semantic_index::{Digest, Index, MAX_SPINE_ITEMS, POLICY_VERSION},
+    durable::RecordReadError::{self, MissingOrInvalid, Unreadable},
     page_cache::CacheStorage,
     utf8,
 };
@@ -72,8 +73,9 @@ fn valid_title(title: &[u8]) -> bool {
 fn get32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
-fn read(s: &mut impl CacheStorage, key: &Key, offset: u32, out: &mut [u8]) -> bool {
-    s.read_at(&key[..122], offset, out) == out.len() as i32
+fn read(s: &mut impl CacheStorage, key: &Key, offset: u32, out: &mut [u8]) -> Result<(), RecordReadError> {
+    (s.read_at(&key[..122], offset, out) == out.len() as i32)
+        .then_some(()).ok_or(Unreadable)
 }
 fn binding(
     s: &mut impl CacheStorage,
@@ -82,23 +84,20 @@ fn binding(
     h: &mut Header,
     b: &mut [u8; 32],
     policy: u32,
-) -> bool {
-    if !read(s, k, 0, &mut b[..16]) || &b[..8] != b"NTSM0001" || get32(&b[8..]) != policy {
-        return false;
+) -> Result<(), RecordReadError> {
+    read(s, k, 0, &mut b[..16])?;
+    if &b[..8] != b"NTSM0001" || get32(&b[8..]) != policy {
+        return Err(MissingOrInvalid);
     }
     h.spines = get32(&b[12..]);
-    if !read(s, k, 16, b)
-        || b != d
-        || !read(s, k, 48, &mut b[..20])
-        || b[..20] != SDK
-        || !read(s, k, 68, &mut b[..4])
-        || b[2] != 0
-        || b[3] != 0
-    {
-        return false;
-    }
+    read(s, k, 16, b)?;
+    if b != d { return Err(MissingOrInvalid); }
+    read(s, k, 48, &mut b[..20])?;
+    if b[..20] != SDK { return Err(MissingOrInvalid); }
+    read(s, k, 68, &mut b[..4])?;
+    if b[2] != 0 || b[3] != 0 { return Err(MissingOrInvalid); }
     h.title_length = u32::from(b[0]) | (u32::from(b[1]) << 8);
-    true
+    Ok(())
 }
 #[inline(never)]
 fn begin(
@@ -111,33 +110,31 @@ fn begin(
     b: &mut [u8; 32],
     preserve: bool,
     policy: u32,
-) -> bool {
+) -> Result<(), RecordReadError> {
     make_key(d, k, policy);
-    let bytes = s.file_size(&k[..122]);
-    if bytes < i64::from(HEADER_BYTES)
-        || bytes > i64::from(HEADER_BYTES) + 4 * MAX_SPINE_ITEMS as i64
-        || !binding(s, d, k, h, b, policy)
-    {
-        return false;
+    let bytes = s.record_size(&k[..122])?;
+    if bytes < HEADER_BYTES || bytes > HEADER_BYTES + 4 * MAX_SPINE_ITEMS as u32 {
+        return Err(MissingOrInvalid);
     }
+    binding(s, d, k, h, b, policy)?;
     if h.spines > MAX_SPINE_ITEMS as u32
         || (h.spines != 0 && canonical != 0 && h.spines != canonical)
-        || bytes != i64::from(HEADER_BYTES) + 4 * i64::from(h.spines)
+        || bytes != HEADER_BYTES + 4 * h.spines
         || h.title_length >= 256
     {
-        return false;
+        return Err(MissingOrInvalid);
     }
     if preserve {
         for offset in (0..256).step_by(32) {
-            if !read(s, k, 72 + offset as u32, b) || b[..] != t[offset..offset + 32] {
-                return false;
-            }
+            read(s, k, 72 + offset as u32, b)?;
+            if b[..] != t[offset..offset + 32] { return Err(MissingOrInvalid); }
         }
-    } else if !read(s, k, 72, t) {
-        return false;
+    } else {
+        read(s, k, 72, t)?;
     }
-    valid_title(&t[..h.title_length as usize])
-        && t[h.title_length as usize..].iter().all(|v| *v == 0)
+    (valid_title(&t[..h.title_length as usize])
+        && t[h.title_length as usize..].iter().all(|v| *v == 0))
+        .then_some(()).ok_or(MissingOrInvalid)
 }
 fn count(
     s: &mut impl CacheStorage,
@@ -145,25 +142,21 @@ fn count(
     spine: u32,
     spines: u32,
     b: &mut [u8; 32],
-) -> Option<u32> {
-    if spine >= spines {
-        return None;
-    }
+) -> Result<u32, RecordReadError> {
     if spine % 8 == 0 {
         let take = 8.min(spines - spine) as usize * 4;
-        if !read(s, k, HEADER_BYTES + 4 * spine, &mut b[..take]) {
-            return None;
-        }
+        read(s, k, HEADER_BYTES + 4 * spine, &mut b[..take])?;
     }
-    Some(get32(&b[(spine % 8) as usize * 4..]))
+    Ok(get32(&b[(spine % 8) as usize * 4..]))
 }
-fn finish(s: &mut impl CacheStorage, d: &Digest, k: &Key, h: &Header, b: &mut [u8; 32], policy: u32) -> bool {
+fn finish(s: &mut impl CacheStorage, d: &Digest, k: &Key, h: &Header, b: &mut [u8; 32], policy: u32) -> Result<(), RecordReadError> {
     let mut checked = Header::default();
-    if !binding(s, d, k, &mut checked, b, policy)
+    if binding(s, d, k, &mut checked, b, policy).is_err()
         || checked.spines != h.spines
         || checked.title_length != h.title_length
     {
-        return false;
+        // A binding that changed during inspection is no longer a checked record.
+        return Err(Unreadable);
     }
     read(s, k, 0, &mut [])
 }
@@ -253,7 +246,7 @@ impl ReaderSemanticMetadata {
         let mut key = [0; 123];
         let mut h = Header::default();
         let mut b = [0; 32];
-        let mut good = begin(s, d, canonical, t, &mut key, &mut h, &mut b, false, POLICY_VERSION);
+        let mut good = begin(s, d, canonical, t, &mut key, &mut h, &mut b, false, POLICY_VERSION).is_ok();
         if good && h.spines != 0 {
             good = index.bind(d, POLICY_VERSION, h.spines);
         }
@@ -262,11 +255,11 @@ impl ReaderSemanticMetadata {
                 break;
             }
             good = count(s, &key, spine, h.spines, &mut b)
-                .is_some_and(|chars| index.record(d, POLICY_VERSION, spine, chars));
+                .is_ok_and(|chars| index.record(d, POLICY_VERSION, spine, chars));
         }
         good = good
             && (h.spines == 0 || index.complete(d, POLICY_VERSION))
-            && finish(s, d, &key, &h, &mut b, POLICY_VERSION);
+            && finish(s, d, &key, &h, &mut b, POLICY_VERSION).is_ok();
         if !good {
             invalidate(t, index);
         }
@@ -284,7 +277,7 @@ impl ReaderSemanticMetadata {
         t.fill(0);
         *p = unknown();
         let mut position = PositionProjection::default();
-        if !Self::projection_record(s, d, canonical, selected, t, &mut position, false, POLICY_VERSION) {
+        if Self::projection_record(s, d, canonical, selected, t, &mut position, false, POLICY_VERSION).is_err() {
             t.fill(0);
             return false;
         }
@@ -298,17 +291,15 @@ impl ReaderSemanticMetadata {
         }
         true
     }
-    /// Position-only output has no digest or selected-spine authority fields.
-    #[inline(never)]
-    pub fn load_position(
-        s: &mut impl CacheStorage,
-        d: &Digest,
-        canonical: u32,
-        selected: u32,
-        t: &mut Title,
-        p: &mut PositionProjection,
-    ) -> bool {
-        Self::load_display_position(s, d, canonical, selected, t, p, POLICY_VERSION)
+    /// Only a confirmed miss or invalid record permits title-only publication.
+    /// A readable record is current when it is complete or holds `title`.
+    pub fn inspect_title_record(s: &mut impl CacheStorage, d: &Digest, title: &Title) -> Result<bool, RecordReadError> {
+        let mut stored = [0; 256];
+        let mut position = PositionProjection::default();
+        Self::projection_record(s, d, 0, 0, &mut stored, &mut position, false, POLICY_VERSION)?;
+        // One digest has one spine count, so any complete record is this
+        // book's; a title-only record must hold the same title.
+        Ok(position.canonical_spines != 0 || stored == *title)
     }
 
     /// Home can display counts produced by an earlier policy as an estimate.
@@ -323,7 +314,7 @@ impl ReaderSemanticMetadata {
     ) -> bool {
         let had_title = t[0] != 0;
         *p = PositionProjection::default();
-        if !Self::projection_record(s, d, canonical, selected, t, p, had_title, policy) {
+        if Self::projection_record(s, d, canonical, selected, t, p, had_title, policy).is_err() {
             if !had_title {
                 t.fill(0);
             }
@@ -341,20 +332,17 @@ impl ReaderSemanticMetadata {
         p: &mut PositionProjection,
         preserve: bool,
         policy: u32,
-    ) -> bool {
+    ) -> Result<(), RecordReadError> {
         let mut key = [0; 123];
         let mut h = Header::default();
         let mut b = [0; 32];
-        if !begin(s, d, canonical, t, &mut key, &mut h, &mut b, preserve, policy)
-            || (h.spines != 0 && selected >= h.spines)
-        {
-            return false;
+        begin(s, d, canonical, t, &mut key, &mut h, &mut b, preserve, policy)?;
+        if h.spines != 0 && selected >= h.spines {
+            return Err(MissingOrInvalid);
         }
         p.canonical_spines = h.spines;
         for spine in 0..h.spines {
-            let Some(chars) = count(s, &key, spine, h.spines, &mut b) else {
-                return false;
-            };
+            let chars = count(s, &key, spine, h.spines, &mut b)?;
             if spine < selected {
                 p.prefix += u64::from(chars);
             }

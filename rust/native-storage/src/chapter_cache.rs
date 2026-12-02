@@ -840,6 +840,18 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         self.state.read_active = true;
         i64::from(self.state.payload)
     }
+    fn record_size(&mut self, name: &[u8]) -> Result<u32, newt_core::durable::RecordReadError> {
+        use newt_core::durable::RecordReadError;
+        let mut uncertain = false;
+        let size = self.identity_file_size(name, &mut uncertain);
+        u32::try_from(size).map_err(|_| {
+            if uncertain || !self.file.released_cleanly(self.file.generation()) {
+                RecordReadError::Unreadable
+            } else {
+                RecordReadError::MissingOrInvalid
+            }
+        })
+    }
     fn read_at(&mut self, name: &[u8], offset: u32, dst: &mut [u8]) -> i32 {
         if !self.file.port.route.cache_read_live() {
             return -1;

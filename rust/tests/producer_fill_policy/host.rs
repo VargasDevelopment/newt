@@ -29,6 +29,7 @@ use core::ffi::CStr;
 use home_startup::CardPort;
 use newt_core::{
     cache_names::{namespace::PAGE_ENTRY_GRANT, segment::{ChapterSegment, PAGES}},
+    durable::RecordReadError,
     preferences::Orientation,
     producer_policy::Stop,
     producer_visit::{Admission, Position, ProducerVisit},
@@ -145,7 +146,9 @@ impl<R: RevisionStorage> RevisionStorage for StaleOnFinish<'_, R> {
     }
     fn begin_deferred_path_checks(&mut self) { self.inner.begin_deferred_path_checks(); }
     fn finish_deferred_path_checks(&mut self) -> bool { self.inner.finish_deferred_path_checks() }
-    fn load(&mut self, bytes: &mut u32) -> bool { self.inner.load(bytes) }
+    fn load_record(&mut self) -> core::result::Result<u32, RecordReadError> {
+        self.inner.load_record()
+    }
     fn begin(&mut self, bytes: u32) -> bool { self.inner.begin(bytes) }
     fn read(&mut self, offset: u32, output: &mut [u8]) -> bool { self.inner.read(offset, output) }
     fn write(&mut self, offset: u32, input: &[u8]) -> bool { self.inner.write(offset, input) }

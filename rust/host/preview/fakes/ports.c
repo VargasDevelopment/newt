@@ -763,6 +763,10 @@ int preview_io_fault(const char *operation, int32_t fd) {
         if (preview_conf_long("card.edit.after_press", 0) > 0) edit_file(descriptors[fd]);
         const int had_stall = card_slow_used;
         card_back(operation, fd, descriptors[fd]);
+        if (!had_stall && card_slow_used && preview_conf_is("card.slow.eio", "1")) {
+            trace_card("read-eio", descriptors[fd]);
+            return 1;
+        }
         if (!had_stall && card_slow_used && preview_conf_is("card.slow.short", "1")) {
             trace_card("read-short", descriptors[fd]);
             return 3;

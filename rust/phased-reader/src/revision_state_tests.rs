@@ -38,7 +38,7 @@ impl<'a> Store<'a> {
     }
 }
 impl RevisionStorage for Store<'_> {
-    fn load(&mut self, bytes: &mut u32) -> bool { tick(&self.calls.io); *bytes = 160; true }
+    fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> { tick(&self.calls.io); Ok(160) }
     fn begin(&mut self, bytes: u32) -> bool {
         tick(&self.calls.io); self.generation += 1; bytes == 160
     }

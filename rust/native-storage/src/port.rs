@@ -334,6 +334,16 @@ impl<S: Native> Operation<'_, '_, S> {
         }
         true
     }
+    pub fn open_record(&mut self, maximum: u32) -> core::result::Result<u32, newt_core::durable::RecordReadError> {
+        use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
+        if self.open_read(maximum) {
+            Ok(self.bytes())
+        } else if self.released_cleanly(self.generation()) && (self.absent() || self.invalid()) {
+            Err(MissingOrInvalid)
+        } else {
+            Err(Unreadable)
+        }
+    }
     fn make_directory(&mut self) -> bool {
         let Some((parents, _)) = self.port.state.path.rsplit_once('/') else {
             return false;

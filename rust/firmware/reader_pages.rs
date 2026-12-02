@@ -19,6 +19,9 @@ impl<N: Native> CacheStorage for ReaderPages<'_, N> {
     fn file_size(&mut self, name: &[u8]) -> i64 {
         self.0.access().file_size(name)
     }
+    fn record_size(&mut self, name: &[u8]) -> Result<u32, newt_core::durable::RecordReadError> {
+        self.0.access().record_size(name)
+    }
     fn read_at(&mut self, name: &[u8], offset: u32, dst: &mut [u8]) -> i32 {
         self.0.access().read_at(name, offset, dst)
     }

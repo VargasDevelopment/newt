@@ -72,11 +72,12 @@ impl Runtime {
 
     /// Frozen publishMetadata (#317): after a verified page, the card keeps
     /// this book's title for the next boot's Home. Once per session; a
-    /// complete record or the same title is never rewritten. Like the other
-    /// optional records, it never makes the displayed cached page cold.
+    /// complete record or one with the same title is kept, and an unreadable
+    /// one is never rewritten. Like the other optional records, it never makes the displayed cached page cold.
     #[inline(never)]
     pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>) {
-        use newt_phased_reader::semantic_metadata::{PositionProjection, ReaderSemanticMetadata};
+        use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
+        use newt_phased_reader::semantic_metadata::ReaderSemanticMetadata;
         if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
         let Self { selection, session, projection, .. } = self;
         let Some(title) = projection.title_to_publish() else { return; };
@@ -92,14 +93,14 @@ impl Runtime {
             // Home's lookup uses this storage type, so one copy of the record code serves both.
             let mut pages = ReaderPages(pages);
             if pages.0.access().pinned_page().is_some() { return false; }
-            let mut stored = [0; 256];
-            let mut position = PositionProjection::default();
-            // One digest has one spine count, so any complete record is this
-            // book's; a title-only record ignores the count.
-            let current = ReaderSemanticMetadata::load_position(&mut pages, &digest, 0, 0,
-                &mut stored, &mut position) && (position.canonical_spines != 0 || stored == *title);
-            let published = current
-                || ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None);
+            let published = match ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title) {
+                Ok(true) => true,
+                Ok(false) | Err(MissingOrInvalid) => ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None),
+                Err(Unreadable) => {
+                    pages.0.access().release_for_admission();
+                    return false;
+                }
+            };
             pages.0.access().close();
             published
         }).unwrap_or(false);

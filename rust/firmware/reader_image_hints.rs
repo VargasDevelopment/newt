@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The existing source-hints record; stat equality never grants full-D authority.
+use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
 use newt_native_storage::{Kind, Native, Route, ReaderSourceHints, ReaderSourceHintsState,
     SourceChangeHints};
 pub(super) fn current(native: &mut impl Native, path: &str) -> SourceChangeHints {
@@ -14,9 +15,8 @@ pub(super) fn matching(native: &mut impl Native, route: &Route<'_>, digest: &[u8
 ) -> bool {
     if !current.valid() { return false; }
     let mut state = ReaderSourceHintsState::new(native, route);
-    let mut previous = SourceChangeHints::default();
     let matched = match ReaderSourceHints::lend(&mut state, native, route) {
-        Ok(mut record) => record.load(digest, &mut previous) && previous == current,
+        Ok(mut record) => record.inspect(digest) == Ok(current),
         Err(_) => false,
     };
     let closed = state.close(native, route);
@@ -28,8 +28,11 @@ pub(super) fn record(native: &mut impl Native, route: &Route<'_>, digest: &[u8; 
     if !current.valid() { return; }
     let mut state = ReaderSourceHintsState::new(native, route);
     if let Ok(mut record) = ReaderSourceHints::lend(&mut state, native, route) {
-        let mut previous = SourceChangeHints::default();
-        if !record.load(digest, &mut previous) || previous != current { record.save(digest, current); }
+        match record.inspect(digest) {
+            Ok(previous) if previous == current => {}
+            Err(Unreadable) => {}
+            Ok(_) | Err(MissingOrInvalid) => { record.save(digest, current); }
+        }
     }
     let _ = state.close(native, route);
 }
@@ -50,12 +53,11 @@ pub(super) fn receipt_present_on(io: &newt_native_io::UiIo, key: &str) -> bool {
         let route = route.lend(&super::boot::NoCancel, super::millis);
             let mut native = io.port();
             let mut state = crate::sd_revision::SdRevisionState::new(&mut native, &route);
-            let mut bytes = 0;
             let found = match crate::sd_revision::SdRevisionStorage::lend(&mut state, &mut native, &route) {
-                Ok(mut storage) => newt_phased_reader::imported_revision::RevisionStorage::load(&mut storage, &mut bytes),
+                Ok(mut storage) => newt_phased_reader::imported_revision::RevisionStorage::load_record(&mut storage).is_ok(),
                 Err(_) => false,
             };
             let closed = state.close(&mut native, &route);
-            found && bytes != 0 && closed.is_ok_and(|outcome| outcome.clean)
+            found && closed.is_ok_and(|outcome| outcome.clean)
 
 }

@@ -1,4 +1,5 @@
 //! MIT. SD-backed `RevisionStorage` without a second file owner.
+use newt_core::durable::RecordReadError::{self, MissingOrInvalid, Unreadable};
 use newt_native_storage::{FilePort, Native, Route, FilePortState, LoanError, CloseOutcome};
 use newt_phased_reader::imported_revision::{MAX_RECEIPT_BYTES, RevisionStorage};
 
@@ -60,21 +61,18 @@ impl<N: Native> RevisionStorage for SdRevisionStorage<'_, N> {
         SdRevisionStorage::finish_deferred_path_checks(self)
     }
 
-    fn load(&mut self, bytes: &mut u32) -> bool {
-        *bytes = 0;
+    fn load_record(&mut self) -> Result<u32, RecordReadError> {
         let mut file = self.file.operation();
         let lease = file.release();
-        if file.generation() != lease {
-            return false;
+        if !file.released_cleanly(lease) || !self.named {
+            return Err(Unreadable);
         }
-        if !self.named || !file.open_read(MAX_RECEIPT_BYTES) || file.bytes() == 0 {
-            if file.generation() == lease {
-                file.fail();
-            }
-            return false;
+        let bytes = file.open_record(MAX_RECEIPT_BYTES)?;
+        if bytes == 0 {
+            let lease = file.release();
+            return if file.released_cleanly(lease) { Err(MissingOrInvalid) } else { Err(Unreadable) };
         }
-        *bytes = file.bytes();
-        true
+        Ok(bytes)
     }
     fn begin(&mut self, bytes: u32) -> bool {
         let mut file = self.file.operation();
