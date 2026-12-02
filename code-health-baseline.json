@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4073904,
+      "flash_bytes": 3667200,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "ca8a53d3b4ef13c5d63a243903f62c240efbf4ee",
-      "before": 4073600,
-      "after": 4073904,
-      "reason": "The resume-picture key adds the font selection and a build-time digest of the atlas. Version 3 makes earlier firmware skip pictures from an unfamiliar font. The clean regional DEV USB build uses 4,073,904 B of flash, 304 B above the v0.9.0 ceiling. Static RAM is 124,096 B, Wi-Fi lent RAM is 22,528 B and RTC is 300 B. All 330 measured static stack frames are unchanged, including the 512 B selected-open frame.",
+      "source_revision": "8b0fe216586dc2406f32a173a89b5ab9a315a254",
+      "before": 4073904,
+      "after": 3667200,
+      "reason": "The trimmed, tightly packed 1-bit reading atlas lowers the regional DEV USB image from the 4,073,904 B ceiling at 9d0f323 to 3,667,200 B (406,704 B saved). The clean build measured 124,096 B resident SRAM, 22,528 B lent Wi-Fi SRAM and 300 B RTC. All 330 selected static stack measurements match the prior implementation build, including the 512 B selected-open frame.",
       "reviewer": "Claude Opus cross-family review (2026-12-02)"
     },
     "ram_bytes": {
