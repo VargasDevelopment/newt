@@ -41,7 +41,6 @@ import shlex
 import socket
 import subprocess
 import sys
-import time
 
 from bench_candidate import VARIANT, json_bytes, require, sha
 from daily_firmware import BUILD_DIRECTORY, IDENTITY_RECEIPT
@@ -180,8 +179,13 @@ class GitHub:
         return self.run(['gh', 'api', f'repos/{self.repository}/releases/assets/{asset_id}',
                          '-H', 'Accept: application/octet-stream'])
 
-    def create_draft(self, command):
-        self.run(command)
+    def create_draft(self, command, tag):
+        """Read the new release directly using the URL gh returns, even before it is listed."""
+        url = self.run(command).decode().strip()
+        prefix = f'https://github.com/{self.repository}/releases/tag/'
+        match = re.fullmatch(re.escape(prefix) + rf'({re.escape(tag)}|untagged-[0-9a-f]+)', url)
+        require(match is not None, f'{self.repository} returned an unexpected draft URL for {tag}: {url!r}')
+        return self.api(f'repos/{self.repository}/releases/tags/{match[1]}')
 
     def publish(self, release_id, latest=True):
         self.run(publish_command(self.repository, release_id, latest))
@@ -910,18 +914,9 @@ def publish(release, out, github, git=None):
         for name, text in (('NOTICES.txt', release.notices), ('notes.md', release.notes)):
             with (out / name).open('x', encoding='utf-8') as file:
                 file.write(text)
-    if draft is None:
-        github.create_draft(release.command(out))
-        draft = github.release_for(release.tag)
-        # A newly created draft can lag in GitHub's listing. Retry absence only;
-        # API errors and a visible but mismatched release still stop publication.
-        for delay in (1, 2, 4):
-            if draft is not None:
-                break
-            time.sleep(delay)
-            draft = github.release_for(release.tag)
-        require(draft is not None and draft.get('draft') is True,
-                f'{release.repository} shows no draft for {release.tag} after creating it')
+        draft = github.create_draft(release.command(out), release.tag)
+        require(draft.get('draft') is True and draft.get('tag_name') == release.tag,
+                f'{release.repository} did not return the draft for {release.tag}')
         mismatch = draft_mismatch(github, draft, release)
         require(not mismatch, draft_refusals(release, mismatch)[0])
     # The one irreversible step for a nightly: GitHub publishes the draft at this pushed tag.
