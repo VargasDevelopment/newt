@@ -153,7 +153,7 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
           h('p', { class: 'outcome' }, UNCHANGED),
           again,
           // Newt's Update and Restart into are unproven on this layout (installer/README.md, "Known tables").
-          h('p', { class: 'quiet' }, 'Installing from the card is untested on this layout: nobody has tried it yet.'),
+          h('p', { class: 'quiet' }, 'Installing from the card is untested on this layout.'),
           cardPath(true),
         );
       if (problem.reason === 'changing')
