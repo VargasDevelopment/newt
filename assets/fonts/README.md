@@ -155,6 +155,7 @@ builds the daily image with the `experimental-reader-font` feature, which
 makes that image boot on `<id>`. Publication checks reject it. It goes away
 when readers can choose a font.
 
+## Generic per-block source rule
 
 Lexend comes first, then the matching Noto Sans style. The symbol sources are
 upright Regular in all four faces, in this fixed order per Unicode block:

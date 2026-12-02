@@ -7,7 +7,7 @@ license = "MIT AND OFL-1.1"
 publish = false
 
 [features]
-# TEMPORARY owner evaluation: start on NEWT_EXPERIMENTAL_READER_FONT (see src/faces.rs).
+# TEMPORARY owner evaluation: start on NEWT_EXPERIMENTAL_READER_FONT (see src/curated.rs and tools/experimental-font-build.py).
 experimental-reader-font = []
 
 [dependencies]
