@@ -94,9 +94,10 @@ impl Runtime {
         let power = Cell::new((info.charging_known && info.charging)
             || (info.battery_known && info.battery_percent >= 20));
         let battery = Cell::new(ui.last_battery_read);
-        let interval = match step {
-            Some(BookStep::Idle { interval, .. }) => interval,
-            _ => PERIODIC_CHECKPOINT_MS,
+        let interval = if matches!(step, Some(BookStep::Idle { .. })) {
+            self.checkpoint_interval(clock.millis())
+        } else {
+            PERIODIC_CHECKPOINT_MS
         };
         let progress = &self.last_progress;
         let checkpoint_due = Cell::new(progress.get().wrapping_add(interval));

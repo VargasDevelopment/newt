@@ -256,12 +256,15 @@ impl Runtime {
         { 0 }
     }
     fn reading(&self) -> Option<ReadingView<'_>> { self.memory.reading(self.standalone_status) }
+    // Read the tracker directly: reading() also builds a page view.
     fn checkpoint_interval(&self, now: u32) -> u32 {
-        if self.reading().is_some_and(|view| view.tracker.snapshot(now).locator != self.saved.locator) {
-            POSITION_CHECKPOINT_MS
-        } else {
-            PERIODIC_CHECKPOINT_MS
-        }
+        let live = match &self.memory {
+            ReaderBacking::External(memory) => memory.view().owner.tracker.snapshot(now).locator,
+            #[cfg(feature = "embedded-sample")]
+            ReaderBacking::Sample(memory) => memory.view().tracker.snapshot(now).locator,
+            _ => return PERIODIC_CHECKPOINT_MS,
+        };
+        if live != self.saved.locator { POSITION_CHECKPOINT_MS } else { PERIODIC_CHECKPOINT_MS }
     }
     // Read the owner state directly: reading() also builds a page view.
     fn opened(&self) -> bool {

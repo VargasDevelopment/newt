@@ -234,8 +234,7 @@ impl Runtime {
         #[cfg(feature = "dev-usb")]
         if home.bus.log.available() > 0 || !ui.bridge.background_work_ready() { return false; }
         let checkpoint_at = self.last_progress.get();
-        let interval = self.checkpoint_interval(now);
-        let due = now.wrapping_sub(checkpoint_at) >= interval;
+        let due = now.wrapping_sub(checkpoint_at) >= self.checkpoint_interval(now);
         #[cfg(feature = "embedded-sample")]
         if self.memory.has_sample() {
             if !due { return false; }
@@ -274,7 +273,7 @@ impl Runtime {
         let before = (self.book().map(|book| book.ui),
             ui.info.storage(), ui.info.page_save_unconfirmed(), ui.info.battery_known, ui.info.battery_percent);
         match self.operate_image(home, ui, logical, events, None,
-            Some(BookStep::Idle { checkpoint: due, admitted, interval }), false, None, None) {
+            Some(BookStep::Idle { checkpoint: due, admitted }), false, None, None) {
             Ok(exit) => {
                 if let Some(at) = exit.idle_quiet_from { self.idle.note_input(at); }
                 self.observe_operation(&exit);
