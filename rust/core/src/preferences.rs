@@ -66,8 +66,8 @@ impl Orientation {
     /// on any device, ending with the device's note when it gives one:
     /// "Wide pages, buttons right."
     pub fn pages_line(self) -> &'static str {
-        let (bytes, used) = &PAGES_LINES[self as usize];
-        core::str::from_utf8(&bytes[..*used]).unwrap_or("")
+        let (start, end) = (PAGES_BOUNDS[self as usize], PAGES_BOUNDS[self as usize + 1]);
+        PAGES_TEXT.get(start..end).and_then(|bytes| core::str::from_utf8(bytes).ok()).unwrap_or("")
     }
 
     const fn pages(self) -> &'static str {
@@ -82,28 +82,50 @@ impl Orientation {
 // when the crate compiles.
 const ORIENTATION_IDS: [&str; Orientation::ALL.len()] = ORIENTATION.ids().by_stored();
 const ORIENTATION_LABELS: [&str; Orientation::ALL.len()] = ORIENTATION.labels().by_stored();
-// A pages line longer than this fails the build.
-const PAGES_LINE_MAX: usize = 48;
-static PAGES_LINES: [([u8; PAGES_LINE_MAX], usize); Orientation::ALL.len()] = {
-    let mut by_stored = [([0; PAGES_LINE_MAX], 0); Orientation::ALL.len()];
+// Every pages line, packed end to end so flash holds only their text.
+static PAGES_TEXT: [u8; pages_end(Orientation::ALL.len())] = {
+    let mut text = [0; pages_end(Orientation::ALL.len())];
     let mut index = 0;
     while index < Orientation::ALL.len() {
+        let mut used = pages_end(index);
         let orientation = Orientation::ALL[index];
-        let (bytes, mut used) = by_stored[orientation as usize];
-        let mut bytes = bytes;
-        used = append(&mut bytes, used, orientation.pages());
+        used = append(&mut text, used, orientation.pages());
         if let Some(note) = device_note(orientation) {
-            used = append(&mut bytes, used, ", ");
-            used = append(&mut bytes, used, note);
+            used = append(&mut text, used, ", ");
+            used = append(&mut text, used, note);
         }
-        used = append(&mut bytes, used, ".");
-        by_stored[orientation as usize] = (bytes, used);
+        append(&mut text, used, ".");
         index += 1;
     }
-    by_stored
+    text
+};
+// Where each orientation's pages line starts in PAGES_TEXT, then where the last ends.
+static PAGES_BOUNDS: [usize; Orientation::ALL.len() + 1] = {
+    let mut bounds = [0; Orientation::ALL.len() + 1];
+    let mut index = 0;
+    while index < bounds.len() {
+        bounds[index] = pages_end(index);
+        index += 1;
+    }
+    bounds
 };
 
-const fn append(out: &mut [u8; PAGES_LINE_MAX], used: usize, text: &str) -> usize {
+/// The total length of the first `count` orientations' pages lines.
+const fn pages_end(count: usize) -> usize {
+    let mut total = 0;
+    let mut index = 0;
+    while index < count {
+        let orientation = Orientation::ALL[index];
+        total += orientation.pages().len() + ".".len();
+        if let Some(note) = device_note(orientation) {
+            total += ", ".len() + note.len();
+        }
+        index += 1;
+    }
+    total
+}
+
+const fn append(out: &mut [u8], used: usize, text: &str) -> usize {
     let text = text.as_bytes();
     let mut index = 0;
     while index < text.len() {
