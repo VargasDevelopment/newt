@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bound card work as the real firmware's SD library and its records grow."""
 from collections import Counter
+import os
 from pathlib import Path
 import re
 import shutil
@@ -18,33 +19,24 @@ SIZES = (0, 1, 25, 100, 129)  # 1 is the first usable open; 129 exceeds the Libr
 BOOKS = 'card/Newt/Books'
 IMPORTED = '/Newt/Cache/Imported/'
 PROBE = '000.epub'
+BOOK_MTIME = 1780315200  # 2026-06-01 12:00 UTC
 WORK = re.compile(r'^Preview card: phase=(step|title) step=(\d+) reads=(\d+) opens=(\d+) lists=(\d+) entries=(\d+)$', re.M)
 CENSUS = ('Cache/Imported/', 'Cache/Meta/', 'Covers/', 'State/nb', 'Stats/sb',
           'Stats/sd', 'Stats/se', 'Stats/sm', 'Stats/ci', 'Cache/Pages/', 'Cache/Index/')
 CASE_NAMES = ('intact', 'renamed', 'deleted', 'emptied', 'emptied and one restored', 'strays', 'cut')
 
-# Calibration on a41e28fb. From N=1 through N=129, settled Home took
-# 67–73 reads. The lookup took 11 reads on a hit and zero on a miss.
-# The largest upward step in open was 4 reads across 29 books (rename).
-# Allow a few extra reads even over the shortest interval (24 books), and
-# more leeway for open, which includes cache and Stats work. Each allowance
-# stays below the cost of one new read per book. N=0 measures an empty card;
-# the first current book adds a fixed boot path. After deletion, title/open
-# first have a comparable book at N=25.
-READS_PER_BOOK = {'boot': 0.25, 'title': 0.125, 'open': 0.5}
-
-# Boot and title visited zero directory entries at every comparable size.
-# Use the corresponding read margins: a few incidental entries are fine,
-# but an extra pass that visits one entry per book must fail.
-ENTRIES_PER_BOOK = {'boot': READS_PER_BOOK['boot'], 'title': READS_PER_BOOK['title']}
-
-# Intact Library reads are 4, 57, 269, 269 at N=1, 25, 100, 129. Gate the
-# observed plateau (100 to 129) with the boot margin; the earlier rungs
-# already grow and cannot pass that limit. Rename at the catalog cap grows
-# from 319 to 701 reads, so leave that path report-only. Library entries
-# also grow (intact 8 to 136), and open entries after a cut grow from 11 to
-# 885, so neither phase has a directory-entry limit.
-INTACT_LIBRARY_SIZES = (100, 129)
+# One eighth permits three incidental operations over the shortest interval
+# (24 books). Reads on boot and open get six: the largest upward step was
+# four reads in 29 books, on opening the renamed book.
+FLAT_MARGIN = 0.125
+READ_MARGIN = 0.25
+COVER_CENSUS_ON_BOOT = {'renamed', 'deleted', 'emptied'}
+# Library must visit each live book and each stray. Empty and one-restored
+# cards have fixed listings. Reads settle once the list is populated.
+LIBRARY_ENTRIES_PER_BOOK = {
+    'intact': 1, 'deleted': 1, 'emptied': 0, 'emptied and one restored': 0,
+    'strays': 2, 'cut': 1,
+}
 
 
 class CardWork(NamedTuple):
@@ -55,9 +47,15 @@ class CardWork(NamedTuple):
 
 
 TITLE_LOOKUP = 'let inspected = ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title);'
-# One unnecessary file read per receipt, from inside the measured lookup.
+# Two unnecessary directory passes through independent native read paths,
+# plus one file read per receipt, from inside the measured lookup.
 SCAN = '''{
+                    use newt_native_io::cover::observer::Listing;
                     use newt_native_storage::{Directory, Native, Open};
+                    if let Ok(mut dir) = Listing::open(scope.io, c"/newt-sd/Newt/Cache/Imported") {
+                        while let Ok(Some(_)) = dir.next() {}
+                        let _ = dir.close();
+                    }
                     let mut native = scope.io.port();
                     if let Ok(mut dir) = native.open_dir("/newt-sd/Newt/Cache/Imported") {
                         let mut name = [0u8; 256];
@@ -89,21 +87,36 @@ def instrumented_preview(extra_work=''):
                 ''' + extra_work + '''
                 ''' + TITLE_LOOKUP + '''
                 unsafe { preview_title_lookup(0); }'''
-    return rust_preview.control([('reader_image_metadata.rs', TITLE_LOOKUP, observed)], optimize=False)
+    return rust_preview.control([('reader_image_metadata.rs', TITLE_LOOKUP, observed)],
+                                optimize=False, count_directory_entries=True)
 
 
 def book_bytes(number):
     title = f'Generated book {number:03d}'
     chapter = page_turn_fixtures._chapter_xhtml(title, 0, 8, seed=number)
-    return page_turn_fixtures._build_epub(str(number), title, [('chapter.xhtml', title, chapter)])
+    epub = page_turn_fixtures._build_epub(str(number), title, [('chapter.xhtml', title, chapter)])
+    # Pad with a valid ZIP comment so the catalog never compares equal sizes.
+    assert epub[-22:-18] == b'PK\x05\x06' and epub[-2:] == b'\0\0'
+    padding = 2048 + number - len(epub)
+    assert padding >= 0
+    return epub[:-2] + padding.to_bytes(2, 'little') + b' ' * padding
 
 
-def cold_run(binary, directory, keys):
+def write_book(path, number):
+    path.write_bytes(book_bytes(number))
+    os.utime(path, (BOOK_MTIME, BOOK_MTIME))
+
+
+def prepare_cold_boot(directory):
     # power-on starts a new process and ignores the RTC fixture. Give each
     # boot a fixed date so seeding reads contributes to the same Stats day.
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
     (directory / 'clock.bin').write_bytes(preview_driver.clock_registers(2026, 6, 1, 12, 0))
+
+
+def cold_run(binary, directory, keys):
+    prepare_cold_boot(directory)
     _, log = rust_preview.run(binary, directory, keys)
     assert (directory / 'exit.txt').read_text() == 'idle', log[-3000:]
     return log
@@ -169,7 +182,9 @@ def receipts(directory):
 
 
 def cut_import(binary, directory):
-    (directory / BOOKS / PROBE).write_bytes(book_bytes(900))
+    write_book(directory / BOOKS / PROBE, 900)
+    prepare_cold_boot(directory)
+    (directory / 'cut-path.txt').unlink(missing_ok=True)
     imported = directory / 'card' / IMPORTED.strip('/')
     before = receipts(directory)
     preview_driver.write_conf(directory, {'card.cut.write': IMPORTED})
@@ -182,10 +197,10 @@ def cut_import(binary, directory):
     return before
 
 
-def cases(binary, seed, scratch, size, control, control_data):
+def cases(binary, seed, scratch, size, control, control_data, *, seed_binary):
     book = None
     for name in CASE_NAMES:
-        if size == 0 and name not in ('intact', 'emptied', 'strays'):
+        if size == 0 and name != 'intact':
             continue
         directory = scratch / 'case'
         shutil.copytree(seed, directory)
@@ -211,14 +226,18 @@ def cases(binary, seed, scratch, size, control, control_data):
             for number in range(size):
                 (books / f'{number:03d}.txt').write_bytes(b'generated')
         elif name == 'cut':
-            before = cut_import(binary, directory)
+            before = cut_import(seed_binary, directory)
             expected = None
         if control and name == 'emptied and one restored' and size in (1, SIZES[-1]):
+            entries = sum(1 for _ in (directory / 'card' / IMPORTED.strip('/')).iterdir())
             broken = scratch / 'control'
             shutil.copytree(directory, broken)
             control_data[name, size], _ = measure(control, broken, live, expected)
             shutil.rmtree(broken)
         work, chosen = measure(binary, directory, live, expected)
+        if (name, size) in control_data:
+            extra = control_data[name, size]['title'].entries - work['title'].entries
+            assert extra == 2 * entries, f'N={size}: expected both scans to count {entries} entries each, got {extra}'
         if name == 'intact':
             book = chosen
         if name == 'emptied' and size > 0:
@@ -232,12 +251,12 @@ def cases(binary, seed, scratch, size, control, control_data):
         yield name, work
 
 
-def sample(binary, scratch, control):
+def sample(binary, scratch, control, *, seed_binary):
     data = {}
     control_data = {}
     seed = scratch / 'seed'
     seed.mkdir()
-    preview_driver.world(binary, seed, preview_driver.parse(['--library-fixture', 'empty', '--telemetry', 'sample']))
+    preview_driver.world(seed_binary, seed, preview_driver.parse(['--library-fixture', 'empty', '--telemetry', 'sample']))
     books = seed / BOOKS
     books.mkdir(parents=True, exist_ok=True)
     zero = census(seed)
@@ -245,20 +264,21 @@ def sample(binary, scratch, control):
     for size in SIZES:
         if size:
             if size_before == 0:
-                (books / PROBE).write_bytes(book_bytes(0))
+                write_book(books / PROBE, 0)
             # Give each new filler the second slot, after the fixed probe.
             # It remains reachable even after the catalog reaches capacity.
             for number in range(SIZES[-1] - max(size_before, 1), SIZES[-1] - size, -1):
-                (books / f'{number:03d}.epub').write_bytes(book_bytes(number))
-                read_book(binary, seed, next_book=True, wait=True)
-            read_book(binary, seed, wait=size == 1)
-        assert len(list(books.glob('*.epub'))) == size
+                write_book(books / f'{number:03d}.epub', number)
+                read_book(seed_binary, seed, next_book=True, wait=True)
+            read_book(seed_binary, seed, wait=size == 1)
+        book_sizes = [path.stat().st_size for path in books.glob('*.epub')]
+        assert len(book_sizes) == size and len(set(book_sizes)) == size, book_sizes
         totals = census(seed) - zero
         assert len(receipts(seed)) == size, 'seeding missed a book'
         for store in CENSUS:
             print(f'  store N={size:3} {store:<16} {totals[store, "files"]:4} files '
                   f'{totals[store, "bytes"]:7} bytes', flush=True)
-        for name, work in cases(binary, seed, scratch, size, control, control_data):
+        for name, work in cases(binary, seed, scratch, size, control, control_data, seed_binary=seed_binary):
             data[name, size] = work
             counts = ' '.join(f'{phase}={tuple(counts)}' for phase, counts in work.items())
             print(f'N={size:3} {name:<24} {counts}', flush=True)
@@ -267,14 +287,36 @@ def sample(binary, scratch, control):
 
 
 def regressions(data):
+    sizes = SIZES[1:]
     for name in CASE_NAMES:
-        for metric, limits in (('reads', READS_PER_BOOK), ('entries', ENTRIES_PER_BOOK)):
-            for phase, limit in limits.items():
-                yield from over_budget(data, name, phase, metric, SIZES[1:], limit)
-    yield from over_budget(data, 'intact', 'library', 'reads', INTACT_LIBRARY_SIZES, READS_PER_BOOK['boot'])
+        for phase in ('boot', 'title', 'open'):
+            for metric in CardWork._fields:
+                if phase == 'open' and name == 'cut' and metric != 'reads':
+                    continue
+                limit = READ_MARGIN if metric == 'reads' and phase != 'title' else FLAT_MARGIN
+                if metric == 'entries':
+                    if phase == 'boot' and name in COVER_CENSUS_ON_BOOT:
+                        # The DEV cover census visits one cached cover per book.
+                        limit += 1
+                    if phase == 'open' and name == 'renamed':
+                        # Renamed opens visit two entries per seeded book
+                        # through N=100. The N=129 open visits 221 additional
+                        # entries above that baseline.
+                        yield from over_budget(data, name, phase, metric, sizes[:-1], 2 + limit)
+                        yield from over_budget(data, name, phase, metric, sizes[-2:], 2 + limit, extra=221)
+                        continue
+                yield from over_budget(data, name, phase, metric, sizes, limit)
+    for name, entries in LIBRARY_ENTRIES_PER_BOOK.items():
+        yield from over_budget(data, name, 'library', 'entries', sizes, entries + FLAT_MARGIN)
+        # From an empty or single-book list, the first step costs up to 12
+        # reads. Allow three more, then use the flat margin from 25 onward.
+        if entries:
+            yield from over_budget(data, name, 'library', 'reads', sizes, 0.625)
+        steady = sizes[1:] if entries else sizes
+        yield from over_budget(data, name, 'library', 'reads', steady, FLAT_MARGIN)
 
 
-def over_budget(data, name, phase, metric, sizes, limit):
+def over_budget(data, name, phase, metric, sizes, limit, *, extra=0):
     # Compare every comparable pair so a late jump cannot hide behind flat rungs.
     earlier = []
     for size in sizes:
@@ -282,27 +324,43 @@ def over_budget(data, name, phase, metric, sizes, limit):
             continue
         count = getattr(work[phase], metric)
         for small, before in earlier:
-            rate = (count - before) / (size - small)
+            rate = (count - before - extra) / (size - small)
             if rate > limit:
-                yield (phase, metric, f'{name} {phase}, N={small}→{size}: {before}→{count} {metric}, '
+                credit = f' after {extra} expected operations' if extra else ''
+                yield (phase, metric, f'{name} {phase}, N={small}→{size}: {before}→{count} {metric}{credit}, '
                        f'{rate:.3f} per added book exceeds {limit}')
         earlier.append((size, count))
 
 
+def check_late_jump():
+    data = {('intact', size): {'library': CardWork(reads, 0, 0, 0)}
+            for size, reads in ((1, 13), (25, 13), (100, 13), (129, 17))}
+    failures = list(regressions(data))
+    assert failures == [('library', 'reads',
+                         'intact library, N=100→129: 13→17 reads, 0.138 per added book exceeds 0.125')], failures
+    print('PASS late 100→129 Library read jump rejected')
+
+
 def main():
-    if len(sys.argv) == 1:
-        rust_preview.build()
+    # The gate passes the CLI launcher; raw boots use its firmware executable.
+    seed_binary = rust_preview.FIRMWARE if len(sys.argv) > 1 else rust_preview.build()
     binary = instrumented_preview()
     control = instrumented_preview(SCAN) if negative_controls(__file__) else None
     print('Card work (reads, opens, lists, directory entries)')
     with tempfile.TemporaryDirectory(prefix='newt-library-growth-') as tmp:
-        data, control_data = sample(binary, Path(tmp), control)
+        data, control_data = sample(binary, Path(tmp), control, seed_binary=seed_binary)
+    empty = data['intact', 0]['library']
+    for size in SIZES[1:]:
+        emptied = data['emptied', size]['library']
+        assert emptied.reads <= empty.reads + 1 and emptied.entries <= empty.entries + 2, (size, empty, emptied)
     problems = [problem for _, _, problem in regressions(data)]
     assert not problems, '\n'.join(problems)
-    print('PASS library growth read and directory-entry budgets')
+    print('PASS library growth card-work budgets')
     if control:
         title_failures = {metric: problem for phase, metric, problem in regressions(control_data) if phase == 'title'}
-        assert set(title_failures) == {'reads', 'entries'}, 'the extra scan passed a title lookup budget'
+        assert set(title_failures) == {'reads', 'opens', 'entries'}, title_failures
+        print('PASS both native directory APIs counted every entry in the extra scans')
+        check_late_jump()
         for problem in title_failures.values():
             print('PASS extra receipt scan rejected: ' + problem)
 

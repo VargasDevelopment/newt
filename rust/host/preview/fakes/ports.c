@@ -534,6 +534,7 @@ int32_t newt_nvs_visit(uint8_t (*visit)(void *, const char *, const char *, uint
 
 /* ---- the card: native_io.c's POSIX calls, relocated, plus these hooks ---- */
 static char descriptors[256][4096];
+static unsigned char cut_write_armed[256];
 static int cover_heap_dropped;
 /* "card.trace=TEXT": each file open, close or folder listing of a card path
  * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
@@ -790,17 +791,6 @@ int preview_io_fault(const char *operation, int32_t fd) {
         return 1;
     }
     int writing = strcmp(operation, "card-write") == 0;
-    if (writing && fd >= 0 && fd < 256) {
-        /* Leave the bytes of the first matching write on disk, then lose
-         * power before the next. Skip normal close, sync and retained save. */
-        static int wrote;
-        const char *cut = preview_conf("card.cut.write");
-        if (cut && *cut && strstr(descriptors[fd], cut) && wrote++) {
-            write_file("cut-path.txt", descriptors[fd], strlen(descriptors[fd]));
-            write_file("exit.txt", "power-cut", sizeof "power-cut" - 1);
-            _Exit(76);
-        }
-    }
     if (fd >= 0 && fd < 256 && (writing || strcmp(operation, "card-read") == 0)) {
         const char *remove = preview_conf(writing ? "card.remove.write" : "card.remove.read");
         const long after = preview_conf_long("card.remove.after_press", 0);
@@ -838,7 +828,21 @@ int preview_io_fault(const char *operation, int32_t fd) {
     }
     char what[4200];
     snprintf(what, sizeof what, "%s:%s", operation, fd >= 0 && fd < 256 ? descriptors[fd] : "");
-    return preview_store_fault_at(what, script_next);
+    const int fault = preview_store_fault_at(what, script_next);
+    if (!fault && writing && fd >= 0 && fd < 256) {
+        /* Leave the bytes of the first matching write on disk, then lose
+         * power before the next. Skip normal close, sync and retained save. */
+        const char *cut = preview_conf("card.cut.write");
+        if (cut && *cut && strstr(descriptors[fd], cut)) {
+            if (cut_write_armed[fd]) {
+                write_file("cut-path.txt", descriptors[fd], strlen(descriptors[fd]));
+                write_file("exit.txt", "power-cut", sizeof "power-cut" - 1);
+                _Exit(76);
+            }
+            cut_write_armed[fd] = 1;
+        }
+    }
+    return fault;
 }
 /* A close frees its counted slot even when it fails; "card-close:PATH" in
  * store.refuse then reports the close failed, as a FAT close whose flush fails does. */
@@ -857,6 +861,7 @@ int preview_io_close(int32_t fd) {
     if (fd >= 0 && fd < 256) {
         trace_card(refused ? "close-refused" : "close", descriptors[fd]);
         descriptors[fd][0] = 0;
+        cut_write_armed[fd] = 0;
     }
     return refused;
 }
