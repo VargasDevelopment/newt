@@ -11,5 +11,57 @@
   ],
   "test": "safety_tests::native_sizes_draw_their_own_bitmaps",
   "witness": "native glyph must draw its own bitmap"
+ },
+ {
+  "name": "skip-cropped-ink",
+  "policy": "Skip the first eligible output column when resampling cropped ink.",
+  "edits": [
+   {
+    "file": "src/lib.rs",
+    "anchor": "let first_col = i64::from(sample_start(inset_x, g.width.into(), width)).max(clip_left - left);",
+    "replacement": "let first_col = i64::from(sample_start(inset_x, g.width.into(), width)).max(clip_left - left) + 1;"
+   }
+  ],
+  "test": "equivalence::all_sizes_match_frozen_atlas",
+  "witness": "frozen atlas ink and metrics"
+ },
+ {
+  "name": "copy-outside-right-clip",
+  "policy": "Permit the native-size byte copy to ink one column beyond the right margin.",
+  "edits": [
+   {
+    "file": "src/lib.rs",
+    "anchor": "left + i64::from(right) <= clip_right",
+    "replacement": "left + i64::from(right) <= clip_right + 1"
+   }
+  ],
+  "test": "equivalence::all_sizes_match_frozen_atlas",
+  "witness": "frozen atlas ink and metrics"
+ },
+ {
+  "name": "copy-outside-left-clip",
+  "policy": "Permit the native-size byte copy to ink one pixel beyond the left clip.",
+  "edits": [
+   {
+    "file": "src/lib.rs",
+    "anchor": "left + i64::from(inset_x) >= clip_left",
+    "replacement": "left + i64::from(inset_x) >= clip_left - 1"
+   }
+  ],
+  "test": "equivalence::all_sizes_match_frozen_atlas",
+  "witness": "frozen atlas ink and metrics"
+ },
+ {
+  "name": "copy-outside-top-clip",
+  "policy": "Permit the native-size byte copy to ink one pixel beyond the top clip.",
+  "edits": [
+   {
+    "file": "src/lib.rs",
+    "anchor": "top + i64::from(inset_y) >= clip_top",
+    "replacement": "top + i64::from(inset_y) >= clip_top - 1"
+   }
+  ],
+  "test": "equivalence::all_sizes_match_frozen_atlas",
+  "witness": "frozen atlas ink and metrics"
  }
 ]

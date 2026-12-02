@@ -192,7 +192,7 @@ def analyse(image: Image, chance=frozenset(), entries=ENTRIES, update_only=UPDAT
     lent_refs = {}
     roots = set()
     for index, node in enumerate(nodes):
-        # `chance`: data words that only equal a function's start (tools/object_relocations.py).
+        # `chance`: address-shaped literals proved by object relocations.
         found = references(node, gp, image.relocations) if node["kind"] == "code" else [v for at, v in image.words(node) if at not in chance]
         inside = {address for address in found if start <= address < end}
         if inside:
@@ -361,7 +361,9 @@ def main() -> None:
     image = Image(data, tool("nm", str(elf)), tool("objdump", "-d", "-C", str(elf)), link_map.read_text(),
                   relocation_image(ROOT / args.relocations, data))
     profile = rust_entries(args.reading_only) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
-    result = analyse(image, chance_words(image, lambda path: tool("readelf", "-rWS", str(ROOT / path)), ROOT), *profile)
+    lent = range(image.symbol("_newt_wifi_start"), image.symbol("_newt_wifi_end"))
+    chance = chance_words(image, lambda path: tool("readelf", "-rWS", str(ROOT / path)), ROOT, lent=lent)
+    result = analyse(image, chance, *profile)
     if args.reading_only:
         full_entries, full_update, _ = rust_entries()
         forbidden = (set(full_entries) | set(full_update)) - set(profile[0])

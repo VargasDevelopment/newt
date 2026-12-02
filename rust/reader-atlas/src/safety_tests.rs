@@ -47,7 +47,15 @@ fn native_shapes_tile_their_bitmaps_exactly() {
             assert_eq!(face.base as usize, end, "{} px faces must be contiguous", native.px);
             for g in &face.glyphs {
                 assert_eq!(face.base as usize+usize::from(g.offset), end, "{} px shapes must be contiguous", native.px);
-                end += (usize::from(g.width)+7)/8*usize::from(g.height);
+                if g.width != 0 && g.height != 0 {
+                    let trim = native.bitmap[end];
+                    end += 1;
+                    if trim != 0xff {
+                        let w = usize::from(g.width - (trim & 3) - ((trim >> 2) & 3));
+                        let h = usize::from(g.height - ((trim >> 4) & 7) - (trim >> 7));
+                        end += (w * h).div_ceil(8);
+                    }
+                }
             }
         }
         assert_eq!(end, native.bitmap.len());
@@ -70,13 +78,18 @@ fn native_sizes_draw_their_own_bitmaps() {
                 let cp=if index < ASCII { index as u32+32 } else { u32::from(kReaderExtraCodepoints[index-ASCII]) };
                 assert_eq!(glyph_index(cp), index);
                 if semantic(f,a,cp) >= 0 || g.width == 0 || g.height == 0 { continue; }
-                let (w,h)=(i32::from(g.width),i32::from(g.height));
-                let bits=&native.bitmap[native_face.base as usize+usize::from(g.offset)..];
-                let stride=(usize::from(g.width)+7)/8;
-                let inked=|x: i32, y: i32| bits[y as usize*stride+x as usize/8] & (0x80>>(x%8)) != 0;
+                let (trim, bits) = native.bitmap[native_face.base as usize+usize::from(g.offset)..].split_first().unwrap();
+                if *trim == 0xff { continue; }
+                let (inset_x, inset_y) = (i32::from(trim & 3), i32::from((trim >> 4) & 7));
+                let w = i32::from(g.width) - inset_x - i32::from((trim >> 2) & 3);
+                let h = i32::from(g.height) - inset_y - i32::from(trim >> 7);
+                let inked = |x, y| {
+                    let bit = (y*w + x) as usize;
+                    bits[bit/8] & (0x80>>(bit%8)) != 0
+                };
                 // (left edge, top edge) of the shape: aligned, unaligned, then clipped at the left and top margins.
                 for (left,top) in [(96,300),(99,300),(geometry.margin-w/2-3,geometry.margin-h/2)] {
-                    let (pen,baseline)=(left-i32::from(g.left),top+i32::from(g.top));
+                    let (pen,baseline)=(left-i32::from(g.left)-inset_x,top+i32::from(g.top)-inset_y);
                     let overhang=if pen >= geometry.margin && pen+cell(f,a,index,size) <= geometry.width-geometry.margin { geometry.margin/2 } else { 0 };
                     let (clip_left,clip_right)=(geometry.margin-overhang,geometry.width-geometry.margin+overhang);
                     frame.fill(0);

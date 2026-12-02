@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Generate flat or losslessly packed reader coverage and shared frozen classes.
-
-No glyph, coverage level, metric or offset changes. --flat restores direct
-frozen tables. --check verifies the representation selected by provenance;
---share-classes aliases the equal italic kerning-class arrays.
-"""
+"""Generate the 30 px reader atlas's packed ink from its pinned coverage data."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import zlib
+
+from reader_atlas_bits import tight_ink, update_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / 'rust/reader-atlas'
@@ -57,109 +54,109 @@ def share_classes(text):
     return text, dict(canonical=canonical, alias=alias, elements=2041, saved_bytes=8164)
 
 
-def generate(text, flat=False):
-    raw = read_source_bytes()
-    bitmaps = []
-    logical = {table['cpp']: table['count'] for table in json.loads((CRATE / 'provenance.json').read_text())['arrays']}
-    for match in re.finditer(r'static constexpr std::uint8_t (\w*Bitmap)\[\] = \{(.*?)\};', raw.decode(), re.S):
-        tokens = match[2].replace(',', ' ').split()
-        if any(not re.fullmatch(r'0x[0-9a-fA-F]+|\d+', token) for token in tokens):
-            raise ValueError('nonliteral coverage byte: ' + match[1])
-        values = bytes(int(token, 0) for token in tokens)
-        if len(values) != logical[match[1]]:
-            raise ValueError('original logical coverage extent differs: ' + match[1])
-        bitmaps.append((match[1], values))
-    if len(bitmaps) != 9 or sum(len(value) for _, value in bitmaps) != 637493:
-        raise ValueError('expected all nine original coverage tables')
-    blocks, ids, tables = [], {}, []
-    for name, original in bitmaps:
-        text, removed = re.subn(rf'pub\(super\) static {name}Blocks: \[u16; \d+\] = \[.*?\];\n',
-                                '', text, flags=re.S)
-        if removed > 1:
-            raise ValueError('duplicate bitmap index table: ' + name)
-        indices = []
-        for at in range(0, len(original), 4):
-            block = original[at:at + 4].ljust(4, b'\0')
-            if block not in ids:
-                ids[block] = len(blocks)
-                blocks.append(block)
-            indices.append(ids[block])
-        if len(blocks) > 65536:
-            raise ValueError('dictionary exceeds u16 indices')
-        decoded = b''.join(blocks[index] for index in indices)[:len(original)]
-        if decoded != original:
-            raise ValueError('coverage byte reconstruction failed: ' + name)
-        declaration = (f'pub(super) static {name}Blocks: [u16; {len(indices)}] = [\n'
-                       + rows(indices) + f'\n];\npub(super) static {name}: Bitmap = '
-                       + f'Bitmap::new(&{name}Blocks, {len(original)});')
-        if flat:
-            declaration = f'pub(super) static {name}: [u8; {len(original)}] = [\n' + rows(original) + '\n];'
-        pattern = (rf'pub\(super\) static {name}: (?:\[u8; \d+\] = \[.*?\];'
-                   r'|Bitmap = Bitmap::new\(&\[.*?\], \d+\);'
-                   + rf'|Bitmap = Bitmap::new\(&{name}Blocks, \d+\);)')
-        text, replaced = re.subn(pattern, lambda _: declaration, text, flags=re.S)
-        if replaced != 1:
-            raise ValueError('one original or encoded declaration required: ' + name)
-        tables.append(dict(name=name, original_bytes=len(original), indices=len(indices),
-                           original_sha256=hashlib.sha256(original).hexdigest()))
-    dictionary = b''.join(blocks)
-    text = re.sub(r'\n// Lossless reader coverage dictionary\.\n'
-                  r'pub\(super\) static BITMAP_BLOCKS: \[u8; \d+\] = \[.*?\];\n?', '', text, flags=re.S)
-    text = text.rstrip() + '\n' if flat else text.rstrip() + ('\n\n// Lossless reader coverage dictionary.\n'
-                           f'pub(super) static BITMAP_BLOCKS: [u8; {len(dictionary)}] = [\n'
-                           + rows(dictionary) + '\n];\n')
-    info = dict(encoding='four-byte dictionary and u16 indices; original two-bit coverage unchanged',
-                original_source_sha256=ORIGINAL_SHA, original_bytes=sum(len(value) for _, value in bitmaps),
-                dictionary_bytes=len(dictionary), index_bytes=2 * sum(table['indices'] for table in tables),
-                rv32_descriptor_bytes=12 * len(tables), tables=tables)
-    return text, info
+def source_values(source, name):
+    match = re.search(r'static constexpr [^\n]+ ' + name + r'\[\] = \{(.*?)\};', source, re.S)
+    return match[1]
+
+
+def integers(text):
+    return [int(token, 0) for token in text.replace(',', ' ').split()]
+
+
+def replace_array(text, name, kind, values, body):
+    pattern = rf'pub\(super\) static {name}: \[{kind}; \d+\] = \[.*?\];'
+    declaration = f'pub(super) static {name}: [{kind}; {len(values)}] = [\n{body}\n];'
+    text, replaced = re.subn(pattern, lambda _: declaration, text, flags=re.S)
+    if replaced != 1:
+        raise ValueError('expected one atlas declaration: ' + name)
+    return text
+
+
+class Pool:
+    def __init__(self, source, name):
+        self.name = name
+        self.source = bytes(integers(source_values(source, name)))
+        self.pixels = bytearray()
+        self.offsets = {}
+
+    def add(self, w, h, offset):
+        glyph = tight_ink(w, h, self.source[offset:offset + (w + 3) // 4 * h])
+        if glyph not in self.offsets:
+            self.offsets[glyph] = len(self.pixels)
+            self.pixels.extend(glyph)
+        return self.offsets[glyph]
+
+    def render(self, text):
+        return replace_array(text, self.name, 'u8', self.pixels, rows(self.pixels))
+
+
+def update_glyphs(text, source, name, pool, offsets_name=None):
+    original = [integers(glyph) for glyph in re.findall(r'\{([^{}]*)\}', source_values(source, name))]
+    bases = integers(source_values(source, offsets_name)) if offsets_name else [0] * len(original)
+    records, offsets = [], []
+    for (w, h, advance, left, top, offset), base in zip(original, bases, strict=True):
+        offset = pool.add(w, h, base + offset)
+        if offsets_name:
+            offsets.append(offset)
+            offset = 0
+        if offset > 0xffff:
+            raise ValueError(f'{name}: glyph offset exceeds u16')
+        records.append(f'    AtlasGlyph {{ width: {w}, height: {h}, advance16: {advance}, '
+                       f'left: {left}, top: {top}, offset: {offset} }},')
+    text = replace_array(text, name, 'AtlasGlyph', original, '\n'.join(records))
+    if offsets_name:
+        text = replace_array(text, offsets_name, 'u32', offsets, rows(offsets))
+    return text
+
+
+def generate(text):
+    source = read_source_bytes().decode()
+    added = Pool(source, 'kReaderAddedBitmap')
+    pools = [added]
+    for style in ('Regular', 'Bold', 'Italic', 'BoldItalic'):
+        for suffix in ('', 'Extra'):
+            stem = 'kReader' + (style if style != 'Regular' else '') + suffix
+            pool = Pool(source, stem + 'Bitmap')
+            text = update_glyphs(text, source, stem + 'Glyphs', pool)
+            pools.append(pool)
+        text = update_glyphs(text, source, f'kAdded{style}Glyphs', added, f'kAdded{style}Offsets')
+    for pool in pools:
+        text = pool.render(text)
+    return text, {pool.name: len(pool.pixels) for pool in pools}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
-    parser.add_argument('--flat', action='store_true', help='restore the original direct coverage tables')
-    parser.add_argument('--share-classes', action='store_true', help='alias identical frozen italic kerning classes')
     args = parser.parse_args()
     path = CRATE / 'src/data.rs'
+    identity = CRATE / 'src/identity.rs'
+    provenance_path = CRATE / 'provenance.json'
+    original = json.loads(provenance_path.read_text())
+    provenance = dict(original)
     before = path.read_text()
-    provenance = json.loads((CRATE / 'provenance.json').read_text())
-    flat = args.flat or 'bitmap_storage' not in provenance
-    after, info = generate(before, flat)
-    sharing = None
-    if args.share_classes or provenance.get('shared_classes'):
-        after, sharing = share_classes(after)
-    flat_bytes = sum(table['flash_bytes'] for table in provenance['arrays']) - (sharing['saved_bytes'] if sharing else 0)
-    storage_bytes = flat_bytes if flat else (flat_bytes - info['original_bytes']
-        + info['dictionary_bytes'] + info['index_bytes'] + info['rv32_descriptor_bytes'])
+    after, bitmaps = generate(before)
+    after, sharing = share_classes(after)
+
+    source_bytes = sum(table['flash_bytes'] for table in provenance['arrays'] if table['rust'] in bitmaps)
+    packed_bytes = sum(bitmaps.values())
+    provenance['bitmap_storage'] = dict(
+        encoding='1-bit, trimmed borders, no row padding, MSB first; original sampling grid retained',
+        tables=bitmaps)
+    provenance['tables_note'] = 'arrays describes the pinned source tables before bitmap packing.'
+    provenance['flash_table_bytes'] = (sum(table['flash_bytes'] for table in provenance['arrays'])
+                                       - sharing['saved_bytes'] - source_bytes + packed_bytes)
+    provenance['data_rs_sha256'] = hashlib.sha256(after.encode()).hexdigest()
+    provenance['shared_classes'] = sharing
+    identity_text = update_identity(provenance)
     if args.check:
-        if after != before or not flat and provenance.get('bitmap_storage') != info:
-            raise ValueError('reader bitmap representation is not the deterministic lossless encoding')
-        if provenance['data_rs_sha256'] != hashlib.sha256(after.encode()).hexdigest():
-            raise ValueError('reader bitmap source hash differs from provenance')
-        if provenance.get('shared_classes') != sharing or provenance['flash_table_bytes'] != storage_bytes:
-            raise ValueError('reader table storage differs from provenance')
+        if after != before or provenance != original or identity.read_text() != identity_text:
+            raise ValueError('atlas tables or identity differ from their deterministic generation')
     else:
-        provenance.setdefault('unpacked_data_rs_sha256', provenance['data_rs_sha256'])
-        provenance.setdefault('unpacked_flash_table_bytes', provenance['flash_table_bytes'])
-        provenance['bitmap_storage'] = info
-        provenance['flash_table_bytes'] = (provenance['unpacked_flash_table_bytes'] - info['original_bytes']
-            + info['dictionary_bytes'] + info['index_bytes'] + info['rv32_descriptor_bytes'])
-        provenance['tables_note'] = 'Logical original table values; bitmap_storage describes their lossless encoded placement.'
-        provenance['data_rs_sha256'] = hashlib.sha256(after.encode()).hexdigest()
-        if flat:
-            provenance['flash_table_bytes'] = provenance.pop('unpacked_flash_table_bytes')
-            for key in ('bitmap_storage', 'tables_note', 'unpacked_data_rs_sha256'):
-                provenance.pop(key, None)
-        if sharing:
-            provenance['shared_classes'] = sharing
-        provenance['flash_table_bytes'] = storage_bytes
-        if not flat:
-            provenance['unpacked_flash_table_bytes'] = flat_bytes
         path.write_text(after)
-        (CRATE / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
-    print('PASS: every original coverage byte reconstructed;', info['original_bytes'], 'original bytes,',
-          info['original_bytes'] if flat else info['dictionary_bytes'] + info['index_bytes'] + info['rv32_descriptor_bytes'], 'RV32 storage bytes')
+        identity.write_text(identity_text)
+        provenance_path.write_text(json.dumps(provenance, indent=2) + '\n')
+    print(f'PASS: pinned 30 px reader coverage packed as {packed_bytes} bytes of 1-bit ink')
 
 
 if __name__ == '__main__':

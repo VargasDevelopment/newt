@@ -5,8 +5,8 @@ The 30 px atlas stays the authority for every metric (advance, kerning, ascent,
 line height). This tool adds only the drawn shapes of its 341 Latin-core
 glyphs per face at each other reading size, so text at those sizes is hinted
 and rasterized natively instead of resampled. Shapes are stored 1-bit: the
-draw paths ink only 2-bit coverage levels 2 and 3, so the low bit is dropped
-at generation instead of in flash.
+draw paths ink only 2-bit coverage levels 2 and 3. Blank borders are
+cropped and rows are stored without padding.
 
 --font-source-dir DIR  verify the pinned TTFs, prove that this pipeline
                        reproduces the pinned 30 px bitmaps byte for byte, then
@@ -20,6 +20,8 @@ import hashlib
 import json
 import struct
 from pathlib import Path
+
+from reader_atlas_bits import tight_ink, update_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = ROOT / 'assets/fonts'
@@ -172,17 +174,6 @@ class FreeType:
         return glyphs
 
 
-def packed(width, height, shape):
-    """Row-aligned 1-bit rows, first pixel in the high bit: ink where coverage >= 2."""
-    stride, source = (width + 7) // 8, (width + 3) // 4
-    out = bytearray(stride * height)
-    for y in range(height):
-        for x in range(width):
-            if (shape[y * source + x // 4] >> (6 - 2 * (x % 4))) & 3 >= 2:
-                out[y * stride + x // 8] |= 0x80 >> (x % 8)
-    return bytes(out)
-
-
 def generate(font_dir):
     sources = json.loads((FONTS / 'sources.json').read_text())
     pins = {entry['id']: entry for entry in sources['sources']}
@@ -213,7 +204,7 @@ def generate(font_dir):
                 if len(pixels) - base > 0xffff:
                     raise ValueError(f'{px} px {style}: face offsets exceed u16')
                 records.append(f'g({width},{height},{left},{top},{len(pixels) - base})')
-                pixels.extend(packed(width, height, shape))
+                pixels.extend(tight_ink(width, height, shape))
             faces += ([f'        NativeFace {{ base: {base}, glyphs: ['] + ['            ' + ', '.join(records[at:at + 8]) + ','
                                          for at in range(0, len(records), 8)] + ['        ] },'])
         blob(px).parent.mkdir(exist_ok=True)
@@ -229,9 +220,11 @@ def generate(font_dir):
     provenance['native_sizes'] = dict(
         generator='tools/make-native-reader-sizes.py', sizes=list(SIZES), glyphs_per_face=341,
         render='pinned rasterizer profile at 14 pt; DPI = 150 * px / 30; 30 px reproduced byte for byte',
-        storage='1-bit rows, (width + 7) / 8 bytes each, high bit first; ink where 2-bit coverage >= 2',
+        storage='1-bit, trimmed borders, no row padding, MSB first; original geometry retained',
         sources={style: lexend[style] for style, _ in STYLES}, native_rs_sha256=sha256(text.encode()),
         bitmaps=outputs)
+    identity = update_identity(provenance)
+    (CRATE / 'src/identity.rs').write_text(identity)
     PROVENANCE.write_text(json.dumps(provenance, indent=2) + '\n')
 
 
@@ -240,7 +233,8 @@ def check():
     if record['sizes'] != list(SIZES) or sha256(OUTPUT.read_bytes()) != record['native_rs_sha256']:
         raise ValueError('src/native.rs differs from provenance')
     for px in SIZES:
-        if sha256(blob(px).read_bytes()) != record['bitmaps'][f'{px}px.bin']['sha256']:
+        pixels = blob(px).read_bytes()
+        if record['bitmaps'][f'{px}px.bin'] != dict(bytes=len(pixels), sha256=sha256(pixels)):
             raise ValueError(f'native/{px}px.bin differs from provenance')
 
 

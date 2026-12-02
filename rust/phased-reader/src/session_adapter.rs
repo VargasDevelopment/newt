@@ -293,14 +293,11 @@ fn identity_generation(settings: ViewSettings, language: BookLanguage) -> u32 {
 fn identity_at_generation(
     settings: ViewSettings, digest: &Digest, spine: u32, hash: &mut dyn crate::hash_provider::CacheHash, generation: u32,
 ) -> Result<[u8; 69], Status> {
-    let font = b"ce2bda740b0031ba41b864e73c9d1107e4c59383b8ae1a64b16fd3fa9d91f553";
     let sdk = b"cd6f5b831c8fad899723b6d406586f00c575f021";
     let unhex = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
     let mut encoded = [0; 97];
     encoded[..32].copy_from_slice(digest);
-    for i in 0..32 {
-        encoded[32 + i] = (unhex(font[2 * i]) << 4) | unhex(font[2 * i + 1]);
-    }
+    encoded[32..64].copy_from_slice(&newt_reader_atlas::IDENTITY_SHA256);
     for i in 0..20 {
         encoded[64 + i] = (unhex(sdk[2 * i]) << 4) | unhex(sdk[2 * i + 1]);
     }

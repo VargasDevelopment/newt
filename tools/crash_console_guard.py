@@ -98,16 +98,9 @@ def rust_registers(base_code, base_data, functions, reading_only=False):
     data = dict(base_data)
     data["newt_ui_canvas::data::KERNS"] = data.pop("newt::kHomeKerns")
     data["newt_ui_canvas::data::RUNS"] = data.pop("newt::kHomeRuns")
-    # Same font bytes, now reached through lossless u16 block indices.
-    # pack-reader-atlas.py --check reconstructs the entire pinned payload.
+    # Trimmed 1-bit atlas pixels. The generators bind the bitmap bytes
+    # to the pinned source or to the native provenance checks.
     glyphs = data["newt_reader_atlas::data::kReaderAddedBitmap"]
-    for name in ("kReaderBitmap", "kReaderExtraBitmap", "kReaderBoldBitmap", "kReaderBoldExtraBitmap",
-                 "kReaderItalicBitmap", "kReaderItalicExtraBitmap", "kReaderBoldItalicBitmap",
-                 "kReaderBoldItalicExtraBitmap", "kReaderAddedBitmap"):
-        data["newt_reader_atlas::data::" + name + "Blocks"] = glyphs
-    data["newt_reader_atlas::data::BITMAP_BLOCKS"] = glyphs
-    # Native shapes for the other reading sizes: 1-bit font pixels whose bytes
-    # make-native-reader-sizes.py --check binds to provenance.json.
     for px in (22, 24, 27, 34):
         data[f"newt_reader_atlas::native::BITMAP_{px}PX"] = glyphs
     return code, data

@@ -578,9 +578,10 @@ def font_data_change(binary):
 
 
 ATLAS_CHANGE = ('reader-atlas/src/native.rs', 'g(4,16,0,15,0)', 'g(4,16,0,14,0)')
+# Flip one ink bit after the trim byte, leaving the shape and offsets intact.
 BITMAP_CHANGE = ('reader-atlas/native/22px.bin',
-                 bytes.fromhex('70707070707070302020000070707000'),
-                 bytes.fromhex('f0707070707070302020000070707000'))
+                 bytes.fromhex('81fffffb480ff805e79f3e6cd100010c'),
+                 bytes.fromhex('817ffffb480ff805e79f3e6cd100010c'))
 ZERO_ATLAS_DIGEST = ('reader-atlas/src/lib.rs',
                      'digest: decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes()),',
                      'digest: [0; 32],')

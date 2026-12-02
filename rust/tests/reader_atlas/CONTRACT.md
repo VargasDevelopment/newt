@@ -2,8 +2,8 @@
 
 The canonical `newt-reader-atlas` leaf implements the pinned Newt reading font
 against the shared Core `Font` trait. No C++ font backend or allocation is used
-by the Rust implementation. Algorithm and font data retain the staged source
-bytes; this adoption changes package paths and target wiring only. Newt source
+by the Rust implementation. The generated atlas stores tightly packed 1-bit
+ink and preserves the source geometry for scaling and layout. Newt source
 is pinned at bc9ffda52b85f277e46c63718ac88d62fba5d368; SDK source is pinned at
 cd6f5b831c8fad899723b6d406586f00c575f021. `reader-atlas/provenance.json` records
 original paths/digests. The production generator reads the pinned font input
@@ -16,10 +16,18 @@ scaling, clipping and orientations. Canonical Rust must satisfy the checked-in
 metrics/status/frame outputs captured from C++; no reference compiles at test
 time. Fourteen fresh semantic
 mutants must compile, execute without diagnostics and produce valid protocol
-before their designated metric or frame change counts as detection. The corpus draws only at 30 px, so native-size mutants live in
-`unit_controls.json`: each compiles cleanly, then must fail its named unit
-test with its witness. Rejection
-fixtures and response-schema controls are separate from semantic kills.
+before their designated metric or frame change counts as detection.
+
+The exhaustive draw test fingerprints every requested frame (including the
+blank pixels), each advance and ink extent, the raw kerning matrices, and
+every nonzero pair through the public kerning API at every integer size from
+8 to 90 px. Its baseline is the pre-packing host atlas, including the old
+native shapes. Native-size probes also straddle all four clips and opposite
+corners in portrait and landscape, including the ink overhang allowance.
+`frozen_ink.bin` holds the resulting 2,688 bytes of fingerprints. The five
+mutants in `unit_controls.json` must compile cleanly and fail their named
+tests with their witnesses. Rejection fixtures and response-schema controls
+are separate from semantic kills.
 
 Run `gate.py --root "$PWD" --output "$PWD/.build/rust/atlas-canonical-UNIQUE"`
 under the shared machine flock and the standing offline two-job allowance. It

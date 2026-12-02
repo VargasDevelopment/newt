@@ -117,7 +117,7 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
         return dst,target,target/HOST/'debug/reader-atlas-host'
     try:
         baseline,target,binary=workspace('baseline')
-        run.cargo(baseline,target,'test','-p','newt-reader-atlas','--target',HOST,'--lib')
+        run.cargo(baseline,target,'test','-p','newt-reader-atlas','--target',HOST,'--release','--lib')
         run.cargo(baseline,target,'build','-p','newt-reader-atlas','--target',RV32,'--release','--lib')
         for start in range(0,len(cases),32):
             batch=cases[start:start+32]
@@ -137,10 +137,10 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
         for index,control in enumerate(unit_selected):
             dst,target,_=workspace(f'unit-{index:02d}',control)
             # The mutant must compile cleanly; only its asserted witness may kill it.
-            run.cargo(dst,target,'test','-p','newt-reader-atlas','--target',HOST,'--lib','--no-run')
+            run.cargo(dst,target,'test','-p','newt-reader-atlas','--target',HOST,'--release','--lib','--no-run')
             number=len(run.commands)
             # A positional filter: Run.cargo appends its flags, so no '--' here.
-            try: run.cargo(dst,target,'test','-p','newt-reader-atlas','--target',HOST,'--lib',control['test'])
+            try: run.cargo(dst,target,'test','-p','newt-reader-atlas','--target',HOST,'--release','--lib',control['test'])
             except RuntimeError:
                 log=run.output/f'{number:03d}'
                 logs=log.with_suffix('.stdout').read_text()+log.with_suffix('.stderr').read_text()
