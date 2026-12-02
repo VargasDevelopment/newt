@@ -42,7 +42,8 @@ impl Orientation {
     /// settings contract doesn't know fails the build.
     pub const DEVICE_DEFAULT: Self = match Self::from_id(salamander_device::DEFAULT_ORIENTATION) {
         Some(orientation) => orientation,
-        None => panic!("the device's default orientation is not a settings contract id"),
+        // Unreachable: the assertion below fails the build first.
+        None => Self::Portrait,
     };
 
     /// The settings contract id; also the DEV USB and wake evidence name.
@@ -72,21 +73,42 @@ impl Orientation {
 // out when the crate compiles.
 const ORIENTATION_IDS: [&str; Orientation::ALL.len()] = ORIENTATION.ids().by_stored();
 const ORIENTATION_LABELS: [&str; Orientation::ALL.len()] = ORIENTATION.labels().by_stored();
-/// A line for an id the settings contract doesn't know fails the build.
 const DEVICE_LINES: [Option<&str>; Orientation::ALL.len()] = {
     let lines = salamander_device::ORIENTATION_LINES;
     let mut by_stored = [None; Orientation::ALL.len()];
     let mut index = 0;
     while index < lines.len() {
         let (id, line) = lines[index];
-        match Orientation::from_id(id) {
-            Some(orientation) => by_stored[orientation as usize] = Some(line),
-            None => panic!("the device has a line for an orientation the settings contract doesn't know"),
+        if let Some(orientation) = Orientation::from_id(id) {
+            by_stored[orientation as usize] = Some(line);
         }
         index += 1;
     }
     by_stored
 };
+
+// The device's facts must name only orientations the settings contract knows,
+// so a typo there fails the build instead of quietly dropping a choice.
+const _: () = assert!(
+    Orientation::from_id(salamander_device::DEFAULT_ORIENTATION).is_some(),
+    "the device's default orientation is not a settings contract id"
+);
+const _: () = assert!(
+    device_lines_known(),
+    "the device has a line for an orientation the settings contract doesn't know"
+);
+
+const fn device_lines_known() -> bool {
+    let lines = salamander_device::ORIENTATION_LINES;
+    let mut index = 0;
+    while index < lines.len() {
+        if Orientation::from_id(lines[index].0).is_none() {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
 
 impl Default for Orientation {
     fn default() -> Self {
