@@ -79,6 +79,24 @@ fn all_sizes_match_frozen_atlas() {
                         // exercises cells that overflow and keep the strict clip.
                         for margin in [geometry.margin, 2] {
                             geometry.margin = margin;
+                            for dx in -4..=1 {
+                                for clip in [margin, margin - margin / 2] {
+                                    let x = clip + dx;
+                                    check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                                        (cp, px, style), (x - left, 220), (x, 220 - top, width, height));
+                                    // Up to seven blank source rows can precede the ink.
+                                    for dy in -8..=1 {
+                                        let y = margin + dy;
+                                        check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                                            (cp, px, style), (x - left, y + top), (x, y, width, height));
+                                    }
+                                }
+                            }
+                            for dy in -8..=1 {
+                                let y = margin + dy;
+                                check_placement(&mut hash, &atlas, &mut frame, &blank, geometry,
+                                    (cp, px, style), (96, y + top), (96 + left, y, width, height));
+                            }
                             for right in [geometry.width - margin, geometry.width - margin / 2] {
                                 // Probe either side of the ink edge. Up to
                                 // three blank source columns can follow it.

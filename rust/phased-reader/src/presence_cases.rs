@@ -1,4 +1,4 @@
-// Static independent fixtures: generation from the cache-key fields, hashes from Python hashlib.
+// Static cache-key fixtures. Python hashlib supplies the independent SHA-256 expectations.
 use super::*;
 use crate::imported_revision::RevisionHasher;
 use newt_core::preferences::{Orientation, TextSize};
@@ -536,7 +536,7 @@ fn independent_identity_presence_and_failures() {
         }
     }
     // Each text size lays out its own pages, so it names its own caches. The
-    // pinned VECTORS below keep the 30 px names unchanged.
+    // pinned vectors below describe the current 30 px cache names.
     let mut sized = [0; 2 * TextSize::ALL.len()];
     for (index, slot) in sized.iter_mut().enumerate() {
         let orientation = if index % 2 == 0 { Orientation::Portrait } else { Orientation::LandscapeCcw };

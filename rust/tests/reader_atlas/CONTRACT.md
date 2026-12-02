@@ -22,12 +22,12 @@ The exhaustive draw test fingerprints every requested frame (including the
 blank pixels), each advance and ink extent, the raw kerning matrices, and
 every nonzero pair through the public kerning API at every integer size from
 8 to 90 px. Its baseline is the pre-packing host atlas, including the old
-native shapes. Native-size probes also straddle the right, bottom and
-lower-right clips in portrait and landscape, including the ink overhang
-allowance. `frozen_ink.bin` holds the resulting 2,688 bytes of fingerprints.
-The three mutants in `unit_controls.json` must
-compile cleanly and fail their named tests with their witnesses. Rejection
-fixtures and response-schema controls are separate from semantic kills.
+native shapes. Native-size probes also straddle all four clips and opposite
+corners in portrait and landscape, including the ink overhang allowance.
+`frozen_ink.bin` holds the resulting 2,688 bytes of fingerprints. The five
+mutants in `unit_controls.json` must compile cleanly and fail their named
+tests with their witnesses. Rejection fixtures and response-schema controls
+are separate from semantic kills.
 
 Run `gate.py --root "$PWD" --output "$PWD/.build/rust/atlas-canonical-UNIQUE"`
 under the shared machine flock and the standing offline two-job allowance. It
