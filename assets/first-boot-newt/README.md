@@ -1,10 +1,8 @@
-# The first Newt mascot archive
+# The first Newt
 
-These historical sources preserve the mascot from the owner's first working
-Newt X3. Keep the mascot exactly as it appeared. The Rust Easter egg uses
-them as the artwork reference. For the
-current Home and sleep layouts, render the firmware with
-[`tools/preview.py`](../../tools/preview.py).
+Keep this goofy little character exactly as it appeared on the owner's first
+working Newt X3. It belongs in the polished firmware as an Easter egg, even
+after the ordinary artwork changes.
 
 [newt-mascot.cpp.txt](newt-mascot.cpp.txt) preserves the exact `newtMascot`
 function from `src/render.cpp` at commit
