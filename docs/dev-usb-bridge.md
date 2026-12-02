@@ -279,7 +279,7 @@ existing diagnostics remain. New HELLO build IDs are plain 12-hex revisions;
 archived regional candidates keep their suffixed IDs in their own receipts.
 
 Newt's active NVS footprint is fixed: `newt_apps` (app), `newt_prefs` (reader
-settings), `newt_pause` (Pocket Pause preferences) and `newt_reader` (built-in
+settings), `newt_font` (reading font), `newt_pause` (Pocket Pause preferences) and `newt_reader` (built-in
 sample progress). Selected SD books, per-book progress/statistics, resume intent,
 Home clock zone and format use SD records. The retired `newt_home` namespace
 and `/Newt/State/newt-home.nrs`, if present, are ignored and left intact. They

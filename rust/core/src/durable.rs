@@ -431,6 +431,7 @@ macro_rules! scalar_codec {
         }
     };
 }
+scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1);
 scalar_codec!(ClockFormatCodec, "newt_clock", 0x4354_574e, 1);
 scalar_codec!(TimeZoneCodec, "newt_zone", 0x5a54_574e, 14);
 scalar_codec!(SleepScreenCodec, "newt_sleep", 0x5054_574e, 7);

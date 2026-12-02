@@ -24,8 +24,8 @@ from preview_driver import WAIT_MINUTE
 # From a page: the menu, then Reading settings on its Orientation row.
 TO_SETTINGS = (CONFIRM, RIGHT, RIGHT, CONFIRM)
 # From that row: change text size or orientation, then Save.
-CHANGES = {'text size': (RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, CONFIRM),
-           'orientation': (CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM)}
+CHANGES = {'text size': (RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM),
+           'orientation': (CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM)}
 
 
 class Saves:

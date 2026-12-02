@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Rust-only clockwise, text-size and font storage, outside the frozen C++ v1/v2 contract. MIT. See the repository LICENSE.
+//! Rust-only clockwise, text-size and retained font storage, outside the frozen C++ v1/v2 contract. MIT. See the repository LICENSE.
 use newt_core::preferences::{DecodeError, Orientation, PACKED_SETTINGS, Preferences, ReadingFont, TextSize, ViewSettings};
 use newt_core::wire::{crc32, put32};
 
@@ -31,15 +31,15 @@ fn records_use_the_lowest_version_that_holds_them() {
         let stored = Preferences { sequence: 7, settings };
         let bytes = stored.encode().unwrap();
         let version = match settings {
-            ViewSettings { font: ReadingFont::Serif, .. } => 5,
             ViewSettings { text_size: TextSize::Px30, orientation: Orientation::LandscapeCw, .. } => 3,
             ViewSettings { text_size: TextSize::Px30, .. } => 2,
             _ => 4,
         };
         assert_eq!(bytes[4..8], [version, 0, 0, 0]);
         assert_eq!(bytes[15], settings.text_size.byte());
-        assert_eq!(bytes[16], settings.font as u8);
-        assert_eq!(Preferences::decode(&bytes), Ok(stored));
+        assert_eq!(bytes[16..20], [0; 4]);
+        let legacy = ViewSettings { font: ReadingFont::Lexend, ..settings };
+        assert_eq!(Preferences::decode(&bytes).unwrap().settings, legacy);
     }
 }
 
@@ -62,7 +62,7 @@ fn a_text_size_needs_version_four_and_a_known_size() {
         assert_eq!(Preferences::decode(&sealed(bytes)), Err(DecodeError::Corrupt), "size byte {byte}");
     }
     let mut future = resized;
-    put32(&mut future, 4, 6);
+    put32(&mut future, 4, 5);
     assert_eq!(Preferences::decode(&sealed(future)), Err(DecodeError::Unsupported));
 }
 
@@ -74,7 +74,7 @@ fn clockwise_needs_version_three_or_later() {
     }
     .encode()
     .unwrap();
-    for (version, expected) in [(1, Err(DecodeError::Corrupt)), (2, Err(DecodeError::Corrupt)), (6, Err(DecodeError::Unsupported))] {
+    for (version, expected) in [(1, Err(DecodeError::Corrupt)), (2, Err(DecodeError::Corrupt)), (5, Err(DecodeError::Unsupported))] {
         let mut bytes = clockwise;
         put32(&mut bytes, 4, version);
         if version == 1 {
@@ -88,19 +88,16 @@ fn clockwise_needs_version_three_or_later() {
 }
 
 #[test]
-fn a_serif_choice_needs_version_five_and_a_known_font() {
-    let serif = Preferences {
-        sequence: 3,
-        settings: ViewSettings { font: ReadingFont::Serif, ..ViewSettings::default() },
-    }
-    .encode()
-    .unwrap();
-    let mut legacy = serif;
-    put32(&mut legacy, 4, 4);
-    assert_eq!(Preferences::decode(&sealed(legacy)), Err(DecodeError::Corrupt));
-    let mut unknown = serif;
-    unknown[16] = 2;
-    assert_eq!(Preferences::decode(&sealed(unknown)), Err(DecodeError::Corrupt));
+fn a_serif_choice_keeps_the_legacy_record_byte_identical() {
+    let lexend = ViewSettings { orientation: Orientation::LandscapeCw, text_size: TextSize::Px22,
+        refresh_pages: 10, slim_progress_bar: false, font: ReadingFont::Lexend };
+    let serif = ViewSettings { font: ReadingFont::Serif, ..lexend };
+    let legacy = Preferences { sequence: 3, settings: lexend };
+    assert_eq!(Preferences { settings: serif, ..legacy }.encode(), legacy.encode());
+
+    let mut reserved = legacy.encode().unwrap();
+    reserved[16] = ReadingFont::Serif as u8;
+    assert_eq!(Preferences::decode(&sealed(reserved)), Err(DecodeError::Corrupt));
 }
 
 #[test]

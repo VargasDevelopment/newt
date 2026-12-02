@@ -1,4 +1,4 @@
-//! Reader view settings and NWTP v1-v5 compatibility.
+//! Reader view settings and NWTP v1-v4 compatibility.
 use crate::settings_contract::{Lookup, ORIENTATION, ORIENTATIONS, TEXT_SIZE, stored_for};
 use crate::wire::{crc32, get32, put32};
 
@@ -356,11 +356,9 @@ impl Preferences {
         }
         let mut bytes = [0; BYTES];
         bytes[..4].copy_from_slice(b"NWTP");
-        // Use the lowest version that can hold the choices, so a Lexend
-        // record retains the wire layout of earlier builds.
-        let version = if self.settings.font != ReadingFont::Lexend {
-            5
-        } else if self.settings.text_size != TextSize::Px30 {
+        // Use the lowest version that holds these fields. The font has
+        // its own record so older firmware can read every NWTP version.
+        let version = if self.settings.text_size != TextSize::Px30 {
             4
         } else if self.settings.orientation == Orientation::LandscapeCw {
             3
@@ -373,7 +371,6 @@ impl Preferences {
         bytes[13] = u8::from(self.settings.slim_progress_bar);
         bytes[14] = self.settings.refresh_pages;
         bytes[15] = self.settings.text_size.byte();
-        bytes[16] = self.settings.font as u8;
         let checksum = crc32(&bytes[..20]);
         put32(&mut bytes, 20, checksum);
         Some(bytes)
@@ -384,7 +381,7 @@ impl Preferences {
             return Err(DecodeError::Corrupt);
         }
         let version = get32(bytes, 4);
-        if !(1..=5).contains(&version) {
+        if !(1..=4).contains(&version) {
             return Err(DecodeError::Unsupported);
         }
         let Some(orientation) = bytes.get(12).copied().and_then(Orientation::from_byte)
@@ -393,14 +390,8 @@ impl Preferences {
             return Err(DecodeError::Corrupt);
         };
         let Some(text_size) = bytes.get(15).copied()
-            .filter(|&byte| byte == 0 || version >= 4)
+            .filter(|&byte| byte == 0 || version == 4)
             .and_then(TextSize::from_byte)
-        else {
-            return Err(DecodeError::Corrupt);
-        };
-        let Some(font) = bytes.get(16).copied()
-            .filter(|&byte| byte == 0 || version >= 5)
-            .and_then(ReadingFont::from_byte)
         else {
             return Err(DecodeError::Corrupt);
         };
@@ -409,7 +400,7 @@ impl Preferences {
             || get32(bytes, 20) != crc32(&bytes[..20])
             || (version == 1 && bytes[14] != 0)
             || (version > 1 && !valid_refresh_pages(u32::from(bytes[14])))
-            || bytes[17..20].iter().any(|&byte| byte != 0)
+            || bytes[16..20].iter().any(|&byte| byte != 0)
         {
             return Err(DecodeError::Corrupt);
         }
@@ -420,7 +411,7 @@ impl Preferences {
                 slim_progress_bar: bytes[13] == 1,
                 refresh_pages: if version == 1 { 5 } else { bytes[14] },
                 text_size,
-                font,
+                font: ReadingFont::Lexend,
             },
         })
     }
