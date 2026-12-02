@@ -27,6 +27,14 @@ const _: () = assert!(core::mem::size_of::<AddedKernClasses>() == 4);
 const _: () = assert!(core::mem::size_of::<NativeGlyph>() == 6);
 pub const PROFILE_SIZE: u16 = 30;
 pub const IDENTITY: u32 = 0xce2bda74;
+const ASCII: usize = 95;
+const LEGACY: usize = ASCII + kReaderExtraCodepoints.len();
+const COUNT: usize = LEGACY + kReaderAddedCodepoints.len();
+
+mod faces;
+use faces::{Face, AddedFace, face, added};
+mod native;
+
 /// The selection and data of the atlas used to draw a resume picture.
 pub const PICTURE_FONT: newt_core::resume_picture::FontKey = newt_core::resume_picture::FontKey {
     selection: 0,
@@ -49,14 +57,6 @@ const fn decode_digest(hex: &[u8]) -> [u8; 32] {
     }
     digest
 }
-
-const ASCII: usize = 95;
-const LEGACY: usize = ASCII + kReaderExtraCodepoints.len();
-const COUNT: usize = LEGACY + kReaderAddedCodepoints.len();
-
-mod faces;
-use faces::{Face, AddedFace, face, added};
-mod native;
 
 fn glyph_index(cp: u32) -> usize {
     if (32..=126).contains(&cp) { return (cp - 32) as usize; }
