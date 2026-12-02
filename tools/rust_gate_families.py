@@ -33,7 +33,7 @@ FULL_POSITIVE_SOURCES = {
                        'rust/core/src/canonical.rs', 'rust/core/src/canonical_semantic.rs',
                        'rust/core/src/member_check.rs', 'rust/core/src/member_check_tests.rs',
                        'rust/core/src/member_check_indexed.rs'),
-    'reader_atlas': ('rust/reader-atlas',),
+    'reader_atlas': ('rust/reader-atlas', 'rust/host/sha256.rs'),
 }
 SHARED_INPUTS = ('rust/check.py', 'rust/expected.py', 'tools/rust_gate_families.py', 'rust/toolchain.json',
                  'rust/reference.json', 'rust/tests/inflate/run_support.py', 'tools/rust-toolchain.py')
