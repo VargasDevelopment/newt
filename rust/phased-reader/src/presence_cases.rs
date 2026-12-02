@@ -20,7 +20,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::Portrait,
             slim_progress_bar: false,
             refresh_pages: 1,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 7,
         digest: [
@@ -60,7 +60,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::Portrait,
             slim_progress_bar: false,
             refresh_pages: 5,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 16909060,
         digest: [
@@ -100,7 +100,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::Portrait,
             slim_progress_bar: false,
             refresh_pages: 10,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 7,
         digest: [
@@ -140,7 +140,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::Portrait,
             slim_progress_bar: true,
             refresh_pages: 1,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 16909060,
         digest: [
@@ -180,7 +180,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::Portrait,
             slim_progress_bar: true,
             refresh_pages: 5,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 0,
         digest: [
@@ -220,7 +220,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::Portrait,
             slim_progress_bar: true,
             refresh_pages: 10,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 16909060,
         digest: [
@@ -260,7 +260,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::LandscapeCcw,
             slim_progress_bar: false,
             refresh_pages: 1,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 7,
         digest: [
@@ -300,7 +300,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::LandscapeCcw,
             slim_progress_bar: false,
             refresh_pages: 5,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 16909060,
         digest: [
@@ -340,7 +340,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::LandscapeCcw,
             slim_progress_bar: false,
             refresh_pages: 10,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 7,
         digest: [
@@ -380,7 +380,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::LandscapeCcw,
             slim_progress_bar: true,
             refresh_pages: 1,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 16909060,
         digest: [
@@ -420,7 +420,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::LandscapeCcw,
             slim_progress_bar: true,
             refresh_pages: 5,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 0,
         digest: [
@@ -460,7 +460,7 @@ const VECTORS: &[Vector] = &[
             orientation: Orientation::LandscapeCcw,
             slim_progress_bar: true,
             refresh_pages: 10,
-            text_size: TextSize::Px30,
+            ..ViewSettings::DEFAULT
         },
         spine: 16909060,
         digest: [

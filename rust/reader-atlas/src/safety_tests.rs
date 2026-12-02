@@ -2,7 +2,7 @@ extern crate std;
 use super::*;
 #[test]
 fn rejects_before_mutating() {
-    let f=ReaderAtlas; let mut frame=[0xa5;52272]; let before=frame;
+    let f=ReaderAtlas::default(); let mut frame=[0xa5;52272]; let before=frame;
     let mut g=Geometry::reader(true); g.margin=-1;
     assert_eq!(f.draw(&mut frame,g,0,0,65,30,0),Err(DrawError::Geometry));
     assert_eq!(frame,before);
@@ -13,7 +13,7 @@ fn rejects_before_mutating() {
 }
 #[test]
 fn unaligned_borrow_and_extreme_coordinates() {
-    let f=ReaderAtlas; let mut guarded=[0xa5;52274]; guarded[1..52273].fill(0);
+    let f=ReaderAtlas::default(); let mut guarded=[0xa5;52274]; guarded[1..52273].fill(0);
     for (x,y) in [(i32::MIN,i32::MIN),(i32::MAX,i32::MAX)] {
         assert_eq!(f.draw(&mut guarded[1..52273],Geometry::reader(true),x,y,0xffffffff,65535,255),Ok(()));
         assert!(guarded[1..52273].iter().all(|&b|b==0));
@@ -24,7 +24,7 @@ fn unaligned_borrow_and_extreme_coordinates() {
 }
 #[test]
 fn explicit_metric_contract() {
-    let mut f=ReaderAtlas;
+    let mut f=ReaderAtlas::default();
     assert_eq!(f.advance(65,30,0),20);
     assert_eq!(f.kerning(65,86,30,0),-2);
     assert_eq!(f.kerning(44,86,30,0),-4);
@@ -66,7 +66,7 @@ fn native_shapes_tile_their_bitmaps_exactly() {
 /// unaligned pen (the row copy), and clipped by the margins (the per-pixel path).
 #[test]
 fn native_sizes_draw_their_own_bitmaps() {
-    let atlas=ReaderAtlas; let geometry=Geometry::reader(false);
+    let atlas=ReaderAtlas::default(); let geometry=Geometry::reader(false);
     let width=geometry.width as usize;
     let mut frame=std::vec![0u8; width*geometry.height as usize/8];
     let mut checked=0;
@@ -77,7 +77,7 @@ fn native_sizes_draw_their_own_bitmaps() {
             for (index,g) in native_face.glyphs.iter().enumerate() {
                 let cp=if index < ASCII { index as u32+32 } else { u32::from(kReaderExtraCodepoints[index-ASCII]) };
                 assert_eq!(glyph_index(cp), index);
-                if semantic(f,a,cp,style) >= 0 || g.width == 0 || g.height == 0 { continue; }
+                if semantic(ReadingFont::Lexend,f,a,cp,style) >= 0 || g.width == 0 || g.height == 0 { continue; }
                 let (trim, bits) = native.bitmap[native_face.base as usize+usize::from(g.offset)..].split_first().unwrap();
                 if *trim == 0xff { continue; }
                 let (inset_x, inset_y) = (i32::from(trim & 3), i32::from((trim >> 4) & 7));
@@ -90,7 +90,7 @@ fn native_sizes_draw_their_own_bitmaps() {
                 // (left edge, top edge) of the shape: aligned, unaligned, then clipped at the left and top margins.
                 for (left,top) in [(96,300),(99,300),(geometry.margin-w/2-3,geometry.margin-h/2)] {
                     let (pen,baseline)=(left-i32::from(g.left)-inset_x,top+i32::from(g.top)-inset_y);
-                    let overhang=if pen >= geometry.margin && pen+cell(f,a,index,size,style) <= geometry.width-geometry.margin { geometry.margin/2 } else { 0 };
+                    let overhang=if pen >= geometry.margin && pen+cell(ReadingFont::Lexend,f,a,index,size,style) <= geometry.width-geometry.margin { geometry.margin/2 } else { 0 };
                     let (clip_left,clip_right)=(geometry.margin-overhang,geometry.width-geometry.margin+overhang);
                     frame.fill(0);
                     atlas.draw(&mut frame,geometry,pen,baseline,cp,native.px,style).unwrap();
@@ -115,40 +115,41 @@ fn native_sizes_draw_their_own_bitmaps() {
 /// the words apart, so a space pair would push the line past the margin.
 #[test]
 fn no_font_kerns_against_the_space() {
-    let mut atlas=ReaderAtlas;
     let codepoints=(32u32..127).chain(kReaderExtraCodepoints.iter().map(|&c| u32::from(c))).chain(kReaderAddedCodepoints.iter().map(|&c| u32::from(c)));
-    for id in curated::ids() {
-        assert!(select(id));
+    for font in ReadingFont::ALL {
+        let mut atlas = ReaderAtlas::new(font);
         for cp in codepoints.clone() { for style in 0u8..4 {
-            assert_eq!((atlas.kerning(32,cp,30,style),atlas.kerning(cp,32,30,style)),(0,0),"{} U+{cp:04X}",id);
+            assert_eq!((atlas.kerning(32,cp,30,style),atlas.kerning(cp,32,30,style)),(0,0),"{font:?} U+{cp:04X}");
         }}
     }
 }
 #[test]
-fn font_selection_changes_layout_and_picture_keys() {
-    let default_layout = layout_digest();
-    let default_picture = picture_font();
-    assert!(select("newt-reading-serif"));
-    assert_ne!(layout_digest(), default_layout);
-    let serif_picture = picture_font();
-    assert_ne!(serif_picture.selection, default_picture.selection);
-    assert_ne!(serif_picture.digest, default_picture.digest);
+fn shipped_catalog_contains_only_the_reading_serif() {
+    assert!(curated::ids().eq(["newt-reading-serif"]));
+}
 
-    assert!(!select("unknown-font"));
-    assert_eq!(active(), "newt-reading-atlas");
-    assert_eq!(layout_digest(), default_layout);
-    assert_eq!(picture_font(), default_picture);
+#[test]
+fn lexend_keeps_the_pre_serif_page_cache_identity() {
+    assert_eq!(identity(ReadingFont::Lexend), 0x172e5cca);
+    assert_eq!(*layout_digest(ReadingFont::Lexend), [
+        0x17, 0x2e, 0x5c, 0xca, 0xf5, 0x6b, 0x6c, 0x27,
+        0x60, 0x37, 0xe5, 0xbf, 0x96, 0xf6, 0x9c, 0x48,
+        0x5e, 0xe3, 0x28, 0x8f, 0x14, 0xae, 0xf2, 0xb2,
+        0x9d, 0xd0, 0x70, 0x82, 0xb7, 0x81, 0xba, 0xd2,
+    ]);
+    assert_ne!(layout_digest(ReadingFont::Serif), layout_digest(ReadingFont::Lexend));
+    assert_ne!(picture_digest(ReadingFont::Serif), picture_digest(ReadingFont::Lexend));
 }
 
 #[test]
 fn non_latin_glyphs_resample_at_native_sizes() {
-    let f=ReaderAtlas; let mut frame=[0u8;52272];
+    let f=ReaderAtlas::default(); let mut frame=[0u8;52272];
     f.draw(&mut frame,Geometry::reader(false),100,200,0x2192,22,0).unwrap();
     assert!(frame.iter().any(|&b| b != 0));
 }
 #[test]
 fn ink_extents_matches_draw_for_every_atlas_glyph() {
-    let mut f = ReaderAtlas;
+    let mut f = ReaderAtlas::default();
     assert_eq!(f.ink_extents(0x01d9, 75, 0), Some((80, 0))); // Ǚ: top bearing 32 at 30 px -> 80 px
     assert_eq!(f.ink_extents(0x210a, 75, 0), Some((28, 30))); // ℊ: height 23, top 11 -> 58 - 28 = 30 px
     assert_eq!(f.ink_extents(b'g' as u32, 75, 0), Some((40, 18)));
@@ -169,8 +170,8 @@ fn ink_extents_matches_draw_for_every_atlas_glyph() {
             };
             for px in [22u16, 30, 75] {
                 let (above, below) = f.ink_extents(cp, px, style).unwrap();
-                let g = shape(fc, ad, style, index, effective_size(px));
-                let draws = semantic(fc, ad, cp, style) < 0 && g.width > 0 && g.height > 0;
+                let g = shape(ReadingFont::Lexend, fc, ad, style, index, effective_size(px));
+                let draws = semantic(ReadingFont::Lexend, fc, ad, cp, style) < 0 && g.width > 0 && g.height > 0;
                 assert_eq!(above > 0 || below > 0, draws, "U+{cp:04X} style {style} px {px}");
             }
         }
@@ -194,7 +195,7 @@ fn ink_extents_matches_draw_for_every_atlas_glyph() {
 #[test]
 fn case_tables_cover_every_atlas_bicameral_pair() {
     use newt_core::chapter_layout::case;
-    let mut atlas = ReaderAtlas;
+    let mut atlas = ReaderAtlas::default();
     let mut checked_upper = 0usize;
     let mut checked_lower = 0usize;
     let all = (32u32..=126)

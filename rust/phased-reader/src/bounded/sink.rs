@@ -1,4 +1,4 @@
-use newt_core::chapter_layout::types::{Font, Page, Sink};
+use newt_core::{chapter_layout::types::{Font, Page, Sink}, preferences::PageLayout};
 use newt_phased_sink::{Frame, Target};
 use newt_reader_atlas::{Geometry, ReaderAtlas};
 use newt_reader_navigation::Navigation;
@@ -9,7 +9,7 @@ pub(super) struct Selecting<'a> {
     pub(super) selected_char: u32,
     target: u32,
     mode: Target,
-    landscape: bool,
+    layout: PageLayout,
     frame: Option<&'a mut Frame>,
     navigation: &'a mut Navigation,
 }
@@ -18,7 +18,7 @@ impl<'a> Selecting<'a> {
     pub(super) fn new(
         target: u32,
         mode: Target,
-        landscape: bool,
+        layout: PageLayout,
         frame: Option<&'a mut Frame>,
         navigation: &'a mut Navigation,
     ) -> Self {
@@ -28,7 +28,7 @@ impl<'a> Selecting<'a> {
             selected_char: 0,
             target,
             mode,
-            landscape,
+            layout,
             frame,
             navigation,
         }
@@ -56,7 +56,7 @@ impl Sink for Selecting<'_> {
         {
             if !resolving {
                 if let Some(frame) = self.frame.as_deref_mut() {
-                    draw_page(&page, frame, Geometry::reader(self.landscape));
+                    draw_page(&page, frame, self.layout);
                 }
             }
             self.selected_page = page.index;
@@ -75,9 +75,10 @@ impl Sink for Counting {
     }
 }
 
-fn draw_page(page: &Page<'_>, frame: &mut Frame, geometry: Geometry) {
+fn draw_page(page: &Page<'_>, frame: &mut Frame, layout: PageLayout) {
     frame.fill(0);
-    let mut font = ReaderAtlas;
+    let geometry = Geometry::reader(layout.landscape);
+    let mut font = ReaderAtlas::new(layout.font);
     for run in page.runs {
         let text = run.text.get(page.bytes);
         let mut x = i32::from(run.x);

@@ -28,6 +28,16 @@ export const settings = [
     default: "30",
   },
   {
+    id: "font",
+    name: "Font",
+    kind: "one",
+    choices: [
+      { id: "lexend", label: "Lexend", stored: 0 },
+      { id: "serif", label: "Serif", stored: 1 },
+    ],
+    default: "lexend",
+  },
+  {
     id: "slim-progress-bar",
     name: "Slim progress bar",
     kind: "one",

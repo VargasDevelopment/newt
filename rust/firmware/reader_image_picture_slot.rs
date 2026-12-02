@@ -328,8 +328,8 @@ mod tests {
     fn returning_to_the_default_font_refuses_the_alternate_picture() {
         let (mut native, mut record, frame) = written();
         let default = record.binding.clone();
-        // A -> B -> A, with the same atlas bytes, book, page and settings.
-        record.binding.font.selection = 1;
+        // A -> B -> A, with the same atlas bytes, book, page and other settings.
+        record.binding.settings.font = newt_core::preferences::ReadingFont::Serif;
         assert!(!Slot::new(&mut native, true).holds(&record.binding, &record.footer));
         assert_eq!(Slot::new(&mut native, true).write(&mut record, &frame), Save::Written);
         native.cold();
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn changed_atlas_data_refuses_the_old_picture_at_the_same_selection() {
         let (mut native, mut record, _) = written();
-        record.binding.font.digest[0] ^= 1;
+        record.binding.font_digest[0] ^= 1;
         assert!(!Slot::new(&mut native, true).holds(&record.binding, &record.footer));
         rejected(&mut native, &record.binding, Load::Mismatch);
     }

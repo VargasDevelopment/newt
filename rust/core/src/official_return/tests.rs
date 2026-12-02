@@ -59,7 +59,7 @@ fn minimum_official_supports_the_expanded_preference_and_resume_words() {
         (Orientation::LandscapeCw, TextSize::Px30, 3, 0x511),
         (Orientation::Portrait, TextSize::Px22, 4, 0x160500),
     ] {
-        let settings = ViewSettings { orientation, text_size, slim_progress_bar: false, refresh_pages: 5 };
+        let settings = ViewSettings { orientation, text_size, slim_progress_bar: false, refresh_pages: 5, ..ViewSettings::default() };
         let record = Preferences { sequence: 42, settings }.encode().unwrap();
         assert_eq!(get32(&record, 4), version);
         assert_eq!(Preferences::decode(&record).unwrap().settings, settings);

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Rust-only clockwise and text-size storage, outside the frozen C++ v1/v2 contract. MIT. See the repository LICENSE.
-use newt_core::preferences::{DecodeError, Orientation, PACKED_SETTINGS, Preferences, TextSize, ViewSettings};
+//! Rust-only clockwise, text-size and font storage, outside the frozen C++ v1/v2 contract. MIT. See the repository LICENSE.
+use newt_core::preferences::{DecodeError, Orientation, PACKED_SETTINGS, Preferences, ReadingFont, TextSize, ViewSettings};
 use newt_core::wire::{crc32, put32};
 
 fn every_setting() -> impl Iterator<Item = ViewSettings> {
     Orientation::ALL.into_iter().flat_map(|orientation| {
         [false, true].into_iter().flat_map(move |slim_progress_bar| {
             [1, 5, 10].into_iter().flat_map(move |refresh_pages| {
-                TextSize::ALL.map(|text_size| ViewSettings { orientation, slim_progress_bar, refresh_pages, text_size })
+                TextSize::ALL.into_iter().flat_map(move |text_size| {
+                    ReadingFont::ALL.map(|font| ViewSettings {
+                        orientation, slim_progress_bar, refresh_pages, text_size, font,
+                    })
+                })
             })
         })
     })
@@ -27,12 +31,14 @@ fn records_use_the_lowest_version_that_holds_them() {
         let stored = Preferences { sequence: 7, settings };
         let bytes = stored.encode().unwrap();
         let version = match settings {
+            ViewSettings { font: ReadingFont::Serif, .. } => 5,
             ViewSettings { text_size: TextSize::Px30, orientation: Orientation::LandscapeCw, .. } => 3,
             ViewSettings { text_size: TextSize::Px30, .. } => 2,
             _ => 4,
         };
         assert_eq!(bytes[4..8], [version, 0, 0, 0]);
         assert_eq!(bytes[15], settings.text_size.byte());
+        assert_eq!(bytes[16], settings.font as u8);
         assert_eq!(Preferences::decode(&bytes), Ok(stored));
     }
 }
@@ -56,7 +62,7 @@ fn a_text_size_needs_version_four_and_a_known_size() {
         assert_eq!(Preferences::decode(&sealed(bytes)), Err(DecodeError::Corrupt), "size byte {byte}");
     }
     let mut future = resized;
-    put32(&mut future, 4, 5);
+    put32(&mut future, 4, 6);
     assert_eq!(Preferences::decode(&sealed(future)), Err(DecodeError::Unsupported));
 }
 
@@ -68,7 +74,7 @@ fn clockwise_needs_version_three_or_later() {
     }
     .encode()
     .unwrap();
-    for (version, expected) in [(1, Err(DecodeError::Corrupt)), (2, Err(DecodeError::Corrupt)), (5, Err(DecodeError::Unsupported))] {
+    for (version, expected) in [(1, Err(DecodeError::Corrupt)), (2, Err(DecodeError::Corrupt)), (6, Err(DecodeError::Unsupported))] {
         let mut bytes = clockwise;
         put32(&mut bytes, 4, version);
         if version == 1 {
@@ -78,6 +84,22 @@ fn clockwise_needs_version_three_or_later() {
     }
     let mut unknown = clockwise;
     unknown[12] = 3;
+    assert_eq!(Preferences::decode(&sealed(unknown)), Err(DecodeError::Corrupt));
+}
+
+#[test]
+fn a_serif_choice_needs_version_five_and_a_known_font() {
+    let serif = Preferences {
+        sequence: 3,
+        settings: ViewSettings { font: ReadingFont::Serif, ..ViewSettings::default() },
+    }
+    .encode()
+    .unwrap();
+    let mut legacy = serif;
+    put32(&mut legacy, 4, 4);
+    assert_eq!(Preferences::decode(&sealed(legacy)), Err(DecodeError::Corrupt));
+    let mut unknown = serif;
+    unknown[16] = 2;
     assert_eq!(Preferences::decode(&sealed(unknown)), Err(DecodeError::Corrupt));
 }
 
@@ -95,6 +117,7 @@ fn packed_words_round_trip_and_reject_a_half_turn_without_landscape() {
     assert_eq!(ViewSettings::unpacked(portrait & !0xff00), None, "refresh 0");
     assert_eq!(ViewSettings::unpacked(portrait & !0xff00 | 2 << 8), None, "refresh 2");
     assert_eq!(ViewSettings::unpacked(portrait | 23 << 16), None, "unknown size");
-    // The default size adds no bits, so older builds keep reading the word.
+    assert_eq!(ViewSettings::unpacked(portrait | 2 << 24), None, "unknown font");
+    // The default size and font add no bits, so older builds keep reading the word.
     assert_eq!(portrait >> 16, 0);
 }

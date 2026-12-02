@@ -6,6 +6,7 @@ use newt_core::{
     chapter_layout::types::{Font, Page, Sink},
     utf8,
 };
+use newt_core::preferences::PageLayout;
 use newt_reader_atlas::{Geometry, ReaderAtlas, effective_size};
 use newt_reader_navigation::Navigation;
 
@@ -110,18 +111,19 @@ impl<'a> Plan<'a> {
     pub fn paint(
         &self,
         frame: &mut Frame,
-        landscape: bool,
-        atlas: &ReaderAtlas,
-        metrics: &mut ReaderAtlas,
+        layout: PageLayout,
     ) {
+        self.paint_with_atlas(frame, Geometry::reader(layout.landscape), &mut ReaderAtlas::new(layout.font));
+    }
+
+    fn paint_with_atlas(&self, frame: &mut Frame, geometry: Geometry, atlas: &mut ReaderAtlas) {
         frame.fill(0);
         for (i, run) in self.runs().iter().enumerate() {
             let start = usize::from(run.offset);
             draw_run(
                 atlas,
-                metrics,
                 frame,
-                Geometry::reader(landscape),
+                geometry,
                 &self.text[start..start + usize::from(self.run_length(i as u16))],
                 run.x,
                 run.baseline,
@@ -162,19 +164,15 @@ pub struct SelectingSink<'a, 'b> {
     target: u32,
     mode: Target,
     landscape: bool,
-    metrics: &'a mut ReaderAtlas,
-    atlas: &'a ReaderAtlas,
+    atlas: ReaderAtlas,
     output: Output<'a, 'b>,
     navigation: Option<&'a mut Navigation>,
 }
 impl<'a, 'b> SelectingSink<'a, 'b> {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         target: u32,
         mode: Target,
-        landscape: bool,
-        metrics: &'a mut ReaderAtlas,
-        atlas: &'a ReaderAtlas,
+        layout: PageLayout,
         output: Output<'a, 'b>,
         navigation: Option<&'a mut Navigation>,
     ) -> Result<Self, MissingNavigation> {
@@ -185,9 +183,8 @@ impl<'a, 'b> SelectingSink<'a, 'b> {
             state: State::default(),
             target,
             mode,
-            landscape,
-            metrics,
-            atlas,
+            landscape: layout.landscape,
+            atlas: ReaderAtlas::new(layout.font),
             output,
             navigation,
         })
@@ -204,30 +201,30 @@ impl<'a, 'b> SelectingSink<'a, 'b> {
         let Output::Plan(plan) = &self.output else {
             panic!("capture output required")
         };
-        plan.paint(frame, self.landscape, self.atlas, self.metrics);
+        plan.paint_with_atlas(frame, Geometry::reader(self.landscape), &mut self.atlas);
     }
 }
 impl Font for SelectingSink<'_, '_> {
     fn advance(&mut self, cp: u32, px: u16, flags: u8) -> i16 {
-        self.metrics.advance(cp, px, flags)
+        self.atlas.advance(cp, px, flags)
     }
     fn line_height(&mut self, px: u16) -> i16 {
-        self.metrics.line_height(px)
+        self.atlas.line_height(px)
     }
     fn ascent(&mut self, px: u16) -> i16 {
-        self.metrics.ascent(px)
+        self.atlas.ascent(px)
     }
     fn covers(&mut self, cp: u32) -> bool {
-        self.metrics.covers(cp)
+        self.atlas.covers(cp)
     }
     fn ligature(&mut self, a: u32, b: u32, flags: u8) -> u32 {
-        self.metrics.ligature(a, b, flags)
+        self.atlas.ligature(a, b, flags)
     }
     fn kerning(&mut self, a: u32, b: u32, px: u16, flags: u8) -> i16 {
-        self.metrics.kerning(a, b, px, flags)
+        self.atlas.kerning(a, b, px, flags)
     }
     fn ink_extents(&mut self, cp: u32, px: u16, flags: u8) -> Option<(i16, i16)> {
-        self.metrics.ink_extents(cp, px, flags)
+        self.atlas.ink_extents(cp, px, flags)
     }
 }
 impl Sink for SelectingSink<'_, '_> {
@@ -315,8 +312,7 @@ impl Sink for SelectingSink<'_, '_> {
                 frame.fill(0);
                 for run in page.runs {
                     draw_run(
-                        self.atlas,
-                        self.metrics,
+                        &mut self.atlas,
                         frame,
                         Geometry::reader(self.landscape),
                         run.text.get(page.bytes),
@@ -333,8 +329,7 @@ impl Sink for SelectingSink<'_, '_> {
 }
 #[allow(clippy::too_many_arguments)]
 fn draw_run(
-    atlas: &ReaderAtlas,
-    metrics: &mut ReaderAtlas,
+    atlas: &mut ReaderAtlas,
     frame: &mut Frame,
     geometry: Geometry,
     text: &[u8],
@@ -349,13 +344,13 @@ fn draw_run(
             return;
         }
         if previous != 0 {
-            x += i32::from(metrics.kerning(previous, cp, px, flags));
+            x += i32::from(atlas.kerning(previous, cp, px, flags));
         }
         // Geometry and frame extent are guaranteed by construction.
         atlas
             .draw(frame, geometry, x, i32::from(baseline), cp, px, flags)
             .expect("canonical frame/geometry");
-        x += i32::from(metrics.advance(cp, px, flags));
+        x += i32::from(atlas.advance(cp, px, flags));
         previous = cp;
     }
 }

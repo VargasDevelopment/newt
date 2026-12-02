@@ -1,4 +1,4 @@
-//! Reader view settings and NWTP v1-v4 compatibility.
+//! Reader view settings and NWTP v1-v5 compatibility.
 use crate::settings_contract::{Lookup, ORIENTATION, ORIENTATIONS, TEXT_SIZE, stored_for};
 use crate::wire::{crc32, get32, put32};
 
@@ -224,12 +224,34 @@ impl TextSize {
     }
 }
 
+/// The face used for body text. The default atlas supplies missing glyphs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ReadingFont {
+    #[default]
+    Lexend = 0,
+    Serif = 1,
+}
+
+impl ReadingFont {
+    pub const ALL: [Self; 2] = [Self::Lexend, Self::Serif];
+
+    pub const fn from_byte(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Lexend),
+            1 => Some(Self::Serif),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ViewSettings {
     pub orientation: Orientation,
     pub slim_progress_bar: bool,
     pub refresh_pages: u8,
     pub text_size: TextSize,
+    pub font: ReadingFont,
 }
 
 impl ViewSettings {
@@ -239,6 +261,7 @@ impl ViewSettings {
         slim_progress_bar: true,
         refresh_pages: 5,
         text_size: TextSize::Px30,
+        font: ReadingFont::Lexend,
     };
 }
 
@@ -248,17 +271,18 @@ impl Default for ViewSettings {
     }
 }
 
-/// What a page's layout depends on: the layout class and the text size. The
+/// What a page's layout depends on: the layout class, text size and face. The
 /// half turn, slim bar and refresh cadence change no page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PageLayout {
     pub landscape: bool,
     pub text_size: TextSize,
+    pub font: ReadingFont,
 }
 
 impl PageLayout {
-    pub const PORTRAIT: Self = Self { landscape: false, text_size: TextSize::Px30 };
-    pub const LANDSCAPE: Self = Self { landscape: true, text_size: TextSize::Px30 };
+    pub const PORTRAIT: Self = Self { landscape: false, text_size: TextSize::Px30, font: ReadingFont::Lexend };
+    pub const LANDSCAPE: Self = Self { landscape: true, text_size: TextSize::Px30, font: ReadingFont::Lexend };
 }
 
 pub fn valid_refresh_pages(value: u32) -> bool {
@@ -267,14 +291,14 @@ pub fn valid_refresh_pages(value: u32) -> bool {
 
 /// Packed settings words (RTC record, resume intent): bit 0 is the layout
 /// class, bit 4 the half turn, bit 1 the slim bar, bits 8..16 the refresh
-/// cadence and bits 16..24 the text size byte. Bits 2 and 3 belong to each
-/// record. Older builds reject bits 4 and 16..24 as reserved, so they never
-/// misread a clockwise or resized word.
-pub const PACKED_SETTINGS: u32 = 0xff_ff13;
+/// cadence, bits 16..24 the text size byte and bit 24 the reading font.
+/// Bits 2 and 3 belong to each record. Older builds reject a bit they do
+/// not know instead of restoring a page under different settings.
+pub const PACKED_SETTINGS: u32 = 0x1ff_ff13;
 
 impl ViewSettings {
     pub const fn page_layout(self) -> PageLayout {
-        PageLayout { landscape: self.orientation.is_landscape(), text_size: self.text_size }
+        PageLayout { landscape: self.orientation.is_landscape(), text_size: self.text_size, font: self.font }
     }
 
     pub const fn packed(self) -> u32 {
@@ -287,10 +311,14 @@ impl ViewSettings {
             | ((self.slim_progress_bar as u32) << 1)
             | ((self.refresh_pages as u32) << 8)
             | ((self.text_size.byte() as u32) << 16)
+            | ((self.font as u32) << 24)
     }
 
-    /// Reads only the shared bits; the caller checks its own bits 2 and 3.
+    /// Bits 2 and 3 are interpreted by the enclosing record.
     pub fn unpacked(word: u32) -> Option<Self> {
+        if word & !(PACKED_SETTINGS | 0xc) != 0 {
+            return None;
+        }
         let orientation = match word & 0x11 {
             0 => Orientation::Portrait,
             1 => Orientation::LandscapeCcw,
@@ -304,6 +332,7 @@ impl ViewSettings {
             slim_progress_bar: word & 2 != 0,
             refresh_pages: refresh as u8,
             text_size,
+            font: ReadingFont::from_byte((word >> 24) as u8)?,
         })
     }
 }
@@ -327,10 +356,11 @@ impl Preferences {
         }
         let mut bytes = [0; BYTES];
         bytes[..4].copy_from_slice(b"NWTP");
-        // Each record takes the lowest version that can hold it: v4 for a
-        // size other than 30 px, v3 for clockwise, else v2. An older build
-        // keeps reading what it understands and refuses the rest unread.
-        let version = if self.settings.text_size != TextSize::Px30 {
+        // Use the lowest version that can hold the choices, so a Lexend
+        // record retains the wire layout of earlier builds.
+        let version = if self.settings.font != ReadingFont::Lexend {
+            5
+        } else if self.settings.text_size != TextSize::Px30 {
             4
         } else if self.settings.orientation == Orientation::LandscapeCw {
             3
@@ -343,6 +373,7 @@ impl Preferences {
         bytes[13] = u8::from(self.settings.slim_progress_bar);
         bytes[14] = self.settings.refresh_pages;
         bytes[15] = self.settings.text_size.byte();
+        bytes[16] = self.settings.font as u8;
         let checksum = crc32(&bytes[..20]);
         put32(&mut bytes, 20, checksum);
         Some(bytes)
@@ -353,7 +384,7 @@ impl Preferences {
             return Err(DecodeError::Corrupt);
         }
         let version = get32(bytes, 4);
-        if !(1..=4).contains(&version) {
+        if !(1..=5).contains(&version) {
             return Err(DecodeError::Unsupported);
         }
         let Some(orientation) = bytes.get(12).copied().and_then(Orientation::from_byte)
@@ -362,8 +393,14 @@ impl Preferences {
             return Err(DecodeError::Corrupt);
         };
         let Some(text_size) = bytes.get(15).copied()
-            .filter(|&byte| byte == 0 || version == 4)
+            .filter(|&byte| byte == 0 || version >= 4)
             .and_then(TextSize::from_byte)
+        else {
+            return Err(DecodeError::Corrupt);
+        };
+        let Some(font) = bytes.get(16).copied()
+            .filter(|&byte| byte == 0 || version >= 5)
+            .and_then(ReadingFont::from_byte)
         else {
             return Err(DecodeError::Corrupt);
         };
@@ -372,7 +409,7 @@ impl Preferences {
             || get32(bytes, 20) != crc32(&bytes[..20])
             || (version == 1 && bytes[14] != 0)
             || (version > 1 && !valid_refresh_pages(u32::from(bytes[14])))
-            || bytes[16..20].iter().any(|&byte| byte != 0)
+            || bytes[17..20].iter().any(|&byte| byte != 0)
         {
             return Err(DecodeError::Corrupt);
         }
@@ -383,6 +420,7 @@ impl Preferences {
                 slim_progress_bar: bytes[13] == 1,
                 refresh_pages: if version == 1 { 5 } else { bytes[14] },
                 text_size,
+                font,
             },
         })
     }

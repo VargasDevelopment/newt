@@ -99,7 +99,7 @@ archive. "§" is the `NOTICES.txt` section that covers it.
 
 | Archive | Component | License | Covered |
 | --- | --- | --- | --- |
-| `libnewt_app_image.a` | Newt Rust crates (`rust/`), Rust 1.93.1 `core` and `alloc`, Rust translations of FreeInkBook/FreeInkFont/FreeInkUI/miniz/TJpgDec/Arabic shaping, embedded font atlases (`NewtReadingAtlas`, `NewtHomeAtlas`, and `NewtReadingSerif` in experimental builds), brand art (`rust/stage-home/assets/frosted-home/stage-backdrop.bin`, `kSleepBrand`, `BASE_MAP`/`BASE_TILES`), `rust/firmware/sample.epub` and `rust/tiny-app/src/pocket-pause.app` | MIT; Rust `core`/`alloc` MIT OR Apache-2.0; OFL-1.1; ChaN's license; Unicode-3.0; CC0-1.0; brand art outside MIT | LICENSE; §1, §3, §5-§7, §13, §16 |
+| `libnewt_app_image.a` | Newt Rust crates (`rust/`), Rust 1.93.1 `core` and `alloc`, Rust translations of FreeInkBook/FreeInkFont/FreeInkUI/miniz/TJpgDec/Arabic shaping, embedded font atlases (`NewtReadingAtlas`, `NewtHomeAtlas`, and `NewtReadingSerif`), brand art (`rust/stage-home/assets/frosted-home/stage-backdrop.bin`, `kSleepBrand`, `BASE_MAP`/`BASE_TILES`), `rust/firmware/sample.epub` and `rust/tiny-app/src/pocket-pause.app` | MIT; Rust `core`/`alloc` MIT OR Apache-2.0; OFL-1.1; ChaN's license; Unicode-3.0; CC0-1.0; brand art outside MIT | LICENSE; §1, §3, §5-§7, §13, §16 |
 | `libFrameworkArduino.a` | Arduino-ESP32 core 3.3.7 | LGPL-2.1-or-later; Espressif's files Apache-2.0 | §8, §13, §14 |
 | `libfreertos.a` | ESP-IDF FreeRTOS | MIT (kernel), Apache-2.0 (port) | §9, §13 |
 | `liblwip.a` | ESP-IDF lwIP | BSD-3-Clause (lwIP), Apache-2.0 (port) | §9, §13 |

@@ -249,7 +249,7 @@ fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
 /// the row previews the choice. Placed right to left: "a" ends at `right`.
 fn draw_size_sample(frame: &mut Frame, settings: ViewSettings, right: i32, baseline: i32, size: TextSize) {
     use newt_core::page_renderer::Font;
-    let mut atlas = newt_reader_atlas::ReaderAtlas;
+    let mut atlas = newt_reader_atlas::ReaderAtlas::new(settings.font);
     let (px, geometry) = (size.px(), newt_reader_atlas::Geometry::reader(settings.orientation.is_landscape()));
     let (upper, lower) = (u32::from(b'A'), u32::from(b'a'));
     let lower_at = right - i32::from(atlas.advance(lower, px, 0));

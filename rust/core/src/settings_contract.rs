@@ -15,7 +15,7 @@
 //! and its choices in flash. Copy what you need out instead: a name by value
 //! or in `const { }`, and choices through a `Lookup`.
 use crate::clock_format::{CLOCK_FORMAT_COUNT, ClockFormat};
-use crate::preferences::{Orientation, TextSize, ViewSettings};
+use crate::preferences::{Orientation, ReadingFont, TextSize, ViewSettings};
 use crate::time_zone::{TIME_ZONE_COUNT, TimeZone};
 
 /// One choice of a setting.
@@ -185,6 +185,16 @@ pub const TEXT_SIZE: Setting = Setting {
     ],
 };
 
+pub const FONT: Setting = Setting {
+    id: "font",
+    name: "Font",
+    kind: Kind::One { default: ViewSettings::DEFAULT.font as u8 },
+    choices: &[
+        Choice { id: "lexend", label: "Lexend", stored: ReadingFont::Lexend as u8 },
+        Choice { id: "serif", label: "Serif", stored: ReadingFont::Serif as u8 },
+    ],
+};
+
 pub const SLIM_PROGRESS_BAR: Setting = Setting {
     id: "slim-progress-bar",
     name: "Slim progress bar",
@@ -266,9 +276,10 @@ pub const HOLIDAY_OUTFITS: Setting = Setting {
 };
 
 /// Every reader-facing setting, in the order surfaces list them.
-pub const SETTINGS: [Setting; 9] = [
+pub const SETTINGS: [Setting; 10] = [
     ORIENTATION,
     TEXT_SIZE,
+    FONT,
     SLIM_PROGRESS_BAR,
     FULL_REFRESH,
     TIME_ZONE,
@@ -289,6 +300,11 @@ const _: () = {
     let mut index = 0;
     while index < TextSize::ALL.len() {
         assert!(TEXT_SIZE.choice(TextSize::ALL[index].byte()).is_some());
+        index += 1;
+    }
+    let mut index = 0;
+    while index < ReadingFont::ALL.len() {
+        assert!(FONT.choice(ReadingFont::ALL[index] as u8).is_some());
         index += 1;
     }
     assert!(SLIM_PROGRESS_BAR.choice(0).is_some() && SLIM_PROGRESS_BAR.choice(1).is_some());

@@ -129,11 +129,10 @@ bytes differ from its pin.
   Bitmaps share the default atlas's tight 1-bit packing. An accented glyph
   can reference a band of its base letter's rows when they match exactly at
   that size. `fonts/catalog.rs` lists the generated fonts.
-- **Selection.** The daily image uses NewtReadingAtlas. The experimental
-  feature links the curated catalog and selects a font by id. An unknown id
-  selects the default. The layout cache uses the active font's table digest.
-  A resume picture is bound to the active selection and the compiled atlas
-  inputs, including the fallback.
+- **Selection.** The firmware image carries NewtReadingAtlas (Lexend) and
+  NewtReadingSerif. The reading preferences select the font, with Lexend as
+  the default. Pages use the selected font's layout digest. A resume picture
+  binds the selection to the compiled atlas inputs, including the fallback.
 - **Checks.** `--check` (stdlib only, run by `tools/code_health.py`) binds each
   font's files to its provenance, its profile and the current fallback tables.
   `--reproduce DIR` rerenders the pinned Lexend faces found in DIR and compares
@@ -149,11 +148,6 @@ this atlas's own kerning rule, which adds every PairPos subtable of a lookup;
 under the shaper rule above, 99 Regular pairs would change, because this
 atlas counts some Lexend pairs twice (for example ‘J is −112/16 rather than
 −56/16).
-
-**Temporary owner evaluation.** `tools/experimental-font-build.py --font <id>`
-builds the daily image with the `experimental-reader-font` feature, which
-makes that image boot on `<id>`. Publication checks reject it. It goes away
-when readers can choose a font.
 
 ## Generic per-block source rule
 

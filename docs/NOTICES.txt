@@ -274,7 +274,7 @@ authorization of the copyright holder.
 
 Newt's reading font (NewtReadingAtlas) is a bitmap subset rendered from
 Lexend Deca and Noto fonts; Newt's Home text (NewtHomeAtlas) is rendered from
-Inter. The curated reading font NewtReadingSerif is rendered from Libron,
+Inter. Every firmware image includes NewtReadingSerif, rendered from Libron,
 with NewtReadingAtlas glyphs for the characters Libron lacks. These derived
 bitmaps are Font Software under the SIL Open Font License 1.1, and the
 Reserved Font Names are not used for them. The reading font's original 341

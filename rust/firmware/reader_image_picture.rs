@@ -15,9 +15,9 @@ impl Runtime {
     fn picture_binding_image(&self) -> Option<Binding> {
         let saved = self.recovery.as_ref().map_or(&self.saved, |pending| pending.progress());
         if !self.selection.active() || saved.book != self.selection.book_id() { return None; }
-        Some(Binding { book: *self.selection.digest(), anchor: saved.locator,
-            settings: self.recovery.as_ref().map_or(self.settings, |pending| pending.settings),
-            font: newt_reader_atlas::picture_font() })
+        let settings = self.recovery.as_ref().map_or(self.settings, |pending| pending.settings);
+        Some(Binding { book: *self.selection.digest(), anchor: saved.locator, settings,
+            font_digest: *newt_reader_atlas::picture_digest(settings.font) })
     }
 
     #[inline(never)]

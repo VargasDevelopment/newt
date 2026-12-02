@@ -8,8 +8,7 @@ const FROZEN: &[u8; 4 * 84 * 8] = include_bytes!("../../tests/reader_atlas/froze
 
 #[test]
 fn all_sizes_match_frozen_serif() {
-    assert!(select("newt-reading-serif"));
-    let mut atlas = ReaderAtlas;
+    let mut atlas = ReaderAtlas::new(ReadingFont::Serif);
     // A zero margin disables the cell-dependent horizontal overhang,
     // so both corner placements straddle the actual clipping boundary.
     let geometry = Geometry { margin: 0, ..Geometry::reader(false) };
@@ -27,7 +26,7 @@ fn all_sizes_match_frozen_serif() {
         let mut pairs = std::vec::Vec::new();
         for (i, &left) in codepoints.iter().enumerate() {
             for (j, &right) in codepoints.iter().enumerate() {
-                let value = curated::kern_override(style, i, j)
+                let value = curated::kern_override(ReadingFont::Serif, style, i, j)
                     .unwrap_or_else(|| kern(face(style), added(style), i, j));
                 digest(&mut matrix, value as u64);
                 if value != 0 {
@@ -48,7 +47,7 @@ fn all_sizes_match_frozen_serif() {
                 digest(&mut hash, above as u64);
                 digest(&mut hash, below as u64);
                 let size = effective_size(px);
-                let g = shape(face(style), added(style), style, index, size);
+                let g = shape(ReadingFont::Serif, face(style), added(style), style, index, size);
                 let width = resized(i32::from(g.width), size, g.px).max(1);
                 let height = resized(i32::from(g.height), size, g.px).max(1);
                 let left = resized(i32::from(g.left), size, g.px);

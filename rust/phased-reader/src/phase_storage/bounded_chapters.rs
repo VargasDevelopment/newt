@@ -7,7 +7,7 @@ use crate::{bounded::{self, Chapters, LaidOut, LAYOUT_BYTES, PARSE_BYTES},
     xml_session::{self, ParserBackend, XmlStream}, zip_container::{Reader, Status}, bounded::source::Source};
 use newt_core::{chapter_layout::{images::{self, BookImages, Catalog, Collector, Probed},
     types::{self, LineBreak, Sink}}, css::{CssRule, CssStylesheetBuilder, MAX_RULES},
-    preferences::ViewSettings};
+    preferences::{ReadingFont, ViewSettings}};
 use newt_core::{canonical::CatalogView, member_check::Checked, zip_window::source::BookSource};
 use newt_reader_navigation::{BookView, metadata::Metadata};
 
@@ -55,14 +55,14 @@ impl<B: ParserBackend + ?Sized> Chapters for Work<'_, B> {
                 if count > 0 {
                     return run(self.epub, &entry, directory, &catalog, params,
                         parts.0, &table[..count], self.parse, self.backend,
-                        self.breaker, sink);
+                        self.breaker, settings.font, sink);
                 }
             }
         }
         // All table views have ended; the empty/failed prescan's full prefix
         // is available again, rather than charging dead bytes to layout.
         run(self.epub, &entry, directory, &catalog, params, &mut *self.layout,
-            &[], self.parse, self.backend, self.breaker, sink)
+            &[], self.parse, self.backend, self.breaker, settings.font, sink)
     }
 
     fn validate_anchor(&mut self, book: &Metadata<'_, '_>, spine: u32,
@@ -194,7 +194,7 @@ fn storage<'a>(parts: &mut Parts<'a>) -> Result<Layout<'a>, Status> {
 fn run<B: ParserBackend + ?Sized>(epub: &[u8], entry: &Checked,
     directory: &[u8], catalog: &dyn Catalog, params: types::Params<'_>,
     bank: &mut [u8], table: &[Probed], parse_bank: &mut [u8; PARSE_BYTES],
-    backend: &mut B, breaker: &mut dyn LineBreak, sink: &mut dyn Sink,
+    backend: &mut B, breaker: &mut dyn LineBreak, font: ReadingFont, sink: &mut dyn Sink,
 ) -> Result<LaidOut, Status> {
     let mut parts = Parts(bank);
     let Layout { storage, chapter_css } = storage(&mut parts)?;
@@ -207,7 +207,7 @@ fn run<B: ParserBackend + ?Sized>(epub: &[u8], entry: &Checked,
         directory, decoder: None, skip: io.skip, path_scratch: io.paths, table };
     bounded::layout::Chapter { source: &mut source, entry, params, storage, chapter_css,
         breaker, images: &mut access, parser: backend, buffer: io.buffer,
-        filter: io.filter }.run(sink)
+        filter: io.filter }.run(font, sink)
 }
 
 #[cfg(test)]

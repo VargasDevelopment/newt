@@ -10,7 +10,7 @@ fn run() -> Result<(),String> {
     std::io::stdin().take(1_048_577).read_to_end(&mut input).map_err(|e|e.to_string())?;
     if input.len()>1_048_576 || input.last()!=Some(&b'\n') || input.contains(&b'\r') { return Err("framing".into()); }
     let text = std::str::from_utf8(&input).map_err(|_|"utf8")?;
-    let mut font = ReaderAtlas;
+    let mut font = ReaderAtlas::default();
     let mut output = std::io::BufWriter::new(std::io::stdout());
     let mut encoded = vec![0u8; 2 * 52273];
     for line in text[..text.len()-1].split('\n') {

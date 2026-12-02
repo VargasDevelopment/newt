@@ -1,5 +1,5 @@
 use newt_core::frame::{FRAME_BYTES, Frame};
-use newt_core::preferences::{Orientation, TextSize, ViewSettings};
+use newt_core::preferences::{Orientation, ReadingFont, TextSize, ViewSettings};
 use newt_core::resume_picture::*;
 use newt_core::wire::{get32, put32};
 
@@ -9,7 +9,7 @@ fn fixture(variant: usize) -> Record {
     for i in 0..32 {
         record.binding.book[i] = (0xa0 ^ (i * 7 + variant)) as u8;
     }
-    record.binding.font = FontKey { selection: variant as u8, digest: [0xd0 ^ variant as u8; 32] };
+    record.binding.font_digest = [0xd0 ^ variant as u8; 32];
     record.binding.anchor.spine = (variant * 3 + 1) as u32;
     record.binding.anchor.character = (variant * 997 + 17) as u32;
     record.binding.settings = [
@@ -32,6 +32,7 @@ fn fixture(variant: usize) -> Record {
             ..ViewSettings::default()
         },
     ][variant % 3];
+    record.binding.settings.font = ReadingFont::ALL[variant % 2];
     let long = [b'w'; 255];
     let labels: [&[u8]; 4] = [b"", b"Chapter 1", "Élan — 第3".as_bytes(), &long];
     assert!(record.footer.assign(FooterView {
@@ -74,7 +75,7 @@ fn fixtures_round_trip_with_exact_wire_layout() {
         let mut bytes = [0xff; HEADER_BYTES];
         input.encode(&mut bytes);
         assert_eq!(&bytes[..8], b"NWRP\x03\0\0\0");
-        assert_eq!(&bytes[8..40], &input.binding.font.digest);
+        assert_eq!(&bytes[8..40], &input.binding.font_digest);
         assert_eq!(&bytes[40..72], &input.binding.book);
         assert_eq!(get32(&bytes, 72), input.binding.anchor.spine);
         assert_eq!(get32(&bytes, 76), input.binding.anchor.character);
@@ -97,7 +98,7 @@ fn fixtures_round_trip_with_exact_wire_layout() {
         assert_eq!(&bytes[100..100 + length], &input.footer.label[..length]);
         assert!(bytes[100 + length..356].iter().all(|&b| b == 0));
         assert_eq!(get32(&bytes, 356), 0);
-        assert_eq!(bytes[360], input.binding.font.selection);
+        assert_eq!(bytes[360], input.binding.settings.font as u8);
         assert!(bytes[361..508].iter().all(|&b| b == 0));
         assert_eq!(get32(&bytes, 508), Record::crc(&bytes[..508]));
 
@@ -152,6 +153,7 @@ fn valid_checksum_does_not_bypass_header_field_checks() {
         (83, 1),
         (83, 30),
         (96, 2),
+        (360, 2),
         (96, 255),
         (120, 0),
     ] {
@@ -301,11 +303,11 @@ fn binding_equality_includes_the_book_locator_settings_and_font() {
     changed.settings.text_size = TextSize::Px22;
     assert_ne!(changed, binding);
     changed = binding.clone();
-    changed.font.selection ^= 1;
+    changed.settings.font = ReadingFont::ALL[1 - binding.settings.font as usize];
     assert_ne!(changed, binding);
     for at in 0..32 {
         changed = binding.clone();
-        changed.font.digest[at] ^= 1;
+        changed.font_digest[at] ^= 1;
         assert_ne!(changed, binding);
     }
     // C++ footer equality also compares bytes beyond its first NUL.

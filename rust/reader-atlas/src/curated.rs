@@ -1,6 +1,5 @@
-//! Sparse overrides of the default atlas, linked only for font evaluation.
+//! Sparse overrides of the default reading atlas.
 use super::*;
-use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 struct Face {
     masks: &'static [u32],
@@ -49,6 +48,7 @@ struct Typeface {
 }
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/catalog.rs"));
+const _: () = assert!(matches!(CURATED[0].id.as_bytes(), b"newt-reading-serif"));
 const PICTURE_DIGESTS: [[u8; 32]; CURATED.len()] = {
     let mut hex = env!("NEWT_CURATED_PICTURE_DIGESTS").as_bytes();
     let mut digests = [[0; 32]; CURATED.len()];
@@ -63,86 +63,43 @@ const PICTURE_DIGESTS: [[u8; 32]; CURATED.len()] = {
     digests
 };
 
-const DEFAULT: &str = "newt-reading-atlas";
-
-#[cfg(not(test))]
-static ACTIVE: AtomicU8 = AtomicU8::new(experimental_default());
-#[cfg(test)]
-extern crate std;
-#[cfg(test)]
-std::thread_local! {
-    static ACTIVE: AtomicU8 = const { AtomicU8::new(0) };
-}
-
-#[cfg(not(test))]
-const fn experimental_default() -> u8 {
-    let Some(id) = option_env!("NEWT_EXPERIMENTAL_READER_FONT") else {
-        panic!("experimental-reader-font needs NEWT_EXPERIMENTAL_READER_FONT");
-    };
-    let mut i = 0;
-    while i < CURATED.len() {
-        let name = CURATED[i].id.as_bytes();
-        let id = id.as_bytes();
-        if name.len() == id.len() {
-            let mut j = 0;
-            while j < id.len() && name[j] == id[j] { j += 1; }
-            if j == id.len() { return i as u8 + 1; }
-        }
-        i += 1;
+fn selected(font: ReadingFont) -> Option<&'static Typeface> {
+    match font {
+        ReadingFont::Lexend => None,
+        ReadingFont::Serif => Some(CURATED[0]),
     }
-    panic!("NEWT_EXPERIMENTAL_READER_FONT names no curated font");
 }
-
-fn with_active<T>(f: impl FnOnce(&AtomicU8) -> T) -> T {
-    #[cfg(test)]
-    { ACTIVE.with(f) }
-    #[cfg(not(test))]
-    { f(&ACTIVE) }
-}
-
-fn selection() -> u8 { with_active(|active| active.load(Relaxed)) }
-
-fn selected() -> Option<&'static Typeface> {
-    selection().checked_sub(1).map(|i| CURATED[usize::from(i)])
-}
-
-pub fn select(id: &str) -> bool {
-    let found = CURATED.iter().position(|font| font.id == id);
-    with_active(|active| active.store(found.map_or(0, |i| i as u8 + 1), Relaxed));
-    found.is_some() || id == DEFAULT
-}
-
-pub fn active() -> &'static str { selected().map_or(DEFAULT, |font| font.id) }
 
 #[cfg(test)]
 pub(super) fn ids() -> impl Iterator<Item = &'static str> {
-    core::iter::once(DEFAULT).chain(CURATED.iter().map(|font| font.id))
+    CURATED.iter().map(|font| font.id)
 }
 
-pub(super) fn layout_digest() -> &'static [u8; 32] {
-    selected().map_or(&IDENTITY_SHA256, |font| &font.layout_digest)
-}
-
-pub(super) fn picture_font() -> newt_core::resume_picture::FontKey {
-    let selection = selection();
-    let Some(i) = selection.checked_sub(1) else { return PICTURE_FONT; };
-    newt_core::resume_picture::FontKey {
-        selection,
-        digest: PICTURE_DIGESTS[usize::from(i)],
+pub fn layout_digest(font: ReadingFont) -> &'static [u8; 32] {
+    match font {
+        ReadingFont::Lexend => &IDENTITY_SHA256,
+        ReadingFont::Serif => &CURATED[0].layout_digest,
     }
 }
 
-fn face(style: u8) -> Option<&'static Face> {
-    Some(&selected()?.faces[usize::from(style & 3)])
+pub fn picture_digest(font: ReadingFont) -> &'static [u8; 32] {
+    match font {
+        ReadingFont::Lexend => &LEXEND_PICTURE_DIGEST,
+        ReadingFont::Serif => &PICTURE_DIGESTS[0],
+    }
 }
 
-pub(super) fn advance16(style: u8, index: usize) -> Option<u16> {
-    let face = face(style)?;
+fn face(font: ReadingFont, style: u8) -> Option<&'static Face> {
+    Some(&selected(font)?.faces[usize::from(style & 3)])
+}
+
+pub(super) fn advance16(font: ReadingFont, style: u8, index: usize) -> Option<u16> {
+    let face = face(font, style)?;
     Some(face.glyphs[face.slot(index)?].advance16)
 }
 
-pub(super) fn kern_override(style: u8, left: usize, right: usize) -> Option<i32> {
-    let face = face(style)?;
+pub(super) fn kern_override(font: ReadingFont, style: u8, left: usize, right: usize) -> Option<i32> {
+    let face = face(font, style)?;
     match (face.slot(left), face.slot(right)) {
         (Some(l), Some(r)) => Some(face.kern(l, r)),
         (None, None) => None,
@@ -150,8 +107,8 @@ pub(super) fn kern_override(style: u8, left: usize, right: usize) -> Option<i32>
     }
 }
 
-pub(super) fn shape(style: u8, index: usize, size: i32) -> Option<Shape> {
-    let font = selected()?;
+pub(super) fn shape(font: ReadingFont, style: u8, index: usize, size: i32) -> Option<Shape> {
+    let font = selected(font)?;
     let style = usize::from(style & 3);
     let face = &font.faces[style];
     let slot = face.slot(index)?;
@@ -181,7 +138,9 @@ fn bitmap(
     let [0xff, hi @ 0..=7, lo, x, y, rest @ ..] = pixels else { return (pixels, None); };
     let slot = usize::from(u16::from_be_bytes([*hi, *lo]));
     let (width, height, start) = base(slot);
-    let (&trim, bits) = pool[usize::from(start)..].split_first().unwrap();
+    let Some((&trim, bits)) = pool.get(usize::from(start)..).and_then(|base| base.split_first()) else {
+        return (pixels, None);
+    };
     let band = Band {
         x: usize::from(*x),
         y: usize::from(*y),

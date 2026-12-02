@@ -18,7 +18,7 @@ pub(super) fn digest(hash: &mut u64, value: u64) {
 
 #[test]
 fn all_sizes_match_frozen_atlas() {
-    let mut atlas = ReaderAtlas;
+    let mut atlas = ReaderAtlas::default();
     let geometry = Geometry::reader(false);
     let blank = std::vec![0u8; (geometry.width * geometry.height / 8) as usize];
     let mut frame = blank.clone();
@@ -56,7 +56,7 @@ fn all_sizes_match_frozen_atlas() {
                 digest(&mut hash, below as u64);
                 let found = glyph_index(cp);
                 let index = if found < COUNT { found } else { usize::from(b'?' - 32) };
-                let g = shape(f, a, style, index, size);
+                let g = shape(ReadingFont::Lexend, f, a, style, index, size);
                 let width = resized(i32::from(g.width), size, g.px).max(1);
                 let height = resized(i32::from(g.height), size, g.px).max(1);
                 let left = resized(i32::from(g.left), size, g.px);

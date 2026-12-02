@@ -712,7 +712,7 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
             return self.failed(status);
         }
         if let Some(plan) = self.plan.as_deref() {
-            plan.paint(frame, self.page_layout.landscape, &ReaderAtlas, &mut ReaderAtlas);
+            plan.paint(frame, self.page_layout);
         }
         let status = self.validate(source);
         if status != Status::Ok {
@@ -780,7 +780,7 @@ impl<'a, 'p> PhasedReader<'a, 'p> {
             return self.failed(status);
         }
         if let Some(plan) = self.plan.as_deref() {
-            plan.paint(frame, self.page_layout.landscape, &ReaderAtlas, &mut ReaderAtlas);
+            plan.paint(frame, self.page_layout);
         }
         let status = self.validate(source);
         if status != Status::Ok {
@@ -1094,8 +1094,6 @@ fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     )?;
     let mut watch = Watch::begin(&mut chapter, slot.state);
     let raw = Checked::raw(selected.entry.uncompressed_size);
-    let mut metrics = ReaderAtlas;
-    let atlas = ReaderAtlas;
     let output = match plan {
         Some(p) => Output::Plan(p),
         None => Output::Frame(frame.ok_or(Status::Unsupported)?),
@@ -1103,9 +1101,7 @@ fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     let mut sink = SelectingSink::new(
         target,
         mode,
-        page_layout.landscape,
-        &mut metrics,
-        &atlas,
+        page_layout,
         output,
         Some(&mut selected.navigation),
     )
@@ -1118,7 +1114,7 @@ fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
             sink: &mut sink,
             reached: &reached,
         };
-        let mut font = ReaderAtlas;
+        let mut font = ReaderAtlas::new(page_layout.font);
         let mut backend = newt_core::chapter_layout::types::SplitBackend {
             font: &mut font,
             sink: &mut observed,
@@ -1677,7 +1673,7 @@ impl PhasedReader<'_, '_> {
     pub fn restore_retained_frame(&self, frame: &mut Frame) -> Status {
         if !self.has_page || !self.proofs.plan { return Status::Unsupported; }
         let Some(plan) = self.plan.as_deref() else { return Status::Unsupported; };
-        plan.paint(frame, self.page_layout.landscape, &ReaderAtlas, &mut ReaderAtlas);
+        plan.paint(frame, self.page_layout);
         Status::Ok
     }
 }

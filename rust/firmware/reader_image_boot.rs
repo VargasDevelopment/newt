@@ -171,12 +171,6 @@ impl Runtime {
                 self.checkpoint.restore_attempted(self.saved.book, restored_attempted);
             }
         }
-        // The target carries the durable preferences; a page saved under other
-        // settings reopens at its anchor (#107), so Home and reader agree.
-        if durable {
-            self.settings = target.settings;
-            self.reader_ui.draft = self.settings;
-        }
         let retained_recovery = boot.record.recovery_kind();
         if (report.restored || durable) && (ui.app.screen == Screen::EpubReading
             || (!report.durable_progress && retained_recovery != Some(record::Recovery::Ordinary))) {
