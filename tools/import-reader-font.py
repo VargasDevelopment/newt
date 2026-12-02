@@ -482,6 +482,8 @@ def band_pixels(rows, base, slot):
     """Reuse a complete run of rows only when all the ink matches the base."""
     if not rows or not base:
         return None
+    # The decoder reads a band reference only when the slot's high byte is 0..=7.
+    assert slot < 2048, f'band base slot {slot} does not fit the reference'
     height, width = len(base), len(base[0])
     for x in range(len(rows[0]) - width + 1):
         padded = [(False,) * x + r + (False,) * (len(rows[0]) - width - x) for r in base]
