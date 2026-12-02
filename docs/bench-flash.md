@@ -386,9 +386,10 @@ should show the new record `valid`, the device's own evidence of that
 confirmation. The handshake runs on esptool's port, still open from the reset:
 opening a port resets the X3, and a second boot before Newt confirms a new
 selection makes the rollback bootloader abort it and start the other slot. It
-resends HELLO for up to 20 s while Newt boots (6.5 s measured), then requires
-the strict pair. After a switch from Newt, wait at least 30 s before opening any
-port, so the new app can confirm its selection first.
+resends HELLO for up to 60 s while Newt boots, an upper bound rather than a
+measured boot time, then requires the strict pair. The step log records when the first readiness reply arrived and any
+received image mark messages. After a switch from Newt, wait at least 30 s
+before opening any port, so the new app can confirm its selection first.
 
 Every reset now keeps esptool's port and the lease for at least 30 seconds
 before closing it, including `slots`, `boot-newt`, DEV handshake failures and

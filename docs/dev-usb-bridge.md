@@ -70,16 +70,19 @@ The device adapter explicitly declares whether its retained frame is a complete 
 
 ## Firmware rows and listening
 
-The client keeps four number-only firmware rows from the serial stream and drops
-every other unframed line, as before. A row is kept only when the whole line
-matches its exact format with canonical unsigned numbers (at most 20 digits),
-so a row carrying any other text, such as a name, is dropped:
+The client keeps only firmware rows from a fixed allowlist
+(`FIRMWARE_ROWS` in `tools/dev_usb_firmware_rows.py`) and drops every other
+unframed line. A row is kept only when the whole line matches one exact
+format; each field takes only its own fixed names or bounded numbers.
+Examples:
 
 - `Runtime:` the loop task's stack size and lowest free stack, and the boot's
   lowest free heap (`kind` is one of the fixed observation names).
 - `PC census:` the page cache census: result, per-kind name counts in the cache
   folder (unknown, page, semantic, progress, identity), bytes, time and units.
 - `PC admission:` and `PC target:` the idle producer's decision and target.
+- `Newt image ... after its first finished screen`: the fixed success or
+  failure message from the attempt to mark the image valid.
 
 The report lists them under `firmware_rows`, at most 256 per session; extra rows
 are counted in `firmware_rows_dropped`. `--listen SECONDS` (0 to 600) keeps the

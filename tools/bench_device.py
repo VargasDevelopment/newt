@@ -8,13 +8,13 @@ from bench_candidate import FLASH, SECTOR, require, write_span
 from bench_lease import usb_identity
 from x3_slots import OTADATA, SLOTS
 
-# Reset to an answered HELLO measured 6.5 s on the bench X3 (2026-10-25 install).
-# Newt now confirms its image only at its first finished screen (docs/UPDATES.md), and
-# its DEV bridge reads but never answers HELLO before that. Both windows still
-# cover that measurement, which included the first paint; the time to the
-# confirmation itself is not yet measured on a device.
-HELLO_BUDGET = 20
 CONFIRM_SECONDS = 30
+# An upper bound, not a measured boot time. Installs answered in 6.74-11.79 s,
+# but a bench title lookup before the first finished screen took 27.86 s, so
+# boot plus lookup can pass the 30 s hold. Polling past the hold is safe: the
+# port stays open until the handshake ends. The step log's timing lines show
+# the real number.
+HELLO_BUDGET = 60
 
 
 class Device:
@@ -144,6 +144,7 @@ class Device:
         """
         # bench_flash holds the shared unit lease through this client and closure.
         bridge = load_bridge()
+        started = time.monotonic()
         client = held_client(bridge, self.esp._port, timeout=5)
         try:
             print(ready(bridge, client, expected_build, budget=HELLO_BUDGET))
@@ -151,6 +152,11 @@ class Device:
                 print(client.request('DIAG'))
             return client.receipt() | client.firmware_rows.report()
         finally:
+            # The mark attempt precedes the read-back that authorizes HELLO.
+            # Keep its timing even on failure, when there is no boot receipt.
+            for row in client.firmware_rows.rows:
+                if row['row'] == 'image_mark':
+                    print(f"Image mark: {row['result']} at +{row['monotonic'] - started:.3f}s")
             client.close()
 
 
@@ -189,7 +195,8 @@ def ready(bridge, client, expected_build, budget, attempt=1.0, quiet=0.5):
     attempts may still arrive; drain them until the line is quiet so the
     strict handshake sees only its own replies.
     """
-    deadline = time.monotonic() + budget
+    started = time.monotonic()
+    deadline = started + budget
     while True:
         require(time.monotonic() < deadline, 'Bridge did not answer HELLO within the readiness budget '
                 '(Newt answers HELLO only once its image is confirmed, at its first finished screen)')
@@ -199,6 +206,7 @@ def ready(bridge, client, expected_build, budget, attempt=1.0, quiet=0.5):
             break
         except bridge.ProtocolTimeout:
             continue
+    first_reply = time.monotonic() - started
     while True:
         require(record[2] == 0 and record[3].startswith('HELLO '),
                 'Expected only handshake replies while waiting for readiness')
@@ -207,4 +215,5 @@ def ready(bridge, client, expected_build, budget, attempt=1.0, quiet=0.5):
             record = client.record(min(deadline, time.monotonic() + quiet))
         except bridge.ProtocolTimeout:
             break
+    print(f'First readiness HELLO: +{first_reply:.3f}s')
     return client.hello(expected_build)

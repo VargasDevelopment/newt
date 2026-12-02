@@ -1,4 +1,4 @@
-"""Number-only firmware rows kept from the DEV serial stream."""
+"""Allowlisted firmware rows kept from the DEV serial stream."""
 import re
 import time
 
@@ -6,12 +6,14 @@ import time
 # lows, the idle page cache's census, admission and target, the CrossInk
 # import's result, the library scan's counts, the reader's heap admission
 # at an open (#325), the cover producer's step and cache census, Home's
-# one cover read per visit (#316), and the DEV USB link totals (#170). Whole-line matches only; any other text,
-# such as a name, is never retained.
+# one cover read per visit (#316), and the DEV USB link totals (#170).
+# Also keep the fixed image mark result for post-reset timing. Whole-line
+# matches only; any other text, such as a name, is never retained.
 NUMBER = rb'(0|[1-9][0-9]{0,19})'
 SIGNED = rb'(0|-?[1-9][0-9]{0,9})'
 FLAG = rb'([01])'
 FIRMWARE_ROWS = {
+    'image_mark': re.compile(rb'Newt image (?P<result>marked valid|not marked valid) after its first finished screen'),
     'put_stats': re.compile(rb'PUT_STATS reason=(?P<reason>%s) id=(?P<id>%s) offset=(?P<offset>%s) '
                             rb'received=(?P<received>%s) expected=(?P<expected>%s) bytes=(?P<bytes>%s) '
                             rb'empty=(?P<empty>%s) pauses=(?P<pauses>%s) pause_ms=(?P<pause_ms>%s) '
