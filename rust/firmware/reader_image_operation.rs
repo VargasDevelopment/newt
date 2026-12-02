@@ -298,6 +298,8 @@ impl Runtime {
         if accepted { *self.selection.flags_mut() |= flag::ACCEPTED_OPEN_OWED; }
         else { *self.selection.flags_mut() &= !flag::ACCEPTED_OPEN_OWED; }
         if let Some(at) = opened_at.filter(|_| result.is_ok()) {
+            // The interval starts at the open, so the first turns wait too.
+            self.metadata_at = at;
             // An accepted checkpoint replaces the initial open anchor; pending
             // verification and recovery opens retain the initial timestamp.
             self.last_progress.set(if self.checkpoint.result().progress

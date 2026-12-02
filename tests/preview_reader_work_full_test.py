@@ -32,9 +32,10 @@ BASELINE = 'reader-work-baseline.json'
 DURING_PRODUCER = 9
 SEGMENT_PAGES = 128
 # Card work after an early turn's paint, the most measured across the four
-# early-turn samples: one save of the turned page and its Home metadata. A
-# second save, or a retry loop, overruns it.
-EARLY_TURN_AFTER_PAINT = {'opens': 15, 'reads': 71, 'writes': 8, 'syncs': 5}
+# early-turn samples: one save of the turned page. Home's metadata waits for
+# its 30 s interval, so rewriting it here, a second save or a retry loop
+# overruns it.
+EARLY_TURN_AFTER_PAINT = {'opens': 5, 'reads': 42, 'writes': 2, 'syncs': 2}
 # ViewSettings::default, then slim bar off, then portrait at Px34 with and without the bar.
 SETTINGS = {'A': (1, 1, 5, 0), 'B': (1, 0, 5, 0), 'C': (0, 1, 5, 34), 'D': (0, 0, 5, 34)}
 
@@ -384,9 +385,9 @@ def early_journey(binary, directory):
     expect_failure('expected an uncached page', check_early, failed, [0, 2, 4], page[1])
     print('Turns during caching: two misses after open and two after wake, '
           'with three interrupted chapter 0 fills per boot (including Power)')
-    # Each turn's save comes due before the producer yields to the next
-    # press: 2 s after the paint the turned page saves, and Home metadata
-    # follows 2 s later. Turns meet the baseline through their first paint;
+    # A turn's save can come due before the producer yields to the next
+    # press: 2 s after the paint the turned page saves, unless the last save
+    # was under 5 s ago. Turns meet the baseline through their first paint;
     # the work after it has its own ceiling.
     after_paint = [step.after_paint() for step in (steps[4], steps[6], wake[2], wake[4])]
     window = 'S/A/early-turn after paint'

@@ -24,6 +24,10 @@ use memory::{ReaderBacking, ReadingView};
 // A newly moved place saves 5 s after its last attempt; an unmoved or already-tried place waits 30 s.
 const POSITION_CHECKPOINT_MS: u32 = 5000;
 const PERIODIC_CHECKPOINT_MS: u32 = 30000;
+// Home's chapter and progress records follow reading saves at most this often:
+// rewriting them after every 5 s save would hold back page building. Leaving
+// the book and sleep still write them at once.
+const HOME_METADATA_MS: u32 = 30000;
 #[path = "reader_image_sample.rs"]
 #[cfg(feature = "embedded-sample")]
 mod sample;
@@ -204,6 +208,7 @@ pub struct Runtime {
     exit_metadata: Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
     settings: newt_reader_ui::ViewSettings,
     last_progress: core::cell::Cell<u32>,
+    metadata_at: u32,
     idle: cover_idle::CoverIdleState,
     #[cfg(feature="dev-usb")]
     cover_observation: cover_producer::observation::Pending,
@@ -239,7 +244,7 @@ impl Runtime {
             restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
             closed_exit: ClosedExit::None,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
-            last_progress: core::cell::Cell::new(0),
+            last_progress: core::cell::Cell::new(0), metadata_at: 0,
             #[cfg(feature="dev-usb")]
             cover_observation: cover_producer::observation::Pending::default(), idle: cover_idle::CoverIdleState::new() }
     }

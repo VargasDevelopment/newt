@@ -12,6 +12,11 @@ cache hit per turn. A missing turn, an extra build or a laid-out page all
 break the sequence. Setting A is the product default (landscape, Px30, slim
 bar on); B turns the bar off.
 
+A paced journey turns every 5 s from the open into chapter 3 without
+waiting for the producer. Page building starts 4 s after each turn's paint
+(the save at 2 s, then 2 s of quiet), 1 s before the next press: enough to
+build chapter 3 from chapter 2, so every turn still comes from the page cache.
+
 The world reports a known battery (`--telemetry sample`): with an unknown
 battery the producer is denied power and never runs (#222).
 """
@@ -86,8 +91,8 @@ def mismatch(log):
     return None
 
 
-def play(binary, bar):
-    """(serial log, final actual_spine) of one fresh world playing KEYS."""
+def play(binary, bar, keys=KEYS, conf=None):
+    """(serial log, final actual_spine) of one fresh world playing `keys`."""
     with tempfile.TemporaryDirectory(prefix='newt-reader-work-') as scratch:
         directory = Path(scratch)
         options = preview_driver.parse(['--telemetry', 'sample', '--library-fixture', 'empty',
@@ -97,7 +102,8 @@ def play(binary, bar):
         books.mkdir(parents=True, exist_ok=True)
         (books / 'book-s.epub').write_bytes(page_turn_fixtures.build_book('s'))
         preview_driver.fresh(directory)
-        _, log = rust_preview.run(binary, directory, KEYS)
+        preview_driver.write_conf(directory, conf or {})
+        _, log = rust_preview.run(binary, directory, keys)
         diag = [line for line in (directory / 'receipt.txt').read_text().splitlines() if line.startswith('DIAG ')]
         spine = SPINE.search(diag[-1]) if diag else None
         return log, int(spine.group(1)) if spine else None
@@ -108,6 +114,24 @@ def journey(binary, bar):
     if spine != 0:
         return log, f'the turns back ended in spine {spine}, not in chapter 1'
     return log, mismatch(log)
+
+
+# The 29th turn enters chapter 3, which only page building between turns
+# can have prepared.
+PACED_KEYS = (CONFIRM, CONFIRM, *[RIGHT] * 29)
+PACED = {'script.press-after-paint-ms': '5000', 'script.next-press-after': '2'}
+
+
+def paced_journey(binary):
+    """None when every turn at 5 s per page, into chapter 3, hits the page cache."""
+    log, spine = play(binary, SETTINGS['A'], PACED_KEYS, PACED)
+    if spine != 2:
+        return f'the paced turns ended in spine {spine}, not in chapter 3'
+    turns = [event for event in events(log) if event[0] == 'turn'][2:]
+    missed = [index + 1 for index, (_, _, route, _) in enumerate(turns) if route != HIT[2]]
+    if len(turns) != 29 or missed:
+        return f'{len(turns)} paced turns; turns {missed} did not come from the page cache'
+    return None
 
 
 def doctored(log, change):
@@ -156,6 +180,10 @@ LOG_CONTROLS = {
 # A firmware edit that keeps the producer from ever running must fail.
 CONTROL = ('reader_image_producer.rs', 'Reason::None => ProducerEntry::Ready,',
            'Reason::None => ProducerEntry::Blocked,')
+# Rewriting Home's metadata after every save starts page building 6 s after a
+# turn's paint, after the next press, so chapter 3 is laid out turn by turn.
+HOME_METADATA_EVERY_SAVE = ('reader_image.rs', 'const HOME_METADATA_MS: u32 = 30000;',
+                            'const HOME_METADATA_MS: u32 = 0;')
 
 
 def main():
@@ -167,15 +195,20 @@ def main():
             for label, (change, at) in LOG_CONTROLS.items():
                 problem = mismatch(doctored(log, change))
                 assert problem and problem.startswith(f'event {at}:'), f'log control {label}: {problem!r}'
+    problem = paced_journey(binary)
+    assert problem is None, f'paced journey: {problem}'
     if not negative_controls(__file__):
-        print(f'PASS: {len(SETTINGS)} reader work journeys match the sealed-cache sequence; '
-              f'{len(LOG_CONTROLS)} log controls fail (firmware control not in this tier)')
+        print(f'PASS: {len(SETTINGS)} reader work journeys match the sealed-cache sequence; the paced journey '
+              f'hits the cache into chapter 3; {len(LOG_CONTROLS)} log controls fail (firmware controls not in this tier)')
         return
     control = rust_preview.control([CONTROL], optimize=False)
     _, problem = journey(control, SETTINGS['A'])
     assert problem == "event 2: expected ('build', 0, 0), got ('turn', 1, 5, 2)", f'control: unexpected result {problem!r}'
-    print(f'PASS: {len(SETTINGS)} reader work journeys match the sealed-cache sequence; '
-          f'{len(LOG_CONTROLS)} log controls and the firmware control fail')
+    problem = paced_journey(rust_preview.control([HOME_METADATA_EVERY_SAVE], optimize=False))
+    assert problem == '29 paced turns; turns [29] did not come from the page cache', f'Home metadata control: {problem!r}'
+    print(f'PASS Home metadata control: {problem}')
+    print(f'PASS: {len(SETTINGS)} reader work journeys match the sealed-cache sequence; the paced journey '
+          f'hits the cache into chapter 3; {len(LOG_CONTROLS)} log controls and both firmware controls fail')
 
 
 if __name__ == '__main__':
