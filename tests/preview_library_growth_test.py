@@ -298,6 +298,9 @@ def regressions(data):
         for phase in ('boot', 'title', 'open'):
             for metric in CardWork._fields:
                 if phase == 'open' and name == 'cut' and metric == 'entries':
+                    # Opening the new revision after a cut runs the Index and
+                    # Pages censuses and lists Stats/, which grow with the
+                    # library. Reported for follow-up, not gated here.
                     continue
                 limit = READ_MARGIN if metric == 'reads' and phase != 'title' else FLAT_MARGIN
                 if metric == 'entries':
@@ -330,16 +333,22 @@ def regressions(data):
             steady = sizes
             if name not in ('emptied', 'emptied and one restored'):
                 # The first comparison fills the shelf from at most one
-                # visible book. Allow four reads or three opens for each of
-                # the other slots, then apply the ordinary growth margin.
+                # visible book. Each new slot reads its window record
+                # (library-current catalog.rs), opens its cover to paint
+                # (library_covers.rs) and checks it when idle
+                # (cover_idle_step.rs); a created cover repaints the shelf,
+                # one more open. So up to four reads or three opens per slot,
+                # then the ordinary growth margin.
                 assert sizes[0] < SHELF_BOOKS <= sizes[1]
                 per_slot = 4 if metric == 'reads' else 3
                 yield from over_budget(data, name, 'library', metric, sizes[:2], FLAT_MARGIN,
                                        extra=(SHELF_BOOKS - sizes[0]) * per_slot)
                 steady = sizes[1:]
             if name == 'renamed':
-                # Beyond the in-memory catalog, the rebuild uses spill and
-                # merge files. The measured rebuild adds four open attempts.
+                # Beyond the in-memory catalog (TABLE, catalog.rs), the
+                # rebuild writes and reads spill and merge files: books.s0
+                # written then sorted, books.s1 written then merged
+                # (scan.rs). That is four open attempts.
                 yield from over_budget(data, name, 'library', metric, steady[-2:], FLAT_MARGIN, extra=4)
                 steady = steady[:-1]
             yield from over_budget(data, name, 'library', metric, steady, FLAT_MARGIN)
