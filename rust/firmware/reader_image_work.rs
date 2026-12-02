@@ -35,7 +35,7 @@ impl Runtime {
                     self.open_candidate_image(home, ui, logical, &mut events, index)
                 })
             }
-            Work::OpenReader => self.open_selected_image(home, ui, logical, events, false),
+            Work::OpenReader => self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Reader),
             Work::ReaderAction(action) => self.reader_action_image(home, ui, logical, events, action),
             Work::PrepareSleep => {
                 // W1 quiesces input and paints the live scene before the
@@ -49,7 +49,7 @@ impl Runtime {
                 *self.selection.flags_mut() |= flag::SAMPLE_CHOSEN;
                 ui.catalog = None;
                 ui.app.screen = Screen::EpubReading;
-                self.open_selected_image(home, ui, logical, events, false)
+                self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Reader)
             }
             Work::QuickStartHome | Work::QuickStartSettings | Work::QuickStartOpeningUnconfirmed => false,
             Work::EnterApps => ui.enter_apps(home),
@@ -116,7 +116,8 @@ impl Runtime {
             else { newt_reader_ui::SlowWork::FirstOpen };
         self.acknowledge_and_restart_image(home, ui, logical, work, events.control, events.action);
         super::profile::with_profile(|profile| {
-            let selected = self.prepare_image(home, ui, logical, events, filename, None, profile).is_ok_and(|digest| {
+            let selected = self.prepare_image(home, ui, logical, events, filename, None, profile,
+                OpenOrigin::Reader).is_ok_and(|digest| {
                 self.selection.publish_candidate(filename, digest, &mut || {}, &mut || {})
             });
             if selected { ui.catalog = None; self.index_trim_owed = false; }
@@ -126,7 +127,8 @@ impl Runtime {
             }).unwrap_or(false);
             self.recovery = None;
             let prepared = selected.then(|| *self.selection.digest());
-            let opened = loaded && self.open_selected_profile(home, ui, logical, events, profile, prepared, false)
+            let opened = loaded && self.open_selected_profile(home, ui, logical, events, profile, prepared, false,
+                OpenOrigin::Reader)
                 && self.book().is_some_and(|book| book.owner.state.opened());
             if !opened {
                 // Frozen openBook's message, taken before the rollback restores
@@ -223,7 +225,7 @@ impl Runtime {
             && self.reopen_owed() {
             events.action.begin();
             events.action.boundary(crate::reader_action::ActionStage::MarkOpen as u8);
-            return self.open_selected_image(home, ui, logical, events, false);
+            return self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Background);
         }
         if ui.app.screen != Screen::EpubReading || !self.opened() { return false; }
         let now = millis();

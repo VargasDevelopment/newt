@@ -2,16 +2,21 @@
 //! Receipt selection and its required optional deferred-verification admission.
 use super::{BookSource, Digest, ImportedRevision, MissingOrInvalid, Unreadable};
 
+/// Asked once, only when the stored receipt is unreadable: true lets this
+/// selection rebuild it from the book. Only a reader's own open may pass one.
+pub type RebuildUnreadable<'c> = &'c mut dyn FnMut() -> bool;
+
 impl<'a> ImportedRevision<'a> {
     /// Frozen selectRevision: only a full source hash can accept a loaded
-    /// receipt. Read/cancel failure never becomes permission to reimport.
+    /// receipt. Read/cancel failure never becomes permission to reimport, and
+    /// an unreadable receipt fails the selection.
     pub fn select_source(
         &mut self,
         source: &'a mut dyn BookSource,
         scratch: &mut [u8],
         allowed: &dyn Fn() -> bool,
     ) -> Option<(bool, Digest)> {
-        self.select_source_inner(source, scratch, allowed, None, None)
+        self.select_source_inner(source, scratch, allowed, None, None, None)
     }
 
     /// The actual caller may admit a loaded receipt for deferred verification.
@@ -23,7 +28,7 @@ impl<'a> ImportedRevision<'a> {
         allowed: &dyn Fn() -> bool,
         admit: &mut dyn FnMut(&mut dyn BookSource, &Digest) -> bool,
     ) -> Option<(bool, Digest)> {
-        self.select_source_inner(source, scratch, allowed, Some(admit), None)
+        self.select_source_inner(source, scratch, allowed, Some(admit), None, None)
     }
 
     /// The slow path can use the action's scratch before hashing or importing.
@@ -35,8 +40,9 @@ impl<'a> ImportedRevision<'a> {
         allowed: &dyn Fn() -> bool,
         admit: &mut dyn FnMut(&mut dyn BookSource, &Digest) -> bool,
         before: &mut dyn FnMut(&mut [u8]),
+        rebuild: Option<RebuildUnreadable<'_>>,
     ) -> Option<(bool, Digest)> {
-        self.select_source_inner(source, scratch, allowed, Some(admit), Some(before))
+        self.select_source_inner(source, scratch, allowed, Some(admit), Some(before), rebuild)
     }
 
     fn select_source_inner(
@@ -46,12 +52,14 @@ impl<'a> ImportedRevision<'a> {
         allowed: &dyn Fn() -> bool,
         mut admit: Option<&mut dyn FnMut(&mut dyn BookSource, &Digest) -> bool>,
         mut before: Option<&mut dyn FnMut(&mut [u8])>,
+        mut rebuild: Option<RebuildUnreadable<'_>>,
     ) -> Option<(bool, Digest)> {
         self.begin_deferred_path_checks();
         let selected = self.lend_action_storage(scratch).and_then(|mut action| {
-            let loaded = match action.core.load(source, action.scratch) {
-                Ok(()) => true,
-                Err(MissingOrInvalid) => false,
+            let (loaded, unreadable) = match action.core.load(source, action.scratch) {
+                Ok(()) => (true, false),
+                Err(MissingOrInvalid) => (false, false),
+                Err(Unreadable) if rebuild.as_deref_mut().is_some_and(|rebuild| rebuild()) => (false, true),
                 Err(Unreadable) => return None,
             };
             let mut current = [0; 32];
@@ -67,7 +75,13 @@ impl<'a> ImportedRevision<'a> {
             if let Some(before) = before.as_deref_mut() {
                 before(&mut *action.scratch);
             }
-            if loaded && (!action.hash_complete_source(allowed, &mut current) || !allowed() || !action.good()) {
+            // The import writes as it hashes, so an unreadable receipt is
+            // rebuilt only after this complete hash of the book succeeds: a
+            // failing source or a cancel writes nothing. The save then keeps
+            // the unreadable receipt as its backup.
+            if (loaded || unreadable)
+                && (!action.hash_complete_source(allowed, &mut current) || !allowed() || (loaded && !action.good()))
+            {
                 return None;
             }
             if loaded && current == *action.digest() {

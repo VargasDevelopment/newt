@@ -10,6 +10,29 @@ use newt_native_storage::Authority;
 use newt_phased_reader::imported_revision::ImportedRevision;
 use newt_reader_ui::{ReaderSource, RestorePolicy};
 
+/// Who started an open. Only the reader's own Read or Library choice may
+/// rebuild an unreadable receipt; idle, wake, settings and verification
+/// reopens never do, so a failing card is not rehashed and rewritten unasked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenOrigin { Reader, Background }
+
+/// Books whose unreadable receipt a reader open has tried to rebuild this
+/// boot, by route key prefix: one rehash and write per book at most. A full
+/// table means the card itself is failing, so further rebuilds wait a boot.
+/// A zero slot is free: a route key is hex text, so its prefix is never zero.
+/// Two books sharing a prefix share one attempt, which only defers a rebuild.
+#[derive(Default)]
+pub(super) struct ReceiptRebuilds([u64; 4]);
+impl ReceiptRebuilds {
+    /// Claim `key`'s one attempt this boot.
+    fn claim(&mut self, key: &str) -> bool {
+        let Some(&book) = key.as_bytes().first_chunk() else { return false; };
+        let book = u64::from_ne_bytes(book);
+        if self.0.contains(&book) { return false; }
+        self.0.iter_mut().find(|slot| **slot == 0).map(|slot| *slot = book).is_some()
+    }
+}
+
 struct Cancel<'a, 'task>(&'a ReaderDuty<'a, 'task>);
 impl Authority for Cancel<'_, '_> {
     fn cancelled(&self) -> bool { self.0.cancelled() }
@@ -61,7 +84,7 @@ impl Runtime {
     }
 
     pub(super) fn prepare_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut newt_core::frame::Frame, events: &Events<'_, '_>,
-        filename: &CStr, expected: Option<[u8; 32]>, profile: Option<&ReaderWorkProfile>,
+        filename: &CStr, expected: Option<[u8; 32]>, profile: Option<&ReaderWorkProfile>, origin: OpenOrigin,
     ) -> Result<[u8; 32], BookFailure> {
         // Frozen handoffCoverToReading: free only this optional backing before
         // source/session allocation; a refused open keeps the cover retry view.
@@ -98,6 +121,7 @@ impl Runtime {
         let wake = &mut self.wake;
         let settings = self.settings;
         let cover_generation = &mut self.cover_generation;
+        let rebuilds = &mut self.receipt_rebuilds;
         let selection = &mut self.selection;
         home.with_reader_io(|mut scope| {
             let mut native = scope.card.port(scope.io);
@@ -161,8 +185,10 @@ impl Runtime {
                     super::picture_work::answer_slow(&mut scope, ui, frame, settings, key,
                         events.control, events.action, idle, wake);
                 };
+                let mut rebuild = || rebuilds.claim(key);
+                let rebuild = (origin == OpenOrigin::Reader).then_some(&mut rebuild as &mut dyn FnMut() -> bool);
                 let chosen = revision.select_source_admitted_before_work(source, logical,
-                    &|| !cancel.cancelled(), &mut admit, &mut before);
+                    &|| !cancel.cancelled(), &mut admit, &mut before, rebuild);
                 let Some(chosen) = chosen else {
                     verification.mark_failed();
                     return Err(BookFailure::Revision);
@@ -191,7 +217,8 @@ impl Runtime {
     ) {
         if ui.app.screen != Screen::EpubReading { return; }
         let notice = (ui.info.storage(), ui.info.page_save_unconfirmed());
-        self.open_selected_image(home, ui, logical, events, false);
+        // A wake or boot resume is not the reader asking: Read on Home is.
+        self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Background);
         // A failed resume pays Home's lookup here, not behind the next press.
         // A paused one does not: it reopens, or sleeps and looks up then.
         if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }
@@ -203,26 +230,27 @@ impl Runtime {
 
     pub(super) fn open_selected_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut newt_core::frame::Frame,
-        events: &mut Events<'_, '_>, session_checkpoint: bool,
+        events: &mut Events<'_, '_>, session_checkpoint: bool, origin: OpenOrigin,
     ) -> bool {
         if self.session.as_ref().is_some_and(|s| s.verification.state()
             == crate::reader_verification::Verification::Changed) {
             return self.reopen_changed_image(home, ui, logical, events);
         }
         super::profile::with_profile(|profile|
-            self.open_selected_profile(home, ui, logical, events, profile, None, session_checkpoint))
+            self.open_selected_profile(home, ui, logical, events, profile, None, session_checkpoint, origin))
     }
 
     pub(super) fn open_selected_profile(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut newt_core::frame::Frame, events: &mut Events<'_, '_>, profile: Option<&ReaderWorkProfile>,
-        prepared: Option<[u8; 32]>, session_checkpoint: bool,
+        prepared: Option<[u8; 32]>, session_checkpoint: bool, origin: OpenOrigin,
     ) -> bool {
         let _action = events.action.scope(crate::reader_action::ActionStage::SessionSetup);
         let Events { queue, control, task, action: trace } = events;
         let at = millis();
         control.with_open(at, |control, owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-            let opened = self.open_selected_armed(home, ui, logical, &mut events, profile, prepared, session_checkpoint, at, owned);
+            let opened = self.open_selected_armed(home, ui, logical, &mut events, profile, prepared, session_checkpoint,
+                origin, at, owned);
             if !self.opened() { self.reflow_anchor = None; }
             let snapshot = events.control.snapshot(millis());
             if let Some(profile) = profile { super::profile::finish(self, profile, snapshot, &mut home.bus.log); }
@@ -233,7 +261,7 @@ impl Runtime {
     fn open_selected_armed(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut newt_core::frame::Frame,
         events: &mut Events<'_, '_>, profile: Option<&ReaderWorkProfile>,
-        prepared: Option<[u8; 32]>, session_checkpoint: bool, at: u32, owned: bool,
+        prepared: Option<[u8; 32]>, session_checkpoint: bool, origin: OpenOrigin, at: u32, owned: bool,
     ) -> bool {
         if !session_checkpoint { self.reflow_anchor = None; }
         self.closed_exit = ClosedExit::None;
@@ -302,7 +330,7 @@ impl Runtime {
         match prepared {
             Some(digest) if digest == *self.selection.digest() => Ok(digest),
             Some(_) => Err(BookFailure::Open(Status::Stale)),
-            None => self.prepare_image(home, ui, logical, events, name, Some(*self.selection.digest()), profile),
+            None => self.prepare_image(home, ui, logical, events, name, Some(*self.selection.digest()), profile, origin),
         }
         };
         if let Err(error) = prepared {

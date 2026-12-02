@@ -13,7 +13,7 @@ impl Runtime {
     ) {
         self.acknowledge_and_restart_image(home, ui, logical, SlowWork::Applying, events.control, events.action);
         if self.recovery.is_some() && !self.opened() {
-            self.open_selected_image(home, ui, logical, events, false);
+            self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Background);
             if self.opened() && self.saves.unconfirmed() {
                 self.checkpoint_settings_image(home, ui, logical, events, BookStep::Save);
             }
@@ -73,7 +73,7 @@ impl Runtime {
         self.reader_ui.panel = ReaderPanel::Page;
         self.reader_ui.selected = 0;
         self.reader_ui.notice = ReaderUiNotice::None;
-        self.open_selected_image(home, ui, logical, events, session_checkpoint)
+        self.open_selected_image(home, ui, logical, events, session_checkpoint, OpenOrigin::Background)
     }
 
     fn checkpoint_reflow_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
