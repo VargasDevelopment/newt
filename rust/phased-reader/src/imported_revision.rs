@@ -351,7 +351,9 @@ impl<'a> Action<'_, 'a> {
     /// Pinned selectRevision's hashSource: the complete current bytes of the
     /// held source, over digest_scratch, through the idle whole context (the
     /// session's hasher_ is the revision's own). False on any read, liveness,
-    /// cancellation or hash failure; never a reimport reason.
+    /// cancellation or hash failure; never a reimport reason. Out of line so
+    /// selection's branches share one copy of the hash loop in flash.
+    #[inline(never)]
     pub fn hash_complete_source(
         &mut self,
         allowed: &dyn Fn() -> bool,

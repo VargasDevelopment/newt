@@ -99,7 +99,8 @@ impl Runtime {
         let filename = CStr::from_bytes_until_nul(&name).ok();
         super::profile::with_profile(|profile| {
             let digest = if adopted.is_some() { adopted } else if removed {
-                filename.and_then(|name| self.prepare_image(home, ui, logical, events, name, None, profile).ok())
+                filename.and_then(|name| self.prepare_image(home, ui, logical, events, name, None, profile,
+                    OpenOrigin::Background).ok())
             } else { None };
             let imported = digest.is_some_and(|digest| {
                 let Some(name) = filename else { return false; };
@@ -126,7 +127,9 @@ impl Runtime {
                     this.saves.set_progress_unavailable(!this.progress_ready);
                     this.progress_ready
                 }).unwrap_or(false);
-                if loaded { self.open_selected_profile(home, ui, logical, events, profile, digest, false); }
+                if loaded {
+                    self.open_selected_profile(home, ui, logical, events, profile, digest, false, OpenOrigin::Background);
+                }
                 if matches!(self.memory, ReaderBacking::Interrupted) || self.interrupted_open(home, events) {
                     self.restore_interrupted_reimport(ui, destination, filename, previous_digest,
                         previous_flags, previous_saved, previous_ready, previous_saves, true);

@@ -738,6 +738,26 @@ int preview_index_error(int32_t fd, uint32_t offset, int seek) {
     if (delay && *delay) preview_advance((unsigned)atoi(delay));
     return strcmp(kind, "read-cancelled") == 0 ? ECANCELED : EIO;
 }
+/* "card.bad.inode=N[,M...]": every card read of a file whose host inode is
+ * listed fails with EIO, as a bad sector does. The fault stays with the
+ * file's bytes through a rename, so a new file under the same name reads. */
+static int bad_inode(int32_t fd) {
+    const char *list = preview_conf("card.bad.inode");
+    struct stat info;
+    if (!list || !*list || fstat(fd, &info) != 0) return 0;
+    for (char *end; *list; list = *end == ',' ? end + 1 : end) {
+        const unsigned long long inode = strtoull(list, &end, 10);
+        if (end == list) break;
+        if ((unsigned long long)info.st_ino == inode) return 1;
+    }
+    return 0;
+}
+/* "card.rename.fat=1": a card rename onto an existing name fails with EEXIST,
+ * as the device's FAT does; the host's rename would replace that file. */
+int preview_io_rename_exists(const char *to) {
+    struct stat info;
+    return preview_conf_is("card.rename.fat", "1") && stat(fixture_path(to), &info) == 0;
+}
 /* 0 go on, 1 refuse, 2 drop the sync, 3 short read, 4 full card. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
@@ -745,6 +765,10 @@ int preview_io_fault(const char *operation, int32_t fd) {
     else if (strcmp(operation, "card-write") == 0) ++work[CARD_WRITE];
     else if (strcmp(operation, "card-sync") == 0) ++work[CARD_SYNC];
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
+    if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && bad_inode(fd)) {
+        trace_card("read-bad", descriptors[fd]);
+        return 1;
+    }
     int writing = strcmp(operation, "card-write") == 0;
     if (fd >= 0 && fd < 256 && (writing || strcmp(operation, "card-read") == 0)) {
         const char *remove = preview_conf(writing ? "card.remove.write" : "card.remove.read");

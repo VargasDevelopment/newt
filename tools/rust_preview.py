@@ -63,7 +63,8 @@ def native_io(text: str) -> str:
                         'extern int preview_io_fault(const char *, int32_t);\n'
                         'extern void preview_io_fstat(int32_t);\n'
                         'extern int preview_index_error(int32_t, uint32_t, int);\n'
-                        'extern int preview_stat_fault(const char *);', 1)
+                        'extern int preview_stat_fault(const char *);\n'
+                        'extern int preview_io_rename_exists(const char *);', 1)
     text = text.replace('    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;', 1)
     # The card's three open files, and a refused close that still frees its slot.
     text = text.replace('    const int fd = open(path, flags, 0600);',
@@ -98,6 +99,10 @@ def native_io(text: str) -> str:
                         '    const ssize_t result = write(fd, data, bytes);', 1)
     text = text.replace('return status(fsync(fd));',
                         'if (preview_io_fault("card-sync", fd) == 2) return failure(EIO); return status(fsync(fd));', 1)
+    # FAT refuses a rename onto an existing name; the host's would replace it.
+    text = text.replace('    return status(rename(from, to));',
+                        '    if (preview_io_rename_exists(to)) return failure(EEXIST);\n'
+                        '    return status(rename(from, to));', 1)
     return relocate(text)
 
 

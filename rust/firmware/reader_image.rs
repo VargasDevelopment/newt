@@ -81,6 +81,7 @@ mod picture_work;
 mod standalone_open;
 #[path = "reader_image_open.rs"]
 mod open;
+use open::OpenOrigin;
 #[path = "reader_image_work.rs"]
 mod work;
 #[path = "reader_image_paint.rs"]
@@ -184,6 +185,7 @@ pub struct Runtime {
     checkpoint: ReaderCheckpoint,
     statistics: ReadingStatsRuntime,
     recovery: Option<crate::reader_book::PendingRecovery>,
+    receipt_rebuilds: open::ReceiptRebuilds,
     reflow_anchor: Option<ReflowAnchor>,
     saves: ReadingSaveNotice,
     cadence: YieldCadence,
@@ -225,7 +227,8 @@ impl Runtime {
                     reading_available: false, ..HomeData::default() })), source: None, session: None,
             picture: crate::reading_storage::initialize(picture, newt_core::resume_picture::Mark::new),
             checkpoint: ReaderCheckpoint::new(CheckpointRestore::Latest),
-            statistics: ReadingStatsRuntime::default(), recovery: None, reflow_anchor: None,
+            statistics: ReadingStatsRuntime::default(), recovery: None,
+            receipt_rebuilds: open::ReceiptRebuilds::default(), reflow_anchor: None,
             saves: ReadingSaveNotice::default(), cadence: YieldCadence::new(), wake: WakeEvidence::default(),
             cover_generation: 0, reading_refresh: newt_core::refresh::ReadingRefresh::default(),
             standalone_status: newt_core::zip_container::Status::NotFound,

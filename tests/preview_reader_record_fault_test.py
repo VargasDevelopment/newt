@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Optional reader records survive unreadable storage (#267)."""
+"""Optional reader records survive unreadable storage (#267). An unreadable
+receipt is rebuilt from the book only by the reader's own open, after one
+complete hash of the book, once per book per boot, and the save keeps its
+old bytes as .bak (#274)."""
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
 import zlib
 
-from preview_reader_cancel_test import BACK, READER, RIGHT, run, rust_preview, screen_of, seed
+from preview_reader_cancel_test import (BACK, POWER, READER, RIGHT, cold_boot, diag_of, run, rust_preview,
+                                        screen_of, seed)
 from gate_tier import negative_controls
 
 
@@ -66,8 +71,7 @@ def neighbouring_record(binary, pattern, *, baseline=None):
         seed(baseline or binary, directory, 'healthy', 1)
         record, live = seeded_record(directory, pattern)
         before = record.read_bytes()
-        reader_can_open = pattern != '*.receipt'
-        log = run(binary, directory, (BACK, RIGHT, BACK) if reader_can_open else (BACK,), {
+        log = run(binary, directory, (BACK, RIGHT, BACK), {
             'card.trace': record.name, 'card.trace.reads': '1',
             'store.refuse': f'card-read:/newt-sd/{record.relative_to(directory / "seed-card")}$',
         })
@@ -78,15 +82,140 @@ def neighbouring_record(binary, pattern, *, baseline=None):
         assert screen_of(log) == READER, log
 
 
+def receipt_writes(directory):
+    """How many new receipts this boot began."""
+    return sum(row.startswith('open ') and '.receipt.' in row and row.endswith('.tmp') for row in trace(directory))
+
+
+def bad_card(*files):
+    """Every read of these files fails as a bad sector does, and the fault
+    follows their bytes through a rename. Renames refuse an existing name,
+    as FAT's do, so a save keeps the old copy as .bak."""
+    return {'card.trace': '/newt-sd/', 'card.rename.fat': '1',
+            'card.bad.inode': ','.join(str(path.stat().st_ino) for path in files)}
+
+
+def wake(binary, directory, conf):
+    """Wake from the last run's sleep with only `conf`'s faults and a new trace."""
+    retained = (directory / 'retained.bin').read_bytes()
+    (directory / 'card-trace.txt').unlink(missing_ok=True)
+    cold_boot(directory, conf)
+    (directory / 'retained.bin').write_bytes(retained)
+    return rust_preview.run(binary, directory, (), 'deep-sleep')[1]
+
+
+def receipt_case(binary, baseline, prefix, case):
+    """Run `case` over a fresh copy of the seeded card, so it can name the
+    copy's inodes before the run."""
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+        directory = Path(tmp)
+        saved = seed(baseline or binary, directory, 'healthy', 1)
+        record, live = seeded_record(directory, '*.receipt')
+        shutil.rmtree(directory / 'card')
+        shutil.copytree(directory / 'seed-card', directory / 'card')
+        return case(directory, saved, record.read_bytes(), live)
+
+
+def receipt_rebuilt(binary, *, baseline=None):
+    """Read rebuilds a receipt that never reads again from the book itself,
+    keeps its old bytes as .bak and keeps the reading position."""
+    def case(directory, saved, before, live):
+        faults = bad_card(live)
+        log = run(binary, directory, (BACK,), faults, from_seed=False)
+        assert any(row.startswith('read-bad ') and row.endswith('.receipt') for row in trace(directory))
+        got = diag_of(log)
+        if got.get('reader_open') != '1':
+            return f'unreadable receipt was not rebuilt (screen={screen_of(log)}, diag={got})'
+        backup = live.with_name(live.name + '.bak')
+        if not backup.exists() or backup.read_bytes() != before:
+            return 'unreadable receipt was not kept as .bak'
+        if receipt_writes(directory) != 1 or live.read_bytes()[:8] != b'NTRV0001':
+            return 'no new receipt was written'
+        if (got['current_book'], got['actual_spine'], got['actual_character']) != saved:
+            return f'the rebuild moved the reading position {saved} ({got})'
+        # The bad sector stays with .bak: a wake opens the book from the new receipt.
+        run(binary, directory, (POWER,), faults, from_seed=False)
+        got = diag_of(wake(binary, directory, faults))
+        if got.get('reader_open') != '1' or receipt_writes(directory):
+            return f'the rebuilt receipt did not open the book after a wake ({got})'
+    return receipt_case(binary, baseline, 'newt-receipt-rebuilt-', case)
+
+
+def receipt_needs_whole_book(binary, *, baseline=None):
+    """With the book unreadable too, the rebuild writes nothing and the book
+    shows that it cannot open."""
+    def case(directory, saved, before, live):
+        books = sorted((directory / 'card/Newt/Books').glob('*.epub'))
+        log = run(binary, directory, (BACK,), bad_card(live, *books), from_seed=False)
+        rows = trace(directory)
+        assert any(row.startswith('read-bad ') and '/Books/' in row for row in rows), rows
+        if receipt_writes(directory) or live.read_bytes() != before or live.with_name(live.name + '.bak').exists():
+            return 'receipt was written before a complete hash of the book'
+        assert screen_of(log) == READER and diag_of(log).get('reader_open') == '0', log
+    return receipt_case(binary, baseline, 'newt-receipt-book-', case)
+
+
+def receipt_rebuilt_once(binary, *, baseline=None):
+    """A receipt that stays unreadable after its rebuild costs one rebuild
+    per boot however often the reader asks: Read, Home, Read, Home, Read."""
+    def case(directory, saved, before, live):
+        log = run(binary, directory, (BACK,) * 5, {
+            'card.trace': '/newt-sd/', 'card.rename.fat': '1',
+            'store.refuse': f'card-read:/newt-sd/{live.relative_to(directory / "card")}$'}, from_seed=False)
+        rows = trace(directory)
+        assert sum(row.startswith('open ') and row.endswith('.receipt') for row in rows) >= 3, rows
+        if receipt_writes(directory) != 1:
+            return f'a failing receipt was rebuilt {receipt_writes(directory)} times in one boot'
+        assert diag_of(log).get('reader_open') == '0', log
+    return receipt_case(binary, baseline, 'newt-receipt-once-', case)
+
+
+def wake_keeps_receipt(binary, *, baseline=None):
+    """A wake into the open book is not the reader asking: it leaves an
+    unreadable receipt alone and shows that the book cannot open."""
+    def case(directory, saved, before, live):
+        run(binary, directory, (BACK, POWER), from_seed=False)
+        log = wake(binary, directory, bad_card(live))
+        assert any(row.startswith('read-bad ') and row.endswith('.receipt') for row in trace(directory))
+        if receipt_writes(directory) or live.read_bytes() != before:
+            return 'a wake rebuilt an unreadable receipt'
+        assert diag_of(log).get('reader_open') == '0', log
+    return receipt_case(binary, baseline, 'newt-receipt-wake-', case)
+
+
+RECEIPT_CASES = (receipt_rebuilt, receipt_needs_whole_book, receipt_rebuilt_once, wake_keeps_receipt)
+SELECT = 'phased-reader/src/imported_revision/select.rs'
+REBUILD = 'Err(Unreadable) if rebuild.as_deref_mut().is_some_and(|rebuild| rebuild()) =>'
+# (name, firmware edits, dependency edits, case, its expected problem)
+RECEIPT_CONTROLS = (
+    ('no rebuild', [], [(SELECT, f'{REBUILD} (false, true),', f'{REBUILD} return None,')],
+     receipt_rebuilt, 'was not rebuilt'),
+    ('rebuild before the whole hash', [], [(SELECT, 'if (loaded || unreadable)\n', 'if loaded\n')],
+     receipt_needs_whole_book, 'before a complete hash'),
+    ('rebuild every time', [('reader_image_open.rs', 'let mut rebuild = || rebuilds.claim(key);',
+                             'let mut rebuild = || rebuilds.claim(key) || true;')], [],
+     receipt_rebuilt_once, 'times in one boot'),
+    ('wake rebuilds', [('reader_image_open.rs',
+                        'self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Background);',
+                        'self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Reader);')], [],
+     wake_keeps_receipt, 'a wake rebuilt'),
+)
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     for offset in (0, 16, 72, 328):
         if problem := title_record(binary, offset):
             raise SystemExit(f'FAIL offset {offset}: {problem}')
-    for pattern in ('*.ntpe', '*.source-hints', '*.receipt'):
+    for pattern in ('*.ntpe', '*.source-hints'):
         if problem := neighbouring_record(binary, pattern):
             raise SystemExit(f'FAIL: {problem}')
-    print('PASS unreadable titles, estimates, source hints and receipts are preserved')
+    print('PASS unreadable titles, estimates and source hints are preserved')
+    for case in RECEIPT_CASES:
+        if problem := case(binary):
+            raise SystemExit(f'FAIL {case.__name__}: {problem}')
+    print('PASS an unreadable receipt is never replaced without a complete fresh hash, '
+          'only by Read, once per boot, and its old copy is kept')
     if not negative_controls(__file__):
         return
 
@@ -113,14 +242,10 @@ def main():
         assert result and 'was replaced' in result, (file, result)
         print(f'PASS control {file}: {result}')
 
-    broken = rust_preview.control([], optimize=False, dependencies=[(
-        'phased-reader/src/imported_revision/select.rs',
-        'Err(MissingOrInvalid) => false,\n                Err(Unreadable) => return None,',
-        'Err(MissingOrInvalid | Unreadable) => false,',
-    )])
-    result = neighbouring_record(broken, '*.receipt', baseline=binary)
-    assert result and 'was replaced' in result, result
-    print(f'PASS receipt selection control: {result}')
+    for name, edits, dependencies, case, expected in RECEIPT_CONTROLS:
+        result = case(rust_preview.control(edits, optimize=False, dependencies=dependencies), baseline=binary)
+        assert result and expected in result, (name, result)
+        print(f'PASS receipt control {name}: {result}')
 
 
 if __name__ == '__main__':
