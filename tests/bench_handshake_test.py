@@ -105,17 +105,45 @@ class Handshake(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'explicitly selected image'):
             handshake(BootingPort(dropped=1), build='other-build')
 
-    def test_device_hello_never_reopens_or_closes_the_port(self):
-        port = BootingPort(dropped=2)
+    def test_device_hello_can_arrive_late_on_the_held_port(self):
+        port = BootingPort(dropped=27)
+        now = 0.0
+        read = port.read
+
+        def timed_read(size):
+            nonlocal now
+            data = read(size)
+            if not data:
+                now += port.timeout
+            return data
+
+        port.read = timed_read
         device = bench_device.Device({'port': port.port})
         device.esp = SimpleNamespace(_port=port)
         opened = SimpleNamespace(Serial=lambda **kw: self.fail('A second port open resets the X3'))
-        with patch.dict(sys.modules, serial=opened), patch.object(bench_device, 'HELLO_BUDGET', 5), \
-                contextlib.redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, serial=opened), patch.object(time, 'monotonic', lambda: now), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
             receipt = device.hello(BUILD)
+        self.assertGreater(now, 27)
+        self.assertLess(now, 30)
+        self.assertIn('First readiness HELLO: +', log.getvalue())
         self.assertTrue(receipt['connection']['held'] and receipt['connection']['closed'])
         self.assertEqual(receipt['protocol']['session'], 3)  # readiness, then the strict pair
         self.assertFalse(port.opened or port.closed)  # Device.close releases esptool's port later.
+
+    def test_timeout_logs_received_image_mark_without_accepting_it(self):
+        port = BootingPort(answers=False)
+        port.reset_input_buffer = lambda: setattr(port, 'output',
+            b'Newt image marked valid after its first finished screen\n'
+            b'Newt image marked valid after its first finished screen with extra text\n')
+        device = bench_device.Device({'port': port.port})
+        device.esp = SimpleNamespace(_port=port)
+        with patch.object(bench_device, 'HELLO_BUDGET', 0.1), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            with self.assertRaisesRegex(ValueError, 'readiness budget'):
+                device.hello(BUILD)
+        self.assertEqual(log.getvalue().count('Image mark: marked valid at +'), 1)
+        self.assertFalse(port.opened or port.closed)
 
 
 if __name__ == '__main__':
