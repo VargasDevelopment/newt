@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4031616,
+      "flash_bytes": 4033056,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "25c81f333e81b5a9b481f581ffbab2d4b27d37fc",
+      "source_revision": "53826cdc2ad60ee1b4e61b08a0f2d1981f42f4ed",
       "before": 3667200,
-      "after": 4031616,
-      "reason": "The daily image adds the NewtReadingSerif reading face with Lexend and Noto fallback. Sparse overrides and shared bitmap bands reduced the measured font-only increase from 931,680 B to 361,856 B. Clean builds moved the app image from 3,667,168 B at b86689b7 to 4,031,616 B including durable font selection and cache keys (+364,448 B). Resident SRAM was 124,096 B, lent Wi-Fi SRAM was 22,528 B, and RTC was 300 B in both builds. The selected stack frames stayed within their existing ceilings.",
-      "reviewer": "Owner review pending"
+      "after": 4033056,
+      "reason": "The daily image adds NewtReadingSerif with Lexend and Noto fallback. Sparse glyph overrides and shared bitmap bands reduced the font-only cost from 931,680 B to 361,856 B. The app image grows from 3,667,168 B at b9554891 to 4,033,056 B (+365,888 B). The separate A/B font record and Reading settings row add 1,440 B above the prior serif delta. Resident SRAM, lent Wi-Fi SRAM, RTC and selected stack ceilings retain their existing limits.",
+      "reviewer": "Owner approved option A and the prior flash budget. Measured round-two delta pending review."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
