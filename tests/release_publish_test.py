@@ -161,15 +161,17 @@ class FakeGitHub:
     def download(self, asset_id):
         return self.blobs[asset_id]
 
-    def create_draft(self, command):
+    def create_draft(self, command, tag):
         self.created.append(command)
         files = {Path(path).name: Path(path).read_bytes() for path in command[command.index('--draft') + 1:]}
         if self.corrupt:
             files['newt.bin'] = files['newt.bin'][:-1] + b'\xff'
-        self.add(command[3], files, name=command[command.index('--title') + 1],
-                 body=Path(command[command.index('--notes-file') + 1]).read_text(), prerelease='--prerelease' in command)
+        release_id = self.add(tag, files, name=command[command.index('--title') + 1],
+                              body=Path(command[command.index('--notes-file') + 1]).read_text(),
+                              prerelease='--prerelease' in command)
         if self.meanwhile:
             self.meanwhile(self)
+        return self.release(release_id)
 
     def publish(self, release_id, latest=True):
         self.patched.append(release_id)
@@ -398,7 +400,9 @@ class ReleasePublishTests(unittest.TestCase):
             github.add('v0.2.1', pair(repository=SOURCE_REPOSITORY), draft=False)
         git = stamped_git()
         release, github = self.nightly(git=git, github=FakeGitHub(meanwhile=stable))
-        self.assertTrue(publish(release, self.dir / 'out', github, git))
+        with mock.patch.object(github, 'release_for', return_value=None) as listing:
+            self.assertTrue(publish(release, self.dir / 'out', github, git))
+        listing.assert_not_called()
         self.assertEqual((git.pushed, github.patched, github.made_latest), (['v' + NIGHTLY], [100], False))
         self.assertTrue(github.release(100)['prerelease'])
         # GitHub showing it unflagged is reported, never deleted.
@@ -793,47 +797,30 @@ class ReleasePublishTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '/releases/latest does not show it'):
             publish(self.plan(github=github), self.dir / 'out3', github)
 
-    def test_new_draft_readback_retries_absence_with_a_bound(self):
-        for misses in (0, 1, 3, 4):
-            with self.subTest(misses=misses):
-                github = FakeGitHub()
-                release = self.plan(github=github)
-                read = github.release_for
-                answers = [None] * misses
-
-                def delayed(tag):
-                    return answers.pop() if answers else read(tag)
-
-                github.release_for = delayed
-                with mock.patch('release_publish.time.sleep') as sleep:
-                    if misses < 4:
-                        self.assertTrue(publish(release, self.dir / f'out{misses}', github))
-                        self.assertEqual(github.patched, [100])
-                    else:
-                        with self.assertRaisesRegex(ValueError, 'shows no draft'):
-                            publish(release, self.dir / f'out{misses}', github)
-                        self.assertEqual(github.patched, [])
-                    self.assertEqual([call.args[0] for call in sleep.call_args_list],
-                                     [1, 2, 4][:min(misses, 3)])
-                self.assertEqual(len(github.created), 1)
+    def test_new_draft_is_read_using_the_url_from_create(self):
+        release, _ = self.nightly()
+        github = release_publish.GitHub(release.repository)
+        command = release.command(self.dir / 'out')
+        slug = 'untagged-0123456789abcdef0123'
+        draft = {'id': 100, 'tag_name': release.tag, 'draft': True}
+        with mock.patch.object(github, 'run', side_effect=[
+                f'https://github.com/{release.repository}/releases/tag/{slug}\n'.encode(),
+                release_publish.json.dumps(draft).encode()]) as run:
+            self.assertEqual(github.create_draft(command, release.tag), draft)
+        self.assertEqual(run.call_args_list, [mock.call(command), mock.call([
+            'gh', 'api', f'repos/{release.repository}/releases/tags/{slug}'])])
 
     def test_draft_readback_failures_never_push_a_nightly_tag(self):
-        for answer, message, delays in (
-                (ValueError('read failed'), 'read failed', []),
-                ({'draft': False}, 'shows no draft', []),
-                (None, 'shows no draft', [1, 2, 4])):
+        for case, answer, message in (
+                ('read-failed', ValueError('read failed'), 'read failed'),
+                ('published', {'draft': False, 'tag_name': 'v' + NIGHTLY}, 'did not return the draft'),
+                ('wrong-tag', {'draft': True, 'tag_name': TAG}, 'did not return the draft')):
             with self.subTest(answer=answer):
                 git = stamped_git()
                 release, github = self.nightly(git=git)
-                out = self.dir / f'out{len(delays)}{type(answer).__name__}'
-                with mock.patch.object(github, 'release_for', return_value=answer) as read, \
-                        mock.patch('release_publish.time.sleep') as sleep:
-                    if isinstance(answer, ValueError):
-                        read.side_effect = answer
-                    with self.assertRaisesRegex(ValueError, message):
-                        publish(release, out, github, git)
-                    self.assertEqual([call.args[0] for call in sleep.call_args_list], delays)
-                    self.assertEqual(read.call_count, len(delays) + 1)
+                with mock.patch.object(github, 'create_draft', side_effect=[answer]), \
+                        self.assertRaisesRegex(ValueError, message):
+                    publish(release, self.dir / case, github, git)
                 self.assertEqual((git.pushed, github.patched), ([], []))
 
     def test_lost_publish_answer_that_published_succeeds(self):
@@ -877,8 +864,8 @@ class ReleasePublishTests(unittest.TestCase):
 
 # (old, new, test): removing the guard must make its test fail.
 CONTROLS = (
-    ('        for delay in (1, 2, 4):', '        for delay in ():',
-     'test_new_draft_readback_retries_absence_with_a_bound'),
+    ("/releases/tags/{match[1]}", '/releases/tags/{tag}', 'test_new_draft_is_read_using_the_url_from_create'),
+    ("draft.get('tag_name') == release.tag", 'True', 'test_draft_readback_failures_never_push_a_nightly_tag'),
     ('line == STANDARD_NOTE and current', 'line == STANDARD_NOTE',
      'test_standard_note_belongs_to_a_current_entry'),
     ('(index == 0 and lines == [STANDARD_NOTE])', 'False',
@@ -906,7 +893,7 @@ CONTROLS = (
     ('    except (OSError, ValueError, subprocess.CalledProcessError) as error:', '    except ZeroDivisionError as error:',
      'test_lost_publish_answer_that_published_succeeds'),
     ("    require(shown.get('draft') is False,", '    require(True,', 'test_failed_publish_keeps_the_draft_and_stops'),
-    ('    if draft is None:\n        github.create_draft', '    if True:\n        github.create_draft',
+    ('    draft = release.draft', '    draft = None',
      'test_resumes_a_matching_draft_without_creating_one'),
     ('    if prerelease != night or (hop and night):', '    if False:', 'test_refuses_the_prerelease_flag'),
     ('    if prerelease != night or (hop and night):', '    if prerelease and not night:',
