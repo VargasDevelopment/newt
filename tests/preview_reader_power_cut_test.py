@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Restore a settled page turn after abrupt power loss in the real host firmware,
-and keep a refused save of the reading place from retrying faster than every 30 s."""
+and keep a refused save of the reading place from retrying faster than every 30 s
+or trying a new place sooner than 5 s after the last attempt."""
 from pathlib import Path
 import shutil
 import sys
@@ -26,6 +27,11 @@ STUCK_BACK_OFF = (
     'reader_image.rs',
     'if live != tried.locator {',
     'if live != tried.locator && self.recovery.is_none() {',
+)
+NO_FLOOR = (
+    'reader_image.rs',
+    'const POSITION_CHECKPOINT_MS: u32 = 5000;',
+    'const POSITION_CHECKPOINT_MS: u32 = 0;',
 )
 # Page building recorded only a verified attempt, so a refusal there came due
 # again 2 s later on the idle path.
@@ -107,7 +113,8 @@ def turns_survive_power_loss(binary, *, cold_binary=None):
 
 def refused_saves_back_off(binary):
     """With every reading-place write refused, each new turn is tried within
-    5 s and the same place is retried no faster than every 30 s."""
+    5 s, no try comes sooner than 5 s after the last, and the same place is
+    retried no faster than every 30 s."""
     with tempfile.TemporaryDirectory(prefix='newt-reader-refused-place-') as tmp:
         world = Path(tmp)
         lantern_world(binary, world)
@@ -115,9 +122,10 @@ def refused_saves_back_off(binary):
         cold_boot(world, {
             'store.refuse': 'card-write:/newt-sd/Newt/State/nb', 'store.refuse.after': '1',
             'card.trace': '/newt-sd/', 'card.trace.time': '1', 'card.trace.panel': '1',
-            # The fake presses after this much quiet, so the second turn comes
-            # 4 s after the first turn's refused save, before any 5 s retry.
-            'script.next-press-ms': '4000', 'script.next-press-after': '2',
+            # The second turn comes 3 s after the first turn's paint, 1 s after
+            # its refused save, so its 2 s of quiet end 3 s after that try:
+            # only the 5 s floor holds its own try back.
+            'script.press-after-paint-ms': '3000', 'script.next-press-after': '2',
             'power-cut.after-paint-ms': '40000',
         })
         rust_preview.run(binary, world, (BACK, RIGHT, RIGHT), 'power-on')
@@ -130,6 +138,11 @@ def refused_saves_back_off(binary):
         first = next((at for at in tries if at > turn), None)
         if first is None or first - turn > 5000:
             failures.append(f'the turn painted at {turn} ms was first tried at {first} ms')
+    between = [at for at in tries if turns[0] < at < turns[1]]
+    if not between or turns[1] + 2000 >= between[-1] + 5000:
+        failures.append(f'the second turn must be quiet before the 5 s floor ({tries} ms, turns {turns})')
+    elif soon := too_soon([at for at in tries if at > turns[0]], 5000):
+        failures.append(f'tries came under 5 s apart: {soon} ms')
     retries = [at for at in tries if at > turns[-1]]
     if len(retries) < 2 or too_soon(retries, 30000):
         failures.append(f'the last place was tried at {retries} ms, painted at {turns[-1]} ms')
@@ -179,6 +192,7 @@ def main():
         for name, mutation, check, symptom in [
             ('no back-off', NO_BACK_OFF, refused_saves_back_off, 'the last place was tried'),
             ('stuck back-off', STUCK_BACK_OFF, refused_saves_back_off, 'first tried'),
+            ('no 5 s floor', NO_FLOOR, refused_saves_back_off, 'under 5 s apart'),
             ('producer forgets a refusal', PRODUCER_FORGETS_REFUSAL, refused_during_page_building,
              'during page building was retried'),
         ]:
@@ -188,7 +202,7 @@ def main():
             print(f'PASS {name} control: ' + '; '.join(failures))
     print('PASS cold boot restores settled turns within and across chapters')
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
-    print('PASS a refusal during page building waits 30 s')
+    print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
 
 
 if __name__ == '__main__':

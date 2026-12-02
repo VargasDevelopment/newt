@@ -176,6 +176,8 @@ static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
 static uint32_t final_press_paint_at;
+static uint32_t step_paint_at;
+static int step_painted;
 static void press_buttons(void);
 static void trace_card(const char *operation, const char *path);
 void preview_trace_panel(const char *operation);
@@ -186,6 +188,7 @@ void preview_settle_reset(void) {
     ++refreshes;
     ++work[PANEL_REFRESH];
     trace_work_through_paint();
+    if (!step_painted) step_painted = 1, step_paint_at = nb_millis();
     if (!final_press_paint_at && script_next && script_next == script_count)
         final_press_paint_at = nb_millis();
     if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
@@ -413,6 +416,7 @@ void nb_delay_ms(uint32_t ms) {
         script_next += 2;
         step_at = nb_millis();
         settled = 0;
+        step_painted = 0;
         press(button);
         return;
     }
@@ -430,6 +434,14 @@ void nb_delay_ms(uint32_t ms) {
         }
         if (cut_ms >= 0) return;
     }
+    /* "script.press-after-paint-ms=N": from "script.next-press-after" on, a
+     * press comes N ms after the last press's first paint, quiet or not, as a
+     * reader who turns at a steady pace whatever the card is doing. */
+    const long paced_ms = preview_conf_long("script.press-after-paint-ms", -1);
+    const int paced = paced_ms >= 0 && script_next && script_next < script_count
+        && (long)script_next >= preview_conf_long("script.next-press-after", 0);
+    if (paced && (!step_painted || nb_millis() - step_paint_at < (uint32_t)paced_ms
+                  || !task_started || task_suspended)) return;
     uint32_t settle_ms = SETTLE_MS;
     if (script_next == script_count) {
         settle_ms = (uint32_t)preview_conf_long("script.final-settle-ms", SETTLE_MS);
@@ -438,7 +450,7 @@ void nb_delay_ms(uint32_t ms) {
         && (long)script_next != preview_conf_long("script.next-press-default-at", -1)) {
         settle_ms = (uint32_t)preview_conf_long("script.next-press-ms", SETTLE_MS);
     }
-    if (settled < settle_ms) return;
+    if (!paced && settled < settle_ms) return;
     if (script_next < script_count) {
         trace_work();
         step_at = nb_millis();
@@ -452,6 +464,7 @@ void nb_delay_ms(uint32_t ms) {
         }
         if (!task_started || task_suspended) { fputs("no input task for a scripted press\n", stderr); preview_finish(72, "no-input"); }
         settled = 0;
+        step_painted = 0;
         if (card_out && (long)script_next == preview_conf_long("card.return.press", -1)) {
             card_out = 0, card_returned = 1;
             if (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0)
