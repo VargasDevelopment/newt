@@ -79,7 +79,7 @@ def neighbouring_record(binary, pattern, *, baseline=None):
 
 
 def main():
-    binary = Path(sys.argv[1]) if len(sys.argv) == 2 else rust_preview.build()
+    binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     for offset in (0, 16, 72, 328):
         if problem := title_record(binary, offset):
             raise SystemExit(f'FAIL offset {offset}: {problem}')
