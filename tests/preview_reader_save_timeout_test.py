@@ -188,7 +188,7 @@ def closed_sample_stays_in_reader(binary):
         assert page['reader_open'] == '1' and page['actual_character'] != '0', page
         want = [page['actual_spine'], page['actual_character']]
         closed = turned + (WAIT_MINUTE, RIGHT)
-        keys = closed + (CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, CONFIRM)
+        keys = closed + (CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, DOWN, CONFIRM)
         faults = {'store.refuse': 'nvs-set:newt_reader', 'xml.fail.after': str(len(closed)),
                   'xml.slow.after': str(len(keys))}
         before = diag_of(play(closed, faults))
