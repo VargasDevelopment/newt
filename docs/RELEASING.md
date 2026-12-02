@@ -107,7 +107,7 @@ record migration, recoverability or physical acceptance.
 
 ## Prepare a reviewed release
 
-`v0.1.0-alpha.0` is the reviewed baseline tag. Each owner update bumps to the next alpha. Newt
+Each owner release is a stable version, such as `v0.9.0`. Newt
 offers newer versions from the card; reinstalling the same version needs an
 extra confirm. Commitizen classifies the history since the last tag, so never
 bump from a branch that lacks it.
@@ -117,9 +117,9 @@ before generating files:
 
 ```sh
 python3 -B tools/release_tools.py --prepare
-.release-venv/bin/python -I -B -m commitizen bump --get-next --prerelease alpha
+.release-venv/bin/python -I -B -m commitizen bump --get-next
 .release-venv/bin/python -I -B -m commitizen bump \
-  --version-files-only --check-consistency --yes --prerelease alpha
+  --version-files-only --check-consistency --yes
 git diff -- .cz.toml rust/firmware/native/firmware_version.h CHANGELOG.md
 python3 -B tools/check.py --tier full
 ```
@@ -141,10 +141,10 @@ The release merge's CI runs the full tier ([CI.md](CI.md#tiers)), and a
 failure there blocks every merge after it, so run the full tier on the release
 branch first.
 
-Use `beta` or `rc` for a deliberate phase transition. Omit `--prerelease` only
-when intentionally preparing the stable version. Commitizen's default linear
-progression retains the core version for patch changes during a prerelease and
-increments its counter; a feature/breaking change can advance the core version.
+Add `--prerelease alpha`, `beta` or `rc` only to start or continue a deliberate
+prerelease phase. During one, Commitizen's default linear progression retains
+the core version for patch changes and increments the prerelease counter; a
+feature/breaking change can advance the core version.
 `--version-files-only` updates version/changelog files without creating a commit
 or tag. Always review the diff, then make a local Conventional Commit. Do not use
 bare `cz bump`: it commits and tags, and its tag would land on the release
@@ -312,7 +312,7 @@ below and publishes the release there; only the Lead runs it with `--publish`.
    `NOTICES.txt`, never others. Devices find the update by these names.
 5. GitHub's pre-release flag stays off, and each release is marked Latest.
    `/releases/latest` skips pre-releases and drafts, so a flagged release would
-   be invisible to devices. The SemVer tag (`alpha.N`) states the maturity.
+   be invisible to devices. A prerelease version's SemVer tag (`alpha.N`) states its maturity.
    The tool refuses `--prerelease` for everything but a nightly test build,
    and refuses a nightly without it
    ([Nightly test builds](#nightly-test-builds)). Publishing goes through a draft, which is never public: the tool
@@ -396,7 +396,7 @@ usual. Record it as JSON in `.build/release/bench-VERSION.json`
 (private; never published):
 
 ```json
-{"version": "0.1.0-alpha.2", "build": "0123456789ab",
+{"version": "0.9.0", "build": "0123456789ab",
  "newt_bin_sha256": "<as update_publish.py printed>",
  "newt_manifest_sha256": "<as update_publish.py printed>",
  "boot": "VALID", "home": true,

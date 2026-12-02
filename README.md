@@ -174,6 +174,13 @@ this project, but a modified version you distribute must use its own name and
 logo. The images are listed in
 [docs/provenance.md](docs/provenance.md#name-and-logo).
 
+## Support Newt
+
+Newt is free and open source. If it has earned a place in your reading, you
+can support its development through
+[GitHub Sponsors](https://github.com/sponsors/VargasDevelopment) or
+[Buy Me a Coffee](https://buymeacoffee.com/ByVargas).
+
 ## More
 
 - [CONTRIBUTING](CONTRIBUTING.md): how to report issues and send changes.
