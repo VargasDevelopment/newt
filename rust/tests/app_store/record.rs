@@ -8,6 +8,7 @@
 mod package;
 
 mod reader_hash;
+#[path = "../../host/sha256.rs"]
 mod sha256;
 use sha256::sha256;
 

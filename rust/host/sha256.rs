@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! FIPS 180-4 SHA-256, as in slot_vectors: each packet keeps its own inputs,
-//! so a change here selects only this packet's controls. The bundled app's
-//! pinned digest proves it.
+//! FIPS 180-4 SHA-256 for host builds and tests.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -19,10 +17,10 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     message.push(0x80);
     message.resize((message.len() + 8).next_multiple_of(64) - 8, 0);
     message.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-    for block in message.chunks(64) {
+    for block in message.chunks_exact(64) {
         let mut w = [0u32; 64];
-        for (word, chunk) in w.iter_mut().zip(block.chunks(4)) {
-            *word = u32::from_be_bytes(chunk.try_into().expect("4 bytes"));
+        for (word, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

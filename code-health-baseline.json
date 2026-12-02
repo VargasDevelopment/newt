@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4073600,
+      "flash_bytes": 4073904,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "3516f35ca3dd06758c98e673f9e0b7c76bda2761",
-      "before": 4073584,
-      "after": 4073600,
-      "reason": "0.9.0 release: What's new notes and version string. A clean regional DEV USB build of 3516f35 measured 4,073,600 B of flash (+16 B from main's 4,073,584 B ceiling). The version string adds 0 B because \"0.8.1\" and \"0.9.0\" have the same length. Static RAM was 124,096 B, Wi-Fi lent RAM was 22,528 B and RTC was 300 B before and after. All 330 measured static stack frames were unchanged.",
-      "reviewer": "Lead, 2026-12-02"
+      "source_revision": "ca8a53d3b4ef13c5d63a243903f62c240efbf4ee",
+      "before": 4073600,
+      "after": 4073904,
+      "reason": "The resume-picture key adds the font selection and a build-time digest of the atlas. Version 3 makes earlier firmware skip pictures from an unfamiliar font. The clean regional DEV USB build uses 4,073,904 B of flash, 304 B above the v0.9.0 ceiling. Static RAM is 124,096 B, Wi-Fi lent RAM is 22,528 B and RTC is 300 B. All 330 measured static stack frames are unchanged, including the 512 B selected-open frame.",
+      "reviewer": "Claude Opus cross-family review (2026-12-02)"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

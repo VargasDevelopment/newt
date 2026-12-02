@@ -325,6 +325,31 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_the_default_font_refuses_the_alternate_picture() {
+        let (mut native, mut record, frame) = written();
+        let default = record.binding.clone();
+        // A -> B -> A, with the same atlas bytes, book, page and settings.
+        record.binding.font.selection = 1;
+        assert!(!Slot::new(&mut native, true).holds(&record.binding, &record.footer));
+        assert_eq!(Slot::new(&mut native, true).write(&mut record, &frame), Save::Written);
+        native.cold();
+        rejected(&mut native, &default, Load::Mismatch);
+
+        // v0.8.1 opens this same path and unconditionally requires version 2.
+        let bytes = &native.files["/newt-sd/Newt/Cache/resume.pic"].durable;
+        assert_eq!(&bytes[..4], b"NWRP");
+        assert_ne!(&bytes[4..8], &2u32.to_le_bytes());
+    }
+
+    #[test]
+    fn changed_atlas_data_refuses_the_old_picture_at_the_same_selection() {
+        let (mut native, mut record, _) = written();
+        record.binding.font.digest[0] ^= 1;
+        assert!(!Slot::new(&mut native, true).holds(&record.binding, &record.footer));
+        rejected(&mut native, &record.binding, Load::Mismatch);
+    }
+
+    #[test]
     fn bad_size_header_pixels_and_binding_do_not_publish_footer() {
         for damage in 0..5 {
             let (mut native, record, _) = written();

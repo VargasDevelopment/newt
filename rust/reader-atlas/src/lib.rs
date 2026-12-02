@@ -35,6 +35,29 @@ mod faces;
 use faces::{Face, AddedFace, face, added};
 mod native;
 
+/// The selection and data of the atlas used to draw a resume picture.
+pub const PICTURE_FONT: newt_core::resume_picture::FontKey = newt_core::resume_picture::FontKey {
+    selection: 0,
+    digest: decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes()),
+};
+const fn decode_digest(hex: &[u8]) -> [u8; 32] {
+    const fn nibble(byte: u8) -> u8 {
+        if byte >= b'0' && byte <= b'9' {
+            return byte - b'0';
+        }
+        assert!(byte >= b'a' && byte <= b'f', "invalid atlas digest");
+        byte - b'a' + 10
+    }
+    assert!(hex.len() == 64);
+    let mut digest = [0; 32];
+    let mut index = 0;
+    while index < digest.len() {
+        digest[index] = (nibble(hex[2 * index]) << 4) | nibble(hex[2 * index + 1]);
+        index += 1;
+    }
+    digest
+}
+
 fn glyph_index(cp: u32) -> usize {
     if (32..=126).contains(&cp) { return (cp - 32) as usize; }
     let Ok(cp) = u16::try_from(cp) else { return COUNT; };
