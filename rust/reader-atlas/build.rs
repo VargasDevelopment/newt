@@ -16,27 +16,49 @@ fn atlas_files(directory: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn main() -> io::Result<()> {
-    // Keep Cargo's default package scan so a newly added atlas file triggers
-    // a rebuild without adding directories to the firmware's dependency list.
-    let mut paths = Vec::new();
-    for directory in ["src", "native"] {
-        atlas_files(Path::new(directory), &mut paths)?;
-    }
+fn append_inputs(mut paths: Vec<PathBuf>, inputs: &mut Vec<u8>) -> io::Result<()> {
     paths.sort();
-
-    // Include the rendering code as well as its tables and bitmaps.
-    let mut inputs = Vec::new();
     for path in paths {
         let bytes = fs::read(path)?;
         inputs.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         inputs.extend_from_slice(&bytes);
     }
-    // Pass the derived value directly to rustc so the archive needs no new
-    // generated input file.
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    // Keep Cargo's package scan so newly added inputs trigger a rebuild.
+    let mut paths = Vec::new();
+    for directory in ["src", "native"] {
+        atlas_files(Path::new(directory), &mut paths)?;
+    }
+    let mut inputs = Vec::new();
+    append_inputs(paths, &mut inputs)?;
+    let digest = sha256::sha256(&inputs);
     print!("cargo:rustc-env=NEWT_READER_ATLAS_SHA256=");
-    for byte in sha256::sha256(&inputs) {
+    for byte in digest {
         print!("{byte:02x}");
+    }
+    println!();
+
+    // The generated catalog uses directory order. Bind each selection to its
+    // actual files and the default code and tables that draw its fallback.
+    let mut fonts: Vec<_> = fs::read_dir("fonts")?.collect::<io::Result<_>>()?;
+    fonts.retain(|entry| entry.path().is_dir());
+    fonts.sort_by_key(|entry| entry.file_name());
+    print!("cargo:rustc-env=NEWT_CURATED_PICTURE_DIGESTS=");
+    for font in fonts {
+        let mut paths = Vec::new();
+        atlas_files(&font.path(), &mut paths)?;
+        let mut inputs = digest.to_vec();
+        let name = font.file_name();
+        let name = name.as_encoded_bytes();
+        inputs.extend_from_slice(&(name.len() as u64).to_le_bytes());
+        inputs.extend_from_slice(name);
+        append_inputs(paths, &mut inputs)?;
+        for byte in sha256::sha256(&inputs) {
+            print!("{byte:02x}");
+        }
     }
     println!();
     Ok(())

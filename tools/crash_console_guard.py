@@ -1,10 +1,12 @@
 """Console register references and numeric tables in the linked C3 image."""
 from bisect import bisect_right
+from pathlib import Path
 import re
 import struct
 
 from linked_code import native_instructions
 
+CURATED_FONTS = Path(__file__).resolve().parents[1] / "rust/reader-atlas/fonts"
 CONSOLE_REGISTERS = {"UART0": range(0x60000000, 0x60000084), "USB_SERIAL_JTAG": range(0x60043000, 0x60043084)}
 
 
@@ -103,4 +105,12 @@ def rust_registers(base_code, base_data, functions, reading_only=False):
     glyphs = data["newt_reader_atlas::data::kReaderAddedBitmap"]
     for px in (22, 24, 27, 34):
         data[f"newt_reader_atlas::native::BITMAP_{px}PX"] = glyphs
+    # Curated reading fonts: the same kinds of font pixels, which
+    # import-reader-font.py --check binds to each font's provenance.json.
+    for font in sorted(path.name for path in CURATED_FONTS.iterdir() if path.is_dir()):
+        owner = "newt_reader_atlas::curated::" + font.replace("-", "_")
+        for style in ("Regular", "Bold", "Italic", "BoldItalic"):
+            data[f"{owner}::data::{style}Bitmap"] = glyphs
+            for px in (22, 24, 27, 34):
+                data[f"{owner}::native::{style}{px}Bitmap"] = glyphs
     return code, data

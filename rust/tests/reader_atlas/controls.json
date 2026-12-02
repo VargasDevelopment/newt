@@ -195,8 +195,8 @@
     "edits": [
       {
         "file": "src/lib.rs",
-        "anchor": "} else { size } }",
-        "replacement": "} else { size/2 } }"
+        "anchor": "} else { size }",
+        "replacement": "} else { size/2 }"
       }
     ],
     "witnesses": [

@@ -1,0 +1,23 @@
+{
+  "id": "newt-reading-serif",
+  "name": "NewtReadingSerif",
+  "upstream": {
+    "name": "Libron",
+    "version": "0.32",
+    "repository": "https://github.com/nicoverbruggen/libron",
+    "commit": "aa1bf957f88629b1232bcdb2da02f199f1fb0a21",
+    "license": "OFL-1.1",
+    "reserved_font_name": "Libron",
+    "copyright": [
+      "Newsreader (c) 2020 The Newsreader Project Authors (http://github.com/productiontype/Newsreader)",
+      "Readerly (c) 2026 Nico Verbruggen (https://github.com/nicoverbruggen/readerly)",
+      "Libron (c) 2026 Nico Verbruggen (https://github.com/nicoverbruggen/libron)"
+    ]
+  },
+  "faces": {
+    "Regular": {"file": "Libron-Regular.ttf", "sha256": "f7924d25b01d3ef2aac6fc961048272d0ee4ce81bc18be0f6310594e5ef3a6a8"},
+    "Bold": {"file": "Libron-Bold.ttf", "sha256": "da9348facda55d5c584b37fd24659dda3aa2ca0c6fc0c2a9316faa8babace29e"},
+    "Italic": {"file": "Libron-Italic.ttf", "sha256": "b017b66c5764aaa8abbcae83f0f27b6e7b72e6a416592cc70cbdc64fabd5f0e2"},
+    "BoldItalic": {"file": "Libron-BoldItalic.ttf", "sha256": "d64fd727f7e003e8d787385ebbd76c2986ac6d60c82715b73f59a871188d2ad2"}
+  }
+}

@@ -147,6 +147,16 @@ class FreeType:
 
     def render(self, path, px, codepoints):
         """Points stay pinned; DPI scales with px, so 30 px is exactly the pinned 150 DPI."""
+        glyphs = []
+        for cp, found in zip(codepoints, self.rasterize(path, px, codepoints)):
+            if found is None:
+                raise ValueError(f'pinned source lacks U+{cp:04X}')
+            glyphs.append(found[:2])
+        return glyphs
+
+    def rasterize(self, path, px, codepoints):
+        """Per codepoint, None where the cmap has no glyph, else (box, 2-bit
+        rows, linear advance in 16.16 px, glyph index after 'pnum')."""
         # A plain handle, cast once: procedure_closure_test must place every call.
         handle = C.c_void_p()
         self.check(self.ft.FT_New_Face(self.library, str(path).encode(), 0, C.byref(handle)))
@@ -158,8 +168,10 @@ class FreeType:
         for cp in codepoints:
             index = self.ft.FT_Get_Char_Index(face, cp)
             if not index:
-                raise ValueError(f'pinned source lacks U+{cp:04X}')
-            self.check(self.ft.FT_Load_Glyph(face, figures.get(index, index), self.profile['load_flags']))
+                glyphs.append(None)
+                continue
+            index = figures.get(index, index)
+            self.check(self.ft.FT_Load_Glyph(face, index, self.profile['load_flags']))
             slot = face.contents.glyph.contents
             bitmap, stride = slot.bitmap, (slot.bitmap.width + 3) // 4
             if bitmap.pixel_mode != 2 or bitmap.width > 255 or bitmap.rows > 255:
@@ -169,7 +181,8 @@ class FreeType:
                 for x in range(bitmap.width):
                     grey = bitmap.buffer[y * bitmap.pitch + x]
                     pixels[y * stride + x // 4] |= sum(grey >= c for c in cutoffs) << (6 - 2 * (x % 4))
-            glyphs.append(((bitmap.width, bitmap.rows, slot.bitmap_left, slot.bitmap_top), bytes(pixels)))
+            glyphs.append(((bitmap.width, bitmap.rows, slot.bitmap_left, slot.bitmap_top), bytes(pixels),
+                           slot.linear[0], index))
         self.check(self.ft.FT_Done_Face(face))
         return glyphs
 

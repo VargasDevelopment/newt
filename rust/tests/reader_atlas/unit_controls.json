@@ -63,5 +63,18 @@
   ],
   "test": "equivalence::all_sizes_match_frozen_atlas",
   "witness": "frozen atlas ink and metrics"
- }
+ },
+{
+  "name": "repeat-accent-base-row",
+  "policy": "For an accented glyph, draw the first base row in place of every reused row.",
+  "edits": [
+    {
+      "file": "src/curated.rs",
+      "anchor": "bit: (row - self.y) * self.width, pixels: self.bits",
+      "replacement": "bit: 0, pixels: self.bits"
+    }
+  ],
+  "test": "curated_equivalence::all_sizes_match_frozen_serif",
+  "witness": "frozen serif kerning, ink and metrics"
+}
 ]

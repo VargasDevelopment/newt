@@ -35,6 +35,32 @@ const COUNT: usize = LEGACY + kReaderAddedCodepoints.len();
 mod faces;
 use faces::{Face, AddedFace, face, added};
 mod native;
+#[cfg(any(test, feature = "experimental-reader-font"))]
+mod curated;
+
+#[cfg(any(test, feature = "experimental-reader-font"))]
+pub use curated::{active, select};
+
+pub fn identity() -> u32 {
+    #[cfg(any(test, feature = "experimental-reader-font"))]
+    { let d = layout_digest(); return u32::from_be_bytes([d[0], d[1], d[2], d[3]]); }
+    #[cfg(not(any(test, feature = "experimental-reader-font")))]
+    { IDENTITY }
+}
+
+pub fn layout_digest() -> &'static [u8; 32] {
+    #[cfg(any(test, feature = "experimental-reader-font"))]
+    { curated::layout_digest() }
+    #[cfg(not(any(test, feature = "experimental-reader-font")))]
+    { &IDENTITY_SHA256 }
+}
+
+pub fn picture_font() -> newt_core::resume_picture::FontKey {
+    #[cfg(any(test, feature = "experimental-reader-font"))]
+    { curated::picture_font() }
+    #[cfg(not(any(test, feature = "experimental-reader-font")))]
+    { PICTURE_FONT }
+}
 
 /// The selection and data of the atlas used to draw a resume picture.
 pub const PICTURE_FONT: newt_core::resume_picture::FontKey = newt_core::resume_picture::FontKey {
@@ -76,8 +102,8 @@ fn ignorable(cp: u32) -> bool {
     for &entry in &IGNORABLE { let first = entry >> 12; if cp < first { return false; } if cp - first <= (entry & 0xfff) { return true; } }
     false
 }
-fn semantic(f: &Face, a: &AddedFace, cp: u32) -> i32 {
-    if (0x2000..=0x200a).contains(&cp) || cp == 0x202f || cp == 0x205f { return 3 * i32::from(glyph(f, a, glyph_index(cp)).advance16); }
+fn semantic(f: &Face, a: &AddedFace, cp: u32, style: u8) -> i32 {
+    if (0x2000..=0x200a).contains(&cp) || cp == 0x202f || cp == 0x205f { return 3 * advance16(f, a, glyph_index(cp), style); }
     if cp == 0x3000 { return 1440; }
     if matches!(cp, 0x85 | 0x2028 | 0x2029) || ignorable(cp) { 0 } else { -1 }
 }
@@ -85,7 +111,14 @@ pub const fn effective_size(px: u16) -> i32 { if px < 8 { 8 } else if px > 90 { 
 fn rounded(value16: i32, px: i32) -> i32 { (value16 * px + 240) / 480 }
 fn scaled(value: i32, px: i32) -> i32 { resized(value, px, 30) }
 fn resized(value: i32, px: i32, from: i32) -> i32 { let n = (value.abs() * px + from / 2) / from; if value < 0 { -n } else { n } }
-fn cell(f: &Face, a: &AddedFace, index: usize, size: i32) -> i32 { if index < COUNT { rounded(i32::from(glyph(f,a,index).advance16), size) } else { size } }
+fn advance16(f: &Face, a: &AddedFace, index: usize, _style: u8) -> i32 {
+    #[cfg(any(test, feature = "experimental-reader-font"))]
+    if let Some(advance) = curated::advance16(_style, index) { return advance.into(); }
+    glyph(f, a, index).advance16.into()
+}
+fn cell(f: &Face, a: &AddedFace, index: usize, size: i32, style: u8) -> i32 {
+    if index < COUNT { rounded(advance16(f,a,index,style), size) } else { size }
+}
 fn kern(f: &Face, a: &AddedFace, left: usize, right: usize) -> i32 {
     if left >= LEGACY || right >= LEGACY {
         let row = usize::from(a.classes[left].left); let col = a.classes[right].right;
@@ -120,24 +153,28 @@ pub struct ReaderAtlas;
 impl Font for ReaderAtlas {
     fn advance(&mut self, cp: u32, px: u16, style: u8) -> i16 {
         let f = face(style); let a = added(style); let size = effective_size(px);
-        if (32..=126).contains(&cp) { return rounded(i32::from(f.glyphs[(cp-32) as usize].advance16), size) as i16; }
-        let width = semantic(f,a,cp);
-        if width >= 0 { ((width*size + 720)/1440) as i16 } else { cell(f,a,glyph_index(cp),size) as i16 }
+        if (32..=126).contains(&cp) { return rounded(advance16(f, a, (cp-32) as usize, style), size) as i16; }
+        let width = semantic(f,a,cp,style);
+        if width >= 0 { ((width*size + 720)/1440) as i16 } else { cell(f,a,glyph_index(cp),size,style) as i16 }
     }
     fn line_height(&mut self, px: u16) -> i16 { scaled(36,effective_size(px)) as i16 }
     fn ascent(&mut self, px: u16) -> i16 { effective_size(px) as i16 }
     fn covers(&mut self, cp: u32) -> bool { glyph_index(cp) < COUNT }
     fn kerning(&mut self, left: u32, right: u32, px: u16, style: u8) -> i16 {
         let f = face(style); let a = added(style);
-        if semantic(f,a,left) >= 0 || semantic(f,a,right) >= 0 { return 0; }
+        if semantic(f,a,left,style) >= 0 || semantic(f,a,right,style) >= 0 { return 0; }
         let l = glyph_index(left); let r = glyph_index(right);
         if l >= COUNT || r >= COUNT { return 0; }
-        let size = effective_size(px); let advance = i32::from(glyph(f,a,l).advance16);
+        let size = effective_size(px); let advance = advance16(f,a,l,style);
+        #[cfg(any(test, feature = "experimental-reader-font"))]
+        if let Some(value) = curated::kern_override(style, l, r) {
+            return (rounded(advance+value,size)-rounded(advance,size)) as i16;
+        }
         (rounded(advance+kern(f,a,l,r),size)-rounded(advance,size)) as i16
     }
     fn ink_extents(&mut self, cp: u32, px: u16, style: u8) -> Option<(i16, i16)> {
         let f = face(style); let a = added(style);
-        if semantic(f,a,cp) >= 0 { return Some((0, 0)); }
+        if semantic(f,a,cp,style) >= 0 { return Some((0, 0)); }
         let found = glyph_index(cp); let index = if found < COUNT { found } else { (b'?' - 32) as usize };
         let size = effective_size(px);
         let g = shape(f,a,style,index,size);
@@ -148,18 +185,28 @@ impl Font for ReaderAtlas {
     }
 }
 /// Original raster bounds and bearings define the resampling grid and layout.
-struct Shape { width: u8, height: u8, left: i8, top: i8, pixels: &'static [u8], px: i32 }
+struct Shape {
+    width: u8, height: u8, left: i8, top: i8, pixels: &'static [u8], px: i32,
+    #[cfg(any(test, feature = "experimental-reader-font"))]
+    band: Option<curated::Band>,
+}
 /// Latin-core glyphs have native shapes at the other reading sizes; everything else resamples 30 px.
 fn shape(f: &Face, a: &AddedFace, style: u8, index: usize, size: i32) -> Shape {
+    #[cfg(any(test, feature = "experimental-reader-font"))]
+    if let Some(shape) = curated::shape(style, index, size) { return shape; }
     if let Some(native) = native::NATIVE.iter().find(|n| i32::from(n.px) == size).filter(|_| index < LEGACY) {
         let face = &native.faces[usize::from(style & 3)];
         let g = &face.glyphs[index];
         let pixels = &native.bitmap[face.base as usize+usize::from(g.offset)..];
-        return Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels, px: size };
+        return Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels, px: size,
+            #[cfg(any(test, feature = "experimental-reader-font"))]
+            band: None };
     }
     let g = glyph(f,a,index);
     let table = if index >= LEGACY { &kReaderAddedBitmap[a.offsets[index-LEGACY] as usize..] } else if index < ASCII { f.bitmap } else { f.extra_bitmap };
-    Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels: &table[usize::from(g.offset)..], px: PROFILE_SIZE.into() }
+    Shape { width: g.width, height: g.height, left: g.left, top: g.top, pixels: &table[usize::from(g.offset)..], px: PROFILE_SIZE.into(),
+        #[cfg(any(test, feature = "experimental-reader-font"))]
+        band: None }
 }
 /// First output coordinate whose nearest-center sample is at least `edge`.
 fn sample_start(edge: i32, source: i32, output: i32) -> i32 {
@@ -186,7 +233,7 @@ impl ReaderAtlas {
         if !geometry.valid() { return Err(DrawError::Geometry); }
         if frame.len() != (geometry.width * geometry.height / 8) as usize { return Err(DrawError::Frame); }
         let f = face(style); let a = added(style);
-        if semantic(f,a,cp) >= 0 { return Ok(()); }
+        if semantic(f,a,cp,style) >= 0 { return Ok(()); }
         let found = glyph_index(cp); let index = if found < COUNT { found } else { (b'?' - 32) as usize };
         let size = effective_size(px);
         let g = shape(f,a,style,index,size);
@@ -203,7 +250,7 @@ impl ReaderAtlas {
         let height = resized(i32::from(g.height), size, g.px).max(1);
         let left = i64::from(pen_x) + i64::from(resized(i32::from(g.left), size, g.px));
         let top = i64::from(baseline) - i64::from(resized(i32::from(g.top), size, g.px));
-        let overhang = if pen_x >= geometry.margin && i64::from(pen_x) + i64::from(cell(f, a, found, size)) <= i64::from(geometry.width - geometry.margin) {
+        let overhang = if pen_x >= geometry.margin && i64::from(pen_x) + i64::from(cell(f, a, found, size, style)) <= i64::from(geometry.width - geometry.margin) {
             geometry.margin / 2
         } else {
             0
@@ -220,9 +267,19 @@ impl ReaderAtlas {
             let y = (top + i64::from(inset_y)) as usize;
             let shift = x % 8;
             for row in 0..(bottom - inset_y) as usize {
+                #[cfg(any(test, feature = "experimental-reader-font"))]
+                let (x, shift, stored_width, pixels, row_bit) = if let Some(band) = &g.band {
+                    let row = band.row(row, stored_width, pixels);
+                    let x = x + row.left;
+                    (x, x % 8, row.width, row.pixels, row.bit)
+                } else {
+                    (x, shift, stored_width, pixels, row * stored_width)
+                };
+                #[cfg(not(any(test, feature = "experimental-reader-font")))]
+                let row_bit = row * stored_width;
                 let target = (y + row) * frame_stride + x / 8;
                 for col in (0..stored_width).step_by(8) {
-                    let ink = ink8(pixels, row * stored_width + col, (stored_width - col).min(8));
+                    let ink = ink8(pixels, row_bit + col, (stored_width - col).min(8));
                     let byte = target + col / 8;
                     frame[byte] |= ink >> shift;
                     let carry = ((u16::from(ink) << (8 - shift)) & 255) as u8;
@@ -243,9 +300,21 @@ impl ReaderAtlas {
             let y = (top + i64::from(row)) as usize;
             let source_row = sample_center(row, g.height.into(), height);
             let row_bit = (source_row - inset_y as usize) * stored_width;
+            #[cfg(any(test, feature = "experimental-reader-font"))]
+            let (pixels, row_bit, first_col, last_col, source_left) = if let Some(band) = &g.band {
+                let row = band.row(source_row - inset_y as usize, stored_width, pixels);
+                let source_left = inset_x as usize + row.left;
+                let row_start = sample_start(source_left as i32, g.width.into(), width);
+                let row_end = sample_start((source_left + row.width) as i32, g.width.into(), width);
+                (row.pixels, row.bit, first_col.max(i64::from(row_start)), last_col.min(i64::from(row_end)), source_left)
+            } else {
+                (pixels, row_bit, first_col, last_col, inset_x as usize)
+            };
+            #[cfg(not(any(test, feature = "experimental-reader-font")))]
+            let source_left = inset_x as usize;
             for col in first_col as i32..last_col as i32 {
                 let source_col = sample_center(col, g.width.into(), width);
-                let source_bit = row_bit + source_col - inset_x as usize;
+                let source_bit = row_bit + source_col - source_left;
                 if pixels[source_bit / 8] & (0x80 >> (source_bit % 8)) == 0 { continue; }
                 let x = (left + i64::from(col)) as usize;
                 frame[y * frame_stride + x / 8] |= 0x80 >> (x % 8);
@@ -260,3 +329,6 @@ mod safety_tests;
 // The exhaustive raster comparison runs in the atlas gate's optimized test.
 #[cfg(all(test, not(debug_assertions)))]
 mod equivalence;
+
+#[cfg(all(test, not(debug_assertions)))]
+mod curated_equivalence;

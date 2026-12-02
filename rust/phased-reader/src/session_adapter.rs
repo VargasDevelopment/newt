@@ -287,7 +287,7 @@ pub(super) fn identity(
 fn identity_generation(settings: ViewSettings, language: BookLanguage) -> u32 {
     let params = reader_parameters(settings.page_layout(), None, language);
     let mix = |h: u32, v: u32| (h ^ v).wrapping_mul(16777619);
-    let generation = layout_generation_hash(&params, newt_reader_atlas::IDENTITY, false);
+    let generation = layout_generation_hash(&params, newt_reader_atlas::identity(), false);
     mix(mix(generation, CACHE_ENGINE_REVISION), styles::ID)
 }
 fn identity_at_generation(
@@ -297,7 +297,7 @@ fn identity_at_generation(
     let unhex = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
     let mut encoded = [0; 97];
     encoded[..32].copy_from_slice(digest);
-    encoded[32..64].copy_from_slice(&newt_reader_atlas::IDENTITY_SHA256);
+    encoded[32..64].copy_from_slice(newt_reader_atlas::layout_digest());
     for i in 0..20 {
         encoded[64 + i] = (unhex(sdk[2 * i]) << 4) | unhex(sdk[2 * i + 1]);
     }

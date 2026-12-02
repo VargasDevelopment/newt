@@ -67,6 +67,7 @@ time or never referenced.
 | en-US hyphenation patterns (in FreeInkBook) | notice-preserving permission | submodule | not linked | no |
 | Lexend Deca | OFL-1.1 | TTF and OFL text (`assets/frosted-home/source/assets/`, `assets/fonts/OFL.txt`); derived atlas data (`assets/fonts/`, `rust/reader-atlas/src/data.rs`) | NewtReadingAtlas bitmaps | no |
 | Noto Sans, Noto Sans Symbols, Symbols 2, Math | OFL-1.1 | OFL texts and derived atlas data (`assets/fonts/`, `rust/reader-atlas/src/data.rs`); TTFs stay outside the repo | NewtReadingAtlas bitmaps | no |
+| [Libron](https://github.com/nicoverbruggen/libron/tree/aa1bf957f88629b1232bcdb2da02f199f1fb0a21) 0.32 `aa1bf95` (from Readerly and Newsreader; Reserved Font Name "Libron") | OFL-1.1 | OFL text (`rust/reader-atlas/licenses/Libron-OFL.txt`); profile (`assets/fonts/profiles/newt-reading-serif.json`) and derived atlas data (`rust/reader-atlas/fonts/newt-reading-serif/`); TTFs stay outside the repo | NewtReadingSerif bitmaps | no |
 | Inter | OFL-1.1 | TTFs and OFL text (`assets/frosted-home/source/assets/`); derived atlas data (`rust/ui-canvas/src/data.rs`, `rust/system-ui/src/data.rs`) | NewtHomeAtlas bitmaps | no |
 | [CrossInk](https://github.com/uxjulia/CrossInk/blob/b25beb13761d5851f98e7eada09aa5e7d430df48/LICENSE) `b25beb1` generated `lexenddeca_14_regular.h`, Lexend-only copy (see Typography) | Lexend Deca glyphs, OFL-1.1; generated in CrossInk's MIT repository (Copyright (c) 2025 Dave Allie) | `assets/frosted-home/source/assets/` (frozen Home handoff; read only by a host test) | its 341 original regular glyphs, in NewtReadingAtlas | no |
 | Arduino-ESP32 core 3.3.7 (pioarduino) | LGPL-2.1-or-later; Espressif's files Apache-2.0 | no (locked toolchain download) | yes | no |
@@ -98,7 +99,7 @@ archive. "§" is the `NOTICES.txt` section that covers it.
 
 | Archive | Component | License | Covered |
 | --- | --- | --- | --- |
-| `libnewt_app_image.a` | Newt Rust crates (`rust/`), Rust 1.93.1 `core` and `alloc`, Rust translations of FreeInkBook/FreeInkFont/FreeInkUI/miniz/TJpgDec/Arabic shaping, embedded font atlases (`NewtReadingAtlas`, `NewtHomeAtlas`), brand art (`rust/stage-home/assets/frosted-home/stage-backdrop.bin`, `kSleepBrand`, `BASE_MAP`/`BASE_TILES`), `rust/firmware/sample.epub` and `rust/tiny-app/src/pocket-pause.app` | MIT; Rust `core`/`alloc` MIT OR Apache-2.0; OFL-1.1; ChaN's license; Unicode-3.0; CC0-1.0; brand art outside MIT | LICENSE; §1, §3, §5-§7, §13, §16 |
+| `libnewt_app_image.a` | Newt Rust crates (`rust/`), Rust 1.93.1 `core` and `alloc`, Rust translations of FreeInkBook/FreeInkFont/FreeInkUI/miniz/TJpgDec/Arabic shaping, embedded font atlases (`NewtReadingAtlas`, `NewtHomeAtlas`, and `NewtReadingSerif` in experimental builds), brand art (`rust/stage-home/assets/frosted-home/stage-backdrop.bin`, `kSleepBrand`, `BASE_MAP`/`BASE_TILES`), `rust/firmware/sample.epub` and `rust/tiny-app/src/pocket-pause.app` | MIT; Rust `core`/`alloc` MIT OR Apache-2.0; OFL-1.1; ChaN's license; Unicode-3.0; CC0-1.0; brand art outside MIT | LICENSE; §1, §3, §5-§7, §13, §16 |
 | `libFrameworkArduino.a` | Arduino-ESP32 core 3.3.7 | LGPL-2.1-or-later; Espressif's files Apache-2.0 | §8, §13, §14 |
 | `libfreertos.a` | ESP-IDF FreeRTOS | MIT (kernel), Apache-2.0 (port) | §9, §13 |
 | `liblwip.a` | ESP-IDF lwIP | BSD-3-Clause (lwIP), Apache-2.0 (port) | §9, §13 |
@@ -192,6 +193,27 @@ only a Lexend Deca copy of CrossInk's generated header, as the owner chose.
 - CrossInk's `fontconvert.py` came from epdiy (LGPL-3.0 on its main branch).
   Newt neither runs nor copies it; `assets/fonts/sources.json` pins it by
   SHA-256 as a reference only.
+
+**Curated reading fonts.** `tools/import-reader-font.py` renders a curated
+font into NewtReadingAtlas's table format, with the same pinned FreeType
+profile, from four TTFs a profile in `assets/fonts/profiles/` pins by SHA-256.
+Every codepoint the font lacks keeps NewtReadingAtlas's glyph, so coverage
+stays at 2,041 codepoints. Experimental builds link the curated catalog for
+runtime selection. `--check` binds each font's files to its `provenance.json`,
+which records the profile, source and fallback hashes.
+
+- NewtReadingSerif (`newt-reading-serif`) is rendered from Libron 0.32,
+  commit `aa1bf957f88629b1232bcdb2da02f199f1fb0a21`. Copyright: Newsreader
+  (c) 2020 The Newsreader Project Authors; Readerly (c) 2026 Nico Verbruggen;
+  Libron (c) 2026 Nico Verbruggen, with Reserved Font Name "Libron", so the
+  derivative does not use that name. SHA-256 of the unmodified TTFs:
+  `Libron-Regular.ttf` `f7924d25b01d3ef2aac6fc961048272d0ee4ce81bc18be0f6310594e5ef3a6a8`,
+  `Libron-Bold.ttf` `da9348facda55d5c584b37fd24659dda3aa2ca0c6fc0c2a9316faa8babace29e`,
+  `Libron-Italic.ttf` `b017b66c5764aaa8abbcae83f0f27b6e7b72e6a416592cc70cbdc64fabd5f0e2`,
+  `Libron-BoldItalic.ttf` `d64fd727f7e003e8d787385ebbd76c2986ac6d60c82715b73f59a871188d2ad2`.
+  Libron supplies 685 of the 2,041 codepoints in each style; the rest,
+  including Greek, Cyrillic, arrows, symbols and U+0132, U+0133, U+0149,
+  U+2012 and U+2015, are NewtReadingAtlas glyphs (Lexend Deca and Noto, above).
 
 NewtHomeAtlas is rendered from the unmodified Inter fonts
 ([Home resources](../assets/frosted-home/PROVENANCE.md)). Derived font names
