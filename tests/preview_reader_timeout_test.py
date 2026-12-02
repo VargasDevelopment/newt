@@ -98,8 +98,8 @@ POWER_TIMES_OUT = (
 # #199: an action that left the reader's screen goes Home too.
 SLEEP_GOES_HOME = (
     'reader_image_action.rs',
-    '\n                || ui.app.screen != Screen::EpubReading { return repaint; }',
-    ' { return repaint; }',
+    '\n                || ui.app.screen != Screen::EpubReading {',
+    ' {',
 )
 RECOVERY_CLEAR = 'if !pending {\n                    self.recovery = None;\n                }'
 # #199: a page the close couldn't save stays pending.
