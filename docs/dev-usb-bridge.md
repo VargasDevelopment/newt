@@ -70,10 +70,11 @@ The device adapter explicitly declares whether its retained frame is a complete 
 
 ## Firmware rows and listening
 
-The client keeps five firmware rows from the serial stream and drops every
-other unframed line. A row is kept only when the whole line matches its exact
-format. The four number rows take only canonical unsigned numbers (at most 20
-digits); the image-mark row takes only its fixed text:
+The client keeps only firmware rows from a fixed allowlist
+(`FIRMWARE_ROWS` in `tools/dev_usb_firmware_rows.py`) and drops every other
+unframed line. A row is kept only when the whole line matches one exact
+format; each field takes only its own fixed names or bounded numbers.
+Examples:
 
 - `Runtime:` the loop task's stack size and lowest free stack, and the boot's
   lowest free heap (`kind` is one of the fixed observation names).
