@@ -39,8 +39,9 @@ no artwork file; each image above that shows it draws it from those numbers.
 
 A firmware build from this source links the last three into `newt.bin` and
 shows the sleep stamp and the Home backdrop, so whoever distributes a
-modified build must replace them. The [historical Frosted Home mockups](../assets/frosted-home/source/screens/)
-also show the brand artwork.
+modified build must replace them. Screenshots under `artifacts/` and the
+[historical Frosted Home mockups](../assets/frosted-home/source/screens/)
+also show these images.
 
 ## Where each input ends up
 
@@ -201,7 +202,7 @@ avoid every Reserved Font Name.
 | [XteinkDetect source](https://github.com/Free-Ink/freeink-sdk/blob/cd6f5b831c8fad899723b6d406586f00c575f021/libs/hardware/XteinkDetect/include/XteinkDetect.h) | Authoritative live panel probe; the OEM NVS read is diagnostic, not controller selection | MIT |
 | Earlier Newt/Wayfinder research | Read-only R&D reference; no code copied | Its own terms; no relicensing implied |
 | [CrossInk source](https://github.com/uxjulia/CrossInk/blob/b25beb13761d5851f98e7eada09aa5e7d430df48/src/CrossPointSettings.h) `b25beb1` | Reader, stats and recovery research; besides the typography above, no code or assets imported | MIT |
-| Product photos (`docs/photo-*.jpg`) | The README's photos of earlier Newt builds on an X3, taken by the project's owner. The books, covers and page text shown belong to their publishers. | Not covered by the MIT license. All rights reserved. |
+| Product photos (`docs/photo-*.jpg`) | The README's photos of Newt on an X3, taken by the project's owner; the books, covers and page text shown belong to their publishers | Not covered by the MIT license; all rights reserved |
 
 The FreeInk SDK keeps its OpenX4/CidVonHighwind display-waveform attribution.
 Its nested Lucide icon submodule is not initialized or used. Newt's first

@@ -31,7 +31,7 @@ Newt is early alpha software. Expect rough edges, and please
   <img src="docs/photo-whats-new.jpg" alt="What's new after an update" width="200">
 </p>
 
-<p align="center"><sub>Product photos from earlier builds, including Home, Books, Reading settings and What's new on an X3.</sub></p>
+<p align="center"><sub>Home, Books, Reading settings and What's new on an X3.</sub></p>
 
 ## What works today
 

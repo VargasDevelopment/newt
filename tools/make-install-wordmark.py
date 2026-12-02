@@ -4,7 +4,7 @@
 The source is assets/frosted-home/source/assets/newt-brand-reference.png,
 identity-checked against its freeze manifest (tools/brand_source.py), and
 the crop is Stage Home's approved wordmark crop (WORDMARK_CROP,
-tools/make-stage-backdrop.py; assets/frosted-home/source/README.md).
+tools/make-stage-backdrop.py; assets/frosted-home/source/frozen-design.md).
 
 - installer/src/newt-wordmark.png: the crop's RGB pixels, unchanged; the
   install page multiplies it over its background.

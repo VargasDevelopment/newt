@@ -1,7 +1,8 @@
 # The first Newt mascot archive
 
 These historical sources preserve the mascot from the owner's first working
-Newt X3. The Rust Easter egg uses them as the artwork reference. For the
+Newt X3. Keep the mascot exactly as it appeared. The Rust Easter egg uses
+them as the artwork reference. For the
 current Home and sleep layouts, render the firmware with
 [`tools/preview.py`](../../tools/preview.py).
 
