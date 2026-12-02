@@ -382,6 +382,7 @@ impl Runtime {
                 self.observe_wake_attempt(newt_wake_evidence::Attempt::Succeeded, attempted_policy);
                 self.publish_notice_image(ui);
                 self.update_home_image(home, events.action);
+                self.publish_title_image(home);
                 true
             }
             Err(error) => {
@@ -508,6 +509,5 @@ impl Runtime {
         // Frozen showBookFinish (#319): the open's restore and each Done mark
         // or fold set the row, so Home follows it; only a No fact shows Mark.
         data.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
-        self.publish_title_image(home);
     }
 }

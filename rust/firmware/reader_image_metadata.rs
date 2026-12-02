@@ -70,10 +70,17 @@ impl Runtime {
         result
     }
 
+    pub(super) fn rearm_title_image(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            session.verification.control().flags.rearm_title();
+        }
+    }
+
     /// Frozen publishMetadata (#317): after a verified page, the card keeps
-    /// this book's title for the next boot's Home. Once per session; a
-    /// complete record or one with the same title is kept, and an unreadable
-    /// one is never rewritten. Like the other optional records, it never makes the displayed cached page cold.
+    /// this book's title for the next boot's Home. A complete record or one
+    /// with the same title is kept, and an unreadable one is never rewritten.
+    /// A refusal waits for input or a checkpoint. A displayed cached page
+    /// stays pinned.
     #[inline(never)]
     pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>) {
         use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
@@ -84,26 +91,26 @@ impl Runtime {
         let Some(session) = session.as_mut() else { return; };
         let session::Session { route, pages, verification, .. } = &mut **session;
         if verification.state() != crate::reader_verification::Verification::Verified
-            || verification.control().flags.title_published() { return; }
+            || !verification.control().flags.title_due() { return; }
         let digest = *selection.digest();
-        let published = home.with_reader_io(|scope| {
+        let attempt = home.with_reader_io(|scope| {
             let route = route.lend(&boot::NoCancel, millis);
             let mut native = scope.io.port();
-            let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return false; };
+            let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return Some(false); };
             // Home's lookup uses this storage type, so one copy of the record code serves both.
             let mut pages = ReaderPages(pages);
-            if pages.0.access().pinned_page().is_some() { return false; }
+            if pages.0.access().pinned_page().is_some() { return None; }
             let published = match ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title) {
                 Ok(true) => true,
                 Ok(false) | Err(MissingOrInvalid) => ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None),
                 Err(Unreadable) => {
                     pages.0.access().release_for_admission();
-                    return false;
+                    return Some(false);
                 }
             };
             pages.0.access().close();
-            published
-        }).unwrap_or(false);
-        if published { verification.control().flags.set_title_published(true); }
+            Some(published)
+        }).unwrap_or(Some(false));
+        if let Some(published) = attempt { verification.control().flags.note_title_attempt(published); }
     }
 }

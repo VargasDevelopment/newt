@@ -33,7 +33,11 @@ impl Runtime {
                 return true;
             }
             if !from_panel || !timed_out || (self.opened() && self.closed_exit != ClosedExit::TimedOut)
-                || ui.app.screen != Screen::EpubReading { return repaint; }
+                || ui.app.screen != Screen::EpubReading {
+                // Finish the press first. The next quiet pass may retry optional title work.
+                self.rearm_title_image();
+                return repaint;
+            }
             // A panel action that ran out of time leaves as Back does, under
             // its own budget (#199). A Save's reopen cleared the exit (#238).
             self.closed_exit = ClosedExit::TimedOut;
