@@ -17,10 +17,10 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     message.push(0x80);
     message.resize((message.len() + 8).next_multiple_of(64) - 8, 0);
     message.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-    for block in message.chunks(64) {
+    for block in message.chunks_exact(64) {
         let mut w = [0u32; 64];
-        for (word, chunk) in w.iter_mut().zip(block.chunks(4)) {
-            *word = u32::from_be_bytes(chunk.try_into().expect("4 bytes"));
+        for (word, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

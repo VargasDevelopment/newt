@@ -275,7 +275,7 @@ fn footer_assignment_is_whole_or_refuse_with_c_string_semantics() {
 }
 
 #[test]
-fn binding_equality_includes_the_book_locator_and_every_setting_field() {
+fn binding_equality_includes_the_book_locator_settings_and_font() {
     let binding = fixture(2).binding;
     for at in 0..32 {
         let mut changed = binding.clone();
@@ -300,6 +300,14 @@ fn binding_equality_includes_the_book_locator_and_every_setting_field() {
     changed = binding.clone();
     changed.settings.text_size = TextSize::Px22;
     assert_ne!(changed, binding);
+    changed = binding.clone();
+    changed.font.selection ^= 1;
+    assert_ne!(changed, binding);
+    for at in 0..32 {
+        changed = binding.clone();
+        changed.font.digest[at] ^= 1;
+        assert_ne!(changed, binding);
+    }
     // C++ footer equality also compares bytes beyond its first NUL.
     let footer = Footer::default();
     let mut changed = footer.clone();

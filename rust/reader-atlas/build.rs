@@ -1,23 +1,33 @@
 // SPDX-License-Identifier: MIT
-use std::fs;
+use std::{fs, io, path::{Path, PathBuf}};
 
 #[path = "../host/sha256.rs"]
 mod sha256;
 
-fn main() {
-    // Hash the same generated tables and bitmaps that the renderer links.
+fn atlas_files(directory: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            atlas_files(&entry.path(), paths)?;
+        } else {
+            paths.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let mut paths = Vec::new();
+    for directory in ["src", "native"] {
+        println!("cargo:rerun-if-changed={directory}");
+        atlas_files(Path::new(directory), &mut paths)?;
+    }
+    paths.sort();
+
+    // Include the rendering code as well as its tables and bitmaps.
     let mut inputs = Vec::new();
-    for path in [
-        "src/data.rs",
-        "src/faces.rs",
-        "src/native.rs",
-        "native/22px.bin",
-        "native/24px.bin",
-        "native/27px.bin",
-        "native/34px.bin",
-    ] {
-        println!("cargo:rerun-if-changed={path}");
-        let bytes = fs::read(path).expect("read linked atlas data");
+    for path in paths {
+        let bytes = fs::read(path)?;
         inputs.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         inputs.extend_from_slice(&bytes);
     }
@@ -29,4 +39,5 @@ fn main() {
         print!("{byte:02x}");
     }
     println!();
+    Ok(())
 }

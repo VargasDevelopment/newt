@@ -577,6 +577,35 @@ def font_data_change(binary):
     return cold_picture_round_trip(binary, change)
 
 
+ATLAS_CHANGE = ('reader-atlas/src/native.rs', 'g(4,16,0,15,0)', 'g(4,16,0,14,0)')
+ZERO_ATLAS_DIGEST = ('reader-atlas/src/lib.rs',
+                     'digest: decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes()),',
+                     'digest: [0; 32],')
+
+
+def switch_atlas(base, changed):
+    """A real atlas change at the same font selection invalidates both ways."""
+    with tempfile.TemporaryDirectory(prefix='newt-atlas-switch-') as scratch:
+        directory = Path(scratch)
+        preview_driver.world(base, directory, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(directory, {'telemetry': 'sample'})
+        rust_preview.run(base, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
+        saved = str(u32((directory / PICTURE).read_bytes(), 76))
+        assert int(saved) > 0, 'fixture must save a position past the first page'
+
+        for binary, keys in ((changed, (POWER,)), (base, ())):
+            (directory / 'retained.bin').unlink()
+            _, log = rust_preview.run(binary, directory, keys, boot_kind='power-on')
+            if SHOWN in log:
+                return 'wake showed a picture from the other atlas'
+            diag = diag_fields(log)
+            if keys:
+                if diag.get('character') != saved or SAVES.findall(log) != [WRITTEN]:
+                    return f'changed atlas did not save a replacement at the saved position ({diag})'
+            elif diag.get('actual_character') != saved or diag.get('reader_open') != '1':
+                return f'return to base did not open at the saved position ({diag})'
+
+
 def legacy_picture_upgrade(binary):
     def legacy_v2(data):
         # v0.8.1's encoder writes version 2, zero at 8..40 and 360..508.
@@ -1181,8 +1210,12 @@ def main():
     for case, _ in CASES:
         problem = case(binary)
         assert problem is None, f'{case.__name__}: {problem}'
+    changed_atlas = rust_preview.control([], optimize=False, dependencies=[ATLAS_CHANGE])
+    problem = switch_atlas(binary, changed_atlas)
+    assert problem is None, f'switch_atlas: {problem}'
+    total = len(CASES) + 1
     if not negative_controls(__file__):
-        print(f'PASS: {len(CASES)} wake and cold-start flows run the firmware (controls not in this tier)')
+        print(f'PASS: {total} wake and cold-start flows run the firmware (controls not in this tier)')
         return
     # Cases that share a control share its build. The preview's clock is fake,
     # so these assertions don't depend on CPU speed and controls skip optimization.
@@ -1207,7 +1240,10 @@ def main():
              f'    fn eq(&self, other: &Self) -> bool {{ self.{kept} == other.{kept} }}\n'
              f'}}\n#[derive(Clone, Copy, Debug, Default, Eq)]\npub struct FontKey')])
         assert case(missing_field) == 'first wake did not handle the saved picture as expected'
-    print(f'PASS: {len(CASES)} wake and cold-start flows run the firmware; each control fails')
+    zero_base = rust_preview.control([], optimize=False, dependencies=[ZERO_ATLAS_DIGEST])
+    zero_changed = rust_preview.control([], optimize=False, dependencies=[ZERO_ATLAS_DIGEST, ATLAS_CHANGE])
+    assert switch_atlas(zero_base, zero_changed) == 'wake showed a picture from the other atlas'
+    print(f'PASS: {total} wake and cold-start flows run the firmware; each control fails')
 
 
 if __name__ == '__main__':

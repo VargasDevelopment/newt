@@ -34,11 +34,11 @@ pub const PICTURE_FONT: newt_core::resume_picture::FontKey = newt_core::resume_p
 };
 const fn decode_digest(hex: &[u8]) -> [u8; 32] {
     const fn nibble(byte: u8) -> u8 {
-        match byte {
-            b'0'..=b'9' => byte - b'0',
-            b'a'..=b'f' => byte - b'a' + 10,
-            _ => panic!("invalid atlas digest"),
+        if byte >= b'0' && byte <= b'9' {
+            return byte - b'0';
         }
+        assert!(byte >= b'a' && byte <= b'f', "invalid atlas digest");
+        byte - b'a' + 10
     }
     assert!(hex.len() == 64);
     let mut digest = [0; 32];
