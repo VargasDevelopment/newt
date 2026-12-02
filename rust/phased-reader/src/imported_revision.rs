@@ -1,5 +1,6 @@
 //! Imported-revision authority for verified book sources.
 //! MIT; see LICENSE. No allocation, filesystem, or crypto implementation.
+use newt_core::durable::RecordReadError::{self, MissingOrInvalid, Unreadable};
 use crate::zip_window::source::BookSource;
 
 pub type Digest = [u8; 32];
@@ -28,7 +29,7 @@ pub trait RevisionStorage {
     fn finish_deferred_path_checks(&mut self) -> bool {
         true
     }
-    fn load(&mut self, bytes: &mut u32) -> bool;
+    fn load_record(&mut self) -> Result<u32, RecordReadError>;
     fn begin(&mut self, bytes: u32) -> bool;
     fn read(&mut self, offset: u32, output: &mut [u8]) -> bool;
     fn write(&mut self, offset: u32, input: &[u8]) -> bool;
@@ -169,7 +170,7 @@ impl<'a> ImportedRevision<'a> {
         self.core.begin_import(source, self.scratch)
     }
     pub fn load(&mut self, source: &'a mut dyn BookSource) -> bool {
-        self.core.load(source, self.scratch)
+        self.core.load(source, self.scratch).is_ok()
     }
     /// Reopen the stored receipt for the retained source after an interrupted
     /// action closed the receipt handle. Fails closed on any digest or check mismatch.
@@ -321,7 +322,7 @@ impl<'a> Action<'_, 'a> {
         self.core.begin_import(source, self.scratch)
     }
     pub fn load(&mut self, source: &'a mut dyn BookSource) -> bool {
-        self.core.load(source, self.scratch)
+        self.core.load(source, self.scratch).is_ok()
     }
     pub fn reset(&mut self) {
         self.core.reset();
@@ -574,25 +575,25 @@ impl<'a> Core<'a> {
         self.block.as_deref_mut().is_some_and(|h| h.finish(hash))
     }
     #[inline(never)]
-    fn load(&mut self, source: &'a mut dyn BookSource, scratch: &mut [u8]) -> bool {
+    fn load(&mut self, source: &'a mut dyn BookSource, scratch: &mut [u8]) -> Result<(), RecordReadError> {
         self.reset();
         self.source = Some(source);
-        if scratch.is_empty() || !self.store.load(&mut self.receipt_bytes) {
-            return self.fail();
-        }
+        if scratch.is_empty() { return Err(Unreadable); }
+        self.receipt_bytes = self.store.load_record()?;
         self.generation = self.store.generation();
         let mut header = [0; HEADER_BYTES];
-        if self.receipt_bytes < HEADER_BYTES as u32 + 64
-            || self.receipt_bytes > MAX_RECEIPT_BYTES
-            || !self.store.read(0, &mut header)
-            || &header[..8] != b"NTRV0001"
+        if self.receipt_bytes < HEADER_BYTES as u32 + 64 || self.receipt_bytes > MAX_RECEIPT_BYTES {
+            return Err(MissingOrInvalid);
+        }
+        if !self.store.read(0, &mut header) { return Err(Unreadable); }
+        if &header[..8] != b"NTRV0001"
             || get32(&header[8..12]) != 1
             || get32(&header[12..16]) != BLOCK_BYTES as u32
             || get32(&header[28..32]) != 0
             || header[64..84] != SDK
             || header[84..].iter().any(|&b| b != 0)
         {
-            return self.fail();
+            return Err(MissingOrInvalid);
         }
         self.bytes = get64(&header[16..24]);
         self.blocks = get32(&header[24..28]);
@@ -602,19 +603,20 @@ impl<'a> Core<'a> {
             || u64::from(self.blocks) != self.bytes.div_ceil(BLOCK_BYTES as u64)
             || self.receipt_bytes != HEADER_BYTES as u32 + self.blocks * 32 + 32
         {
-            return self.fail();
+            return Err(MissingOrInvalid);
         }
         self.digest.copy_from_slice(&header[32..64]);
         let mut actual = [0; 32];
+        let mut expected = [0; 32];
         if !self.receipt_hash(scratch, &mut actual, true)
-            || !self.digest_matches(self.receipt_bytes - 32, &actual)
+            || !self.store.read(self.receipt_bytes - 32, &mut expected)
             || !self.guard(0)
         {
-            return self.fail();
+            return Err(Unreadable);
         }
-        self.cached_block = u32::MAX;
+        if actual != expected { return Err(MissingOrInvalid); }
         self.valid = true;
-        true
+        Ok(())
     }
     /// Pinned hashCompleteSource (reader_revision_verification.h:134-149).
     fn hash_complete_source(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Receipt selection and its required optional deferred-verification admission.
-use super::{BookSource, Digest, ImportedRevision};
+use super::{BookSource, Digest, ImportedRevision, MissingOrInvalid, Unreadable};
 
 impl<'a> ImportedRevision<'a> {
     /// Frozen selectRevision: only a full source hash can accept a loaded
@@ -49,7 +49,11 @@ impl<'a> ImportedRevision<'a> {
     ) -> Option<(bool, Digest)> {
         self.begin_deferred_path_checks();
         let selected = self.lend_action_storage(scratch).and_then(|mut action| {
-            let loaded = action.load(source);
+            let loaded = match action.core.load(source, action.scratch) {
+                Ok(()) => true,
+                Err(MissingOrInvalid) => false,
+                Err(Unreadable) => return None,
+            };
             let mut current = [0; 32];
             if loaded && let Some(admit) = admit.as_deref_mut() {
                 current = *action.digest();
@@ -63,10 +67,10 @@ impl<'a> ImportedRevision<'a> {
             if let Some(before) = before.as_deref_mut() {
                 before(&mut *action.scratch);
             }
-            if loaded && (!action.hash_complete_source(allowed, &mut current) || !allowed()) {
+            if loaded && (!action.hash_complete_source(allowed, &mut current) || !allowed() || !action.good()) {
                 return None;
             }
-            if loaded && current == *action.digest() && action.good() {
+            if loaded && current == *action.digest() {
                 return Some((false, *action.digest()));
             }
             action.reimport().then(|| (true, *action.digest()))

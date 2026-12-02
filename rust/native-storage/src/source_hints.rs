@@ -3,7 +3,8 @@
 use super::{FilePort, Native, Operation, Route, FilePortState, LoanError, CloseOutcome};
 
 pub use newt_core::reader_source_hints::{Digest, SourceChangeHints, WIRE_BYTES};
-use newt_core::reader_source_hints as policy;
+use newt_core::{durable::RecordReadError::{self, MissingOrInvalid, Unreadable},
+    reader_source_hints as policy};
 
 /// Persistent optional-hint state, with its original one-time name result.
 #[must_use = "explicitly close hints at the enclosing source boundary"]
@@ -33,11 +34,14 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
     ) -> core::result::Result<Self, LoanError> {
         Ok(Self { file: FilePort::lend(&mut state.file, native, route, "Imported")?, named: state.named })
     }
-    pub fn load(&mut self, expected: &Digest, out: &mut SourceChangeHints) -> bool {
-        self.read_record(Some(expected), None, out)
+    pub fn inspect(&mut self, expected: &Digest) -> Result<SourceChangeHints, RecordReadError> {
+        self.read_record(Some(expected), None)
     }
     pub fn recorded(&mut self, digest: &mut Digest, out: &mut SourceChangeHints) -> bool {
-        self.read_record(None, Some(digest), out)
+        *out = SourceChangeHints::default();
+        let Ok(recorded) = self.read_record(None, Some(digest)) else { return false; };
+        *out = recorded;
+        true
     }
     pub fn verified_source_digest(&mut self, now: SourceChangeHints, digest: &mut Digest) -> bool {
         let mut recorded = SourceChangeHints::default();
@@ -77,29 +81,26 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
         &mut self,
         expected: Option<&Digest>,
         digest: Option<&mut Digest>,
-        out: &mut SourceChangeHints,
-    ) -> bool {
-        *out = SourceChangeHints::default();
+    ) -> Result<SourceChangeHints, RecordReadError> {
         let mut file = self.file.operation();
         let lease = file.release();
-        if file.generation() != lease
-            || !self.named
-            || !file.open_read(WIRE_BYTES as u32)
-            || file.bytes() != WIRE_BYTES as u32
-        {
-            return close(&mut file, false);
+        if !file.released_cleanly(lease) || !self.named {
+            return Err(Unreadable);
+        }
+        let size = file.open_record(WIRE_BYTES as u32)?;
+        if size != WIRE_BYTES as u32 {
+            return if close(&mut file, true) { Err(MissingOrInvalid) } else { Err(Unreadable) };
         }
         let mut wire = [0; WIRE_BYTES];
         file.begin_immutable_read();
-        let mut staged = SourceChangeHints::default();
-        let decoded = file.read(0, &mut wire)
-            && policy::decode_into(Some(&wire), WIRE_BYTES as i64, expected, digest, &mut staged);
+        let read = file.read(0, &mut wire);
         let fresh = file.finish_immutable_read();
-        if !close(&mut file, decoded && fresh) {
-            return false;
+        if !close(&mut file, read && fresh) {
+            return Err(Unreadable);
         }
-        *out = staged;
-        true
+        let mut staged = SourceChangeHints::default();
+        policy::decode_into(Some(&wire), WIRE_BYTES as i64, expected, digest, &mut staged)
+            .then_some(staged).ok_or(MissingOrInvalid)
     }
 }
 fn close<S: Native>(file: &mut Operation<'_, '_, S>, result: bool) -> bool {

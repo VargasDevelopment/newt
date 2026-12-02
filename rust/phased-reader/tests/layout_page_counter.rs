@@ -639,7 +639,9 @@ fn layout_page_counter_tracks_open_early_stop_misses_and_zero_layout_cache_hits(
             generation: u64,
         }
         impl RevisionStorage for MemRevStore {
-            fn load(&mut self, _: &mut u32) -> bool { false }
+            fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> {
+                Err(newt_core::durable::RecordReadError::MissingOrInvalid)
+            }
             fn begin(&mut self, bytes: u32) -> bool {
                 self.data.clear();
                 self.data.resize(bytes as usize, 0);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! firmware/progress_estimate_record.h: exact NTPE0001 fields and publication.
 use newt_core::{book_semantic_index::POLICY_VERSION, page_cache::CacheStorage,
-    wire::{get32, put32}};
+    durable::RecordReadError::{self, MissingOrInvalid, Unreadable}, wire::{get32, put32}};
 use newt_reader_navigation::Estimate;
 pub const BYTES: usize = 80;
 pub type Key = [u8; 73];
@@ -14,28 +14,32 @@ pub fn make_key(digest: &[u8; 32], key: &mut Key) {
     }
     key[67..].copy_from_slice(b".ntpe\0");
 }
-fn load<S: CacheStorage>(store: &mut S, digest: &[u8; 32], policy: u32) -> Option<Estimate> {
+fn load<S: CacheStorage>(store: &mut S, digest: &[u8; 32], policy: u32) -> Result<Estimate, RecordReadError> {
     let mut key = [0; 73];
     let mut record = [0; BYTES];
     make_key(digest, &mut key);
-    if store.file_size(&key) != BYTES as i64
-        || store.read_at(&key, 0, &mut record) != BYTES as i32
-        || &record[..8] != b"NTPE0001" || get32(&record, 8) != policy
-        || get32(&record, 20) != 0 || &record[24..56] != digest { return None; }
+    if store.record_size(&key)? != BYTES as u32 { return Err(MissingOrInvalid); }
+    if store.read_at(&key, 0, &mut record) != BYTES as i32 { return Err(Unreadable); }
+    if &record[..8] != b"NTPE0001" || get32(&record, 8) != policy
+        || get32(&record, 20) != 0 || &record[24..56] != digest { return Err(MissingOrInvalid); }
     let decoded = Estimate { before: get64(&record, 56), current: get64(&record, 64),
         total: get64(&record, 72), spine: get32(&record, 12), chapter_chars: get32(&record, 16) };
-    decoded.valid().then_some(decoded)
+    decoded.valid().then_some(decoded).ok_or(MissingOrInvalid)
 }
 pub fn load_for_home<S: CacheStorage>(store: &mut S, digest: &[u8; 32], spine: u32,
     character: u32, policy: u32,
 ) -> Option<Estimate> {
-    load(store, digest, policy).filter(|estimate| estimate.spine == spine && character <= estimate.chapter_chars)
+    load(store, digest, policy).ok().filter(|estimate| estimate.spine == spine && character <= estimate.chapter_chars)
 }
 pub fn save<S: CacheStorage>(store: &mut S, digest: &[u8; 32], estimate: Estimate,
     stop: &dyn Fn() -> bool,
 ) -> bool {
     if !estimate.valid() { return false; }
-    if load(store, digest, POLICY_VERSION) == Some(estimate) { return true; }
+    match load(store, digest, POLICY_VERSION) {
+        Ok(previous) if previous == estimate => return true,
+        Err(Unreadable) => return false,
+        Ok(_) | Err(MissingOrInvalid) => {}
+    }
     let mut key = [0; 73];
     let mut record = [0; BYTES];
     make_key(digest, &mut key);

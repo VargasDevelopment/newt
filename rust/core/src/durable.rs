@@ -94,6 +94,13 @@ pub enum Load<V> {
     Failed,
 }
 
+/// A replacement may rely on a proven miss, but must preserve an unreadable record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordReadError {
+    MissingOrInvalid,
+    Unreadable,
+}
+
 pub trait Codec<const N: usize> {
     type Value: Copy;
     const NAMESPACE: &'static str;

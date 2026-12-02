@@ -20,7 +20,7 @@ impl BookSource for Source<'_> {
 }
 struct Store { generation: u64, bytes: [u8; 160] }
 impl RevisionStorage for Store {
-    fn load(&mut self, bytes: &mut u32) -> bool { *bytes = 160; true }
+    fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> { Ok(160) }
     fn begin(&mut self, bytes: u32) -> bool { self.generation += 1; bytes == 160 }
     fn read(&mut self, at: u32, out: &mut [u8]) -> bool {
         let at = at as usize;
