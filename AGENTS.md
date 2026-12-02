@@ -90,6 +90,12 @@ your pull request, say what else you have. If you tested on an X3, name
 its screen controller (UC8253 or UC8279d) and its power (USB or battery). On
 battery, sleep is a full power-off, so it behaves differently from USB.
 
+Start firmware UI proposals with renders of the current firmware made with
+[`tools/preview.py`](tools/preview.py) or the related preview tools. Name the
+source commit. Leave historical screenshots and test fixtures out of the
+design baseline. Label each mockup frame as a firmware render or a drawn
+frame.
+
 ## Working notes stay out of the repo
 
 Working notes, logs, measurements, evidence, review rounds and plans never

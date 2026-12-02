@@ -58,6 +58,9 @@ Ideas and proposals are welcome as GitHub issues. Implementation should wait
 until we've agreed that the change fits the project's direction. Lasting
 product and architecture commitments need the owner's agreement.
 
+For firmware UI proposals, start with current [firmware previews](tools/preview.py)
+and name the source commit. Label each mockup frame as rendered or drawn.
+
 ## Pull request expectations
 
 If you'd like to submit a fix:
