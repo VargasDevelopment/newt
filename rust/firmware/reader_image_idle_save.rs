@@ -34,6 +34,8 @@ pub(super) fn checkpoint(
             duty.checkpoint.refuse();
             PendingRecovery::complete_checkpoint(duty.recovery, duty.checkpoint,
                 candidate, duty.settings, duty.digest);
+            // A failed attempt waits a full interval, as on the idle path.
+            last_progress.set(clock.millis());
             return Stop::Terminal;
         }
         let mut cancelled = || cancelled();
@@ -73,10 +75,12 @@ pub(super) fn checkpoint(
         PendingRecovery::complete_checkpoint(duty.recovery, duty.checkpoint, candidate, duty.settings, duty.digest);
         idle.note_input(clock.millis());
         if result.progress == reader_book::checkpoint::Outcome::Verified && !accepted { *metadata_owed = true; }
+        // Saved or not, an admitted attempt starts the next interval. The
+        // operation around page building records no attempt of its own.
+        last_progress.set(at);
         if result.progress == reader_book::checkpoint::Outcome::Verified
             && result.destination != reader_book::checkpoint::Outcome::Unconfirmed {
             *duty.accepted_open = false;
-            last_progress.set(at);
             Stop::None
         } else { Stop::Terminal }
     })();
