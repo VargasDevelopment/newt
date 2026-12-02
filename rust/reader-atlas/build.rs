@@ -17,9 +17,10 @@ fn atlas_files(directory: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    // Keep Cargo's default package scan so a newly added atlas file triggers
+    // a rebuild without adding directories to the firmware's dependency list.
     let mut paths = Vec::new();
     for directory in ["src", "native"] {
-        println!("cargo:rerun-if-changed={directory}");
         atlas_files(Path::new(directory), &mut paths)?;
     }
     paths.sort();
@@ -31,7 +32,6 @@ fn main() -> io::Result<()> {
         inputs.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         inputs.extend_from_slice(&bytes);
     }
-    println!("cargo:rerun-if-changed=../host/sha256.rs");
     // Pass the derived value directly to rustc so the archive needs no new
     // generated input file.
     print!("cargo:rustc-env=NEWT_READER_ATLAS_SHA256=");
