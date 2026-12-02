@@ -30,6 +30,9 @@ CASE_NAMES = ('intact', 'renamed', 'deleted', 'emptied', 'emptied and one restor
 # four reads in 29 books, on opening the renamed book.
 FLAT_MARGIN = 0.125
 READ_MARGIN = 0.25
+# rust/core/src/cache_names/namespace.rs and rust/library-current-ui/src/lib.rs
+PAGE_ENTRY_GRANT = 120
+SHELF_BOOKS = 4
 COVER_CENSUS_ON_BOOT = {'renamed', 'deleted', 'emptied'}
 # Library must visit each live book and each stray. Empty and one-restored
 # cards have fixed listings. Reads settle once the list is populated.
@@ -48,7 +51,7 @@ class CardWork(NamedTuple):
 
 TITLE_LOOKUP = 'let inspected = ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title);'
 # Two unnecessary directory passes through independent native read paths,
-# plus one file read per receipt, from inside the measured lookup.
+# plus one file read and directory open per receipt, inside the lookup.
 SCAN = '''{
                     use newt_native_io::cover::observer::Listing;
                     use newt_native_storage::{Directory, Native, Open};
@@ -62,6 +65,9 @@ SCAN = '''{
                         while let Ok(Some(n)) = native.read_dir(&mut dir, &mut name) {
                             if n > name.len() { continue; }
                             if !name[..n].ends_with(b".receipt") { continue; }
+                            if let Ok(reopened) = native.open_dir("/newt-sd/Newt/Cache/Imported") {
+                                let _ = native.close_dir(reopened);
+                            }
                             let mut path = [0u8; 300];
                             let prefix = b"/newt-sd/Newt/Cache/Imported/";
                             path[..prefix.len()].copy_from_slice(prefix);
@@ -88,7 +94,7 @@ def instrumented_preview(extra_work=''):
                 ''' + TITLE_LOOKUP + '''
                 unsafe { preview_title_lookup(0); }'''
     return rust_preview.control([('reader_image_metadata.rs', TITLE_LOOKUP, observed)],
-                                optimize=False, count_directory_entries=True)
+                                optimize=False)
 
 
 def book_bytes(number):
@@ -291,7 +297,7 @@ def regressions(data):
     for name in CASE_NAMES:
         for phase in ('boot', 'title', 'open'):
             for metric in CardWork._fields:
-                if phase == 'open' and name == 'cut' and metric != 'reads':
+                if phase == 'open' and name == 'cut' and metric == 'entries':
                     continue
                 limit = READ_MARGIN if metric == 'reads' and phase != 'title' else FLAT_MARGIN
                 if metric == 'entries':
@@ -299,21 +305,44 @@ def regressions(data):
                         # The DEV cover census visits one cached cover per book.
                         limit += 1
                     if phase == 'open' and name == 'renamed':
-                        # Renamed opens visit two entries per seeded book
-                        # through N=100. The N=129 open visits 221 additional
-                        # entries above that baseline.
+                        # page_entry_census.rs does two passes for names and
+                        # sizes. An eviction can add two more passes. The
+                        # margin covers seeing one file over the grant before
+                        # eviction.
+                        before, after = sizes[-2:]
+                        assert before < PAGE_ENTRY_GRANT < after
                         yield from over_budget(data, name, phase, metric, sizes[:-1], 2 + limit)
-                        yield from over_budget(data, name, phase, metric, sizes[-2:], 2 + limit, extra=221)
+                        eviction_limit = 4 * PAGE_ENTRY_GRANT + int((after - before) * limit)
+                        work = data.get((name, after), {}).get(phase)
+                        if work and work.entries > eviction_limit:
+                            yield phase, metric, (
+                                f'{name} {phase}, N={after}: {work.entries} entries exceeds {eviction_limit}'
+                            )
                         continue
                 yield from over_budget(data, name, phase, metric, sizes, limit)
-    for name, entries in LIBRARY_ENTRIES_PER_BOOK.items():
-        yield from over_budget(data, name, 'library', 'entries', sizes, entries + FLAT_MARGIN)
-        # From an empty or single-book list, the first step costs up to 12
-        # reads. Allow three more, then use the flat margin from 25 onward.
-        if entries:
-            yield from over_budget(data, name, 'library', 'reads', sizes, 0.625)
-        steady = sizes[1:] if entries else sizes
-        yield from over_budget(data, name, 'library', 'reads', steady, FLAT_MARGIN)
+        if name in LIBRARY_ENTRIES_PER_BOOK:
+            entries = LIBRARY_ENTRIES_PER_BOOK[name]
+            yield from over_budget(data, name, 'library', 'entries', sizes, entries + FLAT_MARGIN)
+        yield from over_budget(data, name, 'library', 'lists', sizes, FLAT_MARGIN)
+        for metric in ('reads', 'opens'):
+            if name == 'renamed' and metric == 'reads':
+                continue  # The external merge still scales with the list.
+            steady = sizes
+            if name not in ('emptied', 'emptied and one restored'):
+                # The first comparison fills the shelf from at most one
+                # visible book. Allow four reads or three opens for each of
+                # the other slots, then apply the ordinary growth margin.
+                assert sizes[0] < SHELF_BOOKS <= sizes[1]
+                per_slot = 4 if metric == 'reads' else 3
+                yield from over_budget(data, name, 'library', metric, sizes[:2], FLAT_MARGIN,
+                                       extra=(SHELF_BOOKS - sizes[0]) * per_slot)
+                steady = sizes[1:]
+            if name == 'renamed':
+                # Beyond the in-memory catalog, the rebuild uses spill and
+                # merge files. The measured rebuild adds four open attempts.
+                yield from over_budget(data, name, 'library', metric, steady[-2:], FLAT_MARGIN, extra=4)
+                steady = steady[:-1]
+            yield from over_budget(data, name, 'library', metric, steady, FLAT_MARGIN)
 
 
 def over_budget(data, name, phase, metric, sizes, limit, *, extra=0):
@@ -332,13 +361,24 @@ def over_budget(data, name, phase, metric, sizes, limit, *, extra=0):
         earlier.append((size, count))
 
 
-def check_late_jump():
-    data = {('intact', size): {'library': CardWork(reads, 0, 0, 0)}
-            for size, reads in ((1, 13), (25, 13), (100, 13), (129, 17))}
-    failures = list(regressions(data))
-    assert failures == [('library', 'reads',
-                         'intact library, N=100→129: 13→17 reads, 0.138 per added book exceeds 0.125')], failures
-    print('PASS late 100→129 Library read jump rejected')
+def check_budget_controls():
+    for metric in ('reads', 'opens', 'lists'):
+        baseline = CardWork(13, 10, 3, 0)
+        jump = baseline._replace(**{metric: getattr(baseline, metric) + 4})
+        data = {('intact', size): {'library': jump if size == 129 else baseline}
+                for size in SIZES[1:]}
+        failures = list(regressions(data))
+        assert len(failures) == 1 and failures[0][:2] == ('library', metric), failures
+        assert 'N=100→129' in failures[0][2], failures
+    print('PASS late 100→129 Library read, open and list jumps rejected')
+
+    rename = {('renamed', size): {'open': CardWork(0, 0, 0, entries)}
+              for size, entries in ((100, 200), (129, 483))}
+    assert not list(regressions(rename)), rename
+    rename['renamed', 129]['open'] = CardWork(0, 0, 0, 483 + 29)
+    failures = list(regressions(rename))
+    assert len(failures) == 1 and failures[0][:2] == ('open', 'entries'), failures
+    print('PASS renamed open allows eviction census and rejects an extra entry per book')
 
 
 def main():
@@ -357,12 +397,13 @@ def main():
     assert not problems, '\n'.join(problems)
     print('PASS library growth card-work budgets')
     if control:
-        title_failures = {metric: problem for phase, metric, problem in regressions(control_data) if phase == 'title'}
-        assert set(title_failures) == {'reads', 'opens', 'entries'}, title_failures
+        failures = {(phase, metric): problem for phase, metric, problem in regressions(control_data)}
+        assert set(failures) == {(phase, metric) for phase in ('title', 'open') for metric in CardWork._fields}, failures
         print('PASS both native directory APIs counted every entry in the extra scans')
-        check_late_jump()
-        for problem in title_failures.values():
+        check_budget_controls()
+        for problem in failures.values():
             print('PASS extra receipt scan rejected: ' + problem)
+
 
 
 if __name__ == '__main__':

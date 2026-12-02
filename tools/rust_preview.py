@@ -181,8 +181,11 @@ def build(edits=None) -> Path:
     # The entry, fixture, radio, HTTPS and partition fakes sit beside board.c and ports.c.
     others = [(path.stem, path) for path in sorted((PREVIEW / 'fakes').glob('*.c'))
               if path.name not in ('board.c', 'ports.c')]
+    directory = WORK / 'posix_directory.c'
+    directory.write_text(posix_directory(
+        (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
     build.posix_objects(build.native_io(native_io), PREVIEW / 'fakes/ports.c',
-                        extra=[('download', WORK / 'download.c'), *others])
+                        extra=[('download', WORK / 'download.c'), *others], directory=directory)
     build.root(None, features=FEATURES)
     build.link(FIRMWARE)
     # Controls in later processes relink with this exact command and root.
@@ -267,11 +270,10 @@ def _remove_owned_controls() -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def control(edits, *, optimize: bool = True, dependencies=(), count_directory_entries: bool = False) -> Path:
+def control(edits, *, optimize: bool = True, dependencies=()) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
-    count_directory_entries observes the borrowed-name native listing too.
 
     Gate phases run at once and may ask for the same control, so each call
     links into a folder of its own that no other call touches; this process
@@ -331,16 +333,6 @@ def control(edits, *, optimize: bool = True, dependencies=(), count_directory_en
             elif i and command[i - 1] == '--extern':
                 name = arg.split('=', 1)[0]
                 command[i] = f'{name}={build.libraries[name]}'
-    if count_directory_entries:
-        native = host_build.SALAMANDER / 'native_io/native'
-        directory = out / 'posix_directory.c'
-        directory.write_text(posix_directory((native / directory.name).read_text()))
-        build = host_build.Build(out, ROOT, host_build.logged_runner(out, env, timeout=900))
-        obj = build.c99('directory', directory, '-I', native, defines=('-D_DEFAULT_SOURCE',))
-        directory_arg = f'-Clink-arg={WORK / "directory.o"}'
-        if command.count(directory_arg) != 1:
-            raise ValueError('Expected one preview directory object to replace')
-        command[command.index(directory_arg)] = f'-Clink-arg={obj}'
     program = out / 'firmware'
     subprocess.run([*command, host, '-o', program], cwd=ROOT, env=env, check=True,
                    capture_output=True, text=True, timeout=900)
