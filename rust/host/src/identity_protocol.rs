@@ -29,7 +29,7 @@ fn status<V>(load: Load<V>, text: impl FnOnce(V) -> String) -> String {
         Load::Loaded(value) => format!("loaded:{}", text(value)),
         Load::Empty => "empty".into(),
         Load::Ambiguous => "ambiguous".into(),
-        Load::Failed => "failed".into(),
+        Load::Corrupt | Load::Failed => "failed".into(),
     }
 }
 

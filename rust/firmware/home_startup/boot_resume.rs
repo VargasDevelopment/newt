@@ -28,7 +28,7 @@ fn read<B: Backend>(store: &mut B) -> (SleepResumeIntent, Load<()>) {
         Load::Loaded(intent) => (intent, Load::Loaded(())),
         Load::Empty => (SleepResumeIntent::default(), Load::Empty),
         Load::Ambiguous => (SleepResumeIntent::default(), Load::Ambiguous),
-        Load::Failed => (SleepResumeIntent::default(), Load::Failed),
+        Load::Corrupt | Load::Failed => (SleepResumeIntent::default(), Load::Failed),
     }
 }
 

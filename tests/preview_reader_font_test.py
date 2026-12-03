@@ -17,6 +17,12 @@ FONTS = 'nvs/newt_font'
 LEXEND = 0
 SERIF = 1
 SKIP_RESTORE = ('reader_preferences.rs', '        self.restore_font(native);', '')
+CORRUPT_IS_UNREADABLE = (
+    'reader_preferences.rs',
+    '            Load::Empty | Load::Corrupt => {}',
+    '            Load::Empty => {}\n'
+    '            Load::Corrupt => self.font_state = FontState::UnreadableAtBoot,',
+)
 IGNORE_BOOT_FAILURE = (
     'reader_preferences.rs',
     'Load::Failed | Load::Ambiguous => self.font_state = FontState::UnreadableAtBoot,',
@@ -409,10 +415,24 @@ def first_run_orientation(binary, editor, case, directory):
         return 'first-run orientation replaced unreadable Serif with Lexend'
     assert (font, cold_font) == (LEXEND, expected_font), case
     assert (pixels != cold_pixels) == (expected_font == SERIF), case
-    assert first_view_saved == (case == 'missing'), case
-    assert bool(record_slots(directory, 'newt_prefs')) == (case != 'corrupt'), case
+    assert first_view_saved == (case in ('missing', 'corrupt')), case
+    assert record_slots(directory, 'newt_prefs'), case
     assert first_records == record_slots(directory, 'newt_font') == expected_records, case
     print(f'PASS: first-run orientation preserves the font and record through cold boot ({case})')
+
+
+def size_with_corrupt_font(binary, editor, directory):
+    seed(binary, directory)
+    slot = first_font_slot(directory)
+    slot.write_bytes(nwtf(SERIF, damaged=True))
+    records = record_slots(directory, 'newt_font')
+    font, _ = picture(editor, directory, (*settings_keys(size_presses=1), BACK, BACK, POWER))
+    if (font, (directory / PICTURE).read_bytes()[83], saved_view(directory)[3]) != (LEXEND, 34, 34):
+        return 'corrupt font records blocked a size-only Save'
+    font, _ = picture(binary, directory)
+    assert (font, (directory / PICTURE).read_bytes()[83]) == (LEXEND, 34)
+    assert record_slots(directory, 'newt_font') == records
+    print('PASS: size Save survives cold boot with a corrupt font record')
 
 
 def in_world(case, *args):
@@ -439,6 +459,8 @@ def main():
     for case in ('missing', 'corrupt', 'unreadable', 'failed font save'):
         problem = in_world(first_run_orientation, binary, binary, case)
         assert problem is None, problem
+    problem = in_world(size_with_corrupt_font, binary, binary)
+    assert problem is None, problem
     failures = ('font commit', 'NWTP write')
     for failure in failures:
         problem = in_world(size_after_font_failure, binary, binary, failure)
@@ -480,6 +502,8 @@ def main():
         assert in_world(first_run_orientation, binary, boot_fallback, 'unreadable') == 'first-run orientation replaced unreadable Serif with Lexend'
         assert in_world(quick_start_with_unreadable_font, binary, boot_fallback) == 'Quick Start replaced unreadable Serif with Lexend'
         assert in_world(unreadable_font, binary, boot_fallback) == 'Save accepted boot fallback Lexend without a verified font record'
+        corrupt_is_unreadable = rust_preview.control([CORRUPT_IS_UNREADABLE], optimize=False)
+        assert in_world(size_with_corrupt_font, binary, corrupt_is_unreadable) == 'corrupt font records blocked a size-only Save'
         for case, edit, witness in (
             (explicit_lexend, SKIP_LEXEND_WRITE, 'Lexend Save did not write a newer explicit record'),
             (unreadable_font, IGNORE_BOOT_FAILURE, 'Save accepted boot fallback Lexend without a verified font record'),

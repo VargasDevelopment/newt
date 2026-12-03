@@ -87,7 +87,7 @@ impl ReaderPreferences {
             Load::Loaded(value) => {
                 self.value.settings.font = ReadingFont::from_byte(value as u8).unwrap_or_default();
             }
-            Load::Empty => {}
+            Load::Empty | Load::Corrupt => {}
             Load::Failed | Load::Ambiguous => self.font_state = FontState::UnreadableAtBoot,
         }
     }

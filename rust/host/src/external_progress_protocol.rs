@@ -114,7 +114,7 @@ fn load_code(result: Load<()>) -> u8 {
         Load::Loaded(()) => 0,
         Load::Empty => 1,
         Load::Ambiguous => 2,
-        Load::Failed => 3,
+        Load::Corrupt | Load::Failed => 3,
     }
 }
 /// One line: xp.load|xp.checkpoint|xp.peers|xp.save|xp.save-peers SPACE hex payload.

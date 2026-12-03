@@ -237,7 +237,7 @@ fn load_text(value: Load<u32>) -> String {
         Load::Loaded(v) => format!("loaded:{v}"),
         Load::Empty => "empty".into(),
         Load::Ambiguous => "ambiguous".into(),
-        Load::Failed => "failed".into(),
+        Load::Corrupt | Load::Failed => "failed".into(),
     }
 }
 fn store<C: Codec<20, Value = u32>, const ALLOW: bool>(fields: &[&str]) -> String {
@@ -353,14 +353,14 @@ fn progress_store_command(fields: &[&str]) -> String {
                 }
                 Load::Empty => "empty",
                 Load::Ambiguous => "ambiguous",
-                Load::Failed => "failed",
+                Load::Corrupt | Load::Failed => "failed",
             }
         }
         "peers" => match store.load_peer_locators(&mut peers) {
             Load::Loaded(()) => "loaded",
             Load::Empty => "empty",
             Load::Ambiguous => "ambiguous",
-            Load::Failed => "failed",
+            Load::Corrupt | Load::Failed => "failed",
         },
         "save" | "save_peers" => {
             let result = if fields[5] == "save_peers" {

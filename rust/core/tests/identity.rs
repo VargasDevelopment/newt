@@ -200,7 +200,7 @@ fn corrupt_newer_home_does_not_resurrect_reading_but_explicit_save_repairs() {
             slots,
             ..Memory::default()
         };
-        assert_eq!(SleepResumeStore::new(&mut memory).load(), Load::Failed);
+        assert_eq!(SleepResumeStore::new(&mut memory).load(), Load::Corrupt);
         assert_eq!(memory.writes, 0);
         assert_eq!(
             SleepResumeStore::new(&mut memory).save(SleepResumeIntent::default()),

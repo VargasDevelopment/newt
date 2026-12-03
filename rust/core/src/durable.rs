@@ -90,7 +90,10 @@ pub fn commit_bytes<B: Backend>(
 pub enum Load<V> {
     Loaded(V),
     Empty,
+    /// Recognised records were read, but failed validation.
+    Corrupt,
     Ambiguous,
+    /// The store or record could not be safely read.
     Failed,
 }
 
@@ -239,19 +242,19 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
             slots
         };
         if !ALLOW_TORN && slots.invalid {
-            return Load::Failed;
+            return Load::Corrupt;
         }
         match slots.choose() {
             Choice::Ambiguous => Load::Ambiguous,
             Choice::Empty => {
                 if slots.present {
-                    Load::Failed
+                    Load::Corrupt
                 } else {
                     Load::Empty
                 }
             }
             Choice::Slot(index) => {
-                C::decode(&slots.bytes[index]).map_or(Load::Failed, Load::Loaded)
+                C::decode(&slots.bytes[index]).map_or(Load::Corrupt, Load::Loaded)
             }
         }
     }
@@ -274,7 +277,7 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
             slots
         };
         if !ALLOW_TORN && slots.invalid {
-            return Load::Failed;
+            return Load::Corrupt;
         }
         let newest = slots.choose();
         if newest == Choice::Ambiguous {
@@ -301,7 +304,7 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
                 if newest != Choice::Empty || !slots.present {
                     Load::Empty
                 } else {
-                    Load::Failed
+                    Load::Corrupt
                 }
             },
             Load::Loaded,
