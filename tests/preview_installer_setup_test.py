@@ -430,8 +430,10 @@ def reject_mutation(label, edits, exercise):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--negative-controls', action='store_true')
+    # The gate passes the preview it already compiled.
+    parser.add_argument('preview', nargs='?')
     args = parser.parse_args()
-    binary = rust_preview.build()
+    binary = rust_preview.FIRMWARE if args.preview else rust_preview.build()
     with tempfile.TemporaryDirectory(prefix='newt-installer-setup-') as scratch:
         root = Path(scratch)
         oversized = wire({'time-format': '12h', 'unknown': 'x' * 540})
