@@ -1,9 +1,9 @@
-// Setup from the computer (SETUP-DESIGN J2): the choices a reader made on
+// Setup from the computer: the choices a reader made on
 // readnewt.com/choose, the one message that carries them to Newt, what Newt
 // answers, and the page's steps after the install. No DOM, no Web Serial: the
 // page (main.ts), the gallery and the tests all drive it.
 //
-// Newt can't take the message yet (X10, X11 are still to build), so the page
+// Newt can't take the message over USB yet, so the page
 // sends nothing while SETUP_FROM_COMPUTER is false. The concierge has the same
 // switch (readnewt public/choose/concierge.js); turn both on together.
 import { type Setting, settings } from './settings-contract.ts';
@@ -77,7 +77,7 @@ export type SetupEnd =
 export type WifiAsk = { readonly kind: 'networks'; readonly names: readonly string[] } | { readonly kind: 'not-now' } | { readonly kind: 'no-answer' } | { readonly kind: 'lost' };
 export type WifiJoin = { readonly kind: Saved } | { readonly kind: 'wrong-password' } | { readonly kind: 'lost' };
 
-// The USB link to Newt after it starts. Built by whoever builds X10 and X11.
+// The USB link to Newt after it starts. Built with Newt's USB setup listener.
 export interface SetupLink {
   send(message: SetupMessage, on: (event: SetupEvent) => void): Promise<SetupEnd>;
   // After the restart into update mode: a second Allow, then the networks Newt sees.
@@ -205,7 +205,7 @@ export class Setup {
 }
 
 // The real link: Newt's USB setup listener, found again with serial.getPorts()
-// after the restart (SETUP-DESIGN J2, A9). It is built with X10 and X11; until
+// after the restart. It is built with that listener; until
 // then SETUP_FROM_COMPUTER is false and nothing calls this.
 export async function usbLink(): Promise<SetupLink> {
   throw new Error("Newt can't take setup from a computer yet");
@@ -221,7 +221,7 @@ export function readyHref(hash: string, books: boolean, place: boolean): string 
   return `../choose/#${params}`;
 }
 
-// A stand-in for Newt, for the gallery and the tests, until X10 and X11 exist.
+// A stand-in for Newt, for the gallery and the tests, until the listener exists.
 export interface MockPlan {
   readonly answer?: 'allow' | 'not-now' | 'no-answer';
   readonly loseAfter?: number; // the cable goes after this many results
