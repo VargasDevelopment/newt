@@ -3,14 +3,16 @@ const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name=newt-session]').content;
 const W = {wait:'Waiting', check:'Checking', added:'Added', same:'Already on your Newt', unsure:'Not confirmed. Check Books on your X3.'};
 let books = [];
-const say = text => { $('note').textContent = text; };
+const say = (text, bad) => { $('note').textContent = text; $('note').className = bad ? 'bad' : ''; };
+const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
 function draw() {
   $('list').replaceChildren(...books.map(b => {
-    const li = document.createElement('li'), n = document.createElement('span'), s = document.createElement('span');
+    const li = document.createElement('li'), n = document.createElement('span'), z = document.createElement('span'), s = document.createElement('span');
     n.className = 'n'; n.textContent = b.file.name;  // names are text, never markup
+    z.className = 'size'; z.textContent = size(b.file.size);
     s.className = 's'; s.textContent = b.text;
-    li.append(n, s);
-    if (b.final) li.className = 'done';
+    li.append(n, z, s);
+    li.className = b.kind || '';
     if (b.pct != null) { const p = document.createElement('progress'); p.max = 100; p.value = b.pct; li.append(p); }
     return li;
   }));
@@ -51,7 +53,7 @@ async function choose(files) {
   }
 }
 function finish(book, result) {
-  Object.assign(book, {final: true, pct: null,
+  Object.assign(book, {final: true, pct: null, kind: result.why ? 'bad' : result.result === 'added' ? 'ok' : '',
     text: result.why ? 'Not added: ' + result.why : W[result.result]});
   draw();
 }
@@ -79,7 +81,7 @@ async function send() {
     } catch (code) {
       book.pct = null;
       book.text = 'Connection lost. Check Books on your X3.';
-      book.final = true;
+      book.final = true; book.kind = 'bad';
       draw();
       const found = !code && book.id && await recover(book);
       if (!found) lost(code);
@@ -93,7 +95,7 @@ async function send() {
 function lost(code) {
   say(code === 410 ? 'Your Newt ended this visit. Check Books on your X3.'
     : code === 403 ? 'This isn’t open on your Newt.'
-    : 'Connection lost. Check Books on your X3 before sending again.');
+    : 'Connection lost. Check Books on your X3 before sending again.', true);
 }
 $('f').onchange = e => { choose(e.target.files); e.target.value = ''; };
 $('send').onclick = send;
