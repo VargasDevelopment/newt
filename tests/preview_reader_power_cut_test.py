@@ -341,8 +341,8 @@ def stalled_sleep(binary, world, keys, paced, settings):
 
 def late_metadata_calls(rows):
     """(deadline, the metadata card calls that started after the exit's budget
-    as (operation, path), the record a replacement had just moved to its
-    backup or None), or (None, why the case is void, None)."""
+    as (operation, path), the record a replacement had just issued the move
+    of to its backup or None), or (None, why the case is void, None)."""
     # Stalls happen only in the sleep step, after its budget starts, so the
     # budget has run out 20 s after the first one.
     stalls = [at for at, op, path in rows if op == 'stall' and '/Cache/Meta' in path]
@@ -365,8 +365,8 @@ def late_metadata_calls(rows):
 def beyond_cleanup(started, moved):
     """The calls in `started` that a stopped port may not make (native-storage's
     CONTRACT.md): it may close its descriptor and unlink its provisional, and
-    if a replacement had `moved` the record to its backup, stat the record,
-    then rename the backup back. Each at most once."""
+    once a replacement has issued the move of the record (`moved`) to its
+    backup, stat the record, then rename the backup back. Each at most once."""
     extra, seen = [], set()
     for op, path in started:
         name = path.rsplit('/', 1)[1]

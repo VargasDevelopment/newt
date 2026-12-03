@@ -32,9 +32,9 @@ once:
 
 - one close of the save's own descriptor;
 - one unlink of the save's own provisional;
-- if the replacement had moved the canonical record to its backup, one stat of
-  the canonical name and, only if that name is missing, one rename of the
-  backup back to it.
+- once the replacement has issued the rename of the canonical record to its
+  backup, whose effect may be uncertain, one stat of the canonical name and,
+  only if that name is missing, one rename of the backup back to it.
 
 The save is not retried. Release forgets the descriptor and the provisional
 before it calls, rollback is promotion's last step, and every other call passes

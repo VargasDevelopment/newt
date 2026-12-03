@@ -818,9 +818,10 @@ impl<S: Native> Operation<'_, '_, S> {
         }
     }
     fn rollback(&mut self) -> bool {
-        // Not gated, like close and the provisional's unlink: it settles a move
-        // already made. One stat of the canonical and, only if it is missing,
-        // one rename of the backup back. Promotion returns right after it and
+        // Not gated, like close and the provisional's unlink: it settles a
+        // backup rename already issued, which may or may not have moved the
+        // record. One stat of the canonical and, only if it is missing, one
+        // rename of the backup back. Promotion returns right after it and
         // release then drops the names, so a save runs it at most once.
         self.boundary();
         let Some(names) = self.port.state.names.as_ref() else { return false; };
