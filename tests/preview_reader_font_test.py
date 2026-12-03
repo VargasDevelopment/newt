@@ -8,8 +8,8 @@ import tempfile
 from preview_reader_cache_identity_test import SLOTS, loaded
 from preview_reader_reflow_test import settings_keys
 from preview_reader_wake_support import (
-    BACK, CONFIRM, PICTURE, POWER, SHOWN, WAIT_MINUTE, diag_fields,
-    preview_driver, rust_preview,
+    BACK, CONFIRM, PICTURE, POWER, RIGHT, SHOWN, WAIT_MINUTE, diag_fields, durable_slot,
+    preview_driver, rust_preview, u32,
 )
 from gate_tier import negative_controls  # noqa: E402
 
@@ -22,14 +22,26 @@ APPLY_EARLY = (
     '        let proposed = self.reader_ui.draft;',
     '        let proposed = self.reader_ui.draft;\n        self.settings.font = proposed.font;',
 )
+WRITE_RTC_FONT = (
+    'reader_image_checkpoint.rs',
+    '        SleepResumeIntent::reading(&progress, record.reader_settings,\n'
+    '            record.recovery_kind() == Some(Recovery::PendingAnchor))',
+    '        let mut intent = SleepResumeIntent::reading(&progress, record.reader_settings, false);\n'
+    '        intent.settings = record.reader_settings;\n'
+    '        intent',
+)
+
+
+def fnv32(data):
+    checksum = 2166136261
+    for byte in data:
+        checksum = ((checksum ^ byte) * 16777619) & 0xffffffff
+    return checksum
 
 
 def nwtf(font, sequence=7, *, damaged=False):
     record = struct.pack('<4sIII', b'NWTF', 1, sequence, font)
-    checksum = 2166136261
-    for byte in record:
-        checksum = ((checksum ^ byte) * 16777619) & 0xffffffff
-    return record + struct.pack('<I', checksum ^ damaged)
+    return record + struct.pack('<I', fnv32(record) ^ damaged)
 
 
 def seed(binary, directory, orientation='landscape-ccw'):
@@ -125,6 +137,51 @@ def legacy_preferences(binary, directory):
     print('PASS: older NWTP decoder reads all four preferences after saving them with Serif')
 
 
+def legacy_resume(binary, writer, directory, lexend_only=None):
+    options = preview_driver.parse(['--library-fixture', 'healthy', '--reader-orientation', 'portrait',
+                                    '--telemetry', 'sample'])
+    preview_driver.world(binary, directory, options)
+    slot_path = first_font_slot(directory)
+    slot_path.write_bytes(nwtf(SERIF))
+    rust_preview.run(writer, directory, (CONFIRM, CONFIRM, RIGHT, WAIT_MINUTE, POWER))
+    picture_path = directory / PICTURE
+    saved_picture = picture_path.read_bytes()
+    assert saved_picture[360] == SERIF
+    character = u32((directory / 'retained.bin').read_bytes(), 24)
+    assert character > 0, 'fixture did not leave the first page'
+
+    data, slot = durable_slot(directory / 'card/Newt/State/newt-resume.nrs', b'NWBR')
+    intent = data[slot + 20:slot + 52]
+    packed = u32(intent, 24)
+    # The Lexend-only v1 decoder rejects any bit outside these masks.
+    if (u32(intent, 4) != 1 or u32(intent, 28) != fnv32(intent[:28])
+            or packed & ~0xff_ff1f or not packed & 4):
+        return 'older NWBR decoder rejected the Serif sleep intent'
+    assert packed & 8, 'older firmware must interpret the Serif page start as a text anchor'
+
+    (directory / 'retained.bin').unlink()
+    # Model firmware that only has Lexend. The Serif picture and page cache
+    # are still present and must not supply the open under a different font.
+    pages = directory / 'card/Newt/Cache/Pages'
+    serif_pages = set(pages.glob('*.fibp'))
+    assert serif_pages, 'fixture did not build the Serif page cache'
+    slot_path.unlink()
+    preview_driver.fresh(directory)
+    _, log = rust_preview.run(lexend_only or binary, directory, ())
+    got = diag_fields(log)
+    assert got.get('reader_open') == got.get('restored') == '1', got
+    assert got.get('character') == got.get('actual_character') == str(character), got
+    assert SHOWN not in log, 'Lexend open flashed the Serif picture'
+    assert set(pages.glob('*.fibp')) - serif_pages, 'Lexend open reused the Serif page cache'
+    slot_path.write_bytes(nwtf(SERIF))
+    # Force the normal cold open and verify that it draws the same Serif page
+    # with no globals, retained state or cached picture to provide the font.
+    font, pixels = picture(binary, directory)
+    assert font == SERIF and pixels == saved_picture[512:512 + len(pixels)]
+    assert u32((directory / 'retained.bin').read_bytes(), 24) == character
+    print('PASS: Serif sleep writes a legacy NWBR anchor and cold boot redraws the saved Serif page')
+
+
 def refused_save(binary, editor, directory):
     serif = seed_serif(binary, directory)
     preview_driver.write_conf(directory, {'store.refuse': 'nvs-set:newt_font'})
@@ -146,6 +203,8 @@ def main():
     assert problem is None, problem
     in_world(explicit_lexend, binary)
     in_world(legacy_preferences, binary)
+    problem = in_world(legacy_resume, binary, binary)
+    assert problem is None, problem
     problem = in_world(refused_save, binary, binary)
     assert problem is None, problem
     if negative_controls(__file__):
@@ -153,7 +212,9 @@ def main():
         assert in_world(cold_restore, binary, unrestored) == 'cold boot did not restore and draw Serif from newt_font'
         early = rust_preview.control([APPLY_EARLY], optimize=False)
         assert in_world(refused_save, binary, early) == 'a refused Save changed the active font or page'
-        print('PASS: controls catch removal of durable font restore and applying the font before verification')
+        incompatible = rust_preview.control([WRITE_RTC_FONT], optimize=False)
+        assert in_world(legacy_resume, binary, incompatible) == 'older NWBR decoder rejected the Serif sleep intent'
+        print('PASS: controls catch missing restore, premature font application and an incompatible NWBR intent')
 
 
 if __name__ == '__main__':

@@ -289,12 +289,13 @@ pub fn valid_refresh_pages(value: u32) -> bool {
     matches!(value, 1 | 5 | 10)
 }
 
-/// Packed settings words (RTC record, resume intent): bit 0 is the layout
+/// Packed settings words: bit 0 is the layout
 /// class, bit 4 the half turn, bit 1 the slim bar, bits 8..16 the refresh
-/// cadence, bits 16..24 the text size byte and bit 24 the reading font.
+/// cadence, bits 16..24 the text size byte and bit 24 the RTC reading font.
 /// Bits 2 and 3 belong to each record. Older builds reject a bit they do
 /// not know instead of restoring a page under different settings.
-pub const PACKED_SETTINGS: u32 = 0x1ff_ff13;
+pub const PACKED_FONT: u32 = 1 << 24;
+pub const PACKED_SETTINGS: u32 = 0xff_ff13 | PACKED_FONT;
 
 impl ViewSettings {
     pub const fn page_layout(self) -> PageLayout {

@@ -1,7 +1,7 @@
 //! NWBR v1 durable intent codec from firmware/sleep_resume_store.h (MIT).
 //! This module does not implement sleep lifecycle, RTC, or startup wiring.
 use crate::durable::{Codec, RecordStore};
-use crate::preferences::{PACKED_SETTINGS, ViewSettings};
+use crate::preferences::{PACKED_FONT, PACKED_SETTINGS, ViewSettings};
 use crate::progress::Progress;
 use crate::wire::{fnv1a, get32, put32};
 
@@ -15,6 +15,17 @@ pub struct SleepResumeIntent {
 }
 
 impl SleepResumeIntent {
+    pub fn reading(saved: &Progress, settings: u32, anchor: bool) -> Self {
+        // NWBR v1 must still reopen on firmware that only has Lexend. A
+        // Serif page start is a text locator in that firmware's layout.
+        let anchor = anchor || settings & PACKED_FONT != 0;
+        Self {
+            book: saved.book,
+            checkpoint: progress_checkpoint(saved),
+            settings: (settings & !PACKED_FONT) | 4 | if anchor { 8 } else { 0 },
+        }
+    }
+
     pub fn valid(self) -> bool {
         if self.book == 0 {
             return self.checkpoint == 0 && self.settings == 0;
