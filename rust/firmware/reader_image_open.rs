@@ -362,7 +362,7 @@ impl Runtime {
         }
         // The saved page settles after source preparation, before its picture
         // or reader backing can publish (frozen loadReaderProgress(false)).
-        let linked = self.recovery.as_ref().is_some_and(|pending|
+        let linked = self.progress_ready && self.recovery.as_ref().is_some_and(|pending|
             self.checkpoint.acknowledged_for(self.selection.digest()) == Some(*pending.progress())
                 && self.saves.checkpoint_saved());
         if !session_checkpoint && !linked && (attempted_policy.reloads_saved_progress() || !self.progress_ready) {

@@ -261,25 +261,49 @@ def sample(binary, base):
         assert {path: path.read_bytes() for path in slots.glob('slot*')} == before, 'sample open rewrote NVS'
 
 
+def seed_warm_model(binary, world, model, *, stale):
+    record, place = seed(binary, world, INLINE + TEXT)
+    envelope(record, place, model)
+    raw, at = durable_slot(record, b'NWTR')
+    rtc = (world / 'retained.bin').read_bytes()
+    rtc = reseal_sleep(rtc, sequence=u32(raw, at + 28) - stale,
+                       character=0 if stale else place)
+    fault = {} if stale else {'store.refuse': 'card-read:/newt-sd/Newt/State/nb',
+                              'store.refuse.once': '1'}
+    cold_boot(world, fault)
+    (world / 'retained.bin').write_bytes(rtc)
+    return record, place
+
+
 def warm_model(binary, base, *, stale):
     for model, expected in ((0, APPROXIMATE), (2, EXACT), (3, NOTICE['chapter'])):
         with tempfile.TemporaryDirectory(prefix='newt-warm-model-') as scratch:
             world = Path(scratch)
-            record, place = seed(base, world, INLINE + TEXT)
-            envelope(record, place, model)
-            raw, at = durable_slot(record, b'NWTR')
-            rtc = (world / 'retained.bin').read_bytes()
-            rtc = reseal_sleep(rtc, sequence=u32(raw, at + 28) - stale,
-                               character=0 if stale else place)
+            record, place = seed_warm_model(base, world, model, stale=stale)
             before = record.read_bytes()
-            fault = {} if stale else {'store.refuse': 'card-read:/newt-sd/Newt/State/nb',
-                                      'store.refuse.once': '1'}
-            cold_boot(world, fault)
-            (world / 'retained.bin').write_bytes(rtc)
             diag, frame = boot(binary, world, kind='deep-sleep')
             assert shown(diag) == ('1', '0', str(0 if model == 3 else place)), diag
             assert notice(frame) == expected, f'warm restore lost model {model}'
             assert record.read_bytes() == before
+
+
+def boot_miss_home(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-boot-miss-home-') as scratch:
+        world = Path(scratch) / 'miss'
+        world.mkdir()
+        record, _ = seed_warm_model(base, world, 0, stale=False)
+        before = record.read_bytes()
+        healthy = Path(scratch) / 'healthy'
+        shutil.copytree(world, healthy)
+        preview_driver.write_conf(healthy, {'store.refuse': ''})
+        ready, home = boot(base, healthy, (BACK,), kind='deep-sleep')
+        assert ready['restored'] == '1' and ready['progress_ready'] == '1', ready
+
+        recovered, frame = boot(binary, world, (BACK,), kind='deep-sleep')
+        assert recovered['restored'] == '1', recovered
+        assert frame == home, f'Home stayed unavailable after the progress read recovered ({recovered})'
+        assert recovered['progress_ready'] == '1', recovered
+        assert record.read_bytes() == before
 
 
 def navigate_then_reflow(binary, base):
@@ -449,6 +473,7 @@ if __name__ == '__main__':
     sample(binary, binary)
     warm_model(binary, binary, stale=True)
     warm_model(binary, binary, stale=False)
+    boot_miss_home(binary, binary)
     navigate_then_reflow(binary, binary)
     conflicting_models(binary, binary)
     print('PASS: position models, page bounds, kept places, linked slots, torn writes and failed sync', flush=True)
@@ -499,6 +524,9 @@ if __name__ == '__main__':
             warm_model(binary, base, stale=False)
         control(binary, boot_miss, edits=[('reader_pending_recovery.rs',
             'self.progress.counting_model = durable.counting_model;', '')])
+        control(binary, boot_miss_home, edits=[('reader_image_open.rs',
+            'let linked = self.progress_ready && self.recovery.as_ref().is_some_and',
+            'let linked = self.recovery.as_ref().is_some_and')])
         def stale_rtc(binary, base):
             warm_model(binary, base, stale=True)
         control(binary, stale_rtc, edits=[('retained_runtime/record.rs',
