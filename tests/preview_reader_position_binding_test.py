@@ -9,6 +9,8 @@ from preview_reader_saved_place_test import (
     BACK, LIBRARY, NOTICE, POWER, RESUME, RIGHT, STATE, TO_CONTENTS, WAIT_MINUTE, boot,
     cold_boot, fallback, link, notice, saved_place, shown,
 )
+from preview_reader_reflow_test import SIZE_30_TO_22
+from preview_reader_wake_progress_test import reseal_sleep
 from preview_reader_wake_support import durable_slot, preview_binary, preview_driver, rust_preview, u32, write_slot
 from gate_tier import negative_controls
 from page_turn_fixtures import _build_epub
@@ -20,8 +22,8 @@ PICTURES = '<p><img src="lost.png" alt=""/><image href="lost.svg"/></p>'
 INLINE = '<p>A <b>bird</b><br/> was seen.</p>'
 
 
-def book(body, root):
-    return _build_epub('counted-place', 'Counted Place', [
+def book(body, root, *, title="Counted Place"):
+    return _build_epub('counted-place', title, [
         ('chapter.xhtml', 'Chapter', (f'<{root}><body>{body}</body></{root}>').encode()),
     ])
 
@@ -259,6 +261,85 @@ def sample(binary, base):
         assert {path: path.read_bytes() for path in slots.glob('slot*')} == before, 'sample open rewrote NVS'
 
 
+def warm_model(binary, base, *, stale):
+    for model, expected in ((0, APPROXIMATE), (2, EXACT), (3, NOTICE['chapter'])):
+        with tempfile.TemporaryDirectory(prefix='newt-warm-model-') as scratch:
+            world = Path(scratch)
+            record, place = seed(base, world, INLINE + TEXT)
+            envelope(record, place, model)
+            raw, at = durable_slot(record, b'NWTR')
+            rtc = (world / 'retained.bin').read_bytes()
+            rtc = reseal_sleep(rtc, sequence=u32(raw, at + 28) - stale,
+                               character=0 if stale else place)
+            before = record.read_bytes()
+            fault = {} if stale else {'store.refuse': 'card-read:/newt-sd/Newt/State/nb',
+                                      'store.refuse.once': '1'}
+            cold_boot(world, fault)
+            (world / 'retained.bin').write_bytes(rtc)
+            diag, frame = boot(binary, world, kind='deep-sleep')
+            assert shown(diag) == ('1', '0', str(0 if model == 3 else place)), diag
+            assert notice(frame) == expected, f'warm restore lost model {model}'
+            assert record.read_bytes() == before
+
+
+def navigate_then_reflow(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-navigation-reflow-') as scratch:
+        root = Path(scratch)
+        want = None
+        for program, name in ((base, 'reference'), (binary, 'candidate')):
+            world = root / name
+            world.mkdir()
+            record, place = seed(base, world, INLINE + TEXT)
+            envelope(record, place, 3)
+            (world / RESUME).unlink()
+            cold_boot(world, {'store.refuse': 'card-write:/newt-sd/Newt/State/nb'})
+            before = record.read_bytes()
+            diag, _ = boot(program, world, (*LIBRARY, RIGHT, RIGHT, *SIZE_30_TO_22))
+            assert diag['reader_open'] == '1' and int(diag['actual_character']) > 0, diag
+            assert record.read_bytes() == before, 'fault did not block progress writes'
+            if want is None:
+                want = shown(diag)
+            else:
+                assert shown(diag) == want, 'unconfirmed reflow lost the live page'
+
+
+def conflicting_models(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-model-conflict-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT)
+        raw, at = durable_slot(record, b'NWTR')
+        peer = 2560 if at < 2560 else 1536
+        name = b'slot1' if peer == 2560 else b'slot0'
+        raw[peer:peer + 256] = raw[at:at + 256]
+        raw[peer + 4:peer + 9] = name
+        write_slot(record, raw, peer)
+        envelope(record, place, 3, peer)
+        before = record.read_bytes()
+        diag, _ = open_from_library(binary, world)
+        assert diag['reader_open'] == '0', 'conflicting snapshots reached the reader'
+        assert record.read_bytes() == before
+
+
+def rejected_book_keeps_checkpoint(binary, base):
+    from preview_reader_cancel_test import TO_OTHER_BOOK
+
+    with tempfile.TemporaryDirectory(prefix='newt-bound-open-rollback-') as scratch:
+        world = Path(scratch)
+        a, _ = seed(base, world, INLINE + TEXT)
+        other = world / 'card/Newt/Books/Second Place.epub'
+        other.write_bytes(book(INLINE + TEXT, 'html', title='Second Place'))
+        open_from_library(base, world, (BACK, *TO_OTHER_BOOK, RIGHT, BACK))
+        records = list((world / STATE).glob('nb*.nrs'))
+        assert len(records) == 2, records
+        open_from_library(base, world, (BACK,))
+        before = a.read_bytes()
+        cold_boot(world, {'heap.largest': '47000', 'heap.largest.after': '5'})
+        _, log = rust_preview.run(binary, world, (BACK, BACK, *TO_OTHER_BOOK))
+        assert 'checkpoint rollback witness: changed=true' in log, log
+        assert 'checkpoint rollback witness: kept=true' in log, 'failed Books open replaced the checkpoint'
+        assert a.read_bytes() == before
+
+
 def control(binary, case, *, edits=(), dependencies=()):
     broken = rust_preview.control(edits, optimize=False, dependencies=dependencies)
     try:
@@ -318,6 +399,32 @@ def refusal(binary, base, case):
     compare_open(binary, base, body, 0, 'chapter', cache=False, root=root)
 
 
+def rollback_controls(binary):
+    rollback = '                self.saved = previous_saved;'
+    witness = (
+        rollback + '\n                {\n'
+        '                    use core::fmt::Write as _;\n'
+        '                    let changed = previous_checkpoint.acknowledged().is_some()\n'
+        '                        && self.checkpoint.acknowledged_for(self.selection.digest()).is_none()\n'
+        '                        && self.checkpoint.acknowledged() != previous_checkpoint.acknowledged();\n'
+        '                    let _ = writeln!(home.bus.log, "checkpoint rollback witness: changed={changed}");\n'
+        '                }'
+    )
+    rollback_step = '                self.checkpoint = previous_checkpoint;'
+    observe = (
+        '                {\n'
+        '                    use core::fmt::Write as _;\n'
+        '                    let kept = self.checkpoint.acknowledged() == previous_checkpoint.acknowledged();\n'
+        '                    let _ = writeln!(home.bus.log, "checkpoint rollback witness: kept={kept}");\n'
+        '                }'
+    )
+    path = 'reader_image_work.rs'
+    observed = rust_preview.control([(path, rollback, witness), (path, rollback_step, rollback_step + '\n' + observe)],
+                                    optimize=False)
+    rejected_book_keeps_checkpoint(observed, binary)
+    control(binary, rejected_book_keeps_checkpoint,
+            edits=[(path, rollback, witness), (path, rollback_step, observe)])
+
 if __name__ == '__main__':
     binary = preview_binary()
     for cache in (False, True):
@@ -340,6 +447,10 @@ if __name__ == '__main__':
     refuse_sync(binary, binary)
     saves_binding(binary, binary)
     sample(binary, binary)
+    warm_model(binary, binary, stale=True)
+    warm_model(binary, binary, stale=False)
+    navigate_then_reflow(binary, binary)
+    conflicting_models(binary, binary)
     print('PASS: position models, page bounds, kept places, linked slots, torn writes and failed sync', flush=True)
 
     if negative_controls(__file__):
@@ -382,6 +493,28 @@ if __name__ == '__main__':
         control(binary, sample, edits=[('reader_image_sample.rs',
             'if !session_checkpoint {\n                    self.sample_kept = sample_epub::valid_progress(&self.saved)',
             'if !session_checkpoint {\n                    self.sample_kept = false && sample_epub::valid_progress(&self.saved)')])
+        control(binary, navigate_then_reflow, dependencies=[('core/src/tracker.rs',
+            'self.value.counting_model = crate::progress::COUNTING_MODEL;', '')])
+        def boot_miss(binary, base):
+            warm_model(binary, base, stale=False)
+        control(binary, boot_miss, edits=[('reader_pending_recovery.rs',
+            'self.progress.counting_model = durable.counting_model;', '')])
+        def stale_rtc(binary, base):
+            warm_model(binary, base, stale=True)
+        control(binary, stale_rtc, edits=[('retained_runtime/record.rs',
+            '            durable_progress = true;',
+            '            progress.counting_model = 0;\n            durable_progress = true;')])
+        def torn_model(binary, base):
+            torn(binary, base, 72)
+        control(binary, torn_model, dependencies=[('native-storage/src/reading_state.rs',
+            'if !intact(record, b"NRSK") {',
+            'if &record[..4] != b"NRSK" {')])
+        def ordinary_model(binary, base):
+            torn(binary, base, None)
+        control(binary, ordinary_model, dependencies=[('core/src/progress_store.rs',
+            'progress::select_with_models(self.slot(0), self.slot(1), self.models)',
+            'progress::select(self.slot(0), self.slot(1))')])
+        rollback_controls(binary)
         unproved_bounds(binary)
         control(binary, saves_binding, dependencies=[('core/src/sd_record.rs',
             '    if model != 0 { put32(record, HEADER_BYTES + size, model); }\n    let checksum = crc32c(&record[..RECORD_BYTES - 4]);',

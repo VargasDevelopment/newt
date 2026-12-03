@@ -42,6 +42,7 @@ pub enum CheckpointRestore {
     Committed,
 }
 
+#[derive(Clone, Copy)]
 pub struct ReaderCheckpoint {
     acknowledged: Option<Progress>,
     acknowledged_digest: Option<[u8; 32]>,

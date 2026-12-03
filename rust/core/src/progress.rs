@@ -81,6 +81,11 @@ impl Progress {
         })
     }
 
+    /// Identifies the same durable snapshot, regardless of its RAM session or model.
+    pub fn same_checkpoint(&self, other: &Self) -> bool {
+        self.sequence == other.sequence && self.same_state(other)
+    }
+
     fn same_state(&self, other: &Self) -> bool {
         self.book == other.book
             && self.locator == other.locator
@@ -138,13 +143,19 @@ pub enum Selection {
 }
 
 pub fn select(first: &[u8], second: &[u8]) -> Selection {
-    match (Progress::decode(first), Progress::decode(second)) {
+    select_with_models(first, second, [0; 2])
+}
+
+pub(crate) fn select_with_models(first: &[u8], second: &[u8], models: [u32; 2]) -> Selection {
+    let a = Progress::decode(first).map(|value| Progress { counting_model: models[0], ..value });
+    let b = Progress::decode(second).map(|value| Progress { counting_model: models[1], ..value });
+    match (a, b) {
         (None, None) => Selection::None,
         (Some(a), None) => Selection::First(a),
         (None, Some(b)) => Selection::Second(b),
         (Some(a), Some(b)) => {
             let delta = a.sequence.wrapping_sub(b.sequence);
-            if delta == 0x8000_0000 || (delta == 0 && first != second) {
+            if delta == 0x8000_0000 || (delta == 0 && (first != second || models[0] != models[1])) {
                 Selection::Ambiguous
             } else if delta < 0x8000_0000 {
                 Selection::First(a)

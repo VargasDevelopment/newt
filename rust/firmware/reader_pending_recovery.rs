@@ -35,10 +35,16 @@ impl PendingRecovery {
     /// Replace a stale pending position with a newer loaded durable checkpoint.
     /// Downgrades `ExactPage` because durable progress may belong to another layout.
     pub(crate) fn reconcile_durable(&mut self, durable: Progress, checkpoint_saved: bool) -> bool {
+        if self.reflow_fallback.is_some() { return false; }
+        // A boot read can miss the card even though a later reload finds the
+        // exact snapshot named by RTC. Its model comes from the durable copy.
+        if durable.same_checkpoint(&self.progress) {
+            self.progress.counting_model = durable.counting_model;
+            return durable.supersedes(&self.progress, checkpoint_saved, self.attempted_sequence);
+        }
         if !durable.supersedes(&self.progress, checkpoint_saved, self.attempted_sequence) {
             return false;
         }
-        if self.reflow_fallback.is_some() { return false; }
         self.progress = durable;
         self.attempted_sequence = durable.sequence;
         if self.policy == RestorePolicy::ExactPage {

@@ -487,6 +487,7 @@ impl ExternalOwner {
         }
         let shown = reader.info();
         if (shown.spine, shown.page) != (old.spine, old.page) {
+            self.tracker.bind_navigation();
             self.saved_place_fallback = None;
         }
         if failed.is_some() {
@@ -563,6 +564,7 @@ impl ExternalOwner {
         self.failure_shown = false;
         self.tracker.pause(now);
         self.tracker.relocate(self.state.position(reader).shown);
+        self.tracker.bind_navigation();
         self.saved_place_fallback = None;
         ChapterJumpOutcome::Moved
     }

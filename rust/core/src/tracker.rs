@@ -183,6 +183,11 @@ impl ReadingTracker {
         self.dwell = 0;
     }
 
+    /// An intentional page change supplies a position counted by this reader.
+    pub fn bind_navigation(&mut self) {
+        self.value.counting_model = crate::progress::COUNTING_MODEL;
+    }
+
     /// Closed intervals only; `now` is deliberately unused.
     pub fn snapshot(&self, _now: u32) -> &Progress {
         &self.value

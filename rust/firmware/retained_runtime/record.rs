@@ -389,7 +389,7 @@ pub fn restore(
         {
             durable_progress = true;
         } else {
-            let model = if expected.durable_present && (Progress { counting_model: 0, ..*progress }) == retained {
+            let model = if expected.durable_present && progress.same_checkpoint(&retained) {
                 progress.counting_model
             } else {
                 0

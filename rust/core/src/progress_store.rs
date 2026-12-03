@@ -71,20 +71,7 @@ impl Slots {
         &self.bytes[index][..self.sizes[index]]
     }
     fn select(&self) -> Selection {
-        match progress::select(self.slot(0), self.slot(1)) {
-            Selection::First(value) => {
-                if get32(&self.bytes[1], 8) == value.sequence
-                    && self.slot(0) == self.slot(1) && self.models[0] != self.models[1]
-                {
-                    Selection::Ambiguous
-                } else {
-                    Selection::First(Progress { counting_model: self.models[0], ..value })
-                }
-            }
-            Selection::Second(value) =>
-                Selection::Second(Progress { counting_model: self.models[1], ..value }),
-            other => other,
-        }
+        progress::select_with_models(self.slot(0), self.slot(1), self.models)
     }
     fn checkpoint(&self, checkpoint: u32) -> Result<Option<usize>, ()> {
         let mut found = None;
@@ -265,7 +252,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
                     return false;
                 };
                 let selected = slots.select();
-                if selected == Selection::None && present {
+                if selected == Selection::Ambiguous || (selected == Selection::None && present) {
                     return false;
                 }
                 let protected_slot = if let Some(checkpoint) = protected {
@@ -367,6 +354,7 @@ mod tests {
         slots: [Option<[u8; BYTES]>; 2],
         fail_open: bool,
         drop_ack: bool,
+        models: [u32; 2],
     }
     impl Backend for FakeBackend {
         fn begin(&mut self, _: &str, _: bool) -> StorageOpen {
@@ -382,6 +370,10 @@ mod tests {
                     BlobRead::Present(BYTES)
                 }
             }
+        }
+        fn read_progress(&mut self, key: &str, out: &mut [u8], model: &mut u32) -> BlobRead {
+            *model = self.models[usize::from(key == SLOT_KEYS[1])];
+            self.read_blob(key, out)
         }
         fn put_bytes(&mut self, _: DurableWrite, key: &str, bytes: &[u8]) -> usize {
             let slot = usize::from(key == SLOT_KEYS[1]);
@@ -404,6 +396,17 @@ mod tests {
             forward_pages: 1,
             qualified_sessions: 1,
         }
+    }
+
+    #[test]
+    fn conflicting_models_for_one_snapshot_refuse_load_and_save() {
+        let slots = [record(4, 100).encode(); 2];
+        let mut backend = FakeBackend { slots, models: [2, 3], ..FakeBackend::default() };
+        let mut store = ProgressStore::new(&mut backend);
+        assert_eq!(store.load(), Load::Ambiguous);
+        assert_eq!(store.save(&mut record(4, 200), None, false), Commit::Unconfirmed);
+        assert_eq!(store.attempted_sequence(), None);
+        assert_eq!(backend.slots, slots);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::durable::{
     Admission, Backend, BlobRead, Commit, DurableWrite, Load, SLOT_KEYS, StorageOpen, commit_bytes,
 };
-use crate::progress::{BYTES, Progress, Selection, select};
+use crate::progress::{BYTES, Progress, Selection, select_with_models};
 use crate::progress_store::{PeerLocators, ProgressStore};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -335,7 +335,7 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
                 &slots[i][..0]
             }
         };
-        if select(slot(0), slot(1)) == Selection::Ambiguous {
+        if select_with_models(slot(0), slot(1), *models) == Selection::Ambiguous {
             return self.fail(Status::Ambiguous);
         }
         (StorageOpen::Opened, Some(reads))
