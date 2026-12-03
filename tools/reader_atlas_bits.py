@@ -4,23 +4,31 @@ import hashlib
 SENTINEL = 0xff
 
 
-def tight_ink(width, height, coverage):
+def tight_ink(width, height, coverage, *, depth=2, allow_padding=False):
     """Threshold 2-bit coverage at 2, crop, and pack ink MSB first.
 
     The trim byte uses 2/2/3/1 bits for left/right/top/bottom.
     """
     if not width or not height:
         return b''
-    stride = (width + 3) // 4
+    stride = (width * depth + 7) // 8
     if len(coverage) != stride * height:
         raise ValueError('truncated source glyph')
     ink = [(x, y) for y in range(height) for x in range(width)
-           if coverage[y * stride + x // 4] & (0x80 >> (2 * (x % 4)))]
+           if coverage[y * stride + (depth * x) // 8] & (0x80 >> ((depth * x) % 8))]
     if not ink:
         return bytes([SENTINEL])
     xs, ys = zip(*ink)
     left, right, top, bottom = min(xs), max(xs) + 1, min(ys), max(ys) + 1
     trim_right, trim_bottom = width - right, height - bottom
+    if allow_padding:
+        # Keep excess blank rows/columns in the bitmap when the trim byte
+        # cannot describe them. Reserve 0xff for an entirely blank glyph.
+        left, trim_right = min(left, 3), min(trim_right, 3)
+        top, trim_bottom = min(top, 7), min(trim_bottom, 1)
+        if (left, trim_right, top, trim_bottom) == (3, 3, 7, 1):
+            trim_bottom = 0
+        right, bottom = width - trim_right, height - trim_bottom
     if left >= 4 or trim_right >= 4 or top >= 8 or trim_bottom >= 2:
         raise ValueError('glyph trim exceeds packed fields')
     header = left | trim_right << 2 | top << 4 | trim_bottom << 7

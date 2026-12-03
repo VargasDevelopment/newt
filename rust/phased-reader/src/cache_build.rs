@@ -263,7 +263,7 @@ fn cache_pass<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     let mut watch = Watch::begin(&mut chapter, slot.state);
     let raw = Checked::raw(selected.entry.uncompressed_size);
     let (mut status, pages, chars, complete) = {
-        let mut font = ReaderAtlas;
+        let mut font = ReaderAtlas::new(page_layout.font);
         let mut backend = SplitBackend {
             font: &mut font,
             sink,
@@ -346,12 +346,13 @@ impl<C: CacheStorage> PhysicalWriter<'_, '_, C> {
         parser: &mut B,
         engine: &mut newt_core::chapter_layout::engine::EngineState<'_>,
         operation: newt_core::chapter_layout::session::LayoutOperation<'_>,
+        font: newt_core::preferences::ReadingFont,
     ) -> bool {
         use newt_core::chapter_layout::session::{LayoutOperation, OperationHandler};
         let result = self.guarded(source, |writer, store, memory| {
             let failed = writer.failed();
             let mut sink = WritingSink { writer, store, memory, failed };
-            let mut font = ReaderAtlas;
+            let mut font = ReaderAtlas::new(font);
             let mut backend = SplitBackend { font: &mut font, sink: &mut sink };
             let result = match operation {
                 LayoutOperation::Feed { bytes, last } => parser.feed(bytes, last,
@@ -549,7 +550,7 @@ fn physical_cache_pass<S: BookSource + ?Sized, B: ParserBackend + ?Sized, C: Cac
         while status == Status::Ok && !session.done() {
             status = session.step_with(&mut engine, 1, u32::MAX, |watch, parser, state, operation| {
                 watch.with_source(|chapter| chapter.with_source(|scheduled| {
-                    writer.layout(&mut *scheduled.source, parser, state, operation)
+                    writer.layout(&mut *scheduled.source, parser, state, operation, page_layout.font)
                 }))
             });
             if status == Status::Ok && !session.done() {

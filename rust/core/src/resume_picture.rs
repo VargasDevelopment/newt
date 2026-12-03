@@ -1,18 +1,12 @@
 //! Frozen resume-picture header and panel mark from firmware/resume_picture.h.
 use crate::frame::Frame;
-use crate::preferences::{Orientation, TextSize, ViewSettings};
+use crate::preferences::{Orientation, ReadingFont, TextSize, ViewSettings};
 use crate::progress::Locator;
 use crate::wire::{crc32, get32, put32};
 
 pub const LABEL_BYTES: usize = 256;
 pub const HEADER_BYTES: usize = 512;
 pub const FILE_BYTES: usize = HEADER_BYTES + crate::frame::FRAME_BYTES;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FontKey {
-    pub selection: u8,
-    pub digest: [u8; 32],
-}
 
 /// What the picture shows. A firmware update can reuse it if the font and
 /// view match. The panel mark catches other drawing changes (#105).
@@ -21,7 +15,7 @@ pub struct Binding {
     pub book: [u8; 32],
     pub anchor: Locator,
     pub settings: ViewSettings,
-    pub font: FontKey,
+    pub font_digest: [u8; 32],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -113,7 +107,7 @@ impl Record {
         bytes.fill(0);
         put32(bytes, 0, Self::MAGIC);
         put32(bytes, 4, Self::VERSION);
-        bytes[8..40].copy_from_slice(&self.binding.font.digest);
+        bytes[8..40].copy_from_slice(&self.binding.font_digest);
         bytes[40..72].copy_from_slice(&self.binding.book);
         put32(bytes, 72, self.binding.anchor.spine);
         put32(bytes, 76, self.binding.anchor.character);
@@ -131,7 +125,7 @@ impl Record {
         bytes[98..100].copy_from_slice(&(length as u16).to_le_bytes());
         bytes[100..100 + length].copy_from_slice(&self.footer.label[..length]);
         put32(bytes, 356, self.frame_crc);
-        bytes[360] = self.binding.font.selection;
+        bytes[360] = self.binding.settings.font as u8;
         let checksum = Self::crc(&bytes[..508]);
         put32(bytes, 508, checksum);
     }
@@ -139,7 +133,9 @@ impl Record {
     /// Damaged, foreign, or newer headers leave the complete record unchanged.
     pub fn decode(&mut self, bytes: &[u8; HEADER_BYTES]) -> bool {
         let length = usize::from(u16::from_le_bytes([bytes[98], bytes[99]]));
-        let (Some(orientation), Some(text_size)) = (Orientation::from_byte(bytes[80]), TextSize::from_byte(bytes[83])) else {
+        let (Some(orientation), Some(text_size), Some(font)) = (
+            Orientation::from_byte(bytes[80]), TextSize::from_byte(bytes[83]), ReadingFont::from_byte(bytes[360]),
+        ) else {
             return false;
         };
         if get32(bytes, 0) != Self::MAGIC
@@ -158,8 +154,7 @@ impl Record {
             }
         }
         // Validate first, then fill the caller's record without a second record.
-        self.binding.font.digest.copy_from_slice(&bytes[8..40]);
-        self.binding.font.selection = bytes[360];
+        self.binding.font_digest.copy_from_slice(&bytes[8..40]);
         self.binding.book.copy_from_slice(&bytes[40..72]);
         self.binding.anchor.spine = get32(bytes, 72);
         self.binding.anchor.character = get32(bytes, 76);
@@ -167,6 +162,7 @@ impl Record {
         self.binding.settings.slim_progress_bar = bytes[81] != 0;
         self.binding.settings.refresh_pages = bytes[82];
         self.binding.settings.text_size = text_size;
+        self.binding.settings.font = font;
         self.footer.spine = get32(bytes, 84);
         self.footer.page = get32(bytes, 88);
         self.footer.pages = get32(bytes, 92);

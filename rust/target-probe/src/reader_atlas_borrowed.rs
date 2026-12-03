@@ -13,7 +13,7 @@ pub unsafe extern "C" fn atlas_borrowed_runtime(inputs: *const Input, count: usi
     let inputs = unsafe { core::slice::from_raw_parts(inputs,count) };
     let frame = unsafe { core::slice::from_raw_parts_mut(frame,len) };
     let output = unsafe { core::slice::from_raw_parts_mut(output,2) };
-    let mut font = ReaderAtlas;
+    let mut font = ReaderAtlas::default();
     let geometry = Geometry::reader(landscape != 0);
     let mut metric = 0i64;
     let mut bitmap = 0i64;

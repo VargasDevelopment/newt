@@ -230,7 +230,7 @@ impl<C: ?Sized, S: CacheStorage, F: BookSource + newt_core::producer_policy::Pro
                         crate::producer_store::with_source_store(self.store, &mut *scheduled.source,
                             reader.source_bytes, false, self.guard_attempted.as_deref_mut(), |store| {
                                 let mut sink = Writing { writer: self.writer, store, memory: &mut self.memory, counted: None };
-                                let mut font = ReaderAtlas;
+                                let mut font = ReaderAtlas::new(reader.page_layout.font);
                                 let mut backend = SplitBackend { font: &mut font, sink: &mut sink };
                                 match operation {
                                     LayoutOperation::Feed { bytes, last } => parser.feed(bytes, last,

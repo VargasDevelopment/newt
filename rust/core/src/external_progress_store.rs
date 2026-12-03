@@ -115,7 +115,7 @@ impl<'a, B: Backend> ExternalProgressStore<'a, B> {
                 self.status = Status::Ambiguous;
                 Load::Ambiguous
             }
-            Load::Failed => {
+            Load::Corrupt | Load::Failed => {
                 if self.status == Status::Ready {
                     self.status = Status::StorageFailure;
                 }
@@ -174,7 +174,7 @@ impl<'a, B: Backend> ExternalProgressStore<'a, B> {
                 self.status = Status::Empty;
             }
             Load::Ambiguous => self.status = Status::Ambiguous,
-            Load::Failed => {
+            Load::Corrupt | Load::Failed => {
                 if self.status == Status::Ready {
                     self.status = Status::StorageFailure;
                 }

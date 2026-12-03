@@ -426,9 +426,9 @@ def sample_admission_refused_closes_existing_owner(binary: Path):
     }
     # Step 0: BACK opens Sample; 1: RIGHT moves to char 503; 2: WAIT_MINUTE
     # hits refused idle save (arms recovery at 503); 3: RIGHT fails parser
-    # alloc (reader_open=0 while Sample stays alive); 4..10: Menu -> Settings
-    # -> Save retries open_sample_image with largest=64000 < 72039.
-    trigger = (BACK, RIGHT, WAIT_MINUTE, RIGHT, CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, CONFIRM)
+    # alloc (reader_open=0 while Sample stays alive); 4..11: Menu -> Settings
+    # -> Save (five rows down) retries open_sample_image with largest=64000 < 72039.
+    trigger = (BACK, RIGHT, WAIT_MINUTE, RIGHT, CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, DOWN, CONFIRM)
     with tempfile.TemporaryDirectory(prefix='newt-failed-open-sample-adm-') as tmp:
         d = Path(tmp)
         preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'empty']))

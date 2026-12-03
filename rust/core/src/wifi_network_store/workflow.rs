@@ -145,7 +145,7 @@ pub fn restore_wifi_network(card: &mut dyn Backend, keys: &mut dyn KeyBackend, c
         Load::Loaded(sealed) => { report.record = RecordLoad::Loaded; sealed }
         Load::Empty => return report,
         Load::Ambiguous => { report.record = RecordLoad::Ambiguous; return report; }
-        Load::Failed => { report.record = RecordLoad::Failed; return report; }
+        Load::Corrupt | Load::Failed => { report.record = RecordLoad::Failed; return report; }
     };
     report.network = sealed.network;
     if !report.network { return report; }

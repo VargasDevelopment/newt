@@ -7,7 +7,7 @@ use crate::{app_image::{Application, Home},
     reader_pages::ReaderPages, reader_restore_policy::pending_recovery,
     retained_runtime::record::{self, Recovery, SleepRecord, Status}};
 use newt_core::{app::Screen, durable::Backend, save_notice::SaveOutcome,
-    sleep_intent::{SleepResumeIntent, progress_checkpoint}};
+    sleep_intent::SleepResumeIntent};
 use newt_native_io::UiIo;
 use newt_native_storage::{chapter_cache::{ChapterCacheState, ChapterCacheStorage}, Authority, RouteState};
 
@@ -179,8 +179,8 @@ fn authorized_record(record: &SleepRecord, selection_verified: bool) -> bool {
 fn checkpoint_destination<B: Backend>(store: &mut B, record: &SleepRecord) -> SaveOutcome {
     let intent = if record.resume_screen == Screen::EpubReading as u32 {
         let progress = record.progress();
-        SleepResumeIntent { book: progress.book, checkpoint: progress_checkpoint(&progress),
-            settings: record.reader_settings | if record.recovery_kind() == Some(Recovery::PendingAnchor) { 8 } else { 0 } }
+        SleepResumeIntent::reading(&progress, record.reader_settings,
+            record.recovery_kind() == Some(Recovery::PendingAnchor))
     } else { SleepResumeIntent::default() };
     // Reuse the existing durable-save/readback body, with the original single
     // bounded retry of the SAME intended value. Unsynced SD readback cannot ack.

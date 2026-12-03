@@ -90,7 +90,10 @@ pub fn commit_bytes<B: Backend>(
 pub enum Load<V> {
     Loaded(V),
     Empty,
+    /// Recognised records were read, but failed validation.
+    Corrupt,
     Ambiguous,
+    /// The store or record could not be safely read.
     Failed,
 }
 
@@ -105,6 +108,7 @@ pub trait Codec<const N: usize> {
     type Value: Copy;
     const NAMESPACE: &'static str;
     const REPLACE_DAMAGED: bool = false;
+    const IGNORE_UNKNOWN: bool = false;
     fn known(bytes: &[u8]) -> bool;
     fn decode(bytes: &[u8]) -> Option<Self::Value>;
     fn encode(value: Self::Value, sequence: u32, bytes: &mut [u8; N]) -> bool;
@@ -165,12 +169,13 @@ impl<const N: usize> Slots<N> {
                 BlobRead::Failed => return None,
                 BlobRead::Missing => {}
                 BlobRead::Present(observed) => {
-                    slots.present = true;
                     // A reported extent beyond capacity is unknown, never a
                     // reason to slice beyond the caller-owned buffer.
                     if observed > N || !C::known(&slots.bytes[i][..observed]) {
+                        if C::IGNORE_UNKNOWN { continue; }
                         return None;
                     }
+                    slots.present = true;
                     slots.valid[i] = C::decode(&slots.bytes[i][..observed]).is_some();
                     slots.invalid |= !slots.valid[i];
                 }
@@ -237,19 +242,19 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
             slots
         };
         if !ALLOW_TORN && slots.invalid {
-            return Load::Failed;
+            return Load::Corrupt;
         }
         match slots.choose() {
             Choice::Ambiguous => Load::Ambiguous,
             Choice::Empty => {
                 if slots.present {
-                    Load::Failed
+                    Load::Corrupt
                 } else {
                     Load::Empty
                 }
             }
             Choice::Slot(index) => {
-                C::decode(&slots.bytes[index]).map_or(Load::Failed, Load::Loaded)
+                C::decode(&slots.bytes[index]).map_or(Load::Corrupt, Load::Loaded)
             }
         }
     }
@@ -272,7 +277,7 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
             slots
         };
         if !ALLOW_TORN && slots.invalid {
-            return Load::Failed;
+            return Load::Corrupt;
         }
         let newest = slots.choose();
         if newest == Choice::Ambiguous {
@@ -299,7 +304,7 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
                 if newest != Choice::Empty || !slots.present {
                     Load::Empty
                 } else {
-                    Load::Failed
+                    Load::Corrupt
                 }
             },
             Load::Loaded,
@@ -397,40 +402,58 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
     }
 }
 
-// Only the actual schemas are public. There is no arbitrary magic/max pair
-// that could accidentally serialize a known header into an unknown namespace.
+fn scalar_known(bytes: &[u8], magic: u32) -> bool {
+    bytes.len() == 20 && get32(bytes, 0) == magic && get32(bytes, 4) == 1
+}
+
+// Keep one copy of the scalar record validation in the firmware image.
+#[inline(never)]
+fn scalar_decode(bytes: &[u8], magic: u32, max: u32) -> Option<u32> {
+    if !scalar_known(bytes, magic) || get32(bytes, 16) != fnv1a(&bytes[..16]) {
+        return None;
+    }
+    let value = get32(bytes, 12);
+    (value <= max).then_some(value)
+}
+
+#[inline(never)]
+fn scalar_encode(bytes: &mut [u8; 20], magic: u32, max: u32, value: u32, sequence: u32) -> bool {
+    if value > max {
+        return false;
+    }
+    put32(bytes, 0, magic);
+    put32(bytes, 4, 1);
+    put32(bytes, 8, sequence);
+    put32(bytes, 12, value);
+    let checksum = fnv1a(&bytes[..16]);
+    put32(bytes, 16, checksum);
+    true
+}
+
+// Only the actual schemas are public. Callers cannot pair a known magic and
+// value range with a different namespace.
 macro_rules! scalar_codec {
-    ($name:ident, $namespace:literal, $magic:literal, $max:literal) => {
+    ($name:ident, $namespace:literal, $magic:literal, $max:literal $(, $policy:ident)*) => {
         pub struct $name;
         impl Codec<20> for $name {
             type Value = u32;
             const NAMESPACE: &'static str = $namespace;
+            $(const $policy: bool = true;)*
             fn known(bytes: &[u8]) -> bool {
-                bytes.len() == 20 && get32(bytes, 0) == $magic && get32(bytes, 4) == 1
+                scalar_known(bytes, $magic)
             }
             fn decode(bytes: &[u8]) -> Option<u32> {
-                if !Self::known(bytes) || get32(bytes, 16) != fnv1a(&bytes[..16]) {
-                    return None;
-                }
-                let value = get32(bytes, 12);
-                (value <= $max).then_some(value)
+                scalar_decode(bytes, $magic, $max)
             }
             fn encode(value: u32, sequence: u32, bytes: &mut [u8; 20]) -> bool {
-                if value > $max {
-                    return false;
-                }
-                bytes.fill(0);
-                put32(bytes, 0, $magic);
-                put32(bytes, 4, 1);
-                put32(bytes, 8, sequence);
-                put32(bytes, 12, value);
-                let checksum = fnv1a(&bytes[..16]);
-                put32(bytes, 16, checksum);
-                true
+                scalar_encode(bytes, $magic, $max, value, sequence)
             }
         }
     };
 }
+// A downgrade can use Lexend and save other choices even with a future font
+// record. An explicit font change may supersede that unrecognised record.
+scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1, REPLACE_DAMAGED, IGNORE_UNKNOWN);
 scalar_codec!(ClockFormatCodec, "newt_clock", 0x4354_574e, 1);
 scalar_codec!(TimeZoneCodec, "newt_zone", 0x5a54_574e, 14);
 scalar_codec!(SleepScreenCodec, "newt_sleep", 0x5054_574e, 7);

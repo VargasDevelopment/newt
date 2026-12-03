@@ -4,8 +4,8 @@
 //! NVS is the fixed device-settings authority; State is consulted only for
 //! the first orientation choice. A failed save never publishes its draft.
 use crate::nvs::{self, NvsBlobBackend};
-use newt_core::durable::{Backend, BlobRead, DurableWrite, StorageOpen};
-use newt_core::preferences::{BYTES, Orientation, Preferences, ViewSettings};
+use newt_core::durable::{Backend, BlobRead, Commit, DurableWrite, Load, ReadingFontCodec, RecordStore, StorageOpen};
+use newt_core::preferences::{BYTES, Orientation, Preferences, ReadingFont, ViewSettings};
 use newt_core::preferences_store::{NAMESPACE, PreferencesStore, StoreError};
 use newt_core::reading_stats_store::StatsBackend;
 
@@ -43,6 +43,15 @@ pub struct ReaderPreferences {
     writable: bool,
     orientation_pending: bool,
     unavailable: bool,
+    font_state: FontState,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum FontState {
+    #[default]
+    Confirmed,
+    UnreadableAtBoot,
+    UnconfirmedSave,
 }
 
 impl ReaderPreferences {
@@ -51,7 +60,7 @@ impl ReaderPreferences {
     pub fn restore<N: nvs::Native>(&mut self, native: &mut N) -> Option<StoreError> {
         *self = Self::default();
         let mut backend = PreferencesBackend::new(native);
-        match PreferencesStore::new(&mut backend).load() {
+        let loaded = match PreferencesStore::new(&mut backend).load() {
             Ok(value) => {
                 self.value = value;
                 self.writable = true;
@@ -66,6 +75,20 @@ impl ReaderPreferences {
                 self.unavailable = true;
                 Some(error)
             }
+        };
+        self.restore_font(native);
+        loaded
+    }
+
+    #[inline(never)]
+    fn restore_font<N: nvs::Native>(&mut self, native: &mut N) {
+        let mut backend = NvsBlobBackend::new(native);
+        match RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).load() {
+            Load::Loaded(value) => {
+                self.value.settings.font = ReadingFont::from_byte(value as u8).unwrap_or_default();
+            }
+            Load::Empty | Load::Corrupt => {}
+            Load::Failed | Load::Ambiguous => self.font_state = FontState::UnreadableAtBoot,
         }
     }
 
@@ -119,15 +142,22 @@ impl ReaderPreferences {
         saved
     }
 
-    /// Store::save updates the candidate only after verified publication.
-    /// False is unconfirmed, never a statement that durable bytes stayed old.
+    /// All NWTP writes verify the font here before touching the view record.
+    /// A later NWTP failure leaves the draft unconfirmed.
     pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {
-        if !self.writable {
+        let font_changed = settings.font != self.value.settings.font;
+        // The fallback face draws the page but cannot authorize a write.
+        if self.font_state == FontState::UnreadableAtBoot && !font_changed {
+            self.unavailable = true;
+            return false;
+        }
+        let verify_font = self.font_state != FontState::Confirmed || font_changed;
+        if !self.writable || (verify_font && !self.save_font(native, settings.font)) {
             self.unavailable = true;
             return false;
         }
         let mut proposed = Preferences {
-            settings,
+            settings: ViewSettings { font: ReadingFont::Lexend, ..settings },
             ..self.value
         };
         let mut backend = PreferencesBackend::new(native);
@@ -138,9 +168,22 @@ impl ReaderPreferences {
             self.unavailable = true;
             return false;
         }
+        proposed.settings.font = settings.font;
         self.value = proposed;
+        self.font_state = FontState::Confirmed;
         self.unavailable = false;
         true
+    }
+
+    #[inline(never)]
+    fn save_font<N: nvs::Native>(&mut self, native: &mut N, font: ReadingFont) -> bool {
+        // Keep uncertainty until both records are verified. A later NWTP
+        // failure can still leave this write.
+        if self.font_state != FontState::UnreadableAtBoot {
+            self.font_state = FontState::UnconfirmedSave;
+        }
+        let mut backend = NvsBlobBackend::new(native);
+        RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).save(font as u32) == Commit::Saved
     }
 }
 

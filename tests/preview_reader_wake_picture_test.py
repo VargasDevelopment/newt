@@ -133,8 +133,8 @@ BITMAP_CHANGE = ('reader-atlas/native/22px.bin',
                  bytes.fromhex('81fffffb480ff805e79f3e6cd100010c'),
                  bytes.fromhex('817ffffb480ff805e79f3e6cd100010c'))
 ZERO_ATLAS_DIGEST = ('reader-atlas/src/lib.rs',
-                     'digest: decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes()),',
-                     'digest: [0; 32],')
+                     '= decode_digest(env!("NEWT_READER_ATLAS_SHA256").as_bytes());',
+                     '= [0; 32];')
 
 
 def switch_atlas(base, changed):
@@ -332,15 +332,20 @@ def main():
         print(f'PASS: {total} wake and cold-start flows run the firmware (controls not in this tier)')
         return
     check_controls(CASES)
-    # Remove each font field from equality in a generated dependency copy.
-    # Every other binding component stays the same across the two boots.
-    for case, kept in [(font_selection_change, 'digest'), (font_data_change, 'selection')]:
+    # Remove each font component from the picture binding comparison.
+    for case, settings, digest in [
+        (font_selection_change, 'ViewSettings { font: other.settings.font, ..self.settings }', 'self.font_digest == other.font_digest'),
+        (font_data_change, 'self.settings', 'true'),
+    ]:
         missing_field = rust_preview.control([], optimize=False, dependencies=[
             ('core/src/resume_picture.rs',
-             '#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]\npub struct FontKey',
-             f'impl PartialEq for FontKey {{\n'
-             f'    fn eq(&self, other: &Self) -> bool {{ self.{kept} == other.{kept} }}\n'
-             f'}}\n#[derive(Clone, Copy, Debug, Default, Eq)]\npub struct FontKey')])
+             '#[derive(Clone, Debug, Default, Eq, PartialEq)]\npub struct Binding',
+             f'impl PartialEq for Binding {{\n'
+             f'    fn eq(&self, other: &Self) -> bool {{\n'
+             f'        self.book == other.book && self.anchor == other.anchor\n'
+             f'            && {settings} == other.settings && {digest}\n'
+             f'    }}\n'
+             f'}}\n#[derive(Clone, Debug, Default, Eq)]\npub struct Binding')])
         assert case(missing_field) == 'first wake did not handle the saved picture as expected'
     zero_base = rust_preview.control([], optimize=False, dependencies=[ZERO_ATLAS_DIGEST])
     zero_changed = rust_preview.control([], optimize=False, dependencies=[ZERO_ATLAS_DIGEST, ATLAS_CHANGE])

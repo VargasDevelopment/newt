@@ -93,7 +93,7 @@ pub fn load_home_progress<B: newt_core::durable::Backend>(
     match loaded {
         Load::Loaded(value) => *saved = value,
         Load::Empty => *saved = Progress::default(),
-        Load::Failed | Load::Ambiguous => {}
+        Load::Corrupt | Load::Failed | Load::Ambiguous => {}
     }
     let percent = if matches!(loaded, Load::Loaded(_)) {
         overview(saved, &mut home.chapter_title).map(|(_, percent)| percent)

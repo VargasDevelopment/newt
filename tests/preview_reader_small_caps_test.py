@@ -247,7 +247,7 @@ def check_portrait_ch2(binary: Path, *, check_golden: bool = True) -> tuple[str,
 
 def check_other_goldens(binary: Path) -> str | None:
     # Menu -> Reading settings -> Text size -> cycle 3x (Px30 -> Px34 -> Px22 -> Px24) -> Save.
-    px24_actions = (CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, CONFIRM, CONFIRM, RIGHT, RIGHT, RIGHT, CONFIRM)
+    px24_actions = (CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, CONFIRM, CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM)
     for name, actions, orientation in (
         ('portrait_ch1_px24', px24_actions, None),
         ('landscape_ch1', (), 'landscape-ccw'),

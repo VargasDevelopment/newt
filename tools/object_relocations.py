@@ -56,12 +56,22 @@ def object_metadata(path, read, cache, project_root):
     return cache[path]
 
 
+# Only generated atlas arrays may have literal words in the lent-RAM range.
+# Check original read-only section flags and overlapping relocations below.
+ATLAS_NUMBERS = re.compile(
+    r"\.rodata\._ZN17newt_reader_atlas(?:6native6NATIVE|"
+    r"7curated[0-9]+[a-z][a-z0-9_]*(?:4data[0-9]+(?:Regular|Bold|Italic|BoldItalic)"
+    r"(?:Bitmap|Glyphs|Masks|Ranks|Classes|Rows|Cols|Values)|"
+    r"6native(?:6NATIVE|[0-9]+(?:Regular|Bold|Italic|BoldItalic)(?:22|24|27|34)(?:Glyphs|Bitmap))))"
+    r"17h[0-9a-f]{16}E"
+)
+
+
 def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
     """Address-shaped words proved literal by their original object sections.
 
-    Function starts use the existing object check. Only the native atlas
-    descriptors can contain lent-RAM lookalikes. They still need a read-only
-    input section and no overlapping relocation.
+    Function starts use the existing object check. Lent-RAM lookalikes in
+    atlas arrays need a read-only input section and no overlapping relocation.
     """
     starts = {node["address"] for node in image.nodes if node["kind"] == "code"}
     paths = {(entry["name"], entry["address"]): entry["path"] for entry in image.inputs}
@@ -71,9 +81,9 @@ def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
         if node["kind"] != "data":
             continue
         section = node["name"]
-        native_atlas = re.fullmatch(r"\.rodata\._ZN17newt_reader_atlas6native6NATIVE17h[0-9a-f]{16}E", section)
+        atlas_numbers = ATLAS_NUMBERS.fullmatch(section)
         for at, value in image.words(node):
-            if value not in starts and not (native_atlas and value in lent):
+            if value not in starts and not (atlas_numbers and value in lent):
                 continue
             metadata = object_metadata(path, read, objects, project_root)
             if metadata is None:

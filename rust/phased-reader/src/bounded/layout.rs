@@ -6,7 +6,7 @@ use newt_core::{chapter_layout::{engine::Engine, session::{ChapterSession, Layou
         types::{Images, LineBreak, Params, Sink, SplitBackend, Storage}},
     css::CssStylesheetBuilder,
     xml_input::EntityFilter, xml_session::{self, ParserBackend, XmlStream},
-    member_check::Checked, zip_container::Status, zip_window::source::BookSource};
+    member_check::Checked, preferences::ReadingFont, zip_container::Status, zip_window::source::BookSource};
 use newt_reader_atlas::ReaderAtlas;
 
 /// Every field is a loan of the existing layout/parse banks or the real
@@ -24,8 +24,8 @@ pub struct Chapter<'a, 'entry, B: ParserBackend + ?Sized> {
     pub filter: &'a mut EntityFilter,
 }
 impl<B: ParserBackend + ?Sized> Chapter<'_, '_, B> {
-    pub fn run(mut self, sink: &mut dyn Sink) -> Result<LaidOut, Status> {
-        let mut font = ReaderAtlas;
+    pub fn run(mut self, font: ReadingFont, sink: &mut dyn Sink) -> Result<LaidOut, Status> {
+        let mut font = ReaderAtlas::new(font);
         let mut backend = SplitBackend { font: &mut font, sink };
         let mut engine = Engine::new(self.params, crate::resources::storage(&mut self.storage),
             &mut backend, self.breaker, self.images, None, self.chapter_css)

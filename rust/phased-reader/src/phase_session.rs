@@ -399,13 +399,10 @@ fn prepare_cached(
         return reader.failed(status);
     }
     reader.proofs.plan = false;
-    let mut metrics = ReaderAtlas;
     let mut sink = match SelectingSink::new(
         page.index,
         Target::Page,
-        reader.page_layout.landscape,
-        &mut metrics,
-        &ReaderAtlas,
+        reader.page_layout,
         Output::Plan(reader.plan.as_deref_mut().unwrap()),
         None,
     ) {

@@ -1,0 +1,190 @@
+{
+  "generator": "tools/import-reader-font.py",
+  "profile": "assets/fonts/profiles/newt-reading-serif.json",
+  "profile_sha256": "1916fd9b2a491119fc5134b093fda18c287a22451e3b9da8852228067542bfe7",
+  "sources": {
+    "Regular": {
+      "file": "Libron-Regular.ttf",
+      "sha256": "f7924d25b01d3ef2aac6fc961048272d0ee4ce81bc18be0f6310594e5ef3a6a8"
+    },
+    "Bold": {
+      "file": "Libron-Bold.ttf",
+      "sha256": "da9348facda55d5c584b37fd24659dda3aa2ca0c6fc0c2a9316faa8babace29e"
+    },
+    "Italic": {
+      "file": "Libron-Italic.ttf",
+      "sha256": "b017b66c5764aaa8abbcae83f0f27b6e7b72e6a416592cc70cbdc64fabd5f0e2"
+    },
+    "BoldItalic": {
+      "file": "Libron-BoldItalic.ttf",
+      "sha256": "d64fd727f7e003e8d787385ebbd76c2986ac6d60c82715b73f59a871188d2ad2"
+    }
+  },
+  "fallback": {
+    "atlas": "rust/reader-atlas/src/data.rs",
+    "identity_sha256": "172e5ccaf56b6c276037e5bf96f69c485ee3288f14aef2b29dd07082b781bad2",
+    "native_rs_sha256": "558de8e7a87ae9f08ff1e21d96a97d8aaceddcec3acda09158cee7e572c98214"
+  },
+  "coverage": {
+    "Regular": {
+      "codepoints": 2041,
+      "from_font": 685,
+      "from_fallback": 1356,
+      "latin_core_from_fallback": [
+        "U+0132",
+        "U+0133",
+        "U+0149",
+        "U+2012",
+        "U+2015"
+      ]
+    },
+    "Bold": {
+      "codepoints": 2041,
+      "from_font": 685,
+      "from_fallback": 1356,
+      "latin_core_from_fallback": [
+        "U+0132",
+        "U+0133",
+        "U+0149",
+        "U+2012",
+        "U+2015"
+      ]
+    },
+    "Italic": {
+      "codepoints": 2041,
+      "from_font": 685,
+      "from_fallback": 1356,
+      "latin_core_from_fallback": [
+        "U+0132",
+        "U+0133",
+        "U+0149",
+        "U+2012",
+        "U+2015"
+      ]
+    },
+    "BoldItalic": {
+      "codepoints": 2041,
+      "from_font": 685,
+      "from_fallback": 1356,
+      "latin_core_from_fallback": [
+        "U+0132",
+        "U+0133",
+        "U+0149",
+        "U+2012",
+        "U+2015"
+      ]
+    }
+  },
+  "font_sha256": "0a771e8dd8c6eec7244ff1f60bca0041c1b19e4d7b1283262ddb6f62c3b5b7bf",
+  "identity": "0x0a771e8d",
+  "outputs": {
+    "Bold22Bitmap.bin": {
+      "bytes": 5705,
+      "sha256": "0fe75af1e1c9e8a017a2c901e7257197dd611f42e037e974d7acd311599cafeb"
+    },
+    "Bold24Bitmap.bin": {
+      "bytes": 6638,
+      "sha256": "2a8cc1413e23a96d92a34e9682a267de489a44d51c90f273dab096581769872b"
+    },
+    "Bold27Bitmap.bin": {
+      "bytes": 8248,
+      "sha256": "5e57ef612fc573abcf48372db112e6dd68f60c7e1372583232380a86f3bef215"
+    },
+    "Bold34Bitmap.bin": {
+      "bytes": 12805,
+      "sha256": "8d74f716251351c9f9b8c34dc9d79f8a9be081ea45ff5b8df3c07e937ad49bbe"
+    },
+    "BoldBitmap.bin": {
+      "bytes": 20404,
+      "sha256": "4831ca678e571f985c483b4edaf2cc25aa361971b42a3c08e0c7e5374f8ca1af"
+    },
+    "BoldCols.bin": {
+      "bytes": 8824,
+      "sha256": "fbed23c1ed1875d9d6fe09e2e3ea2d3f90102252f16ebadaeb61a75556f1f8d6"
+    },
+    "BoldItalic22Bitmap.bin": {
+      "bytes": 6274,
+      "sha256": "304ee5ce69bfe9e9ed72ffc459adc244f7f386d42dce666f346cbd4286992ab6"
+    },
+    "BoldItalic24Bitmap.bin": {
+      "bytes": 7357,
+      "sha256": "ec96bb04bb9f39764fa741f5951caf193479baa5ec932ecbb4b04b2b6fca2dc3"
+    },
+    "BoldItalic27Bitmap.bin": {
+      "bytes": 9157,
+      "sha256": "ea8a2dec091972a757a92d16faadd3b82b2e45dd0008912b527a50a64c82d0a8"
+    },
+    "BoldItalic34Bitmap.bin": {
+      "bytes": 14355,
+      "sha256": "85a83c1def62b4584177ab7b7ea19c3d0b68d6c85d88cd2ef5924fab78043cbe"
+    },
+    "BoldItalicBitmap.bin": {
+      "bytes": 22524,
+      "sha256": "df26cb9216f46b6b2e0b7af6035b0aa64a7fa0e7aa5df71966fdf671eac8f5fc"
+    },
+    "BoldItalicCols.bin": {
+      "bytes": 12526,
+      "sha256": "7b062a3362b2daed5fc38b65c08750055b285da7ec1715fbe5758430631f1064"
+    },
+    "Italic22Bitmap.bin": {
+      "bytes": 5864,
+      "sha256": "a5543631d5fa38736781f7d361f05da60bcb2f6772e934a4d0726cd0a30529a7"
+    },
+    "Italic24Bitmap.bin": {
+      "bytes": 6822,
+      "sha256": "16e06ad1b4d5521477f42aafc439d39bb1e6116d7cea94fa313f00b50bb8e791"
+    },
+    "Italic27Bitmap.bin": {
+      "bytes": 8380,
+      "sha256": "9a21c20e1aed9691920e5133693bd08c5a51ba74213c121948b1592b0b3cc1bc"
+    },
+    "Italic34Bitmap.bin": {
+      "bytes": 12909,
+      "sha256": "06d695f93dcd1929235ede81b56f55ae03d4df58943116974061d890695ba505"
+    },
+    "ItalicBitmap.bin": {
+      "bytes": 21133,
+      "sha256": "1554b75c27f0eb5143900cf11138511695b82044fee65f4201ede819117f0f70"
+    },
+    "ItalicCols.bin": {
+      "bytes": 10255,
+      "sha256": "f8204cab3d5660c75a359855d084362f2b868fb85471930c548700d6bfaa086b"
+    },
+    "Regular22Bitmap.bin": {
+      "bytes": 5354,
+      "sha256": "99806424a5fcdba8d9877e2dc2051207fd40435749bf29a4adae90ed45857099"
+    },
+    "Regular24Bitmap.bin": {
+      "bytes": 6186,
+      "sha256": "5bac9477815ad837c1f655f32c6b9834de6c3d38178bae80b708b760e850a348"
+    },
+    "Regular27Bitmap.bin": {
+      "bytes": 7653,
+      "sha256": "851d60b24115c798e6af63d18b93023b854679630799c75a4b351e4f812f56b9"
+    },
+    "Regular34Bitmap.bin": {
+      "bytes": 11517,
+      "sha256": "27368ac07003c5a9d577e63d12f209d356a090a076e3003891089859ea898aaf"
+    },
+    "RegularBitmap.bin": {
+      "bytes": 18816,
+      "sha256": "d80257c3d997047d115ae450fc845416a744055da47b2174aad178bce30d5608"
+    },
+    "RegularCols.bin": {
+      "bytes": 7965,
+      "sha256": "d0ef8681e74f9e70924c827c44f41cadab304a3cd2c2eb533ddc384b134ab435"
+    },
+    "data.rs": {
+      "bytes": 287020,
+      "sha256": "128721b56caf40290cb03307ed6a51f4bf8b52a3c476d561be653e0a04e095dd"
+    },
+    "font.rs": {
+      "bytes": 1563,
+      "sha256": "31e6dceea2d9e5e7ce1f602526d435af38d961c08a4dce93aeda8ce62d63905c"
+    },
+    "native.rs": {
+      "bytes": 113539,
+      "sha256": "31c81f57e7bdd283a1455fb810b0d742b025bb1c4f60980c568ff51ceb049d74"
+    }
+  }
+}

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Rust-only clockwise and text-size storage, outside the frozen C++ v1/v2 contract. MIT. See the repository LICENSE.
-use newt_core::preferences::{DecodeError, Orientation, PACKED_SETTINGS, Preferences, TextSize, ViewSettings};
+//! Rust-only clockwise, text-size and retained font storage, outside the frozen C++ v1/v2 contract. MIT. See the repository LICENSE.
+use newt_core::preferences::{DecodeError, Orientation, PACKED_SETTINGS, Preferences, ReadingFont, TextSize, ViewSettings};
 use newt_core::wire::{crc32, put32};
 
 fn every_setting() -> impl Iterator<Item = ViewSettings> {
     Orientation::ALL.into_iter().flat_map(|orientation| {
         [false, true].into_iter().flat_map(move |slim_progress_bar| {
             [1, 5, 10].into_iter().flat_map(move |refresh_pages| {
-                TextSize::ALL.map(|text_size| ViewSettings { orientation, slim_progress_bar, refresh_pages, text_size })
+                TextSize::ALL.into_iter().flat_map(move |text_size| {
+                    ReadingFont::ALL.map(|font| ViewSettings {
+                        orientation, slim_progress_bar, refresh_pages, text_size, font,
+                    })
+                })
             })
         })
     })
@@ -33,7 +37,9 @@ fn records_use_the_lowest_version_that_holds_them() {
         };
         assert_eq!(bytes[4..8], [version, 0, 0, 0]);
         assert_eq!(bytes[15], settings.text_size.byte());
-        assert_eq!(Preferences::decode(&bytes), Ok(stored));
+        assert_eq!(bytes[16..20], [0; 4]);
+        let legacy = ViewSettings { font: ReadingFont::Lexend, ..settings };
+        assert_eq!(Preferences::decode(&bytes).unwrap().settings, legacy);
     }
 }
 
@@ -82,6 +88,19 @@ fn clockwise_needs_version_three_or_later() {
 }
 
 #[test]
+fn a_serif_choice_keeps_the_legacy_record_byte_identical() {
+    let lexend = ViewSettings { orientation: Orientation::LandscapeCw, text_size: TextSize::Px22,
+        refresh_pages: 10, slim_progress_bar: false, font: ReadingFont::Lexend };
+    let serif = ViewSettings { font: ReadingFont::Serif, ..lexend };
+    let legacy = Preferences { sequence: 3, settings: lexend };
+    assert_eq!(Preferences { settings: serif, ..legacy }.encode(), legacy.encode());
+
+    let mut reserved = legacy.encode().unwrap();
+    reserved[16] = ReadingFont::Serif as u8;
+    assert_eq!(Preferences::decode(&sealed(reserved)), Err(DecodeError::Corrupt));
+}
+
+#[test]
 fn packed_words_round_trip_and_reject_a_half_turn_without_landscape() {
     for settings in every_setting() {
         let word = settings.packed();
@@ -95,6 +114,7 @@ fn packed_words_round_trip_and_reject_a_half_turn_without_landscape() {
     assert_eq!(ViewSettings::unpacked(portrait & !0xff00), None, "refresh 0");
     assert_eq!(ViewSettings::unpacked(portrait & !0xff00 | 2 << 8), None, "refresh 2");
     assert_eq!(ViewSettings::unpacked(portrait | 23 << 16), None, "unknown size");
-    // The default size adds no bits, so older builds keep reading the word.
+    assert_eq!(ViewSettings::unpacked(portrait | 2 << 24), None, "unknown font");
+    // The default size and font add no bits, so older builds keep reading the word.
     assert_eq!(portrait >> 16, 0);
 }

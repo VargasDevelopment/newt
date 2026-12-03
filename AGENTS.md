@@ -124,8 +124,8 @@ entry in that test.
    cloud service.
 4. **Saved choices survive power loss.** A setting the reader chose must come
    back after a cold boot with all RAM lost.
-   - Its authority is its durable record: the SD record, or for the four
-     device-settings records in NVS (`newt_prefs`, `newt_pause`, `newt_apps`
+   - Its authority is its durable record: the SD record, or for the device
+     settings in NVS (`newt_prefs`, `newt_font`, `newt_pause`, `newt_apps`
      and the built-in sample's `newt_reader`), their A/B NVS record. RTC
      memory may only be a checked warm copy.
    - Commit and read back a choice before showing it as saved. Keep the old

@@ -32,15 +32,13 @@ def buttons(cw=False):
     return (LEFT, BACK, CONFIRM, RIGHT) if cw else (CONFIRM, RIGHT, LEFT, BACK)
 
 
-def settings_keys(*, cw=False, orient_presses=0, size_presses=0):
-    """From a reading page, open Reading settings, cycle Orientation/TextSize, Save."""
+def settings_keys(*, cw=False, orient_presses=0, size_presses=0,
+                  font_presses=0, slim_presses=0, refresh_presses=0):
+    """Open Reading settings from a page, cycle the indicated choices, then Save."""
     act, nxt, _, _ = buttons(cw)
-    keys = [act, nxt, nxt, act]  # Menu -> Reading settings (row 0 = Orientation)
-    keys += [act] * orient_presses
-    if size_presses:
-        keys += [nxt] + [act] * size_presses + [nxt, nxt, nxt, act]
-    else:
-        keys += [nxt, nxt, nxt, nxt, act]
+    keys = [act, nxt, nxt, act] + [act] * orient_presses
+    for presses in (size_presses, font_presses, slim_presses, refresh_presses, 1):
+        keys += [nxt] + [act] * presses
     return tuple(keys)
 
 

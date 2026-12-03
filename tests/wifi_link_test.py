@@ -552,18 +552,20 @@ class ObjectMetadata(unittest.TestCase):
             link.chance_words(image, lambda _: "File: libapp.a(other.o)\n", ROOT)
 
     def test_lent_address_literal_requires_read_only_section_and_no_relocation(self):
-        name = ".rodata._ZN17newt_reader_atlas6native6NATIVE17hc3b6e16c49279703E"
-        image = SimpleNamespace(nodes=[dict(kind="data", name=name, address=0x1000)],
-                                inputs=[dict(name=name, address=0x1000, path=".build/libapp.a(app.o)")],
-                                words=lambda _: [(0x1004, 0x3fc91a00)])
-        header = "File: libapp.a(app.o)\n"
-        section = f"  [ 1] {name} PROGBITS 00000000 000040 000020 00 A 0 0 4\n"
-        relocated = f"Relocation section '.rela{name}' at offset 0x0:\n00000004 00000a01 R_RISCV_32 x + 0\n"
-        lent = range(0x3fc8ee78, 0x3fc94678)
-        self.assertEqual(link.chance_words(image, lambda _: header + section, ROOT, lent=lent), {0x1004})
-        for unverifiable in ("", section.replace(" A ", " WA "), section + relocated,
-                             section + relocated.replace("00000004", "00000003")):
-            self.assertEqual(link.chance_words(image, lambda _: header + unverifiable, ROOT, lent=lent), set())
+        for symbol in ("6native6NATIVE", "7curated18newt_reading_serif4data16BoldItalicGlyphs",
+                       "7curated18newt_reading_serif6native18BoldItalic34Bitmap"):
+            name = f".rodata._ZN17newt_reader_atlas{symbol}17hc3b6e16c49279703E"
+            image = SimpleNamespace(nodes=[dict(kind="data", name=name, address=0x1000)],
+                                    inputs=[dict(name=name, address=0x1000, path=".build/libapp.a(app.o)")],
+                                    words=lambda _: [(0x1004, 0x3fc91a00)])
+            header = "File: libapp.a(app.o)\n"
+            section = f"  [ 1] {name} PROGBITS 00000000 000040 000020 00 A 0 0 4\n"
+            relocated = f"Relocation section '.rela{name}' at offset 0x0:\n00000004 00000a01 R_RISCV_32 x + 0\n"
+            lent = range(0x3fc8ee78, 0x3fc94678)
+            self.assertEqual(link.chance_words(image, lambda _: header + section, ROOT, lent=lent), {0x1004})
+            for unverifiable in ("", section.replace(" A ", " WA "), section + relocated,
+                                 section + relocated.replace("00000004", "00000003")):
+                self.assertEqual(link.chance_words(image, lambda _: header + unverifiable, ROOT, lent=lent), set())
         other = ".rodata.other_descriptors"
         image.nodes[0]["name"] = image.inputs[0]["name"] = other
         self.assertEqual(link.chance_words(image, lambda _: header + section.replace(name, other), ROOT, lent=lent), set())

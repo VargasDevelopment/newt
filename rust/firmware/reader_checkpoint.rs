@@ -9,7 +9,7 @@ use newt_core::{
     progress::Progress,
     progress_store::PeerLocators,
     selected_book::SelectedBookStore,
-    sleep_intent::{SleepResumeIntent, SleepResumeStore, progress_checkpoint},
+    sleep_intent::{SleepResumeIntent, SleepResumeStore},
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -228,14 +228,6 @@ impl ReaderCheckpoint {
             Load::Loaded(selected) if selected.digest == *digest)
     }
 
-    fn reading_intent(saved: &Progress, settings: ViewSettings, anchor: bool) -> SleepResumeIntent {
-        SleepResumeIntent {
-            book: saved.book,
-            checkpoint: progress_checkpoint(saved),
-            settings: settings.packed() | 4 | if anchor { 8 } else { 0 },
-        }
-    }
-
     pub(crate) fn store_destination<B: Backend>(store: &mut B, intent: SleepResumeIntent) -> bool {
         SleepResumeStore::new(store).save(intent) == Commit::Saved
             || (store.readback_durable()
@@ -264,7 +256,7 @@ impl ReaderCheckpoint {
             {
                 return self.result;
             }
-            Self::reading_intent(&saved, settings, anchor)
+            SleepResumeIntent::reading(&saved, settings.packed(), anchor)
         } else {
             SleepResumeIntent::default()
         };
@@ -441,7 +433,7 @@ impl ReaderCheckpoint {
         self.reset_attempted(proposed.book, proposed.sequence);
         result.progress = Outcome::Verified;
         if commit_reading {
-            let intent = Self::reading_intent(&proposed, settings, false);
+            let intent = SleepResumeIntent::reading(&proposed, settings.packed(), false);
             let confirmed = Self::store_destination(store, intent);
             result.destination = if confirmed {
                 Outcome::Verified

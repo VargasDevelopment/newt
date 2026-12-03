@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 3667600,
+      "flash_bytes": 4033104,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "901f2c36da5d67c9e15bf89c0efd27444b3cafc6",
-      "before": 3667200,
-      "after": 3667600,
-      "reason": "A moved reading place now saves about 5 s after turning stops instead of at the 30 s idle checkpoint, with a 30 s back-off after a refused save. Sleep also writes Home's chapter and progress metadata, and the storage port checks its route's authority before every native card call. The clean regional DEV USB build in CI uses 3,667,600 B of flash, 400 B above the ceiling. RAM is unchanged at 124,096 B; the resource ratchet reported only flash.",
-      "reviewer": "Lead resource ruling (2026-12-03), PR #293"
+      "source_revision": "055ce53bb9adb0fc0c8b2e5c876c446525c27499",
+      "before": 3667600,
+      "after": 4033104,
+      "reason": "The app image grows from 3,667,168 B at b9554891 to 4,033,104 B (+365,936 B). The round-two increase was 365,824 B: 361,856 B for the NewtReadingSerif data, 2,592 B for font selection and cache keys, and 1,376 B for the separate A/B font record and Font row after the scalar codec and label trim. Damaged record recovery and uncertain saves added 112 B in round three. Requiring a font retry and skipping unrecognised font formats saved 64 B in round four. Sharing the verified save path saved another 16 B. Distinguishing corrupt records from read failures adds 80 B. Sparse glyph overrides and shared bitmap bands reduced the font data from 931,680 B. Both builds measured 124,096 B resident RAM, 22,528 B lent Wi-Fi RAM, and 300 B RTC. The selected stack frames fit within their existing ceilings. This was re-measured on top of #293.",
+      "reviewer": "Owner approved option A and the prior flash budget. The additional 1,488 B awaits owner review."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

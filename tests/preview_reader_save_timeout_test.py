@@ -24,8 +24,8 @@ from preview_driver import WAIT_MINUTE
 # From a page: the menu, then Reading settings on its Orientation row.
 TO_SETTINGS = (CONFIRM, RIGHT, RIGHT, CONFIRM)
 # From that row: change text size or orientation, then Save.
-CHANGES = {'text size': (RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, CONFIRM),
-           'orientation': (CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM)}
+CHANGES = {'text size': (RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM),
+           'orientation': (CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM)}
 
 
 class Saves:
@@ -188,7 +188,7 @@ def closed_sample_stays_in_reader(binary):
         assert page['reader_open'] == '1' and page['actual_character'] != '0', page
         want = [page['actual_spine'], page['actual_character']]
         closed = turned + (WAIT_MINUTE, RIGHT)
-        keys = closed + (CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, CONFIRM)
+        keys = closed + (CONFIRM, CONFIRM, DOWN, DOWN, DOWN, DOWN, DOWN, CONFIRM)
         faults = {'store.refuse': 'nvs-set:newt_reader', 'xml.fail.after': str(len(closed)),
                   'xml.slow.after': str(len(keys))}
         before = diag_of(play(closed, faults))

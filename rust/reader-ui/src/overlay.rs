@@ -1,7 +1,7 @@
 use crate::*;
 use core::fmt::Write;
 use newt_core::progress::Progress;
-use newt_core::settings_contract::{FULL_REFRESH, Lookup, ORIENTATION, SLIM_PROGRESS_BAR, TEXT_SIZE, on_off};
+use newt_core::settings_contract::{FONT, FULL_REFRESH, Lookup, ORIENTATION, SLIM_PROGRESS_BAR, TEXT_SIZE, on_off};
 use newt_phased_reader::ChapterMenuView;
 /// The menu view borrows canonical navigation for this paint only.
 #[allow(clippy::too_many_arguments)]
@@ -26,12 +26,8 @@ pub fn render_reader_overlay(
     let g = newt_core::preferences::geometry(settings);
     let mut c = UiCanvas::new(Some(&mut *frame), g.width.into(), g.height.into());
     let mut sample = None;
-    let OverlayGeometry {
-        x,
-        y,
-        width: w,
-        height: h,
-    } = overlay_geometry(settings);
+    let OverlayGeometry { x, y, width: w, height } = overlay_geometry(settings);
+    let h = height + if ui.panel == ReaderPanel::Settings { 43 } else { 0 };
     c.clip(x, y, w, h);
     c.panel(x, y, w, h);
     let heading: &[u8] = match ui.panel {
@@ -176,6 +172,7 @@ pub fn render_reader_overlay(
                 let setting = match row {
                     SettingsRow::Orientation => Some((ORIENTATION.name, draft.orientation.label())),
                     SettingsRow::TextSize => Some((TEXT_SIZE.name, draft.text_size.label())),
+                    SettingsRow::Font => Some((FONT.name, FONT_LABELS[draft.font as usize])),
                     SettingsRow::SlimProgressBar => {
                         Some((SLIM_PROGRESS_BAR.name, on_off(draft.slim_progress_bar)))
                     }
@@ -190,7 +187,7 @@ pub fn render_reader_overlay(
                 };
                 let top = row_y + i as i32 * 43;
                 c.focus(x + 18, top, w - 40, Some(label), row == focus);
-                if row == SettingsRow::TextSize {
+                if row == SettingsRow::Font {
                     // Right-aligned in the row, on a baseline above the focus underline.
                     sample = Some((x + w - 30, top + 30));
                 }
@@ -212,7 +209,7 @@ pub fn render_reader_overlay(
     text(&mut c, x + 22, y + h - 32, hint, 17, false, w - 44);
     drop(c);
     if let Some((right, baseline)) = sample {
-        draw_size_sample(frame, settings, right, baseline, ui.draft.text_size);
+        draw_font_sample(frame, settings.orientation.is_landscape(), right, baseline, ui.draft);
     }
 }
 
@@ -220,6 +217,7 @@ const CHOOSE_HINT: &[u8] = b"Prev/Next: choose / Select / Back";
 
 /// Full refresh's labels. Its value is a page count, not a typed choice.
 const REFRESH: Lookup<3> = FULL_REFRESH.labels();
+const FONT_LABELS: [&str; newt_core::preferences::ReadingFont::ALL.len()] = FONT.labels().by_stored();
 
 /// `first`, `between` and `second` end to end in `out`, cut to fit. Every
 /// formatted line on this panel comes through here, so the formatting code
@@ -240,17 +238,17 @@ fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
         (true, _, SettingsRow::Orientation) => {
             joined(out, ui.draft.orientation.pages_line(), " ", "Home stays in portrait.")
         }
-        (true, _, SettingsRow::TextSize) => b"Book text only. Pages reflow when saved.",
+        (true, _, SettingsRow::TextSize | SettingsRow::Font) => b"Book text only. Pages reflow when saved.",
         _ => CHOOSE_HINT,
     }
 }
 
-/// "Aa" in the reading font at the draft size, right-aligned at `right`, so
+/// "Aa" in the draft reading font and size, right-aligned at `right`, so
 /// the row previews the choice. Placed right to left: "a" ends at `right`.
-fn draw_size_sample(frame: &mut Frame, settings: ViewSettings, right: i32, baseline: i32, size: TextSize) {
+fn draw_font_sample(frame: &mut Frame, landscape: bool, right: i32, baseline: i32, draft: ViewSettings) {
     use newt_core::page_renderer::Font;
-    let mut atlas = newt_reader_atlas::ReaderAtlas;
-    let (px, geometry) = (size.px(), newt_reader_atlas::Geometry::reader(settings.orientation.is_landscape()));
+    let mut atlas = newt_reader_atlas::ReaderAtlas::new(draft.font);
+    let (px, geometry) = (draft.text_size.px(), newt_reader_atlas::Geometry::reader(landscape));
     let (upper, lower) = (u32::from(b'A'), u32::from(b'a'));
     let lower_at = right - i32::from(atlas.advance(lower, px, 0));
     let upper_at = lower_at - i32::from(atlas.advance(upper, px, 0) + atlas.kerning(upper, lower, px, 0));

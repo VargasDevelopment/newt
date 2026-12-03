@@ -50,14 +50,15 @@ pub enum ReaderFinishRow {
 pub enum SettingsRow {
     Orientation,
     TextSize,
+    Font,
     SlimProgressBar,
     Refresh,
     Save,
     Cancel,
 }
 impl SettingsRow {
-    pub const ALL: [Self; 6] =
-        [Self::Orientation, Self::TextSize, Self::SlimProgressBar, Self::Refresh, Self::Save, Self::Cancel];
+    pub const ALL: [Self; 7] =
+        [Self::Orientation, Self::TextSize, Self::Font, Self::SlimProgressBar, Self::Refresh, Self::Save, Self::Cancel];
     /// Out-of-range selections land on Cancel, the safe row.
     pub fn at(selected: u32) -> Self {
         Self::ALL.get(selected as usize).copied().unwrap_or(Self::Cancel)
@@ -280,6 +281,13 @@ pub fn dispatch_reader_ui(
                     TextSize::Px30 => TextSize::Px34,
                     TextSize::Px34 => TextSize::Px22,
                 }
+            }
+            SettingsRow::Font => {
+                use newt_core::preferences::ReadingFont;
+                ui.draft.font = match ui.draft.font {
+                    ReadingFont::Lexend => ReadingFont::Serif,
+                    ReadingFont::Serif => ReadingFont::Lexend,
+                };
             }
             SettingsRow::SlimProgressBar => ui.draft.slim_progress_bar = !ui.draft.slim_progress_bar,
             SettingsRow::Refresh => {

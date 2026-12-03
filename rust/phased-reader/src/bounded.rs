@@ -168,7 +168,7 @@ impl Reader {
         if !navigation.bind(book, spine) { return Status::OutOfMemory; }
         navigation.begin_anchors();
         let mut sink = sink::Selecting::new(target, mode,
-            self.settings.orientation.is_landscape(), frame, navigation);
+            self.settings.page_layout(), frame, navigation);
         let result = chapters.layout(book, spine, self.settings, &mut sink);
         let (found, page, character) = (sink.found, sink.selected_page, sink.selected_char);
         drop(sink);

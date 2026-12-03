@@ -344,11 +344,9 @@ fn index_loan_uses_original_plan_and_restores_no_metadata(breaker: &mut dyn Line
     storage.with_loan(&mut loan, |phase| {
         phase.defer(0)?;
         phase.layout(&mut parser, breaker, |slot, lr, _| {
-            let mut metrics = ReaderAtlas;
-            let atlas = ReaderAtlas;
-            let mut sink = SelectingSink::new(0, Target::Page, true, &mut metrics,
-                &atlas, Output::Plan(&mut plan), None).unwrap();
-            let mut font = ReaderAtlas;
+            let mut sink = SelectingSink::new(0, Target::Page, PageLayout::LANDSCAPE,
+                Output::Plan(&mut plan), None).unwrap();
+            let mut font = ReaderAtlas::new(PageLayout::LANDSCAPE.font);
             let mut backend = SplitBackend { font: &mut font, sink: &mut sink };
             let mut images = lr.images.for_chapter(b"chapter.xhtml");
             let mut engine = Engine::new(reader_parameters(PageLayout::LANDSCAPE, Some(slot), BookLanguage::default()),

@@ -67,11 +67,11 @@ V080_NAMES = {
 }
 
 # From a reading page: the menu, then Reading settings. Rows: Orientation,
-# Text size, Slim bar, Refresh, Save, Cancel.
+# Text size, Font, Slim bar, Refresh, Save, Cancel.
 SETTINGS = (CONFIRM, RIGHT, RIGHT, CONFIRM)
-BAR_OFF = (*SETTINGS, RIGHT, RIGHT, CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, LEFT)
-NEXT_REFRESH = (*SETTINGS, RIGHT, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, RIGHT, LEFT)
-NEXT_SIZE = (*SETTINGS, RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, CONFIRM, RIGHT, LEFT)
+BAR_OFF = (*SETTINGS, RIGHT, RIGHT, RIGHT, CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, LEFT)
+NEXT_REFRESH = (*SETTINGS, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, RIGHT, LEFT)
+NEXT_SIZE = (*SETTINGS, RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, CONFIRM, RIGHT, LEFT)
 
 
 def turn(route, miss=0):
@@ -81,8 +81,8 @@ def turn(route, miss=0):
 
 HIT, MENU, LAID_OUT = turn(3), turn(0), turn(5, miss=2)
 CHAPTERS_1_AND_2 = (('build', 0, 0), ('sealed', 0, 0), ('build', 0, 1), ('sealed', 0, 0))
-# The resumed page, nine menu presses, Save's redraw, then next and back.
-SAVED_CACHED = (HIT, *[MENU] * 9, HIT, HIT, HIT)
+# The resumed page, ten menu presses, Save's redraw, then next and back.
+SAVED_CACHED = (HIT, *[MENU] * 10, HIT, HIT, HIT)
 EXPECTED = {
     'seed': (MENU, LAID_OUT, *CHAPTERS_1_AND_2, HIT, HIT),
     'home': (HIT, MENU),
@@ -90,7 +90,7 @@ EXPECTED = {
     'upgraded read': (LAID_OUT, *CHAPTERS_1_AND_2),
     'bar off': SAVED_CACHED,
     'refresh': SAVED_CACHED,
-    'text size': (HIT, *[MENU] * 9, LAID_OUT, *CHAPTERS_1_AND_2, HIT, HIT),
+    'text size': (HIT, *[MENU] * 10, LAID_OUT, *CHAPTERS_1_AND_2, HIT, HIT),
 }
 # Each Save's loaded settings after the orientation: (slim bar, refresh pages, text size byte).
 SAVED = {'bar off': (0, 5, 0), 'refresh': (0, 10, 0), 'text size': (0, 10, 34)}
@@ -286,8 +286,8 @@ LOG_CONTROLS = {
     'v0.8.0 Pages accepted instead of rebuilt': ('upgraded read', drop_builds, '1 events, expected 5'),
     'chapter 1 rebuilt twice after the upgrade': ('upgraded read', build_again,
                                                   "event 3: expected ('build', 0, 1), got ('build', 0, 0)"),
-    'the slim bar change rebuilds': ('bar off', build_after_save, '14 events, expected 13'),
-    'the refresh change rebuilds': ('refresh', build_after_save, '14 events, expected 13'),
+    'the slim bar change rebuilds': ('bar off', build_after_save, '15 events, expected 14'),
+    'the refresh change rebuilds': ('refresh', build_after_save, '15 events, expected 14'),
 }
 
 
