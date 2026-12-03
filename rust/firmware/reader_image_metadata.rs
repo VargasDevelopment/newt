@@ -67,7 +67,9 @@ impl Runtime {
                         &saved, &peers, verified, title_deferred, has_session, true, false, &stopped)
                 };
                 // Only a stopped write stays owed. A refused one waits for the
-                // next verified reading save; Home rejects the older records.
+                // next verified reading save. Until then Home shows the older
+                // title only at its exact place, and the older estimate only
+                // in the same chapter.
                 if retry { selection.defer_checkpoint_metadata(); }
                 true
             };
