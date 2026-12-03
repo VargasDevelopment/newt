@@ -42,6 +42,7 @@ from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, POWER = 0, 1, 2, 3, 6
 SHELF = (CONFIRM,)
+FIRST_SHELF_BOOKS = 3
 # rust/firmware/reader_cover_idle.rs CoverResult.
 PRODUCED, CANCELLED, DECLINED, MISSING, UNSUPPORTED, INVALID, IO_ERROR = 2, 3, 4, 5, 6, 8, 9
 ROWS = re.compile(r'COVER work=attempt result=(\d+)')
@@ -369,8 +370,9 @@ def to_book(name):
 
 
 def shelves():
-    """The books of each shelf of four, in slot order."""
-    return [BOOKS[at:at + 4] for at in range(0, len(BOOKS), 4)]
+    """The Add books tile leaves three book slots on the first shelf."""
+    return [BOOKS[:FIRST_SHELF_BOOKS],
+            *(BOOKS[at:at + 4] for at in range(FIRST_SHELF_BOOKS, len(BOOKS), 4))]
 
 
 def region(frame, left, top):
@@ -425,13 +427,13 @@ def books_shelf(binary):
     with tempfile.TemporaryDirectory(prefix='newt-covers-') as scratch:
         world = World(binary, scratch)
         shown = {}
-        for names in shelves():
+        for shelf, names in enumerate(shelves()):
             frame, results, _ = world.run(to_book(names[0]))
             expected = [NO_COVER[book][1] if book in NO_COVER else PRODUCED for book in names]
             if results != expected:
                 return f'the shelf of {names} ended {results}, not {expected}'
             for index, book in enumerate(names):
-                shown[book] = slot(frame, index)
+                shown[book] = slot(frame, index + (shelf == 0))
                 if book in NO_COVER:
                     want = NO_COVER_ROUTE[NO_COVER[book][1]]
                     if world.cover(book) != record(book, want):
@@ -503,8 +505,11 @@ def old_records(binary):
         for book, route in (('Alder', 'CJB6'), ('Cedar', 'CJB3')):
             if problem := art_problem(world, book):
                 return f'the {route} record was not retried: {problem}'
-        if world.cover('Birch') != record('Birch', CJDU) or world.cover('Dogwood') != kept or results != [PRODUCED] * 2:
-            return f'the CJDU record or the older art was not kept as it is (attempts {results})'
+        if world.cover('Birch') != record('Birch', CJDU) or results != [PRODUCED] * 2:
+            return f'the CJDU record was not kept as it is (attempts {results})'
+        _, results, _ = world.run(to_book('Dogwood'))
+        if world.cover('Dogwood') != kept or results:
+            return f'the older art was not kept as it is (attempts {results})'
         _, results, _ = world.run(to_book(gap_shelf[0]))
         if results != [UNSUPPORTED] or world.cover(GAP) != record(GAP, CJDU):
             return f'the unsupported book\'s CJB7 retry ended {results} with {world.cover(GAP)!r}'
@@ -534,7 +539,7 @@ def transient(binary):
             return f'Back during cover work ended {results}, left {world.cover(book)!r} and {world.temporaries()}'
         preview_driver.write_conf(world.directory, {'card.back': ''})
         _, results, _ = world.run(SHELF)
-        if results != [PRODUCED] * 3 or (problem := art_problem(world, book)):
+        if results != [PRODUCED] * (FIRST_SHELF_BOOKS - 1) or (problem := art_problem(world, book)):
             return f'the next visit ended {results}: {art_problem(world, book)}'
 
 
@@ -547,7 +552,7 @@ def usb_backpressure(binary):
             world = World(binary, scratch, records, **{'cover.usb.pause_ms': str(pause), 'cover.usb.free': '210',
                          'cover.prepare.input': str(int(input_during_prepare))})
             _, results, _ = world.run(SHELF)
-            if results != ([PRODUCED] if cached else [PRODUCED] * 4 if pause == 30 else []):
+            if results != ([PRODUCED] if cached else [PRODUCED] * FIRST_SHELF_BOOKS if pause == 30 else []):
                 return f'USB pause={pause}, cached={cached}, input={input_during_prepare} lost or repeated attempt rows: {results}'
             blocked = world.directory / 'cover-blocked.txt'
             if blocked.exists() and blocked.read_text():
@@ -566,14 +571,14 @@ def usb_write_failures(binary):
     with tempfile.TemporaryDirectory(prefix='newt-covers-') as scratch:
         world = World(binary, scratch, **{'cover.usb.write_result': ''})
         _, results, _ = world.run(SHELF)
-        if results != [PRODUCED] * 4 or (world.directory / 'cover-writes.txt').exists():
+        if results != [PRODUCED] * FIRST_SHELF_BOOKS or (world.directory / 'cover-writes.txt').exists():
             return f'empty USB fault setting enabled the ring model: {results}'
     for result in ('zero', 'short'):
         with tempfile.TemporaryDirectory(prefix='newt-covers-') as scratch:
             world = World(binary, scratch, **{'cover.usb.write_result': result})
             _, _, log = world.run(SHELF)
             writes = (world.directory / 'cover-writes.txt').read_text().splitlines()
-            if len(writes) != 4 or 'COVER_CACHE ' in log:
+            if len(writes) != FIRST_SHELF_BOOKS or 'COVER_CACHE ' in log:
                 return f'{result} send retried or ran a census: writes={len(writes)}'
             for book in shelves()[0]:
                 if problem := art_problem(world, book):
@@ -586,7 +591,7 @@ def usb_input_drain(binary):
         world = World(binary, scratch, **{'cover.usb.pause_ms': '570',
                       'cover.usb.free': '210', 'cover.drain.input_ms': '12'})
         _, results, _ = world.run(SHELF)
-        if results != [PRODUCED] * 4:
+        if results != [PRODUCED] * FIRST_SHELF_BOOKS:
             return f'pending input spent the quiet drain budget: {results}'
         if not (world.directory / 'cover-input.txt').exists():
             return 'the pending-input injection did not run'
@@ -690,8 +695,11 @@ def damaged_records(binary):
             damaged = {path.name: path.read_bytes() for path in covers.glob('*.nlc')} if covers.exists() else {}
             preview_driver.fresh(directory)
             rust_preview.run(binary, directory, SHELF)
+            frame = (directory / 'frame.pbm').read_bytes()
+            preview_driver.fresh(directory)
+            rust_preview.run(binary, directory, SHELF + (RIGHT,) * FIRST_SHELF_BOOKS)
             records = {name: (covers / name).read_bytes() for name in damaged}
-            return (directory / 'frame.pbm').read_bytes(), damaged, records
+            return frame, damaged, records
     no_covers, _, _ = visit('no-covers', {})
     shelf, damaged, records = visit('cover-fault', {})
     if len(damaged) != 4:

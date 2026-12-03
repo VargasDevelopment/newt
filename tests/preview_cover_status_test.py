@@ -16,6 +16,7 @@ import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, RIGHT, WAIT_MINUTE = 0, 1, 3, 7
+SECOND_SHELF = [CONFIRM, RIGHT, RIGHT, RIGHT]
 MTIME = 1790812800
 SAMPLE = ROOT / 'tests/fixtures/the-small-lantern.epub'
 GEN = re.compile(r'STATUS screen=(\d+) gen=(\d+) ')
@@ -111,21 +112,25 @@ def making_and_batch_settle(binary):
     with tempfile.TemporaryDirectory(prefix='newt-48-settle-') as td:
         d = Path(td)
         seed_world(binary, d, spec)
-        # Freeze at the start of idle cover work: all 4 cards show "Making cover", note is blank.
+        # Freeze before the first shelf starts cover work. Its note is blank.
         making, attempts, _, _ = run_once(binary, d, [CONFIRM], {'freeze': 'cover.work'})
         if attempts:
             return f'freeze ran after cover attempts: {attempts}'
         if any(note_strip(making)):
             return 'Making cover frame drew a bottom note'
 
-        # Unfrozen: all 4 settle with ZERO extra refreshes during generation and 1 batched repaint (gen=3).
+        # The three visible books settle in one batch. Add books takes the other slot.
         settled, attempts, gens, _ = run_once(binary, d, [CONFIRM], {'freeze': ''})
-        if attempts != [MISSING, UNSUPPORTED, INCOMPLETE, INVALID]:
-            return f'expected [5,6,7,8], got {attempts}'
+        if attempts != [MISSING, UNSUPPORTED, INCOMPLETE]:
+            return f'expected [5,6,7] on the first shelf, got {attempts}'
         if gens != [(6, 3)]:
             return f'expected exactly 1 batched settle repaint (screen=6 gen=3), got {gens}'
-        if slot_box(making, 0) == slot_box(settled, 0):
+        if slot_box(making, 1) == slot_box(settled, 1):
             return 'Making cover card pixels matched settled No cover card'
+
+        _, attempts, gens, _ = run_once(binary, d, SECOND_SHELF, {})
+        if attempts != [INVALID] or gens != [(6, 6)]:
+            return f'expected the second shelf to settle INVALID once, got {attempts} at {gens}'
 
         # Verify exact 28-byte versioned bare records on SD.
         expected_routes = {
@@ -161,7 +166,7 @@ def making_and_batch_settle(binary):
         bad[24:28] = b'CJDZ'
         (covers / 'A Missing.epub.nlc').write_bytes(bytes(bad))
         corrupt_making, _, _, _ = run_once(binary, d, [CONFIRM], {'freeze': 'cover.work'})
-        if slot_box(corrupt_making, 0) != slot_box(making, 0):
+        if slot_box(corrupt_making, 1) != slot_box(making, 1):
             return 'corrupt bare route CJDZ did not fall back to Making cover'
         if any(note_strip(corrupt_making)):
             return 'corrupt bare route showed a bogus note while unsettled'
@@ -184,7 +189,7 @@ def declined_low_heap_settle(binary):
             return f'low heap expected [DECLINED], got {attempts}'
         if gens != [(6, 3)]:
             return f'low heap expected 1 batched settle repaint (gen=3), got {gens}'
-        if slot_box(settled, 0) == slot_box(making, 0):
+        if slot_box(settled, 1) == slot_box(making, 1):
             return 'low heap left Making cover stuck on screen'
         note0 = note_strip(settled)
         if not any(note0):
@@ -199,27 +204,26 @@ def declined_low_heap_settle(binary):
 
 
 def failures_budget_stops_whole_shelf(binary):
-    """When failures exceeds FAILURE_BUDGET (> 4) on slot 0 of shelf 2, slots
-    1..3 have unset settled bits but still settle out of Making cover cleanly."""
+    """The failure budget settles the unattempted covers on the second shelf."""
     spec = [(f'Book {i:02}', minimal_jpeg()) for i in range(1, 9)]
     with tempfile.TemporaryDirectory(prefix='newt-48-making2-') as td_making:
         dm = Path(td_making)
-        seed_world(binary, dm, spec[4:])
+        # Render Book 06 Making cover in the same visual slot for comparison.
+        seed_world(binary, dm, spec[4:7])
         making2, _, _, _ = run_once(binary, dm, [CONFIRM], {'freeze': 'cover.work'})
     with tempfile.TemporaryDirectory(prefix='newt-48-budget-') as td:
         d = Path(td)
         seed_world(binary, d, spec)
         # Refuse cover staging reads so every attempt ends in IoError (failures++).
-        # Shelf 1 runs 4 IoErrors (failures=4); moving to shelf 2 + WAIT_MINUTE
-        # clears the 15 s failure cooldown and hits the 5th IoError on slot 0
-        # (failures=5 > 4), stopping slots 1..3 without setting their slot bits.
+        # Shelf 1 runs three IoErrors. The second shelf passes the budget
+        # after two more attempts, leaving slots 2 and 3 unattempted.
         refuse = {'store.refuse': 'card-read:/newt-sd/Newt/Covers/'}
-        settled2, attempts, _, _ = run_once(binary, d, [CONFIRM, RIGHT, RIGHT, RIGHT, RIGHT, WAIT_MINUTE], refuse)
+        settled2, attempts, _, _ = run_once(binary, d, SECOND_SHELF + [WAIT_MINUTE], refuse)
         if attempts.count(IO_ERROR) < 5:
             return f'expected >=5 IoError attempts to trip failures > 4, got {attempts}'
-        # Slot 1 on shelf 2 was never attempted, so it must have transitioned from Making cover -> No cover.
-        if slot_box(settled2, 1) == slot_box(making2, 1):
-            return 'failures > 4 left unattempted slot 1 stuck on Making cover'
+        # An unattempted slot must still transition from Making cover to No cover.
+        if slot_box(settled2, 2) == slot_box(making2, 2):
+            return 'failures > 4 left unattempted slot 2 stuck on Making cover'
         if not any(note_strip(settled2)):
             return 'failures > 4 left the deferred note blank'
 
@@ -276,7 +280,7 @@ def transient_and_persistent_book_stat(binary):
             return f'transient stat recovery skipped settle repaint: {gens}'
         if recovered != clean_settled:
             return 'transient stat recovery frame differed from clean settled Books frame'
-        if slot_box(making, 0) == slot_box(recovered, 0):
+        if slot_box(making, 1) == slot_box(recovered, 1):
             return 'transient stat error did not draw Making cover before settle'
 
     with tempfile.TemporaryDirectory(prefix='newt-48-stat-persist-') as td:
