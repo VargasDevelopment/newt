@@ -3,7 +3,7 @@
 // default. The debug log stays in the browser unless the visitor shares the file.
 export const debugEnabled = new URLSearchParams(location.search).has('debug');
 
-export function startDebugLog(): void {
+export function startDebugLog(where: string): void {
   const lines: string[] = [];
   const started = performance.now();
   const keep = (level: string, args: readonly unknown[]) =>
@@ -17,7 +17,7 @@ export function startDebugLog(): void {
   }
   window.addEventListener('error', (event) => keep('uncaught', [event.message]));
   window.addEventListener('unhandledrejection', (event) => keep('unhandled', [event.reason]));
-  console.log(`newt: debug log ${new Date().toISOString()} ${location.href} | ${navigator.userAgent}`);
+  console.log(`newt: debug log ${new Date().toISOString()} ${where} | ${navigator.userAgent}`);
 
   const save = document.createElement('button');
   save.type = 'button';

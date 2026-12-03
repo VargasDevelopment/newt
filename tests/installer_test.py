@@ -56,6 +56,13 @@ CONTROLS = {
         ('src/image.ts', '.every((byte) => byte === 0xff)', '.every((byte) => byte === 0xff && false)'),
     'bytes after an image are accepted':
         ('src/image.ts', '.every((byte) => byte === 0xff)', '.every((byte) => byte === 0xff || true)'),
+    'carry-on treats a programmed spare as erased':
+        ('src/session.ts', '=== md5Hex(new Uint8Array(length).fill(0xff));',
+         '=== md5Hex(new Uint8Array(length).fill(0xff)) || true;'),
+    'a late spare check carries on after its summary was replaced':
+        ('src/session.ts', 'if (this.#screen !== screen) return;', 'if (false && this.#screen !== screen) return;'),
+    'the setup link keeps fields that were never checked':
+        ('src/setup.ts', 'return found as Choices;', 'return { ...Object.fromEntries(params), ...found } as Choices;'),
 }
 RECORD = 32
 
