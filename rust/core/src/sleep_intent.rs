@@ -30,8 +30,9 @@ impl SleepResumeIntent {
         if self.book == 0 {
             return self.checkpoint == 0 && self.settings == 0;
         }
-        // Bit 2 marks a reading intent and bit 3 its page anchor.
-        (self.settings & 4) != 0 && (self.settings & !(PACKED_SETTINGS | 0xc)) == 0
+        // Bit 2 marks a reading intent and bit 3 its page anchor. NWBR v1
+        // never carries the font bit: older firmware rejects it.
+        (self.settings & 4) != 0 && (self.settings & !((PACKED_SETTINGS & !PACKED_FONT) | 0xc)) == 0
             && ViewSettings::unpacked(self.settings).is_some()
     }
 }

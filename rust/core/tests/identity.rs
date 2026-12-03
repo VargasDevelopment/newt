@@ -160,7 +160,8 @@ fn sleep_settings_preserve_discriminator_anchor_and_cadence() {
             }
         }
     }
-    for settings in [0, 4, 0x204, 0x514, 0x10504, 0xff04] {
+    // 0x1000504 carries the font bit, which NWBR v1 never stores.
+    for settings in [0, 4, 0x204, 0x514, 0x10504, 0xff04, 0x1000504] {
         assert!(
             !SleepResumeIntent {
                 book: 1,
