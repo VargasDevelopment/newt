@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4032992,
+      "flash_bytes": 4033104,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "88b51d0f2dfce1b7916bb4fbccf6716237c4e7dd",
+      "source_revision": "b2c6c8adb84d695be6c099d471de0a37436e50f1",
       "before": 3667200,
-      "after": 4032992,
-      "reason": "NewtReadingSerif adds a second reading face with Lexend and Noto fallback. Sparse glyph overrides and shared bitmap bands reduced the font-only cost from 931,680 B to 361,856 B. The app image grows from 3,667,168 B at b9554891 to 4,032,992 B (+365,824 B). The separate A/B font record preserves other reading choices on downgrade and added 1,280 B over the prior integrated build. The Font row added 160 B. Sharing the scalar record codec and indexing the font labels saved 64 B. Resident RAM, lent Wi-Fi RAM, RTC and the selected stack ceilings retain their existing limits.",
-      "reviewer": "Owner approved option A and the prior flash budget. The additional 1,376 B awaits owner review."
+      "after": 4033104,
+      "reason": "The app image grows from 3,667,168 B at b9554891 to 4,033,104 B (+365,936 B). The round-two increase was 365,824 B: 361,856 B for the NewtReadingSerif data, 2,592 B for font selection and cache keys, and 1,376 B for the separate A/B font record and Font row after the scalar codec and label trim. Recovering damaged font records and verifying uncertain saves adds 112 B. Sparse glyph overrides and shared bitmap bands reduced the font data from 931,680 B. Both builds measured 124,096 B resident RAM, 22,528 B lent Wi-Fi RAM, and 300 B RTC. The selected stack frames fit within their existing ceilings.",
+      "reviewer": "Owner approved option A and the prior flash budget. The additional 1,488 B awaits owner review."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
