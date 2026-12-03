@@ -3,7 +3,7 @@
 use super::*;
 use crate::{app_image::{Application, Events, Home}, home_startup::CardPort,
     reader_book::{self, BookExit, BookFailure, BookOpen, BookRequest, BookStep,
-        ProducerCallbacks},
+        ProducerCallbacks, metadata::ExitCapture},
     reader_duty::ReaderDuty, reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
 use core::cell::Cell;
 use newt_core::{admission::WorkEvent, app::Screen, frame::Frame, reader_work_profile::ReaderWorkProfile,
@@ -223,7 +223,7 @@ impl Runtime {
                         let allowed = || !cancel.cancelled();
                         let mut strict = strict.with_reopen_authorizer(&mut authorize, &allowed);
                         super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                            accepted: &mut accepted, metadata: Some(exit_metadata), flags: None, settings: current_settings }
+                            accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: None, settings: current_settings }
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut strict, &request, &callbacks, &mut pause,
@@ -268,7 +268,7 @@ impl Runtime {
                         // provisional import pending; only the prepared route can finish it (#171).
                         // Hint-admitted opens are not prepared and stay Selected.
                         super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                            accepted: &mut accepted, metadata: Some(exit_metadata), flags: None, settings: current_settings }
+                            accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: None, settings: current_settings }
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut pending, &request, &callbacks, &mut pause,
@@ -280,7 +280,7 @@ impl Runtime {
                         if !verification.producer_ready() { verification.reset_producer_visit(); }
                         verification.with_producer_visit(|ledger, view|
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                accepted: &mut accepted, metadata: Some(exit_metadata), flags: Some(selection.flags_mut()), settings: current_settings }
+                                accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: Some(selection.flags_mut()), settings: current_settings }
                                 .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, revision, &request, &callbacks, &mut pause,

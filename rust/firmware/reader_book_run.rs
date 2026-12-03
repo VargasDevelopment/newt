@@ -325,7 +325,7 @@ where
                         #[cfg(feature = "checkpoint-fixture")]
                         Route::WholeLoop => {
                             let capture = if intent == ReaderUiIntent::Home {
-                                metadata.as_deref_mut()
+                                metadata.as_deref_mut().map(super::metadata::ExitCapture::Now)
                             } else { None };
                             let source_verified = revision.source_verified() && revision.digest() == opened_digest;
                             let _ = checkpoint.finish_exit_captured(io, card, &mut resources, &reader, source_verified,

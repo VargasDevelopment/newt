@@ -11,7 +11,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         opened_digest: Digest, request: &impl StatsRequest, stats_sha256: Sha256<'_>,
         mut statistics: &mut ReadingStatsRuntime, at: u32,
         accepted_open_owed: &mut bool, sleeping: bool, allow_cancelled: bool,
-        capture: Option<&mut Option<newt_sdk_heap::Fixed<crate::reader_exit_metadata::ExitMetadata>>>,
+        capture: Option<metadata::ExitCapture<'_>>,
     ) -> Result<(), ExitRefusal> where P::Port<'io>: Directory {
         if request.cancelled() { return Err(ExitRefusal::Deadline); }
         if !source_verified { return Err(ExitRefusal::Unavailable); }
@@ -80,22 +80,15 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             source_verified,
             request,
         );
-        // The optional capture takes its heap only once the place and the
-        // destination are saved, so on a tight heap it cannot cost either.
         // The save collected its peer places above, with no extra reads.
         if checkpoint_verified(self.checkpoint)
-            && let (Some(slot), Some(saved)) = (capture, self.checkpoint.acknowledged_for(&opened_digest))
+            && let Some(saved) = self.checkpoint.acknowledged_for(&opened_digest)
         {
-            if slot.is_none() {
-                *slot = newt_sdk_heap::Fixed::try_new_with(crate::reader_exit_metadata::ExitMetadata::new);
-            }
-            if let Some(capture) = slot.as_deref_mut() {
-                let section = reader.section_at(saved.locator);
-                capture.keep_identity(&opened_digest, saved.locator, Some(section.label),
-                    &peers, |at| reader.section_at(at));
-                if reader.info().overall_estimated {
-                    capture.keep_estimate(reader.progress_estimate());
-                }
+            match capture {
+                Some(metadata::ExitCapture::Now(slot)) =>
+                    metadata::capture_exit(slot, reader, &opened_digest, saved.locator, &peers),
+                Some(metadata::ExitCapture::Peers(kept)) => *kept = Some(peers),
+                None => {}
             }
         }
         Ok(())
