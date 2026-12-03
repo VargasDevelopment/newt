@@ -141,6 +141,10 @@ def exercise(binary, base, scratch, case, route):
     else:
         (world / RESUME).unlink()
         keys = (BACK,) if route == 'Read' else LIBRARY
+        if route == 'Read':
+            # A Pages miss verifies the source during the accepted Read open.
+            for entry in (world / 'card/Newt/Cache/Pages').glob('*.fibp'):
+                entry.unlink()
     before = record.read_bytes()
     cold_boot(world)
     diag, frame = boot(binary, world, keys)
