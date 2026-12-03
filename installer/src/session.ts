@@ -123,10 +123,18 @@ export class Session<Port> {
   }
 
   // N1: "Install Newt". The port list opens first, while the click still counts.
-  installNewt(): Promise<void> {
-    if (this.#screen.kind !== 'start') return Promise.resolve();
+  // `carryOn`: the reader already chose to install (the concierge's Review), so
+  // when the spare is empty and nothing would be replaced, consent is not asked
+  // again. Every check before a write still runs.
+  async installNewt(carryOn = false): Promise<void> {
+    if (this.#screen.kind !== 'start') return;
     const port = this.deps.requestPort();
-    return this.#connect(port, this.deps.newt);
+    await this.#connect(port, this.deps.newt);
+    const screen = this.screen; // the getter: #connect changed it
+    if (carryOn && screen.kind === 'summary' && screen.survey.plan.images[screen.survey.plan.target].kind === 'empty') {
+      this.next();
+      await this.install();
+    }
   }
 
   // N2: "Install another firmware", then a checked file.

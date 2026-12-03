@@ -189,6 +189,21 @@ describe('installing', () => {
     expect(device.events).toEqual(['reset', 'close']);
   });
 
+  // Decision 3 (concierge): the reader chose to install on the concierge's Review.
+  it('from the concierge, carries on past consent only when the spare is empty', async () => {
+    const empty = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const h = harness(empty, newtFirmware());
+    await h.session.installNewt(true);
+    expect(h.session.screen).toMatchObject({ kind: 'done', restarted: true });
+    expect(empty.writes).toHaveLength(2);
+
+    const full = await x3([NEWT, CROSSINK], [[5, Valid], [6, Valid]]);
+    const asked = harness(full, newtFirmware());
+    await asked.session.installNewt(true);
+    expect(asked.session.screen.kind).toBe('summary'); // the spare holds CrossInk: the reader is asked
+    expect(full.writes).toEqual([]);
+  });
+
   it('ignores a second Install while one runs', async () => {
     const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
     const h = harness(device, newtFirmware());

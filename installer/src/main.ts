@@ -5,7 +5,8 @@ import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { Session } from './session.ts';
-import { NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
+import { hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, usbLink } from './setup.ts';
+import { type Concierge, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
 
 const MANIFEST_URL = 'firmware/newt.manifest';
 
@@ -42,8 +43,13 @@ const session = new Session<SerialPort>(
 const root = document.getElementById('app');
 if (!root) throw new Error('The page has no #app element');
 
+// Choices from readnewt.com/choose, read only while Newt can take them.
+const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash) : {};
+const concierge: Concierge | undefined = hasChoices(choices) ? { choices, hash: location.hash.slice(1) } : undefined;
+let setup: Setup | undefined;
+
 const actions = {
-  installNewt: () => void session.installNewt(),
+  installNewt: () => void session.installNewt(concierge !== undefined),
   chooseOther: () => session.chooseOther(),
   pickFile: (file: File) =>
     void file
@@ -57,13 +63,26 @@ const actions = {
   cancel: () => void session.cancel(),
   restart: () => session.restart(),
   retry: () => void session.retry(),
+  join: (name: string, password: string) => void setup?.join(name, password),
+  skipWifi: () => setup?.skipWifi(),
 };
 
 let optOutHref: string | undefined;
-const show = () => render(root, session.screen, actions, offer, optOutHref);
+const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge }, actions, offer, optOutHref);
 if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
 session.subscribe(show);
 optOutHref = observeCounts(session);
+// Once the new Newt runs, its setup takes over the page. Only Newt takes it.
+session.subscribe((screen) => {
+  if (!concierge || setup || screen.kind !== 'done' || !screen.restarted || screen.survey.firmware.identity.kind !== 'newt') return;
+  const started = new Setup(usbLink, concierge.choices);
+  setup = started;
+  started.subscribe((step) => {
+    if (step.kind === 'ready') location.assign(readyHref(concierge.hash, step.books, step.place));
+    show();
+  });
+  void started.start();
+});
 void newt.then((firmware) => {
   offer = firmware ? { status: 'ready', name: firmware.name } : { status: 'failed' };
   show();
@@ -71,6 +90,7 @@ void newt.then((firmware) => {
 // Leaving mid-install would close the port before the new firmware confirms.
 window.addEventListener('beforeunload', (event) => {
   const kind = session.screen.kind;
-  if (kind === 'writing' || kind === 'starting') event.preventDefault();
+  const step = setup?.screen.kind;
+  if (kind === 'writing' || kind === 'starting' || step === 'allow' || step === 'saving' || step === 'joining') event.preventDefault();
 });
 show();
