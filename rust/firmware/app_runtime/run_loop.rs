@@ -236,8 +236,16 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 && matches!(action, Action::Previous | Action::Next);
             let updated = ui.app.about == app::AboutView::Updated;
             if ui.setup.phase != Phase::Idle {
-                changed |= computer_setup::press(home, ui, reader, action, physical);
-                continue;
+                match (ui.setup.phase, action) {
+                    (Phase::Books, Action::Back) => ui.setup.phase = Phase::Idle,
+                    (phase, Action::Sleep) if phase != Phase::Saving => {
+                        ui.setup = computer_setup::Setup::default();
+                    }
+                    _ => {
+                        changed |= computer_setup::press(home, ui, reader, action, physical);
+                        continue;
+                    }
+                }
             }
             let dispatched = ui.dispatch(home, reader, logical, action, events)?;
             // The Updated page follows a whole install, so its Home starts from a clear. Later
@@ -260,6 +268,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         if let Some(request) = receive.take()
             && ui.app.screen == Screen::QuickStart && ui.setup.phase == Phase::Idle
         {
+            ui.quick_start.notice = newt_core::quick_start::Notice::None;
             ui.setup.start(request, home.bus.board.millis());
             changed = true;
         }

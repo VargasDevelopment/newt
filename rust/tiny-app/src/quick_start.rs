@@ -11,7 +11,7 @@ use newt_system_ui::{
 };
 use newt_ui_canvas::{Frame, HomePlane, UiCanvas, paragraph_rows, text_width};
 
-const SAVE_NOTE: &[u8] = b"Could not confirm the save. After a restart it may change.";
+pub const SAVE_NOTE: &[u8] = b"Could not confirm the save. After a restart it may change.";
 const BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 18;
 const BRAND_WIDTH: i32 = 304;
 const BRAND_HEIGHT: i32 = 416;

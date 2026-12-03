@@ -280,7 +280,7 @@ static struct usb_input {
     uint8_t bytes[4096];
     size_t length, next;
 } first_input, later_input;
-static int usb_masked, usb_fixture;
+static int usb_masked, usb_fixture, usb_result_sent;
 static void load_usb(struct usb_input *input, const char *name) {
     FILE *file = fopen(preview_path(name), "rb");
     if (!file) return;
@@ -376,6 +376,7 @@ int32_t nsc_available_for_write(void) {
     return (int32_t)(256 - cover_usb_used);
 }
 uint8_t nsc_link_present(void) {
+    if (usb_result_sent && preview_conf_is("usb.disconnect-on-result", "1")) return 0;
     if (usb_fixture && nb_millis() >= (uint32_t)preview_conf_long("usb.disconnect-ms", UINT32_MAX)) return 0;
     return (uint8_t)(connected || usb_fixture);
 }
@@ -435,6 +436,8 @@ size_t nsc_write(const uint8_t *data, size_t length) {
         cover_usb_used = length > 256 - cover_usb_used ? 256 : cover_usb_used + length;
         cover_usb_drain = nb_millis() + 30;
     }
+    if (usb_fixture && length >= 16 && memcmp(data, "{\"kind\":\"result\"", 16) == 0)
+        usb_result_sent = 1;
     if (serial_log) fwrite(data, 1, length, serial_log);
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n') {

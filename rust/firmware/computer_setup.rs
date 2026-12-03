@@ -68,13 +68,15 @@ pub trait Receive {
 }
 
 #[derive(Default)]
-pub struct Refuse { in_line: bool, discard: bool }
+pub struct Refuse { last_byte: u32, in_line: bool, discard: bool }
 
 impl Receive for Refuse {
-    fn read(&mut self, _: bool, _: u32) -> i32 {
+    fn read(&mut self, _: bool, now: u32) -> i32 {
+        if now.wrapping_sub(self.last_byte) >= 1_000 { self.in_line = false; }
         for _ in 0..64 {
             let byte = usb::read_byte();
             if byte < 0 { break; }
+            self.last_byte = now;
             if !self.in_line { self.discard = byte == i32::from(b'{'); }
             self.in_line = byte != i32::from(b'\n');
             if !self.discard { return byte; }
@@ -91,16 +93,15 @@ pub struct Listener<'a> {
     port: usb::PutReceive<'a>,
     bytes: [u8; wire::LIMIT],
     len: usize,
-    started: u32,
     in_dev_line: bool,
     request: Option<[u8; wire::COUNT]>,
 }
 impl<'a> Listener<'a> {
     pub fn new(port: usb::PutReceive<'a>) -> Self {
-        Self { port, bytes: [0; wire::LIMIT], len: 0, started: 0, in_dev_line: false, request: None }
+        Self { port, bytes: [0; wire::LIMIT], len: 0, in_dev_line: false, request: None }
     }
 
-    fn route(&mut self, byte: u8, ready: bool, now: u32) -> i32 {
+    fn route(&mut self, byte: u8, ready: bool) -> i32 {
         if self.len == 0 && (self.in_dev_line || byte != b'{') {
             self.in_dev_line = byte != b'\n';
             return i32::from(byte);
@@ -117,8 +118,6 @@ impl<'a> Listener<'a> {
             end_word("not-now");
             return -1;
         }
-        if self.len == 0 { self.started = now; }
-        if now.wrapping_sub(self.started) >= CONSENT_MS { self.len = self.bytes.len() + 1; }
         if let Some(slot) = self.bytes.get_mut(self.len) {
             *slot = byte;
             self.len += 1;
@@ -185,22 +184,23 @@ pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader
             finish(home, ui, reader, true);
             true
         }
-        (Phase::Summary, Action::Activate) => {
-            let record = Record { finished: false, step: Step::Books, from_settings: ui.quick_start.from_settings };
-            if home.commit_quick_start(record) != Commit::Saved { return false; }
-            quick_start::enter_step(&mut ui.quick_start, &quick_start::Facts::default(), Step::Books);
-            *setup = Setup { phase: Phase::Books, ..Setup::default() };
-            true
-        }
-        (Phase::Books, Action::Activate) => {
-            let record = Record { finished: true, step: Step::Books, from_settings: ui.quick_start.from_settings };
-            if home.commit_quick_start(record) != Commit::Saved {
-                ui.quick_start.notice = quick_start::Notice::SaveFailed;
-            } else {
-                *setup = Setup::default();
-                ui.quick_start = quick_start::State::default();
-                newt_core::app::leave_quick_start(&mut ui.app, false);
+        (Phase::Summary | Phase::Books, Action::Activate) => {
+            let finished = setup.phase == Phase::Books;
+            let record = Record { finished, step: Step::Books, from_settings: ui.quick_start.from_settings };
+            let facts = quick_start::Facts::default();
+            if home.commit_quick_start(record) == Commit::Saved {
+                if !finished {
+                    quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);
+                    setup.phase = Phase::Books;
+                    return true;
+                }
+            } else if crate::quick_start_owner::show_first_save_failure(&mut ui.quick_start, &facts) {
+                return true;
             }
+            let to_settings = !finished && ui.quick_start.from_settings;
+            *setup = Setup::default();
+            ui.quick_start = quick_start::State::default();
+            newt_core::app::leave_quick_start(&mut ui.app, to_settings);
             true
         }
         _ => false,
@@ -211,11 +211,7 @@ pub fn tick(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Rea
     let now = home.bus.board.millis();
     let elapsed = now.wrapping_sub(ui.setup.when);
     match ui.setup.phase {
-        Phase::Consent if elapsed >= CONSENT_MS || !usb::link_present() => {
-            ui.setup = Setup::default();
-            true
-        }
-        Phase::Saving if !usb::link_present() => {
+        Phase::Consent if elapsed >= CONSENT_MS => {
             ui.setup = Setup::default();
             true
         }
@@ -290,11 +286,11 @@ fn facts(home: &mut Home<'_>, reader: &impl Reader) -> (bool, bool) {
 }
 
 impl Receive for Listener<'_> {
-    fn read(&mut self, ready: bool, now: u32) -> i32 {
+    fn read(&mut self, ready: bool, _: u32) -> i32 {
         for _ in 0..64 {
             let mut byte = [0];
             if self.request.is_some() || self.port.read_now(&mut byte) == 0 { break; }
-            let next = self.route(byte[0], ready, now);
+            let next = self.route(byte[0], ready);
             if next >= 0 { return next; }
         }
         -1

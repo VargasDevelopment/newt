@@ -50,6 +50,22 @@ PUBLISH_FAILED = (
 NO_SIZE_BOUND = (
     'computer_setup/wire.rs', 'pub const LIMIT: usize = 512;', 'pub const LIMIT: usize = 1024;',
 )
+LOCK_AFTER_FAILED_STEP = (
+    'quick_start_owner.rs',
+    '    if shown.notice == Notice::None {',
+    '    if true {',
+)
+STOP_ON_LINK_LOSS = (
+    'computer_setup.rs',
+    '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
+    '        Phase::Saving if !usb::link_present() => { ui.setup = Setup::default(); true }\n'
+    '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
+)
+NO_REFUSAL_RECOVERY = (
+    'computer_setup.rs',
+    '        if now.wrapping_sub(self.last_byte) >= 1_000 { self.in_line = false; }',
+    '',
+)
 NO_SCOPE_RESTORE = (
     'app_runtime/run_loop.rs',
     '        loop_body(home, ui, reader, logical, events, &mut listener, true, initial,\n'
@@ -106,13 +122,61 @@ def scalar(directory, name):
     return int.from_bytes(record[32:36], 'little')
 
 
+def rx_restored(directory):
+    CHECK.assertEqual((directory / 'usb-mask.txt').read_text(), 'masked\nrestored\n')
+
+
+def home_visible(directory):
+    CHECK.assertIn('STATUS screen=0 ', (directory / 'receipt.txt').read_text())
+
+
+def failed_step(binary, directory, books):
+    keys = (CONFIRM, CONFIRM, CONFIRM) if books else (CONFIRM, CONFIRM)
+    fault = {'store.refuse': 'card-write:/newt-sd/Newt/State/newt-quick',
+             'store.refuse.after': len(keys)}
+    seed(directory)
+    notice, _ = boot(binary, directory, keys, choices={}, conf=fault)
+    CHECK.assertIn('STATUS screen=7 ', (directory / 'receipt.txt').read_text())
+    reference = directory.with_name(directory.name + '-reference')
+    seed(reference)
+    before, _ = boot(binary, reference, keys[:-1], choices={})
+    CHECK.assertNotEqual(before, notice, 'the first failure must show the save notice')
+    retry = directory.with_name(directory.name + '-retry')
+    seed(retry)
+    boot(binary, retry, (*keys, CONFIRM), choices={}, conf=fault)
+    home_visible(retry)
+    rx_restored(retry)
+
+
+def power_exits(binary, directory, keys):
+    seed(directory)
+    boot(binary, directory, (*keys, POWER), choices={})
+    CHECK.assertEqual((directory / 'exit.txt').read_text(), 'sleep')
+    rx_restored(directory)
+
+
+def books_back(binary, directory):
+    seed(directory)
+    boot(binary, directory, (CONFIRM, CONFIRM, BACK, POWER), choices={})
+    CHECK.assertEqual(scalar(directory, 'quick'), 3, 'Back from Your books must return to Wi-Fi')
+    rx_restored(directory)
+
+
+def recover_dev_after_refusal(binary, directory):
+    seed(directory)
+    boot(binary, directory, (RIGHT, CONFIRM))
+    _, events = boot(binary, directory, choices='{' + 'x' * 322)
+    CHECK.assertEqual(events, [])
+    home_visible(directory)
+
+
 def check_full(binary, directory):
     seed(directory)
     longest = {**ALL, 'orientation': 'landscape-ccw'}
     CHECK.assertEqual(len(wire(longest)), 323)
     _, events = boot(binary, directory, FINISH, choices=longest)
     result('full-size USB request', events, dict.fromkeys(ALL, 'saved'))
-    CHECK.assertEqual((directory / 'usb-mask.txt').read_text(), 'masked\nrestored\n')
+    rx_restored(directory)
     CHECK.assertIn('STATUS ', (directory / 'receipt.txt').read_text(), 'normal DEV RX after Quick start')
     CHECK.assertEqual(scalar(directory, 'sleep'), 7)
 
@@ -132,15 +196,36 @@ def timeout(binary, directory):
                      choices={'time-format': '12h'})
     CHECK.assertEqual(events, [])
     CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
-    CHECK.assertEqual((directory / 'usb-mask.txt').read_text(), 'masked\nrestored\n')
+    rx_restored(directory)
 
 
 def disconnect(binary, directory):
     seed(directory)
-    _, events = boot(binary, directory, (CONFIRM,), choices={'time-format': '12h'},
-                     conf={'usb.disconnect-ms': 250})
+    _, events = boot(binary, directory, (WAIT, WAIT, RIGHT, CONFIRM),
+                     choices={'time-format': '12h'}, conf={'usb.disconnect-ms': 250})
     CHECK.assertEqual(events, [])
     CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+    rx_restored(directory)
+
+
+def finish_after_disconnect(binary, directory):
+    choices = {'time-zone': 'us-pacific', 'time-format': '12h', 'sleep-screen': ['last-7-days']}
+    seed(directory)
+    summary, events = boot(binary, directory, (CONFIRM,), choices=choices,
+                           conf={'usb.disconnect-on-result': 1})
+    CHECK.assertEqual(events, [{'kind': 'allowed'},
+                                   {'kind': 'result', 'setting': 'time-zone', 'result': 'saved'}])
+    CHECK.assertEqual(scalar(directory, 'clock'), 1)
+    CHECK.assertEqual(scalar(directory, 'sleep'), 2)
+    connected = directory.with_name(directory.name + '-connected')
+    seed(connected)
+    expected, _ = boot(binary, connected, (CONFIRM,), choices=choices)
+    CHECK.assertEqual(summary, expected, 'the disconnected run must still show X11')
+    finish = directory.with_name(directory.name + '-finish')
+    seed(finish)
+    boot(binary, finish, FINISH, choices=choices,
+         conf={'usb.disconnect-on-result': 1})
+    rx_restored(finish)
 
 
 def commit_unconfirmed(binary, directory):
@@ -151,16 +236,31 @@ def commit_unconfirmed(binary, directory):
     result('failed commit after bytes landed', events, {'font': 'not-confirmed'}, books=False)
 
 
+def sleep_rows(binary, directory):
+    boot(binary, directory, SLEEP)
+    pbm = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+    return pbm[146 * 66:275 * 66]
+
+
 def ignored_and_off(binary, directory):
     seed(directory)
     boot(binary, directory, FINISH, choices={'sleep-screen': ['book-progress', 'last-7-days']})
+    on = sleep_rows(binary, directory)
     choices = {'text-size': 'Extra large', 'sleep-screen': [], 'future-setting': {'x': [1, False]},
                'holiday-outfits': ['future-day'], 'wifi': 'set-up'}
     _, events = boot(binary, directory, (*QUICK, *FINISH), later=choices,
-                     conf={'usb.later-after': len(QUICK), 'script.next-press-ms': 50,
-                           'script.next-press-default-at': len(QUICK)})
+                     conf={'usb.later-after': len(QUICK)})
     result('unknown ids and explicit all off', events, {'sleep-screen': 'saved'})
     CHECK.assertEqual(scalar(directory, 'sleep'), 0)
+    home_visible(directory)
+    (directory / 'retained.bin').unlink(missing_ok=True)
+    off = sleep_rows(binary, directory)
+    CHECK.assertNotEqual(on, off)
+    reference = directory.with_name(directory.name + '-default')
+    seed(reference)
+    boot(binary, reference, (RIGHT, CONFIRM))
+    default = sleep_rows(binary, reference)
+    CHECK.assertEqual(off, default, 'explicit Off must render like the default after cold boot')
     CHECK.assertFalse((directory / CARD / 'newt-holiday.nrs').exists())
 
 
@@ -194,6 +294,7 @@ def cancel(binary, directory):
     CHECK.assertEqual([item['setting'] for item in saved], list(ALL)[:len(saved)])
     CHECK.assertTrue(all(item['result'] == 'saved' for item in saved))
     CHECK.assertFalse((directory / CARD / 'newt-holiday.nrs').exists())
+    rx_restored(directory)
 
 
 def locked_message(binary, directory, *, late=False, stalled=False):
@@ -317,12 +418,20 @@ def main():
         root = Path(scratch)
         oversized = wire({'time-format': '12h', 'unknown': 'x' * 540})
         check_full(binary, root / 'full')
-        refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM))
+        refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM, RIGHT, CONFIRM))
+        rx_restored(root / 'not-now')
+        for books in (False, True):
+            failed_step(binary, root / f'failed-step-{books}', books)
+        for count in range(3):
+            power_exits(binary, root / f'power-{count}', (CONFIRM,) * count)
+        books_back(binary, root / 'books-back')
+        recover_dev_after_refusal(binary, root / 'refusal-recovery')
         refused(binary, root / 'outside', {'time-format': '12h'}, outside=True)
         refused(binary, root / 'invalid', '{"newt":"setup","version":1,"choices":{"time-format":"12h",}}\n')
         refused(binary, root / 'oversize', oversized)
         timeout(binary, root / 'timeout')
         disconnect(binary, root / 'disconnect')
+        finish_after_disconnect(binary, root / 'disconnect-saving')
         synthetic = root / 'synthetic'
         seed(synthetic)
         _, events = boot(binary, synthetic, choices={'time-format': '12h'},
@@ -343,6 +452,13 @@ def main():
         stale_assert(binary, stale_dir, root / 'stale-wake', rtc, picture)
         print('PASS: setup wire, consent, serial receive ownership, per-item results, Cancel and cold restore')
         if args.negative_controls or negative_controls(__file__):
+            for books in (False, True):
+                reject_mutation(f'step failure trap ({books=})', [LOCK_AFTER_FAILED_STEP],
+                                lambda mutant: failed_step(mutant, root / f'trapped-{books}', books))
+            reject_mutation('saving stops on link loss', [STOP_ON_LINK_LOSS],
+                            lambda mutant: finish_after_disconnect(mutant, root / 'stops-saving'))
+            reject_mutation('refusal swallows next DEV command', [NO_REFUSAL_RECOVERY],
+                            lambda mutant: recover_dev_after_refusal(mutant, root / 'swallowed-dev'))
             reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'))
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'))

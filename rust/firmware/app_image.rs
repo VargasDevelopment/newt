@@ -335,7 +335,7 @@ impl<'sdk> Application<'sdk> {
         let stats = runtime.rest.app.screen == Screen::Device
             && app::device_page(runtime.rest.app) == app::DevicePage::ReadingStats;
         let painted = if matches!(setup.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary) {
-            crate::computer_setup::render(setup, &prepared.bar, logical);
+            crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical);
             true
         } else if stats {
             runtime.paint_system_ready(prepared, info, Some(logical), None,

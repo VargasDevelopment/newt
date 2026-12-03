@@ -42,6 +42,17 @@ fn leave(shown: &mut State, to_settings: bool) -> Route {
     if to_settings { Route::Settings } else { Route::Home }
 }
 
+/// A failed retry should leave the reader free to exit Quick Start.
+pub(crate) fn show_first_save_failure(shown: &mut State, facts: &Facts) -> bool {
+    if shown.notice == Notice::None {
+        quick::saved(shown, facts, false);
+        shown.notice = Notice::SaveFailed;
+        true
+    } else {
+        false
+    }
+}
+
 /// Caller uses the source's quickStartPress guard: opening is Select on
 /// Settings/QuickStart; while showing, all presses except Sleep come here.
 /// Opening/step/end records commit on a proposal before publishing it. A
@@ -94,9 +105,7 @@ pub fn press(
         return if opening { Route::Enter } else { Route::Repaint };
     }
     if opening { return Route::OpeningUnconfirmed; }
-    if shown.notice == Notice::None {
-        quick::saved(shown, facts, false);
-        shown.notice = Notice::SaveFailed;
+    if show_first_save_failure(shown, facts) {
         Route::Repaint
     } else {
         leave(shown, to_settings)

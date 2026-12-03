@@ -7,7 +7,7 @@ use super::{Phase, ResultWord, Setup};
 
 const TITLE: &[u8] = b"Set up from your computer?";
 
-pub fn render(setup: &Setup, bar: &SystemBar, frame: &mut Frame) {
+pub fn render(setup: &Setup, notice: newt_core::quick_start::Notice, bar: &SystemBar, frame: &mut Frame) {
     let (title, buttons) = match setup.phase {
         Phase::Consent => (None, clamped_list_buttons(
             Some(b"Back"), Some(b"Choose"), u32::from(setup.not_now), 2)),
@@ -46,7 +46,12 @@ pub fn render(setup: &Setup, bar: &SystemBar, frame: &mut Frame) {
                 }
                 line += 12;
             }
-            paragraph(&mut page, line + 12, b"Change any of these in Settings.");
+            let note = if notice == newt_core::quick_start::Notice::SaveFailed {
+                newt_tiny_app::quick_start::SAVE_NOTE
+            } else {
+                b"Change any of these in Settings."
+            };
+            paragraph(&mut page, line + 12, note);
         }
         _ => {}
     }
