@@ -37,8 +37,9 @@ are always welcome.
 ## What works today
 
 - **Reading.** EPUB books from anywhere on the card. Chapters, a reading
-  menu, portrait or landscape, an optional slim progress bar, and Mark as
-  finished. Each book remembers its page. Put the X3 to sleep while reading,
+  menu, portrait or landscape, a choice of Fen (sans serif) or Axotl (serif),
+  an optional slim progress bar, and Mark as finished. Each book remembers
+  its page. Put the X3 to sleep while reading,
   and it wakes on that page. Book covers show on Home and in Books, but
   pictures inside the chapters aren't shown yet. In their place you see the
   picture's description in italics, or "[Picture]" when it has none.
