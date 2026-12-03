@@ -32,7 +32,7 @@
       "before": 4039680,
       "after": 4049600,
       "reason": "The firmware setup message lets the web installer finish first-run setup over USB: it saves the reader's choices from the installer, asks for physical consent on the X3, recovers from failed steps and keeps saving after a USB loss. The installer flag stays off. Measured clean on main f2652945: the regional DEV USB image grows from 4,039,680 B to 4,049,600 B (+9,920 B). Before this rebase it measured +9,904 B on 9c2fa23a; the rebase moved it by 16 B. RAM, the Wi-Fi loan and RTC are unchanged.",
-      "reviewer": "Owner approved +9,904 B for the setup message on 2026-12-03; the 16 B rebase shift is reported to the owner."
+      "reviewer": "Owner approved +9,904 B for the setup message on 2026-12-03, and the further 16 B from the rebase onto #298 on 2026-12-03."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
