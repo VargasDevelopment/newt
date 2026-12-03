@@ -13,7 +13,6 @@ static_assert(std::is_same<std::remove_reference_t<decltype(Serial)>, HWCDC>::va
 void nsc_begin(void) { nsc_port_begin(Serial); }
 void nsc_set_tx_timeout_ms(uint32_t ms) { nsc_port_tx_timeout(Serial, ms); }
 size_t nsc_write(const uint8_t *data, size_t len) { return nsc_port_write(Serial, data, len); }
-#if NEWT_DEV_USB
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wvolatile"
@@ -25,6 +24,7 @@ size_t nsc_write(const uint8_t *data, size_t len) { return nsc_port_write(Serial
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+#if NEWT_DEV_USB
 // The C3 has one core. Only these mask RMWs need a critical section;
 // hw_cdc_isr_handler reads INT_ST (masked), so its RX branch cannot touch
 // the FIFO while this loan owns RX. Its TX and reset branches stay enabled.
@@ -72,6 +72,7 @@ size_t nsc_put_rx_read(uint8_t *out, size_t max_len, uint8_t *queue_empty) {
     }
     return got;
 }
+#endif
 uint8_t nsc_connected(void) { return nsc_port_connected(Serial); }
 // The raw SOF monitor HWCDC::isPlugged reads, without HWCDC's latched flag.
 uint8_t nsc_link_present(void) { return HWCDC::isPlugged() ? 1 : 0; }
@@ -87,6 +88,5 @@ uint8_t __attribute__((noinline)) nsc_wake_transmitter(void) {
     usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
     return writable;
 }
-#endif
 
 extern "C" void nsc_flush() { Serial.flush(); }

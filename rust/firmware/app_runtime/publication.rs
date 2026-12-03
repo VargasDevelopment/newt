@@ -36,7 +36,7 @@ pub struct Published<'a, 'sdk> {
 }
 impl Published<'_, '_> {
     pub fn poll(&mut self, home: &mut Home<'_>, reader: &impl Reader, logical: &newt_core::frame::Frame,
-        events: &mut Events<'_, '_>,
+        events: &mut Events<'_, '_>, setup_rx: Option<(&mut crate::computer_setup::Rx, bool)>,
     ) -> Result<(), HardwareError> {
         events.task.gate().with_pending(|pending| self.bridge.drain_pending(pending));
         let facts = reader.facts();
@@ -68,6 +68,7 @@ impl Published<'_, '_> {
             reader_open: facts.opened, opening: diagnostics.opening || facts.reopen_owed }) } else { Put::Unavailable };
         let clock = home.bus.board.monotonic_clock();
         let mut channel = home.bus.log.dev_channel(clock, self.link);
+        if let Some((rx, ready)) = setup_rx { channel.route_setup(rx, ready); }
         let mut publication = crate::app_dev::Publication { status, frame: facts.frame(self.facts.screen, logical), queue: events.queue,
             panels: self.panels, diagnostics, put };
         crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::BUILD_ID,

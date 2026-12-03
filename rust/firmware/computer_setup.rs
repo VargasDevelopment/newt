@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MIT
+//! One installer request on the UI task, with a physical consent boundary.
+use core::fmt::Write;
+use newt_c3_board::dev_usb as usb;
+use newt_core::{app::{Action, Screen}, durable::Commit, quick_start::{self, Record, Step},
+    settings_contract::{self as contract, SETTINGS}};
+use newt_device_ui::{HolidayOutfits, SleepScreenChoices};
+use crate::{app_image::{Application, Home, Reader}, home_startup::HomeChoice,
+    home_startup::preferences::SaveResult as ResultWord, serial_console::Row};
+
+#[path = "computer_setup/wire.rs"]
+mod wire;
+#[path = "computer_setup/screen.rs"]
+mod screen;
+pub use screen::render;
+
+const CONSENT_MS: u32 = 120_000;
+const ITEM_INTERVAL_MS: u32 = 150;
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Consent,
+    Saving,
+    Summary,
+    Books,
+}
+
+impl ResultWord {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Saved => "saved",
+            Self::NotSaved => "not-saved",
+            Self::NotConfirmed => "not-confirmed",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Setup {
+    pub phase: Phase,
+    not_now: bool,
+    when: u32,
+    // HWCDC can't see a port close. Hold only the decoded request through
+    // Allow and saving, and don't read USB while it owns consent.
+    choices: [u8; wire::COUNT],
+    results: [Option<ResultWord>; wire::COUNT],
+    next: u8,
+}
+
+impl Setup {
+    pub fn holds_usb(&self) -> bool {
+        matches!(self.phase, Phase::Consent | Phase::Saving)
+    }
+
+    pub fn start(&mut self, request: [u8; wire::COUNT], now: u32) {
+        *self = Self { phase: Phase::Consent, choices: request, when: now, ..Self::default() };
+    }
+}
+
+/// Framing shares the current serial reader with DEV. A JSON line starts
+/// with '{'; ordinary DEV lines go through as before.
+pub struct Rx {
+    bytes: [u8; wire::LIMIT],
+    len: usize,
+    started: u32,
+    in_dev_line: bool,
+    request: Option<[u8; wire::COUNT]>,
+}
+impl Rx {
+    pub const fn new() -> Self {
+        Self { bytes: [0; wire::LIMIT], len: 0, started: 0, in_dev_line: false, request: None }
+    }
+
+    pub fn has_request(&self) -> bool { self.request.is_some() }
+
+    pub fn take(&mut self) -> Option<[u8; wire::COUNT]> { self.request.take() }
+
+    pub fn read(&mut self, byte: u8, ready: bool, now: u32) -> i32 {
+        if self.request.is_some() { return -1; }
+        if self.len == 0 && (self.in_dev_line || byte != b'{') {
+            self.in_dev_line = byte != b'\n';
+            return i32::from(byte);
+        }
+        if byte == b'\n' {
+            let len = core::mem::take(&mut self.len);
+            if len <= self.bytes.len() {
+                if let Some(request) = wire::decode(&self.bytes[..len]) {
+                    if ready { self.request = Some(request); }
+                    else { end_word("not-now"); }
+                    return -1;
+                }
+            }
+            end_word("not-now");
+            return -1;
+        }
+        if self.len == 0 { self.started = now; }
+        if now.wrapping_sub(self.started) >= CONSENT_MS { self.len = self.bytes.len() + 1; }
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = byte;
+            self.len += 1;
+        } else {
+            self.len = self.bytes.len() + 1;
+        }
+        -1
+    }
+}
+
+fn send(args: core::fmt::Arguments<'_>) {
+    let mut bytes = [0; 96];
+    let mut row = Row::new(&mut bytes);
+    if row.write_fmt(args).is_ok() {
+        // A whole row or a drop. The SDK ring has one writer on this task.
+        if usb::available_for_write() >= row.length as i32 {
+            let _ = usb::write(&row.bytes[..row.length]);
+        }
+    }
+}
+
+fn end_word(kind: &str) {
+    send(format_args!("{{\"kind\":\"{}\"}}\n", kind));
+}
+
+fn finish(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader, cancelled: bool) {
+    if cancelled {
+        for index in usize::from(ui.setup.next)..wire::COUNT {
+            if ui.setup.choices[index] != wire::ABSENT {
+                ui.setup.results[index] = Some(ResultWord::NotConfirmed);
+            }
+        }
+    }
+    let (books, place) = facts(home, reader);
+    send(format_args!("{{\"kind\":\"done\",\"books\":{},\"place\":{}}}\n", books, place));
+    ui.setup.phase = Phase::Summary;
+}
+
+pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader,
+    action: Action, physical: bool) -> bool {
+    let setup = &mut ui.setup;
+    if !physical { return false; }
+    match (setup.phase, action) {
+        (Phase::Consent, Action::Previous | Action::Next) => {
+            let not_now = action == Action::Next;
+            let changed = core::mem::replace(&mut setup.not_now, not_now) != not_now;
+            changed
+        }
+        (Phase::Consent, Action::Back | Action::Activate) => {
+            let now = home.bus.board.millis();
+            if now.wrapping_sub(setup.when) >= CONSENT_MS {
+                *setup = Setup::default();
+            } else if action == Action::Back || setup.not_now {
+                end_word("not-now");
+                *setup = Setup::default();
+            } else {
+                end_word("allowed");
+                setup.phase = Phase::Saving;
+                setup.when = now;
+            }
+            true
+        }
+        (Phase::Saving, Action::Back) => {
+            finish(home, ui, reader, true);
+            true
+        }
+        (Phase::Summary, Action::Activate) => {
+            let record = Record { finished: false, step: Step::Books, from_settings: ui.quick_start.from_settings };
+            if home.commit_quick_start(record) != Commit::Saved { return false; }
+            quick_start::enter_step(&mut ui.quick_start, &quick_start::Facts::default(), Step::Books);
+            *setup = Setup { phase: Phase::Books, ..Setup::default() };
+            true
+        }
+        (Phase::Books, Action::Activate) => {
+            let record = Record { finished: true, step: Step::Books, from_settings: ui.quick_start.from_settings };
+            if home.commit_quick_start(record) != Commit::Saved {
+                ui.quick_start.notice = quick_start::Notice::SaveFailed;
+            } else {
+                *setup = Setup::default();
+                ui.quick_start = quick_start::State::default();
+                newt_core::app::leave_quick_start(&mut ui.app, false);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn tick(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader) -> bool {
+    let now = home.bus.board.millis();
+    let elapsed = now.wrapping_sub(ui.setup.when);
+    match ui.setup.phase {
+        Phase::Consent if elapsed >= CONSENT_MS || !usb::link_present() => {
+            ui.setup = Setup::default();
+            true
+        }
+        Phase::Saving if !usb::link_present() => {
+            ui.setup = Setup::default();
+            true
+        }
+        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {
+            while usize::from(ui.setup.next) < wire::COUNT {
+                let index = usize::from(ui.setup.next);
+                ui.setup.next += 1;
+                let value = ui.setup.choices[index];
+                if value == wire::ABSENT { continue; }
+                let result = save(home, reader, SETTINGS[index].id, value);
+                ui.setup.results[index] = Some(result);
+                ui.setup.when = now;
+                send(format_args!("{{\"kind\":\"result\",\"setting\":\"{}\",\"result\":\"{}\"}}\n",
+                    SETTINGS[index].id, result.wire()));
+                return false;
+            }
+            finish(home, ui, reader, false);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn save(home: &mut Home<'_>, reader: &mut impl Reader, id: &str, value: u8) -> ResultWord {
+    use newt_core::{clock_format::ClockFormat, preferences::{Orientation, ReadingFont, TextSize},
+        time_zone::TimeZone};
+    let mut settings = home.preferences.settings();
+    let card = match id {
+        id if id == contract::ORIENTATION.id => {
+            settings.orientation = Orientation::from_byte(value).unwrap_or(Orientation::Portrait);
+            None
+        }
+        id if id == contract::TEXT_SIZE.id => {
+            settings.text_size = TextSize::from_byte(value).unwrap_or(TextSize::Px30);
+            None
+        }
+        id if id == contract::FONT.id => {
+            settings.font = ReadingFont::from_byte(value).unwrap_or_default();
+            None
+        }
+        id if id == contract::SLIM_PROGRESS_BAR.id => {
+            settings.slim_progress_bar = value != 0;
+            None
+        }
+        id if id == contract::FULL_REFRESH.id => {
+            settings.refresh_pages = value;
+            None
+        }
+        id if id == contract::TIME_ZONE.id => Some(HomeChoice::Zone(TimeZone::from_raw_or_utc(value))),
+        id if id == contract::TIME_FORMAT.id => Some(HomeChoice::Format(ClockFormat::from_raw_or_default(value))),
+        id if id == contract::SLEEP_SCREEN.id => Some(HomeChoice::SleepScreen(SleepScreenChoices {
+            progress: value & 1 != 0, week: value & 2 != 0, habit: value & 4 != 0,
+        })),
+        id if id == contract::HOLIDAY_OUTFITS.id => Some(HomeChoice::HolidayOutfits(HolidayOutfits {
+            halloween: value & 1 != 0, thanksgiving: value & 2 != 0, christmas: value & 4 != 0,
+        })),
+        _ => return ResultWord::NotConfirmed,
+    };
+    if let Some(choice) = card {
+        return if home.commit(choice) == Commit::Saved { ResultWord::Saved } else { ResultWord::NotConfirmed };
+    }
+    let result = home.preferences.save_choice(&mut home.nvs, settings,
+        id == contract::ORIENTATION.id, id == contract::FONT.id);
+    reader.preferences_result(result == ResultWord::Saved, home.preferences.settings());
+    result
+}
+
+fn facts(home: &mut Home<'_>, reader: &impl Reader) -> (bool, bool) {
+    let books = home.with_storage_io(|_, io| {
+        io.with_library_folders(|folders| newt_library_current::scan::has_books(b"/newt-sd\0", folders))
+    }).is_ok_and(|found| found.unwrap_or(false));
+    (books, reader.has_saved_place())
+}
+
+pub fn can_start(screen: Screen) -> bool { screen == Screen::QuickStart }
+
+#[cfg(not(feature = "dev-usb"))]
+pub fn poll_serial(rx: &mut Rx, ready: bool, now: u32) {
+    for _ in 0..64 {
+        if rx.has_request() { break; }
+        let byte = usb::read_byte();
+        if byte < 0 { break; }
+        rx.read(byte as u8, ready, now);
+    }
+}
+
+pub fn discard_queued() {
+    for _ in 0..usb::available() {
+        let _ = usb::read_byte();
+    }
+}

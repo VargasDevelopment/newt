@@ -18,6 +18,7 @@ impl<N: Native> Session<'_, N> {
             .is_err()
             || self.native.commit(self.state.handle).is_err()
         {
+            self.state.write_rejected = true;
             return 0;
         }
         bytes.len()
@@ -39,6 +40,7 @@ impl<N: Native> Session<'_, N> {
 
 impl<N: Native> Backend for Session<'_, N> {
     fn begin(&mut self, namespace: &str, readonly: bool) -> StorageOpen {
+        self.state.write_rejected = false;
         if !self.native.storage_ready() {
             // Return before changing opened or handle state.
             return StorageOpen::Failed;

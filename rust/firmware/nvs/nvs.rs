@@ -76,9 +76,10 @@ impl Name {
 pub struct TransactionState {
     handle: u32,
     opened: bool,
+    write_rejected: bool,
 }
 impl TransactionState {
-    const CLOSED: Self = Self { handle: 0, opened: false };
+    const CLOSED: Self = Self { handle: 0, opened: false, write_rejected: false };
 }
 const _: () = assert!(core::mem::size_of::<TransactionState>() == 8);
 const _: () = assert!(core::mem::align_of::<TransactionState>() == 4);
@@ -104,6 +105,7 @@ impl<'a, N: Native> NvsBlobBackend<'a, N> {
     fn set_and_commit(&mut self, key: &str, bytes: &[u8]) -> usize {
         self.with_session(|session| session.set_and_commit(key, bytes))
     }
+    pub(crate) fn write_rejected(&self) -> bool { self.state.write_rejected }
     pub fn erase_key(&mut self, key: &str) -> bool {
         self.with_session(|session| session.erase_key(key))
     }

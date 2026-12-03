@@ -98,7 +98,7 @@ impl SerialConsole {
     #[cfg(feature = "dev-usb")]
     pub fn dev_channel<'a>(&'a mut self, clock: newt_c3_board::MonotonicClock,
         link: &'a mut newt_core::dev_link::LinkWatch) -> DevChannel<'a> {
-        DevChannel { _serial: self, link, clock }
+        DevChannel { _serial: self, link, clock, setup_rx: None }
     }
 }
 
@@ -111,6 +111,7 @@ fn sdk_write(bytes: &[u8]) -> usize {
 #[cfg(feature = "dev-usb")]
 pub struct DevChannel<'a> {
     _serial: &'a mut SerialConsole,
+    setup_rx: Option<(&'a mut crate::computer_setup::Rx, bool)>,
     link: &'a mut newt_core::dev_link::LinkWatch,
     clock: newt_c3_board::MonotonicClock,
 }
@@ -126,8 +127,21 @@ impl<'a> DevChannel<'a> {
     pub fn connected(&mut self) -> bool {
         link_up(self.link, self.clock)
     }
+    pub fn route_setup(&mut self, rx: &'a mut crate::computer_setup::Rx, ready: bool) {
+        self.setup_rx = Some((rx, ready));
+    }
     pub fn read_byte(&mut self) -> i32 {
-        newt_c3_board::dev_usb::read_byte()
+        let Some((rx, ready)) = self.setup_rx.as_mut() else {
+            return newt_c3_board::dev_usb::read_byte();
+        };
+        for _ in 0..64 {
+            if rx.has_request() { break; }
+            let byte = newt_c3_board::dev_usb::read_byte();
+            if byte < 0 { break; }
+            let next = rx.read(byte as u8, *ready, self.clock.millis());
+            if next >= 0 { return next; }
+        }
+        -1
     }
     pub fn write(&mut self, bytes: &[u8]) -> usize {
         newt_c3_board::dev_usb::write(bytes)

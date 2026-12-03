@@ -32,7 +32,7 @@ impl<R: Reader> Exit<'_, '_, '_, '_, R> {
                 hardware: self.hardware, bridge: self.bridge, link: &mut link, panels: self.panels, writes: false };
             while (published.bridge.output_pending() || published.bridge.request_pending())
                 && self.home.bus.board.millis().wrapping_sub(started) < 250 {
-                if published.poll(self.home, self.reader, self.logical, self.events).is_err() { crate::app_power::stop(); }
+                if published.poll(self.home, self.reader, self.logical, self.events, None).is_err() { crate::app_power::stop(); }
                 crate::app_power::delay_ms(1);
             }
         }

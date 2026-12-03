@@ -60,6 +60,8 @@ impl Reader for Runtime {
         self.home_facts()
     }
 
+    fn has_saved_place(&self) -> bool { self.saved.book != 0 }
+
     fn facts(&self) -> ReaderFacts {
         let (opened, spine, character, book) = match self.reading() {
             Some(reading) => {

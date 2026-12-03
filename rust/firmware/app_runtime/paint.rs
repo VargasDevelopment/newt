@@ -16,7 +16,7 @@ use newt_system_ui::SystemBar;
 /// lending Board pixels. No Home/Board borrow, frame, statistics or cache.
 /// Use immediately without an intervening dispatch or preference publication.
 pub struct PreparedSystemPaint {
-    bar: SystemBar,
+    pub(crate) bar: SystemBar,
     zone: TimeZone,
     sleep: SleepScreenChoices,
     test_builds: TestBuilds,

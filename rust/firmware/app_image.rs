@@ -73,6 +73,7 @@ pub trait Reader {
         events: &mut Events<'_, '_>, force: bool) -> Result<bool, Error>;
     fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_>;
     fn facts(&self) -> ReaderFacts;
+    fn has_saved_place(&self) -> bool;
     fn diagnostics(&self, out: &mut Diagnostics);
     fn idle(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>) -> (bool, u32);
@@ -108,6 +109,7 @@ pub struct Application<'sdk> {
     pub tiny: TinyState,
     pub pause: PocketPause,
     pub quick_start: quick_start::State,
+    pub(crate) setup: crate::computer_setup::Setup,
     pub installed: InstalledApp,
     pub prompt: Prompt,
     pub info: DeviceInfo<'static>,
@@ -163,6 +165,7 @@ impl<'sdk> Application<'sdk> {
             app: AppState::default(), library: LibraryUiState::default(), catalog: None,
             tiny: TinyState::default(), pause, quick_start: quick_start::State::default(),
             installed, prompt: Prompt::Ready, info,
+            setup: crate::computer_setup::Setup::default(),
             displayed: DisplayReceipt::default(), ui_refresh: UiRefresh::default(),
             home_refresh: crate::reading_storage::initialize(home_refresh, HomeRefresh::default),
             home_cover: HomeCover::default(), hardware,
@@ -321,7 +324,7 @@ impl<'sdk> Application<'sdk> {
         build: BuildIdentity<'_>, force: bool, control: &UiControl<'_>, trace: Trace<'_>,
     ) -> Result<bool, Error> {
         let started = display::refresh_start(&mut home.bus.board);
-        let Self { app, library, tiny, pause, installed, prompt, quick_start, info, displayed,
+        let Self { app, library, tiny, pause, installed, prompt, quick_start, setup, info, displayed,
             ui_refresh, home_refresh, home_cover, .. } = self;
         let app_unavailable = installed.unavailable();
         let runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, definition: installed.running(), prompt }, quick_start };
@@ -331,7 +334,10 @@ impl<'sdk> Application<'sdk> {
         home_cover.release();
         let stats = runtime.rest.app.screen == Screen::Device
             && app::device_page(runtime.rest.app) == app::DevicePage::ReadingStats;
-        let painted = if stats {
+        let painted = if matches!(setup.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary) {
+            crate::computer_setup::render(setup, &prepared.bar, logical);
+            true
+        } else if stats {
             runtime.paint_system_ready(prepared, info, Some(logical), None,
                 Some(&mut |shown, count| home.read_stats_screen(shown, count)), build, app_unavailable)
         } else {

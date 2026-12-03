@@ -698,3 +698,54 @@ impl Progress for FirmwareProgress<'_> {
         }
     }
 }
+
+/// Read-only existence check for the installer. It needs no catalog or cache.
+pub fn has_books(root: &[u8], folders: &mut dyn Folders) -> bool {
+    let mut full = [0; 256];
+    let mut ends = [0; DEPTH + 1];
+    let root = root.strip_suffix(&[0]).unwrap_or(root);
+    if !append(&mut full, root, b"") || !folders.open(0, &full) { return false; }
+    ends[0] = root.len();
+    let mut open = 1;
+    let mut found = false;
+    for _ in 0..ENTRIES {
+        if open == 0 { break; }
+        let depth = open - 1;
+        let end = ends[depth];
+        full[end] = 0;
+        match folders.next(depth, &full) {
+            EntryRead::Short(Read::Entry { name, folder, hidden, .. }) => {
+                let Some(name) = name_bytes(&name) else { continue; };
+                if name.first() == Some(&b'.') { continue; }
+                let newt = depth == 1 && full[root.len()..end].eq_ignore_ascii_case(b"/Newt");
+                if !folder {
+                    if !newt && name.len() > 5 && name[name.len()-5..].eq_ignore_ascii_case(b".epub") {
+                        found = true;
+                        break;
+                    }
+                } else if depth < DEPTH && !hidden && (!newt || name.eq_ignore_ascii_case(b"Books"))
+                    && end + 1 + name.len() < full.len()
+                {
+                    full[end] = b'/';
+                    append(&mut full[end + 1..], name, b"");
+                    if folders.open(open, &full) {
+                        ends[open] = end + 1 + name.len();
+                        open += 1;
+                    }
+                }
+            }
+            EntryRead::LongEntry { folder: false, epub: true, dot: false, .. }
+                if depth != 1 || !full[root.len()..end].eq_ignore_ascii_case(b"/Newt") => {
+                    found = true;
+                    break;
+                }
+            EntryRead::Short(Read::End | Read::Failed) => {
+                folders.close(depth);
+                open -= 1;
+            }
+            _ => {}
+        }
+    }
+    for level in (0..open).rev() { folders.close(level); }
+    found
+}
