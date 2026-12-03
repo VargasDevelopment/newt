@@ -197,7 +197,7 @@ fn resume_from(bytes: Vec<u8>, previous: Previous) {
         assert_eq!(with_state(&mut card, io, &digest, |state| state.load(&mut restored)), Load::Loaded(()));
         assert_eq!(restored.locator, saved.locator);
         with_pages(&mut card, io, &route, |pages| {
-            use newt_reader_ui::{PhysicalOwner, RestoreFailure};
+            use newt_reader_ui::{PhysicalOwner, RestoreFailure, SavedPlaceFallback};
             let mut owner = ExternalOwner::default();
             let mut authorize = |raw: &mut dyn BookSource, expected: &[u8; 32], _: &mut [u8], allowed: &dyn Fn() -> bool| {
                 let mut bytes = vec![0; raw.size() as usize];
@@ -224,9 +224,11 @@ fn resume_from(bytes: Vec<u8>, previous: Previous) {
                 assert_eq!(reader.info().char_start, page.char_start);
             }
             let outside = Progress { locator: Locator { character: u32::MAX, ..restored.locator }, ..restored };
-            assert!(!owner.open_physical(&indexed, &mut reader, &mut source, book, outside,
+            assert!(owner.open_physical(&indexed, &mut reader, &mut source, book, outside,
                 cold, now(), &mut ports));
-            assert_eq!(owner.restore_failure, RestoreFailure::InvalidCheckpoint);
+            assert_eq!(owner.restore_failure, RestoreFailure::None);
+            assert_eq!(owner.saved_place_fallback, Some(SavedPlaceFallback::Chapter));
+            assert_eq!((reader.info().spine, reader.info().page), (outside.locator.spine, 0));
         });
         with_pages(&mut card, io, &route, |pages| {
             let mut cache = PhasedChapterCache { store: pages, hash: &mut Hash, settings };
