@@ -397,6 +397,7 @@ mod tests {
         Progress {
             sequence,
             session_milliseconds: 0,
+            counting_model: 0,
             book: 0x1122_3344_5566_7788,
             locator: Locator { spine: 0, character },
             active_milliseconds: 1000,

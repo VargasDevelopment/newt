@@ -15,7 +15,7 @@ fn expect(book: u64, durable_present: bool) -> RestoreExpectation {
 fn progress(character: u32) -> Progress {
     Progress { book: u64::from_le_bytes([7; 8]), sequence: 41,
         locator: Locator { spine: 2, character }, active_milliseconds: 32000,
-        forward_pages: 8, qualified_sessions: 3, session_milliseconds: 0 }
+        forward_pages: 8, qualified_sessions: 3, session_milliseconds: 0, counting_model: 0 }
 }
 fn settings() -> ViewSettings {
     ViewSettings { orientation: Orientation::LandscapeCcw, slim_progress_bar: true, refresh_pages: 10,
