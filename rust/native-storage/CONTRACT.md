@@ -26,10 +26,26 @@ or rename still owns its effect, even if cancellation then arrives. Callback-
 driven owner replacement is outside this domain.
 
 The port checks its route's authority and any attached producer before every
-native call it starts, so a call that runs past either starts no other. Only
-cleanup runs after that: one close of the port's descriptor and one unlink of
-its own provisional. Release forgets both before calling, and a stopped port
-cannot open or create another, so this is at most two calls per port.
+native call it starts, so a call that runs past either starts no other. After
+a cancelled save, these are the only native calls the port makes, each at most
+once:
+
+- one close of the save's own descriptor;
+- one unlink of the save's own provisional;
+- if the replacement had moved the canonical record to its backup, one stat of
+  the canonical name and, only if that name is missing, one rename of the
+  backup back to it.
+
+The save is not retried. Release forgets the descriptor and the provisional
+before it calls, rollback is promotion's last step, and every other call passes
+the check.
+
+This bounds the record I/O the port does, and nothing else. Code that calls
+`Native` directly checks the route on its own terms. `Route::remove_record`
+checks it once, then unlinks the canonical name and then its backup, so the
+backup unlink can start after the authority stops. It does not check between
+the two on purpose: reads fall back to the backup when the canonical is
+missing, so a skipped backup unlink would bring the removed record back.
 
 Reads/writes retry only EINTR, at most four attempts per uninterrupted failure
 sequence, resetting after positive progress. Shorts advance actual bytes;

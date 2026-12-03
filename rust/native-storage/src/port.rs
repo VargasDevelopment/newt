@@ -101,7 +101,8 @@ impl<S: Native> Operation<'_, '_, S> {
     }
     // Every native call the port starts passes here, so the route's authority
     // (an exit's budget, say) and an attached producer stop the next call, not
-    // the next record. Only cleanup bypasses it: see `close` and `release`.
+    // the next record. Only cleanup bypasses it: see `close`, `release` and
+    // `rollback`, and CONTRACT.md for the whole rule.
     // Native calls borrow retained names instead of copying their 256B backing.
     fn io_state<T>(&mut self, op: impl FnOnce(&mut S, &FilePortState) -> Result<T>) -> Result<T> {
         self.gate()?;
@@ -817,7 +818,10 @@ impl<S: Native> Operation<'_, '_, S> {
         }
     }
     fn rollback(&mut self) -> bool {
-        // Like close and unlink, rollback settles work already started.
+        // Not gated, like close and the provisional's unlink: it settles a move
+        // already made. One stat of the canonical and, only if it is missing,
+        // one rename of the backup back. Promotion returns right after it and
+        // release then drops the names, so a save runs it at most once.
         self.boundary();
         let Some(names) = self.port.state.names.as_ref() else { return false; };
         let native = &mut *self.port.native;
