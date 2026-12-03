@@ -132,8 +132,8 @@ the linker and adds 0 allocated bytes.
 
 ## Typography
 
-Fen and Axotl are the reader-facing names for Newt's modified builds of
-Lexend Deca and Libron, respectively.
+Fen is NewtReadingAtlas, built from Lexend Deca and Noto. Axotl is
+NewtReadingSerif, built from Libron with NewtReadingAtlas fallback glyphs.
 
 `assets/fonts/NewtReadingAtlas.json` is a modified 341-codepoint font subset
 under SIL OFL 1.1, with its full copyright and license in
@@ -202,7 +202,7 @@ font into NewtReadingAtlas's table format, with the same pinned FreeType
 profile, from four TTFs a profile in `assets/fonts/profiles/` pins by SHA-256.
 Every codepoint the font lacks keeps NewtReadingAtlas's glyph, so coverage
 stays at 2,041 codepoints. The firmware includes NewtReadingSerif alongside
-Lexend. `--check` binds each font's files to its `provenance.json`,
+NewtReadingAtlas. `--check` binds each font's files to its `provenance.json`,
 which records the profile, source and fallback hashes.
 
 - NewtReadingSerif (`newt-reading-serif`) is rendered from Libron 0.32,
