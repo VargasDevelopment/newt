@@ -81,6 +81,8 @@ def kept(binary, base, model, expected):
         record, position = seed(base, world, INLINE + TEXT + PICTURES)
         checkpoint = envelope(record, position, model)
         before = record.read_bytes()
+        open_from_library(binary, world, (BACK,))
+        assert record.read_bytes() == before, 'exit wrote the restored place'
         diag, frame = open_from_library(binary, world, (WAIT_MINUTE, POWER, rust_preview.WAKE))
         assert shown(diag) == ('1', '0', str(0 if model == 3 else position)), diag
         assert notice(frame) == expected, notice(frame)
@@ -285,6 +287,32 @@ REFUSALS = {
 }
 
 
+def unproved_bounds(binary):
+    def rejected(candidate, base):
+        compare_open(candidate, base, INLINE + TEXT, 0, 'chapter', cache=False)
+
+    end = 'let end = if page.page_index + 1 == pages { chars } else { page.char_end };'
+    checks = (
+        ([(BOUNDS, end, 'let end = 0;')],
+         [(BOUNDS, end, 'let end = chars;')]),
+        ([(BOUNDS, end, end + '\n        let malformed_start = position.saturating_add(1);'),
+          (BOUNDS, 'if position < page.char_start || position >= end',
+           'if position < malformed_start || position >= end')],
+         [(BOUNDS, end, end + '\n        let _malformed_start = position.saturating_add(1);'),
+          (BOUNDS, 'if position < page.char_start || position >= end',
+           'if position >= end')]),
+        ([('phased-reader/src/reader.rs', 'while status == Status::Ok && !eof && !handler.stop_parse() {',
+           'while status == Status::Ok && !eof && !handler.stop_parse() && stream.bytes_consumed() == 0 {')],
+         [('phased-reader/src/reader.rs', 'while status == Status::Ok && !eof && !handler.stop_parse() {',
+           'while status == Status::Ok && !eof && !handler.stop_parse() && stream.bytes_consumed() == 0 {'),
+          (BOUNDS, 'status == Ok(Status::Ok) && bounds.seen_body', 'bounds.seen_body')]),
+    )
+    for fault, bypass in checks:
+        with_fault = rust_preview.control([], optimize=False, dependencies=fault)
+        rejected(with_fault, binary)
+        control(binary, rejected, dependencies=bypass)
+
+
 def refusal(binary, base, case):
     body, root, _, _ = REFUSALS[case]
     compare_open(binary, base, body, 0, 'chapter', cache=False, root=root)
@@ -354,6 +382,7 @@ if __name__ == '__main__':
         control(binary, sample, edits=[('reader_image_sample.rs',
             'if !session_checkpoint {\n                    self.sample_kept = sample_epub::valid_progress(&self.saved)',
             'if !session_checkpoint {\n                    self.sample_kept = false && sample_epub::valid_progress(&self.saved)')])
+        unproved_bounds(binary)
         control(binary, saves_binding, dependencies=[('core/src/sd_record.rs',
             '    if model != 0 { put32(record, HEADER_BYTES + size, model); }\n    let checksum = crc32c(&record[..RECORD_BYTES - 4]);',
             '    let checksum = crc32c(&record[..RECORD_BYTES - 4]);\n    if model != 0 { put32(record, HEADER_BYTES + size, model); }')])

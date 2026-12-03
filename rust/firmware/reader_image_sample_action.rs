@@ -3,7 +3,7 @@
 use super::*;
 use crate::app_image::{Application, Home};
 use newt_core::{app::Action, frame::Frame};
-use newt_reader_ui::ReaderUiIntent;
+use newt_reader_ui::{ReaderUiIntent, ReaderUiWork};
 
 impl Runtime {
     pub(super) fn sample_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -20,16 +20,18 @@ impl Runtime {
             let Some(memory) = self.memory.sample_mut() else { return (None, at); };
             super::sample::with_operation(memory, &mut self.standalone_status, |sample, chapters| {
                 let result = sample.handle_ui(chapters, &mut self.reader_ui, action, at);
-                sample.complete_ui(chapters, &mut self.reader_ui, result, &ui.info, at, stage)
+                let jump = matches!(result.work, ReaderUiWork::Jump(_));
+                let intent = sample.complete_ui(chapters, &mut self.reader_ui, result, &ui.info, at, stage);
+                (intent, jump)
             })
         };
         match result {
-            Ok(intent) => {
+            Ok((intent, jump)) => {
                 if self.opened() {
                     match home.bus.board.frame() { Ok(stage) => logical.copy_from_slice(stage), Err(_) => crate::app_power::stop() }
                 }
                 if self.opened() && self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page
-                    && before != self.reading().map(|view| (view.page.spine, view.page.page)) {
+                    && (jump || before != self.reading().map(|view| (view.page.spine, view.page.page))) {
                     self.sample_kept = false;
                     self.reflow_anchor = None;
                     self.reading_refresh.page_changed();

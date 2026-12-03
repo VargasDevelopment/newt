@@ -326,9 +326,7 @@ def last_page_fast_open_preserves_requested_mark(binary):
         rust_preview.run(binary, d, (BACK, *QUEUED_MENU_OPEN))
         if (d / 'frame.pbm').read_bytes() != after_finished:
             return 'cold Read after last-page Mark as finished did not preserve finished state'
-        # Toggle back to not finished on a fresh warm-reopen at the last page.
-        preview_driver.fresh(d)
-        rust_preview.run(binary, d, QUEUED_EXIT_HOME)
+        # The restored place leaves the Home wake destination in force.
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (BACK, *QUEUED_MENU_MARK))
         after_unmarked = (d / 'frame.pbm').read_bytes()
@@ -364,7 +362,7 @@ def books_no_nb_commits_progress_and_destination(binary):
 
 
 def books_open_after_idle_verify_commits_selection(binary):
-    """After idle verification finishes on a Books warm open (<30s due), Mark as finished commits selection, progress, and stats."""
+    """After idle verification finishes on a Books warm open (<30s due), Mark as finished commits selection and stats while keeping the saved place."""
     with tempfile.TemporaryDirectory(prefix='newt-finish-books-idle-') as td:
         d = Path(td)
         seed_warm_home(binary, d)
@@ -376,6 +374,7 @@ def books_open_after_idle_verify_commits_selection(binary):
     with tempfile.TemporaryDirectory(prefix='newt-finish-books-idle2-') as td:
         d = Path(td)
         seed_warm_home(binary, d)
+        before_nb, before_resume = progress_and_resume(d)
         preview_driver.write_conf(d, {'telemetry': 'sample'})
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (CONFIRM, CONFIRM, *QUEUED_MENU_MARK))
@@ -383,8 +382,8 @@ def books_open_after_idle_verify_commits_selection(binary):
         after_nb, after_resume = progress_and_resume(d)
         if got != expected_undo or not any(n.startswith('sd') for n in stats_files(d)):
             return 'Books open after idle verification (<30s due) failed to commit selection and mark finished'
-        if after_nb is None or after_resume is None or after_resume[1] != after_nb[1] or after_resume[2] != after_nb[2]:
-            return 'Books open after idle verification (<30s due) did not commit progress + destination'
+        if (after_nb, after_resume) != (before_nb, before_resume):
+            return 'Books open after idle verification rewrote the saved place'
 
 
 def menu_does_not_stall_background_verification(binary):
@@ -603,14 +602,14 @@ CONTROLS = (
     (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
      '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
      '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),
-    (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
-     '        if progress_owed {',
-     '        if self.checkpoint.acknowledged_for(&before_digest).is_none() {'),
+    (mark_finished_immediately_across_open_paths, 'reader_book.rs',
+     '        if owner.saved_place_fallback.is_some() {\n            resources.recovery = None;',
+     '        if false {\n            resources.recovery = None;'),
     (last_page_fast_open_preserves_requested_mark, 'reading_stats_runtime.rs',
      '        let finish = mark == StatsMark::Finished;',
      '        let finish = ui.finish != ReaderFinishRow::Undo;'),
     (books_no_nb_commits_progress_and_destination, 'reader_image_action.rs',
-     '        if progress_owed {',
+     '        if progress_owed && !self.keeps_saved_place() {',
      '        if self.checkpoint.acknowledged_for(&before_digest).is_none() {'),
     (mark_finished_immediately_across_open_paths, 'reading_stats_runtime.rs',
      'if self.condition == StatsCondition::Unseeded && !page_unconfirmed {',

@@ -360,6 +360,7 @@ def v081_upgrade(binary, directory):
     if int(diag['actual_character']) != V081_CHARACTER:
         return f"rebuild lost reading position: character {diag['actual_character']}"
     approximate = frames[-1]
+    approximate_pbm = (directory / 'frame.pbm').read_bytes()
     trace = (directory / 'card-trace.txt').read_text()
     assert any(row.startswith('read ') and row.endswith(receipt.name) for row in trace.splitlines())
     rebuilt = {path: path.read_bytes() for path in pages.glob('*.fibp')}
@@ -380,14 +381,15 @@ def v081_upgrade(binary, directory):
     (directory / 'retained.bin').unlink(missing_ok=True)
     exact, _ = rust_preview.run(binary, directory, (), boot_kind='power-on')
     assert hashlib.sha256(exact[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
-    magic, dimensions, _ = approximate.split(b'\n', 2)
+    exact_pbm = (directory / 'frame.pbm').read_bytes()
+    magic, dimensions, _ = approximate_pbm.split(b'\n', 2)
     width, height = map(int, dimensions.split())
     header = len(magic) + len(dimensions) + 2
     stride = width // 8
     band = slice(header + stride * (height - 112), header + stride * (height - 48))
-    assert approximate[band] != exact[-1][band], 'legacy place opened without a notice'
-    assert approximate[:band.start] == exact[-1][:band.start]
-    assert approximate[band.stop:] == exact[-1][band.stop:]
+    assert approximate_pbm[band] != exact_pbm[band], 'legacy place opened without a notice'
+    assert approximate_pbm[:band.start] == exact_pbm[:band.start]
+    assert approximate_pbm[band.stop:] == exact_pbm[band.stop:]
     progress.write_bytes(records[progress])
     assert rebuilt == {path: path.read_bytes() for path in pages.glob('*.fibp')}
 
