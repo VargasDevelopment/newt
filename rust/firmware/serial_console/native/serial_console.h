@@ -26,7 +26,6 @@ void nsc_set_tx_timeout_ms(uint32_t ms);
 size_t nsc_write(const uint8_t *data, size_t len);
 /* DEV channel leaves connection/space/chunk policy on the Rust side. Each
  * entry forwards the existing UsbChannel SDK operation, retaining nothing. */
-#if NEWT_DEV_USB
 uint32_t nsc_put_rx_begin(void);
 void nsc_put_rx_end(uint32_t previous);
 size_t nsc_put_rx_read(uint8_t *out, size_t max_len, uint8_t *queue_empty);
@@ -36,7 +35,6 @@ int nsc_available(void);
 int nsc_read_byte(void);
 int nsc_available_for_write(void);
 uint8_t nsc_wake_transmitter(void);
-#endif
 #ifdef __cplusplus
 }
 #endif

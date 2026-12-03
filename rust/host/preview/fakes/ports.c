@@ -174,7 +174,8 @@ static ucontext_t ui_context, task_context;
 static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
-static unsigned refreshes, open_back_refreshes;
+static unsigned refreshes, open_back_refreshes, physical_received;
+uint8_t np_send_ticket(void *queue, uint32_t ticket, uint8_t button);
 static uint32_t final_press_paint_at;
 static uint32_t step_paint_at;
 static int step_painted;
@@ -194,6 +195,9 @@ void preview_settle_reset(void) {
     if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
     preview_trace_panel("refresh");
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
+    if (refreshes == (unsigned)preview_conf_long("refresh.synthetic", 0))
+        np_send_ticket(NULL, 1, 1);
+    if (refreshes == (unsigned)preview_conf_long("refresh.freeze", 0)) preview_freeze();
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
 }
@@ -255,6 +259,7 @@ uint8_t np_receive(void *queue, struct event *event) {
     *event = owner.queue[owner.head];
     owner.head = (owner.head + 1) % 32;
     owner.count--;
+    if (event->ticket == 0) physical_received++;
     if (event->ticket == 0 && preview_conf_is("card.trace.time", "1"))
         trace_card("physical", preview_conf("card.trace"));
     return 1;
@@ -269,6 +274,31 @@ uint8_t np_pending(void *queue) { (void)queue; return owner.count != 0; }
 
 /* ---- DEV USB host: HELLO, then DIAG, STATUS and FRAME, as tools/dev-usb.py asks ---- */
 static int connected;
+/* Optional wire input. While RX is masked these bytes are in the hardware
+ * path, so a regression to the SDK queue cannot accidentally pass the test. */
+static struct usb_input {
+    uint8_t bytes[4096];
+    size_t length, next;
+} first_input, later_input;
+static int usb_masked, usb_fixture, usb_result_sent;
+static void load_usb(struct usb_input *input, const char *name) {
+    FILE *file = fopen(preview_path(name), "rb");
+    if (!file) return;
+    input->length = fread(input->bytes, 1, sizeof input->bytes, file);
+    fclose(file);
+}
+static struct usb_input *wire_input(void) {
+    if (first_input.next < first_input.length) return &first_input;
+    if (later_input.next < later_input.length
+        && physical_received >= (unsigned)preview_conf_long("usb.later-after", 0)
+        && nb_millis() >= (uint32_t)preview_conf_long("usb.later-ms", 0)) return &later_input;
+    return NULL;
+}
+static void trace_usb_mask(const char *state) {
+    if (!usb_fixture) return;
+    FILE *trace = fopen(preview_path("usb-mask.txt"), "a");
+    if (trace) { fprintf(trace, "%s\n", state); fclose(trace); }
+}
 static char request[128];
 static size_t request_length, request_next;
 static char line[1024];
@@ -314,6 +344,9 @@ static void reply(const char *text) {
 }
 /* Line-buffered, so a run the firmware stops (abort) keeps its rows. */
 void nsc_begin(void) {
+    load_usb(&first_input, "usb-input.txt");
+    load_usb(&later_input, "usb-later.txt");
+    usb_fixture = first_input.length || later_input.length;
     serial_log = fopen(preview_path("serial.log"), "ab");
     if (serial_log) setvbuf(serial_log, NULL, _IOLBF, 0);
 }
@@ -336,25 +369,52 @@ static void cover_trace(const char *name) {
     if (trace) { fputs("tick\n", trace); fclose(trace); }
 }
 int32_t nsc_available_for_write(void) {
+    if (usb_fixture && preview_conf_is("usb.stall", "1")) { preview_advance(1); return 0; }
     if (!cover_usb_model()) return 4096;
     if (nb_millis() < cover_usb_resume) return (int32_t)preview_conf_long("cover.usb.free", 200);
     if (nb_millis() >= cover_usb_drain) cover_usb_used = 0;
     return (int32_t)(256 - cover_usb_used);
 }
-uint8_t nsc_connected(void) { return (uint8_t)connected; }
-uint8_t nsc_link_present(void) { return (uint8_t)connected; }
+uint8_t nsc_link_present(void) {
+    if (usb_result_sent && preview_conf_is("usb.disconnect-on-result", "1")) return 0;
+    if (usb_fixture && nb_millis() >= (uint32_t)preview_conf_long("usb.disconnect-ms", UINT32_MAX)) return 0;
+    return (uint8_t)(connected || usb_fixture);
+}
+uint8_t nsc_connected(void) { return nsc_link_present(); }
 int32_t nsc_available(void) {
     if (cover_input_pending()) { cover_trace("cover-input.txt"); return 1; }
     /* Input arriving inside prepare, before any cover handle opens. */
     if (preview_conf_long("cover.prepare.input", 0) && cover_monitor_active && !cover_usb_work
         && nb_millis() < cover_usb_resume) return 1;
-    return (int32_t)(request_length - request_next);
+    struct usb_input *input = usb_masked ? NULL : wire_input();
+    return input ? (int32_t)(input->length - input->next) : (int32_t)(request_length - request_next);
 }
-int32_t nsc_read_byte(void) { return request_next < request_length ? (uint8_t)request[request_next++] : -1; }
-uint32_t nsc_put_rx_begin(void) { return 1; }
-void nsc_put_rx_end(uint32_t previous) { (void)previous; }
+int32_t nsc_read_byte(void) {
+    struct usb_input *input = usb_masked ? NULL : wire_input();
+    if (input) return input->bytes[input->next++];
+    return request_next < request_length ? (uint8_t)request[request_next++] : -1;
+}
+uint32_t nsc_put_rx_begin(void) {
+    uint32_t prior = !usb_masked;
+    usb_masked = 1;
+    trace_usb_mask("masked");
+    return prior;
+}
+void nsc_put_rx_end(uint32_t previous) {
+    usb_masked = !previous;
+    trace_usb_mask(usb_masked ? "masked" : "restored");
+}
 size_t nsc_put_rx_read(uint8_t *out, size_t max_len, uint8_t *queue_empty) {
-    if (!out || max_len == 0) return 0;
+    if (!out || max_len == 0 || !usb_masked) return 0;
+    struct usb_input *input = wire_input();
+    if (input) {
+        size_t count = input->length - input->next;
+        if (count > max_len) count = max_len;
+        memcpy(out, input->bytes + input->next, count);
+        input->next += count;
+        if (queue_empty) *queue_empty = 1;
+        return count;
+    }
     size_t available = request_next < request_length ? request_length - request_next : 0;
     size_t count = available < max_len ? available : max_len;
     if (count > 0) {
@@ -376,6 +436,8 @@ size_t nsc_write(const uint8_t *data, size_t length) {
         cover_usb_used = length > 256 - cover_usb_used ? 256 : cover_usb_used + length;
         cover_usb_drain = nb_millis() + 30;
     }
+    if (usb_fixture && length >= 16 && memcmp(data, "{\"kind\":\"result\"", 16) == 0)
+        usb_result_sent = 1;
     if (serial_log) fwrite(data, 1, length, serial_log);
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n') {

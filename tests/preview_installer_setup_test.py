@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Exercise installer setup through the real firmware's serial and input ports."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from unittest import TestCase
+
+from preview_reader_wake_support import PICTURE, diag_fields, preview_driver, rust_preview, u32
+from gate_tier import negative_controls
+
+CHECK = TestCase()
+BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT = range(8)
+SETTINGS = (RIGHT, RIGHT, CONFIRM)
+QUICK = (*SETTINGS, *([RIGHT] * 9), CONFIRM)
+SLEEP = (*SETTINGS, RIGHT, RIGHT, CONFIRM)
+HOLIDAYS = (*SLEEP, RIGHT, RIGHT, RIGHT, CONFIRM)
+OPEN_BOOK = (CONFIRM, CONFIRM)
+SAVE_PLACE = (*OPEN_BOOK, RIGHT, WAIT, POWER)
+FINISH = (CONFIRM, CONFIRM, CONFIRM)
+CARD = 'card/Newt/State'
+ALL = {
+    'orientation': 'portrait', 'text-size': '34', 'font': 'serif',
+    'slim-progress-bar': 'off', 'full-refresh': '10', 'time-zone': 'australia-eastern',
+    'time-format': '12h', 'sleep-screen': ['book-progress', 'last-7-days', 'when-you-read'],
+    'holiday-outfits': ['halloween', 'thanksgiving', 'christmas'],
+}
+REMOVE_VIEW_RESTORE = (
+    'home_startup.rs', '        self.restore_reader_preferences();', '',
+)
+REMOVE_CARD_RESTORE = (
+    'home_startup.rs', '            self.clock.restore_preferences(&mut store);',
+    '            let _ = &mut store;',
+)
+REMOVE_SAVE = (
+    'computer_setup.rs', 'let result = save(home, reader, SETTINGS[index].target, value);',
+    'let result = ResultWord::Saved;',
+)
+WRONG_DEFAULT = (
+    'reader_preferences.rs', '        *self = Self::default();',
+    '        *self = Self::default();\n        self.value.settings.slim_progress_bar = false;',
+)
+PUBLISH_FAILED = (
+    'computer_setup.rs',
+    '    reader.preferences_result(result == ResultWord::Saved, home.preferences.settings());',
+    '    reader.preferences_result(true, settings);',
+)
+NO_SIZE_BOUND = (
+    'computer_setup/wire.rs', 'pub const LIMIT: usize = 512;', 'pub const LIMIT: usize = 1024;',
+)
+LOCK_AFTER_FAILED_STEP = (
+    'quick_start_owner.rs',
+    '    if shown.notice == Notice::None {',
+    '    if true {',
+)
+STOP_ON_LINK_LOSS = (
+    'computer_setup.rs',
+    '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
+    '        Phase::Saving if !usb::link_present() => { ui.setup = Setup::default(); true }\n'
+    '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
+)
+NO_REFUSAL_RECOVERY = (
+    'computer_setup.rs',
+    '        if now.wrapping_sub(self.last_byte) >= 1_000 { self.in_line = false; }',
+    '',
+)
+NO_SCOPE_RESTORE = (
+    'app_runtime/run_loop.rs',
+    '        loop_body(home, ui, reader, logical, events, &mut listener, true, initial,\n'
+    '            #[cfg(feature = "dev-usb")] wifi_report)',
+    '        let result = loop_body(home, ui, reader, logical, events, &mut listener, true, initial,\n'
+    '            #[cfg(feature = "dev-usb")] wifi_report);\n'
+    '        core::mem::forget(listener);\n'
+    '        result',
+)
+
+
+def wire(choices):
+    return json.dumps({'newt': 'setup', 'version': 1, 'choices': choices},
+                      separators=(',', ':')) + '\n'
+
+
+def seed(directory):
+    card = directory / 'card'
+    card.mkdir(parents=True)
+    books = card / 'My books'
+    books.mkdir()
+    shutil.copyfile(preview_driver.SAMPLE, books / 'The Small Lantern.epub')
+
+
+def boot(binary, directory, keys=(), *, choices=None, later=None, conf=None, kind='power-on'):
+    preview_driver.fresh(directory)
+    (directory / 'fixture.conf').unlink(missing_ok=True)
+    preview_driver.write_conf(directory, conf or {})
+    for filename, request in [('usb-input.txt', choices), ('usb-later.txt', later)]:
+        path = directory / filename
+        if request is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(wire(request) if isinstance(request, dict) else request)
+    frames, log = rust_preview.run(binary, directory, keys, kind)
+    events = [json.loads(row) for row in log.splitlines() if row.startswith('{"kind":')]
+    return frames[-1], events
+
+
+def result(case, events, expected, *, books=True, place=False):
+    CHECK.assertEqual(events, [{'kind': 'allowed'}, *[
+        {'kind': 'result', 'setting': setting, 'result': status}
+        for setting, status in expected.items()
+    ], {'kind': 'done', 'books': books, 'place': place}], case)
+
+
+def scalar(directory, name):
+    file = directory / CARD / f'newt-{name}.nrs'
+    CHECK.assertTrue(file.exists(), f'{name} record missing')
+    data = file.read_bytes()
+    slots = [data[i:i+512] for i in range(512, len(data), 512)
+             if data[i:i+4] == b'NRSK' and data[i+16:i+20] != bytes(4)]
+    record = max(slots, key=lambda value: int.from_bytes(value[28:32], 'little'))
+    return int.from_bytes(record[32:36], 'little')
+
+
+def rx_restored(directory):
+    CHECK.assertEqual((directory / 'usb-mask.txt').read_text(), 'masked\nrestored\n')
+
+
+def home_visible(directory):
+    CHECK.assertIn('STATUS screen=0 ', (directory / 'receipt.txt').read_text())
+
+
+def failed_step(binary, directory, books):
+    keys = (CONFIRM, CONFIRM, CONFIRM) if books else (CONFIRM, CONFIRM)
+    fault = {'store.refuse': 'card-write:/newt-sd/Newt/State/newt-quick',
+             'store.refuse.after': len(keys)}
+    seed(directory)
+    notice, _ = boot(binary, directory, keys, choices={}, conf=fault)
+    CHECK.assertIn('STATUS screen=7 ', (directory / 'receipt.txt').read_text())
+    reference = directory.with_name(directory.name + '-reference')
+    seed(reference)
+    before, _ = boot(binary, reference, keys[:-1], choices={})
+    CHECK.assertNotEqual(before, notice, 'the first failure must show the save notice')
+    retry = directory.with_name(directory.name + '-retry')
+    seed(retry)
+    boot(binary, retry, (*keys, CONFIRM), choices={}, conf=fault)
+    home_visible(retry)
+    rx_restored(retry)
+
+
+def power_exits(binary, directory, keys):
+    seed(directory)
+    boot(binary, directory, (*keys, POWER), choices={})
+    CHECK.assertEqual((directory / 'exit.txt').read_text(), 'sleep')
+    rx_restored(directory)
+
+
+def power_during_save(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, (CONFIRM, POWER), choices=ALL,
+                     conf={'script.press-after-paint-ms': 240})
+    result('Power during Saving leaves the approved saves running',
+           events, dict.fromkeys(ALL, 'saved'))
+
+
+def books_back(binary, directory):
+    seed(directory)
+    boot(binary, directory, (CONFIRM, CONFIRM, BACK, POWER), choices={})
+    CHECK.assertEqual(scalar(directory, 'quick'), 3, 'Back from Your books must return to Wi-Fi')
+    rx_restored(directory)
+
+
+def recover_dev_after_refusal(binary, directory):
+    seed(directory)
+    boot(binary, directory, (RIGHT, CONFIRM))
+    _, events = boot(binary, directory, choices='{' + 'x' * 322)
+    CHECK.assertEqual(events, [])
+    home_visible(directory)
+
+
+def check_full(binary, directory):
+    seed(directory)
+    longest = {**ALL, 'orientation': 'landscape-ccw'}
+    CHECK.assertEqual(len(wire(longest)), 323)
+    _, events = boot(binary, directory, FINISH, choices=longest)
+    result('full-size USB request', events, dict.fromkeys(ALL, 'saved'))
+    rx_restored(directory)
+    CHECK.assertIn('STATUS ', (directory / 'receipt.txt').read_text(), 'normal DEV RX after Quick start')
+    CHECK.assertEqual(scalar(directory, 'sleep'), 7)
+
+
+def refused(binary, directory, message, keys=(), *, outside=False):
+    seed(directory)
+    if outside:
+        boot(binary, directory, (RIGHT, CONFIRM))
+    _, events = boot(binary, directory, keys, choices=message)
+    CHECK.assertEqual(events, [{'kind': 'not-now'}])
+    CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+
+
+def timeout(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, (WAIT, WAIT, RIGHT, CONFIRM),
+                     choices={'time-format': '12h'})
+    CHECK.assertEqual(events, [])
+    CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+    rx_restored(directory)
+
+
+def disconnect(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, (WAIT, WAIT, RIGHT, CONFIRM),
+                     choices={'time-format': '12h'}, conf={'usb.disconnect-ms': 250})
+    CHECK.assertEqual(events, [])
+    CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+    rx_restored(directory)
+
+
+def finish_after_disconnect(binary, directory):
+    choices = {'time-zone': 'us-pacific', 'time-format': '12h', 'sleep-screen': ['last-7-days']}
+    seed(directory)
+    summary, events = boot(binary, directory, (CONFIRM,), choices=choices,
+                           conf={'usb.disconnect-on-result': 1})
+    CHECK.assertEqual(events, [{'kind': 'allowed'},
+                                   {'kind': 'result', 'setting': 'time-zone', 'result': 'saved'}])
+    CHECK.assertEqual(scalar(directory, 'clock'), 1)
+    CHECK.assertEqual(scalar(directory, 'sleep'), 2)
+    connected = directory.with_name(directory.name + '-connected')
+    seed(connected)
+    expected, _ = boot(binary, connected, (CONFIRM,), choices=choices)
+    CHECK.assertEqual(summary, expected, 'the disconnected run must still show X11')
+    finish = directory.with_name(directory.name + '-finish')
+    seed(finish)
+    boot(binary, finish, FINISH, choices=choices,
+         conf={'usb.disconnect-on-result': 1})
+    rx_restored(finish)
+
+
+def commit_unconfirmed(binary, directory):
+    (directory / 'card').mkdir(parents=True)
+    _, events = boot(binary, directory, FINISH, choices={'font': 'serif'},
+                     conf={'store.drop': 'nvs-commit:newt_font$'})
+    # The NVS set can already have written flash when commit reports a fault.
+    result('failed commit after bytes landed', events, {'font': 'not-confirmed'}, books=False)
+
+
+def sleep_rows(binary, directory):
+    boot(binary, directory, SLEEP)
+    pbm = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+    return pbm[146 * 66:275 * 66]
+
+
+def ignored_and_off(binary, directory):
+    seed(directory)
+    boot(binary, directory, FINISH, choices={'sleep-screen': ['book-progress', 'last-7-days']})
+    on = sleep_rows(binary, directory)
+    choices = {'text-size': 'Extra large', 'sleep-screen': [], 'future-setting': {'x': [1, False]},
+               'holiday-outfits': ['future-day'], 'wifi': 'set-up'}
+    _, events = boot(binary, directory, (*QUICK, *FINISH), later=choices,
+                     conf={'usb.later-after': len(QUICK)})
+    result('unknown ids and explicit all off', events, {'sleep-screen': 'saved'})
+    CHECK.assertEqual(scalar(directory, 'sleep'), 0)
+    home_visible(directory)
+    (directory / 'retained.bin').unlink(missing_ok=True)
+    off = sleep_rows(binary, directory)
+    CHECK.assertNotEqual(on, off)
+    reference = directory.with_name(directory.name + '-default')
+    seed(reference)
+    boot(binary, reference, (RIGHT, CONFIRM))
+    default = sleep_rows(binary, reference)
+    CHECK.assertEqual(off, default, 'explicit Off must render like the default after cold boot')
+    CHECK.assertFalse((directory / CARD / 'newt-holiday.nrs').exists())
+
+
+def commit_fault(binary, directory):
+    seed(directory)
+    choices = {'font': 'serif', 'time-zone': 'us-pacific', 'time-format': '12h'}
+    _, events = boot(binary, directory, (*FINISH, *SAVE_PLACE), choices=choices,
+                     conf={'store.refuse': 'nvs-set:newt_font$',
+                           'store.drop': 'card-sync:/newt-sd/Newt/State/newt-clock.nrs'})
+    result('rejected NVS write and unconfirmed SD sync', events,
+           {'font': 'not-saved', 'time-zone': 'saved', 'time-format': 'not-confirmed'})
+    CHECK.assertFalse(list((directory / 'nvs/newt_font').glob('slot*')))
+    CHECK.assertEqual(scalar(directory, 'zone'), 3)
+    CHECK.assertEqual(u32((directory / 'retained.bin').read_bytes(), 32) >> 24, 0,
+                      'a rejected Serif choice leaked to the live reader')
+    (directory / 'retained.bin').unlink()
+    boot(binary, directory, (POWER,))
+    CHECK.assertEqual(u32((directory / 'retained.bin').read_bytes(), 32) >> 24, 0,
+                      'a rejected Serif choice survived power loss')
+
+
+def cancel(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, (CONFIRM, BACK, CONFIRM, CONFIRM), choices=ALL,
+                     conf={'script.press-after-paint-ms': 240})
+    CHECK.assertEqual(events[0], {'kind': 'allowed'})
+    CHECK.assertEqual(events[-1], {'kind': 'done', 'books': True, 'place': False})
+    saved = events[1:-1]
+    CHECK.assertGreater(len(saved), 0)
+    CHECK.assertLess(len(saved), len(ALL))
+    CHECK.assertEqual([item['setting'] for item in saved], list(ALL)[:len(saved)])
+    CHECK.assertTrue(all(item['result'] == 'saved' for item in saved))
+    CHECK.assertFalse((directory / CARD / 'newt-holiday.nrs').exists())
+    rx_restored(directory)
+
+
+def locked_message(binary, directory, *, late=False, stalled=False):
+    seed(directory)
+    other = wire({'time-format': '24h', 'sleep-screen': ['book-progress']})
+    # A DEV synthetic press also arrives while the firmware holds consent.
+    extra = 'N1 1 1 7 PRESS 1\n' + other
+    message = wire({'time-format': '12h'}) + ('' if late else extra)
+    _, events = boot(binary, directory, FINISH, choices=message,
+                     later=extra if late else None,
+                     conf={'usb.stall': int(stalled), 'usb.later-after': 1, 'refresh.synthetic': 2})
+    if stalled:
+        CHECK.assertEqual(events, [])
+    else:
+        result('one decoded request', events, {'time-format': 'saved'})
+    CHECK.assertEqual(scalar(directory, 'clock'), 1)
+    CHECK.assertFalse((directory / CARD / 'newt-sleep.nrs').exists())
+
+
+def reset(binary, directory):
+    seed(directory)
+    first, events = boot(binary, directory, choices={'time-format': '12h'}, conf={'refresh.freeze': 2})
+    CHECK.assertEqual(events, [])
+    second, events = boot(binary, directory, (CONFIRM,))
+    CHECK.assertNotEqual(first, second)
+    CHECK.assertEqual(events, [])
+    CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+
+
+def copy_world(source, target):
+    shutil.copytree(source, target)
+    (target / 'retained.bin').unlink(missing_ok=True)
+    return target
+
+
+def snapshot(binary, source, target):
+    frames = []
+    reading = copy_world(source, target / 'reading')
+    boot(binary, reading, (*OPEN_BOOK, POWER))
+    frames.append(u32((reading / 'retained.bin').read_bytes(), 32))
+    for i, keys in enumerate((SETTINGS, SLEEP, HOLIDAYS)):
+        directory = copy_world(source, target / str(i))
+        frames.append(boot(binary, directory, keys)[0])
+    return frames
+
+
+def discard_settings(directory, corrupt):
+    for record in [*(directory / 'nvs/newt_prefs').glob('slot*'),
+                   *(directory / 'nvs/newt_font').glob('slot*'),
+                   *((directory / CARD / f'newt-{name}.nrs') for name in ('zone', 'clock', 'sleep', 'holiday'))]:
+        if corrupt:
+            record.write_bytes(b'corrupt fixture')
+        else:
+            record.unlink(missing_ok=True)
+
+
+def durable(binary, root):
+    world = root / 'saved'
+    seed(world)
+    _, events = boot(binary, world, FINISH, choices=ALL)
+    result('all settings saved', events, dict.fromkeys(ALL, 'saved'))
+    expected = snapshot(binary, world, root / 'cold')
+    clean = root / 'missing'
+    corrupt = root / 'corrupt'
+    for directory, damaged in ((clean, False), (corrupt, True)):
+        copy_world(world, directory)
+        discard_settings(directory, damaged)
+    defaults = snapshot(binary, clean, root / 'default')
+    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, defaults)))
+    CHECK.assertEqual(snapshot(binary, corrupt, root / 'corrupt-default'), defaults)
+    return world, clean, corrupt, expected, defaults
+
+
+def cold_assert(binary, world, expected, directory):
+    CHECK.assertEqual(snapshot(binary, world, directory), expected)
+
+
+def stale_world(binary, directory):
+    seed(directory)
+    boot(binary, directory, FINISH, choices={'orientation': 'portrait'})
+    boot(binary, directory, SAVE_PLACE)
+    stale = (directory / 'retained.bin').read_bytes()
+    picture = (directory / PICTURE).read_bytes()
+    progress, = (directory / CARD).glob('nb*.nrs')
+    CHECK.assertEqual(u32(stale, 32) >> 24, 0)
+    opening = (BACK, *QUICK)
+    choices = {'font': 'serif'}
+    conf = {'usb.later-after': len(opening)}
+    # Back out of the resumed reader in both boots. Its normal exit can save
+    # progress before Quick start begins, so compare from the consent screen.
+    pending = directory.with_name(directory.name + '-pending')
+    shutil.copytree(directory, pending)
+    _, events = boot(binary, pending, opening, later=choices, conf=conf)
+    CHECK.assertEqual(events, [])
+    kept_place = (pending / progress.relative_to(directory)).read_bytes()
+    _, events = boot(binary, directory, (*opening, *FINISH), later=choices, conf=conf)
+    result('setup from Quick start in Settings, with a saved place',
+           events, {'font': 'saved'}, place=True)
+    CHECK.assertEqual(progress.read_bytes(), kept_place, 'setup must preserve both progress slots')
+    return stale, picture
+
+
+def stale_assert(binary, source, target, stale, picture):
+    copy_world(source, target)
+    for keys in ((), (POWER,)):
+        (target / 'retained.bin').write_bytes(stale)
+        (target / PICTURE).write_bytes(picture)
+        preview_driver.fresh(target)
+        frames, log = rust_preview.run(binary, target, keys, 'deep-sleep')
+        CHECK.assertTrue(frames[-1])
+        if not keys:
+            CHECK.assertEqual(diag_fields(log).get('restored'), '1', 'the stale RTC must participate in wake')
+    CHECK.assertEqual(u32((target / 'retained.bin').read_bytes(), 32) >> 24, 1,
+                      'durable Serif must win over stale Lexend')
+
+def reject_mutation(label, edits, exercise):
+    try:
+        exercise(rust_preview.build(edits))
+    except AssertionError:
+        print(f'PASS negative control: {label}')
+    else:
+        raise AssertionError(f'negative control survived: {label}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--negative-controls', action='store_true')
+    # The gate passes the preview it already compiled.
+    parser.add_argument('preview', nargs='?')
+    args = parser.parse_args()
+    binary = rust_preview.FIRMWARE if args.preview else rust_preview.build()
+    with tempfile.TemporaryDirectory(prefix='newt-installer-setup-') as scratch:
+        root = Path(scratch)
+        oversized = wire({'time-format': '12h', 'unknown': 'x' * 540})
+        check_full(binary, root / 'full')
+        refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM, RIGHT, CONFIRM))
+        rx_restored(root / 'not-now')
+        for books in (False, True):
+            failed_step(binary, root / f'failed-step-{books}', books)
+        for count in range(3):
+            power_exits(binary, root / f'power-{count}', (CONFIRM,) * count)
+        power_during_save(binary, root / 'power-saving')
+        books_back(binary, root / 'books-back')
+        recover_dev_after_refusal(binary, root / 'refusal-recovery')
+        refused(binary, root / 'outside', {'time-format': '12h'}, outside=True)
+        refused(binary, root / 'invalid', '{"newt":"setup","version":1,"choices":{"time-format":"12h",}}\n')
+        refused(binary, root / 'oversize', oversized)
+        timeout(binary, root / 'timeout')
+        disconnect(binary, root / 'disconnect')
+        finish_after_disconnect(binary, root / 'disconnect-saving')
+        synthetic = root / 'synthetic'
+        seed(synthetic)
+        _, events = boot(binary, synthetic, choices={'time-format': '12h'},
+                         conf={'refresh.synthetic': 2})
+        CHECK.assertEqual(events, [])
+        CHECK.assertFalse((synthetic / CARD / 'newt-clock.nrs').exists())
+        ignored_and_off(binary, root / 'ignored')
+        commit_fault(binary, root / 'faults')
+        commit_unconfirmed(binary, root / 'unconfirmed')
+        cancel(binary, root / 'cancel')
+        locked_message(binary, root / 'locked')
+        locked_message(binary, root / 'late', late=True)
+        locked_message(binary, root / 'stalled', stalled=True)
+        reset(binary, root / 'reset')
+        world, missing, corrupt, saved, defaults = durable(binary, root)
+        stale_dir = root / 'stale'
+        rtc, picture = stale_world(binary, stale_dir)
+        stale_assert(binary, stale_dir, root / 'stale-wake', rtc, picture)
+        print('PASS: setup wire, consent, serial receive ownership, per-item results, Cancel and cold restore')
+        if args.negative_controls or negative_controls(__file__):
+            for books in (False, True):
+                reject_mutation(f'step failure trap ({books=})', [LOCK_AFTER_FAILED_STEP],
+                                lambda mutant: failed_step(mutant, root / f'trapped-{books}', books))
+            reject_mutation('saving stops on link loss', [STOP_ON_LINK_LOSS],
+                            lambda mutant: finish_after_disconnect(mutant, root / 'stops-saving'))
+            reject_mutation('refusal swallows next DEV command', [NO_REFUSAL_RECOVERY],
+                            lambda mutant: recover_dev_after_refusal(mutant, root / 'swallowed-dev'))
+            reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'))
+            reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
+                            lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'))
+            reject_mutation('no durable restore on stale RTC wake', [REMOVE_VIEW_RESTORE],
+                            lambda mutant: stale_assert(mutant, stale_dir, root / 'wrong-rtc', rtc, picture))
+            reject_mutation('published a rejected write', [PUBLISH_FAILED],
+                            lambda mutant: commit_fault(mutant, root / 'publish-failed'))
+            reject_mutation('no startup card restore', [REMOVE_CARD_RESTORE],
+                            lambda mutant: cold_assert(mutant, world, saved, root / 'no-card'))
+            for directory in (missing, corrupt):
+                reject_mutation(f'wrong {directory.name} fallback', [WRONG_DEFAULT],
+                                lambda mutant: cold_assert(mutant, directory, defaults, root / f'wrong-{directory.name}'))
+            reject_mutation('RX mask left active', [NO_SCOPE_RESTORE],
+                            lambda mutant: check_full(mutant, root / 'no-rx-restore'))
+            reject_mutation('oversize accepted', [NO_SIZE_BOUND],
+                            lambda mutant: refused(mutant, root / 'no-bound', oversized))
+
+
+if __name__ == '__main__':
+    main()

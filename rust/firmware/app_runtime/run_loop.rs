@@ -2,6 +2,7 @@
 //! Safe startup and the real queue/DEV/paint loop over one persistent reader.
 use crate::{
     app_image::{Application, Events, Home, PressState, Reader, TaskAccess},
+    computer_setup::{self, Phase},
     board_clock::BoardBus,
     dev_usb,
     home_startup::{FirmwareCard, HomeRuntime},
@@ -86,29 +87,69 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
         let Application { app, quick_start, .. } = ui;
         home.begin_quick_start(app, quick_start, &mut newt_core::quick_start::Facts::default(), false);
     }
-    loop_body(home, ui, reader, logical, events,
-        #[cfg(feature = "dev-usb")] wifi_report,
-    )
+    let mut initial = true;
+    let mut refuse = computer_setup::Refuse::default();
+    loop {
+        if ui.app.screen == Screen::QuickStart {
+            quick_start_loop(home, ui, reader, logical, events, initial,
+                #[cfg(feature = "dev-usb")] wifi_report)?;
+        } else {
+            loop_body(home, ui, reader, logical, events, &mut refuse, false, initial,
+                #[cfg(feature = "dev-usb")] wifi_report)?;
+        }
+        initial = false;
+    }
 }
 
-pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &mut impl Reader,
-    logical: &mut Frame, events: &mut Events<'_, '_>,
+#[inline(never)]
+fn quick_start_loop<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &mut impl Reader,
+    logical: &mut Frame, events: &mut Events<'_, '_>, initial: bool,
     #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
-) -> Result<Infallible, ImageError> {
-    let force = !ui.press_answered();
-    if ui.app.screen != Screen::Sleeping && !continues_reopen(ui, reader) {
-        paint(home, ui, reader, logical, events, force, false)?;
+) -> Result<(), ImageError> {
+    let Some(mut owner) = home.bus.log.take_receiver() else { return Err(Error::Io.into()); };
+    // Mask RX before the first paint, and keep the FIFO loan across fragments
+    // and paints. The SDK ISR drops packet tails when its queue fills.
+    let result = {
+        let mut listener = computer_setup::Listener::new(owner.receive());
+        loop_body(home, ui, reader, logical, events, &mut listener, true, initial,
+            #[cfg(feature = "dev-usb")] wifi_report)
+    };
+    home.bus.log.return_receiver(owner);
+    let completion = result?;
+    if ui.app.screen == Screen::Sleeping {
+        sleep(home, ui, reader, logical, events, completion)?;
     }
-    finish_action(events, home);
-    loop {
+    Ok(())
+}
+
+#[inline(never)]
+fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &mut impl Reader,
+    logical: &mut Frame, events: &mut Events<'_, '_>, receive: &mut dyn computer_setup::Receive,
+    listening: bool, initial: bool,
+    #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
+) -> Result<Option<u32>, ImageError> {
+    if initial {
+        let force = !ui.press_answered();
+        if ui.app.screen != Screen::Sleeping && !continues_reopen(ui, reader) {
+            paint(home, ui, reader, logical, events, force, false)?;
+        }
+        finish_action(events, home);
+    }
+    while (ui.app.screen == Screen::QuickStart) == listening {
         if ui.app.screen == Screen::Sleeping {
             sleep(home, ui, reader, logical, events, None)?;
             continue;
         }
         // It may read the card, so the stale presses are dropped first.
         if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }
-        #[cfg(feature = "dev-usb")]
-        poll(home, ui, reader, logical, events)?;
+        let held_usb = ui.setup.holds_usb();
+        if !held_usb {
+            let ready = listening && ui.setup.phase == Phase::Idle;
+            #[cfg(feature = "dev-usb")]
+            poll_with_setup(home, ui, reader, logical, events, Some((receive, ready)))?;
+            #[cfg(not(feature = "dev-usb"))]
+            for _ in 0..64 { if receive.read(ready, home.bus.board.millis()) < 0 { break; } }
+        }
         #[cfg(feature = "dev-usb")]
         let generation_before = ui.displayed.generation;
         #[cfg(feature = "dev-usb")]
@@ -126,8 +167,8 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             let stale = ui.home_unseen && button != input::Button::Power as u8;
             // Frozen noteCoverInput precedes ticket admission and navigation.
             if !stale { reader.note_input(home.bus.board.millis()); }
-            #[cfg(feature = "dev-usb")]
             let physical = matches!(&item, QueueItem::Physical(_));
+            if ui.setup.holds_usb() && !physical { continue; }
             #[cfg(feature = "dev-usb")]
             match &item {
                 QueueItem::Physical(_) => ui.bridge.physical_input(),
@@ -138,7 +179,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                     let accepted = events.task.gate().with_pending(|pending| {
                         ui.bridge.consume_pending(pending, *ticket, connected, now)
                     });
-                    if !accepted || !acknowledge(home, ui, reader, logical, events, *ticket)? { continue; }
+                    if !accepted || !acknowledge(home, ui, reader, logical, events, *ticket, receive)? { continue; }
                     synthetic_consumed = true;
                 }
             }
@@ -194,6 +235,18 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
             let updated = ui.app.about == app::AboutView::Updated;
+            if ui.setup.phase != Phase::Idle {
+                match (ui.setup.phase, action) {
+                    (Phase::Books, Action::Back) => ui.setup = computer_setup::Setup::default(),
+                    (phase, Action::Sleep) if phase != Phase::Saving => {
+                        ui.setup = computer_setup::Setup::default();
+                    }
+                    _ => {
+                        changed |= computer_setup::press(home, ui, reader, action, physical);
+                        continue;
+                    }
+                }
+            }
             let dispatched = ui.dispatch(home, reader, logical, action, events)?;
             // The Updated page follows a whole install, so its Home starts from a clear. Later
             // presses wait for that paint: one could otherwise spend the clear elsewhere.
@@ -212,6 +265,15 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             }
             if left_updated || ui.app.screen == Screen::Sleeping { break; }
         }
+        if let Some(request) = receive.take()
+            && ui.app.screen == Screen::QuickStart && ui.setup.phase == Phase::Idle
+        {
+            ui.quick_start.notice = newt_core::quick_start::Notice::None;
+            ui.setup.start(request, home.bus.board.millis());
+            changed = true;
+        }
+        changed |= computer_setup::tick(home, ui, reader);
+        if held_usb && !ui.setup.holds_usb() { receive.discard(); }
         if home_painted { ui.home_unseen = false; }
         let dropped = events.control.take_dropped();
         if dropped != 0 { let _ = writeln!(home.bus.log, "Input queue overflow: {} presses lost", dropped); }
@@ -220,6 +282,7 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             let completion = synthetic_consumed.then_some(generation_before);
             #[cfg(not(feature = "dev-usb"))]
             let completion = None;
+            if listening { return Ok(completion); }
             sleep(home, ui, reader, logical, events, completion)?;
             continue;
         }
@@ -253,14 +316,16 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
         });
         // Home was just painted: drop the stale presses before any idle card work.
         if ui.home_unseen { continue; }
-        if !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
+        if ui.setup.holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);
         if repaint && !continues_reopen(ui, reader) {
             paint(home, ui, reader, logical, events, false, false)?;
         }
         if events.action.running() { finish_action(events, home); }
+        if (ui.app.screen == Screen::QuickStart) != listening { break; }
         crate::app_power::delay_ms(delay);
     }
+    Ok(None)
 }
 
 fn finish_action(events: &Events<'_ , '_>, home: &mut Home<'_>) {
@@ -342,14 +407,21 @@ fn finish_first_paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mu
 pub fn poll(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader,
     logical: &Frame, events: &mut Events<'_, '_>,
 ) -> Result<(), ImageError> {
+    poll_with_setup(home, ui, reader, logical, events, None)
+}
+
+#[cfg(feature = "dev-usb")]
+fn poll_with_setup(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader,
+    logical: &Frame, events: &mut Events<'_, '_>, setup: Option<(&mut dyn computer_setup::Receive, bool)>,
+) -> Result<(), ImageError> {
     let facts = super::publication::Facts::current(ui);
     super::publication::Published { facts, displayed: &ui.displayed, hardware: &mut ui.hardware,
-        bridge: &mut ui.bridge, link: &mut ui.usb_link.watch, panels: &ui.panels, writes: true }.poll(home, reader, logical, events).map_err(ImageError::from)
+        bridge: &mut ui.bridge, link: &mut ui.usb_link.watch, panels: &ui.panels, writes: true }.poll(home, reader, logical, events, setup).map_err(ImageError::from)
 }
 
 #[cfg(feature = "dev-usb")]
 fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader,
-    logical: &Frame, events: &mut Events<'_, '_>, ticket: u32,
+    logical: &Frame, events: &mut Events<'_, '_>, ticket: u32, receive: &mut dyn computer_setup::Receive,
 ) -> Result<bool, ImageError> {
     let clock = home.bus.board.monotonic_clock();
     let started = clock.millis();
@@ -358,7 +430,7 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
     while ui.bridge.consumption_pending(ticket) {
         elapsed = clock.millis().wrapping_sub(started);
         if elapsed >= 1000 { ui.bridge.physical_input(); break; }
-        poll(home, ui, reader, logical, events)?;
+        poll_with_setup(home, ui, reader, logical, events, Some((receive, false)))?;
         elapsed = clock.millis().wrapping_sub(started);
         if elapsed >= 1000 { ui.bridge.physical_input(); break; }
         if ui.bridge.consumption_acknowledged(ticket) { accepted = true; break; }

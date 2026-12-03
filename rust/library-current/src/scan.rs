@@ -83,6 +83,7 @@ struct WalkResult {
     outside: u32,
     print: u64,
     spill_ok: bool,
+    found: bool,
 }
 fn append(out: &mut [u8], prefix: &[u8], suffix: &[u8]) -> bool {
     let n = prefix.len() + suffix.len();
@@ -118,31 +119,42 @@ fn build_paths(root: &[u8]) -> Option<alloc::vec::Vec<u8>> {
     }
     Some(storage)
 }
-fn walk(
-    root: &[u8],
-    catalog: &mut Catalog,
-    seen: &mut Report,
-    folders: &mut dyn Folders,
-    files: &mut dyn Files,
-    proof: &mut Option<&mut dyn FnMut(&[u8], &[u8]) -> bool>,
-    p: &mut dyn Progress,
+struct CatalogWalk<'a, 'p> {
+    catalog: &'a mut Catalog,
+    files: &'a mut dyn Files,
+    proof: &'a mut Option<&'p mut dyn FnMut(&[u8], &[u8]) -> bool>,
     listing: bool,
     spill: Option<i32>,
+}
+
+fn scan_walk(
+    root: &[u8], catalog: &mut Catalog, seen: &mut Report, folders: &mut dyn Folders,
+    files: &mut dyn Files, proof: &mut Option<&mut dyn FnMut(&[u8], &[u8]) -> bool>,
+    p: &mut dyn Progress, listing: bool, spill: Option<i32>,
 ) -> Option<WalkResult> {
     seen.walks += 1;
     // Allocate before resetting counters or opening folders, as alpha15 does.
-    // All path lengths fit one byte under the checked 256-byte path bound.
     let Some(mut scratch) = crate::zeroed(256 + DEPTH + 1) else {
         catalog.reset(LibraryStatus::Unavailable);
         return None;
     };
+    catalog.reset(LibraryStatus::Ok);
+    let result = walk(root, &mut scratch, seen, folders, p,
+        Some(CatalogWalk { catalog, files, proof, listing, spill }));
+    if result.is_none() && catalog.status() == LibraryStatus::Ok { catalog.reset(LibraryStatus::Unavailable); }
+    result
+}
+
+#[inline(never)]
+fn walk(
+    root: &[u8], scratch: &mut [u8], seen: &mut Report, folders: &mut dyn Folders,
+    p: &mut dyn Progress, mut target: Option<CatalogWalk<'_, '_>>,
+) -> Option<WalkResult> {
     let (full, lengths) = scratch.split_at_mut(256);
     seen.entries = 0;
     seen.folders = 0;
-    catalog.reset(LibraryStatus::Ok);
     append(full, root, b"");
     if !folders.open(0, full) {
-        catalog.reset(LibraryStatus::Unavailable);
         return None;
     }
     lengths[0] = u8::try_from(root.len()).unwrap();
@@ -167,6 +179,7 @@ fn walk(
         outside: 0,
         print: list::BASIS,
         spill_ok: true,
+        found: false,
     };
     let mut spill_ok = true;
     while open != 0 {
@@ -186,7 +199,7 @@ fn walk(
                 if depth == 0 {
                     failed = matches!(read, Read::Failed) || !closed;
                 } else if matches!(read, Read::Failed) {
-                    catalog.omit(LibraryOmission::Folder);
+                    if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
                 }
                 continue;
             }
@@ -198,7 +211,7 @@ fn walk(
             } => {
                 seen.entries += 1;
                 if seen.entries > ENTRIES {
-                    catalog.omit(LibraryOmission::Stopped);
+                    if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Stopped); }
                     break;
                 }
                 pace(p, seen.entries);
@@ -206,9 +219,10 @@ fn walk(
                     && full[root.len()..usize::from(lengths[depth])].eq_ignore_ascii_case(b"/Newt");
                 if !dot && !(folder && (hidden || newt)) {
                     if folder {
-                        catalog.omit(LibraryOmission::Folder);
+                        if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
                     } else if epub && !newt {
-                        catalog.omit(LibraryOmission::Name);
+                        if target.is_none() { result.found = true; break; }
+                        if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Name); }
                     }
                 }
                 continue;
@@ -216,7 +230,7 @@ fn walk(
         };
         seen.entries += 1;
         if seen.entries > ENTRIES {
-            catalog.omit(LibraryOmission::Stopped);
+            if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Stopped); }
             break;
         }
         pace(p, seen.entries);
@@ -236,7 +250,7 @@ fn walk(
             }
             let books = newt || (depth == 0 && n.eq_ignore_ascii_case(b"Newt"));
             if depth == DEPTH || n.contains(&b':') || (!books && length + 1 + n.len() + 8 > 96) {
-                catalog.omit(LibraryOmission::Folder);
+                if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
                 continue;
             }
             let start = usize::from(lengths[depth]);
@@ -244,7 +258,7 @@ fn walk(
             full[start + 1..start + 1 + n.len()].copy_from_slice(n);
             full[start + 1 + n.len()] = 0;
             if !folders.open(depth + 1, full) {
-                catalog.omit(LibraryOmission::Folder);
+                if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
                 continue;
             }
             lengths[open] = u8::try_from(start + 1 + n.len()).unwrap();
@@ -256,7 +270,7 @@ fn walk(
             continue;
         }
         if n.contains(&b':') {
-            catalog.omit(LibraryOmission::Name);
+            if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Name); }
             continue;
         }
         let mut card = [0; 96];
@@ -264,7 +278,7 @@ fn walk(
             &name
         } else {
             if length + 1 + n.len() >= 96 {
-                catalog.omit(LibraryOmission::Name);
+                if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Name); }
                 continue;
             }
             card[..length].copy_from_slice(relative);
@@ -277,24 +291,28 @@ fn walk(
             card[length + 1..length + 1 + n.len()].copy_from_slice(n);
             &card
         };
+        let Some(target) = target.as_mut() else {
+            result.found = true;
+            break;
+        };
         let mut bounded = |a: &[u8], b: &[u8]| {
             if compared == PROOFS {
                 return false;
             }
-            let Some(same) = proof.as_mut() else {
+            let Some(same) = target.proof.as_mut() else {
                 return false;
             };
             compared += 1;
             same(a, b)
         };
-        if catalog.add(listed, bytes, Some(&mut bounded), listing) == Added::Beyond {
+        if target.catalog.add(listed, bytes, Some(&mut bounded), target.listing) == Added::Beyond {
             result.print = list::hash(result.print, c_name(listed));
             result.spilled += 1;
             result.outside += u32::from(listed[0] == b':');
-            if let Some(fd) = spill {
+            if let Some(fd) = target.spill {
                 if spill_ok {
                     spill_ok =
-                        list::write_record(files, fd, list::at(0, result.spilled - 1), listed);
+                        list::write_record(target.files, fd, list::at(0, result.spilled - 1), listed);
                 }
             }
         }
@@ -304,9 +322,9 @@ fn walk(
         folders.close(open);
     }
     if failed {
-        catalog.reset(LibraryStatus::Unavailable);
         return None;
     }
+    let Some(CatalogWalk { catalog, .. }) = target else { return Some(result); };
     seen.compared = compared;
     if catalog.finish() != LibraryStatus::Ok {
         return None;
@@ -582,14 +600,14 @@ pub fn scan(
         return catalog.status();
     }
     let root = &root[..n];
-    let Some(mut result) = walk(root, catalog, seen, folders, f, &mut proof, p, true, None) else {
+    let Some(mut result) = scan_walk(root, catalog, seen, folders, f, &mut proof, p, true, None) else {
         return catalog.status();
     };
     let mut paths = if ram { None } else { build_paths(root) };
     let Some(storage) = paths.as_mut() else {
         seen.list = ListState::Ram;
         if result.spilled != 0 {
-            walk(root, catalog, seen, folders, f, &mut proof, p, false, None);
+            scan_walk(root, catalog, seen, folders, f, &mut proof, p, false, None);
         }
         return catalog.status();
     };
@@ -614,7 +632,7 @@ pub fn scan(
         let fd = f.open(&scratch[0], true);
         built = fd >= 0;
         if built {
-            if let Some(second) = walk(
+            if let Some(second) = scan_walk(
                 root,
                 catalog,
                 seen,
@@ -667,7 +685,7 @@ pub fn scan(
     }
     seen.list = ListState::Ram;
     if result.spilled != 0 {
-        walk(root, catalog, seen, folders, f, &mut proof, p, false, None);
+        scan_walk(root, catalog, seen, folders, f, &mut proof, p, false, None);
     }
     catalog.status()
 }
@@ -697,4 +715,13 @@ impl Progress for FirmwareProgress<'_> {
             self.native.loading();
         }
     }
+}
+
+/// Read-only existence check for the installer, with the same traversal as Books.
+pub fn has_books(root: &[u8], folders: &mut dyn Folders) -> bool {
+    let Some(root) = root.strip_suffix(&[0]) else { return false; };
+    if root.len() + 96 + 16 >= 256 { return false; }
+    let mut scratch = [0; 256 + DEPTH + 1];
+    walk(root, &mut scratch, &mut Report::default(), folders, &mut NoProgress, None)
+        .is_some_and(|result| result.found)
 }

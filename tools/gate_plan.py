@@ -223,6 +223,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_wake_picture_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_wake_progress_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_font_test.py", preview, after=("compile newt-preview",))
+    test("preview_installer_setup_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_finish_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_reimport_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_record_fault_test.py", preview, after=("compile newt-preview",))

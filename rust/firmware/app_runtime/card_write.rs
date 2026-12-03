@@ -31,7 +31,8 @@ pub fn lease(bridge: &mut Bridge, link: &mut newt_core::dev_link::LinkWatch, hom
         let _ = board.with_sha256(|hash| {
             // Acquire only after admission, memory, mount and hash succeeded,
             // before the offer lets the host send any FILE or DATA bytes.
-            let mut wire = LeaseWire { channel: log.dev_channel(clock, link).receive_put(), events, tx_flush_pending: false, counters: observation::Counters::default() };
+            let Some(channel) = log.dev_channel(clock, link).receive_put() else { return; };
+            let mut wire = LeaseWire { channel, events, tx_flush_pending: false, counters: observation::Counters::default() };
             let end = dev_put::run(session, memory, &mut wire, &mut card, hash);
             ended = Some((end, wire.counters.reason()));
             wire.report();

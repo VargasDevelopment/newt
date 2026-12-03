@@ -17,6 +17,7 @@ pub mod fonts;
 pub mod board_clock;
 pub mod home_startup;
 pub mod retained_runtime;
+mod computer_setup;
 pub mod quick_start_owner;
 pub mod quick_start_ports;
 pub mod rest_app;

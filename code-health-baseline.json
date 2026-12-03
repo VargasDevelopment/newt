@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4039680,
+      "flash_bytes": 4049600,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "643c79c092c90222128bc6ec81666231d29a459f",
-      "before": 4033424,
-      "after": 4039680,
-      "reason": "Saved reading places record the counting model they were made with, so a place saved under an older or unsupported model opens approximately with a notice or at its chapter start, and the original place is kept until the reader moves (#291). The binding is checked on load, save, wake and reopen, and an ambiguous record is refused. The clean regional DEV USB build grows from 4,033,424 B at 9c2fa23a to 4,039,680 B (+6,256 B) after one cut pass that saved 672 B. Of that, 480 B keeps the acknowledged place as the cold-boot destination when a save is refused during index recovery.",
-      "reviewer": "Owner approved the +5,776 B for #291 and the further +480 B for its cold-boot fix on 2026-12-03."
+      "source_revision": "ba97b1af8e84e3e9d42cfe771a89ee884f304b82",
+      "before": 4039680,
+      "after": 4049600,
+      "reason": "The firmware setup message lets the web installer finish first-run setup over USB: it saves the reader's choices from the installer, asks for physical consent on the X3, recovers from failed steps and keeps saving after a USB loss. The installer flag stays off. Measured clean on main f2652945: the regional DEV USB image grows from 4,039,680 B to 4,049,600 B (+9,920 B). Before this rebase it measured +9,904 B on 9c2fa23a; the rebase moved it by 16 B. RAM, the Wi-Fi loan and RTC are unchanged.",
+      "reviewer": "Owner approved +9,904 B for the setup message on 2026-12-03, and the further 16 B from the rebase onto #298 on 2026-12-03."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

@@ -12,14 +12,13 @@ impl<N: Native> Session<'_, N> {
             return 0;
         }
         let Some(key) = Name::new(key) else { return 0 };
-        if self
-            .native
-            .set_blob(self.state.handle, key.as_c_str(), bytes)
-            .is_err()
-            || self.native.commit(self.state.handle).is_err()
-        {
+        if let Err(error) = self.native.set_blob(self.state.handle, key.as_c_str(), bytes) {
+            // These IDF errors refuse the write. Other failures can leave a
+            // new peer in flash, including a failed removal of the old entry.
+            self.state.write_rejected = matches!(error.code(), 0x1104..=0x1107 | 0x1109 | 0x110e);
             return 0;
         }
+        if self.native.commit(self.state.handle).is_err() { return 0; }
         bytes.len()
     }
 
@@ -39,6 +38,7 @@ impl<N: Native> Session<'_, N> {
 
 impl<N: Native> Backend for Session<'_, N> {
     fn begin(&mut self, namespace: &str, readonly: bool) -> StorageOpen {
+        self.state.write_rejected = false;
         if !self.native.storage_ready() {
             // Return before changing opened or handle state.
             return StorageOpen::Failed;

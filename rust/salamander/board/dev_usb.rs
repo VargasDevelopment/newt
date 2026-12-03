@@ -141,6 +141,12 @@ pub struct PutReceive<'owner> {
     _owner: core::marker::PhantomData<&'owner mut ReceiveOwner>,
 }
 impl PutReceive<'_> {
+    pub fn read_now(&mut self, out: &mut [u8]) -> usize {
+        if out.is_empty() { return 0; }
+        // SAFETY: this guard holds RX exclusion. Native retains no pointer.
+        unsafe { nsc_put_rx_read(out.as_mut_ptr(), out.len(), &mut self.queue_empty) }
+    }
+
     pub fn read(&mut self, out: &mut [u8], mut micros: impl FnMut() -> u32) -> usize {
         if out.is_empty() { return 0; }
         // Fast path: drain queued/FIFO bytes without touching the timer.
@@ -149,10 +155,7 @@ impl PutReceive<'_> {
         const QUIET_US: u32 = 250;
         let mut started: Option<u32> = None;
         loop {
-            // SAFETY: this non-Send guard holds RX exclusion until Drop. Native
-            // drains the SDK queue before the hardware FIFO, writes at most
-            // `out.len()` bytes, and retains no pointer.
-            let got = unsafe { nsc_put_rx_read(out.as_mut_ptr(), out.len(), &mut self.queue_empty) };
+            let got = self.read_now(out);
             if got > 0 { return got; }
             let now = micros();
             let start = *started.get_or_insert(now);
