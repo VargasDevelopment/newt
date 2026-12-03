@@ -198,8 +198,8 @@ only a Lexend Deca copy of CrossInk's generated header, as the owner chose.
 font into NewtReadingAtlas's table format, with the same pinned FreeType
 profile, from four TTFs a profile in `assets/fonts/profiles/` pins by SHA-256.
 Every codepoint the font lacks keeps NewtReadingAtlas's glyph, so coverage
-stays at 2,041 codepoints. Experimental builds link the curated catalog for
-runtime selection. `--check` binds each font's files to its `provenance.json`,
+stays at 2,041 codepoints. The firmware includes NewtReadingSerif alongside
+Lexend. `--check` binds each font's files to its `provenance.json`,
 which records the profile, source and fallback hashes.
 
 - NewtReadingSerif (`newt-reading-serif`) is rendered from Libron 0.32,

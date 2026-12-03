@@ -43,10 +43,8 @@ def write_diagnostic_report(receipt: Path, report: dict) -> None:
     write_text(ROOT, receipt, json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
-def main(features=DIAGNOSTIC_FEATURES, rust_env=None, parser=None) -> None:
-    """Build the daily image plus `features`; tools/experimental-font-build.py
-    passes its own features, Rust build variables and parser."""
-    parser = parser or argparse.ArgumentParser(description=__doc__)
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clean", action="store_true", help="clean build outputs before compiling")
     parser.add_argument("--health-report", action="store_true",
                         help="write a source-bound diagnostic resource & identity receipt; requires --clean")
@@ -99,10 +97,9 @@ def main(features=DIAGNOSTIC_FEATURES, rust_env=None, parser=None) -> None:
         environment = rust_environment(ROOT, rust_tools, {
             "NEWT_DEV_BUILD_ID": identifier,
             "NEWT_DEV_BUILD_DATE": date,
-            **(rust_env or {}),
         })
         build_archive(ROOT, rust_tools, environment, clean=args.clean,
-                      package="newt-app-image", features=",".join(features))
+                      package="newt-app-image", features=",".join(DIAGNOSTIC_FEATURES))
         subprocess.run(command, cwd=ROOT, env=env, check=True)
         subprocess.run(nvs_guard, cwd=ROOT, env=env, check=True)
         subprocess.run(wifi_link, cwd=ROOT, env=env, check=True)
@@ -120,13 +117,13 @@ def main(features=DIAGNOSTIC_FEATURES, rust_env=None, parser=None) -> None:
             "variant": variant,
             "build_id": identifier,
             "image": IMAGE,
-            "features": list(features),
+            "features": list(DIAGNOSTIC_FEATURES),
             "binary_sha256": report["artifacts"][image],
             "resource_identity": report["identity"],
         }
         write_text(ROOT, ROOT / f"artifacts/firmware-identity-{variant}.json",
                    json.dumps(identity_receipt, indent=2, sort_keys=True) + "\n")
-        print(f"MEASURED: unpublished {features[-1]} candidate; {receipt.relative_to(ROOT)}")
+        print(f"MEASURED: unpublished page-turn-trace candidate; {receipt.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
