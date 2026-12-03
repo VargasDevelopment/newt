@@ -130,7 +130,7 @@ def run_path_a(binary, keys=(), *, orientation=None, mutate=True, **conf):
         return frames[-1], log, selected_book_id(d)
 
 
-def run_path_b(binary, keys=(), *, mutate=True, **conf):
+def run_path_b(binary, keys=(), *, mutate=True, trace=None, **conf):
     """Stale wake -> open_selected_armed prepares new digest -> reimport_changed adopts and runs open_selected_profile."""
     with tempfile.TemporaryDirectory(prefix='newt-reimport-b-') as td:
         d = Path(td)
@@ -142,6 +142,8 @@ def run_path_b(binary, keys=(), *, mutate=True, **conf):
             pad_epub(book)
         preview_driver.write_conf(d, {'telemetry': 'sample', **conf})
         frames, log = rust_preview.run(binary, d, keys, 'deep-sleep')
+        if trace is not None:
+            trace.extend((d / 'card-trace.txt').read_text().splitlines())
         return frames[-1], log, selected_book_id(d)
 
 
@@ -230,8 +232,21 @@ def reimport_open_confirm_back_commits_selection(binary):
     expected_char = diag_of(base_log).get('actual_character')
     assert diag_of(base_log).get('reader_open') == '1' and int(expected_char) > 0
 
-    conf = {'open.back': '/Books/', 'open.confirm': '1', 'open.after_refresh': '1', 'open.skip': '3'}
-    turned, log, sel_book = run_path_b(binary, (RIGHT,), **conf)
+    trace = []
+    conf = {'open.back': '/Books/', 'open.confirm': '1', 'open.after_refresh': '1', 'open.skip': '3',
+            'card.trace': '/newt-sd', 'card.trace.time': '1'}
+    turned, log, sel_book = run_path_b(binary, (RIGHT,), trace=trace, **conf)
+    # Confirm can recover even from a failed open, so the eventual page alone
+    # cannot prove that Back paused the reimport. Observe the abandoned open
+    # after it closed the book and before the next physical action is dispatched.
+    events = [row.split(maxsplit=2)[1:] for row in trace]
+    closed = next((i for i, (op, path) in enumerate(events)
+                   if op == 'close' and path.startswith('/newt-sd/Newt/Books/')), None)
+    retry = next((i for i, (op, _) in enumerate(events) if op == 'physical'), None)
+    if closed is None or retry is None or closed >= retry:
+        return 'fixture did not close the interrupted source before retry'
+    if ['open', '/newt-sd/Newt/Stats/newt-stats.nrs'] in events[closed + 1:retry]:
+        return 'Back ran failed-open statistics work before retrying the reimport'
     got = diag_of(log)
     if got.get('reader_open') != '1' or got.get('actual_character') != expected_char:
         return f'Confirm+Back during reimport open did not retry and turn page ({got}, want char={expected_char})'
