@@ -374,6 +374,10 @@ CASES = [
           'Err(_) => return Learn::Unavailable,')],
     ]),
     (home_quiet_h2_and_retry, [
+        # Opening an already-saved book in Books must also set the Reader destination.
+        [('reader_book_run.rs',
+          'if accepted_open_owed && !save && (matches!(step, BookStep::Save) || requested && ready)',
+          'if false && accepted_open_owed && !save && (matches!(step, BookStep::Save) || requested && ready)')],
         # Violating H2: advancing cover_generation and repainting Home when a coverless book settles.
         [('reader_cover_producer.rs',
           'let settle=shelf&&self.idle.pending_mark_shown()&&self.idle.shelf_done(shelf_count);',

@@ -57,7 +57,7 @@ where
         if initialize {
             if let Some(fallback) = resources.recovery.and_then(|pending| pending.reflow_fallback) {
                 owner.saved_place_fallback = Some(fallback);
-            } else if owner.saved_place_fallback.is_none()
+            } else if !request.session_checkpoint && owner.saved_place_fallback.is_none()
                 && checkpoint.checkpoint.loaded() == newt_core::durable::Load::Loaded(())
                 && checkpoint.checkpoint.acknowledged_for(&digest) == Some(saved)
             {
@@ -161,6 +161,12 @@ where
                     let entered = matches!(step, BookStep::Idle { admitted: true, .. });
                     let ready = owner.state.opened() && (entered || !request.cancel.cancelled());
                     let save = owner.saved_place_fallback.is_none() && (!idle || (requested && ready));
+                    if accepted_open_owed && !save && (matches!(step, BookStep::Save) || requested && ready)
+                        && checkpoint.kept_destination(io, card, resources, &owner, &opened_digest,
+                            revision.source_verified() && revision.digest() == opened_digest, request)
+                    {
+                        accepted_open_owed = false;
+                    }
                     if save {
                         let mut peers = newt_core::progress_store::PeerLocators::default();
                         // An admitted save finishes despite a press, so an idle one, even

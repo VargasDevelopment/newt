@@ -25,6 +25,7 @@ REOPENED_TWICE = 'second index damage reopened the reader again'
 EXIT_SWALLOWED = 'index recovery swallowed Back or Power'
 STRAY_REOPEN = 'a later press used a previous action’s removal'
 COLD_CHECKPOINT = 'cold boot lost the acknowledged checkpoint'
+SESSION_CREDIT = 'reopening lost credit from the same reading session'
 WAKE_READING = 'Power during the reopen did not request reading on wake'
 OPENING_FRAME = 'index recovery did not paint the Opening frame'
 
@@ -316,7 +317,7 @@ def one_sitting(binary):
         slots = [at for at in range(512, len(data), 512) if data[at + 20:at + 24] == b'NWTR']
         latest = max(slots, key=lambda at: struct.unpack_from('<I', data, at + 28)[0])
         milliseconds, _, sessions = struct.unpack_from('<QII', data, latest + 48)
-        assert milliseconds >= 120_000 and sessions == 1, (milliseconds, sessions)
+        assert milliseconds >= 120_000 and sessions == 1, SESSION_CREDIT
         print('PASS reopening preserves one qualified reading session')
 
 
@@ -353,10 +354,14 @@ def main():
                   'self.finish_paused_exit_image(home, at, false,')],
                 failed_progress_save, COLD_CHECKPOINT)
         control([('reader_book.rs',
-                  'self.destination(io, card, resources.pages, digest, resources.settings,\n'
-                  '                    true, anchor, source_verified, request);',
-                  'let _ = anchor;')],
+                  'return (!self.kept_destination(io, card, resources, owner, digest,\n'
+                  '                    source_verified, request), None);',
+                  'return (false, None);')],
                 failed_progress_save, COLD_CHECKPOINT)
+        control([('reader_book_run.rs',
+                  'else if !request.session_checkpoint && owner.saved_place_fallback.is_none()',
+                  'else if owner.saved_place_fallback.is_none()')],
+                one_sitting, SESSION_CREDIT)
         control([(ACTION_FILE, 'self.arm_reader_reopen(self.settings, at, saved, false);',
                   'let _ = saved;')], lambda b: input_during_reopen(b, POWER), WAKE_READING)
         control([(ACTION_FILE,

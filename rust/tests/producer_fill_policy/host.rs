@@ -599,6 +599,7 @@ where
                 identity: book,
                 saved,
                 policy: RestorePolicy::Validated,
+                session_checkpoint: false,
                 info: &device_info,
                 cancel: &Never,
                 now: clock_now,

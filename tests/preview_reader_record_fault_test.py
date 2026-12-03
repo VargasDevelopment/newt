@@ -133,8 +133,10 @@ def receipt_rebuilt(binary, *, baseline=None):
             return 'no new receipt was written'
         if (got['current_book'], got['actual_spine'], got['actual_character']) != saved:
             return f'the rebuild moved the reading position {saved} ({got})'
-        # The bad sector stays with .bak: a wake opens the book from the new receipt.
-        run(binary, directory, (BACK, POWER), faults, from_seed=False)
+        # Read selected the saved place as the boot destination. Sleep there
+        # after a cold resume, with the bad sector still attached to .bak.
+        sleeping = run(binary, directory, (POWER,), faults, from_seed=False)
+        assert 'Newt sleep request: resume=4,' in sleeping, sleeping
         got = diag_of(wake(binary, directory, faults))
         if got.get('reader_open') != '1' or receipt_writes(directory):
             return f'the rebuilt receipt did not open the book after a wake ({got})'

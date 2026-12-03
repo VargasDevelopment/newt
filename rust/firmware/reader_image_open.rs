@@ -401,7 +401,7 @@ impl Runtime {
         let result = match self.index_image(home, logical, events, profile) {
             Ok(indexed) => {
                 let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
-                    accepted_save: !recovery_open || session_checkpoint, at, indexed }), None, true, profile, None);
+                    accepted_save: !recovery_open || session_checkpoint, session_checkpoint, at, indexed }), None, true, profile, None);
                 self.invalidate_failed_index(home);
                 result
             }

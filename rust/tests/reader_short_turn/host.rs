@@ -105,7 +105,8 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
             #[cfg(feature = "checkpoint-fixture")]
             path: "/newt-sd/Books/generated.epub", filename: "generated.epub",
             open: reader_book::BookOpen::Receipt(digest), identity: book, saved, policy: RestorePolicy::ExactPage,
-            info: &info, cancel: &Never, now, sleep: None, zone: newt_core::time_zone::TimeZone::Utc };
+            session_checkpoint: false, info: &info, cancel: &Never, now,
+            sleep: None, zone: newt_core::time_zone::TimeZone::Utc };
         let mut prefs = home_startup::preferences::ReaderPreferences::default();
         let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
         let mut flash = Flash; let mut facts = newt_native_storage::reading_state::StateFacts::default();
