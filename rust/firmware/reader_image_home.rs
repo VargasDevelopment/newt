@@ -108,7 +108,7 @@ impl Projection {
 
     pub(super) fn set_title(&mut self, title: &[u8]) {
         self.title.fill(0);
-        let n = title.len().min(self.title.len());
+        let n = title.len().min(self.title.len() - 1);
         self.title[..n].copy_from_slice(&title[..n]);
     }
 
