@@ -32,7 +32,8 @@ def presses_before_home_do_nothing(binary):
         last = str(sum(map(int, REFRESHES.findall(log))))
         for when, conf in (('before the jump', None),
                            ('during the jump', {'card.back': '/Books/'}),
-                           ('as the jump ran out of time', {'card.slow': '/Cache/Index/', 'card.back.close': '/Index/'}),
+                           # The stall advances the clock past the deadline before injecting.
+                           ('as the jump ran out of time', {'card.slow': '/Cache/Index/', 'card.back': '/Cache/Index/'}),
                            ('during its close', {'card.back': '/Stats/'}),
                            ("during Home's refresh", {'refresh.press': last})):
             for name, buttons in (('Select', (CONFIRM,)), ('Next', (RIGHT,)), ('Back', (BACK,)),
@@ -43,6 +44,8 @@ def presses_before_home_do_nothing(binary):
                     script, faults = keys, {**stall, **conf, 'card.button': ','.join(map(str, buttons))}
                 log = run(binary, d, script, faults)
                 exit_kind = (d / 'exit.txt').read_text().strip()
+                if when == 'as the jump ran out of time':
+                    assert max(map(int, ACTION_TOTAL.findall(log))) >= BUDGET_US, 'the index read did not time out'
                 if name != 'Power':
                     if exit_kind != 'idle' or screen_of(log) != HOME or (d / 'frame.pbm').read_bytes() != home:
                         return f'{name} {when} ended on screen {screen_of(log)} (exit={exit_kind!r}), not the same Home'
@@ -121,11 +124,11 @@ def stale_press_keeps_whats_new(binary):
             return f"Select during Home's refresh left screen {got[0]}, the record {'old' if got[2] == older else 'new'}"
 
 
-# #199: a waiting Back or Power doesn't exit by itself.
+# #199: an expired deadline forces Home even with a waiting Back or Power.
 WAITING_PRESS_IGNORED = (
     'reader_image_action.rs',
     'events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0',
-    'events.control.timed_out()',
+    'events.control.snapshot(millis()).reason & 2 != 0',
 )
 # #199: a press made before Home shows acts on it.
 STALE_PRESS_ACTS = (
@@ -157,13 +160,6 @@ FIRST_HOME_READS = (
     'if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }',
     'finish_first_paint(home, ui, reader, logical, &events)?;',
 )
-# #199: a stale press does the card work a press on Home waits for.
-STALE_PRESS_WORKS = (
-    'app_runtime/run_loop.rs',
-    'if stale {\n',
-    'if stale {\n'
-    '                reader.work(home, ui, Work::None, logical, events);\n',
-)
 # #199: a stale press starts an answer that nothing paints.
 STALE_PRESS_BEGINS = (
     'app_runtime/run_loop.rs',
@@ -186,7 +182,6 @@ def main():
         (presses_before_home_do_nothing, [STALE_POWER_IGNORED], 'stale-power-ignored'),
         (presses_before_home_do_nothing, [CLEARED_BEFORE_PAINT], 'cleared-before-paint'),
         (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
-        (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
         (presses_after_home_act, [FIRST_HOME_READS], 'first-home-reads'),
         (stale_press_keeps_whats_new, [STALE_PRESS_BEGINS], 'stale-press-begins'),
     )

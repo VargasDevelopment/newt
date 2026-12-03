@@ -40,7 +40,9 @@ int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
     if (file) { refreshed = fread(shown, sizeof shown, 1, file) == 1; fclose(file); }
     return NB_OK;
 }
+void preview_io_call(const char *operation, int32_t fd, const char *path);
 int32_t nb_mount_sd(void) {
+    preview_io_call("card-mount", -1, "/newt-sd/");
     if (preview_conf_is("card.mount.trace", "1")) {
         FILE *file = fopen(preview_path("mounts.txt"), "a");
         if (file) { fputs("mount\n", file); fclose(file); }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{app_image::{Application, Events, Home}, home_startup::CardPort,
     reader_book::{self, BookExit, BookFailure, BookOpen, BookRequest, BookStep,
-        ProducerCallbacks},
+        ProducerCallbacks, metadata::ExitCapture},
     reader_duty::ReaderDuty, reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
 use core::cell::Cell;
 use newt_core::{admission::WorkEvent, app::Screen, frame::Frame, reader_work_profile::ReaderWorkProfile,
@@ -94,9 +94,14 @@ impl Runtime {
         let power = Cell::new((info.charging_known && info.charging)
             || (info.battery_known && info.battery_percent >= 20));
         let battery = Cell::new(ui.last_battery_read);
+        let interval = if matches!(step, Some(BookStep::Idle { .. })) {
+            self.checkpoint_interval(clock.millis())
+        } else {
+            PERIODIC_CHECKPOINT_MS
+        };
         let progress = &self.last_progress;
+        let checkpoint_due = Cell::new(progress.get().wrapping_add(interval));
         let mut producer_metadata_owed = false;
-        let was_accepted = accepted;
         let title_deferred = self.selection.flags() & flag::TITLE_DEFERRED != 0;
         let mut clock_text = [0; 9];
         let sleep_style = newt_device_ui::HomeStyle::default();
@@ -136,7 +141,8 @@ impl Runtime {
                 matches!(step, Some(BookStep::Idle { .. })).then_some(&idle_pending as &dyn Fn() -> bool));
             let producer = super::producer::Poll { duty: &duty, clock, queue,
                 console: &*scope.bus.log, view_valid, card_missing,
-                power: &power, progress, battery: &battery, began: Cell::new(clock.millis()) };
+                power: &power, checkpoint_due: &checkpoint_due,
+                battery: &battery, began: Cell::new(clock.millis()) };
             let entry = |began| producer.entry(began);
             let stopped = |began| producer.stop(began);
             let pause_request = |began, pauses| producer.pause_request(began, pauses);
@@ -166,12 +172,14 @@ impl Runtime {
                         || (ui.info.battery_known && ui.info.battery_percent >= 20));
                     repaint |= before != (ui.info.battery_known, ui.info.battery_percent, ui.info.storage());
                 }
-                if clock.millis().wrapping_sub(progress.get()) >= 30000 {
+                if super::producer::checkpoint_due(clock.millis(), checkpoint_due.get()) {
                     let (reason, changed) = super::idle_save::checkpoint(duty, idle, &clock,
                         &mut ui.hardware, scope.clock.zone(), progress, &mut producer_metadata_owed,
                         cancelled);
                     repaint |= changed;
                     if reason != newt_core::producer_policy::Stop::None { return (reason, repaint); }
+                    // This producer still owns the same live position.
+                    checkpoint_due.set(progress.get().wrapping_add(PERIODIC_CHECKPOINT_MS));
                 }
                 (producer.after_duty(false, false), repaint)
             };
@@ -214,7 +222,7 @@ impl Runtime {
                         let allowed = || !cancel.cancelled();
                         let mut strict = strict.with_reopen_authorizer(&mut authorize, &allowed);
                         super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                            accepted: &mut accepted, metadata: exit_metadata, flags: None, settings: current_settings }
+                            accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: None, settings: current_settings }
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut strict, &request, &callbacks, &mut pause,
@@ -259,7 +267,7 @@ impl Runtime {
                         // provisional import pending; only the prepared route can finish it (#171).
                         // Hint-admitted opens are not prepared and stay Selected.
                         super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                            accepted: &mut accepted, metadata: exit_metadata, flags: None, settings: current_settings }
+                            accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: None, settings: current_settings }
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut pending, &request, &callbacks, &mut pause,
@@ -271,7 +279,7 @@ impl Runtime {
                         if !verification.producer_ready() { verification.reset_producer_visit(); }
                         verification.with_producer_visit(|ledger, view|
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                accepted: &mut accepted, metadata: exit_metadata, flags: Some(selection.flags_mut()), settings: current_settings }
+                                accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: Some(selection.flags_mut()), settings: current_settings }
                                 .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, revision, &request, &callbacks, &mut pause,
@@ -283,12 +291,14 @@ impl Runtime {
         }).map_err(|_| BookFailure::Source).and_then(|result| result));
         if initialize && accepted_save && result.is_ok() { self.selection.retire_checkpoint_metadata(); }
         if producer_metadata_owed || (matches!(step, Some(BookStep::Idle { checkpoint: true, .. }))
-            && !was_accepted && self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified) {
+            && self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified) {
             self.selection.defer_checkpoint_metadata();
         }
         if accepted { *self.selection.flags_mut() |= flag::ACCEPTED_OPEN_OWED; }
         else { *self.selection.flags_mut() &= !flag::ACCEPTED_OPEN_OWED; }
         if let Some(at) = opened_at.filter(|_| result.is_ok()) {
+            // The interval starts at the open, so the first turns wait too.
+            self.metadata_at = at;
             // An accepted checkpoint replaces the initial open anchor; pending
             // verification and recovery opens retain the initial timestamp.
             self.last_progress.set(if self.checkpoint.result().progress

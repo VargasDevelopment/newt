@@ -20,6 +20,18 @@ mod session;
 #[path = "reader_image_memory.rs"]
 mod memory;
 use memory::{ReaderBacking, ReadingView};
+
+// A newly moved place saves 5 s after its last attempt; an unmoved or already-tried place waits 30 s.
+const POSITION_CHECKPOINT_MS: u32 = 5000;
+const PERIODIC_CHECKPOINT_MS: u32 = 30000;
+// The least time between deferred rewrites of Home's chapter and progress
+// records after idle reading saves: rewriting them after every 5 s save would
+// hold back page building. An explicit save writes them at once, as may the
+// first save after an open made by page building. It does not bound their
+// age. A refused rewrite waits for the next reading save, so they can stay
+// older for as long as writes fail. Leaving the book and sleep also try once,
+// after the place.
+const HOME_METADATA_MS: u32 = 30000;
 #[path = "reader_image_sample.rs"]
 #[cfg(feature = "embedded-sample")]
 mod sample;
@@ -200,6 +212,7 @@ pub struct Runtime {
     exit_metadata: Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
     settings: newt_reader_ui::ViewSettings,
     last_progress: core::cell::Cell<u32>,
+    metadata_at: u32,
     idle: cover_idle::CoverIdleState,
     #[cfg(feature="dev-usb")]
     cover_observation: cover_producer::observation::Pending,
@@ -235,7 +248,7 @@ impl Runtime {
             restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
             closed_exit: ClosedExit::None,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
-            last_progress: core::cell::Cell::new(0),
+            last_progress: core::cell::Cell::new(0), metadata_at: 0,
             #[cfg(feature="dev-usb")]
             cover_observation: cover_producer::observation::Pending::default(), idle: cover_idle::CoverIdleState::new() }
     }
@@ -253,6 +266,18 @@ impl Runtime {
         { 0 }
     }
     fn reading(&self) -> Option<ReadingView<'_>> { self.memory.reading(self.standalone_status) }
+    // Read the tracker directly: reading() also builds a page view.
+    fn checkpoint_interval(&self, now: u32) -> u32 {
+        let live = match &self.memory {
+            ReaderBacking::External(memory) => memory.view().owner.tracker.snapshot(now).locator,
+            #[cfg(feature = "embedded-sample")]
+            ReaderBacking::Sample(memory) => memory.view().tracker.snapshot(now).locator,
+            _ => return PERIODIC_CHECKPOINT_MS,
+        };
+        // An unconfirmed save's place counts as tried, so a failing card retries every 30 s.
+        let tried = self.recovery.as_ref().map_or(self.saved, |pending| *pending.progress());
+        if live != tried.locator { POSITION_CHECKPOINT_MS } else { PERIODIC_CHECKPOINT_MS }
+    }
     // Read the owner state directly: reading() also builds a page view.
     fn opened(&self) -> bool {
         match &self.memory {

@@ -26,14 +26,15 @@ impl Runtime {
     pub(super) fn service_metadata_image(&mut self, home: &mut Home<'_>,
         ui: &Application<'_>, events: &Events<'_, '_>,
     ) -> bool {
-        if self.selection.flags() & flag::DERIVED_OWED == 0 { return false; }
+        if self.selection.flags() & flag::DERIVED_OWED == 0
+            || millis().wrapping_sub(self.metadata_at) < super::HOME_METADATA_MS { return false; }
         let verified = self.session.as_ref().is_none_or(|session|
             session.verification.state() == crate::reader_verification::Verification::Verified);
         if !self.selection.active() || !self.selection.selection_verified(&mut || verified) { return false; }
         let Some(saved) = self.checkpoint.acknowledged_for(self.selection.digest())
             .filter(|saved| saved.book == self.selection.book_id()) else { return false; };
         let Some(memory) = self.memory.external_mut() else { return false; };
-        let Self { selection, session, idle, .. } = self;
+        let Self { selection, session, idle, metadata_at, .. } = self;
         let title_deferred = selection.flags() & flag::TITLE_DEFERRED != 0;
         let filename = selection.identity().filename;
         let Some(filename) = newt_core::library_name::name_bytes(&filename)
@@ -65,6 +66,10 @@ impl Runtime {
                     crate::reader_book::metadata::publish(pages, &memory.runtime.reader, &digest,
                         &saved, &peers, verified, title_deferred, has_session, true, false, &stopped)
                 };
+                // Only a stopped write stays owed. A refused one waits for the
+                // next verified reading save. Until then Home shows the older
+                // title only at its exact place, and the older estimate only
+                // in the same chapter.
                 if retry { selection.defer_checkpoint_metadata(); }
                 true
             };
@@ -75,11 +80,15 @@ impl Runtime {
                 let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return false; };
                 work(&mut ReaderPages(pages), true)
             } else {
-                super::checkpoint::with_ownerless_pages(scope.io, filename, |pages| work(pages, false))
+                super::checkpoint::with_ownerless_pages(scope.io, filename, &boot::NoCancel,
+                    |pages| work(pages, false))
                     .unwrap_or(false)
             }
         })).unwrap_or(false);
-        if result { idle.note_input(millis()); }
+        if result {
+            *metadata_at = millis();
+            idle.note_input(millis());
+        }
         result
     }
 

@@ -3,7 +3,8 @@
 use super::*;
 use crate::{home_startup::FirmwareCard, sdk::Sdk552,
     reader_book::{self, BookExit, BookFailure, BookRequest, BookStep, MountedCheckpoint,
-        ProducerCallbacks, ProducerPauseFn, Resources}, reader_linebreak::NativeBreak,
+        ProducerCallbacks, ProducerPauseFn, Resources, metadata::ExitCapture},
+    reader_linebreak::NativeBreak,
     reader_pages::ReaderPages};
 use newt_core::admission::WorkEvent;
 use newt_native_io::{OsNative, UiIo};
@@ -22,7 +23,8 @@ pub(super) struct RunLoan<'op, 'm, 'p> {
     pub(super) statistics: &'op mut ReadingStatsRuntime,
     pub(super) recovery: &'op mut Option<reader_book::PendingRecovery>,
     pub(super) accepted: &'op mut bool,
-    pub(super) metadata: &'op mut Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
+    /// What an exit keeps for Home's metadata. None: this operation keeps none.
+    pub(super) metadata: Option<ExitCapture<'op>>,
     pub(super) flags: Option<&'op mut u16>,
     pub(super) settings: &'op mut ViewSettings,
 }
@@ -67,7 +69,7 @@ impl RunLoan<'_, '_, '_> {
         let result = mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
             self.statistics, now, self.accepted, sleeping, allow_cancelled,
-            if sleeping { None } else { self.metadata.as_deref_mut() });
+            self.metadata);
         *self.recovery = resources.recovery;
         result
     }
@@ -104,13 +106,18 @@ impl RunLoan<'_, '_, '_> {
             reader_book::BookOpen::Receipt(digest) => digest,
             reader_book::BookOpen::Import => source.digest(),
         };
+        // Reading's own exits capture at once; only sleep keeps peers alone.
+        let metadata = match self.metadata {
+            Some(ExitCapture::Now(slot)) => Some(slot),
+            Some(ExitCapture::Peers(_)) | None => None,
+        };
         let result = book.reader.with_scoped_work(yielded, Some(observed), |reader| {
             reader_book::run::drive(scope.io, scope.card, request, reader,
                 &mut book.owner, self.ui, source, &mut resources,
                 scope.preferences, &mut mounted, &crate::reader_hash::package_hash,
                 self.statistics, self.accepted, self.recovery, request.identity, request.saved, digest,
                 callbacks, ledger, turn.indexed, turn.paint_first, reader_book::run::Route::Short, turn.accepted_save,
-                parts, Some(self.metadata), title_deferred, Some(saves), index_trim_owed, |between, _, _| {
+                parts, metadata, title_deferred, Some(saves), index_trim_owed, |between, _, _| {
                     if let Some(Err(status)) = between.composed { paint_failure = Some(status); }
                     next.take()
                 }, pause)

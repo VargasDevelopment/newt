@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The live physical exit loan. The checkpoint child owns record publication.
 use super::*;
-use crate::{app_image::Home, home_startup::CardPort, reader_book,
+use crate::{app_image::Home, home_startup::CardPort, reader_book::{self, metadata::ExitCapture},
     reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
 use newt_c3_board::Error;
-use newt_core::{selection_authority::flag, save_notice::{ReadingCommitResult, SaveOutcome}};
+use newt_core::{progress_store::PeerLocators, selection_authority::flag,
+    save_notice::{ReadingCommitResult, SaveOutcome}};
 use newt_native_storage::{Authority, RouteState, chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
 use newt_phased_reader::imported_revision::RevisionPorts;
 use newt_reader_ui::{SourceOperations, StrictSource};
@@ -36,6 +37,15 @@ pub(super) enum ExitOutcome {
     Refused(reader_book::ExitRefusal),
 }
 
+/// What a paused exit keeps for Home's metadata.
+pub(super) enum Keep<'a> {
+    Nothing,
+    /// The whole capture, for `publish_exit_metadata` at the next idle pass.
+    Capture,
+    /// Only the peer places the save collected. Sleep captures after its picture.
+    Peers(&'a mut Option<PeerLocators>),
+}
+
 impl Runtime {
     pub(super) fn publish_notice_image(&mut self, ui: &mut crate::app_image::Application<'_>) {
         self.saves.set_fold_owed(self.statistics.fold_owed);
@@ -51,11 +61,25 @@ impl Runtime {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
+        let budget = ExitBudget::new(false);
+        let mut peers = None;
         if let ExitOutcome::Complete { picture: true } =
-            self.finish_paused_exit_image(home, millis(), true, events.action, false)
+            self.finish_paused_exit_image(home, millis(), true, events.action, false, Keep::Peers(&mut peers))
         {
             self.save_picture_image(home, ui, logical, events);
+            // Home's metadata is optional, so its capture and write come after
+            // the saved place and the picture, in the exit budget's time left.
+            // A refused write leaves the older records. Home shows their title
+            // only at the exact saved place, and their estimate only in the
+            // same chapter.
+            if let Some(peers) = peers && !budget.expired() {
+                self.capture_exit_metadata(&peers);
+                self.publish_exit_metadata(home, &budget);
+            }
         }
+        // Drop what sleep did not write. If the wake pin cannot arm, reading
+        // resumes, and its next save or exit captures the place again.
+        self.exit_metadata = None;
         self.publish_notice_image(ui);
         before != (ui.info.storage(), ui.info.page_save_unconfirmed())
     }
@@ -66,7 +90,18 @@ impl Runtime {
         sleeping: bool, trace: crate::reader_action::Trace<'_>,
     ) {
         self.leave_for_exit_image(now);
-        self.finish_paused_exit_image(home, now, sleeping, trace, false);
+        self.finish_paused_exit_image(home, now, sleeping, trace, false, Keep::Capture);
+    }
+
+    /// Sleep's capture at the saved place, from the reader it still holds.
+    fn capture_exit_metadata(&mut self, peers: &PeerLocators) {
+        let digest = *self.selection.digest();
+        let Some(saved) = self.checkpoint.acknowledged_for(&digest) else { return; };
+        let Self { memory, exit_metadata, .. } = self;
+        if let Some(memory) = memory.external_mut() {
+            memory.lend(|memory| reader_book::metadata::capture_exit(exit_metadata,
+                &memory.runtime.reader, &digest, saved.locator, peers));
+        }
     }
 
     pub(super) fn leave_for_exit_image(&mut self, now: u32) {
@@ -99,10 +134,11 @@ impl Runtime {
     /// The caller ended the old reading interval before verification. A changed
     /// source may now own a newly opened tracker, so never leave it at old time.
     pub(super) fn finish_paused_exit_image(&mut self, home: &mut Home<'_>, now: u32,
-        sleeping: bool, trace: crate::reader_action::Trace<'_>, retry: bool,
+        sleeping: bool, trace: crate::reader_action::Trace<'_>, retry: bool, keep: Keep<'_>,
     ) -> ExitOutcome {
         use reader_book::ExitRefusal;
         let cancel = &ExitBudget::new(retry);
+        let keep = if self.selection.active() { keep } else { Keep::Nothing };
         self.selection.retire_checkpoint_metadata();
         self.checkpoint.begin_operation();
         #[cfg(feature = "embedded-sample")]
@@ -125,6 +161,11 @@ impl Runtime {
         let clock = home.bus.board.monotonic_clock();
         let Self { memory, reader_ui, source, session: context, checkpoint, statistics, recovery,
             saved, cadence, exit_metadata, settings, selection, .. } = self;
+        let metadata = match keep {
+            Keep::Nothing => None,
+            Keep::Capture => Some(ExitCapture::Now(exit_metadata)),
+            Keep::Peers(peers) => Some(ExitCapture::Peers(peers)),
+        };
         let result = match (memory.external_mut(), source.as_mut()) {
             (Some(memory), Some(source)) => {
                 memory.lend(|memory| home.with_reader_io(|scope| {
@@ -160,7 +201,8 @@ impl Runtime {
                                 }.ok_or_else(|| cancel.refusal())?;
                                 // A strict loan exists only for the reader’s already verified selection.
                                 super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                    accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
+                                    accepted: &mut accepted, metadata,
+                                    flags: None, settings }
                                     .finish(ports, &mut pages, true, digest, zone, now, sleeping,
                                         allow_cancelled, trace, cancel)
                             }).map_err(|_| Error::Io)?
@@ -189,7 +231,8 @@ impl Runtime {
                             }
                             let source_verified = revision.source_verified() && revision.digest() == digest;
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
+                                accepted: &mut accepted, metadata,
+                                flags: None, settings }
                                 .finish(ports, &mut pages, source_verified, digest, zone, now, sleeping,
                                     allow_cancelled, trace, cancel)
                         }).map_err(|_| Error::Io)

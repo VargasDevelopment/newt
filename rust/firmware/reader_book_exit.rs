@@ -11,7 +11,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         opened_digest: Digest, request: &impl StatsRequest, stats_sha256: Sha256<'_>,
         mut statistics: &mut ReadingStatsRuntime, at: u32,
         accepted_open_owed: &mut bool, sleeping: bool, allow_cancelled: bool,
-        mut capture: Option<&mut crate::reader_exit_metadata::ExitMetadata>,
+        capture: Option<metadata::ExitCapture<'_>>,
     ) -> Result<(), ExitRefusal> where P::Port<'io>: Directory {
         if request.cancelled() { return Err(ExitRefusal::Deadline); }
         if !source_verified { return Err(ExitRefusal::Unavailable); }
@@ -43,19 +43,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             false,
             *accepted_open_owed,
             (owner.state.opened() || allow_cancelled) && source_verified,
-            capture.as_ref().map(|_| &mut peers),
+            capture.is_some().then_some(&mut peers),
             request,
         ) { return Err(ExitRefusal::Deadline); }
         if checkpoint_verified(self.checkpoint) {
-            if let (Some(capture), Some(saved)) = (capture.as_mut(),
-                self.checkpoint.acknowledged_for(&opened_digest)) {
-                let section = reader.section_at(saved.locator);
-                capture.keep_identity(&opened_digest, saved.locator, Some(section.label),
-                    &peers, |at| reader.section_at(at));
-                if reader.info().overall_estimated {
-                    capture.keep_estimate(reader.progress_estimate());
-                }
-            }
             *accepted_open_owed = false;
             if self.checkpoint.notice().is_none() {
                 resources.recovery = None;
@@ -89,6 +80,17 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             source_verified,
             request,
         );
+        // The save collected its peer places above, with no extra reads.
+        if checkpoint_verified(self.checkpoint)
+            && let Some(saved) = self.checkpoint.acknowledged_for(&opened_digest)
+        {
+            match capture {
+                Some(metadata::ExitCapture::Now(slot)) =>
+                    metadata::capture_exit(slot, reader, &opened_digest, saved.locator, &peers),
+                Some(metadata::ExitCapture::Peers(kept)) => *kept = Some(peers),
+                None => {}
+            }
+        }
         Ok(())
     }
 

@@ -51,7 +51,9 @@ impl Route<'_> {
         self.state.valid && !self.cancel.cancelled()
     }
     /// Remove both names through the same bounded route codec. A failed
-    /// canonical removal must not prevent the backup cleanup attempt.
+    /// canonical removal must not prevent the backup cleanup attempt. The
+    /// route is checked only before the first unlink, so the backup's can
+    /// start after it stops: a skipped one would let reads fall back to it.
     pub fn remove_record(&self, native: &mut impl crate::Native, directory: &str,
         suffix: &str, receipt: bool) -> bool {
         if !self.allowed() { return false; }

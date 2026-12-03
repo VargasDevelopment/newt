@@ -11,7 +11,7 @@ from pathlib import Path
 
 from preview_reader_cancel_test import (
     BACK, HOME, LIBRARY, NO_SESSION, POWER, TO_OTHER_BOOK, check, check_controls,
-    diag_of, jump_setup, other_book_problem, read_problem, reopened, run, rust_preview, screen_of, timeout_stall,
+    diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run, rust_preview, screen_of, timeout_stall,
 )
 from preview_reader_stale_press_test import IDLE_BEFORE_DRAIN
 from gate_tier import negative_controls
@@ -23,6 +23,8 @@ def timed_out_action_goes_home(binary):
     with tempfile.TemporaryDirectory(prefix='newt-timeout-home-') as td:
         d = Path(td)
         book, saved, page, *actions, record = jump_setup(binary, d)
+        # The timed-out action's close, rather than idle, must save the turn.
+        preview_driver.write_conf(d, {'script.next-press-ms': '1500', 'script.next-press-after': '2'})
         run(binary, d, actions[0][:2] + (BACK,))
         home = (d / 'frame.pbm').read_bytes()
         for what, keys in zip(('load', 'jump'), actions):
@@ -58,6 +60,8 @@ def unsaved_page_is_dropped(binary):
     with tempfile.TemporaryDirectory(prefix='newt-timeout-unsaved-') as td:
         d = Path(td)
         book, saved, page, load, jump, record = jump_setup(binary, d)
+        # Enter Contents before the page has the quiet time needed to save.
+        preview_driver.write_conf(d, {'script.next-press-ms': '1500', 'script.next-press-after': '2'})
         refuse = {'store.refuse': f'card-write:/newt-sd/Newt/State/{record}'}
         # Only this book's progress writes from the Contents load on fail.
         once = {**timeout_stall(binary, d, load), **refuse, 'store.refuse.after': str(len(load))}

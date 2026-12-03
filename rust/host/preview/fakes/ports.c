@@ -81,6 +81,12 @@ void preview_title_lookup(uint32_t begin) {
     if (begin) memcpy(before, work, sizeof before);
     else trace_card_work("title", before);
 }
+static void trace_work_through_paint(void) {
+    if (work[PANEL_REFRESH] == 1 && serial_log && preview_conf_is("work.trace.first-paint", "1"))
+        fprintf(serial_log, "Preview first paint: step=%zu opens=%u reads=%u writes=%u syncs=%u refreshes=%u\n",
+                script_next, work[CARD_OPEN], work[CARD_READ], work[CARD_WRITE], work[CARD_SYNC], work[PANEL_REFRESH]);
+}
+
 static void trace_work(void) {
     static const unsigned zero[WORK_OPERATIONS];
     if (serial_log && preview_conf_is("card.work", "1")) trace_card_work("step", zero);
@@ -169,6 +175,9 @@ static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
 static unsigned refreshes, open_back_refreshes;
+static uint32_t final_press_paint_at;
+static uint32_t step_paint_at;
+static int step_painted;
 static void press_buttons(void);
 static void trace_card(const char *operation, const char *path);
 void preview_trace_panel(const char *operation);
@@ -178,6 +187,10 @@ void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
     ++work[PANEL_REFRESH];
+    trace_work_through_paint();
+    if (!step_painted) step_painted = 1, step_paint_at = nb_millis();
+    if (!final_press_paint_at && script_next && script_next == script_count)
+        final_press_paint_at = nb_millis();
     if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
     preview_trace_panel("refresh");
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
@@ -403,10 +416,41 @@ void nb_delay_ms(uint32_t ms) {
         script_next += 2;
         step_at = nb_millis();
         settled = 0;
+        step_painted = 0;
         press(button);
         return;
     }
-    if (settled < SETTLE_MS) return;
+    /* End at the requested time after the first paint from the final press.
+     * There is no firmware Back, Sleep, or restart on this path. */
+    if (final_press_paint_at && script_next == script_count) {
+        const long cut_ms = preview_conf_long("power-cut.after-paint-ms", -1);
+        if (cut_ms >= 0 && nb_millis() - final_press_paint_at >= (uint32_t)cut_ms) {
+            int valid;
+            const uint8_t *panel = preview_panel(&valid);
+            if (valid) write_file("panel.bin", panel, 99 * 528);
+            write_file("script.txt", "", 0);
+            write_file("exit.txt", "power-cut", sizeof("power-cut") - 1);
+            _Exit(76);
+        }
+        if (cut_ms >= 0) return;
+    }
+    /* "script.press-after-paint-ms=N": from "script.next-press-after" on, a
+     * press comes N ms after the last press's first paint, quiet or not, as a
+     * reader who turns at a steady pace whatever the card is doing. */
+    const long paced_ms = preview_conf_long("script.press-after-paint-ms", -1);
+    const int paced = paced_ms >= 0 && script_next && script_next < script_count
+        && (long)script_next >= preview_conf_long("script.next-press-after", 0);
+    if (paced && (!step_painted || nb_millis() - step_paint_at < (uint32_t)paced_ms
+                  || !task_started || task_suspended)) return;
+    uint32_t settle_ms = SETTLE_MS;
+    if (script_next == script_count) {
+        settle_ms = (uint32_t)preview_conf_long("script.final-settle-ms", SETTLE_MS);
+    } else if ((!script_next || script[script_next - 1] != WAIT_MINUTE)
+        && (long)script_next >= preview_conf_long("script.next-press-after", 0)
+        && (long)script_next != preview_conf_long("script.next-press-default-at", -1)) {
+        settle_ms = (uint32_t)preview_conf_long("script.next-press-ms", SETTLE_MS);
+    }
+    if (!paced && settled < settle_ms) return;
     if (script_next < script_count) {
         trace_work();
         step_at = nb_millis();
@@ -420,6 +464,7 @@ void nb_delay_ms(uint32_t ms) {
         }
         if (!task_started || task_suspended) { fputs("no input task for a scripted press\n", stderr); preview_finish(72, "no-input"); }
         settled = 0;
+        step_painted = 0;
         if (card_out && (long)script_next == preview_conf_long("card.return.press", -1)) {
             card_out = 0, card_returned = 1;
             if (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0)
@@ -539,8 +584,10 @@ static int cover_heap_dropped;
 /* "card.trace=TEXT": each file open, close or folder listing of a card path
  * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
  * "list PATH" to card-trace.txt, so a test can see which card work a boot did;
- * "card.trace.stats=1" adds "stat PATH"; "card.trace.time=1" prefixes
- * simulated milliseconds and includes physical queue receives. */
+ * "card.trace.stats=1" adds "stat PATH"; "card.trace.calls=1" adds a row as
+ * each native card call starts ("card-open PATH", "card-write PATH", ...);
+ * "card.trace.time=1" prefixes simulated milliseconds and includes physical
+ * queue receives. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
@@ -680,8 +727,9 @@ static void press_buttons(void) {
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
  * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
  * restricts the stall to reads starting at that offset. "card.slow.operation"
- * can select card-fstat instead of card-read, and "card.slow.press" limits
- * the stall to one script step. "card.slow.producer=1"
+ * selects another native call by its card.trace.calls name (card-fstat,
+ * card-write, card-mount, ...) instead of card-read, and "card.slow.press"
+ * limits the stall to one script step. "card.slow.producer=1"
  * restricts it to look-ahead and "card.slow.every=1" stalls every matching read.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
@@ -724,10 +772,12 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
     if (preview_conf_is("card.trace.time", "1")) trace_card("inject", path);
     press_buttons();
 }
-void preview_io_fstat(int32_t fd) {
-    if (fd >= 0 && fd < 256 && preview_conf_is("card.slow.operation", "card-fstat")) {
-        card_back("card-fstat", fd, descriptors[fd]);
-    }
+/* Each native card call starts here. A NULL path names the descriptor's file.
+ * Reads stall later, in preview_io_fault, after their own faults. */
+void preview_io_call(const char *operation, int32_t fd, const char *path) {
+    if (!path) path = fd >= 0 && fd < 256 ? descriptors[fd] : "";
+    if (preview_conf_is("card.trace.calls", "1")) trace_card(operation, path);
+    if (strcmp(operation, "card-read") != 0) card_back(operation, fd, path);
 }
 size_t preview_script_step(void) { return script_next; }
 /* "xml.fail.after=N": parsers cannot be allocated once the script pressed N

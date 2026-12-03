@@ -3,34 +3,26 @@
 use super::*;
 use core::fmt::Write;
 use crate::{app_image::{Application, Home},
-    reader_book::checkpoint::{CheckpointResult, Outcome}, reader_exit_metadata::ExitMetadata,
+    reader_book::checkpoint::{CheckpointResult, Outcome},
     reader_pages::ReaderPages, reader_restore_policy::pending_recovery,
     retained_runtime::record::{self, Recovery, SleepRecord, Status}};
 use newt_core::{app::Screen, durable::Backend, save_notice::SaveOutcome,
     sleep_intent::{SleepResumeIntent, progress_checkpoint}};
 use newt_native_io::UiIo;
-use newt_native_storage::{chapter_cache::{ChapterCacheState, ChapterCacheStorage}, RouteState};
+use newt_native_storage::{chapter_cache::{ChapterCacheState, ChapterCacheStorage}, Authority, RouteState};
 
 impl Runtime {
-    /// Only the frozen non-Sleep exit calls this before its verified checkpoint.
-    pub(super) fn defer_exit_metadata(&mut self) {
-        if self.selection.active() && self.exit_metadata.is_none() {
-            self.exit_metadata = Fixed::try_new_with(ExitMetadata::new);
-        }
-    }
-
     pub(crate) fn save_exit(&mut self, home: &mut Home<'_>, now: u32, trace: crate::reader_action::Trace<'_>) -> SaveOutcome {
         if self.has_progress() {
             trace.boundary(crate::reader_action::ActionStage::MarkClose as u8);
             let _exit = trace.scope(crate::reader_action::ActionStage::READER_EXIT);
-            self.defer_exit_metadata();
             // The physical seam runs the existing checkpoint/lease/fold bodies
             // and records real IO/loan refusal in checkpoint and save notice.
             let _ = self.finish_exit_image(home, now, false, trace);
         }
         self.saves.set_fold_owed(self.statistics.fold_owed);
         // Firmware switch has no later Home paint to publish this capture.
-        self.publish_exit_metadata(home);
+        self.publish_exit_metadata(home, &boot::NoCancel);
         self.saves.exit_saved()
     }
 
@@ -150,23 +142,27 @@ impl Runtime {
             && !self.saves.unconfirmed() { self.recovery = None; }
     }
 
-    /// Move/drop the optional capture even on mismatch, mount or write failure.
-    pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>) {
+    /// Consume the optional capture, even on interruption or failure. Sleep
+    /// checks its exit budget. Home checks for input and limits how long the
+    /// optional work may keep starting card calls.
+    pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>, cancel: &dyn Authority) {
         let Some(capture) = self.exit_metadata.take() else { return; };
         if !capture.identified || !self.selection.active()
             || capture.digest != *self.selection.digest() { return; }
         let Ok(filename) = CStr::from_bytes_until_nul(&self.selection.identity().filename) else { return; };
         let Ok(filename) = filename.to_str() else { return; };
+        let stop = || cancel.cancelled();
+        if stop() { return; }
         let _ = home.with_storage_io(|_, io| {
-            with_ownerless_pages(io, filename, |pages| {
+            with_ownerless_pages(io, filename, cancel, |pages| {
                 crate::reader_metadata::save_checkpoint(pages, &capture.digest, capture.locator,
                     capture.section_at(capture.locator), &capture.peers,
-                    |at| capture.section_at(at), &|| false)
+                    |at| capture.section_at(at), &stop)
             });
-            if capture.estimated {
-                with_ownerless_pages(io, filename, |pages| {
+            if capture.estimated && !stop() {
+                with_ownerless_pages(io, filename, cancel, |pages| {
                     let saved = crate::reader_metadata::estimate::save(
-                        pages, &capture.digest, capture.estimate, &|| false);
+                        pages, &capture.digest, capture.estimate, &stop);
                     pages.0.access().close();
                     saved
                 });
@@ -193,26 +189,29 @@ fn checkpoint_destination<B: Backend>(store: &mut B, record: &SleepRecord) -> Sa
     } else { SaveOutcome::Unconfirmed }
 }
 
-pub(super) fn with_ownerless_pages<R>(io: &UiIo, filename: &str,
+pub(super) fn with_ownerless_pages<R>(io: &UiIo, filename: &str, cancel: &dyn Authority,
     work: impl FnOnce(&mut ReaderPages<'_, newt_native_io::OsNative<'_>>) -> R,
 ) -> Option<R> {
     let mut work = Some(work);
     let mut result = None;
-    ownerless_pages(io, filename, &mut |pages| result = work.take().map(|work| work(pages)));
+    ownerless_pages(io, filename, cancel, &mut |pages| result = work.take().map(|work| work(pages)));
     result
 }
 
 // One copy of the route and loan for every caller (#317 flash budget).
 #[inline(never)]
-fn ownerless_pages(io: &UiIo, filename: &str,
+fn ownerless_pages(io: &UiIo, filename: &str, cancel: &dyn Authority,
     work: &mut dyn FnMut(&mut ReaderPages<'_, newt_native_io::OsNative<'_>>),
 ) {
     let mut key = [0; 64];
     let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
     let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return; };
     let route_state = RouteState::new(crate::reader_book::CACHE_ROOT, key);
-    // Frozen ownerless publication passes empty cancellation and stop hooks.
-    let route = route_state.lend(&boot::NoCancel, millis);
+    // The port checks `cancel` before each card call it makes. After it fires,
+    // the port runs only its cleanup and a cancelled replacement's restore
+    // (native-storage's CONTRACT.md). Calls made outside the port, such as
+    // `Route::remove_record`, are not bounded the same way.
+    let route = route_state.lend(cancel, millis);
     if !route.allowed() { return; }
     let mut state = ChapterCacheState::new();
     let mut native = io.port();

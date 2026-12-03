@@ -5,7 +5,24 @@ use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, Book
     rest_app::Work};
 use newt_core::{app::Screen, frame::Frame, selection_authority::flag,
     save_notice::{ReaderIssue, ReadingCommitResult, ResumeIssue}};
+use newt_input_policy::native::UiQueue;
+use newt_native_storage::Authority;
 use newt_reader_ui::{ReaderPanel, ReaderUiNotice};
+
+struct ExitMetadataIdle<'a, 'queue> {
+    queue: &'a UiQueue<'queue>,
+    started: u32,
+}
+impl Authority for ExitMetadataIdle<'_, '_> {
+    fn cancelled(&self) -> bool {
+        // A slow card call can finish, but it must not start a chain of slow
+        // calls that can still be running when the next press arrives.
+        if millis().wrapping_sub(self.started) >= 100 || self.queue.pending() { return true; }
+        #[cfg(feature = "dev-usb")]
+        if newt_c3_board::dev_usb::available() > 0 { return true; }
+        false
+    }
+}
 
 /// A replacement must not consume the original pending checkpoint.
 const RECOVERY_PENDING: &[u8] = b"Position kept. Use Read on Home to resume.";
@@ -19,7 +36,7 @@ impl Runtime {
             return true;
         }
         match work {
-            Work::None => { self.publish_exit_metadata(home); false }
+            Work::None => false,
             Work::EnterLibrary => {
                 // Frozen openLibrary: browse, scan, then note the card.
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
@@ -204,7 +221,10 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
     ) -> bool {
-        self.publish_exit_metadata(home);
+        if self.exit_metadata.is_some() {
+            let idle = ExitMetadataIdle { queue: events.queue, started: millis() };
+            self.publish_exit_metadata(home, &idle);
+        }
         if ui.app.screen != Screen::EpubReading {
             if ui.app.screen == Screen::Home {
                 self.retry_home_title_image(home, events.queue);
@@ -233,9 +253,11 @@ impl Runtime {
         if events.queue.pending() { return false; }
         #[cfg(feature = "dev-usb")]
         if home.bus.log.available() > 0 || !ui.bridge.background_work_ready() { return false; }
+        let checkpoint_at = self.last_progress.get();
+        let due = now.wrapping_sub(checkpoint_at) >= self.checkpoint_interval(now);
         #[cfg(feature = "embedded-sample")]
         if self.memory.has_sample() {
-            if now.wrapping_sub(self.last_progress.get()) < 30000 { return false; }
+            if !due { return false; }
             let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
             self.save_sample_image(home, now);
             self.publish_notice_image(ui);
@@ -243,10 +265,8 @@ impl Runtime {
         }
         if self.session.as_ref().is_some_and(|session| session.verification.state()
             == crate::reader_verification::Verification::Pending) {
-            return self.verify_idle_image(home, ui, logical, events, delay);
+            return self.verify_idle_image(home, ui, logical, events, delay, due);
         }
-        let checkpoint_at = self.last_progress.get();
-        let due = now.wrapping_sub(checkpoint_at) >= 30000;
         let mut admitted = false;
         if due {
             let mut deferred = false;

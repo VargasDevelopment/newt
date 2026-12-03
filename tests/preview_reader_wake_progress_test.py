@@ -138,7 +138,8 @@ def stale_world(binary, directory):
     """Advance an SD book to page 2 (captured as stale RTC + resume.pic), then
     two more pages so durable SD holds a newer sequence and character."""
     preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
-    preview_driver.write_conf(directory, {'telemetry': 'sample'})
+    # Leave each page through the sleep checkpoint before any idle save.
+    preview_driver.write_conf(directory, {'telemetry': 'sample', 'script.next-press-ms': '1500'})
     rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
     stale_rtc = (directory / 'retained.bin').read_bytes()
     stale_pic = (directory / PICTURE).read_bytes()
@@ -308,6 +309,9 @@ def lost_ack_then_refused_write_keeps_later_position(binary):
         with tempfile.TemporaryDirectory(prefix=f'newt-two-fault-{label}-') as scratch:
             d = Path(scratch)
             preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'healthy']))
+            # The WAIT_MINUTE below, rather than a settle between presses,
+            # supplies the first idle checkpoint of the fault sequence.
+            preview_driver.write_conf(d, {'script.next-press-ms': '1500'})
             rust_preview.run(binary, d, (CONFIRM, CONFIRM, RIGHT, POWER))
             base_char = u32((d / 'retained.bin').read_bytes(), 24)
             preview_driver.write_conf(d, faults)

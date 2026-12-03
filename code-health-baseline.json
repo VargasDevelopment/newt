@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 3667200,
+      "flash_bytes": 3667600,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "8b0fe216586dc2406f32a173a89b5ab9a315a254",
-      "before": 4073904,
-      "after": 3667200,
-      "reason": "The trimmed, tightly packed 1-bit reading atlas lowers the regional DEV USB image from the 4,073,904 B ceiling at 9d0f323 to 3,667,200 B (406,704 B saved). The clean build measured 124,096 B resident SRAM, 22,528 B lent Wi-Fi SRAM and 300 B RTC. All 330 selected static stack measurements match the prior implementation build, including the 512 B selected-open frame.",
-      "reviewer": "Claude Opus cross-family review (2026-12-02)"
+      "source_revision": "901f2c36da5d67c9e15bf89c0efd27444b3cafc6",
+      "before": 3667200,
+      "after": 3667600,
+      "reason": "A moved reading place now saves about 5 s after turning stops instead of at the 30 s idle checkpoint, with a 30 s back-off after a refused save. Sleep also writes Home's chapter and progress metadata, and the storage port checks its route's authority before every native card call. The clean regional DEV USB build in CI uses 3,667,600 B of flash, 400 B above the ceiling. RAM is unchanged at 124,096 B; the resource ratchet reported only flash.",
+      "reviewer": "Lead resource ruling (2026-12-03), PR #293"
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

@@ -4,7 +4,8 @@
 use core::cell::Cell;
 use newt_core::{progress::{Locator, Progress}, progress_store::PeerLocators};
 use newt_phased_reader::{PhasedReader, imported_revision::Digest};
-use crate::reader_metadata::{self, IdentityStorage};
+use crate::{reader_exit_metadata::ExitMetadata, reader_metadata::{self, IdentityStorage}};
+use newt_sdk_heap::Fixed;
 use newt_reader_navigation::{Estimate, Section};
 
 /// Metadata may borrow the live reader only after parser ownership returns.
@@ -55,4 +56,26 @@ pub(crate) fn publish<S: IdentityStorage>(
     pages.close_checkpoint_storage();
     // An already-equal record never calls the pre-publication stop callback.
     interrupted.get()
+}
+
+/// What an exit keeps for Home's metadata.
+pub(crate) enum ExitCapture<'a> {
+    /// The capture itself, taken while the exit still lends the reader.
+    Now(&'a mut Option<Fixed<ExitMetadata>>),
+    /// Only the peer places the save collected. Sleep takes the capture after
+    /// its picture, so the capture cannot cost the picture its heap or time.
+    Peers(&'a mut Option<PeerLocators>),
+}
+
+/// Take Home's optional capture at the saved place from the live reader. Its
+/// heap is taken only after the place and destination are saved, so on a
+/// tight heap it cannot cost either.
+pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, reader: &dyn MetadataReader,
+    digest: &Digest, saved: Locator, peers: &PeerLocators,
+) {
+    if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
+    let Some(capture) = slot.as_deref_mut() else { return; };
+    capture.keep_identity(digest, saved, Some(reader.section_at(saved).label), peers,
+        |at| reader.section_at(at));
+    if reader.overall_estimated() { capture.keep_estimate(reader.progress_estimate()); }
 }

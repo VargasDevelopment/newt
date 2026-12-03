@@ -99,17 +99,29 @@ impl<S: Native> Operation<'_, '_, S> {
     fn io<T>(&mut self, op: impl FnOnce(&mut S) -> Result<T>) -> Result<T> {
         self.io_state(|native, _| op(native))
     }
+    // Every native call the port starts passes here, so the route's authority
+    // (an exit's budget, say) and an attached producer stop the next call, not
+    // the next record. Only cleanup bypasses it: see `close`, `release` and
+    // `rollback`, and CONTRACT.md for the whole rule.
     // Native calls borrow retained names instead of copying their 256B backing.
     fn io_state<T>(&mut self, op: impl FnOnce(&mut S, &FilePortState) -> Result<T>) -> Result<T> {
-        if !self.boundary() {
+        self.gate()?;
+        op(&mut *self.port.native, self.port.state)
+    }
+    // One copy, where `io_state` has one per call site.
+    #[inline(never)]
+    fn gate(&mut self) -> Result<()> {
+        // The producer first, so its own cancellation is observed, not failed.
+        if !self.boundary() || !self.port.route.allowed() {
             return Err(Error::Cancelled);
         }
-        op(&mut *self.port.native, self.port.state)
+        Ok(())
     }
     fn named_io<T>(&mut self, op: impl FnOnce(&mut S, &Path, &[Path]) -> Result<T>) -> Result<T> {
         self.io_state(|native, state|
             op(native, &state.path, state.names.as_ref().expect("transaction names")))
     }
+    // Not gated: it only gives back the descriptor this port already holds.
     fn close(&mut self, fd: i32) -> Result<()> {
         self.boundary();
         let r = self.port.native.close(fd);
@@ -151,6 +163,11 @@ impl<S: Native> Operation<'_, '_, S> {
     pub fn charge_write(&mut self, bytes: u64) {
         self.port.state.serial = self.port.state.serial.saturating_sub(bytes)
     }
+    /// Cleanup runs even after the route or producer stops: it closes the one
+    /// descriptor and removes the one temporary this port created, so neither
+    /// outlives the loan, and Meta/ has no census to sweep a temporary later.
+    /// It is bounded: state forgets both before the calls, so each runs once,
+    /// and a stopped port cannot open or create another.
     pub fn release(&mut self) -> u64 {
         if self.port.state.deferred_fresh {
             self.port.state.deferred_fresh = false;
@@ -801,7 +818,11 @@ impl<S: Native> Operation<'_, '_, S> {
         }
     }
     fn rollback(&mut self) -> bool {
-        // Like close and unlink, rollback settles work already started.
+        // Not gated, like close and the provisional's unlink: it settles a
+        // backup rename already issued, which may or may not have moved the
+        // record. One stat of the canonical and, only if it is missing, one
+        // rename of the backup back. Promotion returns right after it and
+        // release then drops the names, so a save runs it at most once.
         self.boundary();
         let Some(names) = self.port.state.names.as_ref() else { return false; };
         let native = &mut *self.port.native;

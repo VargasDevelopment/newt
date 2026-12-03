@@ -23,7 +23,9 @@ def stalled_receipt(binary):
         keys = load + (RIGHT, RIGHT, CONFIRM)
         faults = {'card.slow': '.receipt', 'card.slow.every': '1',
                   'card.slow.press': str(len(keys)), 'card.trace': '.receipt',
-                  # Keep the menu's idle checkpoint from writing this page.
+                  # Enter the menu before the turned page's idle checkpoint.
+                  'script.next-press-ms': '1500',
+                  # Keep a checkpoint from publishing this page once in the menu.
                   'store.refuse': f'card-write:/newt-sd/Newt/State/{record}',
                   'store.refuse.after': str(len(load))}
         log = run(binary, d, keys, faults)
@@ -46,12 +48,13 @@ def stalled_strict_power(binary):
     with tempfile.TemporaryDirectory(prefix='newt-exit-strict-') as td:
         d = Path(td)
         book, *saved = seed(binary, d, 'healthy', 0)
-        reading = run(binary, d, TO_CHAPTER_END, {'work.trace': '1'})
+        pace = {'script.next-press-ms': '1500'}
+        reading = run(binary, d, TO_CHAPTER_END, {**pace, 'work.trace': '1'})
         shown = diag_of(reading)
         page = [shown['actual_spine'], shown['actual_character']]
         keys = TO_CHAPTER_END + (POWER,)
         sleep_paint = sum(map(int, REFRESHES.findall(reading))) + 1
-        faults = {'card.slow': '/Books/', 'card.slow.operation': 'card-fstat',
+        faults = {**pace, 'card.slow': '/Books/', 'card.slow.operation': 'card-fstat',
                   'card.after_refresh': str(sleep_paint), 'card.slow.press': str(len(keys))}
         log = run(binary, d, keys, faults)
         # Only the first descriptor probe after the sleep paint can stall.
@@ -79,8 +82,8 @@ def retry_verifies(binary, *, new_selection=False):
             shutil.rmtree(d / 'seed-card')
             shutil.copytree(d / 'card', d / 'seed-card')
             keys = (CONFIRM, CONFIRM) + jump[1:]
-        faults = {'telemetry': 'none', 'card.slow': '.receipt' if new_selection else '/Books/',
-                  'card.slow.press': str(len(keys))}
+        faults = {'telemetry': 'none', 'script.next-press-ms': '1500',
+                  'card.slow': '.receipt' if new_selection else '/Books/', 'card.slow.press': str(len(keys))}
         log = run(binary, d, keys, faults)
         assert max(map(int, ACTION_TOTAL.findall(log)), default=0) >= BUDGET_US, log
         if screen_of(log) != HOME:
@@ -109,7 +112,9 @@ def stalled_admission(binary, *, cold_binary=None):
         shutil.rmtree(d / 'seed-card')
         shutil.copytree(d / 'card', d / 'seed-card')
         keys = (RIGHT, RIGHT, RIGHT, BACK)
-        faults = {'card.slow': 'newt-resume.nrs', 'card.slow.press': str(len(keys))}
+        # Exercise admission during Back, before any of the turns settle.
+        faults = {'script.next-press-ms': '1500', 'card.slow': 'newt-resume.nrs',
+                  'card.slow.press': str(len(keys))}
         log = run(binary, d, keys, faults)
         save_times = re.findall(r'Reader action us: v=(?:\d+,){5}(\d+),', log)
         assert max(map(int, save_times), default=0) >= BUDGET_US, log
