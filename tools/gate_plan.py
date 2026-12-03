@@ -236,6 +236,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_power_cut_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_saved_place_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_position_binding_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_position_proof_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_position_counts_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_stale_press_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_timeout_test.py", preview, after=("compile newt-preview",))
