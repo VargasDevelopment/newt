@@ -25,6 +25,12 @@ native call and is observed at its next boundary. A returned successful open
 or rename still owns its effect, even if cancellation then arrives. Callback-
 driven owner replacement is outside this domain.
 
+The port checks its route's authority and any attached producer before every
+native call it starts, so a call that runs past either starts no other. Only
+cleanup runs after that: one close of the port's descriptor and one unlink of
+its own provisional. Release forgets both before calling, and a stopped port
+cannot open or create another, so this is at most two calls per port.
+
 Reads/writes retry only EINTR, at most four attempts per uninterrupted failure
 sequence, resetting after positive progress. Shorts advance actual bytes;
 zero/oversized returns fail. Descriptor/path type, extent, timestamp and nonzero

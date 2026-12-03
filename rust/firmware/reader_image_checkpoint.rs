@@ -144,7 +144,7 @@ impl Runtime {
 
     /// Move/drop the optional capture even on mismatch, mount or write failure.
     /// Sleep passes its exit budget as `cancel`. It is checked before the
-    /// mount, and the route checks it between card calls.
+    /// mount, and the port checks it before each card call.
     pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>, cancel: &dyn Authority) {
         let Some(capture) = self.exit_metadata.take() else { return; };
         if !capture.identified || !self.selection.active()
@@ -207,8 +207,8 @@ fn ownerless_pages(io: &UiIo, filename: &str, cancel: &dyn Authority,
     let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
     let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return; };
     let route_state = RouteState::new(crate::reader_book::CACHE_ROOT, key);
-    // The port checks `cancel` between its card calls. Only the final close
-    // below runs after it fires, so no descriptor outlives the loan.
+    // The port checks `cancel` before each card call. After it fires, only
+    // the port's cleanup runs: closing its descriptor, removing its temporary.
     let route = route_state.lend(cancel, millis);
     if !route.allowed() { return; }
     let mut state = ChapterCacheState::new();

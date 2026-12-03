@@ -58,19 +58,34 @@ STALE_TITLE = (
     ' || get32(record, 16) != at.character',
     '',
 )
-# Sleep left Home's metadata to the next idle pass, as before this change.
+# Sleep captured Home's metadata but never wrote it.
 SLEEP_SKIPS_METADATA = (
     'reader_image_exit.rs',
-    'self.finish_paused_exit_image(home, millis(), true, events.action, false, true)',
-    'self.finish_paused_exit_image(home, millis(), true, events.action, false, false)',
+    'self.publish_exit_metadata(home, &budget);',
+    '',
 )
-# The metadata's route ignored the exit budget, so only the gaps between
-# records checked it.
-METADATA_NO_BUDGET = (
-    'reader_image_checkpoint.rs',
-    'let route = route_state.lend(cancel, millis);',
-    'let route = route_state.lend(&boot::NoCancel, millis);',
+# The port checked only a producer before each native call, so an exit's
+# budget stopped only at the checks between calls and records.
+PORT_IGNORES_ROUTE = (
+    'native-storage/src/port.rs',
+    'if !self.boundary() || !self.port.route.allowed() {',
+    'if !self.boundary() {',
 )
+# Each native call the sleep's metadata route makes, stalled in turn past the
+# exit's 20 s: (case, settings). FAT renames reach the unlink of an old
+# backup, and a refused write reaches the cleanup of the port's temporary.
+STALLS = [
+    ('a .ntpe read', {'card.slow': '.ntpe', 'card.slow.every': '1'}),
+    *((kind, {'card.slow.operation': f'card-{kind}'}) for kind in
+      ('mkdir', 'open', 'stat', 'fstat', 'read', 'seek', 'write', 'sync', 'rename')),
+    ('seek before a write', {'card.slow': '.tmp', 'card.slow.operation': 'card-seek'}),
+    ('unlink', {'card.slow.operation': 'card-unlink', 'card.rename.fat': '1'}),
+    ('refused write', {'card.slow.operation': 'card-write',
+                       'store.refuse': 'card-write:/newt-sd/Newt/Cache/Meta/'}),
+]
+# Calls that another call follows with no check between them. The control
+# that removes the route from the port's check must fail these.
+PER_CALL = ('mkdir', 'open', 'fstat', 'seek', 'seek before a write', 'sync')
 QUIET = {'power-cut.after-paint-ms': '', 'script.press-after-paint-ms': '', 'script.next-press-after': ''}
 
 
@@ -294,31 +309,64 @@ def sleep_writes_home_metadata(binary, *, cold_binary=None):
     return failures
 
 
+def late_metadata_calls(rows):
+    """The metadata card calls that started after the exit's budget, from the
+    rows of card.trace.time, .calls and .stats, or why the case is void."""
+    # Stalls happen only in the sleep step, after its budget starts, so the
+    # budget has run out 20 s after the first one.
+    stalls = [at for at, op, path in rows if op == 'stall' and '/Cache/Meta' in path]
+    if not stalls:
+        return None, 'stalled no metadata call'
+    if mounts := [at for at, op, _ in rows if op == 'card-mount' and at >= stalls[0]]:
+        return None, f'mounted the card at {mounts} ms'
+    deadline = stalls[0] + 20000
+    late, cleaned = [], set()
+    for at, op, path in rows:
+        # Each started call has a "card-" row (stat also has its own); every
+        # mkdir is the route making Meta/ and its parents.
+        if at < deadline or not (op.startswith('card-') or op == 'stat') \
+                or not ('/Cache/Meta' in path or op == 'card-mkdir'):
+            continue
+        # Cleanup may remove the port's own temporary, once.
+        if op == 'card-unlink' and path.endswith('.tmp') and path not in cleaned:
+            cleaned.add(path)
+            continue
+        late.append(f'{op} {path.rsplit("/", 1)[1][-24:]} at {at} ms')
+    return deadline, late
+
+
 def sleep_metadata_in_budget(binary):
-    """Sleep's Home metadata stays inside the exit's 20 s. With each read of
-    the progress estimate stalled past it, the read in progress may finish,
-    but no card call starts after the budget, and the device still sleeps.
-    One estimate save makes several reads, with no check between records."""
+    """Sleep's Home metadata stays inside the exit's 20 s. With each kind of
+    native call the metadata route makes stalled past it in turn, the call in
+    progress may finish, but no card call starts after the budget except the
+    port's cleanup: a close and the removal of its own temporary. The card is
+    not mounted again, and the device still sleeps."""
+    failures = []
     with tempfile.TemporaryDirectory(prefix='newt-reader-sleep-stall-') as tmp:
         world = Path(tmp)
         paced, turns = sleep_world(binary, world)
         keys = turns + (POWER,)
-        run(binary, world, keys, {**paced, 'card.trace': '/newt-sd/', 'card.trace.time': '1',
-                                  'card.slow': '.ntpe', 'card.slow.every': '1',
-                                  'card.slow.press': str(len(keys)), 'card.slow.ms': '20001'})
-        if (world / 'exit.txt').read_text() != 'sleep':
-            return ['a sleep with stalled metadata reads did not sleep']
-        rows = [row.split() for row in (world / 'card-trace.txt').read_text().splitlines()]
-    meta = [(int(row[0]), row[1]) for row in rows if len(row) > 2 and '/Cache/Meta/' in row[2]]
-    stalls = [at for at, op in meta if op == 'stall']
-    if not stalls:
-        return ['no metadata read stalled during the sleep']
-    # Stalls happen only in the sleep step, after its budget starts, so the
-    # budget has run out 20 s after the first one. Only a close may follow.
-    deadline = stalls[0] + 20000
-    if late := [f'{op} at {at} ms' for at, op in meta if at >= deadline and op != 'close']:
-        return [f'sleep started metadata card work after its budget ({deadline} ms): {", ".join(late)}']
-    return []
+        for case, settings in STALLS:
+            (world / 'card-trace.txt').unlink(missing_ok=True)
+            run(binary, world, keys, {
+                **paced, 'card.trace': '/newt-sd/', 'card.trace.time': '1', 'card.trace.calls': '1',
+                'card.trace.stats': '1', 'card.slow': '/Cache/Meta', 'card.slow.operation': '',
+                'card.slow.every': '', 'card.slow.press': str(len(keys)), 'card.slow.ms': '20001',
+                'card.rename.fat': '', 'store.refuse': '', **settings})
+            if (world / 'exit.txt').read_text() != 'sleep':
+                failures.append(f'a sleep with a stalled metadata {case} did not sleep')
+                continue
+            if left := sorted(path.name for path in (world / 'card/Newt/Cache/Meta').glob('*.tmp')):
+                failures.append(f'a sleep with a stalled metadata {case} left {left}')
+            rows = [(int(at), op, path) for at, op, path in (
+                row.split(' ', 2) for row in (world / 'card-trace.txt').read_text().splitlines())]
+            deadline, late = late_metadata_calls(rows)
+            if deadline is None:
+                failures.append(f'a sleep with a stalled metadata {case} {late}')
+            elif late:
+                failures.append(f'with a stalled metadata {case}, sleep started metadata card work '
+                                f'after its budget ({deadline} ms): {", ".join(late)}')
+    return failures
 
 
 def main():
@@ -347,13 +395,18 @@ def main():
             ('no durable restore', NO_DURABLE_RESTORE,
              lambda broken: sleep_writes_home_metadata(binary, cold_binary=broken),
              'after a sleep in chapter 2 did not reopen'),
-            ('metadata ignores the exit budget', METADATA_NO_BUDGET, sleep_metadata_in_budget,
-             'after its budget'),
         ]:
             failures = check(rust_preview.control([mutation], optimize=False))
             if not any(symptom in failure for failure in failures):
                 raise SystemExit(f'FAIL {name} control must fail with "{symptom}" ({failures})')
             print(f'PASS {name} control: ' + '; '.join(failures))
+        failures = sleep_metadata_in_budget(rust_preview.control(
+            [], optimize=False, dependencies=[PORT_IGNORES_ROUTE]))
+        if missed := [case for case in PER_CALL
+                      if not any(f'stalled metadata {case}, sleep started' in failure for failure in failures)]:
+            raise SystemExit(f'FAIL port-ignores-route control must fail for {missed} ({failures})')
+        for failure in failures:
+            print(f'PASS port-ignores-route control: {failure}')
     print('PASS cold boot restores settled turns within and across chapters')
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
