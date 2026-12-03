@@ -157,6 +157,6 @@
   "record": {
     "source_revision": "cb0aa4b96b1234929eedc3206a86f689c1866f41",
     "reason": "Sleep now writes Home's chapter and progress metadata after the reading place, as Back already did. Measured with the same S and L journeys in all four settings, before and after that change. In S/A and S/B, sleep rose from 12 opens, 73 reads, 18 writes and 5 syncs to 18 opens, 89 reads, 22 writes and 7 syncs. S/C and S/D read 79 before and 95 after. L opened 11 before and 17 after, and read 74 before and 90 after. Those are the writes and syncs of Back's exit step. No other step changed.",
-    "reviewer": "Pending PR review"
+    "reviewer": "cross-family review, round 3"
   }
 }
