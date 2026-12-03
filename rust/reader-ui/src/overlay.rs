@@ -172,7 +172,7 @@ pub fn render_reader_overlay(
                 let setting = match row {
                     SettingsRow::Orientation => Some((ORIENTATION.name, draft.orientation.label())),
                     SettingsRow::TextSize => Some((TEXT_SIZE.name, draft.text_size.label())),
-                    SettingsRow::Font => Some((FONT.name, FONT_LABELS.get(draft.font as u8))),
+                    SettingsRow::Font => Some((FONT.name, FONT_LABELS[draft.font as usize])),
                     SettingsRow::SlimProgressBar => {
                         Some((SLIM_PROGRESS_BAR.name, on_off(draft.slim_progress_bar)))
                     }
@@ -217,7 +217,7 @@ const CHOOSE_HINT: &[u8] = b"Prev/Next: choose / Select / Back";
 
 /// Full refresh's labels. Its value is a page count, not a typed choice.
 const REFRESH: Lookup<3> = FULL_REFRESH.labels();
-const FONT_LABELS: Lookup<2> = FONT.labels();
+const FONT_LABELS: [&str; newt_core::preferences::ReadingFont::ALL.len()] = FONT.labels().by_stored();
 
 /// `first`, `between` and `second` end to end in `out`, cut to fit. Every
 /// formatted line on this panel comes through here, so the formatting code

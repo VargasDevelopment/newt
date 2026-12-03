@@ -397,8 +397,36 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
     }
 }
 
-// Only the actual schemas are public. There is no arbitrary magic/max pair
-// that could accidentally serialize a known header into an unknown namespace.
+fn scalar_known(bytes: &[u8], magic: u32) -> bool {
+    bytes.len() == 20 && get32(bytes, 0) == magic && get32(bytes, 4) == 1
+}
+
+// Keep one copy of the scalar record validation in the firmware image.
+#[inline(never)]
+fn scalar_decode(bytes: &[u8], magic: u32, max: u32) -> Option<u32> {
+    if !scalar_known(bytes, magic) || get32(bytes, 16) != fnv1a(&bytes[..16]) {
+        return None;
+    }
+    let value = get32(bytes, 12);
+    (value <= max).then_some(value)
+}
+
+#[inline(never)]
+fn scalar_encode(bytes: &mut [u8; 20], magic: u32, max: u32, value: u32, sequence: u32) -> bool {
+    if value > max {
+        return false;
+    }
+    put32(bytes, 0, magic);
+    put32(bytes, 4, 1);
+    put32(bytes, 8, sequence);
+    put32(bytes, 12, value);
+    let checksum = fnv1a(&bytes[..16]);
+    put32(bytes, 16, checksum);
+    true
+}
+
+// Only the actual schemas are public. Callers cannot pair a known magic and
+// value range with a different namespace.
 macro_rules! scalar_codec {
     ($name:ident, $namespace:literal, $magic:literal, $max:literal) => {
         pub struct $name;
@@ -406,27 +434,13 @@ macro_rules! scalar_codec {
             type Value = u32;
             const NAMESPACE: &'static str = $namespace;
             fn known(bytes: &[u8]) -> bool {
-                bytes.len() == 20 && get32(bytes, 0) == $magic && get32(bytes, 4) == 1
+                scalar_known(bytes, $magic)
             }
             fn decode(bytes: &[u8]) -> Option<u32> {
-                if !Self::known(bytes) || get32(bytes, 16) != fnv1a(&bytes[..16]) {
-                    return None;
-                }
-                let value = get32(bytes, 12);
-                (value <= $max).then_some(value)
+                scalar_decode(bytes, $magic, $max)
             }
             fn encode(value: u32, sequence: u32, bytes: &mut [u8; 20]) -> bool {
-                if value > $max {
-                    return false;
-                }
-                bytes.fill(0);
-                put32(bytes, 0, $magic);
-                put32(bytes, 4, 1);
-                put32(bytes, 8, sequence);
-                put32(bytes, 12, value);
-                let checksum = fnv1a(&bytes[..16]);
-                put32(bytes, 16, checksum);
-                true
+                scalar_encode(bytes, $magic, $max, value, sequence)
             }
         }
     };
