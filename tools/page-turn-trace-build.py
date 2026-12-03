@@ -94,11 +94,11 @@ def main() -> None:
     next_boot = [sys.executable, "-B", str(ROOT / "tools/verify-next-boot.py")]
 
     with native_toolchain.quiescent(ROOT):
-        environment = rust_environment(ROOT, rust_tools, {
+        rust_env = rust_environment(ROOT, rust_tools, {
             "NEWT_DEV_BUILD_ID": identifier,
             "NEWT_DEV_BUILD_DATE": date,
         })
-        build_archive(ROOT, rust_tools, environment, clean=args.clean,
+        build_archive(ROOT, rust_tools, rust_env, clean=args.clean,
                       package="newt-app-image", features=",".join(DIAGNOSTIC_FEATURES))
         subprocess.run(command, cwd=ROOT, env=env, check=True)
         subprocess.run(nvs_guard, cwd=ROOT, env=env, check=True)
