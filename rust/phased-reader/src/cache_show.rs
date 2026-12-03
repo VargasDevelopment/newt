@@ -108,7 +108,7 @@ pub(crate) fn query_open_page<'page>(
     index: &ReaderMemory<'_>,
     memory: &'page mut CachedPageMemory<'_>,
     miss: &Miss,
-) -> Result<(Page<'page>, u32, u32, bool), Status> {
+) -> Result<(Page<'page>, u32, u32, u32, bool), Status> {
     if !valid_index(&cache, index) {
         miss.set(CacheMissReason::Index);
         return Err(Status::Stale);
@@ -165,6 +165,13 @@ pub(crate) fn query_open_page<'page>(
         page,
         segment.map_or(cache.page_count(), |s| s.pages),
         cache.total_chars(),
+        if number + 1 < cache.page_count() {
+            cache.char_start(index, number + 1)
+        } else if segment.is_none_or(|s| first + number + 1 == s.pages) {
+            cache.total_chars()
+        } else {
+            0
+        },
         replay,
     ))
 }

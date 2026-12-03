@@ -78,7 +78,8 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &opened_digest,
             settings,
             sleeping,
-            kept,
+            owner.saved_place_is_inexact() || (kept && self.checkpoint.acknowledged_for(&opened_digest)
+                .is_some_and(|saved| saved.locator != owner.tracker.snapshot(at).locator)),
             source_verified,
             request,
         );

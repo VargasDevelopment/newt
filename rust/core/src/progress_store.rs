@@ -16,6 +16,7 @@ pub struct PeerLocators {
 struct Slots {
     bytes: [[u8; BYTES]; 2],
     sizes: [usize; 2],
+    models: [u32; 2],
     snapshot: Option<[BlobRead; 2]>,
     unknown_schema: bool,
 }
@@ -25,6 +26,7 @@ impl Default for Slots {
         Self {
             bytes: [[0; BYTES]; 2],
             sizes: [0; 2],
+            models: [0; 2],
             snapshot: None,
             unknown_schema: false,
         }
@@ -34,12 +36,13 @@ impl Default for Slots {
 impl Slots {
     fn read<B: Backend>(&mut self, backend: &mut B, strict: bool) -> Option<bool> {
         let snapshot = self.snapshot.take();
+        if snapshot.is_none() { self.models = [0; 2]; }
         let mut present = false;
         self.unknown_schema = false;
         for (index, key) in SLOT_KEYS.iter().enumerate() {
             self.sizes[index] = 0;
             match snapshot.map_or_else(
-                || backend.read_blob(key, &mut self.bytes[index]),
+                || backend.read_progress(key, &mut self.bytes[index], &mut self.models[index]),
                 |reads| reads[index],
             ) {
                 BlobRead::Failed => return None,
@@ -68,7 +71,20 @@ impl Slots {
         &self.bytes[index][..self.sizes[index]]
     }
     fn select(&self) -> Selection {
-        progress::select(self.slot(0), self.slot(1))
+        match progress::select(self.slot(0), self.slot(1)) {
+            Selection::First(value) => {
+                if get32(&self.bytes[1], 8) == value.sequence
+                    && self.slot(0) == self.slot(1) && self.models[0] != self.models[1]
+                {
+                    Selection::Ambiguous
+                } else {
+                    Selection::First(Progress { counting_model: self.models[0], ..value })
+                }
+            }
+            Selection::Second(value) =>
+                Selection::Second(Progress { counting_model: self.models[1], ..value }),
+            other => other,
+        }
     }
     fn checkpoint(&self, checkpoint: u32) -> Result<Option<usize>, ()> {
         let mut found = None;
@@ -78,7 +94,8 @@ impl Slots {
             {
                 continue;
             }
-            if found.is_some_and(|previous| self.bytes[previous] != self.bytes[index]) {
+            if found.is_some_and(|previous| self.bytes[previous] != self.bytes[index]
+                || self.models[previous] != self.models[index]) {
                 return Err(());
             }
             found = Some(index);
@@ -126,7 +143,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
     fn begin(&mut self, readonly: bool) -> StorageOpen {
         let (opened, snapshot) =
             self.backend
-                .begin_progress(self.namespace, readonly, &mut self.slots.bytes);
+                .begin_progress(self.namespace, readonly, &mut self.slots.bytes, &mut self.slots.models);
         self.slots.snapshot = snapshot;
         opened
     }
@@ -169,7 +186,11 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
                 match self.slots.checkpoint(checkpoint) {
                     Err(()) => Load::Ambiguous,
                     Ok(None) => Load::Empty,
-                    Ok(Some(index)) => Progress::decode(self.slots.slot(index)).map_or(Load::Failed, Load::Loaded),
+                    Ok(Some(index)) => Progress::decode(self.slots.slot(index))
+                        .map_or(Load::Failed, |value| Load::Loaded(Progress {
+                            counting_model: self.slots.models[index],
+                            ..value
+                        })),
                 }
             };
             if let Some(out) = peer {
@@ -231,6 +252,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
             return Commit::Unconfirmed;
         }
         let session = value.session_milliseconds;
+        let model = self.backend.progress_write_model();
         let mut encoded = [0; BYTES];
         let mut decoded = None;
         let mut attempted = None;
@@ -267,6 +289,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
                     if proposed
                         .encode()
                         .is_some_and(|current| current == slots.bytes[index])
+                        && active.counting_model == model
                         && transaction.0.readback_durable()
                     {
                         decoded = Some(active);
@@ -311,6 +334,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
             && self.backend.readback_durable()
             && Progress::decode(&encoded).is_some()
             && let Load::Loaded(observed) = self.load()
+            && observed.counting_model == model
             && observed.encode() == Some(encoded)
         {
             decoded = Some(observed);
@@ -319,6 +343,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
         }
         if saved {
             *value = Progress {
+                counting_model: model,
                 session_milliseconds: session,
                 ..decoded.expect("verified progress")
             };

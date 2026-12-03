@@ -149,6 +149,7 @@ pub struct State {
     pub overflow: bool,
     pub page_index: u32,
     pub char_start: u32,
+    pub char_end: u32,
 }
 pub enum Output<'a, 'b> {
     Frame(&'a mut Frame),
@@ -249,6 +250,7 @@ impl Sink for SelectingSink<'_, '_> {
         }
         let by_anchor = resolving || self.mode == Target::Anchor;
         if by_anchor && self.state.found && page.char_start > anchor {
+            if !self.state.reached { self.state.char_end = page.char_start; }
             self.state.reached = true;
         }
         let selected = if by_anchor {

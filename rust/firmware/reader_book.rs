@@ -546,7 +546,8 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         }
         if owner.saved_place_fallback.is_some() {
             resources.recovery = None;
-            return (accepted_save, None);
+            self.checkpoint.keep_loaded_place(digest);
+            return (false, None);
         }
         let mut saved_at = None;
         if accepted_save && source_verified {

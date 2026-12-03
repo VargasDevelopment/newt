@@ -3,6 +3,7 @@
 use crate::wire::{crc32, get32, put32};
 
 pub const BYTES: usize = 52;
+pub const COUNTING_MODEL: u32 = 2;
 pub const NAMESPACE: &str = "newt_reader";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -14,6 +15,8 @@ pub struct Locator {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Progress {
     pub sequence: u32,
+    /// From the same SD envelope as this position. Zero for unbound records.
+    pub counting_model: u32,
     /// RAM only, deliberately excluded from the wire encoding.
     pub session_milliseconds: u32,
     pub book: u64,
@@ -65,6 +68,7 @@ impl Progress {
         }
         Some(Self {
             sequence: get32(bytes, 8),
+            counting_model: 0,
             session_milliseconds: 0,
             book,
             locator: Locator {
@@ -185,6 +189,7 @@ mod tests {
     fn sample(sequence: u32, character: u32) -> Progress {
         Progress {
             sequence,
+            counting_model: 0,
             session_milliseconds: 0,
             book: 0x1122_3344_5566_7788,
             locator: Locator { spine: 1, character },

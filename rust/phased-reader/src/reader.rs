@@ -1252,18 +1252,6 @@ pub(crate) fn validate_exact_anchor_stream<S: BookSource + ?Sized, B: ParserBack
     if wanted.is_empty() {
         return Status::Ok;
     }
-    let mut scheduled = ScheduledSource::new(source, on_yield, None);
-    let mut chapter = match ChapterSource::open(
-        &mut scheduled,
-        entry,
-        resources::decoder(&mut r.decoder),
-        on_yield,
-        None,
-    ) {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let raw = Checked::raw(entry.uncompressed_size);
     let mut handler = ExactAnchor {
         wanted,
         hash: hash_path(wanted),
@@ -1271,6 +1259,25 @@ pub(crate) fn validate_exact_anchor_stream<S: BookSource + ?Sized, B: ParserBack
         duplicate: false,
         collision: false,
     };
+    let status = inspect_chapter(source, entry, r, on_yield, &mut handler);
+    if status == Status::Ok && !handler.exact() { Status::NotFound } else { status }
+}
+
+fn inspect_chapter<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+    source: &mut S,
+    entry: &Checked,
+    r: &mut crate::phase_storage::ParseResources<'_, B>,
+    on_yield: newt_core::admission::Yield<'_>,
+    handler: &mut dyn xml_session::Handler,
+) -> Status {
+    let mut scheduled = ScheduledSource::new(source, on_yield, None);
+    let mut chapter = match ChapterSource::open(
+        &mut scheduled, entry, resources::decoder(&mut r.decoder), on_yield, None,
+    ) {
+        Ok(chapter) => chapter,
+        Err(error) => return error,
+    };
+    let raw = Checked::raw(entry.uncompressed_size);
     let status = {
         let mut stream = XmlStream::new(&mut chapter, None, r.backend);
         let mut status = stream.open(
@@ -1282,27 +1289,21 @@ pub(crate) fn validate_exact_anchor_stream<S: BookSource + ?Sized, B: ParserBack
             true,
         );
         let mut eof = false;
-        while status == Status::Ok && !eof {
-            status = stream.feed_chunk(&mut handler, Some(&mut eof));
+        while status == Status::Ok && !eof && !handler.stop_parse() {
+            status = stream.feed_chunk(handler, Some(&mut eof));
             if status == Status::Ok && !eof {
-                if let Some(f) = on_yield {
-                    f.yield_now();
-                }
+                if let Some(f) = on_yield { f.yield_now(); }
             }
         }
         stream.close();
         status
     };
-    if status != Status::Ok {
-        status
-    } else if !chapter.finish() {
-        Status::Truncated
-    } else if !handler.exact() {
-        Status::NotFound
-    } else {
-        Status::Ok
-    }
+    if status == Status::Ok && !chapter.finish() { Status::Truncated } else { status }
 }
+
+#[path = "legacy_position.rs"]
+mod legacy_position;
+
 impl PhasedReader<'_, '_> {
     fn confirm_chapter_anchor<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         &mut self,

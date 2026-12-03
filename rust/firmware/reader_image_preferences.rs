@@ -65,6 +65,9 @@ impl Runtime {
         if let Some(reading) = self.reading() {
             let mut candidate = *reading.tracker.snapshot(at);
             if reflow { candidate.locator = self.reflow_anchor_for(candidate.book, candidate.locator); }
+            if fallback.is_some() {
+                candidate.counting_model = newt_core::progress::COUNTING_MODEL;
+            }
             let attempted = self.checkpoint.attempted_sequence_for(&candidate);
             let mut pending = PendingRecovery::for_reflow(candidate, self.saved, proposed, saved, attempted);
             pending.reflow_fallback = fallback;

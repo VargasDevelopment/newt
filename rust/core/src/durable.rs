@@ -47,6 +47,7 @@ pub trait Backend {
         namespace: &str,
         readonly: bool,
         _slots: &mut [[u8; crate::progress::BYTES]; 2],
+        _models: &mut [u32; 2],
     ) -> (StorageOpen, Option<[BlobRead; 2]>) {
         (self.begin(namespace, readonly), None)
     }
@@ -57,6 +58,12 @@ pub trait Backend {
     }
     fn end(&mut self);
     fn read_blob(&mut self, key: &str, output: &mut [u8]) -> BlobRead;
+    /// Reads the model from the physical copy that supplied the payload.
+    fn read_progress(&mut self, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
+        *model = 0;
+        self.read_blob(key, output)
+    }
+    fn progress_write_model(&self) -> u32 { 0 }
     fn put_bytes(&mut self, permit: DurableWrite, key: &str, bytes: &[u8]) -> usize;
     /// True only if every currently readable byte is durable, not cached after
     /// a failed sync. There is deliberately no optimistic default.

@@ -38,7 +38,7 @@ pub(super) fn finish_receipt_action(
     } else {
         revision.finish_immutable_read()
     };
-    if !fresh && (fragment || work.result == Completion::Published) {
+    if !fresh && (fragment || matches!(work.result, Completion::Published | Completion::UnprovedPlace)) {
         reject_changed_receipt(reader, revision);
         return PageWork::failed(Status::Stale);
     }

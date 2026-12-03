@@ -118,8 +118,8 @@ impl Runtime {
                                 *saved = peer;
                                 Load::Loaded(())
                             }).is_some();
-                        // Anchor opens reload the latest slot before selecting a page.
-                        if durable && !target.anchor {
+                        // Both kinds of resume use the slot linked by NWBR.
+                        if durable {
                             self.checkpoint.remember_loaded(selection.digest(), self.saved);
                         }
                     }

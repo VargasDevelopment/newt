@@ -123,7 +123,8 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                         return completed(status);
                     }
                     PageRequest::Chapter(spine, toc) => session.capture_chapter_owned(spine, toc),
-                    PageRequest::Page(spine, target) | PageRequest::Anchor(spine, target) => {
+                    PageRequest::Page(spine, target) | PageRequest::Anchor(spine, target)
+                    | PageRequest::LegacyAnchor(spine, target) => {
                         if session.revision.provisional() {
                             return PageWork::failed(Status::Unsupported);
                         }
@@ -153,7 +154,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                         let result = session.capture_page_owned_traced(CacheRequest {
                             spine,
                             target,
-                            anchor: matches!(request, PageRequest::Anchor(..)),
+                            anchor: !matches!(request, PageRequest::Page(..)),
                             staged,
                             build_on_miss: !cache_only && !staged,
                             cache_only,
@@ -162,6 +163,14 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                         cached = result.result.hit;
                         if cache_only && result.result.status == Status::NotFound {
                             return PageWork::VERIFICATION_PENDING;
+                        }
+                        if result.result.status == Status::Ok
+                            && let PageRequest::LegacyAnchor(_, position) = request
+                            && !session.reader.reader.proves_legacy_place(session.revision,
+                                position, session.reader.storage, session.reader.lender, session.reader.backend)
+                        {
+                            session.reader.discard_candidate(Status::Unsupported);
+                            return PageWork { result: Completion::UnprovedPlace };
                         }
                         result.result.status
                     }
@@ -175,7 +184,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             if cached && work.result != Completion::Published { reader.trace_cache_miss(CacheMissReason::Capture); }
             drop(publication);
             if cached && work.result == Completion::Published { reader.trace_route(ReaderOpenRoute::CacheHit); }
-            if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..)) && work.result == Completion::Published {
+            if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) && work.result == Completion::Published {
                 reader.trace_route(ReaderOpenRoute::PageReady);
             }
             work
@@ -252,10 +261,11 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                 self.backend,
                 self.breaker,
             ),
-            PageRequest::Page(spine, target) | PageRequest::Anchor(spine, target) => {
+            PageRequest::Page(spine, target) | PageRequest::Anchor(spine, target)
+                    | PageRequest::LegacyAnchor(spine, target) => {
                 reader.trace_route(ReaderOpenRoute::CacheMiss);
                 publication = reader.action_scope(ActionStage::OrdinaryFallback);
-                let mode = if matches!(request, PageRequest::Anchor(..)) {
+                let mode = if !matches!(request, PageRequest::Page(..)) {
                     newt_phased_sink::Target::Anchor
                 } else {
                     newt_phased_sink::Target::Page
@@ -275,9 +285,16 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         if status != Status::Ok {
             return PageWork::failed(status);
         }
+        if let PageRequest::LegacyAnchor(_, position) = request
+            && !reader.proves_legacy_place(source, position, self.storage, self.panel, self.backend)
+        {
+            OperationPhased::new(reader, self.storage, self.panel, self.backend, self.breaker)
+                .discard_candidate(Status::Unsupported);
+            return PageWork { result: Completion::UnprovedPlace };
+        }
         let work = self.publish_source(reader, source);
         drop(publication);
-        if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..)) && work.result == Completion::Published {
+        if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) && work.result == Completion::Published {
             reader.trace_route(ReaderOpenRoute::PageReady);
         }
         work
@@ -320,7 +337,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             }
             ReaderSourceMode::Strict
                 if self.cache_only
-                    && matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..)) =>
+                    && matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) =>
             {
                 PageWork::VERIFICATION_PENDING
             }
@@ -573,7 +590,8 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             ui.notice = match owner.saved_place_fallback {
                 Some(SavedPlaceFallback::Chapter) => ReaderUiNotice::SavedPlaceChapter,
                 Some(SavedPlaceFallback::Book) => ReaderUiNotice::SavedPlaceBook,
-                None => ui.notice,
+                Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,
+                _ => ui.notice,
             };
         }
         self.panel.with_frame(|frame| {

@@ -53,8 +53,15 @@ where
             opened_at, &mut resources.owner())
     } else { owner.state.opened() || owner.state.has_progress() };
     let mut result = if opened {
-        if initialize && let Some(fallback) = resources.recovery.and_then(|pending| pending.reflow_fallback) {
-            owner.saved_place_fallback = Some(fallback);
+        if initialize {
+            if let Some(fallback) = resources.recovery.and_then(|pending| pending.reflow_fallback) {
+                owner.saved_place_fallback = Some(fallback);
+            } else if owner.saved_place_fallback.is_none()
+                && checkpoint.checkpoint.loaded() == newt_core::durable::Load::Loaded(())
+                && checkpoint.checkpoint.acknowledged_for(&digest) == Some(saved)
+            {
+                owner.saved_place_fallback = Some(newt_reader_ui::SavedPlaceFallback::Exact);
+            }
         }
         // The selected identity outlives revocable receipt authority.
         let opened_digest = digest;

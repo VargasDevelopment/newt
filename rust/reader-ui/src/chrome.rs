@@ -336,6 +336,7 @@ pub fn render_verification_notice(
         ReaderUiNotice::VerificationFailed if !ready => b"Could not check book. Press Back to reopen.",
         ReaderUiNotice::SavedPlaceChapter =>
             b"Couldn't find your saved place. Opened at the start of the chapter. Your saved place is kept.",
+        ReaderUiNotice::SavedPlaceApproximate => b"Opened near your saved place.",
         ReaderUiNotice::SavedPlaceBook =>
             b"Couldn't find your saved place. Opened at the start of the book. Your saved place is kept.",
         _ => return,
