@@ -428,11 +428,12 @@ fn scalar_encode(bytes: &mut [u8; 20], magic: u32, max: u32, value: u32, sequenc
 // Only the actual schemas are public. Callers cannot pair a known magic and
 // value range with a different namespace.
 macro_rules! scalar_codec {
-    ($name:ident, $namespace:literal, $magic:literal, $max:literal) => {
+    ($name:ident, $namespace:literal, $magic:literal, $max:literal $(, $replace_damaged:literal)?) => {
         pub struct $name;
         impl Codec<20> for $name {
             type Value = u32;
             const NAMESPACE: &'static str = $namespace;
+            $(const REPLACE_DAMAGED: bool = $replace_damaged;)?
             fn known(bytes: &[u8]) -> bool {
                 scalar_known(bytes, $magic)
             }
@@ -445,7 +446,7 @@ macro_rules! scalar_codec {
         }
     };
 }
-scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1);
+scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1, true);
 scalar_codec!(ClockFormatCodec, "newt_clock", 0x4354_574e, 1);
 scalar_codec!(TimeZoneCodec, "newt_zone", 0x5a54_574e, 14);
 scalar_codec!(SleepScreenCodec, "newt_sleep", 0x5054_574e, 7);
