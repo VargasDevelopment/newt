@@ -204,6 +204,26 @@ describe('installing', () => {
     expect(full.writes).toEqual([]);
   });
 
+  it('from the concierge, asks when the spare has bytes past an erased header', async () => {
+    const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    device.flash[X3_LAYOUT.slots[1].offset + 2 * SECTOR] = 0x00; // inside the new image's write range
+    const h = harness(device, newtFirmware());
+    await h.session.installNewt(true);
+    expect(h.session.screen.kind).toBe('summary');
+    expect(device.writes).toEqual([]);
+  });
+
+  it('from the concierge, Try again still carries on to an empty spare', async () => {
+    const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const options: { port: 'port' | null } = { port: null };
+    const h = harness(device, newtFirmware(), options);
+    await h.session.installNewt(true);
+    expect(problem(h)).toEqual({ code: 'not-found' });
+    options.port = 'port';
+    await h.session.retry();
+    expect(h.session.screen).toMatchObject({ kind: 'done', restarted: true });
+  });
+
   it('ignores a second Install while one runs', async () => {
     const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
     const h = harness(device, newtFirmware());

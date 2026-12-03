@@ -4,7 +4,7 @@
 import { md5Hex } from './digest.ts';
 import { type FileProblem, type Firmware, slotImageIntact } from './image.ts';
 import { knownLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
-import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason } from './slots.ts';
+import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason, SECTOR } from './slots.ts';
 
 export const FLASH_BYTES = 16 * 1024 * 1024;
 // Newt confirms its new slot at its first finished screen. Closing the port
@@ -99,6 +99,7 @@ export class Session<Port> {
   #device: Device | null = null;
   #busy = false;
   #firmware: Promise<Firmware | null> = Promise.resolve(null); // the last connect's, for retry()
+  #carryOn = false; // the last Install Newt's, for retry()
   readonly #listeners = new Set<(screen: Screen) => void>();
 
   constructor(
@@ -124,16 +125,33 @@ export class Session<Port> {
 
   // N1: "Install Newt". The port list opens first, while the click still counts.
   // `carryOn`: the reader already chose to install (the concierge's Review), so
-  // when the spare is empty and nothing would be replaced, consent is not asked
+  // when the spare is erased and nothing would be replaced, consent is not asked
   // again. Every check before a write still runs.
   async installNewt(carryOn = false): Promise<void> {
     if (this.#screen.kind !== 'start') return;
+    this.#carryOn = carryOn;
     const port = this.deps.requestPort();
     await this.#connect(port, this.deps.newt);
-    const screen = this.screen; // the getter: #connect changed it
-    if (carryOn && screen.kind === 'summary' && screen.survey.plan.images[screen.survey.plan.target].kind === 'empty') {
-      this.next();
-      await this.install();
+    await this.#carryOnIfErased();
+  }
+
+  async #carryOnIfErased(): Promise<void> {
+    const screen = this.#screen;
+    if (!this.#carryOn || screen.kind !== 'summary' || !(await this.#spareErased(screen.survey))) return;
+    this.next();
+    await this.install();
+  }
+
+  // The spare's header says empty, but only the chip can say the whole range
+  // the write will erase holds nothing: an MD5 of it against all-FF.
+  async #spareErased({ firmware, plan }: Survey): Promise<boolean> {
+    const device = this.#device;
+    if (!device || plan.images[plan.target].kind !== 'empty') return false;
+    const length = Math.ceil(firmware.image.length / SECTOR) * SECTOR;
+    try {
+      return (await device.md5(plan.layout.slots[plan.target].offset, length)) === md5Hex(new Uint8Array(length).fill(0xff));
+    } catch {
+      return false; // unknown is not erased: the reader is asked
     }
   }
 
@@ -150,6 +168,7 @@ export class Session<Port> {
   installChosen(): Promise<void> {
     const screen = this.#screen;
     if (screen.kind !== 'choose' || !screen.firmware) return Promise.resolve();
+    this.#carryOn = false;
     return this.#connect(this.deps.requestPort(), Promise.resolve(screen.firmware));
   }
 
@@ -299,11 +318,11 @@ export class Session<Port> {
 
   // "Try again" after no X3 was picked or reached: the port list again, for
   // the same firmware, while this click still counts.
-  retry(): Promise<void> {
+  async retry(): Promise<void> {
     const screen = this.#screen;
-    if (this.#busy || screen.kind !== 'error' || (screen.problem.code !== 'not-found' && screen.problem.code !== 'no-connection'))
-      return Promise.resolve();
-    return this.#connect(this.deps.requestPort(), this.#firmware);
+    if (this.#busy || screen.kind !== 'error' || (screen.problem.code !== 'not-found' && screen.problem.code !== 'no-connection')) return;
+    await this.#connect(this.deps.requestPort(), this.#firmware);
+    await this.#carryOnIfErased();
   }
 
   // From an error or the end: the start screen again.
