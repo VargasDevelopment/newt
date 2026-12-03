@@ -25,7 +25,8 @@ SHARED_SOURCE_FILES = ('tools/rust-toolchain.py', 'tools/host_jobs.py', 'tools/r
                        'tools/python_runtime.py', 'installer/src/settings-contract.ts')
 _command_seals = ()
 sys.path.insert(0, str(ROOT / 'tools'))
-from rust_gate_families import FAMILIES, ADAPTER_FAMILIES, FOUNDATION_CAMPAIGNS, foundation_partition
+from rust_gate_families import (FAMILIES, ADAPTER_FAMILIES, FOUNDATION_CAMPAIGNS,
+                                READER_ATLAS_CAMPAIGNS, foundation_partition)
 import host_jobs
 sys.path.insert(0, str(ROOT / 'rust/tests/inflate'))
 from run_support import (cargo_execution, source_inventory, verify_source_inventory, SourceSeal, source_commands,
@@ -466,6 +467,14 @@ def evidence_path(positive_only, tier='full', scope=None):
     return BUILD / ('evidence-fast.json' if tier == 'fast' else 'evidence.json')
 
 
+def phase_scope(args):
+    if args.reader_atlas_campaign:
+        return 'reader-atlas-controls-' + args.reader_atlas_campaign
+    if args.foundation_controls:
+        return 'foundation-controls-' + args.foundation_controls
+    return 'target-probes' if args.target_probes else args.family
+
+
 def positive_only_for(args, family):
     return family not in args.control_families
 
@@ -489,6 +498,8 @@ def parse_args(argv=None):
     parser.add_argument('--tier', choices=('fast', 'full'), default=None)
     parser.add_argument('--control-family', action='append', choices=(*families, 'all', 'none'),
                         help='FAST: declare touched families; repeat names, or use all/none alone')
+    parser.add_argument('--reader-atlas-campaign', choices=READER_ATLAS_CAMPAIGNS,
+                        help='one reader_atlas control subset with its clean witnesses')
     parser.add_argument('--positive-only', action='store_true', help='edit feedback; omits mutation controls')
     args = parser.parse_args(argv)
     if args.landing or args.foundation_controls or args.target_probes:
@@ -520,6 +531,8 @@ def parse_args(argv=None):
         if args.control_family and any(name not in (args.family, 'all', 'none') for name in args.control_family):
             parser.error('--family cannot select controls of another family')
         args.control_families = tuple(name for name in args.control_families if name == args.family)
+    if args.reader_atlas_campaign and (args.family != 'reader_atlas' or 'reader_atlas' not in args.control_families):
+        parser.error('--reader-atlas-campaign requires --family=reader_atlas with controls selected')
     return args
 
 
@@ -640,8 +653,7 @@ def _check_snapshot(args, before, snapshot, identity):
     verify_source_inventory(snapshot, before)
     sys.path.insert(0, str(snapshot / 'rust/tests'))
     sys.path.insert(0, str(snapshot / 'rust'))
-    scope = (args.family or ('foundation-controls-' + args.foundation_controls if args.foundation_controls else
-                            'target-probes' if args.target_probes else None))
+    scope = phase_scope(args)
     evidence = {'reference': json.loads((snapshot / 'rust/reference.json').read_text()),
                 'toolchain': identity, 'source_sha256': before,
                 'firmware_linked': False, 'hardware_checked': False, **selection_evidence(args)}
@@ -670,8 +682,9 @@ def _check_snapshot(args, before, snapshot, identity):
         evidence.update(target_probes(snapshot, target))
     if not args.foundation_controls and not args.target_probes:
         for family in ((args.family,) if args.family else ADAPTER_FAMILIES):
+            options = {'campaign': args.reader_atlas_campaign} if args.reader_atlas_campaign else {}
             result = load_family(snapshot, family).check(sys.modules[__name__], snapshot,
-                                                       positive_only_for(args, family))
+                                                       positive_only_for(args, family), **options)
             evidence[family] = result
             comparisons += result['comparisons'] if 'comparisons' in result else len(result['independent_cases'])
             negative += len(result['controls'] if family in ('reader_atlas', 'reader_navigation') else
@@ -691,8 +704,7 @@ def _check_snapshot(args, before, snapshot, identity):
 
 
 def check(args):
-    scope = args.family or ('foundation-controls-' + args.foundation_controls if args.foundation_controls else
-                            'target-probes' if args.target_probes else None)
+    scope = phase_scope(args)
     output = BUILD / 'landing.json' if args.landing else evidence_path(args.positive_only, args.tier, scope)
     with run_folder(output), shared_target(args):
         if args.landing or scope:

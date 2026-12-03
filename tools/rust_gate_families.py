@@ -5,6 +5,7 @@ FAMILIES = ('foundation', 'zip_window', 'inflate', 'zip_container', 'css', 'xml_
             'page_renderer', 'png_decoder', 'app_policy', 'chapter_layout', 'ft_font',
             'jpeg_decoder', 'reader_atlas', 'reader_navigation', 'epub_admission')
 ADAPTER_FAMILIES = FAMILIES[1:]
+READER_ATLAS_CAMPAIGNS = ('1', '2', '3')
 FOUNDATION_CAMPAIGNS = {
     'records': ('base', 'identity', 'catalog', 'admission'),
     'clock-frame': ('clock', 'frame', 'prefix'),

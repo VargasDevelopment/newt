@@ -52,7 +52,7 @@ def protocol_controls(transport, c):
     for component in (None,0,1,'bitmap-only'):
         require(not semantic_kill(expected(c),c,{'component':component}), 'false kill admitted')
 
-def run_gate(root, output, seconds=540, only=None, source_root=None, positive_only=False):
+def run_gate(root, output, seconds=540, only=None, source_root=None, positive_only=False, *, controls_only=False):
     root=Path(root).resolve(); output=Path(output).resolve()
     require(0 < seconds <= 540, 'internal budget must be <=540s')
     deadline=time.monotonic()+seconds
@@ -92,14 +92,17 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
     byid={c['id']:c for c in cases}
     for control in controls:
         require(control['frozen_witnesses']==[byid[w] for w in control['witnesses']], 'witness differs from frozen corpus')
-    if only:
+    if only is not None:
         selected=[c for c in controls if c['name'] in only]
         unit_selected=[c for c in unit_controls if c['name'] in only]
-        require(len(selected)+len(unit_selected)==len(set(only)),'unknown control')
+        names=[c['name'] for c in selected+unit_selected]
+        require(sorted(names)==sorted(set(only)),'unknown or duplicate control')
     else: selected,unit_selected=controls,unit_controls
     if positive_only: selected,unit_selected=[],[]
-    report={'complete':False,'scope':'all 8471 frozen-output/Rust positives fresh; selected control witnesses fresh; link-only RV32 borrowed retention',
-            'full_controls':not bool(only) and not positive_only,'controls':[],'firmware':False,'hardware':False}
+    scope = ('selected control witnesses fresh' if controls_only else
+             'all frozen-output/Rust positives fresh; selected control witnesses fresh; link-only RV32 borrowed retention')
+    report={'complete':False,'scope':scope,'full_controls':only is None and not positive_only,
+            'controls':[],'firmware':False,'hardware':False}
     def seal():
         for path,binding in snapshots: support.verify_source_inventory(path,binding)
         verify_tools()
@@ -117,16 +120,17 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
         return dst,target,target/HOST/'debug/reader-atlas-host'
     try:
         baseline,target,binary=workspace('baseline')
-        run.cargo(baseline,target,'test','-p','newt-reader-atlas','--target',HOST,'--release','--lib')
-        run.cargo(baseline,target,'build','-p','newt-reader-atlas','--target',RV32,'--release','--lib')
-        for start in range(0,len(cases),32):
-            batch=cases[start:start+32]
-            require(admit(run,transport,binary,baseline,batch)==[expected(c) for c in batch],'positive mismatch')
+        if not controls_only:
+            run.cargo(baseline,target,'test','-p','newt-reader-atlas','--target',HOST,'--release','--lib')
+            run.cargo(baseline,target,'build','-p','newt-reader-atlas','--target',RV32,'--release','--lib')
+            for start in range(0,len(cases),32):
+                batch=cases[start:start+32]
+                require(admit(run,transport,binary,baseline,batch)==[expected(c) for c in batch],'positive mismatch')
+            run.execute([tools['python'],'-B',recipe/'reject.py',sources/'rust/tests/inflate/run_support.py',binary],baseline)
+            protocol_controls(transport,byid['face-0-cp-65'])
         witnesses=list({w:byid[w] for c in selected for w in c['witnesses']}.values())
         if witnesses:
             require(admit(run,transport,binary,baseline,witnesses)==[expected(c) for c in witnesses],'fresh witness positive failed')
-        run.execute([tools['python'],'-B',recipe/'reject.py',sources/'rust/tests/inflate/run_support.py',binary],baseline)
-        protocol_controls(transport,byid['face-0-cp-65'])
         for index,control in enumerate(selected):
             dst,_,mutant=workspace(f'mutant-{index:02d}',control)
             selected_cases=[byid[w] for w in control['witnesses']]
@@ -149,9 +153,11 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
             else: raise RuntimeError('mutant survived: '+control['name'])
             report['controls'].append({'name':control['name'],'test':control['test'],'witness':control['witness'],'semantic_kill':True})
             seal()
-        report['retention']=retain(run,support,recipe,baseline,target,products)
+        if not controls_only:
+            report['retention']=retain(run,support,recipe,baseline,target,products)
         seal()
-        report.update(complete=True,baseline_cases=len(cases),comparisons=len(cases),
+        comparisons=0 if controls_only else len(cases)
+        report.update(complete=True,baseline_cases=comparisons,comparisons=comparisons,
                       baseline_binary_sha256=support.digest(binary),expected_sha256=support.digest(recipe/'fixtures.json.zlib'))
     finally:
         # Any failing closure/tool seal overrides success. Partial receipts remain explicit.
