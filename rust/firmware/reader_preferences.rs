@@ -145,8 +145,13 @@ impl ReaderPreferences {
     /// All NWTP writes verify the font here before touching the view record.
     /// A later NWTP failure leaves the draft unconfirmed.
     pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {
-        let verify_font = self.font_state != FontState::Confirmed
-            || settings.font != self.value.settings.font;
+        let font_changed = settings.font != self.value.settings.font;
+        // The fallback face draws the page but cannot authorize a write.
+        if self.font_state == FontState::UnreadableAtBoot && !font_changed {
+            self.unavailable = true;
+            return false;
+        }
+        let verify_font = self.font_state != FontState::Confirmed || font_changed;
         if !self.writable || (verify_font && !self.save_font(native, settings.font)) {
             self.unavailable = true;
             return false;
