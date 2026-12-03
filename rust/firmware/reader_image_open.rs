@@ -522,19 +522,16 @@ impl Runtime {
         let Some(memory) = self.memory.external() else { return; };
         let book = memory.view();
         if !book.owner.state.opened() { return; }
+        if self.selection.flags() & flag::TITLE_DEFERRED == 0 {
+            self.projection.set_title(book.reader.selection().title());
+        }
         if book.owner.saved_place_fallback.is_some() {
             self.projection.keep_place();
             self.resolve_home(home);
             return;
         }
-        let title = book.reader.selection().title();
-        let (stored_title, data) = self.projection.live_page(home, &self.selection,
+        let (_, data) = self.projection.live_page(home, &self.selection,
             self.session.as_deref_mut(), book.reader.current_section().label);
-        if self.selection.flags() & flag::TITLE_DEFERRED == 0 {
-            stored_title.fill(0);
-            let n = title.len().min(stored_title.len() - 1);
-            stored_title[..n].copy_from_slice(&title[..n]);
-        }
         let position = book.owner.state.position_info(book.reader.info(), book.reader.selection().spines).page;
         data.percent = if position.overall_known { i32::from(position.overall_percent) } else { -1 };
         data.progress_unavailable = !position.overall_known;

@@ -106,6 +106,12 @@ impl Projection {
         self.replace()
     }
 
+    pub(super) fn set_title(&mut self, title: &[u8]) {
+        self.title.fill(0);
+        let n = title.len().min(self.title.len());
+        self.title[..n].copy_from_slice(&title[..n]);
+    }
+
     pub(super) fn title_to_publish(&self) -> Option<&[u8; 256]> {
         (self.title[0] != 0).then_some(self.title)
     }

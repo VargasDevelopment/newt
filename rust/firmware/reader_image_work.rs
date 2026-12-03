@@ -289,6 +289,10 @@ impl Runtime {
                 return before != (ui.info.storage(), ui.info.page_save_unconfirmed());
             }
         }
+        if due && self.keeps_saved_place() {
+            // The producer uses this deadline even when the save was skipped.
+            self.last_progress.set(now);
+        }
         if !due && self.service_metadata_image(home, ui, events) { return false; }
         let before = (self.book().map(|book| book.ui),
             ui.info.storage(), ui.info.page_save_unconfirmed(), ui.info.battery_known, ui.info.battery_percent);

@@ -118,7 +118,8 @@ impl Runtime {
                                 *saved = peer;
                                 Load::Loaded(())
                             }).is_some();
-                        if durable {
+                        // Anchor opens reload the latest slot before selecting a page.
+                        if durable && !target.anchor {
                             self.checkpoint.remember_loaded(selection.digest(), self.saved);
                         }
                     }

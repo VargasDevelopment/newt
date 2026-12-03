@@ -58,7 +58,9 @@ impl Runtime {
         at: u32, saved: bool, reflow: bool,
     ) {
         let fallback = self.book().and_then(|book| book.owner.saved_place_fallback);
-        if fallback.is_none() { self.saves.set_checkpoint_saved(saved); }
+        // Reflow keeps the displayed anchor in RAM while sleep can link the SD place.
+        self.saves.set_checkpoint_saved(saved
+            || (fallback.is_some() && self.selection.saved_progress_present()));
         // Keep the live candidate for an interrupted reopen or unconfirmed save.
         if let Some(reading) = self.reading() {
             let mut candidate = *reading.tracker.snapshot(at);
