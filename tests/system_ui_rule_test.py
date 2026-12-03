@@ -31,6 +31,8 @@ FIRST_NEWT = SETTINGS + ",next,next,next,activate,activate" + ",activate" * 5
 # Every system page state the shell preview reaches, by the presses that reach it.
 SCREENS = {
     "library": "activate",
+    "library-tile": "activate,previous",
+    "add-books": "activate,previous,activate",
     "library-second": "activate,next",
     "library-last": "activate,next,next,next",
     "library-empty": "activate",
@@ -118,7 +120,8 @@ UPDATES = {"update-list": "newer", "update-list-firmware": "firmware",
            "update-wifi-none": "wifi-none", "update-wifi-failed": "wifi-failed",
            "update-wifi-pick": "newer", "update-wifi-password": "newer", "update-wifi-saved": "newer",
            "update-wifi-forget": "wifi-saved", "update-wifi-connected": "wifi-saved"}
-FIXTURES = {"library": "four", "library-second": "four", "library-last": "four", "library-empty": "empty",
+FIXTURES = {"library": "four", "library-tile": "four", "add-books": "four",
+            "library-second": "four", "library-last": "four", "library-empty": "empty",
             "library-unavailable": "unavailable"}
 # As the firmware switch's, an unconfirmed save keeps Select: it tries
 # again, and goes on once a later reader save is verified. A save only
@@ -229,7 +232,7 @@ class SystemUiRuleTests(unittest.TestCase):
         # The states below are real ends, so their hidden buttons are checked
         # where a press does nothing.
         for name, press in (("zone-list-top", "previous"), ("zone-list-bottom", "next"),
-                            ("library", "previous"), ("library-last", "next"),
+                            ("library-tile", "previous"), ("library-last", "next"),
                             ("settings", "previous"), ("settings-last-row", "next"),
                             ("sleep-screen", "previous"), ("sleep-screen-last-row", "next"),
                             ("holiday-outfits", "previous"), ("holiday-outfits-last-row", "next"),
@@ -244,6 +247,8 @@ class SystemUiRuleTests(unittest.TestCase):
                             ("updated", "previous"), ("updated", "next"), ("updated", "activate")):
             with self.subTest(name, press=press):
                 self.assertEqual(self.screen(name, press), self.screen(name))
+        self.assertEqual(self.screen("library", "previous"), self.screen("library-tile"))
+        self.assertEqual(self.screen("add-books", "back"), self.screen("library-tile"))
         # The update list's offer tops it and its check row ends it; an older
         # offer is refused. Scan tops the networks; with none heard and none
         # saved it is the only row.

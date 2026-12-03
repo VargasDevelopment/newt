@@ -12,7 +12,7 @@ from host_common import ROOT, png_from_pbm
 # Changed pixels require explicit review, never automatic baseline acceptance.
 CASES = {'home': ['--screen', 'home']}
 for name, fixture, actions in (
-    ('library', 'four', ''), ('focus', 'four', 'next'),
+    ('library', 'four', ''), ('add-books-tile', 'four', 'previous'), ('focus', 'four', 'next'),
     ('focus2', 'four', 'next,next'), ('focus3', 'four', 'next,next,next'),
     ('empty', 'empty', ''), ('unavailable', 'unavailable', ''),
     ('loading', 'loading', ''), ('no-covers', 'no-covers', ''),
@@ -38,10 +38,10 @@ LIBRARY_CASES.update(('prepared-focus', 'open-error'))
 # Authored fixture actions, in physical Previous/Next order. This pins the
 # navigation contract as well as the canonical appearance of active cells.
 LIBRARY_NAVIGATION = {
-    'library': (False, True), 'focus': (True, True),
+    'library': (True, True), 'add-books-tile': (False, True), 'focus': (True, True),
     'focus2': (True, True), 'focus3': (True, False),
     'empty': (False, False), 'unavailable': (False, False), 'loading': (False, False),
-    'no-covers': (False, True), 'cover-fault': (False, True), 'long-title': (False, False),
+    'no-covers': (True, True), 'cover-fault': (True, True), 'long-title': (True, False),
     'shelf43': (True, True), 'shelf61': (True, False), 'sparse': (True, False),
     'prepared-focus': (True, True), 'open-error': (True, True),
 }

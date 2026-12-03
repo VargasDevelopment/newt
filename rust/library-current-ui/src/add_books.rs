@@ -15,7 +15,7 @@ pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) 
             c.paragraph(50, 148, Some(b"Send books from a phone or computer. Newt opens its own Wi-Fi network for them to join."), 24, 428, 284);
             c.paragraph(50, 306, Some(b"Newt saves your place and restarts first."), 24, 428, 417);
             if page == AddBooksPage::SaveUnconfirmed {
-                c.text(50, 474, Some(b"Save unconfirmed. Add books not started."), 21, true, 428, true);
+                c.text(50, 474, Some(b"Save unconfirmed. Add books not started."), 18, true, 428, true);
                 c.paragraph(50, 518, Some(b"Open your book and go back to save again."), 21, 428, 630);
             } else {
                 c.paragraph(50, 476, Some(b"You can also copy EPUB books anywhere on the card."), 21, 428, 630);
