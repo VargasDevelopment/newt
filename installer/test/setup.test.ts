@@ -6,7 +6,7 @@ const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-
 
 describe('choices in the link', () => {
   it('keeps contract ids only, and an empty switch set as an explicit off', () => {
-    expect(readChoices('#orientation=sideways&text-size=24&font=serif&holiday-outfits=&sleep-screen=book-progress,nope,book-progress&wifi=HomeNet')).toEqual({
+    expect(readChoices('#orientation=sideways&text-size=24&theme=dark&holiday-outfits=&sleep-screen=book-progress,nope,book-progress&wifi=HomeNet')).toEqual({
       'text-size': '24',
       'holiday-outfits': [],
       'sleep-screen': ['book-progress'],
