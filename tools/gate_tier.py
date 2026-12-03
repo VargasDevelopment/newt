@@ -45,8 +45,7 @@ RUST_PACKETS = {'slot_vectors_test.py': 'rust/tests/slot_vectors/',
                 'producer_fill_policy_test.py': 'rust/tests/producer_fill_policy/'}
 # Extra non-tests/ files owned by a test (not shared by all rust:* families).
 PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
-                 'record_save_cancel_test.py': ('rust/native-storage/tests/record_save_cancel.rs',
-                                                'rust/tests/sd_reading_state/model.rs'),
+                 'record_save_cancel_test.py': ('rust/native-storage/tests/record_save_cancel.rs',),
                  'preview_reader_work_full_test.py': ('reader-work-baseline.json',)}
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
