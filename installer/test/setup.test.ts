@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { type MockPlan, mockLink, readChoices, readyHref, Setup, type SetupLink, setupMessage } from '../src/setup.ts';
+import { endingWords } from '../src/view.ts';
+import { changeHref, debugWhere, type MockPlan, mockLink, readChoices, readyHref, Setup, type SetupLink, setupMessage } from '../src/setup.ts';
 
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-format=12h&wifi=set-up';
 
@@ -20,8 +21,24 @@ describe('choices in the link', () => {
     });
   });
 
+  it('an unknown switch value leaves the setting as it is; only an empty one is all off', () => {
+    expect(readChoices('#sleep-screen=retired')).toEqual({});
+    expect(readChoices('#sleep-screen=')).toEqual({ 'sleep-screen': [] });
+  });
+
   it('hands the Ready step what Newt said about the card', () => {
-    expect(readyHref(`#${HASH}`, true, false)).toBe(`../choose/#${HASH.replace(',', '%2C')}&step=ready&books=1&place=0`);
+    expect(readyHref(readChoices(HASH), true, false)).toBe(
+      '../choose/#orientation=portrait&text-size=24&time-format=12h&wifi=set-up&sleep-screen=book-progress%2Clast-7-days&step=ready&books=1&place=0',
+    );
+  });
+
+  it('carries nothing but checked choices into the links it writes and the debug log', () => {
+    const choices = readChoices('#orientation=portrait&password=x');
+    const written = [readyHref(choices, true, true), changeHref(choices), debugWhere('https://readnewt.com/install/', choices)];
+    for (const link of written) {
+      expect(link).toContain('orientation=portrait');
+      expect(link).not.toMatch(/password|=x(&|$)/);
+    }
   });
 });
 
@@ -60,6 +77,13 @@ describe('setup after the install', () => {
     expect(setup.screen).toMatchObject({ kind: 'ended', why: 'lost', results: { orientation: 'saved', wifi: 'not-saved' } });
   });
 
+  it('a link that throws at the second Allow ends as lost, keeping what was saved', async () => {
+    const link: SetupLink = { ...mockLink({}), askWifi: () => Promise.reject(new Error('port gone')) };
+    const setup = new Setup(async () => link, readChoices('orientation=portrait&wifi=set-up'));
+    await setup.start();
+    expect(setup.screen).toEqual({ kind: 'ended', why: 'lost', results: { orientation: 'saved', wifi: 'not-saved' } });
+  });
+
   it("an X3 the page can't reach again: nothing saved", async () => {
     const { setup } = await run(NO_WIFI, {}, async () => Promise.reject(new Error('gone')));
     expect(setup.screen).toEqual({ kind: 'ended', why: 'lost', results: {} });
@@ -88,5 +112,24 @@ describe('setup after the install', () => {
   it('Not now to Wi-Fi ends quietly too', async () => {
     const { setup } = await run(HASH, { wifi: 'not-now' });
     expect(setup.screen).toMatchObject({ kind: 'ended', why: 'wifi-not-now', results: { wifi: 'skipped' } });
+  });
+});
+
+describe('ending words', () => {
+  it('follow the rows: saved choices are never called nothing saved', () => {
+    const [, body] = endingWords('no-answer', { orientation: 'saved', wifi: 'not-saved' });
+    expect(body).not.toContain('Nothing was saved');
+    expect(body).toContain('Your choices are saved.');
+  });
+
+  it('call unconfirmed unconfirmed, never not saved', () => {
+    const [title, body] = endingWords('incomplete', { orientation: 'not-confirmed' });
+    expect(title).toBe("Some choices aren't confirmed");
+    expect(`${title} ${body}`).not.toMatch(/weren't saved|not saved|are saved/);
+  });
+
+  it('say nothing was saved only when Newt saved nothing', () => {
+    expect(endingWords('not-now', {})).toEqual(['Your X3 said not now', expect.stringContaining('Nothing was saved')]);
+    expect(endingWords('lost', {})[1]).toContain('Nothing was saved');
   });
 });

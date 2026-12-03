@@ -14,7 +14,7 @@ const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop,
 
 // A reader's choices from readnewt.com/choose, as its link carries them.
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
-const concierge: Concierge = { choices: readChoices(HASH), hash: HASH };
+const concierge: Concierge = { choices: readChoices(HASH) };
 
 async function firmware(spec: AppSpec): Promise<Firmware> {
   const image = await appImage({ ...spec, extra: 3_300_000 });

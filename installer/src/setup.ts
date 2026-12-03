@@ -32,11 +32,37 @@ export function readChoices(hash: string): Choices {
     if (value === null) continue;
     const known = new Set<string>(setting.choices.map((choice) => choice.id));
     if (setting.kind === 'one' && known.has(value)) found[setting.id] = value;
-    if (setting.kind === 'switches') found[setting.id] = [...new Set(value.split(',').filter((id) => known.has(id)))];
+    if (setting.kind === 'switches') {
+      // Only an empty value is an explicit "all off". Unknown ids alone leave the setting as it is.
+      const ids = [...new Set(value.split(',').filter((id) => known.has(id)))];
+      if (value === '' || ids.length > 0) found[setting.id] = ids;
+    }
     if (setting.kind === 'network' && value === 'set-up') found[setting.id] = value;
   }
   // Every value above was checked against the contract's own ids.
   return found as Choices;
+}
+
+// The link form of the choices, built from checked ids alone. Every link the
+// page writes uses it, so nothing else from the incoming link travels on.
+export function choicesHash(choices: Choices): string {
+  const params = new URLSearchParams();
+  for (const setting of settings) {
+    const value = choices[setting.id];
+    if (value !== undefined) params.set(setting.id, typeof value === 'string' ? value : value.join(','));
+  }
+  return params.toString();
+}
+
+// Back to readnewt.com/choose, to change the choices.
+export function changeHref(choices: Choices): string {
+  return `../choose/#${choicesHash(choices)}`;
+}
+
+// The page's address for the ?debug log: its own path and the checked choices.
+export function debugWhere(page: string, choices: Choices): string {
+  const hash = choicesHash(choices);
+  return hash ? `${page}#${hash}` : page;
 }
 
 export function hasChoices(choices: Choices): boolean {
@@ -148,10 +174,13 @@ export class Setup {
     } catch {
       return this.#end('lost');
     }
-    const end = await this.#link.send(setupMessage(this.choices), (event) => {
-      if (event.kind === 'result') this.#results[event.setting] = event.result;
-      this.#show({ kind: 'saving', results: { ...this.#results } });
-    });
+    // A link that throws (the port went away mid-call) is a lost X3, never a stuck page.
+    const end = await this.#link
+      .send(setupMessage(this.choices), (event) => {
+        if (event.kind === 'result') this.#results[event.setting] = event.result;
+        this.#show({ kind: 'saving', results: { ...this.#results } });
+      })
+      .catch((): SetupEnd => ({ kind: 'lost' }));
     if (end.kind !== 'done') {
       // After an Allow, anything without a word from Newt may still have saved.
       if (this.#screen.kind === 'saving') for (const id of ids) this.#results[id] ??= 'not-confirmed';
@@ -165,7 +194,7 @@ export class Setup {
 
   async #askWifi(): Promise<void> {
     this.#show({ kind: 'allow', wifi: true });
-    const asked = (await this.#link?.askWifi()) ?? { kind: 'lost' };
+    const asked = (await this.#link?.askWifi().catch((): WifiAsk => ({ kind: 'lost' }))) ?? { kind: 'lost' };
     if (asked.kind === 'networks') return this.#show({ kind: 'networks', names: asked.names, results: { ...this.#results } });
     // No password was sent, so Wi-Fi can't have changed.
     this.#results.wifi = asked.kind === 'not-now' ? 'skipped' : 'not-saved';
@@ -178,7 +207,7 @@ export class Setup {
     this.#busy = true;
     try {
       this.#show({ kind: 'joining', name, results: { ...this.#results } });
-      const joined = (await this.#link?.join(name, password)) ?? { kind: 'lost' };
+      const joined = (await this.#link?.join(name, password).catch((): WifiJoin => ({ kind: 'lost' }))) ?? { kind: 'lost' };
       // Wrong password: nothing changed on the X3, so the reader can try again.
       if (joined.kind === 'wrong-password') return this.#show({ ...screen, failed: name });
       this.#results.wifi = joined.kind === 'lost' ? 'not-confirmed' : joined.kind;
@@ -213,8 +242,8 @@ export async function usbLink(): Promise<SetupLink> {
 
 // Where the page goes once everything is saved: readnewt.com/choose's Ready step,
 // with the reader's choices and what Newt said about the card.
-export function readyHref(hash: string, books: boolean, place: boolean): string {
-  const params = new URLSearchParams(hash.replace(/^#/, ''));
+export function readyHref(choices: Choices, books: boolean, place: boolean): string {
+  const params = new URLSearchParams(choicesHash(choices));
   params.set('step', 'ready');
   params.set('books', books ? '1' : '0');
   params.set('place', place ? '1' : '0');

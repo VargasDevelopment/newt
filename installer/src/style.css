@@ -245,6 +245,14 @@ p {
   background: var(--ink);
   color: var(--paper);
 }
+/* Join waits for a network the reader picked. */
+.button:disabled,
+.button:disabled:hover {
+  background: var(--paper);
+  color: var(--ink-soft);
+  border-color: var(--parchment);
+  cursor: not-allowed;
+}
 
 /* The file input is one transparent pixel inside its label, so the label
    shows the focus. */

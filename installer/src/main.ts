@@ -5,7 +5,7 @@ import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { Session } from './session.ts';
-import { hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, usbLink } from './setup.ts';
+import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, usbLink } from './setup.ts';
 import { type Concierge, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
 
 const MANIFEST_URL = 'firmware/newt.manifest';
@@ -24,7 +24,11 @@ async function loadNewt(): Promise<Firmware | null> {
   }
 }
 
-if (debugEnabled) startDebugLog();
+// Choices from readnewt.com/choose, read only while Newt can take them.
+const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash) : {};
+const concierge: Concierge | undefined = hasChoices(choices) ? { choices } : undefined;
+// The log names the page and the checked choices, never the raw link.
+if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathname}`, choices));
 
 const serial = navigator.serial;
 const newt = loadNewt();
@@ -43,9 +47,6 @@ const session = new Session<SerialPort>(
 const root = document.getElementById('app');
 if (!root) throw new Error('The page has no #app element');
 
-// Choices from readnewt.com/choose, read only while Newt can take them.
-const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash) : {};
-const concierge: Concierge | undefined = hasChoices(choices) ? { choices, hash: location.hash.slice(1) } : undefined;
 let setup: Setup | undefined;
 
 const actions = {
@@ -78,7 +79,7 @@ session.subscribe((screen) => {
   const started = new Setup(usbLink, concierge.choices);
   setup = started;
   started.subscribe((step) => {
-    if (step.kind === 'ready') location.assign(readyHref(concierge.hash, step.books, step.place));
+    if (step.kind === 'ready') location.assign(readyHref(concierge.choices, step.books, step.place));
     show();
   });
   void started.start();
