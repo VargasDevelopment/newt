@@ -11,6 +11,7 @@ import tempfile
 from preview_reader_cancel_test import (
     BACK, CONFIRM, POWER, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview,
 )
+from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
 from gate_tier import negative_controls
 
 
@@ -232,38 +233,56 @@ def stale_metadata_home(binary):
     return []
 
 
-def sleep_writes_home_metadata(binary):
-    """Sleep writes Home's metadata after the reading place, best effort. A
-    sleep in a new chapter leaves Home that chapter's title and percent, and a
-    refused metadata write still saves the place and sleeps."""
+def sleep_world(binary, world):
+    """A card read into chapter 1, and the pace and turns that cross into
+    chapter 2. The exit comes 1 s after the turn into chapter 2 paints, before
+    that turn's own save, so the exit saves the place. The first turn's save
+    wrote Home's metadata, so the 30 s interval holds back the second's."""
+    lantern_world(binary, world)
+    run(binary, world, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
+    shutil.copytree(world / 'card', world / 'seed-card')
+    return {**QUIET, 'script.press-after-paint-ms': '1000', 'script.next-press-after': '3'}, (BACK, RIGHT, RIGHT)
+
+
+def sleep_writes_home_metadata(binary, *, cold_binary=None):
+    """Sleep writes Home's metadata after the reading place, best effort. After
+    a sleep in a new chapter, a cold boot reopens the saved place by itself.
+    Home drawn from the card matches Home after Back there: that chapter's
+    title and percent, or with the metadata write refused, the same fallback."""
+    cold_binary = cold_binary or binary
+    refused = 'card-write:/newt-sd/Newt/Cache/Meta/'
     with tempfile.TemporaryDirectory(prefix='newt-reader-sleep-home-') as tmp:
         world = Path(tmp)
-        lantern_world(binary, world)
-        run(binary, world, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
-        shutil.copytree(world / 'card', world / 'seed-card')
-        # The exit comes 1 s after the turn into chapter 2 paints, before that
-        # turn's own save, so the exit saves the place. The first turn's save
-        # wrote Home's metadata, so the 30 s interval holds back the second's.
-        paced = {**QUIET, 'script.press-after-paint-ms': '1000', 'script.next-press-after': '3'}
-        turns = (BACK, RIGHT, RIGHT)
-        run(binary, world, turns + (BACK,), paced)
-        backed = cold_home(binary, world)
-        place = reopened(binary, world)
+        paced, turns = sleep_world(binary, world)
+        backed = {}
+        for refuse in ('', refused):
+            run(binary, world, turns + (BACK,), {**paced, 'store.refuse': refuse})
+            backed[refuse] = cold_home(binary, world)
+            if not refuse:
+                place = reopened(binary, world)
         assert place[1] == '1', f'the turns must end in chapter 2 ({place})'
+        assert backed[''] != backed[refused], 'the refusal must reach Home metadata'
         failures = []
-        for refuse in ('', 'card-write:/newt-sd/Newt/Cache/Meta/'):
+        for refuse in ('', refused):
             case = 'with Home metadata refused' if refuse else 'in chapter 2'
             run(binary, world, turns + (POWER,), {**paced, 'store.refuse': refuse})
             if (world / 'exit.txt').read_text() != 'sleep':
                 failures.append(f'a sleep {case} did not sleep')
                 continue
-            home = cold_home(binary, world)
-            if refuse:
-                assert home != backed, 'the refusal must reach Home metadata'
-            elif home != backed:
+            slept = world / 'slept-card'
+            shutil.rmtree(slept, ignore_errors=True)
+            shutil.copytree(world / 'card', slept)
+            # On battery, sleep is a full power-off: the card's resume record
+            # alone must reopen the place, with no press.
+            shown = diag_of(run(cold_binary, world, (), QUIET, from_seed=False))
+            if shown.get('reader_open') != '1':
+                failures.append(f'a cold boot after a sleep {case} did not reopen the book')
+            elif (reopen := (shown['current_book'], shown['actual_spine'], shown['actual_character'])) != place:
+                failures.append(f'a cold boot after a sleep {case} reopened {reopen[1:]}, expected {place[1:]}')
+            shutil.rmtree(world / 'card')
+            shutil.copytree(slept, world / 'card')
+            if cold_home(binary, world) != backed[refuse]:
                 failures.append(f'Home after a sleep {case} differs from Home after Back there')
-            if (restored := reopened(binary, world)) != place:
-                failures.append(f'a sleep {case} restored {restored[1:]}, expected {place[1:]}')
     return failures
 
 
@@ -289,7 +308,10 @@ def main():
              'during page building was retried'),
             ('Home trusts a stale title', STALE_TITLE, stale_metadata_home, "older place's title"),
             ('sleep skips Home metadata', SLEEP_SKIPS_METADATA, sleep_writes_home_metadata,
-             'after a sleep in chapter 2'),
+             'Home after a sleep in chapter 2'),
+            ('no durable restore', NO_DURABLE_RESTORE,
+             lambda broken: sleep_writes_home_metadata(binary, cold_binary=broken),
+             'after a sleep in chapter 2 did not reopen'),
         ]:
             failures = check(rust_preview.control([mutation], optimize=False))
             if not any(symptom in failure for failure in failures):
@@ -299,6 +321,7 @@ def main():
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
     print('PASS Home from the card never shows an older place, and sleep writes its metadata')
+    print('PASS a cold boot after sleep reopens the place by itself')
 
 
 if __name__ == '__main__':
