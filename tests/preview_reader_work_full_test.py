@@ -110,9 +110,13 @@ class Step:
         return {metric: self.work[metric] - self.first_paint[metric] for metric in EARLY_TURN_AFTER_PAINT}
 
     def measures(self, *, through_first_paint=False):
+        """With through_first_paint, card work counts up to the first paint,
+        since after_paint bounds the rest. Refreshes count the whole step."""
         assert len(self.rows['layouts']) == len(self.rows['actions']), 'missing layout or action row'
-        work = self.first_paint if through_first_paint else self.work
-        assert work is not None, 'the preview did not record first-paint work'
+        work = dict(self.work)
+        if through_first_paint:
+            assert self.first_paint is not None, 'the preview did not record first-paint work'
+            work.update({metric: self.first_paint[metric] for metric in EARLY_TURN_AFTER_PAINT})
         return dict(work, layout_pages=sum(pages for pages, in self.rows['layouts']),
                     producer_starts=len(self.rows['starts']))
 
