@@ -413,7 +413,19 @@ impl Phase<'_> {
         B: ParserBackend + ?Sized,
     >(
         &mut self,
-        source: &mut S,
+        mut source: &mut S,
+        backend: &mut B,
+        on_yield: newt_core::admission::Yield<'_>,
+        observer: crate::admission::Observer,
+    ) -> Result<Status, Status> {
+        self.admit_source(&mut source, backend, on_yield, observer)
+    }
+
+    // Avoid specializing the scans and parser for each input adapter.
+    #[inline(never)]
+    fn admit_source<B: ParserBackend + ?Sized>(
+        &mut self,
+        source: &mut dyn crate::zip_window::source::BookSource,
         backend: &mut B,
         on_yield: newt_core::admission::Yield<'_>,
         observer: crate::admission::Observer,

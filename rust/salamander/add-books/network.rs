@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! ESP-IDF's asynchronous HTTP request is consumed by the card-owning UI task.
-use core::{ffi::{CStr, c_char, c_void}, ptr::NonNull};
+//! The card-owning UI task takes one HTTP request at a time.
+use core::{ffi::{CStr, c_char, c_void}, marker::PhantomData, ptr::NonNull};
 
 pub const QR_BYTES: usize = 1 + (33usize * 33).div_ceil(8);
 #[repr(C)]
@@ -11,7 +11,7 @@ pub struct Join {
 }
 
 pub struct Network(NonNull<c_void>);
-pub struct Request(NonNull<c_void>);
+pub struct Request<'a>(NonNull<c_void>, PhantomData<&'a mut Network>);
 
 unsafe extern "C" {
     fn newt_add_net_open(join: *mut Join) -> *mut c_void;
@@ -22,7 +22,7 @@ unsafe extern "C" {
     fn newt_add_net_size(req: *mut c_void) -> usize;
     fn newt_add_net_header(req: *mut c_void, name: *const c_char, out: *mut u8, length: usize) -> bool;
     fn newt_add_net_read(req: *mut c_void, out: *mut u8, length: usize) -> i32;
-    fn newt_add_net_reply(req: *mut c_void, status: *const c_char, mime: *const c_char, body: *const u8, length: usize);
+    fn newt_add_net_reply(req: *mut c_void, status: *const c_char, mime: *const c_char, body: *const u8, length: usize, gzip: bool);
     fn newt_add_net_complete(req: *mut c_void);
     fn newt_wifi_random_word() -> u32;
 }
@@ -38,14 +38,15 @@ impl Network {
         Some((Self(network), join))
     }
 
-    pub fn next(&self) -> Option<Request> {
-        NonNull::new(unsafe { newt_add_net_next(self.0.as_ptr()) }).map(Request)
+    pub fn next(&mut self) -> Option<Request<'_>> {
+        NonNull::new(unsafe { newt_add_net_next(self.0.as_ptr()) })
+            .map(|request| Request(request, PhantomData))
     }
 }
 impl Drop for Network {
     fn drop(&mut self) { unsafe { newt_add_net_close(self.0.as_ptr()) }; }
 }
-impl Drop for Request {
+impl Drop for Request<'_> {
     fn drop(&mut self) { unsafe { newt_add_net_complete(self.0.as_ptr()) }; }
 }
 
@@ -55,7 +56,7 @@ pub enum Received {
     Disconnected,
 }
 
-impl Request {
+impl Request<'_> {
     pub fn path(&self) -> &[u8] {
         unsafe { CStr::from_ptr(newt_add_net_uri(self.0.as_ptr())).to_bytes() }
     }
@@ -80,7 +81,11 @@ impl Request {
     }
 
     pub fn reply(&self, status: &CStr, mime: &CStr, body: &[u8]) {
-        unsafe { newt_add_net_reply(self.0.as_ptr(), status.as_ptr(), mime.as_ptr(), body.as_ptr(), body.len()) };
+        unsafe { newt_add_net_reply(self.0.as_ptr(), status.as_ptr(), mime.as_ptr(), body.as_ptr(), body.len(), false) };
+    }
+
+    pub fn asset(&self, mime: &CStr, body: &[u8], gzip: bool) {
+        unsafe { newt_add_net_reply(self.0.as_ptr(), c"200 OK".as_ptr(), mime.as_ptr(), body.as_ptr(), body.len(), gzip) };
     }
 
     pub fn json(&self, body: &[u8]) {

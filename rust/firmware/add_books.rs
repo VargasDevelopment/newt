@@ -16,6 +16,27 @@ use http::{Network, Received, Request};
 const HOST: &[u8] = b"192.168.4.1";
 const ORIGIN: &[u8] = b"http://192.168.4.1";
 const TOKEN_BYTES: usize = 32;
+const PAGE: &[u8] = include_bytes!("add_books/page.html");
+const TOKEN_OFFSET: usize = {
+    let marker = b"00000000000000000000000000000000";
+    let mut offset = 0;
+    let mut matched = 0;
+    while matched < TOKEN_BYTES {
+        assert!(offset < PAGE.len());
+        if PAGE[offset] == marker[matched] { matched += 1; } else { matched = 0; }
+        offset += 1;
+    }
+    offset - TOKEN_BYTES
+};
+
+#[cfg(target_os = "none")]
+const CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.css.gz"));
+#[cfg(target_os = "none")]
+const JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.js.gz"));
+#[cfg(not(target_os = "none"))]
+const CSS: &[u8] = include_bytes!("add_books/page.css");
+#[cfg(not(target_os = "none"))]
+const JS: &[u8] = include_bytes!("add_books/page.js");
 
 const IDLE_MS: u32 = 600_000;
 const CHECK_BOOK_MS: u32 = 30_000;
@@ -104,12 +125,10 @@ impl Session {
     }
 
     fn reply_page(&self, request: &Request) {
-        const HTML: &str = include_str!("add_books/page.html");
-        let mut bytes = [0; HTML.len() + TOKEN_BYTES];
-        let mut row = crate::serial_console::Row::new(&mut bytes);
-        let Some((head, tail)) = HTML.split_once("(set by Newt per session)") else { return; };
-        let _ = write!(row, "{head}{}{tail}", core::str::from_utf8(&self.token).unwrap_or(""));
-        request.reply(c"200 OK", c"text/html; charset=utf-8", &row.bytes[..row.length]);
+        let mut bytes = [0; PAGE.len()];
+        bytes.copy_from_slice(PAGE);
+        bytes[TOKEN_OFFSET..TOKEN_OFFSET + TOKEN_BYTES].copy_from_slice(&self.token);
+        request.reply(c"200 OK", c"text/html; charset=utf-8", &bytes);
     }
 
     fn request(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) -> bool {
@@ -128,8 +147,8 @@ impl Session {
         if !request.post() {
             match path {
                 b"/" => self.reply_page(request),
-                b"/style.css" => request.reply(c"200 OK", c"text/css", include_bytes!("add_books/page.css")),
-                b"/books.js" => request.reply(c"200 OK", c"text/javascript", include_bytes!("add_books/page.js")),
+                b"/style.css" => request.asset(c"text/css", CSS, cfg!(target_os = "none")),
+                b"/books.js" => request.asset(c"text/javascript", JS, cfg!(target_os = "none")),
                 _ => request.reply(c"404 Not Found", c"text/plain", b"This isn't open on your Newt."),
             }
             return false;
@@ -389,7 +408,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     if mounted { unsafe { watch_disk(true) }; }
     let healthy = mounted && check_card();
     let session = if healthy { unsafe { Network::open() } } else { None };
-    if let Some((network, join)) = session {
+    if let Some((mut network, join)) = session {
         let mut session = Session::new();
         let last_activity = ui.bus.board.millis();
         let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false };
@@ -400,6 +419,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             }
             if panel.idle() { idle = true; break; }
             if let Some(request) = network.next() {
+                if panel.idle() { idle = true; break; }
                 if session.request(&request, &mut panel) { idle = panel.idle(); break; }
             }
         }

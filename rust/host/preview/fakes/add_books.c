@@ -191,9 +191,10 @@ int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
     req->read += length;
     return (int32_t)length;
 }
-void newt_add_net_reply(struct Request *req, const char *status, const char *mime, const uint8_t *body, size_t length) {
+void newt_add_net_reply(struct Request *req, const char *status, const char *mime, const uint8_t *body, size_t length, bool gzip) {
     (void)req;
     (void)mime;
+    if (gzip) abort();
     FILE *file = fopen(preview_path("http.txt"), "a");
     if (file) { fprintf(file, "%s %.*s\n", status, (int)length, body); fclose(file); }
 }

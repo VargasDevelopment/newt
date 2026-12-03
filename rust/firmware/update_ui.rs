@@ -97,9 +97,9 @@ impl<'sdk> ModeUi<'sdk> {
     }
     pub fn paint_add_books(
         &mut self, frame: &mut Frame, radio_on: bool,
-        draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame),
+        mut draw: impl FnMut(&newt_system_ui::SystemBar, &mut Frame),
     ) -> Result<(), Error> {
-        self.with_parts(|board, parts| parts.paint_body(board, Some(frame), 0, radio_on, |bar, frame| {
+        self.with_parts(|board, parts| parts.paint_body(board, Some(frame), 0, radio_on, &mut |bar, frame| {
             draw(bar, frame);
             true
         }))
@@ -200,7 +200,7 @@ impl Parts<'_, '_> {
     pub fn paint_online(&mut self, board: &mut Board<'_>, status: &update::OnlineStatus<'_>,
         password_on_panel: &mut bool, logical: Option<&mut Frame>, radio_on: bool,
     ) -> Result<(), Error> {
-        self.paint_body(board, logical, status.percent, radio_on, |bar, frame| {
+        self.paint_body(board, logical, status.percent, radio_on, &mut |bar, frame| {
             update::render_online(status, bar, Some(frame));
             let erase = *password_on_panel;
             *password_on_panel = false;
@@ -218,7 +218,7 @@ impl Parts<'_, '_> {
     pub fn paint_installing(&mut self, board: &mut Board<'_>, checking: bool, percent: u8,
         password_on_panel: &mut bool, logical: &mut Frame, radio_on: bool,
     ) -> Result<(), Error> {
-        self.paint_body(board, Some(logical), percent, radio_on, |bar, frame| {
+        self.paint_body(board, Some(logical), percent, radio_on, &mut |bar, frame| {
             update::render_installing(checking, percent, bar, Some(frame));
             let erase = *password_on_panel;
             *password_on_panel = false;
@@ -227,7 +227,7 @@ impl Parts<'_, '_> {
     }
     pub fn paint(&mut self, board: &mut Board<'_>, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool) -> Result<(), Error> {
         let percent = view.percent;
-        self.paint_body(board, logical, percent, radio_on, |bar, frame| {
+        self.paint_body(board, logical, percent, radio_on, &mut |bar, frame| {
             update::render_update(view, bar, Some(frame));
             let password = view.page == UpdatePage::Password;
             let erase = view.password_on_panel && !password;
@@ -235,8 +235,9 @@ impl Parts<'_, '_> {
             erase
         })
     }
+    #[inline(never)]
     fn paint_body(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
-        draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame) -> bool,
+        draw: &mut dyn FnMut(&newt_system_ui::SystemBar, &mut Frame) -> bool,
     ) -> Result<(), Error> {
         let started = display::refresh_start(board);
         let full = if let Some(logical) = logical {

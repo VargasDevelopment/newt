@@ -1,37 +1,40 @@
 // SPDX-License-Identifier: MIT
 // SDK network and HTTP ports. Rust owns the visit, storage and presentation.
 #include "join_qr.h"
-#include <atomic>
-#include <cstdlib>
+#include "request.h"
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
 #include <new>
 #include <esp_event.h>
-#include <esp_http_server.h>
 #include <esp_netif.h>
 #include <esp_private/phy.h>
 #include <esp_random.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
 #include <freertos/task.h>
+#include <lwip/sockets.h>
 
 extern "C" void newt_wifi_fence(uint8_t raised);
 extern "C" void esp_restart();
 
 namespace {
+using newt::add_books::Request;
 struct Join {
     char ssid[10];
     char password[11];
     uint8_t qr[newt::add_books::kJoinQrBytes];
 };
 struct Network {
-    QueueHandle_t requests = nullptr;
-    httpd_handle_t server = nullptr;
+    int listener = -1;
+    Request request{};
+    size_t head_bytes = 0;
+    int64_t head_deadline = 0;
     esp_netif_t *ap = nullptr;
     bool loop = false;
     bool initialized = false;
     bool running = false;
-    std::atomic<bool> closing{false};
-    std::atomic<bool> handling{false};
 };
 
 char letter() {
@@ -42,30 +45,7 @@ char letter() {
     return alphabet[draw % count];
 }
 
-esp_err_t request(httpd_req_t *req) {
-    auto *network = static_cast<Network *>(req->user_ctx);
-    network->handling = true;
-    struct Handler {
-        Network *network;
-        ~Handler() { network->handling = false; }
-    } handling{network};
-    if (network->closing || uxQueueSpacesAvailable(network->requests) == 0) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, nullptr);
-    }
-    httpd_req_t *copy = nullptr;
-    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, nullptr);
-    }
-    if (xQueueSend(network->requests, &copy, 0) != pdTRUE) {
-        httpd_req_async_handler_complete(copy);
-        return ESP_FAIL;
-    }
-    return ESP_OK;
-}
-
 bool open(Network &net, Join &join) {
-    net.requests = xQueueCreate(1, sizeof(httpd_req_t *));
-    if (!net.requests) return false;
     net.loop = esp_event_loop_create_default() == ESP_OK;
     if (!net.loop || esp_netif_init() != ESP_OK) return false;
     net.ap = esp_netif_create_default_wifi_ap();
@@ -101,42 +81,69 @@ bool open(Network &net, Join &join) {
     net.running = true;
     if (!newt::add_books::join_qr(join.ssid, join.password, join.qr)) return false;
 
-    httpd_config_t config_http = HTTPD_DEFAULT_CONFIG();
-    config_http.stack_size = 5120;
-    config_http.max_uri_handlers = 2;
-    config_http.max_open_sockets = 3;
-    config_http.recv_wait_timeout = 1;
-    config_http.send_wait_timeout = 2;
-    config_http.lru_purge_enable = true;
-    config_http.uri_match_fn = httpd_uri_match_wildcard;
-    if (httpd_start(&net.server, &config_http) != ESP_OK) return false;
-    httpd_uri_t route{};
-    route.uri = "/*";
-    route.method = HTTP_GET;
-    route.handler = request;
-    route.user_ctx = &net;
-    if (httpd_register_uri_handler(net.server, &route) != ESP_OK) return false;
-    route.method = HTTP_POST;
-    return httpd_register_uri_handler(net.server, &route) == ESP_OK;
+    net.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_port = htons(80);
+    local.sin_addr.s_addr = address.ip.addr;
+    return net.listener >= 0 && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
+        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
+        && listen(net.listener, 3) == 0;
+}
+
+bool configure_stream(int fd) {
+    const timeval receive_timeout{1, 0}, send_timeout{2, 0};
+    return lwip_fcntl(fd, F_SETFL, 0) == 0
+        && setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout)) == 0
+        && setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout)) == 0;
+}
+
+enum class Head { Waiting, Ready, Rejected };
+
+Head read_head(Network &net) {
+    if (esp_timer_get_time() >= net.head_deadline) return Head::Rejected;
+    auto &request = net.request;
+    auto &used = net.head_bytes;
+    const int count = recv(request.socket, request.bytes + used, sizeof(request.bytes) - used, MSG_DONTWAIT);
+    if (count < 0 && (errno == EAGAIN || errno == EINTR)) return Head::Waiting;
+    if (count <= 0) return Head::Rejected;
+    const size_t first = used < 3 ? 3 : used;
+    used += count;
+    for (size_t index = first; index < used; ++index) {
+        if (std::memcmp(request.bytes + index - 3, "\r\n\r\n", 4) == 0) {
+            return request.parse(index + 1, used) ? Head::Ready : Head::Rejected;
+        }
+    }
+    return used == sizeof(request.bytes) ? Head::Rejected : Head::Waiting;
+}
+
+void close_stream(Request &request) {
+    if (request.socket >= 0) close(request.socket);
+    request.socket = -1;
+}
+
+bool send_all(int fd, const void *data, size_t length) {
+    const char *bytes = static_cast<const char *>(data);
+    while (length) {
+        const int count = send(fd, bytes, length, 0);
+        if (count <= 0) return false;
+        bytes += count;
+        length -= count;
+    }
+    return true;
 }
 }
 
 extern "C" void newt_add_net_close(Network *network) {
     if (!network) return;
-    network->closing = true;
-    // Wait for the handler that could already have taken a request copy.
-    while (network->handling) vTaskDelay(1);
-    httpd_req_t *request = nullptr;
-    if (network->requests && xQueueReceive(network->requests, &request, 0) == pdTRUE) {
-        httpd_req_async_handler_complete(request);
-    }
-    if (network->server && httpd_stop(network->server) != ESP_OK) esp_restart();
-    if (network->requests) vQueueDelete(network->requests);
+    close_stream(network->request);
+    if (network->listener >= 0) close(network->listener);
     if (network->running && esp_wifi_stop() != ESP_OK) esp_restart();
     if (network->initialized && esp_wifi_deinit() != ESP_OK) esp_restart();
     if (network->ap) esp_netif_destroy_default_wifi(network->ap);
     if (network->loop) esp_event_loop_delete_default();
     newt_wifi_fence(0);
+    mbedtls_platform_zeroize(network, sizeof(*network));
     delete network;
 }
 
@@ -149,33 +156,56 @@ extern "C" Network *newt_add_net_open(Join *join) {
     return nullptr;
 }
 
-extern "C" httpd_req_t *newt_add_net_next(Network *network) {
-    httpd_req_t *req = nullptr;
-    xQueueReceive(network->requests, &req, pdMS_TO_TICKS(50));
-    return req;
+extern "C" Request *newt_add_net_next(Network *network) {
+    auto &request = network->request;
+    if (request.socket < 0) {
+        request.socket = accept(network->listener, nullptr, nullptr);
+        if (request.socket >= 0) {
+            network->head_bytes = 0;
+            network->head_deadline = esp_timer_get_time() + 1000000;
+            if (!configure_stream(request.socket)) close_stream(request);
+        }
+    }
+    // Poll a partial head without holding up Done or the visit's idle check.
+    if (request.socket >= 0) {
+        const Head head = read_head(*network);
+        if (head == Head::Ready) return &request;
+        if (head == Head::Rejected) close_stream(request);
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return nullptr;
 }
-extern "C" const char *newt_add_net_uri(httpd_req_t *req) { return req->uri; }
-extern "C" bool newt_add_net_post(httpd_req_t *req) { return req->method == HTTP_POST; }
-extern "C" size_t newt_add_net_size(httpd_req_t *req) { return req->content_len; }
-extern "C" bool newt_add_net_header(httpd_req_t *req, const char *name, char *out, size_t length) {
-    return httpd_req_get_hdr_value_str(req, name, out, length) == ESP_OK;
+extern "C" const char *newt_add_net_uri(Request *req) { return req->uri; }
+extern "C" bool newt_add_net_post(Request *req) { return req->post; }
+extern "C" size_t newt_add_net_size(Request *req) { return req->remaining; }
+extern "C" bool newt_add_net_header(Request *req, const char *name, char *out, size_t length) {
+    return req->header(name, out, length);
 }
-extern "C" int32_t newt_add_net_read(httpd_req_t *req, uint8_t *out, size_t length) {
-    int count = httpd_req_recv(req, reinterpret_cast<char *>(out), length);
-    return count == HTTPD_SOCK_ERR_TIMEOUT ? -2 : count < 0 ? -1 : count;
+extern "C" int32_t newt_add_net_read(Request *req, uint8_t *out, size_t length) {
+    if (length > req->remaining) length = req->remaining;
+    int count;
+    if (req->body_at < req->buffered) {
+        const size_t available = req->buffered - req->body_at;
+        count = length < available ? length : available;
+        std::memcpy(out, req->bytes + req->body_at, count);
+        req->body_at += count;
+    } else {
+        count = recv(req->socket, out, length, 0);
+    }
+    if (count > 0) req->remaining -= count;
+    return count < 0 && (errno == EAGAIN || errno == EINTR) ? -2 : count;
 }
-extern "C" void newt_add_net_reply(httpd_req_t *req, const char *status, const char *type,
-                                  const uint8_t *body, size_t length) {
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, type);
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'");
-    httpd_resp_set_hdr(req, "Connection", "close");
-    httpd_resp_send(req, reinterpret_cast<const char *>(body), length);
+extern "C" void newt_add_net_reply(Request *req, const char *status, const char *type,
+                                  const uint8_t *body, size_t length, bool gzip) {
+    char header[256];
+    const int bytes = std::snprintf(header, sizeof(header),
+        "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+        "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'\r\n"
+        "Connection: close\r\n%s\r\n", status, type, length, gzip ? "Content-Encoding: gzip\r\n" : "");
+    if (bytes > 0 && static_cast<size_t>(bytes) < sizeof(header) && send_all(req->socket, header, bytes)) {
+        send_all(req->socket, body, length);
+    }
 }
-extern "C" void newt_add_net_complete(httpd_req_t *req) {
-    const auto server = req->handle;
-    const auto socket = httpd_req_to_sockfd(req);
-    httpd_req_async_handler_complete(req);
-    httpd_sess_trigger_close(server, socket);
+extern "C" void newt_add_net_complete(Request *req) {
+    close_stream(*req);
 }

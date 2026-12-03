@@ -7,6 +7,11 @@ pub trait BookSource {
     fn read_at(&mut self, at: u64, output: &mut [u8]) -> i32;
 }
 
+impl<S: BookSource + ?Sized> BookSource for &mut S {
+    fn size(&self) -> u64 { (**self).size() }
+    fn read_at(&mut self, at: u64, output: &mut [u8]) -> i32 { (**self).read_at(at, output) }
+}
+
 /// Frozen PhasedReader::validateSource: readable identity, not durability.
 pub fn validate<S: BookSource + ?Sized>(source: &mut S, bytes: u64) -> crate::zip_container::Status {
     use crate::zip_container::Status;
