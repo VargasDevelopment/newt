@@ -399,17 +399,6 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_models_for_one_snapshot_refuse_load_and_save() {
-        let slots = [record(4, 100).encode(); 2];
-        let mut backend = FakeBackend { slots, models: [2, 3], ..FakeBackend::default() };
-        let mut store = ProgressStore::new(&mut backend);
-        assert_eq!(store.load(), Load::Ambiguous);
-        assert_eq!(store.save(&mut record(4, 200), None, false), Commit::Unconfirmed);
-        assert_eq!(store.attempted_sequence(), None);
-        assert_eq!(backend.slots, slots);
-    }
-
-    #[test]
     fn save_reports_attempted_sequence_only_when_commit_is_entered() {
         let mut backend = FakeBackend::default();
         backend.slots[0] = record(u32::MAX, 100).encode();
@@ -431,5 +420,13 @@ mod tests {
         assert_eq!(store.save(&mut proposed, None, false), Commit::Saved);
         assert_eq!(store.attempted_sequence(), Some(0));
         assert_eq!(proposed.sequence, 0);
+
+        let slots = [record(4, 100).encode(); 2];
+        let mut backend = FakeBackend { slots, models: [crate::progress::COUNTING_MODEL, 3], ..FakeBackend::default() };
+        let mut store = ProgressStore::new(&mut backend);
+        assert_eq!(store.load(), Load::Ambiguous);
+        assert_eq!(store.save(&mut record(4, 200), None, false), Commit::Unconfirmed);
+        assert_eq!(store.attempted_sequence(), None);
+        assert_eq!(backend.slots, slots);
     }
 }
