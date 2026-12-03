@@ -1013,7 +1013,14 @@ This file is part of the lwIP TCP/IP stack.
 
 Also covers the host ff_wtoupper adaptation and generated uppercase tables in
 tools/fatfs_case.py and its C reference in tests/dev_usb_put_test.py, derived
-from ESP-IDF v5.5 components/fatfs/src/ffunicode.c and the pinned libfatfs.a.
+from ESP-IDF v5.5 components/fatfs/src/ffunicode.c and the pinned libfatfs.a,
+as well as the host-test-only FatFs R0.15 w/patch2 sources vendored under
+rust/tests/fat_harness/vendor/fatfs/ from ESP-IDF commit
+87912cd291d68f4319f13695718af6754879a83f (components/fatfs/src/{ff.c,ff.h,
+ffconf.h,diskio.h,ffunicode.c} and components/fatfs/sbom.yml; Espressif's
+ffconf.h and integration changes are under the Apache License 2.0, section 13).
+Those vendored sources are used only by host tests and are never linked into
+newt.bin.
 
 /*----------------------------------------------------------------------------/
 /  FatFs - Generic FAT Filesystem module  R0.15                               /

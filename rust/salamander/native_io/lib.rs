@@ -19,6 +19,7 @@ mod crossink_files;
 pub use crossink_files::CrossInkFiles;
 mod optional_scope;
 pub mod raw_download;
+pub mod add_books;
 pub use update_files::UpdateFiles;
 pub use update_directory::UpdateDirectory;
 pub mod cover;
