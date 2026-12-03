@@ -35,6 +35,7 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
     probe: Probe, mut log: SerialConsole, logical: &mut Frame, boot: BootSnapshot, mut nvs: Sdk552,
     wifi_lend: crate::wifi_memory::WifiLend,
     storage: crate::reading_storage::ReadingStorage, action: crate::reader_action::Owner,
+    return_to_books: bool,
 ) -> StartFailure {
     #[cfg(feature = "dev-usb")]
     let mut wifi_report = crate::wifi_memory::report::WifiLendReport::new(wifi_lend);
@@ -61,7 +62,7 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
         }
         let failure = start.run(pending, |mut queue, mut control, mut task| {
             let mut events = Events { action: crate::reader_action::Trace::borrow(&action, home.bus.board.monotonic_clock()), queue: &mut queue, control: &mut control, task: TaskAccess::Running(&mut task) };
-            match after_input(&mut home, &mut ui, reader, logical, &mut events, restored,
+            match after_input(&mut home, &mut ui, reader, logical, &mut events, restored, return_to_books,
                 #[cfg(feature = "dev-usb")] &mut wifi_report,
             ) {
                 Ok(never) => never,
@@ -73,13 +74,17 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
 }
 
 fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &mut impl Reader,
-    logical: &mut Frame, events: &mut Events<'_, '_>, restored: bool,
+    logical: &mut Frame, events: &mut Events<'_, '_>, restored: bool, return_to_books: bool,
     #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
 ) -> Result<Infallible, ImageError> {
     ui.read_info(home, events.action)?;
     home.begin_clock();
     ui.begin_press(reader);
-    if restored {
+    if return_to_books {
+        ui.app.screen = Screen::Library;
+        events.action.begin();
+        reader.work(home, ui, Work::EnterLibrary, logical, events);
+    } else if restored {
         events.action.begin();
         reader.open_boot(home, ui, logical, events);
     }
@@ -252,7 +257,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     }
                 }
             }
-            let dispatched = ui.dispatch(home, reader, logical, action, events)?;
+            let dispatched = ui.dispatch(home, reader, logical, action, physical, events)?;
             // The Updated page follows a whole install, so its Home starts from a clear. Later
             // presses wait for that paint: one could otherwise spend the clear elsewhere.
             let left_updated = updated && ui.app.screen == Screen::Home;

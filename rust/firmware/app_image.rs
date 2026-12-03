@@ -244,7 +244,7 @@ impl<'sdk> Application<'sdk> {
     }
 
     pub fn dispatch(
-        &mut self, home: &mut Home<'sdk>, reader: &mut impl Reader, logical: &mut Frame, action: Action,
+        &mut self, home: &mut Home<'sdk>, reader: &mut impl Reader, logical: &mut Frame, action: Action, physical: bool,
         events: &mut Events<'_, '_>,
     ) -> Result<Dispatch, HardwareError> {
         let count = self.catalog.as_ref().map_or(0, |catalog| catalog.size());
@@ -258,6 +258,16 @@ impl<'sdk> Application<'sdk> {
         let wifi_saved = quick_press
             && matches!(self.quick_start.step, quick_start::Step::Wifi | quick_start::Step::Done)
             && home.wifi_network_saved();
+        #[cfg(feature = "wifi-update")]
+        if self.app.screen == Screen::Library
+            && (self.library.add_books_page.is_some()
+                || action == Action::Activate && self.library.add_books_focused) {
+            if let Some(result) = self.dispatch_add_books(home, reader, logical, action, physical, events)? {
+                return Ok(result);
+            }
+        }
+        #[cfg(not(feature = "wifi-update"))]
+        let _ = physical;
         let press = Press { action, catalog_count: count, random, wifi_saved };
         #[cfg(feature = "dev-usb")]
         let facts = crate::app_runtime::publication::Facts::current(self);

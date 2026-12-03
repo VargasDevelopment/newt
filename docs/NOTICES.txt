@@ -3730,3 +3730,8 @@ https://github.com/rust-lang/compiler-builtins/blob/compiler_builtins-v0.1.160/L
    prospectively choose to deem waived or otherwise exclude such Section(s) of
    the License, but only in their entirety and only with respect to the Combined
    Software.
+
+Nayuki QR Code generator (C, version 1.8.0, MIT)
+Copyright (c) Project Nayuki.
+Unmodified source and full MIT notice: rust/salamander/add-books/vendor/qrcodegen/.
+https://github.com/nayuki/QR-Code-generator/tree/720f62bddb7226106071d4728c292cb1df519ceb/c

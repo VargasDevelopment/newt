@@ -11,6 +11,7 @@
 typedef FIL AddFile;
 typedef FF_DIR AddDir;
 #define ADD_BOOKS_FILE_SIZE(file) f_size(file)
+#define ADD_BOOKS_FIRST_CLUSTER(file) ((file)->obj.sclust)
 #endif
 
 // FatFs can ignore an error from the second FAT copy. Observe diskio itself.
@@ -98,13 +99,14 @@ int32_t newt_add_rename(const char *from, const char *to) {
     return status(ADD_BOOKS_FAT_CALL(rename)(from, to));
 }
 
-int32_t newt_add_open(const char *path, bool create, void **out, uint64_t *bytes) {
+int32_t newt_add_open(const char *path, bool create, void **out, uint64_t *bytes, uint32_t *first_cluster) {
     AddFile *file = calloc(1, sizeof(*file));
     if (!file) return CARD_ERROR;
     FRESULT result = ADD_BOOKS_FAT_CALL(open)(file, path, create ? FA_CREATE_NEW | FA_WRITE : FA_READ);
     if (status(result) == CARD_OK) {
         *out = file;
         *bytes = ADD_BOOKS_FILE_SIZE(file);
+        *first_cluster = ADD_BOOKS_FIRST_CLUSTER(file);
         return CARD_OK;
     }
     if (result == FR_OK) (void)ADD_BOOKS_FAT_CALL(close)(file);
@@ -133,4 +135,8 @@ int32_t newt_add_close(void *file) {
     int32_t result = status(ADD_BOOKS_FAT_CALL(close)(file));
     free(file);
     return result;
+}
+
+int32_t newt_add_seek(void *file, uint32_t at) {
+    return status(ADD_BOOKS_FAT_CALL(lseek)(file, at));
 }

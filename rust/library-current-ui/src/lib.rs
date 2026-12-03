@@ -51,6 +51,9 @@ pub trait LibraryCoverSource {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct LibraryUiState<'a> {
     pub selected: usize,
+    pub add_books_available: bool,
+    pub add_books_focused: bool,
+    pub add_books_page: Option<AddBooksPage>,
     pub message: Option<&'a [u8]>,
     pub loading: bool,
     pub no_card: bool,
@@ -66,10 +69,33 @@ pub enum LibraryIntent {
     Home,
     Sleep,
     OpenSample,
+    AddBooks,
 }
 pub fn shelf_first(selected: usize) -> usize {
     selected / SHELF_BOOKS * SHELF_BOOKS
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddBooksPage {
+    Ready,
+    Paused,
+    Charge,
+    SaveUnconfirmed,
+}
+
+impl LibraryUiState<'_> {
+    fn tile_offset(&self) -> usize { usize::from(self.add_books_available) }
+
+    fn visual_selection(&self) -> usize {
+        if self.add_books_focused { 0 } else { self.selected + self.tile_offset() }
+    }
+
+    pub fn shelf_span(&self) -> (usize, usize) {
+        let first = shelf_first(self.visual_selection());
+        let tile = usize::from(self.add_books_available && first == 0);
+        (first.saturating_sub(self.tile_offset()), SHELF_BOOKS - tile)
+    }
+}
+
 pub fn invalidate_frame(state: &mut LibraryUiState<'_>) {
     state.painted_focus = 0;
     state.focus_pending = false;
@@ -94,25 +120,26 @@ pub fn dispatch(state: &mut LibraryUiState<'_>, count: usize, action: Action) ->
             LibraryIntent::None
         };
     }
-    if count == 0 {
-        return LibraryIntent::None;
-    }
+    if count == 0 && !state.add_books_available { return LibraryIntent::None; }
     if state.selected >= count {
         invalidate_frame(state);
+        state.selected = count.saturating_sub(1);
     }
-    state.selected = state.selected.min(count - 1);
+    if count == 0 { state.add_books_focused = true; }
     if action == Action::Activate {
-        return LibraryIntent::Open;
+        return if state.add_books_focused { LibraryIntent::AddBooks } else { LibraryIntent::Open };
     }
-    let previous = state.selected;
-    if action == Action::Previous && state.selected > 0 {
-        state.selected -= 1;
-    }
-    if action == Action::Next && state.selected + 1 < count {
-        state.selected += 1;
-    }
-    if previous != state.selected {
-        if state.message.is_some() || shelf_first(previous) != shelf_first(state.selected) {
+    let previous = state.visual_selection();
+    let last = count + state.tile_offset() - 1;
+    let selected = match action {
+        Action::Previous => previous.saturating_sub(1),
+        Action::Next => (previous + 1).min(last),
+        _ => previous,
+    };
+    if previous != selected {
+        state.add_books_focused = state.add_books_available && selected == 0;
+        state.selected = selected.saturating_sub(state.tile_offset());
+        if state.message.is_some() || shelf_first(previous) != shelf_first(selected) {
             invalidate_frame(state);
         }
         state.focus_pending = state.painted_focus > 0 && state.painted_focus <= SHELF_BOOKS as u8;
@@ -195,6 +222,7 @@ fn cover_slot(
     filename: Option<&[u8]>,
     title: &[u8],
     slot: usize,
+    source_slot: usize,
     focused: bool,
     mut source: Option<&mut dyn LibraryCoverSource>,
 ) -> CoverSlotStatus {
@@ -213,7 +241,7 @@ fn cover_slot(
     let status = if complete {
         CoverSlotStatus::NoCover
     } else {
-        source.map_or(CoverSlotStatus::NoCover, |s| s.slot_status(slot))
+        source.map_or(CoverSlotStatus::NoCover, |s| s.slot_status(source_slot))
     };
     let c = &mut shelf_canvas(frame);
     if !complete {
@@ -263,20 +291,12 @@ fn buttons(catalog: Option<&Catalog>, state: &LibraryUiState<'_>) -> SystemButto
     let count = catalog
         .filter(|c| !state.loading && !state.no_card && c.status() == LibraryStatus::Ok)
         .map_or(0, Catalog::size);
-    let selected = if count > 0 {
-        state.selected.min(count - 1)
-    } else {
-        0
-    };
+    let total = count + state.tile_offset();
     clamped_list_buttons(
         Some(b"Back"),
-        if !state.loading && (state.no_card || count > 0) {
-            Some(b"Open")
-        } else {
-            None
-        },
-        selected as u32,
-        count as u32,
+        if !state.loading && (state.no_card || total > 0) { Some(b"Open") } else { None },
+        state.visual_selection().min(total.saturating_sub(1)) as u32,
+        total as u32,
     )
 }
 fn note<'a>(catalog: Option<&Catalog>, state: &LibraryUiState<'a>) -> Option<&'a [u8]> {
@@ -310,6 +330,37 @@ fn selected_title(c: &mut UiCanvas<'_>, filename: Option<&[u8]>, bottom: i32) {
         }
     }
 }
+fn add_books_tile(frame: &mut Frame, slot: usize, focused: bool) {
+    let (x, y) = origin(slot);
+    let c = &mut shelf_canvas(frame);
+    c.panel(x, y, COVER_WIDTH, COVER_HEIGHT);
+    c.rect(x + 48, y + 91, 48, 6, true);
+    c.rect(x + 69, y + 70, 6, 48, true);
+    cover_focus(c, b"Add books", slot, focused);
+}
+
+fn selected_details(
+    frame: &mut Frame, files: &mut dyn Files, catalog: &mut Catalog, state: &LibraryUiState<'_>,
+    selected_cover_note: Option<&[u8]>,
+) {
+    let c = &mut shelf_canvas(frame);
+    c.rect(50, 604, 428, 1, true);
+    if state.add_books_focused {
+        if catalog.size() == 0 {
+            c.text(50, 616, Some(b"Your shelf is empty"), 24, true, 428, true);
+            c.paragraph(50, 655, Some(b"Copy EPUB books anywhere on your card, or use Add books."), 21, 428, 718);
+        } else {
+            c.paragraph(50, 616, Some(b"Send books from a phone or computer."), 21, 428, 704);
+        }
+    } else {
+        shelf_counter(c, state.selected, catalog.size());
+        let line = note(Some(catalog), state).or(selected_cover_note);
+        let filename = catalog.filename(files, state.selected);
+        selected_title(c, filename, if line.is_some() { 673 } else { 704 });
+        if let Some(line) = line { c.text(50, 679, Some(line), 18, false, 428, true); }
+    }
+}
+
 pub fn render(
     mut catalog: Option<&mut Catalog>,
     files: &mut dyn Files,
@@ -324,22 +375,28 @@ pub fn render(
     if status::render_status(catalog.as_deref(), state, frame, bar) { return; }
     // Release the page's canvas before the first filesystem or cover callback.
     drop(SystemPage::new(Some(frame), bar, buttons(catalog.as_deref(), state), Some(b"Books")));
-    let count = catalog.as_deref().map_or(0, Catalog::size);
     let mut selected_cover_note = None;
     let mut any_making = false;
     if let Some(catalog) = catalog.as_deref_mut() {
-        let selected = state.selected.min(count - 1);
-        shelf_counter(&mut shelf_canvas(frame), selected, count);
+        let selected = state.visual_selection();
         let first = shelf_first(selected);
-        for slot in 0..SHELF_BOOKS.min(count - first) {
+        let total = catalog.size() + state.tile_offset();
+        for slot in 0..SHELF_BOOKS.min(total.saturating_sub(first)) {
+            let visual = first + slot;
+            if visual < state.tile_offset() {
+                add_books_tile(frame, slot, visual == selected);
+                continue;
+            }
+            let index = visual - state.tile_offset();
             // Ask twice, including after a failed refill; do not coalesce.
-            let title = display_name(catalog.filename(files, first + slot));
-            let filename = catalog.filename(files, first + slot);
+            let title = display_name(catalog.filename(files, index));
+            let filename = catalog.filename(files, index);
             let source = match covers {
                 Some(ref mut source) => Some(&mut **source as &mut dyn LibraryCoverSource),
                 None => None,
             };
-            let status = cover_slot(frame, files, filename, &title, slot, first + slot == selected, source);
+            let status = cover_slot(frame, files, filename, &title, slot, slot - usize::from(first == 0) * state.tile_offset(),
+                visual == selected, source);
             if status == CoverSlotStatus::Making {
                 any_making = true;
             }
@@ -350,14 +407,7 @@ pub fn render(
         if let Some(ref mut source) = covers {
             source.shelf_painted(any_making);
         }
-        shelf_canvas(frame).rect(50, 604, 428, 1, true);
-        let line = note(Some(catalog), state).or(selected_cover_note);
-        let bottom = if line.is_some() { 673 } else { 704 };
-        let filename = catalog.filename(files, selected);
-        selected_title(&mut shelf_canvas(frame), filename, bottom);
-    }
-    if let Some(note) = note(catalog.as_deref(), state).or(selected_cover_note) {
-        shelf_canvas(frame).text(50, 679, Some(note), 18, false, 428, true);
+        selected_details(frame, files, catalog, state, selected_cover_note);
     }
 }
 
@@ -380,23 +430,29 @@ fn paint_focus(
     covers: Option<&mut dyn LibraryCoverSource>,
 ) {
     draw_frosted_system_header(bar, HomePlane::Monochrome, Some(frame));
-    let slot = state.selected % SHELF_BOOKS;
-    let first = shelf_first(state.selected);
+    let selected = state.visual_selection();
+    let slot = selected % SHELF_BOOKS;
+    let first = shelf_first(selected);
     for focus in [usize::from(state.painted_focus - 1), slot] {
-        clear_focus(&mut UiCanvas::portrait(Some(frame)), focus);
-        let title = display_name(catalog.filename(files, first + focus));
-        cover_focus(&mut UiCanvas::portrait(Some(frame)), &title, focus, focus == slot);
+        let visual = first + focus;
+        let canvas = &mut UiCanvas::portrait(Some(frame));
+        clear_focus(canvas, focus);
+        if visual < state.tile_offset() {
+            cover_focus(canvas, b"Add books", focus, focus == slot);
+        } else {
+            let title = display_name(catalog.filename(files, visual - state.tile_offset()));
+            cover_focus(canvas, &title, focus, focus == slot);
+        }
     }
-    shelf_counter(&mut UiCanvas::portrait(Some(frame)), state.selected, catalog.size());
-    UiCanvas::portrait(Some(frame)).rect(50, 616, 428, 89, false);
-    let system_note = note(Some(catalog), state);
-    let filename = catalog.filename(files, state.selected);
-    let line = system_note
-        .or_else(|| covers.and_then(|c| c.inspect(files, filename, slot).note()));
-    selected_title(&mut UiCanvas::portrait(Some(frame)), filename, if line.is_some() {673} else {704});
-    if let Some(note) = line {
-        UiCanvas::portrait(Some(frame)).text(50, 679, Some(note), 18, false, 428, true);
-    }
+    let canvas = &mut UiCanvas::portrait(Some(frame));
+    canvas.rect(298, 90, 180, 32, false);
+    canvas.rect(50, 616, 428, 100, false);
+    let cover_note = if state.add_books_focused || note(Some(catalog), state).is_some() { None } else {
+        let filename = catalog.filename(files, state.selected);
+        covers.and_then(|c| c.inspect(files, filename,
+            slot - usize::from(first == 0) * state.tile_offset()).note())
+    };
+    selected_details(frame, files, catalog, state, cover_note);
     draw_system_footer(Some(frame), buttons(Some(catalog), state), HomePlane::Monochrome);
 }
 /// Returns true when the full paint path ran, including blank/error shelves.
@@ -429,7 +485,7 @@ pub fn paint(
         render(catalog, files, state, Some(frame), bar, covers);
     }
     state.painted_focus = if shelf {
-        (state.selected % SHELF_BOOKS + 1) as u8
+        (state.visual_selection() % SHELF_BOOKS + 1) as u8
     } else {
         0
     };
@@ -449,6 +505,8 @@ mod borrowed;
 pub use borrowed::alpha15_library_ui_borrowed;
 
 mod status;
+mod add_books;
+pub use add_books::render_add_books;
 /// Compose the actual no-card/loading/unavailable shelf without manufacturing
 /// a filesystem capability before the card has mounted.
 pub fn paint_without_files(state: &mut LibraryUiState<'_>, frame: Option<&mut Frame>, bar: &SystemBar) -> bool {

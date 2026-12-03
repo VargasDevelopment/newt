@@ -52,12 +52,12 @@ unsafe extern "C" fn add_books_transfer(
             buffer[..count].copy_from_slice(next);
             payload = tail;
             Some(count)
-        });
+        }, |_| true);
     unsafe { *latched = visit.card_fault() };
     if visit.card_fault() {
         let before = unsafe { add_operation_count() };
         assert_eq!(visit.add(&mut card, name, size, reserve, &mut [0; 1536],
-            || unreachable!(), |_| unreachable!()), Outcome::NotConfirmed);
+            || unreachable!(), |_| unreachable!(), |_| unreachable!()), Outcome::NotConfirmed);
         assert_eq!(unsafe { add_operation_count() }, before);
     }
     result as u8
@@ -67,4 +67,15 @@ unsafe extern "C" fn add_books_transfer(
 extern "C" fn production_card_ready() -> bool {
     let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
     check_card(&mut card).is_ok()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn production_integrity_fault() -> bool {
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let mut visit = Visit::default();
+    let outcome = visit.preflight(&mut card, b"Integrity.epub", 512, 0);
+    let before = unsafe { add_operation_count() };
+    outcome == Some(Outcome::NotConfirmed)
+        && visit.preflight(&mut card, b"Next.epub", 512, 0) == Some(Outcome::NotConfirmed)
+        && unsafe { add_operation_count() } == before
 }

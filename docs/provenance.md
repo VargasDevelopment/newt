@@ -316,3 +316,11 @@ changes: a Wi-Fi data range, libphy/libesp_ringbuf and selected IRAM functions
 in flash, and deferred Wi-Fi constructors ([UPDATES.md](UPDATES.md#wi-fi-memory)). The
 derived file is generated, never checked in; it keeps Espressif's SPDX notice
 and a header naming Newt's change.
+
+## SoftAP discovery join code
+
+The feature-gated join card uses the unmodified C encoder from Nayuki QR Code
+generator v1.8.0 (MIT), commit
+[`720f62bddb72`](https://github.com/nayuki/QR-Code-generator/tree/720f62bddb7226106071d4728c292cb1df519ceb/c).
+Its two source files, including the full license notice, live under
+`rust/salamander/add-books/vendor/qrcodegen/`.

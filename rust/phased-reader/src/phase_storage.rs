@@ -408,7 +408,7 @@ impl Phase<'_> {
         let (_, bytes) = top::<Home>(self.shared)?;
         Ok(initialized::<Home>(bytes).with_slot(operation))
     }
-    pub(crate) fn admit<
+    pub fn admit<
         S: crate::zip_window::source::BookSource + ?Sized,
         B: ParserBackend + ?Sized,
     >(

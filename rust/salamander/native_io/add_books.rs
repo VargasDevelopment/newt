@@ -3,10 +3,11 @@
 use core::{
     ffi::{CStr, c_char, c_void},
     marker::PhantomData,
+    num::NonZeroU32,
     ptr::{self, NonNull},
     slice,
 };
-use newt_core::add_books::{Card, CardError, Entry, Sha256, Space};
+use newt_core::add_books::{Card, CardError, Entry, Opened, Sha256, Space};
 
 const OK: i32 = 0;
 const MISSING: i32 = 1;
@@ -26,9 +27,10 @@ unsafe extern "C" {
     ) -> i32;
     fn newt_add_mkdir(path: *const c_char) -> i32;
     fn newt_add_rename(from: *const c_char, to: *const c_char) -> i32;
-    fn newt_add_open(path: *const c_char, create: bool, out: *mut *mut c_void, bytes: *mut u64) -> i32;
+    fn newt_add_open(path: *const c_char, create: bool, out: *mut *mut c_void, bytes: *mut u64, first_cluster: *mut u32) -> i32;
     fn newt_add_read(file: *mut c_void, data: *mut u8, length: u32) -> i32;
     fn newt_add_write(file: *mut c_void, data: *const u8, length: u32) -> i32;
+    fn newt_add_seek(file: *mut c_void, at: u32) -> i32;
     fn newt_add_sync(file: *mut c_void) -> i32;
     fn newt_add_close(file: *mut c_void) -> i32;
 }
@@ -53,13 +55,18 @@ impl<H, V> FatCard<H, V> {
         Self { validate, task: PhantomData }
     }
 
-    fn open(&mut self, path: &CStr, create: bool) -> Result<Option<(File, u64)>, CardError> {
+    fn open(&mut self, path: &CStr, create: bool) -> Result<Option<Opened<File>>, CardError> {
         let mut handle = ptr::null_mut();
-        let mut size = 0;
+        let mut bytes = 0;
+        let mut first_cluster = 0;
         // The raw handle crosses the boundary only on success, and is closed once.
-        let result = unsafe { newt_add_open(path.as_ptr(), create, &mut handle, &mut size) };
+        let result = unsafe { newt_add_open(path.as_ptr(), create, &mut handle, &mut bytes, &mut first_cluster) };
         match result {
-            OK => Ok(Some((File(NonNull::new(handle).ok_or(CardError)?), size))),
+            OK => Ok(Some(Opened {
+                file: File(NonNull::new(handle).ok_or(CardError)?),
+                bytes,
+                first_cluster: NonZeroU32::new(first_cluster),
+            })),
             TAKEN if create => Ok(None),
             _ => Err(CardError),
         }
@@ -109,10 +116,10 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
     }
 
     fn create_new(&mut self, path: &CStr) -> Result<Option<File>, CardError> {
-        Ok(self.open(path, true)?.map(|(file, _)| file))
+        Ok(self.open(path, true)?.map(|opened| opened.file))
     }
 
-    fn open_read(&mut self, path: &CStr) -> Result<(File, u64), CardError> {
+    fn open_read(&mut self, path: &CStr) -> Result<Opened<File>, CardError> {
         self.open(path, false)?.ok_or(CardError)
     }
 
@@ -138,5 +145,47 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
 
     fn validate_epub(&mut self, path: &CStr, bytes: u32) -> Result<bool, CardError> {
         (self.validate)(path, bytes)
+    }
+}
+
+/// A positioned source records I/O failures separately from rejected EPUBs.
+pub struct Source<'a> {
+    handle: &'a File,
+    size: u64,
+    fault: bool,
+    cancelled: &'a dyn Fn() -> bool,
+}
+impl newt_core::zip_window::source::BookSource for Source<'_> {
+    fn size(&self) -> u64 { self.size }
+    fn read_at(&mut self, at: u64, out: &mut [u8]) -> i32 {
+        if self.fault || (self.cancelled)() { return -1; }
+        if out.is_empty() || at >= self.size { return 0; }
+        // ZIP readers can ask for a full window overlapping EOF. Only a
+        // short count within the file's known extent is a card fault.
+        let want = out.len().min((self.size - at) as usize);
+        let handle = self.handle.0.as_ptr();
+        let count = unsafe {
+            if newt_add_seek(handle, at as u32) == OK {
+                newt_add_read(handle, out.as_mut_ptr(), want as u32)
+            } else { -1 }
+        };
+        self.fault = count != want as i32;
+        if self.fault { -1 } else { count }
+    }
+}
+
+impl<H, V> FatCard<H, V> {
+    pub fn with_source<R>(
+        &mut self,
+        path: &CStr,
+        cancelled: &dyn Fn() -> bool,
+        check: impl FnOnce(&mut Source<'_>) -> R,
+    ) -> Result<R, CardError> {
+        let Opened { file, bytes: size, .. } = self.open(path, false)?.ok_or(CardError)?;
+        let mut source = Source { handle: &file, size, fault: false, cancelled };
+        let result = check(&mut source);
+        let fault = source.fault;
+        status(unsafe { newt_add_close(file.0.as_ptr()) })?;
+        if fault { Err(CardError) } else { Ok(result) }
     }
 }

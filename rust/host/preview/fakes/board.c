@@ -80,6 +80,8 @@ int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     memcpy(shown, pixels, sizeof shown);
     refreshed = 1;
     preview_settle_reset();
+    extern void preview_add_books_refresh(void) __attribute__((weak));
+    if (preview_add_books_refresh) preview_add_books_refresh();
     return NB_OK;
 }
 int32_t nb_panel_sleep(void *d) { return d ? NB_OK : NB_NULL; }

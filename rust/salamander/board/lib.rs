@@ -126,6 +126,8 @@ unsafe extern "C" {
     fn nb_select_x3(display: *mut c_void) -> i32;
     fn nb_release_sd();
     fn nb_mount_sd() -> i32;
+    fn nb_mount_add_books_sd() -> i32;
+    fn nb_unmount_add_books_sd();
     fn nb_acquire_panel(display: *mut c_void, out: *mut Probe) -> i32;
     fn nb_lend_build(display: *mut c_void, out: *mut BuildStorage) -> i32;
     fn nb_return_build(display: *mut c_void);
@@ -190,6 +192,16 @@ impl<'a> Board<'a> {
     }
     /// Whether this owner registered the card VFS. This is not evidence that
     /// the card remains present or that any write reached durable storage.
+    /// Add books starts on a fresh boot and creates folders only after admitting a book.
+    pub fn mount_add_books_card(&mut self) -> Result<(), Error> {
+        status(unsafe { nb_mount_add_books_sd() })
+    }
+
+    /// All transfer files have closed before the visit releases the card.
+    pub fn unmount_add_books_card(&mut self) {
+        unsafe { nb_unmount_add_books_sd() }
+    }
+
     pub fn sd_mounted(&self) -> bool {
         self.sd_mounted
     }

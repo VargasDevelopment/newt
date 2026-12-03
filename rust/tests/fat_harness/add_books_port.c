@@ -40,11 +40,16 @@ static FRESULT host_open(FHFile *file, const char *path, BYTE mode) {
 #define host_write fh_write
 #define host_sync fh_sync
 #define host_close fh_close
+static FRESULT host_lseek(FHFile *file, FSIZE_t at) { return f_lseek(&file->fil, at); }
+#define ADD_BOOKS_FIRST_CLUSTER(file) ((file)->fil.obj.sclust)
 #define ADD_BOOKS_FILE_SIZE(file) f_size(&(file)->fil)
 #define ADD_BOOKS_DISK_FAILED() sector_disk_had_write_or_sync_error(sector_disk_active())
 typedef FHFile AddFile;
 typedef FHDir AddDir;
-#include "../../salamander/native_io/native/add_books_fat.c"
+#ifndef ADD_BOOKS_FAT_SOURCE
+#define ADD_BOOKS_FAT_SOURCE "../../salamander/native_io/native/add_books_fat.c"
+#endif
+#include ADD_BOOKS_FAT_SOURCE
 
 uint8_t add_books_transfer(const char *name, const uint8_t *payload, uint32_t size,
                           const uint32_t *stems, uint32_t stem_count, uint32_t reserve,
@@ -113,6 +118,7 @@ uint32_t add_operation_count(void) {
 }
 
 bool production_card_ready(void);
+bool production_integrity_fault(void);
 
 bool production_read_and_budget_checks(void) {
     SeedBundle seed;
@@ -137,6 +143,11 @@ bool production_read_and_budget_checks(void) {
     good = good && !production_card_ready();
     fail_space = false;
 
+    fh_ctx_reset(&ctx);
+    fh_fault_set(&ctx, FH_OP_STAT, 0, FH_INJECT_ERROR, FR_INT_ERR);
+    good = good && production_integrity_fault() && ctx.fault.triggered;
+    fh_ctx_reset(&ctx);
+
     const uint8_t payload[] = {1, 2, 3, 4};
     const uint32_t stems[] = {0};
     bool latched = false;
@@ -147,7 +158,7 @@ bool production_read_and_budget_checks(void) {
     fh_ctx_free(&ctx);
     sector_disk_free(&disk);
     seed_free(&seed);
-    puts(good ? "PASS production X2 directory and free-space faults, and rounded space budget"
-              : "FAIL production X2 directory and free-space faults or rounded space budget");
+    puts(good ? "PASS production X2 faults, integrity latch and rounded space budget"
+              : "FAIL production X2 faults, integrity latch or rounded space budget");
     return good;
 }

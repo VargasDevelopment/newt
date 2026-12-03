@@ -29,6 +29,9 @@ impl Application<'_> {
     ) -> Result<(), Error> {
         self.library.message = None;
         self.library.no_card = false;
+        self.library.add_books_available = false;
+        self.library.add_books_focused = false;
+        self.library.add_books_page = None;
         newt_library_current_ui::invalidate_frame(&mut self.library);
         if home.bus.board.ensure_sd_mounted().is_err() {
             self.catalog = None;
@@ -60,6 +63,8 @@ impl Application<'_> {
         };
         self.library.loading = false;
         if !matches!(result, Ok(LibraryStatus::Ok)) { catalog.reset(LibraryStatus::Unavailable); }
+        self.library.add_books_available = cfg!(feature = "wifi-update") && catalog.status() == LibraryStatus::Ok;
+        self.library.add_books_focused = self.library.add_books_available && catalog.size() == 0;
         self.library.message = catalog.notice().map(str::as_bytes);
         if catalog.size() == 0 { self.library.selected = 0; }
         else { self.library.selected = self.library.selected.min(catalog.size() - 1); }
@@ -93,7 +98,10 @@ impl Application<'_> {
         self.home_refresh.invalidate();
         self.home_cover.release();
         let bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
-        let painted = if self.library.loading || self.library.no_card || self.catalog.is_none() {
+        let painted = if let Some(page) = self.library.add_books_page {
+            newt_library_current_ui::render_add_books(page, logical, &bar);
+            LibraryPaint { includes_cover: false, view: 0, any_making: false }
+        } else if self.library.loading || self.library.no_card || self.catalog.is_none() {
             if !newt_library_current_ui::paint_without_files(&mut self.library, Some(logical), &bar) {
                 return Ok(None);
             }
@@ -106,9 +114,8 @@ impl Application<'_> {
                 let view = catalog.as_deref_mut()
                     .filter(|c| c.status() == LibraryStatus::Ok && c.size() > 0)
                     .map_or(0, |c| {
-                        let selected = runtime.rest.library.selected.min(c.size() - 1);
-                        let first = newt_library_current_ui::shelf_first(selected);
-                        c.with_shelf_names(&mut files, first, |names| shelf_view(names, false))
+                        let (first, count) = runtime.rest.library.shelf_span();
+                        c.with_shelf_names(&mut files, first, count, |names| shelf_view(names, false))
                     });
                 let mut native = io.port();
                 let mut covers = PreparedCovers::for_library(&mut native, shelf_state, view);

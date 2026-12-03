@@ -157,6 +157,10 @@ def rust_entries(reading_only=False):
         entries[name]["library"] = True
     for name in ("newt_wifi_gcm_open", "newt_wifi_gcm_seal", "newt_app_image::update_online_runtime::fetch"):
         entries[name] = {"callers": UPDATE, "range": None, "library": True}
+    for name in ("newt_add_net_open", "newt_add_net_close",
+                 "newt_add_net_complete", "newt_add_net_next", "newt_add_net_header",
+                 "newt_add_net_read", "newt_add_net_reply"):
+        entries[name] = {"callers": UPDATE, "range": None, "library": True}
     entries["newt_app_image::wifi_memory::lend"] = {"callers": {selector}, "range": "start"}
     entries["newt_app_image::wifi_memory::run_constructors"] = {"callers": {run}, "range": None}
     if reading_only:

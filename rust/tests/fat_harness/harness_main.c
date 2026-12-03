@@ -3806,6 +3806,11 @@ static bool run_file_backed_roundtrip(const char *path) {
 int main(int argc, char **argv) {
     init_payload();
     bool do_matrix = false;
+#ifdef PRODUCTION_ADD_BOOKS
+    if (argc == 2 && strcmp(argv[1], "--production-read-checks") == 0) {
+        return production_read_and_budget_checks() ? 0 : 1;
+    }
+#endif
     bool do_mutations = false;
     bool do_bounds_regression = false;
     const char *single_control = NULL;

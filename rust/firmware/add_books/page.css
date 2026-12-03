@@ -1,0 +1,30 @@
+:root{--paper:#f0ede3;--ink:#292b25;--soft:#55584c;--rule:#cbc7b8;--moss:#79834e;--iris:#8063a6}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:1.5rem 1.25rem 3rem}
+::selection{background:var(--iris);color:var(--paper)}
+:focus-visible{outline:2px solid var(--iris);outline-offset:2px}
+.mark{font-weight:700;font-size:1.35rem;line-height:1;letter-spacing:-.02em}
+.mark i{display:inline-block;width:.3em;height:.3em;border-radius:50%;background:var(--iris);margin-left:.08em}
+h1{font:400 2rem/1.15 "Iowan Old Style",Georgia,serif;letter-spacing:-.01em;margin:2rem 0 .5rem}
+p{margin:.5rem 0}
+.soft{color:var(--soft);font-size:.92rem}
+#drop{margin:1.5rem 0;padding:1.5rem;border:1px dashed var(--moss);border-radius:2px;text-align:center}
+#drop.over{border-style:solid;background:#e8e4d7}
+button,.pick{display:inline-block;font:inherit;font-weight:600;line-height:1;padding:.95em 1.4em 1em;border:0;border-radius:2px;background:var(--ink);color:var(--paper);cursor:pointer}
+button[disabled]{opacity:.45;cursor:default}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+ol:empty{display:none}
+ol{list-style:none;margin:1rem 0;padding:0;border-top:1px solid var(--rule)}
+li{padding:.7rem 0;border-bottom:1px solid var(--rule)}
+li .n{display:block;overflow-wrap:anywhere}
+li .s{display:block;color:var(--soft);font-size:.92rem}
+li.done .s{color:var(--ink);font-weight:600}
+li progress{display:block;width:100%;height:2px;margin-top:.4rem;border:0;background:var(--rule);appearance:none}
+li progress::-webkit-progress-bar{background:var(--rule)}
+li progress::-webkit-progress-value{background:var(--ink)}
+li progress::-moz-progress-bar{background:var(--ink)}
+#note{margin:1rem 0;padding-left:.8rem;border-left:3px solid var(--ink);font-weight:600}
+#note:empty{display:none}
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule)}

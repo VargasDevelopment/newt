@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: MIT
+//! Card, display and page requests stay on the update UI task.
+use core::{cell::RefCell, ffi::CStr, fmt::Write};
+use newt_c3_board::{Board, hardware::BatteryStatus};
+use newt_core::{
+    add_books::{self, CardError, CommitStep, Outcome, Sha256, Visit},
+    frame::Frame, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
+    wifi_network_store::workflow::NativeWipe, zip_container::Status,
+};
+use newt_native_io::add_books::FatCard;
+use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
+use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::ModeUi, wifi_secrets::Wipe};
+mod http;
+mod screens;
+use http::{HOST, ORIGIN, Network, Received, Request};
+
+const IDLE_MS: u32 = 600_000;
+const CHECK_BOOK_MS: u32 = 30_000;
+const CHECK_VISIT_MS: u32 = 120_000;
+const READING_RESERVE: u32 = 16 * 1024 * 1024;
+const MAX_UPLOAD_BYTES: u32 = 128 * 1024 * 1024;
+const MAX_REQUESTS: u16 = 256;
+const MAX_BOOKS: usize = add_books::MAX_ATTEMPTS;
+const VISIT_LIMIT: &[u8] = br#"{"why":"This visit reached its limit. Start Add books again for more.","stop":true}"#;
+
+unsafe extern "C" {
+    fn newt_add_watch_disk(enabled: bool);
+    fn newt_add_usb_power() -> bool;
+}
+
+// The X3 reports active charging, and a connected USB host is another positive
+// power observation. Battery-only admission waits for A14's measured floor.
+pub(crate) fn power_ready(battery: BatteryStatus) -> bool {
+    battery.charging_known && battery.charging || unsafe { newt_add_usb_power() }
+}
+
+struct Hash(MbedHasher);
+impl Sha256 for Hash {
+    fn start() -> Result<Self, CardError> {
+        let mut hash = unsafe { MbedHasher::new(Some(|| crate::app_power::delay_ms(1))) };
+        if hash.begin() { Ok(Self(hash)) } else { Err(CardError) }
+    }
+    fn update(&mut self, bytes: &[u8]) -> Result<(), CardError> {
+        RevisionHasher::update(&mut self.0, bytes).then_some(()).ok_or(CardError)
+    }
+    fn finish(mut self) -> Result<[u8; 32], CardError> {
+        let mut digest = [0; 32];
+        self.0.finish(&mut digest).then_some(digest).ok_or(CardError)
+    }
+}
+
+fn read_only(_path: &CStr, _size: u32) -> Result<bool, CardError> { Ok(false) }
+
+pub(crate) fn check_card() -> bool {
+    let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
+    add_books::check_card(&mut card).is_ok()
+}
+
+#[derive(Clone, Copy)]
+struct Attempt {
+    name: [u8; FILENAME_BYTES],
+    size: u32,
+    result: Option<Outcome>,
+}
+
+impl Attempt {
+    const EMPTY: Self = Self { name: [0; FILENAME_BYTES], size: 0, result: None };
+    fn name(&self) -> &[u8] {
+        CStr::from_bytes_until_nul(&self.name).map_or(b"", CStr::to_bytes)
+    }
+}
+
+struct Session {
+    visit: Visit,
+    token: [u8; http::TOKEN_BYTES],
+    attempts: [Attempt; MAX_BOOKS],
+    count: usize,
+    requests: u16,
+    attempted_bytes: u32,
+    checking_ms: u32,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            visit: Visit::default(), token: http::session_token(), attempts: [Attempt::EMPTY; MAX_BOOKS],
+            count: 0, requests: 0, attempted_bytes: 0, checking_ms: 0,
+        }
+    }
+    fn added(&self) -> usize {
+        self.attempts[..self.count].iter().filter(|attempt| attempt.result == Some(Outcome::Added)).count()
+    }
+
+    fn reply_page(&self, request: &Request) {
+        const HTML: &str = include_str!("add_books/page.html");
+        let mut bytes = [0; HTML.len() + http::TOKEN_BYTES];
+        let mut row = crate::serial_console::Row::new(&mut bytes);
+        let Some((head, tail)) = HTML.split_once("(set by Newt per session)") else { return; };
+        let _ = write!(row, "{head}{}{tail}", core::str::from_utf8(&self.token).unwrap_or(""));
+        request.reply(c"200 OK", c"text/html; charset=utf-8", &row.bytes[..row.length]);
+    }
+
+    fn request(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) -> bool {
+        if !request.matches(c"Host", HOST)
+            || request.post() && (!request.matches(c"Origin", ORIGIN) || !request.matches(c"X-Newt-Session", &self.token)) {
+            request.reply(c"403 Forbidden", c"text/plain", b"This isn't open on your Newt.");
+            return false;
+        }
+        panel.touch();
+        if self.requests >= MAX_REQUESTS {
+            request.json(VISIT_LIMIT);
+            return false;
+        }
+        self.requests += 1;
+        let path = request.path();
+        if !request.post() {
+            match path {
+                b"/" => self.reply_page(request),
+                b"/style.css" => request.reply(c"200 OK", c"text/css", include_bytes!("add_books/page.css")),
+                b"/books.js" => request.reply(c"200 OK", c"text/javascript", include_bytes!("add_books/page.js")),
+                _ => request.reply(c"404 Not Found", c"text/plain", b"This isn't open on your Newt."),
+            }
+            return false;
+        }
+        if path == b"/books/names" {
+            self.preflight(request, panel);
+            return false;
+        }
+        if let Some(index) = request_index(path, b"/results/", self.count) {
+            if let Some(result) = self.attempts[index].result { reply_outcome(request, result); }
+            else { request.json(br#"{"pending":true}"#); }
+            return false;
+        }
+        let Some(index) = request_index(path, b"/books/", self.count) else {
+            request.reply(c"410 Gone", c"text/plain", b"Your Newt ended this visit. Check Books on your X3.");
+            return false;
+        };
+        let attempt = self.attempts[index];
+        if let Some(result) = attempt.result {
+            reply_outcome(request, result);
+            return false;
+        }
+        if request.size() != attempt.size as usize || attempt.size == 0 {
+            reply_outcome(request, Outcome::BadSize);
+            return false;
+        }
+        if self.attempted_bytes.saturating_add(attempt.size) > MAX_UPLOAD_BYTES || self.checking_ms >= CHECK_VISIT_MS {
+            request.json(VISIT_LIMIT);
+            return false;
+        }
+        self.attempted_bytes += attempt.size;
+        let (position, total) = position(request);
+        let added = self.added();
+        panel.receive_book(&attempt, position, total, added);
+        // These synchronous closures use the same panel only in disjoint calls:
+        // receive consumes HTTP bytes, then admission borrows the screen RAM.
+        let panel = RefCell::new(panel);
+        let result = {
+            let mut card = unsafe { FatCard::<Hash, _>::new(|path: &CStr, _| {
+                let mut panel = panel.borrow_mut();
+                let started = panel.now();
+                let remaining = CHECK_VISIT_MS.saturating_sub(self.checking_ms);
+                let result = panel.admit(path, remaining.min(CHECK_BOOK_MS));
+                self.checking_ms = self.checking_ms.saturating_add(panel.now().wrapping_sub(started));
+                result
+            }) };
+            self.visit.add(&mut card, attempt.name(), attempt.size, READING_RESERVE,
+                &mut [0; 1536], http::random,
+                |buffer| panel.borrow_mut().receive(request, buffer, &attempt, position, total, added),
+                |step| panel.borrow_mut().commit(step, &attempt, position, total, added))
+        };
+        self.attempts[index].result = Some(result);
+        reply_outcome(request, result);
+        let panel = panel.into_inner();
+        let stopped = panel.exit || panel.idle();
+        if !stopped {
+            panel.touch();
+            panel.show_join(self.added());
+        }
+        stopped
+    }
+
+    fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) {
+        if self.count >= MAX_BOOKS || self.checking_ms >= CHECK_VISIT_MS || self.attempted_bytes >= MAX_UPLOAD_BYTES {
+            return request.json(VISIT_LIMIT);
+        }
+        let mut header = [0; 16];
+        let size = request.header(c"X-Newt-Size", &mut header)
+            .then(|| CStr::from_bytes_until_nul(&header).ok())
+            .flatten()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok());
+        let Some(size) = size else { return reply_outcome(request, Outcome::BadSize); };
+        let mut attempt = Attempt { size, ..Attempt::EMPTY };
+        let length = request.size();
+        if length == 0 || length >= FILENAME_BYTES { return reply_outcome(request, Outcome::BadName); }
+        let mut received = 0;
+        while received < length {
+            match request.receive(&mut attempt.name[received..length]) {
+                Received::Bytes(n) => { received += n; panel.touch(); }
+                _ => return reply_outcome(request, Outcome::Interrupted),
+            }
+        }
+        let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
+        attempt.result = self.visit.preflight(&mut card, &attempt.name[..length], size, READING_RESERVE);
+        self.attempts[self.count] = attempt;
+        self.count += 1;
+        if let Some(result) = attempt.result { return reply_outcome(request, result); }
+        let mut bytes = [0; 24];
+        let mut row = crate::serial_console::Row::new(&mut bytes);
+        let _ = write!(row, "{{\"id\":{}}}", self.count);
+        request.json(&row.bytes[..row.length]);
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) { Wipe.wipe(&mut self.token); }
+}
+
+fn request_index(path: &[u8], prefix: &[u8], count: usize) -> Option<usize> {
+    let id: usize = core::str::from_utf8(path.strip_prefix(prefix)?).ok()?.parse().ok()?;
+    id.checked_sub(1).filter(|&index| index < count)
+}
+
+fn position(request: &Request) -> (usize, usize) {
+    let mut buffer = [0; 16];
+    if request.header(c"X-Newt-Position", &mut buffer) {
+        let parsed = (|| {
+            let position = CStr::from_bytes_until_nul(&buffer).ok()?.to_str().ok()?;
+            let (index, total) = position.split_once('/')?;
+            let index = index.parse::<usize>().ok()?;
+            let total = total.parse::<usize>().ok()?;
+            (index > 0 && index <= total && total <= MAX_BOOKS).then_some((index, total))
+        })();
+        if let Some(parsed) = parsed { return parsed; }
+    }
+    (1, 1)
+}
+
+fn reply_outcome(request: &Request, outcome: Outcome) {
+    let result = match outcome {
+        Outcome::Added => Some(br#"{"result":"added"}"#.as_slice()),
+        Outcome::AlreadyOnNewt => Some(br#"{"result":"same"}"#.as_slice()),
+        Outcome::NotConfirmed => Some(br#"{"result":"unsure"}"#.as_slice()),
+        _ => None,
+    };
+    if let Some(result) = result { return request.json(result); }
+    let mut bytes = [0; 144];
+    let mut row = crate::serial_console::Row::new(&mut bytes);
+    let _ = write!(row, "{{\"why\":\"{}\"}}", core::str::from_utf8(screens::reason(outcome)).unwrap_or(""));
+    request.json(&row.bytes[..row.length]);
+}
+
+struct Panel<'a, 'sdk, 'events, 'task> {
+    ui: &'a mut ModeUi<'sdk>,
+    frame: &'a mut Frame,
+    events: &'a mut Events<'events, 'task>,
+    join: http::Join,
+    last_activity: u32,
+    exit: bool,
+    confirming: bool,
+}
+
+impl Panel<'_, '_, '_, '_> {
+    fn now(&mut self) -> u32 { self.ui.bus.board.millis() }
+    fn touch(&mut self) { self.last_activity = self.now(); }
+    fn idle(&mut self) -> bool { self.now().wrapping_sub(self.last_activity) >= IDLE_MS }
+
+    fn button(&mut self) -> Option<newt_core::app::Action> {
+        while let Some(item) = self.events.queue.try_receive() {
+            let newt_input_policy::native::QueueItem::Physical(event) = item else { continue; };
+            let action = self.events.control.consume_physical(event, newt_input_policy::Screen::Other);
+            self.touch();
+            use newt_core::app::Action;
+            use newt_input_policy::{Action as Key, Consumption::Action as Press};
+            match action {
+                Press(Key::Back) => return Some(Action::Back),
+                Press(Key::Activate) => return Some(Action::Activate),
+                Press(Key::Sleep) => return Some(Action::Sleep),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn show_join(&mut self, added: usize) {
+        let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::join(frame, bar, &self.join, added));
+    }
+
+    fn receive_book(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
+        self.confirming = false;
+        self.show_receiving(attempt, position, total, added);
+    }
+
+    fn show_receiving(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
+        let state = if self.confirming { screens::Receiving::ConfirmStop } else { screens::Receiving::Book };
+        let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::receiving(
+            frame, bar, attempt, position, total, added, state));
+    }
+
+    fn receive(&mut self, request: &Request, buffer: &mut [u8], attempt: &Attempt,
+        position: usize, total: usize, added: usize,
+    ) -> Option<usize> {
+        use newt_core::app::Action;
+        loop {
+            if let Some(button) = self.button() {
+                match (self.confirming, button) {
+                    (true, Action::Activate | Action::Sleep) => { self.exit = true; return None; }
+                    (_, Action::Back | Action::Sleep) => {
+                        self.confirming = !self.confirming;
+                        self.show_receiving(attempt, position, total, added);
+                    }
+                    _ => {}
+                }
+            }
+            if self.idle() { self.exit = true; return None; }
+            match request.receive(buffer) {
+                Received::Bytes(count) => { self.touch(); return Some(count); }
+                Received::Timeout => {}
+                Received::Disconnected => return None,
+            }
+        }
+    }
+
+    fn commit(&mut self, step: CommitStep, attempt: &Attempt, position: usize, total: usize, added: usize) -> bool {
+        use newt_core::app::Action;
+        match step {
+            CommitStep::BeforeRename => {
+                if self.idle() { self.exit = true; return false; }
+                match self.button() {
+                    Some(Action::Back | Action::Sleep) => self.confirming = true,
+                    _ => {}
+                }
+                if self.confirming { self.show_receiving(attempt, position, total, added); }
+                while self.confirming {
+                    match self.button() {
+                        Some(Action::Activate | Action::Sleep) => { self.exit = true; return false; }
+                        Some(Action::Back) => self.confirming = false,
+                        _ if self.idle() => { self.exit = true; return false; }
+                        _ => crate::app_power::delay_ms(25),
+                    }
+                }
+            }
+            CommitStep::ReadBack => {
+                self.exit = self.idle() || matches!(self.button(), Some(Action::Back | Action::Sleep));
+                if self.exit {
+                    let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::finishing(frame, bar, attempt));
+                }
+            }
+        }
+        true
+    }
+
+    fn admit(&mut self, path: &CStr, limit_ms: u32) -> Result<bool, CardError> {
+        let clock = self.ui.bus.board.monotonic_clock();
+        let start = clock.millis();
+        let deadline = || clock.millis().wrapping_sub(start) >= limit_ms;
+        let Some(bank) = self.frame.get_mut(..BANK_BYTES).and_then(|bytes| bytes.try_into().ok()) else {
+            return Ok(false);
+        };
+        let mut storage = Storage::new(bank);
+        let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
+        let cadence = newt_core::reader_scheduler::YieldCadence::new();
+        let yield_now = || { cadence.service(clock.millis(), || crate::app_power::delay_ms(1), || clock.millis()); };
+        card.with_source(path, &deadline, |source| {
+            let mut expat = newt_target_expat::Expat::default();
+            storage.with_loan(&mut self.ui.bus.board, |phase| {
+                phase.admit(source, &mut expat, Some(&yield_now), None)
+            }) == Ok(Status::Ok)
+        })
+    }
+}
+
+#[inline(never)]
+pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>) -> ! {
+    let mut idle = false;
+    let mounted = ui.bus.board.mount_add_books_card().is_ok();
+    if mounted { unsafe { newt_add_watch_disk(true) }; }
+    let healthy = mounted && check_card();
+    let session = if healthy { unsafe { Network::open() } } else { None };
+    if let Some((network, join)) = session {
+        let mut session = Session::new();
+        let last_activity = ui.bus.board.millis();
+        let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false };
+        panel.show_join(0);
+        loop {
+            if matches!(panel.button(), Some(newt_core::app::Action::Back | newt_core::app::Action::Sleep)) {
+                break;
+            }
+            if panel.idle() { idle = true; break; }
+            if let Some(request) = network.next() {
+                if session.request(&request, &mut panel) { idle = panel.idle(); break; }
+            }
+        }
+        drop(network);
+        panel.ui.bus.board.unmount_add_books_card();
+        unsafe { newt_add_watch_disk(false) };
+        Wipe.wipe(&mut panel.join.password);
+        Wipe.wipe(&mut panel.join.qr);
+        panel.frame.fill(0);
+        let _ = panel.ui.paint_add_books(panel.frame, false, |bar, frame|
+            screens::results(frame, bar, &session.attempts[..session.count], idle, false));
+        wait_for_books(&mut panel, idle);
+    } else {
+        if mounted {
+            ui.bus.board.unmount_add_books_card();
+            unsafe { newt_add_watch_disk(false) };
+        }
+        if !healthy {
+            let _ = ui.paint_add_books(frame, false, |bar, frame|
+                newt_library_current_ui::render_add_books(newt_library_current_ui::AddBooksPage::Paused, frame, bar));
+        } else {
+            let _ = ui.paint_add_books(frame, false, |bar, frame| screens::results(frame, bar, &[], false, true));
+        }
+        crate::app_power::delay_ms(if healthy { 5000 } else { 3500 });
+    }
+    restart(&mut ui.bus.board)
+}
+
+fn wait_for_books(panel: &mut Panel<'_, '_, '_, '_>, idle: bool) {
+    let started = panel.now();
+    let wait = if idle { 5000 } else { IDLE_MS };
+    while panel.now().wrapping_sub(started) < wait {
+        if panel.button().is_some() { break; }
+        crate::app_power::delay_ms(25);
+    }
+}
+
+fn restart(board: &mut Board<'_>) -> ! {
+    if crate::update_boot::request(board, UpdateModeRequest::BooksAfterAddBooks).is_err() {
+        crate::app_power::stop();
+    }
+    board.restart();
+    crate::app_power::stop()
+}

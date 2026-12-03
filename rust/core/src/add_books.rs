@@ -1,11 +1,12 @@
 //! Add-only book transfers. This visit owns the mount and is its only writer.
-use core::ffi::CStr;
+use core::{ffi::CStr, num::NonZeroU32};
 
 const ROOT: &CStr = c"0:/Newt";
 const BOOKS: &CStr = c"0:/Newt/Books";
 const INCOMING: &CStr = c"0:/Newt/Incoming";
 const CAP: u32 = 2;
 const STEM_ATTEMPTS: usize = 8;
+pub const MAX_ATTEMPTS: usize = 16;
 pub const MAX_BOOK_BYTES: u32 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +49,13 @@ pub enum Entry {
     File(u64),
 }
 
+pub struct Opened<F> {
+    pub file: F,
+    pub bytes: u64,
+    /// First cluster of this mounted FAT file, if the port exposes it.
+    pub first_cluster: Option<NonZeroU32>,
+}
+
 pub trait Sha256: Sized {
     fn start() -> Result<Self, CardError>;
     fn update(&mut self, bytes: &[u8]) -> Result<(), CardError>;
@@ -69,7 +77,7 @@ pub trait Card {
     /// None means the name was taken. These calls never overwrite.
     fn create_new(&mut self, path: &CStr) -> Result<Option<Self::File>, CardError>;
     fn rename_new(&mut self, from: &CStr, to: &CStr) -> Result<(), CardError>;
-    fn open_read(&mut self, path: &CStr) -> Result<(Self::File, u64), CardError>;
+    fn open_read(&mut self, path: &CStr) -> Result<Opened<Self::File>, CardError>;
     fn read(&mut self, file: &mut Self::File, out: &mut [u8]) -> Result<usize, CardError>;
     fn write(&mut self, file: &mut Self::File, bytes: &[u8]) -> Result<usize, CardError>;
     fn sync(&mut self, file: &mut Self::File) -> Result<(), CardError>;
@@ -100,13 +108,52 @@ pub fn check_card(card: &mut impl Card) -> Result<u32, CardError> {
     Ok(card.list(INCOMING, stage_name)?.unwrap_or(0))
 }
 
+#[derive(Clone, Copy)]
+pub enum CommitStep {
+    BeforeRename,
+    ReadBack,
+}
+
+#[derive(Clone, Copy)]
+struct Compared {
+    first_cluster: NonZeroU32,
+    bytes: u32,
+    digest: [u8; 32],
+}
+
 #[derive(Default)]
 pub struct Visit {
     card_fault: bool,
+    compared: [Option<Compared>; MAX_ATTEMPTS],
 }
 
 impl Visit {
     pub fn card_fault(&self) -> bool { self.card_fault }
+
+    pub fn preflight(
+        &mut self, card: &mut impl Card, name: &[u8], bytes: u32, reading_reserve: u32,
+    ) -> Option<Outcome> {
+        if self.card_fault { return Some(Outcome::NotConfirmed); }
+        if !valid_name(name) { return Some(Outcome::BadName); }
+        if bytes == 0 || bytes > MAX_BOOK_BYTES { return Some(Outcome::BadSize); }
+        let decision = (|| {
+            let mut path = [0; DESTINATION_BYTES];
+            let path = destination_path(name, &mut path)?;
+            match card.stat(path)? {
+                Entry::File(size) if size == u64::from(bytes) => Ok(None),
+                Entry::Directory | Entry::File(_) => Ok(Some(Outcome::DifferentCopy)),
+                Entry::Missing if !card.space()?.fits(bytes, reading_reserve)? => Ok(Some(Outcome::Full)),
+                Entry::Missing => Ok(None),
+            }
+        })();
+        match decision {
+            Ok(outcome) => outcome,
+            Err(CardError) => {
+                self.card_fault = true;
+                Some(Outcome::NotConfirmed)
+            }
+        }
+    }
 
     pub fn add<C: Card>(
         &mut self,
@@ -117,11 +164,12 @@ impl Visit {
         buffer: &mut [u8],
         random: impl FnMut() -> u32,
         receive: impl FnMut(&mut [u8]) -> Option<usize>,
+        commit: impl FnMut(CommitStep) -> bool,
     ) -> Outcome {
         if self.card_fault { return Outcome::NotConfirmed; }
         if !valid_name(name) { return Outcome::BadName; }
         if bytes == 0 || bytes > MAX_BOOK_BYTES || buffer.is_empty() { return Outcome::BadSize; }
-        match add(card, name, bytes, reading_reserve, buffer, random, receive) {
+        match add(card, name, bytes, reading_reserve, buffer, random, receive, commit, &mut self.compared) {
             Ok(outcome) => outcome,
             Err(CardError) => {
                 self.card_fault = true;
@@ -139,20 +187,20 @@ fn add<C: Card>(
     buffer: &mut [u8],
     mut random: impl FnMut() -> u32,
     mut receive: impl FnMut(&mut [u8]) -> Option<usize>,
+    mut commit: impl FnMut(CommitStep) -> bool,
+    compared: &mut [Option<Compared>],
 ) -> Result<Outcome, CardError> {
     let leftovers = card.list(INCOMING, stage_name)?;
     if leftovers.unwrap_or(0) >= CAP { return Ok(Outcome::UnfinishedSends); }
 
-    let mut destination = [0; 14 + crate::library_name::FILENAME_BYTES];
-    destination[..14].copy_from_slice(b"0:/Newt/Books/");
-    destination[14..][..name.len()].copy_from_slice(name);
-    let destination = CStr::from_bytes_until_nul(&destination).map_err(|_| CardError)?;
+    let mut path = [0; DESTINATION_BYTES];
+    let destination = destination_path(name, &mut path)?;
 
     let need_root = missing_directory(card, ROOT)?;
     let need_books = missing_directory(card, BOOKS)?;
     match card.stat(destination)? {
         Entry::File(size) if size == u64::from(bytes) => {
-            let existing = digest_file(card, destination, bytes, buffer)?;
+            let existing = digest_file(card, destination, bytes, buffer, compared)?;
             let Some(sent) = receive_digest::<C::Hash>(bytes, buffer, &mut receive, |_| Ok(()))?
             else { return Ok(Outcome::Interrupted); };
             return Ok(if sent == existing { Outcome::AlreadyOnNewt } else { Outcome::DifferentCopy });
@@ -191,11 +239,21 @@ fn add<C: Card>(
     let Some(sent) = sent? else { return Ok(Outcome::Interrupted); };
 
     let stage = CStr::from_bytes_with_nul(&stage).map_err(|_| CardError)?;
-    if digest_file(card, stage, bytes, buffer)? != sent { return Err(CardError); }
+    if digest_file(card, stage, bytes, buffer, &mut [])? != sent { return Err(CardError); }
     if !card.validate_epub(stage, bytes)? { return Ok(Outcome::InvalidEpub); }
+    if !commit(CommitStep::BeforeRename) { return Ok(Outcome::Interrupted); }
     card.rename_new(stage, destination)?;
-    if digest_file(card, destination, bytes, buffer)? != sent { return Err(CardError); }
+    // Once W5 succeeds, finishing the read-back is mandatory.
+    let _ = commit(CommitStep::ReadBack);
+    if digest_file(card, destination, bytes, buffer, &mut [])? != sent { return Err(CardError); }
     Ok(Outcome::Added)
+}
+
+const DESTINATION_BYTES: usize = 14 + crate::library_name::FILENAME_BYTES;
+fn destination_path<'a>(name: &[u8], path: &'a mut [u8; DESTINATION_BYTES]) -> Result<&'a CStr, CardError> {
+    path[..14].copy_from_slice(b"0:/Newt/Books/");
+    path[14..][..name.len()].copy_from_slice(name);
+    CStr::from_bytes_until_nul(path).map_err(|_| CardError)
 }
 
 fn missing_directory(card: &mut impl Card, path: &CStr) -> Result<bool, CardError> {
@@ -231,11 +289,17 @@ fn digest_file<C: Card>(
     path: &CStr,
     bytes: u32,
     buffer: &mut [u8],
+    compared: &mut [Option<Compared>],
 ) -> Result<[u8; 32], CardError> {
-    let mut hash = C::Hash::start()?;
-    let (mut file, size) = card.open_read(path)?;
+    let Opened { mut file, bytes: size, first_cluster } = card.open_read(path)?;
     let readback = (|| {
         if size != u64::from(bytes) { return Err(CardError); }
+        // This visit never frees a cluster. A second name for the same first
+        // cluster and size reads the same bytes, including a FatFs case alias.
+        let cached = first_cluster.and_then(|cluster| compared.iter().flatten().find(|entry|
+            entry.first_cluster == cluster && entry.bytes == bytes));
+        if let Some(entry) = cached { return Ok((entry.digest, false)); }
+        let mut hash = C::Hash::start()?;
         let mut remaining = bytes as usize;
         while remaining != 0 {
             let want = remaining.min(buffer.len());
@@ -243,8 +307,14 @@ fn digest_file<C: Card>(
             hash.update(&buffer[..want])?;
             remaining -= want;
         }
-        hash.finish()
+        Ok((hash.finish()?, true))
     })();
     card.close(file)?;
-    readback
+    let (digest, fresh) = readback?;
+    if fresh {
+        if let (Some(first_cluster), Some(slot)) = (first_cluster, compared.iter_mut().find(|slot| slot.is_none())) {
+            *slot = Some(Compared { first_cluster, bytes, digest });
+        }
+    }
+    Ok(digest)
 }

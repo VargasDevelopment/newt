@@ -257,7 +257,15 @@ impl Catalog {
             let (names, _) = self.table.split_at(TABLE * 96);
             return Some(c_name(&names.as_chunks::<96>().0[index]));
         }
-        let first = index / 4 * 4;
+        let first = self.window[0].first
+            .filter(|&first| (first..first + WINDOW).contains(&index))
+            .unwrap_or(index / WINDOW * WINDOW);
+        let window = self.read_window(files, first)?;
+        let name = &window[index - first];
+        (name[0] != 0).then(|| c_name(name))
+    }
+
+    fn read_window(&mut self, files: &mut dyn list::Files, first: usize) -> Option<&[Name; WINDOW]> {
         let w = &mut self.window[0];
         if w.first != Some(first) {
             w.first = None;
@@ -289,35 +297,27 @@ impl Catalog {
                 }
             }
         }
-        let name = &w.names[index - first];
-        if name[0] == 0 {
-            None
-        } else {
-            Some(c_name(name))
-        }
+        (w.first == Some(first)).then_some(&w.names)
     }
+
     pub fn readable(&mut self, files: &mut dyn list::Files, index: usize) -> bool {
         !self.on_card()
             || self.size() == 0
             || self.filename(files, index.min(self.size() - 1)).is_some()
     }
-    /// Lend the existing visible name window while its catalog cannot change.
-    /// On-card callers use shelf-aligned first indices to receive four names.
+    /// Lend the visible books even when the shelf crosses an on-card window.
     pub fn with_shelf_names<R>(&mut self, files: &mut dyn list::Files, first: usize,
-        work: impl FnOnce(&[Name]) -> R,
+        count: usize, work: impl FnOnce(&[Name]) -> R,
     ) -> R {
-        let size = self.size();
-        if first >= size { return work(&[]); }
+        let count = self.size().saturating_sub(first).min(count).min(WINDOW);
+        if count == 0 { return work(&[]); }
         if self.on_card() {
-            if self.filename(files, first).is_none() { return work(&[]); }
-            let slot = first % WINDOW;
-            let count = (size - first).min(WINDOW - slot);
-            work(&self.window[0].names[slot..slot + count])
-        } else {
-            let (names, _) = self.table.split_at(TABLE * 96);
-            let names = names.as_chunks::<96>().0;
-            work(&names[first..first + (size - first).min(WINDOW)])
+            // A shelf shifted by the Add books tile spans the old aligned
+            // windows. Load it once or every idle visit reopens both windows.
+            return work(self.read_window(files, first).map_or(&[], |names| &names[..count]));
         }
+        let (names, _) = self.table.split_at(TABLE * 96);
+        work(&names.as_chunks::<96>().0[first..first + count])
     }
     pub fn path(&mut self, files: &mut dyn list::Files, index: usize, out: &mut [u8]) -> bool {
         crate::library_book_path(

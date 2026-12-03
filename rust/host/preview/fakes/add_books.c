@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT
+// Card and HTTP ports for the firmware preview. Requests use the CC0 fixture.
+#include "fixture.h"
+#include "native_io.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../../salamander/add-books/vendor/qrcodegen/qrcodegen.c"
+
+extern int32_t nb_mount_sd(void);
+extern void preview_advance(uint32_t ms);
+extern void nb_delay_ms(uint32_t ms);
+int32_t nb_mount_add_books_sd(void) { return nb_mount_sd(); }
+void nb_unmount_add_books_sd(void) {}
+void newt_add_watch_disk(bool enabled) { (void)enabled; }
+
+static bool freeze_refresh;
+
+static bool scenario(const char *value) {
+    const char *setting = getenv("NEWT_PREVIEW_ADD_BOOKS");
+    return setting && strcmp(setting, value) == 0;
+}
+bool newt_add_usb_power(void) { return !scenario("charge"); }
+
+static const char *path_on_card(const char *path) {
+    static char mounted[128];
+    if (strncmp(path, "0:/", 3) != 0) abort();
+    const int size = snprintf(mounted, sizeof(mounted), "/newt-sd%s", path + 2);
+    if (size < 0 || (size_t)size >= sizeof(mounted)) abort();
+    return mounted;
+}
+int32_t newt_add_space(uint32_t *free_clusters, uint32_t *cluster_bytes) {
+    if (scenario("paused")) return -1;
+    *free_clusters = 1024 * 1024;
+    *cluster_bytes = 4096;
+    return 0;
+}
+int32_t newt_add_stat(const char *path, uint64_t *bytes) {
+    struct newt_io_stat info;
+    int32_t result = newt_io_stat(path_on_card(path), 0, &info);
+    if (result == N_MISSING) return 1;
+    if (result != N_OK || info.size < 0) return -1;
+    *bytes = (uint64_t)info.size;
+    return info.kind == 2 ? 3 : info.kind == 1 ? 4 : -1;
+}
+int32_t newt_add_list(const char *path, bool (*count_name)(const uint8_t *, size_t, const void *),
+                      const void *context, uint32_t *count) {
+    void *dir;
+    int32_t status = newt_io_opendir(path_on_card(path), &dir);
+    if (status == N_MISSING) return 1;
+    if (status != N_OK) return -1;
+    *count = 0;
+    const char *name;
+    uint32_t kind;
+    while ((status = newt_io_readdir_entry(dir, &name, &kind)) == 0 && name) {
+        if (kind != 1 && count_name((const uint8_t *)name, strlen(name), context)) ++*count;
+    }
+    return newt_io_closedir(dir) || status ? -1 : 0;
+}
+int32_t newt_add_mkdir(const char *path) { return newt_io_mkdir(path_on_card(path)) == N_OK ? 0 : -1; }
+int32_t newt_add_rename(const char *from, const char *to) {
+    char source[128];
+    strcpy(source, path_on_card(from));
+    if (scenario("problems")) return -1;
+    const int result = newt_io_rename(source, path_on_card(to));
+    if (result == N_OK && scenario("finishing")) {
+        preview_advance(600000);
+        freeze_refresh = true;
+    }
+    return result == N_OK ? 0 : -1;
+}
+int32_t newt_add_open(const char *path, bool create, void **out, uint64_t *bytes, uint32_t *first_cluster) {
+    int32_t fd;
+    int32_t result = newt_io_open(path_on_card(path), create ? 5 : 0, &fd);
+    if (result == N_EXISTS) return 2;
+    if (result != N_OK) return -1;
+    struct newt_io_stat info;
+    if (newt_io_fstat(fd, &info) != N_OK || info.size < 0) {
+        newt_io_close(fd);
+        return -1;
+    }
+    *out = (void *)(uintptr_t)(fd + 1);
+    *bytes = (uint64_t)info.size;
+    *first_cluster = 0;
+    return 0;
+}
+static int32_t descriptor(void *file) { return (int32_t)(uintptr_t)file - 1; }
+int32_t newt_add_seek(void *file, uint32_t at) {
+    uint64_t result;
+    return newt_io_seek(descriptor(file), at, &result) == N_OK && result == at ? 0 : -1;
+}
+int32_t newt_add_read(void *file, uint8_t *out, uint32_t length) {
+    size_t bytes;
+    return newt_io_read(descriptor(file), out, length, &bytes) == N_OK ? (int32_t)bytes : -1;
+}
+int32_t newt_add_write(void *file, const uint8_t *data, uint32_t length) {
+    size_t bytes;
+    return newt_io_write(descriptor(file), data, length, &bytes) == N_OK ? (int32_t)bytes : -1;
+}
+int32_t newt_add_sync(void *file) { return newt_io_sync(descriptor(file)) == N_OK ? 0 : -1; }
+int32_t newt_add_close(void *file) { return newt_io_close(descriptor(file)) == N_OK ? 0 : -1; }
+
+struct Join {
+    char ssid[10], password[11];
+    uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
+};
+struct Request {
+    const char *uri;
+    const uint8_t *body;
+    size_t size, read;
+};
+static struct Request req;
+static uint8_t epub[32768];
+static size_t epub_bytes;
+static unsigned request_number;
+
+void *newt_add_net_open(struct Join *join) {
+    if (scenario("failed")) { freeze_refresh = true; return NULL; }
+    strcpy(join->ssid, "Newt-7K2Q");
+    strcpy(join->password, "fkrwptajzq");
+    uint8_t scratch[sizeof join->qr];
+    if (!qrcodegen_encodeText("WIFI:T:WPA;S:Newt-7K2Q;P:fkrwptajzq;;", scratch, join->qr,
+            qrcodegen_Ecc_QUARTILE, 4, 4, qrcodegen_Mask_AUTO, false)) abort();
+    if (scenario("receiving") || scenario("results") || scenario("between")
+        || scenario("stop") || scenario("finishing") || scenario("problems")) {
+        FILE *file = fopen("tests/fixtures/the-small-lantern.epub", "rb");
+        if (!file) abort();
+        epub_bytes = fread(epub, 1, sizeof(epub), file);
+        if (!feof(file) || ferror(file)) abort();
+        fclose(file);
+    }
+    return &req;
+}
+
+void newt_add_net_close(void *network) {
+    (void)network;
+    freeze_refresh = scenario("results") || scenario("idle") || scenario("problems");
+}
+
+void *newt_add_net_next(void *network) {
+    (void)network;
+    if (scenario("join")) preview_freeze();
+    if (scenario("idle")) { preview_advance(600000); return NULL; }
+    if (epub_bytes && request_number == 0) {
+        static const uint8_t name[] = "The Small Lantern.epub";
+        req = (struct Request){"/books/names", name, sizeof name - 1, 0};
+    } else if (epub_bytes && request_number == 1) {
+        req = (struct Request){"/books/1", epub, epub_bytes, 0};
+    } else {
+        if (scenario("between")) preview_freeze();
+        if (scenario("results") || scenario("problems")) preview_advance(600000);
+        else nb_delay_ms(50);
+        return NULL;
+    }
+    request_number++;
+    return &req;
+}
+
+const char *newt_add_net_uri(struct Request *req) { return req->uri; }
+bool newt_add_net_post(struct Request *req) { (void)req; return true; }
+size_t newt_add_net_size(struct Request *req) { return req->size; }
+bool newt_add_net_header(struct Request *req, const char *name, char *out, size_t length) {
+    (void)req;
+    const char *value = NULL;
+    char size[20];
+    if (!strcmp(name, "Host")) value = "192.168.4.1";
+    else if (!strcmp(name, "Origin")) value = "http://192.168.4.1";
+    else if (!strcmp(name, "X-Newt-Session")) value = "00000000000000000000000000000000";
+    else if (!strcmp(name, "X-Newt-Size")) {
+        snprintf(size, sizeof size, "%zu", epub_bytes);
+        value = size;
+    } else if (!strcmp(name, "X-Newt-Position")) value = "2/5";
+    if (!value || strlen(value) >= length) return false;
+    strcpy(out, value);
+    return true;
+}
+int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
+    if (req->body == epub) {
+        if (scenario("receiving")) preview_freeze();
+        if (scenario("stop")) {
+            if (req->read) preview_freeze();
+            nb_delay_ms(4000);
+            req->read = 1;
+            return -2;
+        }
+    }
+    if (length > req->size - req->read) length = req->size - req->read;
+    memcpy(out, req->body + req->read, length);
+    req->read += length;
+    return (int32_t)length;
+}
+void newt_add_net_reply(struct Request *req, const char *status, const char *mime, const uint8_t *body, size_t length) {
+    (void)req;
+    (void)mime;
+    FILE *file = fopen(preview_path("http.txt"), "a");
+    if (file) { fprintf(file, "%s %.*s\n", status, (int)length, body); fclose(file); }
+}
+void newt_add_net_complete(struct Request *req) { (void)req; }
+void preview_add_books_refresh(void) { if (freeze_refresh) preview_freeze(); }

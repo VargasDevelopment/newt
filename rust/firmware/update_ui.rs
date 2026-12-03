@@ -95,6 +95,16 @@ impl<'sdk> ModeUi<'sdk> {
         #[cfg(not(feature = "dev-usb"))]
         let _ = (view, logical, events);
     }
+    pub fn paint_add_books(
+        &mut self, frame: &mut Frame, radio_on: bool,
+        draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame),
+    ) -> Result<(), Error> {
+        self.with_parts(|board, parts| parts.paint_body(board, Some(frame), 0, radio_on, |bar, frame| {
+            draw(bar, frame);
+            true
+        }))
+    }
+
     pub fn paint(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool) -> Result<(), Error> {
         self.with_parts(|board, parts| parts.paint(board, view, logical, radio_on))
     }

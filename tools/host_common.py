@@ -313,7 +313,8 @@ def export_preview(binary: Path, name: str, screen: str, telemetry: str = "unkno
                    clock: str | None = None, stats: str | None = None,
                    other_firmware: str | None = None, update: str | None = None,
                    app_package: str | None = None, date: str | None = None,
-                   installer_setup: str | None = None) -> tuple[Path, Path]:
+                   installer_setup: str | None = None,
+                   library: str | None = None) -> tuple[Path, Path]:
     destination = directory or ROOT / "artifacts"
     destination.mkdir(parents=True, exist_ok=True)
     command = [str(binary), "--screen", screen, "--telemetry", telemetry]
@@ -336,6 +337,8 @@ def export_preview(binary: Path, name: str, screen: str, telemetry: str = "unkno
         command.extend(["--installer-setup", installer_setup])
     if actions is not None:
         command.extend(["--actions", actions])
+    if library is not None:
+        command.extend(["--library-fixture", library])
     if other_firmware is not None:
         command.extend(["--other-firmware", other_firmware])
     result = subprocess.run(command, check=True, capture_output=True)

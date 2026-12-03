@@ -15,6 +15,7 @@
 #include "../../native_io/native/sd_card_paths.h"
 #include <sys/stat.h>
 #include <driver/gpio.h>
+#include <driver/usb_serial_jtag.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #if !FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4 || !EINK_DISPLAY_SINGLE_BUFFER_MODE
@@ -36,7 +37,7 @@ int32_t nb_select_x3(void *display) {
 }
 void nb_release_sd(void) { BoardConfig::releaseSdRail(); }
 // Same pinned SdLibrary::mount setup, then best-effort Update folder creation.
-int32_t nb_mount_sd(void) {
+static int32_t mount_sd(bool prepare) {
     const auto& board = BoardConfig::ACTIVE;
     if (board.board != BoardConfig::Board::XteinkX3 &&
         board.board != BoardConfig::Board::XteinkX3Uc8279) return NB_MODE;
@@ -48,11 +49,16 @@ int32_t nb_mount_sd(void) {
     if (!newt::firmware::prepareSharedSdBus(SPI, pins, board)) return NB_IO;
     const uint32_t hz = board.sd.spiHz != 0 ? board.sd.spiHz : 40000000u;
     const bool mounted = SD.begin(board.sd.cs, SPI, hz, newt::firmware::kSdMountPoint, 3, false);
+    if (!prepare) return mounted ? NB_OK : NB_IO;
     return newt::firmware::prepareSdFolders(mounted,
         newt::firmware::kSdMountPoint, newt::firmware::kSdUpdateDirectory,
         [](const char* path) { return ::mkdir(path, 0700); })
         ? NB_OK : NB_IO;
 }
+int32_t nb_mount_sd(void) { return mount_sd(true); }
+int32_t nb_mount_add_books_sd(void) { return mount_sd(false); }
+void nb_unmount_add_books_sd(void) { SD.end(); }
+extern "C" bool newt_add_usb_power() { return usb_serial_jtag_is_connected(); }
 int32_t nb_frame(void *display, struct nb_frame *out) {
     if (!out) return NB_NULL;
     *out = {}; // Failed calls never publish a stale pointer.

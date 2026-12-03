@@ -78,7 +78,7 @@ void newt_wifi_radio_draw(uint8_t *fresh) {
     for (int i = 0; i < 32; i++) fresh[i] = (uint8_t)(0x5a + 7 * i + drawn);
     drawn++;
 }
-uint32_t newt_wifi_random_word(void) { return 0x9e3779b9u * ++drawn; }
+uint32_t newt_wifi_random_word(void) { return getenv("NEWT_PREVIEW_ADD_BOOKS") ? 0 : 0x9e3779b9u * ++drawn; }
 
 /* Invented digest (FNV-style fold), not SHA-256: only the entropy mixer and
  * the sealed record's nonce read it, and both stay inside this host run. */

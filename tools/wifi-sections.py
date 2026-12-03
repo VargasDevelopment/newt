@@ -50,7 +50,7 @@ WIFI_FILES = (
     "*libmbedcrypto.a:esp_bignum.c.obj", "*libmbedcrypto.a:platform.c.obj",
     # Update mode's GitHub check (docs/UPDATES.md, "Updates over Wi-Fi"): HTTP, TLS, the
     # certificate bundle and the DS peripheral code esp-tls links.
-    "*libesp_http_client.a", "*libesp-tls.a", "*libmbedtls.a", "*libmbedtls_2.a",
+    "*libesp_http_client.a", "*libesp_http_server.a", "*libesp-tls.a", "*libmbedtls.a", "*libmbedtls_2.a",
     "*libmbedcrypto.a:esp_ds_common.c.obj",
 )
 # .bss inputs only Wi-Fi uses, in a file other code shares: the DS and HMAC

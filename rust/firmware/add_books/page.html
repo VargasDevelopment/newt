@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="newt-session" content="(set by Newt per session)">
+<title>Send books to your Newt</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+<div class="mark">newt<i></i></div>
+<h1>Send books to your Newt.</h1>
+<p class="soft">EPUB books only.</p>
+<div id="drop">
+  <label class="pick" for="f">Choose books</label><input id="f" type="file" accept=".epub,application/epub+zip" multiple>
+  <p class="soft">Or drop them here.</p>
+</div>
+<p id="note" role="status"></p>
+<ol id="list"></ol>
+<button id="send" hidden>Send</button>
+<footer class="soft">This page comes from your Newt, not the internet.</footer>
+</main>
+<script src="/books.js"></script>
+</body>
+</html>

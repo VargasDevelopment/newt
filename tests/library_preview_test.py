@@ -127,7 +127,14 @@ def main():
     assert fields["screen"] == LIBRARY and fields["library_count"] == "2" and fields["library_selected"] == "0"
     focused, fields = preview(actions="next")
     assert fields["library_selected"] == "1" and focused != initial
-    assert preview(actions="previous")[0] == initial
+    tile, tile_fields = preview(actions="previous")
+    assert tile != initial and tile_fields["library_selected"] == "0"
+    assert tile_fields["library_count"] == "2"
+    assert preview(actions="previous,previous")[0] == tile
+    assert preview(actions="previous,next")[0] == initial
+    add_books, add_fields = preview(actions="previous,activate")
+    assert add_fields["screen"] == LIBRARY and add_books != tile
+    assert preview(actions="previous,activate,back")[0] == tile
     assert preview(actions="next,next")[0] == focused
     assert preview(actions="next,previous")[0] == initial
     assert preview(screen="home", actions="activate")[0] == initial
@@ -172,7 +179,7 @@ def main():
     for fixture, count in (("four", 4), ("sparse", 5)):
         focused, fields = preview(fixture=fixture, actions=",".join(["next"] * (count + 3)))
         assert int(fields["library_selected"]) == count - 1
-        assert preview(fixture=fixture, actions=",".join(["next"] * count + ["previous"] * count))[0] \
+        assert preview(fixture=fixture, actions=",".join(["next"] * count + ["previous"] * (count - 1)))[0] \
             == preview(fixture=fixture)[0]
     assert preview(fixture="shelf")[1]["library_count"] == "61"
     loading, fields = preview(fixture="loading")

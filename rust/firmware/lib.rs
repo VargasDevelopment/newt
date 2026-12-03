@@ -95,6 +95,8 @@ pub mod update_network_clock;
 pub mod update_https;
 #[cfg(feature = "wifi-update")]
 pub mod update_online_runtime;
+#[cfg(feature = "wifi-update")]
+mod add_books;
 pub mod app_startup;
 pub mod start_failure;
 pub mod wifi_memory;

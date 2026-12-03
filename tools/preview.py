@@ -5,6 +5,7 @@ from pathlib import Path
 
 from host_common import ROOT, export_preview
 from rust_preview import build, cli
+from preview_driver import LIBRARIES
 
 ACTIONS = {"previous", "next", "activate", "back", "sleep", "wake"}
 
@@ -24,6 +25,7 @@ def main() -> None:
     parser.add_argument("--telemetry", choices=("unknown", "sample"), default="unknown",
                         help="sample is invented preview telemetry, never a hardware measurement")
     parser.add_argument("--actions", type=action_list)
+    parser.add_argument("--library-fixture", choices=LIBRARIES)
     parser.add_argument("--reader-orientation", choices=("portrait", "landscape-ccw", "landscape-cw"),
                         help="Quick Start's book orientation; without it Quick Start is skipped, which keeps "
                              "books upright. System screens remain portrait")
@@ -48,7 +50,8 @@ def main() -> None:
     name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
     export_preview(binary, name, args.screen, args.telemetry, args.actions, args.output,
                    args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,
-                   other_firmware=args.other_firmware, date=args.date, installer_setup=args.installer_setup)
+                   other_firmware=args.other_firmware, date=args.date, installer_setup=args.installer_setup,
+                   library=args.library_fixture)
 
 
 if __name__ == "__main__":
