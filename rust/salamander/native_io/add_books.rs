@@ -16,12 +16,14 @@ const DIRECTORY: i32 = 3;
 const FILE: i32 = 4;
 
 type Count = fn(&[u8]) -> bool;
+// SAFETY: these declarations match the synchronous native FatFs adapter ABI.
 unsafe extern "C" {
     fn newt_add_watch_disk(enabled: bool);
     fn newt_add_space(free_clusters: *mut u32, cluster_bytes: *mut u32) -> i32;
     fn newt_add_stat(path: *const c_char, bytes: *mut u64) -> i32;
     fn newt_add_list(
         path: *const c_char,
+        // SAFETY: the adapter supplies a live name and the caller's context.
         count_name: unsafe extern "C" fn(*const u8, usize, *const c_void) -> bool,
         context: *const c_void,
         count: *mut u32,
@@ -40,6 +42,7 @@ unsafe extern "C" {
 /// Only the dedicated Add books boot may arm this watch while it owns drive
 /// zero. Disarm after it closes all files and unmounts that drive.
 pub unsafe fn watch_disk(enabled: bool) {
+    // SAFETY: the caller owns drive zero and observes the mount/close order above.
     unsafe { newt_add_watch_disk(enabled) };
 }
 
@@ -67,7 +70,7 @@ impl<H, V> FatCard<H, V> {
         let mut handle = ptr::null_mut();
         let mut bytes = 0;
         let mut first_cluster = 0;
-        // The raw handle crosses the boundary only on success, and is closed once.
+        // SAFETY: path is a C string and the output slots are live and aligned.
         let result = unsafe { newt_add_open(path.as_ptr(), create, &mut handle, &mut bytes, &mut first_cluster) };
         match result {
             OK => Ok(Some(Opened {
@@ -88,16 +91,20 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
     fn space(&mut self) -> Result<Space, CardError> {
         let mut free_clusters = 0;
         let mut cluster_bytes = 0;
+        // SAFETY: the card is mounted and both output slots are live and aligned.
         status(unsafe { newt_add_space(&mut free_clusters, &mut cluster_bytes) })?;
         Ok(Space { free_clusters, cluster_bytes })
     }
 
     fn list(&mut self, path: &CStr, count: Count) -> Result<Option<u32>, CardError> {
+        // SAFETY: called only from newt_add_list with a live name and Count context.
         unsafe extern "C" fn count_name(name: *const u8, length: usize, context: *const c_void) -> bool {
-            // The port supplies one live FatFs entry and calls back synchronously.
+            // SAFETY: the port supplies one live FatFs name and the Count pointer below.
             unsafe { (*context.cast::<Count>())(slice::from_raw_parts(name, length)) }
         }
         let mut total = 0;
+        // SAFETY: path is NUL-terminated, and the native callback borrows count
+        // synchronously while count and total are live.
         match unsafe { newt_add_list(path.as_ptr(), count_name, (&raw const count).cast(), &mut total) } {
             OK => Ok(Some(total)),
             MISSING => Ok(None),
@@ -107,6 +114,7 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
 
     fn stat(&mut self, path: &CStr) -> Result<Entry, CardError> {
         let mut bytes = 0;
+        // SAFETY: path is NUL-terminated and bytes is a live, aligned output.
         match unsafe { newt_add_stat(path.as_ptr(), &mut bytes) } {
             MISSING => Ok(Entry::Missing),
             DIRECTORY => Ok(Entry::Directory),
@@ -116,10 +124,12 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
     }
 
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError> {
+        // SAFETY: the mounted adapter borrows the NUL-terminated path for this call.
         status(unsafe { newt_add_mkdir(path.as_ptr()) })
     }
 
     fn rename_new(&mut self, from: &CStr, to: &CStr) -> Result<(), CardError> {
+        // SAFETY: both paths are live C strings on the mounted volume.
         status(unsafe { newt_add_rename(from.as_ptr(), to.as_ptr()) })
     }
 
@@ -133,21 +143,25 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
 
     fn read(&mut self, file: &mut File, out: &mut [u8]) -> Result<usize, CardError> {
         let length = u32::try_from(out.len()).map_err(|_| CardError)?;
+        // SAFETY: file owns a live native handle and the buffer is writable for length.
         usize::try_from(unsafe { newt_add_read(file.0.as_ptr(), out.as_mut_ptr(), length) })
             .map_err(|_| CardError)
     }
 
     fn write(&mut self, file: &mut File, bytes: &[u8]) -> Result<usize, CardError> {
         let length = u32::try_from(bytes.len()).map_err(|_| CardError)?;
+        // SAFETY: file owns a live handle and length covers the readable input slice.
         usize::try_from(unsafe { newt_add_write(file.0.as_ptr(), bytes.as_ptr(), length) })
             .map_err(|_| CardError)
     }
 
     fn sync(&mut self, file: &mut File) -> Result<(), CardError> {
+        // SAFETY: file owns a live handle and the mutable borrow excludes concurrent use.
         status(unsafe { newt_add_sync(file.0.as_ptr()) })
     }
 
     fn close(&mut self, file: File) -> Result<(), CardError> {
+        // SAFETY: consuming file passes its unique live handle back for release once.
         status(unsafe { newt_add_close(file.0.as_ptr()) })
     }
 
@@ -172,6 +186,8 @@ impl newt_core::zip_window::source::BookSource for Source<'_> {
         // short count within the file's known extent is a card fault.
         let want = out.len().min((self.size - at) as usize);
         let handle = self.handle.0.as_ptr();
+        // SAFETY: the source borrows a live file exclusively during the check, and
+        // want is bounded by the writable output slice.
         let count = unsafe {
             if newt_add_seek(handle, at as u32) == OK {
                 newt_add_read(handle, out.as_mut_ptr(), want as u32)
@@ -193,6 +209,7 @@ impl<H, V> FatCard<H, V> {
         let mut source = Source { handle: &file, size, fault: false, cancelled };
         let result = check(&mut source);
         let fault = source.fault;
+        // SAFETY: the source borrow has ended and file still owns the handle.
         status(unsafe { newt_add_close(file.0.as_ptr()) })?;
         if fault { Err(CardError) } else { Ok(result) }
     }

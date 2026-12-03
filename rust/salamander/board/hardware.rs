@@ -122,6 +122,7 @@ impl HardwareReader<'_> {
 
     /// A connected USB data host is evidence of external power on X3.
     pub fn usb_power_present(&mut self) -> bool {
+        // SAFETY: the acquired board capability permits this read-only SDK call.
         unsafe { newt_add_usb_power() }
     }
 

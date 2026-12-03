@@ -70,6 +70,8 @@ fn session_token() -> [u8; TOKEN_BYTES] {
 struct Hash(MbedHasher);
 impl Sha256 for Hash {
     fn start() -> Result<Self, CardError> {
+        // SAFETY: the boot has initialized the pinned SDK (or host fake), and
+        // the yield hook only delays the task.
         let mut hash = unsafe { MbedHasher::new(Some(|| crate::app_power::delay_ms(1))) };
         if hash.begin() { Ok(Self(hash)) } else { Err(CardError) }
     }
@@ -85,6 +87,7 @@ impl Sha256 for Hash {
 fn read_only(_path: &CStr, _size: u32) -> Result<bool, CardError> { Ok(false) }
 
 pub(crate) fn check_card() -> bool {
+    // SAFETY: both callers hold the mounted drive on the owning UI task.
     let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
     add_books::check_card(&mut card).is_ok()
 }
@@ -187,6 +190,7 @@ impl Session {
         // receive consumes HTTP bytes, then admission borrows the screen RAM.
         let panel = RefCell::new(panel);
         let result = {
+            // SAFETY: this session owns the mounted drive and serves one request at a time.
             let mut card = unsafe { FatCard::<Hash, _>::new(|path: &CStr, _| {
                 let mut panel = panel.borrow_mut();
                 let started = panel.now();
@@ -232,6 +236,7 @@ impl Session {
                 _ => return reply_outcome(request, Outcome::Interrupted),
             }
         }
+        // SAFETY: preflight runs on the UI task that owns the mounted card.
         let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
         attempt.result = self.visit.preflight(&mut card, &attempt.name[..length], size, READING_RESERVE);
         self.attempts[self.count] = attempt;
@@ -389,6 +394,7 @@ impl Panel<'_, '_, '_, '_> {
             return Ok(false);
         };
         let mut storage = Storage::new(bank);
+        // SAFETY: admission only borrows the mounted drive for the current request.
         let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
         let cadence = newt_core::reader_scheduler::YieldCadence::new();
         let yield_now = || { cadence.service(clock.millis(), || crate::app_power::delay_ms(1), || clock.millis()); };
@@ -405,9 +411,11 @@ impl Panel<'_, '_, '_, '_> {
 pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>) -> ! {
     let mut idle = false;
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
+    // SAFETY: this Add books boot has mounted and owns drive zero on success.
     if mounted { unsafe { watch_disk(true) }; }
     let healthy = mounted && check_card();
     let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader()).unwrap_or(false);
+    // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
     let session = if powered { unsafe { Network::open() } } else { None };
     if let Some((mut network, join)) = session {
         let mut session = Session::new();
@@ -426,6 +434,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         }
         drop(network);
         panel.ui.bus.board.unmount_add_books_card();
+        // SAFETY: requests have closed their files and drive zero is unmounted.
         unsafe { watch_disk(false) };
         Wipe.wipe(&mut panel.join.password);
         Wipe.wipe(&mut panel.join.qr);
@@ -436,6 +445,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     } else {
         if mounted {
             ui.bus.board.unmount_add_books_card();
+            // SAFETY: checks have finished and drive zero is unmounted.
             unsafe { watch_disk(false) };
         }
         if !powered {

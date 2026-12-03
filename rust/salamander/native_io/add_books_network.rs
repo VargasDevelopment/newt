@@ -13,6 +13,8 @@ pub struct Join {
 pub struct Network(NonNull<c_void>);
 pub struct Request<'a>(NonNull<c_void>, PhantomData<&'a mut Network>);
 
+// SAFETY: these declarations match the native server and host preview ABI,
+// including the C layout of Join and the opaque handles.
 unsafe extern "C" {
     fn newt_add_net_open(join: *mut Join) -> *mut c_void;
     fn newt_add_net_close(network: *mut c_void);
@@ -27,27 +29,38 @@ unsafe extern "C" {
     fn newt_wifi_random_word() -> u32;
 }
 
-pub fn random() -> u32 { unsafe { newt_wifi_random_word() } }
+pub fn random() -> u32 {
+    // SAFETY: the platform RNG takes no pointers and requires no caller-owned state.
+    unsafe { newt_wifi_random_word() }
+}
 
 impl Network {
     /// # Safety
     /// Called on the dedicated Wi-Fi boot, after the deferred SDK constructors.
     pub unsafe fn open() -> Option<(Self, Join)> {
         let mut join = Join { ssid: [0; 10], password: [0; 11], qr: [0; QR_BYTES] };
+        // SAFETY: this boot owns the SDK, and join is a live, writable C-layout output.
         let network = NonNull::new(unsafe { newt_add_net_open(&mut join) })?;
         Some((Self(network), join))
     }
 
     pub fn next(&mut self) -> Option<Request<'_>> {
+        // SAFETY: this is the live server handle. The request borrows it exclusively.
         NonNull::new(unsafe { newt_add_net_next(self.0.as_ptr()) })
             .map(|request| Request(request, PhantomData))
     }
 }
 impl Drop for Network {
-    fn drop(&mut self) { unsafe { newt_add_net_close(self.0.as_ptr()) }; }
+    fn drop(&mut self) {
+        // SAFETY: the handle is owned here, with no outstanding request borrow.
+        unsafe { newt_add_net_close(self.0.as_ptr()) };
+    }
 }
 impl Drop for Request<'_> {
-    fn drop(&mut self) { unsafe { newt_add_net_complete(self.0.as_ptr()) }; }
+    fn drop(&mut self) {
+        // SAFETY: the server still owns this request and cannot advance it while borrowed.
+        unsafe { newt_add_net_complete(self.0.as_ptr()) };
+    }
 }
 
 pub enum Received {
@@ -58,12 +71,22 @@ pub enum Received {
 
 impl Request<'_> {
     pub fn path(&self) -> &[u8] {
+        // SAFETY: the URI is NUL-terminated in the live request and stays valid
+        // until the request is completed.
         unsafe { CStr::from_ptr(newt_add_net_uri(self.0.as_ptr())).to_bytes() }
     }
-    pub fn post(&self) -> bool { unsafe { newt_add_net_post(self.0.as_ptr()) } }
-    pub fn size(&self) -> usize { unsafe { newt_add_net_size(self.0.as_ptr()) } }
+    pub fn post(&self) -> bool {
+        // SAFETY: the server cannot replace this request while it is borrowed.
+        unsafe { newt_add_net_post(self.0.as_ptr()) }
+    }
+    pub fn size(&self) -> usize {
+        // SAFETY: the server cannot replace this request while it is borrowed.
+        unsafe { newt_add_net_size(self.0.as_ptr()) }
+    }
 
     pub fn header(&self, name: &CStr, buffer: &mut [u8]) -> bool {
+        // SAFETY: the request is live, the name is NUL-terminated, and the output
+        // is writable for the supplied length. The native call retains no pointers.
         unsafe { newt_add_net_header(self.0.as_ptr(), name.as_ptr(), buffer.as_mut_ptr(), buffer.len()) }
     }
 
@@ -73,6 +96,7 @@ impl Request<'_> {
     }
 
     pub fn receive(&self, out: &mut [u8]) -> Received {
+        // SAFETY: the request is live and the native read is bounded by the output length.
         match unsafe { newt_add_net_read(self.0.as_ptr(), out.as_mut_ptr(), out.len()) } {
             -2 => Received::Timeout,
             n if n > 0 => Received::Bytes(n as usize),
@@ -81,10 +105,14 @@ impl Request<'_> {
     }
 
     pub fn reply(&self, status: &CStr, mime: &CStr, body: &[u8]) {
+        // SAFETY: the native reply reads both C strings and the sized body synchronously
+        // while the request is live.
         unsafe { newt_add_net_reply(self.0.as_ptr(), status.as_ptr(), mime.as_ptr(), body.as_ptr(), body.len(), false) };
     }
 
     pub fn asset(&self, mime: &CStr, body: &[u8], gzip: bool) {
+        // SAFETY: the request and sized body are live for the synchronous send, and
+        // both header strings are NUL-terminated.
         unsafe { newt_add_net_reply(self.0.as_ptr(), c"200 OK".as_ptr(), mime.as_ptr(), body.as_ptr(), body.len(), gzip) };
     }
 

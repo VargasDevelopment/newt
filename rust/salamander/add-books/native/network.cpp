@@ -50,7 +50,7 @@ bool open(Network &net, Join &join) {
     if (!net.loop || esp_netif_init() != ESP_OK) return false;
     net.ap = esp_netif_create_default_wifi_ap();
     if (!net.ap) return false;
-    // The default ESP32 SoftAP address is 192.168.4.1. Confirm before serving it.
+    // Require the SDK SoftAP default used by the HTTP Host and Origin checks.
     esp_netif_ip_info_t address{};
     if (esp_netif_get_ip_info(net.ap, &address) != ESP_OK ||
         address.ip.addr != ESP_IP4TOADDR(192, 168, 4, 1)) return false;
