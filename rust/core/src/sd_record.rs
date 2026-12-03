@@ -16,22 +16,22 @@ pub fn seal(
     size: usize,
     generation: u32,
 ) -> bool {
-    seal_with_tail(record, tag, name, size, generation, &[])
+    seal_with_model(record, tag, name, size, generation, 0)
 }
 
-pub fn seal_with_tail(
+pub fn seal_with_model(
     record: &mut [u8; RECORD_BYTES],
     tag: &[u8; 4],
     name: &[u8],
     size: usize,
     generation: u32,
-    tail: &[u8],
+    model: u32,
 ) -> bool {
     let length = name
         .iter()
         .position(|&byte| byte == 0)
         .unwrap_or(name.len());
-    if length == 0 || length > 7 || size > PAYLOAD_BYTES || tail.len() > PAYLOAD_BYTES - size {
+    if length == 0 || length > 7 || size > PAYLOAD_BYTES || (model != 0 && size > PAYLOAD_BYTES - 4) {
         return false;
     }
     record[..HEADER_BYTES].fill(0);
@@ -40,7 +40,7 @@ pub fn seal_with_tail(
     record[4..4 + length].copy_from_slice(&name[..length]);
     put32(record, 12, size as u32);
     put32(record, 16, generation);
-    record[HEADER_BYTES + size..][..tail.len()].copy_from_slice(tail);
+    if model != 0 { put32(record, HEADER_BYTES + size, model); }
     let checksum = crc32c(&record[..RECORD_BYTES - 4]);
     put32(record, RECORD_BYTES - 4, checksum);
     true

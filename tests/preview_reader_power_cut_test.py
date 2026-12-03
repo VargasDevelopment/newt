@@ -59,7 +59,7 @@ PRODUCER_FORGETS_REFUSAL = (
 FIRST_SAVE_WRITES_METADATA = (
     'reader_book_run.rs',
     'let publish_metadata = !idle;',
-    'let publish_metadata = !idle || accepted_open_owed;',
+    'let publish_metadata = true;',
 )
 
 # After Home paints, optional metadata made a queued press wait for every write.

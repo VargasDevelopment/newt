@@ -35,6 +35,7 @@ hits Pages. A compiled control opens at character zero during the rebuild.
 from pathlib import Path
 import hashlib
 import re
+import struct
 import sys
 import tempfile
 import zlib
@@ -46,7 +47,8 @@ import page_turn_fixtures  # noqa: E402
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
-from preview_driver import BACK, CONFIRM, LEFT, RIGHT, WAIT_MINUTE  # noqa: E402
+from preview_driver import BACK, CONFIRM, LEFT, POWER, RIGHT, WAIT_MINUTE  # noqa: E402
+from preview_reader_wake_support import durable_slot, write_slot  # noqa: E402
 
 ACTION = re.compile(r'^Reader action: schema=\d+ total=\d+ residual=\d+ flags=\d+ '
                     r'actions=(\d+) route=(\d+) miss=(\d+)$')
@@ -242,6 +244,10 @@ def journey(binary, directory):
     assert {name: rebuilt.get(name) for name in upgraded} == upgraded, 'v0.8.0 Pages files changed'
     assert set(rebuilt) == set(upgraded) | set(V080_NAMES), f'unexpected Pages files: {sorted(rebuilt)}'
 
+    # Reading a saved place does not replace Home's wake destination.
+    # Sleep in the reader to prepare the next launch's cached wake.
+    preview_driver.fresh(directory)
+    rust_preview.run(binary, directory, (BACK, POWER))
     bar_off, character, saved_choice = card.launch('bar off', BAR_OFF)
     assert saved_choice and bar_off != page and character == saved, 'the slim bar did not turn off in place'
     shown, character, saved_choice = card.launch('refresh', NEXT_REFRESH)
@@ -353,7 +359,7 @@ def v081_upgrade(binary, directory):
     assert (diag['restored'], diag['reader_open'], diag['actual_spine']) == ('1', '1', '0')
     if int(diag['actual_character']) != V081_CHARACTER:
         return f"rebuild lost reading position: character {diag['actual_character']}"
-    assert hashlib.sha256(frames[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
+    approximate = frames[-1]
     trace = (directory / 'card-trace.txt').read_text()
     assert any(row.startswith('read ') and row.endswith(receipt.name) for row in trace.splitlines())
     rebuilt = {path: path.read_bytes() for path in pages.glob('*.fibp')}
@@ -364,7 +370,25 @@ def v081_upgrade(binary, directory):
     (directory / 'retained.bin').unlink(missing_ok=True)
     shown, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
     assert events(log) == [HIT], 'second cold boot rebuilt Pages again'
-    assert hashlib.sha256(shown[-1]).hexdigest() == V081_READING_FRAME, 'cached boot landed on another page'
+    assert shown[-1] == approximate, 'cached boot landed on another page'
+    # The prior reviewed frame still pins the exact page. The legacy
+    # encoding adds the notice in the existing band.
+    raw, at = durable_slot(progress, b'NWTR')
+    struct.pack_into('<I', raw, at + 72, 2)
+    write_slot(progress, raw, at)
+    preview_driver.fresh(directory)
+    (directory / 'retained.bin').unlink(missing_ok=True)
+    exact, _ = rust_preview.run(binary, directory, (), boot_kind='power-on')
+    assert hashlib.sha256(exact[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
+    magic, dimensions, _ = approximate.split(b'\n', 2)
+    width, height = map(int, dimensions.split())
+    header = len(magic) + len(dimensions) + 2
+    stride = width // 8
+    band = slice(header + stride * (height - 112), header + stride * (height - 48))
+    assert approximate[band] != exact[-1][band], 'legacy place opened without a notice'
+    assert approximate[:band.start] == exact[-1][:band.start]
+    assert approximate[band.stop:] == exact[-1][band.stop:]
+    progress.write_bytes(records[progress])
     assert rebuilt == {path: path.read_bytes() for path in pages.glob('*.fibp')}
 
     preview_driver.fresh(directory)

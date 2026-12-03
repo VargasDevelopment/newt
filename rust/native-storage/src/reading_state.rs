@@ -36,7 +36,7 @@ mod namespace;
 use namespace::{numbered_namespace, reading_state_namespace, stats_namespace};
 use newt_core::reading_stats_store::StatsBackend;
 use newt_core::sd_record::{
-    FILE_BYTES, HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, SECTOR_BYTES, header, intact, seal, seal_with_tail,
+    FILE_BYTES, HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, SECTOR_BYTES, header, intact, seal, seal_with_model,
 };
 use newt_core::stats_service_backend::NamespaceBackend;
 
@@ -399,13 +399,12 @@ impl Record {
         };
         record[HEADER_BYTES..HEADER_BYTES + bytes.len()].copy_from_slice(bytes);
         self.known[index] = UNKNOWN; // until the copy is written and synced
-        let model = newt_core::progress::COUNTING_MODEL.to_le_bytes();
-        let tail: &[u8] = if !self.stats && index != 0 && bytes.len() == newt_core::progress::BYTES {
-            &model
+        let model = if !self.stats && index != 0 && bytes.len() == newt_core::progress::BYTES {
+            newt_core::progress::COUNTING_MODEL
         } else {
-            &[]
+            0
         };
-        if !seal_with_tail(&mut record, b"NRSK", key.as_bytes(), bytes.len(), generation, tail) || !self.put(io, copy_offset(index, target), &record)
+        if !seal_with_model(&mut record, b"NRSK", key.as_bytes(), bytes.len(), generation, model) || !self.put(io, copy_offset(index, target), &record)
             || io.call(|n| n.sync(fd)).is_err()
         {
             return false;

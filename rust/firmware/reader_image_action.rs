@@ -403,7 +403,7 @@ impl Runtime {
             || self.checkpoint.acknowledged_for(&before_digest).is_none()
             || self.checkpoint.page_unconfirmed()
             || self.saves.page_unconfirmed();
-        if progress_owed {
+        if progress_owed && !self.keeps_saved_place() {
             match self.operate_image(home, ui, logical, events, None,
                 Some(BookStep::Save), false, None, None) {
                 Ok(saved) => {

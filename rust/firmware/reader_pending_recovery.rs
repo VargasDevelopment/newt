@@ -70,7 +70,8 @@ impl PendingRecovery {
                 let saved = checkpoint.acknowledged_for(digest).unwrap_or(candidate);
                 (saved, saved.sequence)
             } else {
-                (candidate, checkpoint.attempted_sequence_for(&candidate))
+                let progress = Progress { counting_model: newt_core::progress::COUNTING_MODEL, ..candidate };
+                (progress, checkpoint.attempted_sequence_for(&candidate))
             };
             *pending = Some(Self {
                 progress,

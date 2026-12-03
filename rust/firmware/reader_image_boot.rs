@@ -184,8 +184,14 @@ impl Runtime {
             } else if report.durable_progress {
                 Some(DurableCheckpoint::PageStart)
             } else { None };
+            let mut progress = self.saved;
+            if report.restored && !report.checkpoint_saved && !durable && retained.is_some() {
+                // This is a live page from the interrupted session, not an
+                // unbound saved SD place. Cold boots never take this branch.
+                progress.counting_model = newt_core::progress::COUNTING_MODEL;
+            }
             self.recovery = Some(crate::reader_book::PendingRecovery {
-                progress: self.saved,
+                progress,
                 attempted_sequence: restored_attempted,
                 settings: self.settings,
                 policy: boot_restore_policy(durable_checkpoint,

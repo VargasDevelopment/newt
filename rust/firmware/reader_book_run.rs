@@ -9,6 +9,7 @@ pub(crate) enum Route {
     WholeLoop,
 }
 
+#[inline(never)]
 pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::Native>(
     io: &'io UiIo, card: &mut P, request: &BookRequest<'_>,
     reader: &mut PhasedReader<'m, 'p>, owner: &mut ExternalOwner, ui: &mut ReaderUiState,
