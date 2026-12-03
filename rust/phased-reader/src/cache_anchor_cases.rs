@@ -417,8 +417,8 @@ fn negative_control_removing_anchor_replay_leaves_cached_chapter_generic() {
         &mut source, 64, &miss, &mut reader,
         // Control: replay call removed; staged navigation receives no anchors.
         |_, _| {},
-        |reader, source, page, pages, chars, _| {
-            prepare_cached(reader, source, page, req.spine, pages, chars)
+        |reader, source, page, pages, chars, end, _| {
+            prepare_cached(reader, source, page, req.spine, pages, chars, end)
         },
     ).unwrap();
     assert_eq!(status, Status::Ok);

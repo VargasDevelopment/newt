@@ -82,6 +82,7 @@ pub struct BookRequest<'a> {
     pub identity: u64,
     pub saved: Progress,
     pub policy: RestorePolicy,
+    pub session_checkpoint: bool,
     pub info: &'a DeviceInfo<'a>,
     pub cancel: &'a dyn Authority,
     pub now: fn() -> u32,
@@ -546,7 +547,8 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         }
         if owner.saved_place_fallback.is_some() {
             resources.recovery = None;
-            return (accepted_save, None);
+            self.checkpoint.keep_loaded_place(digest);
+            return (false, None);
         }
         let mut saved_at = None;
         if accepted_save && source_verified {

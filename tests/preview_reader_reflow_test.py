@@ -293,7 +293,7 @@ def exit_sleep_and_failed_save(binary):
 
 def mid_reflow_power_cut(binary, reference=None):
     """Power cut mid-reflow restores to the page containing the anchor without drift,
-    and the first ordinary save afterwards writes the rendered page's real char_start."""
+    and idle preserves the saved anchor until the reader turns a page."""
     ref_binary = reference or binary
     _, start_diag, _ = play_sd(ref_binary, TO_MID_PAGE)
     start_char = int(start_diag['actual_character'])
@@ -318,6 +318,13 @@ def mid_reflow_power_cut(binary, reference=None):
                  conf={'store.refuse': 'card-read:/newt-sd/Newt/Books/', 'store.refuse.after': str(len(seq))})
         mid_nb, mid_nwbr = durable_slots(directory)
 
+        if mid_nb is None or mid_nwbr is None:
+            return f'missing durable slots mid-reflow ({mid_nb}, {mid_nwbr})'
+        if mid_nb['character'] != start_char:
+            return f'mid-reflow nb*.nrs did not hold anchor {start_char} (got {mid_nb})'
+        if mid_nwbr['checkpoint'] != mid_nb['crc'] or (mid_nwbr['settings'] & 8) == 0:
+            return f'mid-reflow NWBR did not point to anchored checkpoint ({mid_nb} vs {mid_nwbr})'
+
         # Simulate power cut: lose RAM, retained RTC and resume picture; clear read fault.
         (directory / 'retained.bin').unlink(missing_ok=True)
         (directory / 'card/Newt/Cache/resume.pic').unlink(missing_ok=True)
@@ -328,24 +335,22 @@ def mid_reflow_power_cut(binary, reference=None):
             return f'cold boot after mid-reflow cut failed to reopen ({boot_diag}, orient={boot_orient})'
         if int(boot_diag['actual_character']) != ref_char or boot_frame != ref_frame:
             return f'cold boot after mid-reflow cut drifted ({boot_diag["actual_character"]} vs expected {ref_char})'
-        if mid_nb is None or mid_nwbr is None:
-            return f'missing durable slots mid-reflow ({mid_nb}, {mid_nwbr})'
-        if mid_nb['character'] != start_char:
-            return f'mid-reflow nb*.nrs did not hold anchor {start_char} (got {mid_nb})'
-        if mid_nwbr['checkpoint'] != mid_nb['crc'] or (mid_nwbr['settings'] & 8) == 0:
-            return f'mid-reflow NWBR did not point to anchored checkpoint ({mid_nb} vs {mid_nwbr})'
-
-        # First ordinary save afterwards (30s idle via WAIT_MINUTE) writes real char_start and clears bit 3.
+        # Idle cannot replace the restored place with the shown page start.
         save_frame, save_diag, _ = run_step(binary, directory, (WAIT_MINUTE,), boot='power-on')
         if int(save_diag['actual_character']) != ref_char or save_frame != ref_frame:
             return 'ordinary save after mid-reflow recovery changed the displayed page'
         after_nb, after_nwbr = durable_slots(directory)
         if after_nb is None or after_nwbr is None:
             return f'missing durable slots after ordinary save ({after_nb}, {after_nwbr})'
-        if after_nb['character'] != ref_char:
-            return f'first ordinary save did not write real char_start {ref_char} (got {after_nb})'
-        if after_nwbr['checkpoint'] != after_nb['crc'] or (after_nwbr['settings'] & 8) != 0:
-            return f'first ordinary save did not clear NWBR anchor bit ({after_nb} vs {after_nwbr})'
+        if (after_nb, after_nwbr) != (mid_nb, mid_nwbr):
+            return f'idle rewrote the reflow checkpoint ({after_nb}, {after_nwbr})'
+        _, moved, _ = run_step(binary, directory, (RIGHT, WAIT_MINUTE), boot='power-on')
+        moved_char = int(moved['actual_character'])
+        moved_nb, moved_nwbr = durable_slots(directory)
+        if moved_char == ref_char or moved_nb['character'] != moved_char:
+            return f'page turn did not save the shown start ({moved_char}, {moved_nb})'
+        if moved_nwbr['checkpoint'] != moved_nb['crc'] or moved_nwbr['settings'] & 8:
+            return f'page turn did not clear the reflow anchor ({moved_nb}, {moved_nwbr})'
 
 
 def sample_book_roundtrip_and_turn(binary):
@@ -427,7 +432,7 @@ CASES = [
     (exit_sleep_and_failed_save, []),
     (mid_reflow_power_cut, [
         (NO_REFLOW_NWBR, 'mid-reflow NWBR did not point to anchored checkpoint'),
-        (NO_ANCHOR, 'cold boot after mid-reflow cut drifted'),
+        (NO_ANCHOR, 'mid-reflow nb*.nrs did not hold anchor'),
     ]),
     (sample_book_roundtrip_and_turn, [
         (NO_ANCHOR, 'sample orientation round-trip drifted'),

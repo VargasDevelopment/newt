@@ -9,6 +9,7 @@ pub(crate) enum Route {
     WholeLoop,
 }
 
+#[inline(never)]
 pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::Native>(
     io: &'io UiIo, card: &mut P, request: &BookRequest<'_>,
     reader: &mut PhasedReader<'m, 'p>, owner: &mut ExternalOwner, ui: &mut ReaderUiState,
@@ -53,8 +54,15 @@ where
             opened_at, &mut resources.owner())
     } else { owner.state.opened() || owner.state.has_progress() };
     let mut result = if opened {
-        if initialize && let Some(fallback) = resources.recovery.and_then(|pending| pending.reflow_fallback) {
-            owner.saved_place_fallback = Some(fallback);
+        if initialize {
+            if let Some(fallback) = resources.recovery.and_then(|pending| pending.reflow_fallback) {
+                owner.saved_place_fallback = Some(fallback);
+            } else if !request.session_checkpoint && owner.saved_place_fallback.is_none()
+                && checkpoint.checkpoint.loaded() == newt_core::durable::Load::Loaded(())
+                && checkpoint.checkpoint.acknowledged_for(&digest) == Some(saved)
+            {
+                owner.saved_place_fallback = Some(newt_reader_ui::SavedPlaceFallback::Exact);
+            }
         }
         // The selected identity outlives revocable receipt authority.
         let opened_digest = digest;

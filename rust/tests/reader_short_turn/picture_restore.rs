@@ -18,7 +18,10 @@ pub fn check(bytes: Vec<u8>) {
     let mut digest = [0; 32];
     assert!(hash(&bytes, &mut digest));
     let book = u64::from_le_bytes(digest[..8].try_into().unwrap());
-    let at = |spine, character| Progress { book, locator: Locator { spine, character }, ..Progress::default() };
+    let at = |spine, character| Progress {
+        book, counting_model: newt_core::progress::COUNTING_MODEL,
+        locator: Locator { spine, character }, ..Progress::default()
+    };
     let settings = ViewSettings::default();
     let cold = boot_restore_policy(Some(DurableCheckpoint::PageStart), None, settings);
     board.with_reader_io(|panel, io| {
@@ -65,14 +68,14 @@ pub fn check(bytes: Vec<u8>) {
             assert_eq!((page.page, page.char_start), (0, 0), "chapter start skips its notes ({policy:?})");
         }
 
-        // A place saved before the upgrade counted no pictures, so it sits 3
-        // positions (spine 2's 3 pictures) before its text now. It reopens on
-        // the page that holds that text.
+        // The long paragraphs prevent proving legacy counts. The same
+        // picture offset is safe to restore when the record pins its model.
         let page = open(at(2, 1500), RestorePolicy::Validated).expect("a page after the pictures");
         let text = page.char_start + 40;
         assert_eq!(open(at(2, text), RestorePolicy::Validated).map(|p| p.char_start), Some(page.char_start));
-        let shown = open(at(2, text - 3), cold).expect("pre-upgrade place refused");
-        assert_eq!(shown.char_start, page.char_start, "pre-upgrade place moved off its page");
+        let legacy = Progress { counting_model: 0, ..at(2, text - 3) };
+        let shown = open(legacy, cold).expect("chapter fallback refused");
+        assert_eq!(shown.char_start, 0, "unproved pre-upgrade place opened away from the chapter start");
     }).unwrap();
     println!("PASS picture pages reopen: picture-only chapter, a chapter opening with notes, pre-upgrade places");
 }

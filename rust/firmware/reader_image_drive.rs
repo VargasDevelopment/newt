@@ -12,6 +12,7 @@ use newt_reader_ui::{PhysicalOpen, SourceOperations, ViewSettings};
 
 pub(super) struct Opening {
     pub(super) accepted_save: bool,
+    pub(super) session_checkpoint: bool,
     pub(super) at: u32,
     pub(super) indexed: newt_phased_reader::index_build::Indexed,
 }

@@ -1,0 +1,113 @@
+{
+  "lantern": {
+    "0": {
+      "length": 2261,
+      "markers": {}
+    },
+    "1": {
+      "length": 2215,
+      "markers": {}
+    }
+  },
+  "sample": {
+    "0": {
+      "length": 2261,
+      "markers": {}
+    },
+    "1": {
+      "length": 2215,
+      "markers": {}
+    }
+  },
+  "synthetic": {
+    "E1-full-buffer": {
+      "length": 3073,
+      "markers": {
+        "full-text-after": 3073,
+        "full-text-before": 0
+      }
+    },
+    "E2-stylesheet": {
+      "length": 20,
+      "markers": {
+        "depth-14-after": 2,
+        "depth-14-before": 0,
+        "depth-15-after": 4,
+        "depth-15-before": 2,
+        "depth-16-after": 12,
+        "depth-16-before": 4,
+        "depth-17-after": 20,
+        "depth-17-before": 12
+      }
+    },
+    "E2-un-styled": {
+      "length": 20,
+      "markers": {
+        "depth-14-after": 2,
+        "depth-14-before": 0,
+        "depth-15-after": 4,
+        "depth-15-before": 2,
+        "depth-16-after": 12,
+        "depth-16-before": 4,
+        "depth-17-after": 20,
+        "depth-17-before": 12
+      }
+    },
+    "empty": {
+      "length": 0,
+      "markers": {}
+    },
+    "pictures": {
+      "length": 5,
+      "markers": {
+        "blank-alt-after": 1,
+        "blank-alt-before": 1,
+        "empty-alt-after": 1,
+        "empty-alt-before": 1,
+        "empty-src-after": 4,
+        "empty-src-before": 3,
+        "entity-alt-after": 3,
+        "entity-alt-before": 2,
+        "hidden-after": 4,
+        "hidden-before": 4,
+        "long-alt-after": 2,
+        "long-alt-before": 1,
+        "no-alt-after": 1,
+        "no-alt-before": 0,
+        "no-source-after": 4,
+        "no-source-before": 4,
+        "svg-after": 5,
+        "svg-before": 4
+      }
+    },
+    "text": {
+      "length": 191,
+      "markers": {
+        "block-after": 183,
+        "block-before": 177,
+        "br-alone-after": 4,
+        "br-alone-before": 3,
+        "br-around-after": 8,
+        "br-around-before": 4,
+        "cdata-after": 177,
+        "cdata-before": 165,
+        "entities-after": 140,
+        "entities-before": 47,
+        "entity-recovery-after": 165,
+        "entity-recovery-before": 140,
+        "hidden-br-after": 11,
+        "hidden-br-before": 8,
+        "scalars-after": 47,
+        "scalars-before": 18,
+        "sheet-after": 191,
+        "sheet-before": 185,
+        "space-after": 3,
+        "space-before": 0,
+        "suppressed-after": 185,
+        "suppressed-before": 183,
+        "whitespace-entity-after": 18,
+        "whitespace-entity-before": 11
+      }
+    }
+  }
+}

@@ -59,12 +59,22 @@ impl Runtime {
     ) {
         let fallback = self.book().and_then(|book| book.owner.saved_place_fallback);
         // Reflow keeps the displayed anchor in RAM while sleep can link the SD place.
-        self.saves.set_checkpoint_saved(saved
-            || (fallback.is_some() && self.selection.saved_progress_present()));
+        self.saves.set_checkpoint_saved(saved || self.keeps_saved_place()
+            && (self.selection.saved_progress_present() || !self.selection.active()));
         // Keep the live candidate for an interrupted reopen or unconfirmed save.
         if let Some(reading) = self.reading() {
             let mut candidate = *reading.tracker.snapshot(at);
             if reflow { candidate.locator = self.reflow_anchor_for(candidate.book, candidate.locator); }
+            let fallback = if fallback == Some(newt_reader_ui::SavedPlaceFallback::Approximate) {
+                // Repagination can split the previously proved interval.
+                candidate = self.saved;
+                None
+            } else {
+                if fallback.is_some() {
+                    candidate.counting_model = newt_core::progress::COUNTING_MODEL;
+                }
+                fallback
+            };
             let attempted = self.checkpoint.attempted_sequence_for(&candidate);
             let mut pending = PendingRecovery::for_reflow(candidate, self.saved, proposed, saved, attempted);
             pending.reflow_fallback = fallback;

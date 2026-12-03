@@ -35,6 +35,7 @@ pub fn tracker_command(f: &[&str]) -> String {
         forward_pages: n(f[6]) as u32,
         qualified_sessions: n(f[7]) as u32,
         session_milliseconds: n(f[8]) as u32,
+        counting_model: 0,
     });
     let mut rows = Vec::new();
     for event in &f[9..] {

@@ -148,6 +148,7 @@ impl SleepRecord {
     pub const fn progress(&self) -> Progress {
         Progress {
             sequence: self.sequence,
+            counting_model: 0,
             session_milliseconds: 0,
             book: join_words(self.book_low, self.book_high),
             locator: Locator {
@@ -388,7 +389,12 @@ pub fn restore(
         {
             durable_progress = true;
         } else {
-            *progress = retained;
+            let model = if expected.durable_present && progress.same_checkpoint(&retained) {
+                progress.counting_model
+            } else {
+                0
+            };
+            *progress = Progress { counting_model: model, ..retained };
         }
         *settings = view;
     }

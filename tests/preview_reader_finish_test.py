@@ -213,8 +213,8 @@ def mark_finished_immediately_across_open_paths(binary):
         seed_warm_sleep(binary, ref)
         wake_undo, _ = canonical_menu_frames(binary, ref, open_keys=(), boot='deep-sleep')
 
-    # 1. Home -> Read fast-open: older acknowledgement exists in nb*.nrs AND ACCEPTED_OPEN_OWED is set
-    #    (NWBR is Home tombstone book=0). Mark as finished must explicitly settle progress + NWBR first.
+    # 1. Home -> Read fast-open: the mark changes finish state while the
+    #    loaded position and Home wake destination stay in place.
     with tempfile.TemporaryDirectory(prefix='newt-finish-home-') as td:
         d = Path(td)
         seed_warm_home(binary, d)
@@ -227,13 +227,12 @@ def mark_finished_immediately_across_open_paths(binary):
         after_nb, after_resume = progress_and_resume(d)
         if got != home_undo or not any(n.startswith('sd') for n in stats_files(d)):
             return 'Home fast-open Mark as finished did not complete in one press'
-        if after_nb is None or after_nb[0] <= before_nb[0]:
-            return f'Home fast-open with older acknowledgement skipped owed progress commit ({before_nb} -> {after_nb})'
-        if after_resume is None or after_resume[1] != after_nb[1] or after_resume[2] != after_nb[2]:
-            return f'Home fast-open did not commit reading destination NWBR ({after_nb} vs {after_resume})'
-        cold_frame, cold_screen = cold_boot_menu(binary, d)
-        if cold_screen != 4 or cold_frame != home_undo:
-            return 'cold restart after Home fast-open Mark as finished did not restore book and finished state'
+        if (after_nb, after_resume) != (before_nb, before_resume):
+            return 'Home fast-open Mark as finished rewrote the saved place'
+        preview_driver.fresh(d)
+        rust_preview.run(binary, d, (BACK, *QUEUED_MENU_OPEN))
+        if (d / 'frame.pbm').read_bytes() != home_undo:
+            return 'cold Read did not restore the finished state'
         # Toggle back to not finished right after another fast open from Home.
         preview_driver.fresh(d)
         rust_preview.run(binary, d, QUEUED_EXIT_HOME)
@@ -246,6 +245,7 @@ def mark_finished_immediately_across_open_paths(binary):
     with tempfile.TemporaryDirectory(prefix='newt-finish-books-') as td:
         d = Path(td)
         seed_warm_home(binary, d)
+        before_nb, before_resume = progress_and_resume(d)
         preview_driver.write_conf(d, {'telemetry': ''})
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (CONFIRM, CONFIRM, *QUEUED_MENU_MARK))
@@ -253,8 +253,8 @@ def mark_finished_immediately_across_open_paths(binary):
         after_nb, after_resume = progress_and_resume(d)
         if got != home_undo or not any(n.startswith('sd') for n in stats_files(d)):
             return 'Books fast-open Mark as finished did not complete in one press'
-        if after_nb is None or after_resume is None or after_resume[1] != after_nb[1] or after_resume[2] != after_nb[2]:
-            return f'Books fast-open did not commit progress + destination ({after_nb} vs {after_resume})'
+        if (after_nb, after_resume) != (before_nb, before_resume):
+            return 'Books fast-open Mark as finished rewrote the saved place'
 
     # 3. Deep-sleep wake into book (accepted_open_owed == false).
     with tempfile.TemporaryDirectory(prefix='newt-finish-wake-') as td:
@@ -322,12 +322,11 @@ def last_page_fast_open_preserves_requested_mark(binary):
         after_finished = (d / 'frame.pbm').read_bytes()
         if after_finished == before_unfinished or finish_row_strip(after_finished) == finish_row_strip(before_unfinished):
             return 'last-page fast-open Mark as finished reversed to unfinished after prerequisite save'
-        cold_frame, cold_screen = cold_boot_menu(binary, d)
-        if cold_screen != 4 or cold_frame != after_finished:
-            return 'cold restart after last-page Mark as finished did not preserve finished state'
-        # Toggle back to not finished on a fresh warm-reopen at the last page.
         preview_driver.fresh(d)
-        rust_preview.run(binary, d, QUEUED_EXIT_HOME)
+        rust_preview.run(binary, d, (BACK, *QUEUED_MENU_OPEN))
+        if (d / 'frame.pbm').read_bytes() != after_finished:
+            return 'cold Read after last-page Mark as finished did not preserve finished state'
+        # The restored place leaves the Home wake destination in force.
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (BACK, *QUEUED_MENU_MARK))
         after_unmarked = (d / 'frame.pbm').read_bytes()
@@ -363,7 +362,7 @@ def books_no_nb_commits_progress_and_destination(binary):
 
 
 def books_open_after_idle_verify_commits_selection(binary):
-    """After idle verification finishes on a Books warm open (<30s due), Mark as finished commits selection, progress, and stats."""
+    """After idle verification finishes on a Books warm open (<30s due), Mark as finished commits selection and stats while keeping the saved place."""
     with tempfile.TemporaryDirectory(prefix='newt-finish-books-idle-') as td:
         d = Path(td)
         seed_warm_home(binary, d)
@@ -375,6 +374,7 @@ def books_open_after_idle_verify_commits_selection(binary):
     with tempfile.TemporaryDirectory(prefix='newt-finish-books-idle2-') as td:
         d = Path(td)
         seed_warm_home(binary, d)
+        before_nb, before_resume = progress_and_resume(d)
         preview_driver.write_conf(d, {'telemetry': 'sample'})
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (CONFIRM, CONFIRM, *QUEUED_MENU_MARK))
@@ -382,8 +382,8 @@ def books_open_after_idle_verify_commits_selection(binary):
         after_nb, after_resume = progress_and_resume(d)
         if got != expected_undo or not any(n.startswith('sd') for n in stats_files(d)):
             return 'Books open after idle verification (<30s due) failed to commit selection and mark finished'
-        if after_nb is None or after_resume is None or after_resume[1] != after_nb[1] or after_resume[2] != after_nb[2]:
-            return 'Books open after idle verification (<30s due) did not commit progress + destination'
+        if (after_nb, after_resume) != (before_nb, before_resume):
+            return 'Books open after idle verification rewrote the saved place'
 
 
 def menu_does_not_stall_background_verification(binary):
@@ -538,6 +538,8 @@ def cancelled_and_error_notices_stay_honest(binary):
         home_clean = (d / 'frame.pbm').read_bytes()
         preview_driver.fresh(d)
         rust_preview.run(binary, d, QUEUED_EXIT_HOME)
+        for record in (d / 'card/Newt/State').glob('nb*.nrs'):
+            record.unlink()
         preview_driver.write_conf(d, {'telemetry': '', 'store.drop': 'card-sync:/newt-sd/Newt/State'})
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (BACK, *QUEUED_MENU_MARK))
@@ -601,13 +603,13 @@ CONTROLS = (
      '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
      '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),
     (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
-     '        if progress_owed {',
-     '        if self.checkpoint.acknowledged_for(&before_digest).is_none() {'),
+     '        if progress_owed && !self.keeps_saved_place() {',
+     '        if progress_owed {'),
     (last_page_fast_open_preserves_requested_mark, 'reading_stats_runtime.rs',
      '        let finish = mark == StatsMark::Finished;',
      '        let finish = ui.finish != ReaderFinishRow::Undo;'),
     (books_no_nb_commits_progress_and_destination, 'reader_image_action.rs',
-     '        if progress_owed {',
+     '        if progress_owed && !self.keeps_saved_place() {',
      '        if self.checkpoint.acknowledged_for(&before_digest).is_none() {'),
     (mark_finished_immediately_across_open_paths, 'reading_stats_runtime.rs',
      'if self.condition == StatsCondition::Unseeded && !page_unconfirmed {',
@@ -651,7 +653,18 @@ def main():
         for case, source, old, new in CONTROLS:
             key = (source, old, new)
             if key not in built:
-                built[key] = rust_preview.control([key])
+                edits = [key]
+                if case is last_page_fast_open_preserves_requested_mark:
+                    # A kept position no longer performs the prerequisite save
+                    # that used to change this row. Supply the stale row at the
+                    # mark boundary and retain the original mutation.
+                    old_line = '        let finish = mark == StatsMark::Finished;'
+                    stale = ('        ui.finish = if mark == StatsMark::Finished { ReaderFinishRow::Undo }\n'
+                             '            else { ReaderFinishRow::Mark };\n')
+                    witness = rust_preview.control([(source, old_line, stale + old_line)])
+                    assert case(witness) is None, 'a stale finish row overrode the requested mark'
+                    edits = [(source, old_line, stale + new)]
+                built[key] = rust_preview.control(edits)
             problem = case(built[key])
             if not problem:
                 raise SystemExit(f'FAIL control {source} -> {case.__name__} did not notice the mutation')

@@ -36,7 +36,7 @@ mod namespace;
 use namespace::{numbered_namespace, reading_state_namespace, stats_namespace};
 use newt_core::reading_stats_store::StatsBackend;
 use newt_core::sd_record::{
-    FILE_BYTES, HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, SECTOR_BYTES, header, intact, seal,
+    FILE_BYTES, HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, SECTOR_BYTES, header, intact, seal, seal_with_model,
 };
 use newt_core::stats_service_backend::NamespaceBackend;
 
@@ -349,7 +349,7 @@ impl Record {
         newest
     }
 
-    fn read<N: Native>(&mut self, io: &mut Io<'_, N>, key: &str, output: &mut [u8]) -> BlobRead {
+    fn read<N: Native>(&mut self, io: &mut Io<'_, N>, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
         let mut record = [0; RECORD_BYTES];
         let Some(index) = KEYS.iter().position(|&k| k == key) else {
             return BlobRead::Failed;
@@ -370,6 +370,9 @@ impl Record {
         let observed = field(&record, 12) as usize;
         if observed == output.len() && observed != 0 {
             output.copy_from_slice(&record[HEADER_BYTES..HEADER_BYTES + observed]);
+        }
+        if index != 0 && observed == newt_core::progress::BYTES && !self.stats {
+            *model = field(&record, HEADER_BYTES + newt_core::progress::BYTES);
         }
         BlobRead::Present(observed)
     }
@@ -396,13 +399,12 @@ impl Record {
         };
         record[HEADER_BYTES..HEADER_BYTES + bytes.len()].copy_from_slice(bytes);
         self.known[index] = UNKNOWN; // until the copy is written and synced
-        if !seal(
-            &mut record,
-            b"NRSK",
-            key.as_bytes(),
-            bytes.len(),
-            generation,
-        ) || !self.put(io, copy_offset(index, target), &record)
+        let model = if !self.stats && index != 0 && bytes.len() == newt_core::progress::BYTES {
+            newt_core::progress::COUNTING_MODEL
+        } else {
+            0
+        };
+        if !seal_with_model(&mut record, b"NRSK", key.as_bytes(), bytes.len(), generation, model) || !self.put(io, copy_offset(index, target), &record)
             || io.call(|n| n.sync(fd)).is_err()
         {
             return false;
@@ -813,7 +815,7 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
         let _ = legacy.with_transaction(&mut slot.device, |legacy| legacy.end());
     }
 
-    fn read_blob<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, key: &str, output: &mut [u8]) -> BlobRead {
+    fn read_blob<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
         let Some((active, device, io, facts)) = self.transaction_parts() else {
             return BlobRead::Failed;
         };
@@ -822,7 +824,7 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
                 .unwrap_or(BlobRead::Failed);
         }
         io.errno = None;
-        let result = active.read(io, key, output);
+        let result = active.read(io, key, output, model);
         if result == BlobRead::Failed {
             facts.note(io.errno);
         }
@@ -1055,7 +1057,19 @@ impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Backend for ReadingStat
         if !self.routed {
             return self.nvs.read_blob(key, output);
         }
-        self.state.read_blob(&mut self.nvs, key, output)
+        self.state.read_blob(&mut self.nvs, key, output, &mut 0)
+    }
+
+    fn read_progress(&mut self, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
+        *model = 0;
+        if !self.routed {
+            return self.nvs.read_blob(key, output);
+        }
+        self.state.read_blob(&mut self.nvs, key, output, model)
+    }
+
+    fn progress_write_model(&self) -> u32 {
+        if self.routed { newt_core::progress::COUNTING_MODEL } else { 0 }
     }
 
     fn put_bytes(&mut self, permit: DurableWrite, key: &str, bytes: &[u8]) -> usize {

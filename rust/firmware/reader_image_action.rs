@@ -155,8 +155,19 @@ impl Runtime {
         self.pause_external_reader(at);
         // Lend the failed owner for the same checked save as a sleep checkpoint.
         self.closed_exit = ClosedExit::Cancelled;
-        self.finish_paused_exit_image(home, at, true, events.action, false, super::exit::Keep::Nothing);
-        let saved = self.checkpoint.result().progress == crate::reader_book::checkpoint::Outcome::Verified;
+        let outcome = self.finish_paused_exit_image(home, at, true, events.action, false, super::exit::Keep::Nothing);
+        use crate::reader_book::checkpoint::Outcome;
+        let result = self.checkpoint.result();
+        if matches!(outcome, super::exit::ExitOutcome::Complete { .. })
+            && result.progress == Outcome::Unconfirmed && result.destination == Outcome::Unchanged
+        {
+            if let Ok(result) = self.with_store(home, |this, store| {
+                this.checkpoint.publish_index_reopen_destination(store, this.selection.digest(), this.settings)
+            }) {
+                self.saves.destination(true, super::exit::outcome(result.destination));
+            }
+        }
+        let saved = result.progress == Outcome::Verified;
         self.arm_reader_reopen(self.settings, at, saved, false);
         let repaint = self.reopen_reader_image(home, ui, logical, events, true);
         // Navigation queued over Opening belongs to the old panel. Leave
@@ -403,7 +414,7 @@ impl Runtime {
             || self.checkpoint.acknowledged_for(&before_digest).is_none()
             || self.checkpoint.page_unconfirmed()
             || self.saves.page_unconfirmed();
-        if progress_owed {
+        if progress_owed && !self.keeps_saved_place() {
             match self.operate_image(home, ui, logical, events, None,
                 Some(BookStep::Save), false, None, None) {
                 Ok(saved) => {

@@ -16,6 +16,7 @@ pub struct PeerLocators {
 struct Slots {
     bytes: [[u8; BYTES]; 2],
     sizes: [usize; 2],
+    models: [u32; 2],
     snapshot: Option<[BlobRead; 2]>,
     unknown_schema: bool,
 }
@@ -25,6 +26,7 @@ impl Default for Slots {
         Self {
             bytes: [[0; BYTES]; 2],
             sizes: [0; 2],
+            models: [0; 2],
             snapshot: None,
             unknown_schema: false,
         }
@@ -34,12 +36,13 @@ impl Default for Slots {
 impl Slots {
     fn read<B: Backend>(&mut self, backend: &mut B, strict: bool) -> Option<bool> {
         let snapshot = self.snapshot.take();
+        if snapshot.is_none() { self.models = [0; 2]; }
         let mut present = false;
         self.unknown_schema = false;
         for (index, key) in SLOT_KEYS.iter().enumerate() {
             self.sizes[index] = 0;
             match snapshot.map_or_else(
-                || backend.read_blob(key, &mut self.bytes[index]),
+                || backend.read_progress(key, &mut self.bytes[index], &mut self.models[index]),
                 |reads| reads[index],
             ) {
                 BlobRead::Failed => return None,
@@ -68,7 +71,7 @@ impl Slots {
         &self.bytes[index][..self.sizes[index]]
     }
     fn select(&self) -> Selection {
-        progress::select(self.slot(0), self.slot(1))
+        progress::select_with_models(self.slot(0), self.slot(1), self.models)
     }
     fn checkpoint(&self, checkpoint: u32) -> Result<Option<usize>, ()> {
         let mut found = None;
@@ -78,7 +81,8 @@ impl Slots {
             {
                 continue;
             }
-            if found.is_some_and(|previous| self.bytes[previous] != self.bytes[index]) {
+            if found.is_some_and(|previous| self.bytes[previous] != self.bytes[index]
+                || self.models[previous] != self.models[index]) {
                 return Err(());
             }
             found = Some(index);
@@ -126,7 +130,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
     fn begin(&mut self, readonly: bool) -> StorageOpen {
         let (opened, snapshot) =
             self.backend
-                .begin_progress(self.namespace, readonly, &mut self.slots.bytes);
+                .begin_progress(self.namespace, readonly, &mut self.slots.bytes, &mut self.slots.models);
         self.slots.snapshot = snapshot;
         opened
     }
@@ -169,7 +173,11 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
                 match self.slots.checkpoint(checkpoint) {
                     Err(()) => Load::Ambiguous,
                     Ok(None) => Load::Empty,
-                    Ok(Some(index)) => Progress::decode(self.slots.slot(index)).map_or(Load::Failed, Load::Loaded),
+                    Ok(Some(index)) => Progress::decode(self.slots.slot(index))
+                        .map_or(Load::Failed, |value| Load::Loaded(Progress {
+                            counting_model: self.slots.models[index],
+                            ..value
+                        })),
                 }
             };
             if let Some(out) = peer {
@@ -231,6 +239,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
             return Commit::Unconfirmed;
         }
         let session = value.session_milliseconds;
+        let model = self.backend.progress_write_model();
         let mut encoded = [0; BYTES];
         let mut decoded = None;
         let mut attempted = None;
@@ -243,7 +252,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
                     return false;
                 };
                 let selected = slots.select();
-                if selected == Selection::None && present {
+                if selected == Selection::Ambiguous || (selected == Selection::None && present) {
                     return false;
                 }
                 let protected_slot = if let Some(checkpoint) = protected {
@@ -267,6 +276,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
                     if proposed
                         .encode()
                         .is_some_and(|current| current == slots.bytes[index])
+                        && active.counting_model == model
                         && transaction.0.readback_durable()
                     {
                         decoded = Some(active);
@@ -311,6 +321,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
             && self.backend.readback_durable()
             && Progress::decode(&encoded).is_some()
             && let Load::Loaded(observed) = self.load()
+            && observed.counting_model == model
             && observed.encode() == Some(encoded)
         {
             decoded = Some(observed);
@@ -319,6 +330,7 @@ impl<'a, B: Backend> ProgressStore<'a, B> {
         }
         if saved {
             *value = Progress {
+                counting_model: model,
                 session_milliseconds: session,
                 ..decoded.expect("verified progress")
             };
@@ -342,6 +354,7 @@ mod tests {
         slots: [Option<[u8; BYTES]>; 2],
         fail_open: bool,
         drop_ack: bool,
+        models: [u32; 2],
     }
     impl Backend for FakeBackend {
         fn begin(&mut self, _: &str, _: bool) -> StorageOpen {
@@ -358,6 +371,10 @@ mod tests {
                 }
             }
         }
+        fn read_progress(&mut self, key: &str, out: &mut [u8], model: &mut u32) -> BlobRead {
+            *model = self.models[usize::from(key == SLOT_KEYS[1])];
+            self.read_blob(key, out)
+        }
         fn put_bytes(&mut self, _: DurableWrite, key: &str, bytes: &[u8]) -> usize {
             let slot = usize::from(key == SLOT_KEYS[1]);
             self.slots[slot] = Some(bytes.try_into().expect("NWTR size"));
@@ -372,6 +389,7 @@ mod tests {
         Progress {
             sequence,
             session_milliseconds: 0,
+            counting_model: 0,
             book: 0x1122_3344_5566_7788,
             locator: Locator { spine: 0, character },
             active_milliseconds: 1000,
@@ -402,5 +420,13 @@ mod tests {
         assert_eq!(store.save(&mut proposed, None, false), Commit::Saved);
         assert_eq!(store.attempted_sequence(), Some(0));
         assert_eq!(proposed.sequence, 0);
+
+        let slots = [record(4, 100).encode(); 2];
+        let mut backend = FakeBackend { slots, models: [crate::progress::COUNTING_MODEL, 3], ..FakeBackend::default() };
+        let mut store = ProgressStore::new(&mut backend);
+        assert_eq!(store.load(), Load::Ambiguous);
+        assert_eq!(store.save(&mut record(4, 200), None, false), Commit::Unconfirmed);
+        assert_eq!(store.attempted_sequence(), None);
+        assert_eq!(backend.slots, slots);
     }
 }

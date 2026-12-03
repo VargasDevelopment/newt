@@ -15,6 +15,10 @@ impl Runtime {
     fn picture_binding_image(&self) -> Option<Binding> {
         let saved = self.recovery.as_ref().map_or(&self.saved, |pending| pending.progress());
         if !self.selection.active() || saved.book != self.selection.book_id() { return None; }
+        let model = saved.counting_model;
+        if model != newt_core::progress::COUNTING_MODEL && (model != 0 || saved.locator.character != 0) {
+            return None;
+        }
         let settings = self.recovery.as_ref().map_or(self.settings, |pending| pending.settings);
         Some(Binding { book: *self.selection.digest(), anchor: saved.locator, settings,
             font_digest: *newt_reader_atlas::picture_digest(settings.font) })
@@ -147,10 +151,15 @@ impl Runtime {
     pub(super) fn save_picture_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) {
-        if !self.saves.checkpoint_saved() || !self.opened() || self.keeps_saved_place() { return; }
+        if !self.saves.checkpoint_saved() || !self.opened() { return; }
         let Some(binding) = self.picture_binding_image() else { return; };
         let mut record = Record { binding, ..Record::default() };
         let Some(book) = self.book() else { return; };
+        let info = book.reader.info();
+        if book.owner.saved_place_is_inexact()
+            || info.spine != record.binding.anchor.spine || info.char_start != record.binding.anchor.character {
+            return;
+        }
         let page = book.owner.state.position_info(book.reader.info(), book.reader.selection().spines).page;
         let section = book.reader.current_section();
         if !record.footer.assign(FooterView { spine: section.spine, page: page.page,

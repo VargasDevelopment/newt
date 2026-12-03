@@ -55,6 +55,7 @@ fn progress_value(fields: &[&str]) -> progress::Progress {
         forward_pages: number(fields[5]) as u32,
         qualified_sessions: number(fields[6]) as u32,
         session_milliseconds: number(fields[7]) as u32,
+        counting_model: 0,
     }
 }
 fn progress_text(value: progress::Progress) -> String {

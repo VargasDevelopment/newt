@@ -144,9 +144,12 @@ where P::Port<'io>: Directory {
         }
         let session_checkpoint = owner.state.has_progress();
         let fallback = owner.saved_place_fallback;
+        let approximate = fallback == Some(newt_reader_ui::SavedPlaceFallback::Approximate);
         let candidate = *owner.tracker.snapshot(at);
-        let saved = if fallback.is_some() {
-            candidate
+        let saved = if approximate {
+            checkpoint.checkpoint.acknowledged_for(&opened_digest).unwrap_or(candidate)
+        } else if fallback.is_some() {
+            Progress { counting_model: newt_core::progress::COUNTING_MODEL, ..candidate }
         } else if session_checkpoint {
             checkpoint.stats(
                 io,
@@ -208,7 +211,7 @@ where P::Port<'io>: Directory {
         ui.selected = 0;
         ui.notice = ReaderUiNotice::None;
         if reopened {
-            if fallback.is_some() { owner.saved_place_fallback = fallback; }
+            if fallback.is_some() && !approximate { owner.saved_place_fallback = fallback; }
             *accepted_open_owed = checkpoint.publish_open(
                 io,
                 card,

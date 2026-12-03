@@ -149,7 +149,10 @@ CONTROLS = (
     ('acknowledged peer protected', 'core/src/durable.rs',
      'let target = 1 - kept;', 'let target = if kept == newest { 1 - kept } else { 1 - newest };'),
     ('colliding checkpoints rejected', 'core/src/progress_store.rs',
-     'if found.is_some_and(|previous| self.bytes[previous] != self.bytes[index])', 'if false'),
+     'if found.is_some_and(|previous| self.bytes[previous] != self.bytes[index]\n'
+     '                || self.models[previous] != self.models[index])',
+     'if false && found.is_some_and(|previous| self.bytes[previous] != self.bytes[index]\n'
+     '                || self.models[previous] != self.models[index])'),
     ('progress session credit retained', 'core/src/progress_store.rs',
      'session_milliseconds: session,', 'session_milliseconds: session.wrapping_mul(0),'),
     ('short future preference headers preserved', 'core/src/preferences_store.rs',

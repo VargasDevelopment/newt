@@ -134,7 +134,7 @@ def receipt_rebuilt(binary, *, baseline=None):
         if (got['current_book'], got['actual_spine'], got['actual_character']) != saved:
             return f'the rebuild moved the reading position {saved} ({got})'
         # The bad sector stays with .bak: a wake opens the book from the new receipt.
-        run(binary, directory, (POWER,), faults, from_seed=False)
+        run(binary, directory, (BACK, POWER), faults, from_seed=False)
         got = diag_of(wake(binary, directory, faults))
         if got.get('reader_open') != '1' or receipt_writes(directory):
             return f'the rebuilt receipt did not open the book after a wake ({got})'

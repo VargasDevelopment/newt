@@ -21,10 +21,12 @@ NEXT_EDGE = (BACK,) + (RIGHT,) * 6
 PREVIOUS_EDGE = NEXT_EDGE + (LEFT,)
 NOT_REOPENED = 'foreground damage did not reopen the reader'
 LOST_PLACE = 'failed reopen did not keep the durable reading position'
+SELECTION_COMMIT = 'index recovery skipped committing the verified selection'
 REOPENED_TWICE = 'second index damage reopened the reader again'
 EXIT_SWALLOWED = 'index recovery swallowed Back or Power'
 STRAY_REOPEN = 'a later press used a previous action’s removal'
 COLD_CHECKPOINT = 'cold boot lost the acknowledged checkpoint'
+SESSION_CREDIT = 'reopening lost credit from the same reading session'
 WAKE_READING = 'Power during the reopen did not request reading on wake'
 OPENING_FRAME = 'index recovery did not paint the Opening frame'
 
@@ -206,6 +208,7 @@ def pending_selection(binary):
         log, _ = traced(binary, directory, keys, **damage(index, directory, keys, 0),
                         **pace, **{'card.full': INDEX_PATH})
         assert INDEX_OUTCOME.findall(log) == ['0', '3'], 'rebuild did not fail'
+        assert selected_book(directory) == position(before)[0], SELECTION_COMMIT
         clear_faults(directory)
         cold, _ = traced(binary, directory, (), from_seed=False)
         assert diag_of(cold).get('reader_open') == '1' and position(cold) == position(before), LOST_PLACE
@@ -270,11 +273,14 @@ def failed_progress_save(binary):
         directory = Path(tmp)
         index, _ = seed_styles(binary, directory, 12, extra_members=550)
         saved, _ = traced(binary, directory, OPEN)
+        record, = (directory / 'card/Newt/State').glob('nb*.nrs')
+        acknowledged = record.read_bytes()
         log, _ = traced(binary, directory, CONTENTS, **damage(index, directory, CONTENTS, 0),
                         **BEFORE_IDLE_SAVE, **{'store.refuse': 'card-write:/newt-sd/Newt/State/nb',
                            'store.refuse.after': str(len(CONTENTS))})
         assert_open(log)
         assert position(log) != position(saved)
+        assert record.read_bytes() == acknowledged, 'refused save changed the acknowledged progress'
         clear_faults(directory)
         cold, _ = traced(binary, directory, (), from_seed=False)
         assert diag_of(cold).get('reader_open') == '1' and position(cold) == position(saved), COLD_CHECKPOINT
@@ -313,7 +319,7 @@ def one_sitting(binary):
         slots = [at for at in range(512, len(data), 512) if data[at + 20:at + 24] == b'NWTR']
         latest = max(slots, key=lambda at: struct.unpack_from('<I', data, at + 28)[0])
         milliseconds, _, sessions = struct.unpack_from('<QII', data, latest + 48)
-        assert milliseconds >= 120_000 and sessions == 1, (milliseconds, sessions)
+        assert milliseconds >= 120_000 and sessions == 1, SESSION_CREDIT
         print('PASS reopening preserves one qualified reading session')
 
 
@@ -345,10 +351,18 @@ def main():
                 lambda b: refused_selection_exits(b, seed_binary=binary), EXIT_SWALLOWED)
         control([(ACTION_FILE, 'if !self.finish_verification_image(home, ui, logical, events, false)',
                   'if false && !self.finish_verification_image(home, ui, logical, events, false)')],
-                pending_selection, LOST_PLACE)
+                pending_selection, SELECTION_COMMIT)
         control([(ACTION_FILE, 'self.finish_paused_exit_image(home, at, true,',
                   'self.finish_paused_exit_image(home, at, false,')],
                 failed_progress_save, COLD_CHECKPOINT)
+        control([(ACTION_FILE,
+                  '&& result.progress == Outcome::Unconfirmed && result.destination == Outcome::Unchanged',
+                  '&& false && result.progress == Outcome::Unconfirmed && result.destination == Outcome::Unchanged')],
+                failed_progress_save, COLD_CHECKPOINT)
+        control([('reader_book_run.rs',
+                  'else if !request.session_checkpoint && owner.saved_place_fallback.is_none()',
+                  'else if owner.saved_place_fallback.is_none()')],
+                one_sitting, SESSION_CREDIT)
         control([(ACTION_FILE, 'self.arm_reader_reopen(self.settings, at, saved, false);',
                   'let _ = saved;')], lambda b: input_during_reopen(b, POWER), WAKE_READING)
         control([(ACTION_FILE,
@@ -360,7 +374,8 @@ def main():
                 NOT_REOPENED)
         control([('reader_image_action.rs',
                   'self.finish_paused_exit_image(home, at, true, events.action, false,'
-                  ' super::exit::Keep::Nothing);', 'self.checkpoint.begin_operation();')],
+                  ' super::exit::Keep::Nothing);',
+                  '{ self.checkpoint.begin_operation(); super::exit::ExitOutcome::Complete { picture: false } };')],
                 lambda broken: failed_reopen(broken, unplugged=False), LOST_PLACE)
         control([('reader_image_action.rs',
                   'memory.owner_mut().state.note_index_reopen();',

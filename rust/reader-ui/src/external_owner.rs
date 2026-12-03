@@ -23,6 +23,8 @@ pub enum RestoreFailure {
 pub enum SavedPlaceFallback {
     Chapter,
     Book,
+    Approximate,
+    Exact,
 }
 
 #[derive(Clone, Copy)]
@@ -39,13 +41,14 @@ pub enum PageRequest {
     Menu(u32),
     Page(u32, u32),
     Anchor(u32, u32),
+    LegacyAnchor(u32, u32),
     Chapter(u32, u16),
 }
 impl PageRequest {
     pub fn spine(self) -> u32 {
         match self {
             Self::Open | Self::Menu(_) => 0,
-            Self::Page(s, _) | Self::Anchor(s, _) | Self::Chapter(s, _) => s,
+            Self::Page(s, _) | Self::Anchor(s, _) | Self::LegacyAnchor(s, _) | Self::Chapter(s, _) => s,
         }
     }
 }
@@ -61,6 +64,7 @@ enum Completion {
     Published,
     Failed(Status),
     VerificationPending,
+    UnprovedPlace,
 }
 impl PageWork {
     const CAPTURED: Self = Self {
@@ -161,6 +165,11 @@ impl ExternalOwner {
             self.tracker.enter(now, self.state.position(reader).shown);
         }
     }
+    pub fn saved_place_is_inexact(&self) -> bool {
+        matches!(self.saved_place_fallback, Some(SavedPlaceFallback::Chapter
+            | SavedPlaceFallback::Book | SavedPlaceFallback::Approximate))
+    }
+
     pub fn close(&mut self, reader: &mut PhasedReader<'_, '_>) {
         reader.close();
         *self = Self::default();
@@ -267,7 +276,7 @@ impl ExternalOwner {
             };
             self.locate(reader, source, locator.spine, locator.character, Scan::Next, pages).0
         } else {
-            self.restore_saved(reader, source, locator, policy, pages)
+            self.restore_saved(reader, source, locator, initial.counting_model, policy, pages)
         };
         if result != Status::Ok {
             self.reject_open(reader, result);
@@ -282,6 +291,7 @@ impl ExternalOwner {
         reader: &mut PhasedReader<'_, '_>,
         source: &mut S,
         locator: Locator,
+        model: u32,
         policy: RestorePolicy,
         pages: &mut P,
     ) -> Status {
@@ -291,7 +301,25 @@ impl ExternalOwner {
             return self.locate(reader, source, 0, 0, Scan::OpenForward, pages).0;
         }
 
-        let status = perform(reader, source, PageRequest::Anchor(spine, character), pages);
+        use newt_core::progress::COUNTING_MODEL;
+        let exact = model == COUNTING_MODEL || model == 0 && character == 0;
+        let mut target = character;
+        if !exact {
+            if model == 0 {
+                match pages.execute(reader, source, PageRequest::LegacyAnchor(spine, character)).result {
+                    Completion::Published => {
+                        self.saved_place_fallback = Some(SavedPlaceFallback::Approximate);
+                        return Status::Ok;
+                    }
+                    Completion::UnprovedPlace => {}
+                    Completion::Failed(Status::NotFound) if reader.empty_chapter => {}
+                    failed => return completion_status(failed),
+                }
+            }
+            self.saved_place_fallback = Some(SavedPlaceFallback::Chapter);
+            target = 0;
+        }
+        let status = perform(reader, source, PageRequest::Anchor(spine, target), pages);
         if status == Status::NotFound && reader.empty_chapter {
             self.saved_place_fallback = Some(SavedPlaceFallback::Chapter);
             if spine + 1 < reader.selection().spines {
@@ -316,11 +344,11 @@ impl ExternalOwner {
             self.restore_failure = RestoreFailure::InvalidCheckpoint;
             return Status::NotFound;
         }
-        if character >= page.total_chars {
+        if target != 0 && target >= page.total_chars {
             self.saved_place_fallback = Some(SavedPlaceFallback::Chapter);
             return perform(reader, source, PageRequest::Anchor(spine, 0), pages);
         }
-        if policy.requires_exact_page() && page.char_start != character {
+        if exact && policy.requires_exact_page() && page.char_start != character {
             self.restore_failure = RestoreFailure::InvalidCheckpoint;
             return Status::NotFound;
         }
@@ -459,6 +487,7 @@ impl ExternalOwner {
         }
         let shown = reader.info();
         if (shown.spine, shown.page) != (old.spine, old.page) {
+            self.tracker.bind_navigation();
             self.saved_place_fallback = None;
         }
         if failed.is_some() {
@@ -535,6 +564,7 @@ impl ExternalOwner {
         self.failure_shown = false;
         self.tracker.pause(now);
         self.tracker.relocate(self.state.position(reader).shown);
+        self.tracker.bind_navigation();
         self.saved_place_fallback = None;
         ChapterJumpOutcome::Moved
     }
@@ -603,10 +633,13 @@ fn completed(status: Status) -> PageWork {
 fn perform<S: BookSource, P: OwnerPages<S>>(
     reader: &mut PhasedReader<'_, '_>, source: &mut S, request: PageRequest, pages: &mut P,
 ) -> Status {
-    match pages.execute(reader, source, request).result {
+    completion_status(pages.execute(reader, source, request).result)
+}
+fn completion_status(result: Completion) -> Status {
+    match result {
         Completion::Published => Status::Ok,
         Completion::Failed(status) => status,
-        Completion::VerificationPending => Status::NotFound,
+        Completion::VerificationPending | Completion::UnprovedPlace => Status::NotFound,
         // Captured is consumed by the concrete route before it reaches policy.
         Completion::Captured => unreachable!("unpublished owner work"),
     }
@@ -627,6 +660,7 @@ pub fn capture_direct<B: ParserBackend + ?Sized>(
         };
     }
     let status = match request {
+        PageRequest::LegacyAnchor(..) => return PageWork { result: Completion::UnprovedPlace },
         PageRequest::Open | PageRequest::Menu(_) => Status::Unsupported,
         PageRequest::Chapter(spine, toc) => op.reader.capture_chapter(
             source,

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -301,20 +302,23 @@ def home_quiet_h2_and_retry(binary):
     """Home (H2) adds zero extra grayscale refreshes when a coverless book
     settles, and retries legacy CJB6/CJB7 records to paint art when available."""
     with tempfile.TemporaryDirectory(prefix='newt-48-home-') as td:
-        d = Path(td)
+        d = Path(td) / 'cached'
+        d.mkdir()
         seed_world(binary, d, [('A Coverless', None)])
         # Open book from Books (which settles CJDM), return to Home for cached baseline gen.
         run_once(binary, d, [CONFIRM, CONFIRM], {})
+        # Start both returns from the same Reader destination and card state.
+        uncached = Path(td) / 'uncached'
+        shutil.copytree(d, uncached)
         _, cached_attempts, cached_gens, cached_log = run_once(binary, d, [BACK], {})
         if cached_attempts:
             return f'Home cached CJDM re-decoded cover: {cached_attempts}'
-        # Re-open book, remove covers, return to Home: settles to CJDM with ZERO extra Home refreshes.
-        run_once(binary, d, [CONFIRM, CONFIRM], {})
-        covers = d / 'card/Newt/Covers'
+        # Without the cached verdict, Home settles to CJDM with zero extra refreshes.
+        covers = uncached / 'card/Newt/Covers'
         if covers.exists():
             for p in covers.glob('*'):
                 p.unlink()
-        _, attempts, gens, log = run_once(binary, d, [BACK], {})
+        _, attempts, gens, log = run_once(binary, uncached, [BACK], {})
         if attempts != [MISSING]:
             return f'Home coverless book expected [MISSING], got {attempts}'
         if gens != cached_gens or log.count('HOME_COVER ') != cached_log.count('HOME_COVER '):

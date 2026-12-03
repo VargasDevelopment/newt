@@ -28,7 +28,7 @@ NOTICE = {
 
 NO_FALLBACK = (
     'reader-ui/src/external_owner.rs',
-    'self.restore_saved(reader, source, locator, policy, pages)',
+    'self.restore_saved(reader, source, locator, initial.counting_model, policy, pages)',
     'Status::NotFound',
 )
 SAVE_ON_OPEN = (
@@ -395,16 +395,17 @@ def newer_peer(binary, base):
                      if raw[pos + 20:pos + 24] == b'NWTR' and raw[pos + 4:pos + 12] != raw[at + 4:at + 12]),
                     key=lambda pos: u32(raw, pos + 28))
         old = saved_place(record, 0xffffffff, 0, older)
-        new = saved_place(record, 1, 0xffffffff)
+        saved_place(record, 1, 0xffffffff)
         link(world / RESUME, old, anchor=True)
         before = record.read_bytes()
         cold_boot(world)
         diag, frame = boot(binary, world)
-        fallback(diag, frame, 1, 'chapter')
+        assert shown(diag) == ('1', '0', '0'), 'cold boot ignored the linked checkpoint'
+        fallback(diag, frame, 0, 'book')
         cold_boot(world)
         boot(binary, world, (POWER,))
         raw, at = durable_slot(world / RESUME, b'NWBR')
-        assert u32(raw, at + 40) == new, 'sleep linked the older checkpoint'
+        assert u32(raw, at + 40) == old, 'sleep replaced the linked checkpoint'
         assert record.read_bytes() == before
 
 
@@ -466,10 +467,11 @@ if __name__ == '__main__':
                 'if due && self.keeps_saved_place() {\n            // The producer',
                 'if false {\n            // The producer')], ()),
             (interrupt_reflow, ('Library',), 'sleep link', [('reader_image_preferences.rs',
-                'self.saves.set_checkpoint_saved(saved\n            || (fallback.is_some() && self.selection.saved_progress_present()));',
-                'if fallback.is_none() { self.saves.set_checkpoint_saved(saved); }')], ()),
-            (newer_peer, (), 'sleep linked the older checkpoint', [('reader_image_boot.rs',
-                'if durable && !target.anchor {', 'if durable {')], ()),
+                'self.saves.set_checkpoint_saved(saved || self.keeps_saved_place()\n            && (self.selection.saved_progress_present() || !self.selection.active()));',
+                'self.saves.set_checkpoint_saved(saved);')], ()),
+            (newer_peer, (), 'cold boot ignored the linked checkpoint', [('reader_image_boot.rs',
+                'if durable {\n                            self.checkpoint.remember_loaded',
+                'if durable && !target.anchor {\n                            self.checkpoint.remember_loaded')], ()),
             (notice_priority, (), 'fallback hid the settings save error', (), [('reader-ui/src/physical_owner.rs',
                 'if painted.ready && ui.notice == ReaderUiNotice::None {',
                 'if painted.ready {')]),

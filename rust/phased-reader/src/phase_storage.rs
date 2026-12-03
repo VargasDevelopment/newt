@@ -852,6 +852,7 @@ impl Storage<'_> {
             newt_core::chapter_layout::types::Page<'_>,
             u32,
             u32,
+            u32,
             bool,
         ) -> R,
     ) -> Result<R, Status> {
@@ -884,8 +885,8 @@ impl Storage<'_> {
             )
         }).map_err(|error| { miss.set(newt_core::reader_action_profile::CacheMissReason::Lease); error })??;
         // Capture checks the source after the parse return.
-        let (page, pages, chars, replayed) = result;
-        Ok(after_return(ctx, source, page, pages, chars, replayed))
+        let (page, pages, chars, end, replayed) = result;
+        Ok(after_return(ctx, source, page, pages, chars, end, replayed))
     }
 }
 
@@ -903,7 +904,7 @@ fn query_lent<'page>(
     memory: &'page mut crate::CachedPageMemory<'_>,
     miss: &crate::reader::cache_show::Miss,
     on_anchors: impl FnOnce(&[newt_core::page_cache::Anchor]),
-) -> Result<(layout::Page<'page>, u32, u32, bool), Status> {
+) -> Result<(layout::Page<'page>, u32, u32, u32, bool), Status> {
     use newt_core::page_cache::PageCacheReader;
     let padding = native.as_ptr().align_offset(16);
     let end = padding.checked_add(BANK_BYTES).ok_or_else(|| {
@@ -933,9 +934,9 @@ fn query_lent<'page>(
                 &records,
                 memory,
                 miss,
-            ).map(|(page, pages, chars, replay)| {
+            ).map(|(page, pages, chars, end, replay)| {
                 let anchors = replay.then_some(&*records.anchors);
-                (page, pages, chars, anchors)
+                (page, pages, chars, end, anchors)
             }),
             Err(e) => { miss.set(newt_core::reader_action_profile::CacheMissReason::Open); Err(e) },
         }
@@ -946,14 +947,14 @@ fn query_lent<'page>(
         if page.is_ok() { miss.set(newt_core::reader_action_profile::CacheMissReason::Finish); }
         return Err(Status::Stale);
     }
-    let (page, pages, chars, anchors) = page?;
+    let (page, pages, chars, end, anchors) = page?;
     let replayed = if let Some(anchors) = anchors {
         on_anchors(anchors);
         true
     } else {
         false
     };
-    Ok((page, pages, chars, replayed))
+    Ok((page, pages, chars, end, replayed))
 }
 
 #[cfg(test)]

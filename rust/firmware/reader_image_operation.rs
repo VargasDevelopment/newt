@@ -190,6 +190,7 @@ impl Runtime {
                 #[cfg(feature = "checkpoint-fixture")]
                 path, filename, open: BookOpen::Receipt(digest),
                 identity: book_identity, saved, policy, info: &info, cancel: &idle_cancel,
+                session_checkpoint: opening.as_ref().is_some_and(|opening| opening.session_checkpoint),
                 now: millis, sleep: scene.as_ref(), zone: scope.clock.zone() };
             let run_turn = |prepared| super::drive::Turn { indexed, paint_first, accepted_save,
                 step, settings, cache_only, open: if initialize && prepared { PhysicalOpen::Prepared }

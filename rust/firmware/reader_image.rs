@@ -199,6 +199,8 @@ pub struct Runtime {
     recovery: Option<crate::reader_book::PendingRecovery>,
     receipt_rebuilds: open::ReceiptRebuilds,
     reflow_anchor: Option<ReflowAnchor>,
+    #[cfg(feature = "embedded-sample")]
+    sample_kept: bool,
     saves: ReadingSaveNotice,
     cadence: YieldCadence,
     wake: WakeEvidence,
@@ -242,6 +244,8 @@ impl Runtime {
             checkpoint: ReaderCheckpoint::new(CheckpointRestore::Latest),
             statistics: ReadingStatsRuntime::default(), recovery: None,
             receipt_rebuilds: open::ReceiptRebuilds::default(), reflow_anchor: None,
+            #[cfg(feature = "embedded-sample")]
+            sample_kept: false,
             saves: ReadingSaveNotice::default(), cadence: YieldCadence::new(), wake: WakeEvidence::default(),
             cover_generation: 0, reading_refresh: newt_core::refresh::ReadingRefresh::default(),
             standalone_status: newt_core::zip_container::Status::NotFound,
@@ -288,6 +292,8 @@ impl Runtime {
         }
     }
     fn keeps_saved_place(&self) -> bool {
+        #[cfg(feature = "embedded-sample")]
+        if self.memory.has_sample() { return self.sample_kept; }
         self.book().is_some_and(|book| book.owner.saved_place_fallback.is_some())
     }
 

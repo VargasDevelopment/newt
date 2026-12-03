@@ -89,6 +89,10 @@ impl Runtime {
         };
         match opened {
             Ok(memory) => {
+                if !session_checkpoint {
+                    self.sample_kept = sample_epub::valid_progress(&self.saved)
+                        && self.progress_ready && saved == self.saved;
+                }
                 self.memory = ReaderBacking::Sample(memory);
                 self.standalone_status = Status::Ok;
                 self.restore_failure = RestoreFailure::None;
@@ -131,6 +135,10 @@ impl Runtime {
         anchor: Option<newt_core::progress::Locator>,
     ) -> bool {
         let Some(memory) = self.memory.sample() else { return false; };
+        if self.sample_kept {
+            self.saves.set_checkpoint_saved(true);
+            return true;
+        }
         let mut candidate = *memory.view().tracker.snapshot(now);
         if let Some(locator) = anchor { candidate.locator = locator; }
         self.checkpoint.begin_operation();

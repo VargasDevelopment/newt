@@ -342,11 +342,11 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
                     nav.observe_anchor(anchor.hash, anchor.chars);
                 }
             },
-            |reader, source, page, pages, chars, replayed| {
+            |reader, source, page, pages, chars, end, replayed| {
                 if !request.staged && !replayed {
                     copy_active_selection(reader);
                 }
-                let status = prepare_cached(reader, source, page, request.spine, pages, chars);
+                let status = prepare_cached(reader, source, page, request.spine, pages, chars, end);
                 if status != Status::Ok {
                     if replayed && request.staged {
                         reader.selections[reader.active ^ 1].navigation.begin_anchors();
@@ -387,6 +387,7 @@ fn prepare_cached(
     spine: u32,
     pages: u32,
     chars: u32,
+    end: u32,
 ) -> Status {
     use newt_core::chapter_layout::types::Sink;
     reader.malformed_utf8 = false;
@@ -419,7 +420,8 @@ fn prepare_cached(
     } else {
         None
     };
-    let state = sink.state;
+    let mut state = sink.state;
+    state.char_end = end;
     drop(sink);
     if let Some(error) = error {
         return reader.failed(error);

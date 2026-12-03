@@ -3,7 +3,7 @@
 use crate::durable::{
     Admission, Backend, BlobRead, Commit, DurableWrite, Load, SLOT_KEYS, StorageOpen, commit_bytes,
 };
-use crate::progress::{BYTES, Progress, Selection, select};
+use crate::progress::{BYTES, Progress, Selection, select_with_models};
 use crate::progress_store::{PeerLocators, ProgressStore};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -255,6 +255,7 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
         namespace: &str,
         readonly: bool,
         slots: &mut [[u8; BYTES]; 2],
+        models: &mut [u32; 2],
     ) -> (StorageOpen, Option<[BlobRead; 2]>) {
         if namespace != self.owner.storage_namespace() {
             return self.fail(Status::StorageFailure);
@@ -289,7 +290,7 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
         let mut any_present = false;
         let mut any_valid = false;
         for i in 0..2 {
-            reads[i] = self.owner.store.read_blob(SLOT_KEYS[i], &mut slots[i]);
+            reads[i] = self.owner.store.read_progress(SLOT_KEYS[i], &mut slots[i], &mut models[i]);
             match reads[i] {
                 BlobRead::Failed => return self.fail(Status::StorageFailure),
                 BlobRead::Present(n) => {
@@ -334,7 +335,7 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
                 &slots[i][..0]
             }
         };
-        if select(slot(0), slot(1)) == Selection::Ambiguous {
+        if select_with_models(slot(0), slot(1), *models) == Selection::Ambiguous {
             return self.fail(Status::Ambiguous);
         }
         (StorageOpen::Opened, Some(reads))
@@ -369,11 +370,12 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
         if !self.opened {
             return BlobRead::Failed;
         }
-        let result = self.owner.store.read_blob(key, output);
+        let mut model = 0;
+        let result = self.owner.store.read_progress(key, output, &mut model);
         if result == BlobRead::Failed {
             self.owner.status = Status::StorageFailure;
         }
-        if result != BlobRead::Present(expected.len()) || output != expected {
+        if (expected.len() == BYTES && model != self.progress_write_model()) || result != BlobRead::Present(expected.len()) || output != expected {
             self.owner.status = Status::VerifyFailure;
             return BlobRead::Failed;
         }
@@ -396,6 +398,7 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
         }
         written
     }
+    fn progress_write_model(&self) -> u32 { self.owner.store.progress_write_model() }
     fn readback_durable(&self) -> bool {
         self.owner.store.readback_durable()
     }

@@ -98,7 +98,7 @@ fn query(storage: &mut Storage<'_>, lender: &mut Lender, store: &mut Store,
             build_on_miss: false, cache_only: false }, None, None, source, 37,
         &crate::reader::cache_show::Miss::default(), &mut replayed_anchors,
         |seen, anchors| { seen.extend_from_slice(anchors); },
-        |seen, _, page, pages, chars, replayed| {
+        |seen, _, page, pages, chars, _, replayed| {
             assert!(returned.get(), "native parse must return before cached publication");
             assert!(replayed && seen.len() == 1 && seen[0].hash == 99 && seen[0].chars == 4);
             assert_eq!(page.runs[0].text.get(page.bytes), b"x");

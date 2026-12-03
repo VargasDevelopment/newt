@@ -33,7 +33,7 @@ use newt_core::{
     preferences::Orientation,
     producer_policy::Stop,
     producer_visit::{Admission, Position, ProducerVisit},
-    progress::{Locator, Progress},
+    progress::{COUNTING_MODEL, Locator, Progress},
     selection_authority::flag,
     zip_container::Status,
     zip_window::source::BookSource,
@@ -586,9 +586,11 @@ where
             )
             .unwrap();
             let device_info = DeviceInfo::default();
+            // The locator was measured with the current reader.
             let saved = Progress {
                 book,
                 locator: Locator { spine, character },
+                counting_model: COUNTING_MODEL,
                 ..Progress::default()
             };
             let request = BookRequest {
@@ -597,6 +599,7 @@ where
                 identity: book,
                 saved,
                 policy: RestorePolicy::Validated,
+                session_checkpoint: false,
                 info: &device_info,
                 cancel: &Never,
                 now: clock_now,

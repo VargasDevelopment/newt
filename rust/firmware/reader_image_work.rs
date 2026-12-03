@@ -117,6 +117,7 @@ impl Runtime {
         let previous_identity = *self.selection.identity();
         let previous_flags = self.selection.flags();
         let previous_saved = self.saved;
+        let previous_checkpoint = self.checkpoint;
         let previous_home = self.projection.take();
         let previous_notice = self.saves;
         let previous_ready = self.progress_ready;
@@ -172,6 +173,7 @@ impl Runtime {
                 *self.selection.flags_mut() = (self.selection.flags() & !(rollback | flag::TITLE_DEFERRED))
                     | (previous_flags & rollback);
                 self.saved = previous_saved;
+                self.checkpoint = previous_checkpoint;
                 self.projection.restore(previous_home);
                 self.saves = previous_notice;
                 self.publish_notice_image(ui);

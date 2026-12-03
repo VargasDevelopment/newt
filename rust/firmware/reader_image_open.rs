@@ -362,10 +362,16 @@ impl Runtime {
         }
         // The saved page settles after source preparation, before its picture
         // or reader backing can publish (frozen loadReaderProgress(false)).
-        if !session_checkpoint && (attempted_policy.reloads_saved_progress() || !self.progress_ready) {
+        let linked = self.progress_ready && self.recovery.as_ref().is_some_and(|pending|
+            self.checkpoint.acknowledged_for(self.selection.digest()) == Some(*pending.progress())
+                && self.saves.checkpoint_saved());
+        if !session_checkpoint && !linked && (attempted_policy.reloads_saved_progress() || !self.progress_ready) {
             let (ready, loaded) = self.with_store(home, |this, store| {
                 let _load = events.action.scope(crate::reader_action::ActionStage::ProgressLoad);
                 let loaded = this.selection.load_progress(store, &mut this.saved);
+                if loaded == Load::Loaded(()) {
+                    this.checkpoint.remember_loaded(this.selection.digest(), this.saved);
+                }
                 this.progress_ready = matches!(loaded, Load::Loaded(()) | Load::Empty);
                 this.saves.set_progress_unavailable(!this.progress_ready);
                 (this.progress_ready, loaded == Load::Loaded(()))
@@ -395,7 +401,7 @@ impl Runtime {
         let result = match self.index_image(home, logical, events, profile) {
             Ok(indexed) => {
                 let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
-                    accepted_save: !recovery_open || session_checkpoint, at, indexed }), None, true, profile, None);
+                    accepted_save: !recovery_open || session_checkpoint, session_checkpoint, at, indexed }), None, true, profile, None);
                 self.invalidate_failed_index(home);
                 result
             }
@@ -525,7 +531,7 @@ impl Runtime {
         if self.selection.flags() & flag::TITLE_DEFERRED == 0 {
             self.projection.set_title(book.reader.selection().title());
         }
-        if book.owner.saved_place_fallback.is_some() {
+        if book.owner.saved_place_is_inexact() {
             self.projection.keep_place();
             self.resolve_home(home);
             return;

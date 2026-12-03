@@ -45,7 +45,10 @@ impl Runtime {
             (Some(progress), pending.settings(), self.saves.checkpoint_saved(),
                 pending_recovery(pending.policy()), Some(pending.attempted_sequence()))
         } else {
-            let recovery = if book_open && self.keeps_saved_place() { Recovery::PendingAnchor }
+            let anchored = self.keeps_saved_place()
+                && (self.book().is_some_and(|book| book.owner.saved_place_is_inexact())
+                    || self.reading().is_some_and(|reading| reading.tracker.snapshot(0).locator != self.saved.locator));
+            let recovery = if book_open && anchored { Recovery::PendingAnchor }
                 else { Recovery::Ordinary };
             (book_open.then_some(&self.saved), self.settings, checkpoint_saved, recovery, None)
         };

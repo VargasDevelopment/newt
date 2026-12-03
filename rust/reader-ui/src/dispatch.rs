@@ -38,6 +38,7 @@ pub enum ReaderUiNotice {
     FinishOpening,
     SavedPlaceChapter,
     SavedPlaceBook,
+    SavedPlaceApproximate,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
