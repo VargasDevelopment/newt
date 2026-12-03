@@ -4,12 +4,17 @@ import './style.css';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from './fixtures.ts';
 import { type Firmware, firmwareName } from './image.ts';
 import type { Problem, Screen, Survey } from './session.ts';
+import { readChoices, type SetupScreen } from './setup.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from './slots.ts';
-import { type Actions, type NewtOffer, render } from './view.ts';
+import { type Actions, type Concierge, type NewtOffer, render, type View } from './view.ts';
 
 const NEWT_NAME = 'Newt 0.1.0-alpha.11';
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, join: noop, skipWifi: noop };
+
+// A reader's choices from readnewt.com/choose, as its link carries them.
+const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
+const concierge: Concierge = { choices: readChoices(HASH) };
 
 async function firmware(spec: AppSpec): Promise<Firmware> {
   const image = await appImage({ ...spec, extra: 3_300_000 });
@@ -23,7 +28,27 @@ async function survey(running: AppSpec, spare: AppSpec | null, chosen: Firmware)
   return { firmware: chosen, plan: found };
 }
 
-async function screens(): Promise<[name: string, screen: Screen, offer?: NewtOffer][]> {
+// Setup from the computer, after Newt starts: each step and each quiet end.
+function setupViews(done: Screen): [name: string, view: View][] {
+  const reading = { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'saved', 'time-zone': 'saved', 'time-format': 'saved' } as const;
+  const steps: [string, SetupScreen][] = [
+    ['setup-allow', { kind: 'allow', wifi: false }],
+    ['setup-saving', { kind: 'saving', results: { orientation: 'saved', 'text-size': 'saved' } }],
+    ['setup-allow-wifi', { kind: 'allow', wifi: true }],
+    ['setup-networks', { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'], results: reading }],
+    ['setup-networks-wrong-password', { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'], results: reading, failed: 'Pond 5G' }],
+    ['setup-joining', { kind: 'joining', name: 'HomeNet', results: reading }],
+    ['setup-ended-not-now', { kind: 'ended', why: 'not-now', results: {} }],
+    ['setup-ended-no-answer', { kind: 'ended', why: 'no-answer', results: {} }],
+    ['setup-ended-lost', { kind: 'ended', why: 'lost', results: { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'not-confirmed', 'time-zone': 'not-confirmed', 'time-format': 'not-confirmed', wifi: 'not-saved' } }],
+    ['setup-ended-wifi-not-now', { kind: 'ended', why: 'wifi-not-now', results: { ...reading, wifi: 'skipped' } }],
+    ['setup-ended-wifi-skipped', { kind: 'ended', why: 'wifi-skipped', results: { ...reading, wifi: 'skipped' } }],
+    ['setup-ended-incomplete', { kind: 'ended', why: 'incomplete', results: { ...reading, 'sleep-screen': 'not-saved', wifi: 'saved' } }],
+  ];
+  return steps.map(([name, setup]) => [name, { screen: done, setup, concierge }]);
+}
+
+async function screens(): Promise<[name: string, screen: Screen | View, offer?: NewtOffer][]> {
   const newt = await firmware(NEWT);
   const crossInk = await firmware(CROSSINK);
   const fresh = await survey(CROSSPOINT, null, newt);
@@ -66,7 +91,14 @@ async function screens(): Promise<[name: string, screen: Screen, offer?: NewtOff
     ['error-check-failed', error({ code: 'check-failed', survey: replacing })],
     ['error-not-selected', error({ code: 'not-selected', survey: replacing })],
     ['error-unconfirmed', error({ code: 'unconfirmed', survey: fresh })],
+    ['concierge-start', { screen: { kind: 'start' }, concierge }],
+    ['concierge-done-not-restarted', { screen: { kind: 'done', survey: fresh, restarted: false }, concierge }],
+    ...setupViews({ kind: 'done', survey: fresh, restarted: true }),
   ];
+}
+
+function asView(entry: Screen | View): View {
+  return 'kind' in entry ? { screen: entry } : entry;
 }
 
 async function main(): Promise<void> {
@@ -78,13 +110,13 @@ async function main(): Promise<void> {
   if (wanted) {
     const found = all.find(([name]) => name === wanted);
     if (!found) throw new Error(`No screen named ${wanted}`);
-    render(root, found[1], actions, found[2] ?? ready);
+    render(root, asView(found[1]), actions, found[2] ?? ready);
   } else {
     root.replaceChildren(
       ...all.map(([name, screen, offer]) => {
         const frame = document.createElement('div');
         frame.id = name;
-        render(frame, screen, actions, offer ?? ready);
+        render(frame, asView(screen), actions, offer ?? ready);
         return frame;
       }),
     );

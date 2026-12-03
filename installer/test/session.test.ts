@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { md5Hex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { checkFile, type Firmware, firmwareName } from '../src/image.ts';
@@ -187,6 +187,68 @@ describe('installing', () => {
     expect(h.session.screen.kind).toBe('start');
     expect(device.writes).toEqual([]);
     expect(device.events).toEqual(['reset', 'close']);
+  });
+
+  // Decision 3 (concierge): the reader chose to install on the concierge's Review.
+  it('from the concierge, carries on past consent only when the spare is empty', async () => {
+    const empty = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const h = harness(empty, newtFirmware());
+    await h.session.installNewt(true);
+    expect(h.session.screen).toMatchObject({ kind: 'done', restarted: true });
+    expect(empty.writes).toHaveLength(2);
+
+    const full = await x3([NEWT, CROSSINK], [[5, Valid], [6, Valid]]);
+    const asked = harness(full, newtFirmware());
+    await asked.session.installNewt(true);
+    expect(asked.session.screen.kind).toBe('summary'); // the spare holds CrossInk: the reader is asked
+    expect(full.writes).toEqual([]);
+  });
+
+  it('from the concierge, asks when the spare has bytes past an erased header', async () => {
+    const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    device.flash[X3_LAYOUT.slots[1].offset + 2 * SECTOR] = 0x00; // inside the new image's write range
+    const h = harness(device, newtFirmware());
+    await h.session.installNewt(true);
+    expect(h.session.screen.kind).toBe('summary');
+    expect(device.writes).toEqual([]);
+  });
+
+  it('from the concierge, Try again still carries on to an empty spare', async () => {
+    const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const options: { port: 'port' | null } = { port: null };
+    const h = harness(device, newtFirmware(), options);
+    await h.session.installNewt(true);
+    expect(problem(h)).toEqual({ code: 'not-found' });
+    options.port = 'port';
+    await h.session.retry();
+    expect(h.session.screen).toMatchObject({ kind: 'done', restarted: true });
+  });
+
+  it("from the concierge, a late MD5 from a cancelled X3 never writes to the next one", async () => {
+    const first = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const second = await x3([NEWT, CROSSINK], [[5, Valid], [6, Valid]]);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const md5 = first.md5.bind(first);
+    first.md5 = async (offset, length) => {
+      await held;
+      return md5(offset, length);
+    };
+    const devices = [first, second];
+    const session = new Session<'port'>(
+      { requestPort: async () => 'port', open: async () => devices.shift()!, newt: newtFirmware(), wait: async () => {} },
+      true,
+    );
+    const late = session.installNewt(true); // waits on the first X3's MD5
+    await vi.waitFor(() => expect(session.screen.kind).toBe('summary'));
+    await session.cancel();
+    await session.installNewt(true);
+    expect(session.screen.kind).toBe('summary'); // the second X3's spare holds CrossInk
+    release();
+    await late;
+    expect(session.screen.kind).toBe('summary');
+    expect(second.writes).toEqual([]);
+    expect(first.writes).toEqual([]);
   });
 
   it('ignores a second Install while one runs', async () => {

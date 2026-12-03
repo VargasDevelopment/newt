@@ -31,6 +31,11 @@ def main() -> None:
                         help="selected slim bar in book reading only")
     parser.add_argument("--clock", metavar="HH:MM",
                         help="invented 24-hour clock text for Home and every system screen, never the hardware clock")
+    parser.add_argument("--date", metavar="YYYY-MM-DD",
+                        help="invented date for the clock (needs --clock); a holiday outfit shows only on its day")
+    parser.add_argument("--stats", choices=("ready", "counting", "undated", "unavailable", "newer", "crossink",
+                                            "crossink-undated"),
+                        help="invented reading history, for Reading statistics and the sleep screen's options")
     parser.add_argument("--other-firmware", choices=("crosspoint", "crossink", "stock", "missing", "failing", "unsaved",
                                                      "unconfirmed"), default="crossink",
                         help="the other app slot for Settings' firmware switch; the preview ends at a restart into it")
@@ -39,8 +44,8 @@ def main() -> None:
     args = parser.parse_args()
     binary = cli(build())
     export_preview(binary, "preview", args.screen, args.telemetry, args.actions, args.output,
-                   args.reader_orientation, args.reader_progress_bar, args.clock,
-                   other_firmware=args.other_firmware)
+                   args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,
+                   other_firmware=args.other_firmware, date=args.date)
 
 
 if __name__ == "__main__":

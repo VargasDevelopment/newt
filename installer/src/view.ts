@@ -2,6 +2,8 @@
 // gallery (gallery.ts) both render through here, so they cannot drift.
 import { firmwareName, type FileProblem } from './image.ts';
 import type { Problem, Screen, Survey } from './session.ts';
+import { settings } from './settings-contract.ts';
+import { changeHref, type Choices, type Ending, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
 import { UNKNOWN_FIRMWARE } from './slots.ts';
 // Cut from the approved brand source by tools/make-install-wordmark.py.
 import wordmark from './newt-wordmark.png';
@@ -16,6 +18,13 @@ export interface Actions {
   cancel(): void;
   restart(): void;
   retry(): void;
+  join(name: string, password: string): void;
+  skipWifi(): void;
+}
+
+// The reader's choices from readnewt.com/choose, checked against the contract.
+export interface Concierge {
+  readonly choices: Choices;
 }
 
 // What the start screen knows about the page's own newt.bin.
@@ -31,7 +40,7 @@ type Child = Node | string | null | false;
 
 function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
-  props: Partial<Record<'class' | 'href' | 'role' | 'aria-live' | 'download' | 'target' | 'rel' | 'src' | 'alt' | 'width' | 'height', string>> = {},
+  props: Partial<Record<'class' | 'href' | 'role' | 'aria-live' | 'download' | 'target' | 'rel' | 'src' | 'alt' | 'width' | 'height' | 'for' | 'id', string>> = {},
   ...children: Child[]
 ): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -190,11 +199,168 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
   }
 }
 
+// The words for a chosen value: a choice's label, or a set of switches.
+function chosenLabel(choices: Choices, id: (typeof settings)[number]['id']): string {
+  const setting = settings.find((each) => each.id === id);
+  const value: string | readonly string[] | undefined = choices[id];
+  if (!setting || value === undefined) return '';
+  if (id === 'wifi') return 'Set up after install';
+  const label = (choice: string) => setting.choices.find((each) => each.id === choice)?.label ?? choice;
+  if (typeof value === 'string') return label(value);
+  return value.length ? value.map(label).join(', ') : 'All off';
+}
+
+const SAVED_WORDS: Record<Saved | 'skipped', string> = { saved: 'Saved', 'not-saved': 'Not saved', 'not-confirmed': 'Not confirmed', skipped: 'Skipped' };
+
+// One row per choice sent: its name, its value, and what Newt said.
+function resultRows(choices: Choices, results: Results | undefined): HTMLElement {
+  const ids: (keyof Results)[] = [...sent(choices), ...(choices.wifi ? ['wifi' as const] : [])];
+  return h(
+    'ul',
+    { class: 'choices', 'aria-live': results ? 'polite' : 'off' },
+    ...ids.map((id) => {
+      const result = results?.[id];
+      return h(
+        'li',
+        { class: result === 'saved' ? 'is-saved' : '' },
+        h('span', {}, settings.find((each) => each.id === id)?.name ?? id),
+        h('span', { class: 'choice-value' }, chosenLabel(choices, id)),
+        results ? h('span', { class: 'choice-result' }, result ? SAVED_WORDS[result] : 'Waiting…') : null,
+      );
+    }),
+  );
+}
+
+// The start, when the reader comes from readnewt.com/choose with choices.
+function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer): HTMLElement {
+  return page(
+    'Install Newt with your choices',
+    h('p', { class: 'lead' }, 'Newt installs beside the firmware you have now. Then your X3 asks to use these choices. Press Allow on it.'),
+    resultRows(concierge.choices, undefined),
+    h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices) }, 'Change your choices'), '. Your books and card stay as they are.'),
+    h(
+      'ol',
+      { class: 'steps' },
+      h('li', {}, 'Connect your X3 to this computer with its cable, and wake it.'),
+      h('li', {}, 'Click Install Newt, then pick your X3 from the list.'),
+      h('li', {}, 'Keep the cable on until your X3 asks to use your choices.'),
+    ),
+    buttons(button('Install Newt', actions.installNewt)),
+    h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
+  );
+}
+
+const INSTALLED = 'Newt is installed. You can unplug your X3.';
+const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
+  'not-now': 'Your X3 said not now',
+  'no-answer': "Your X3 didn't answer",
+  lost: 'Your X3 stopped answering',
+  'wifi-not-now': 'Wi-Fi not set up',
+  'wifi-skipped': 'Wi-Fi not set up',
+};
+
+// "Your choices are saved" needs at least one choice besides Wi-Fi, and Newt's
+// word that every one of them saved. Wi-Fi has its own sentence.
+function choicesSaved({ wifi: _, ...rest }: Results): boolean {
+  const words = Object.values(rest);
+  return words.length > 0 && words.every((result) => result === 'saved');
+}
+
+// What an ending says comes from Newt's word on each choice, Wi-Fi included,
+// so it never contradicts the rows below it. Not confirmed is never called not saved.
+export function endingWords(why: Ending, results: Results): [title: string, body: string] {
+  const { wifi, ...rest } = results;
+  const words = Object.values(rest);
+  // Nothing sent, or lost before any Allow: nothing can have been saved.
+  if (words.length === 0 && wifi === undefined)
+    return [why === 'not-now' ? TITLES['not-now'] : TITLES['no-answer'], 'Nothing was saved. You can choose all of this on your X3, in Settings and in Reading settings.'];
+  const unsaved = words.includes('not-saved');
+  const unconfirmed = words.includes('not-confirmed');
+  const title =
+    why !== 'incomplete' ? TITLES[why] : unsaved || wifi === 'not-saved' ? "Some choices weren't saved" : "Some choices aren't confirmed";
+  const body = [
+    choicesSaved(results) ? 'Your choices are saved.' : null,
+    unsaved ? "Change the ones not saved on your X3, in Settings and in Reading settings." : null,
+    unconfirmed ? 'Check the ones not confirmed in Settings on your X3.' : null,
+    wifi === 'not-confirmed' ? 'Check Wi-Fi in Settings on your X3.' : wifi !== undefined && wifi !== 'saved' ? 'You can set up Wi-Fi on your X3, in Settings.' : null,
+  ];
+  return [title, body.filter((sentence) => sentence !== null).join(' ')];
+}
+
+function setupPage(screen: SetupScreen, choices: Choices, actions: Actions): HTMLElement {
+  switch (screen.kind) {
+    case 'allow':
+      return page(
+        screen.wifi ? 'Press Allow on your X3 once more' : 'Press Allow on your X3',
+        h(
+          'p',
+          { class: 'lead' },
+          screen.wifi
+            ? 'Your X3 restarted to look for Wi-Fi. It asks “Set up Wi-Fi from your computer?” Each Allow covers one request.'
+            : 'It asks “Set up from your computer?” Allow is chosen: press the second button along the bottom. Only a press on your X3 counts.',
+        ),
+        h('p', { class: 'status', 'aria-live': 'polite' }, 'Waiting for your X3…'),
+        h('p', { class: 'warn' }, 'Keep the cable on and this page open.'),
+      );
+    case 'saving':
+      return page('Saving your choices…', h('p', { class: 'lead' }, 'Newt saves each one, then reads it back.'), resultRows(choices, screen.results), h('p', { class: 'warn' }, 'Keep the cable on and this page open.'));
+    case 'networks': {
+      const list = h('div', { class: 'networks', role: 'radiogroup' });
+      // Nothing is picked for the reader: only after a wrong password is their own pick kept.
+      screen.names.forEach((name, index) => {
+        const input = h('input', { id: `net-${index}` });
+        input.type = 'radio';
+        input.name = 'network';
+        input.value = name;
+        input.checked = name === screen.failed;
+        list.append(h('label', { class: 'network', for: `net-${index}` }, input, name));
+      });
+      const password = h('input', { id: 'password', class: 'password' });
+      password.type = 'password';
+      password.autocomplete = 'off';
+      const picked = () => list.querySelector<HTMLInputElement>('input:checked');
+      const join = button('Join', () => {
+        const chosen = picked();
+        if (chosen) actions.join(chosen.value, password.value);
+      });
+      join.disabled = picked() === null;
+      list.addEventListener('change', () => (join.disabled = picked() === null));
+      return page(
+        'Choose your network',
+        h('p', { class: 'lead' }, `${choicesSaved(screen.results) ? 'Your choices are saved. ' : ''}Newt joins once to test the network, then saves it.`),
+        screen.failed ? h('p', { class: 'outcome' }, `The password didn't work for ${screen.failed}. Nothing else changed.`) : null,
+        list,
+        h('label', { class: 'field', for: 'password' }, 'Password'),
+        password,
+        buttons(join, button('Skip Wi-Fi', actions.skipWifi, 'secondary')),
+        h('p', { class: 'quiet' }, 'The password goes to your X3 over the cable, and nowhere else.'),
+      );
+    }
+    case 'joining':
+      return page(['Checking ', screen.name, ' on your X3…'], h('p', { class: 'lead' }, 'Newt joins once to test it, then saves it.'), h('div', { class: 'spinner', role: 'status' }));
+    case 'ended': {
+      const anySent = Object.keys(screen.results).length > 0;
+      const [title, body] = endingWords(screen.why, screen.results);
+      return page(
+        title,
+        h('p', { class: 'lead' }, INSTALLED),
+        h('p', {}, body),
+        anySent ? resultRows(choices, screen.results) : null,
+        h('p', { class: 'quiet' }, 'Copy EPUB books anywhere on the card.'),
+      );
+    }
+    case 'ready':
+      // The page moves on to readnewt.com/choose's Ready step at once.
+      return page('Your Newt is ready', h('p', { class: 'lead' }, INSTALLED));
+  }
+}
+
 const STEPS = { write: 'Writing', check: 'Checking what was written', select: 'Setting it to start', restart: 'Restarting your X3' } as const;
 
-function screenPage(screen: Screen, actions: Actions, newt: NewtOffer): HTMLElement {
+function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge?: Concierge): HTMLElement {
   switch (screen.kind) {
     case 'start':
+      if (concierge) return conciergeStart(concierge, actions, newt);
       return page(
         'Install Newt',
         h('p', { class: 'lead' }, 'Newt is a reading firmware for the Xteink X3. It installs beside the firmware you have now, which stays on your X3.'),
@@ -290,6 +456,8 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer): HTMLElem
         h('p', {}, `${runningName(screen.survey)} stays on your X3 as the spare.`),
         // Newt's Settings names the kept firmware the same way (N4).
         isNewt && kept.kind === 'other' ? h('p', {}, `To switch back, use Restart into ${kept.name} in Newt's Settings.`) : null,
+        // Setup needs the new Newt running; without the restart nothing was sent.
+        concierge && !screen.restarted ? h('p', {}, "Your choices weren't sent. Set them on your X3, in Settings.") : null,
         buttons(button('Start over', actions.restart, 'secondary')),
       );
     }
@@ -300,10 +468,18 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer): HTMLElem
   }
 }
 
-export function render(root: HTMLElement, screen: Screen, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
+// What the page shows: the install, or once Newt runs, its setup.
+export interface View {
+  readonly screen: Screen;
+  readonly setup?: SetupScreen | undefined;
+  readonly concierge?: Concierge | undefined;
+}
+
+export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
+  const { screen, setup, concierge } = view;
   root.replaceChildren(
     h('header', { class: 'brand' }, h('img', { class: 'mark', src: wordmark, alt: 'Newt', width: '628', height: '210' }), h('span', { class: 'for' }, 'for Xteink X3')),
-    screenPage(screen, actions, newt),
+    setup && concierge ? setupPage(setup, concierge.choices, actions) : screenPage(screen, actions, newt, concierge),
     h(
       'footer',
       {},
