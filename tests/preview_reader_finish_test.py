@@ -602,9 +602,9 @@ CONTROLS = (
     (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
      '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
      '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),
-    (mark_finished_immediately_across_open_paths, 'reader_book.rs',
-     '        if owner.saved_place_fallback.is_some() {\n            resources.recovery = None;',
-     '        if false {\n            resources.recovery = None;'),
+    (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
+     '        if progress_owed && !self.keeps_saved_place() {',
+     '        if progress_owed {'),
     (last_page_fast_open_preserves_requested_mark, 'reading_stats_runtime.rs',
      '        let finish = mark == StatsMark::Finished;',
      '        let finish = ui.finish != ReaderFinishRow::Undo;'),
@@ -653,7 +653,18 @@ def main():
         for case, source, old, new in CONTROLS:
             key = (source, old, new)
             if key not in built:
-                built[key] = rust_preview.control([key])
+                edits = [key]
+                if case is last_page_fast_open_preserves_requested_mark:
+                    # A kept position no longer performs the prerequisite save
+                    # that used to change this row. Supply the stale row at the
+                    # mark boundary and retain the original mutation.
+                    old_line = '        let finish = mark == StatsMark::Finished;'
+                    stale = ('        ui.finish = if mark == StatsMark::Finished { ReaderFinishRow::Undo }\n'
+                             '            else { ReaderFinishRow::Mark };\n')
+                    witness = rust_preview.control([(source, old_line, stale + old_line)])
+                    assert case(witness) is None, 'a stale finish row overrode the requested mark'
+                    edits = [(source, old_line, stale + new)]
+                built[key] = rust_preview.control(edits)
             problem = case(built[key])
             if not problem:
                 raise SystemExit(f'FAIL control {source} -> {case.__name__} did not notice the mutation')
