@@ -21,6 +21,7 @@ NEXT_EDGE = (BACK,) + (RIGHT,) * 6
 PREVIOUS_EDGE = NEXT_EDGE + (LEFT,)
 NOT_REOPENED = 'foreground damage did not reopen the reader'
 LOST_PLACE = 'failed reopen did not keep the durable reading position'
+SELECTION_COMMIT = 'index recovery skipped committing the verified selection'
 REOPENED_TWICE = 'second index damage reopened the reader again'
 EXIT_SWALLOWED = 'index recovery swallowed Back or Power'
 STRAY_REOPEN = 'a later press used a previous action’s removal'
@@ -207,6 +208,7 @@ def pending_selection(binary):
         log, _ = traced(binary, directory, keys, **damage(index, directory, keys, 0),
                         **pace, **{'card.full': INDEX_PATH})
         assert INDEX_OUTCOME.findall(log) == ['0', '3'], 'rebuild did not fail'
+        assert selected_book(directory) == position(before)[0], SELECTION_COMMIT
         clear_faults(directory)
         cold, _ = traced(binary, directory, (), from_seed=False)
         assert diag_of(cold).get('reader_open') == '1' and position(cold) == position(before), LOST_PLACE
@@ -349,14 +351,13 @@ def main():
                 lambda b: refused_selection_exits(b, seed_binary=binary), EXIT_SWALLOWED)
         control([(ACTION_FILE, 'if !self.finish_verification_image(home, ui, logical, events, false)',
                   'if false && !self.finish_verification_image(home, ui, logical, events, false)')],
-                pending_selection, LOST_PLACE)
+                pending_selection, SELECTION_COMMIT)
         control([(ACTION_FILE, 'self.finish_paused_exit_image(home, at, true,',
                   'self.finish_paused_exit_image(home, at, false,')],
                 failed_progress_save, COLD_CHECKPOINT)
-        control([('reader_book.rs',
-                  'return (!self.kept_destination(io, card, resources, owner, digest,\n'
-                  '                    source_verified, request), None);',
-                  'return (false, None);')],
+        control([(ACTION_FILE,
+                  '&& result.progress == Outcome::Unconfirmed && result.destination == Outcome::Unchanged',
+                  '&& false && result.progress == Outcome::Unconfirmed && result.destination == Outcome::Unchanged')],
                 failed_progress_save, COLD_CHECKPOINT)
         control([('reader_book_run.rs',
                   'else if !request.session_checkpoint && owner.saved_place_fallback.is_none()',
@@ -373,7 +374,8 @@ def main():
                 NOT_REOPENED)
         control([('reader_image_action.rs',
                   'self.finish_paused_exit_image(home, at, true, events.action, false,'
-                  ' super::exit::Keep::Nothing);', 'self.checkpoint.begin_operation();')],
+                  ' super::exit::Keep::Nothing);',
+                  '{ self.checkpoint.begin_operation(); super::exit::ExitOutcome::Complete { picture: false } };')],
                 lambda broken: failed_reopen(broken, unplugged=False), LOST_PLACE)
         control([('reader_image_action.rs',
                   'memory.owner_mut().state.note_index_reopen();',

@@ -548,11 +548,6 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         if owner.saved_place_fallback.is_some() {
             resources.recovery = None;
             self.checkpoint.keep_loaded_place(digest);
-            // Read still sets the cold-boot destination using the kept checkpoint.
-            if accepted_save {
-                return (!self.kept_destination(io, card, resources, owner, digest,
-                    source_verified, request), None);
-            }
             return (false, None);
         }
         let mut saved_at = None;
@@ -806,23 +801,6 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 resources.settings, reading, accepted_open, peers, admission.as_deref_mut());
         }
         if admission.is_some_and(|admission| admission.deferred) { return; }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
-    fn kept_destination<'io, P: CardPort>(
-        &mut self, io: &'io UiIo, card: &mut P,
-        resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        owner: &ExternalOwner, digest: &Digest, source_verified: bool, request: &BookRequest<'_>,
-    ) -> bool {
-        if !source_verified { return false; }
-        self.checkpoint.keep_loaded_place(digest);
-        let anchor = owner.saved_place_is_inexact()
-            || self.checkpoint.acknowledged_for(digest).is_some_and(|saved|
-                saved.locator != owner.tracker.snapshot(0).locator);
-        self.destination(io, card, resources.pages, digest, resources.settings,
-            true, anchor, source_verified, request);
-        self.checkpoint.result().destination == checkpoint::Outcome::Verified
     }
 
     #[allow(clippy::too_many_arguments)]

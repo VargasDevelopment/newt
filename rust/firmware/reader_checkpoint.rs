@@ -268,6 +268,25 @@ impl ReaderCheckpoint {
         } else {
             SleepResumeIntent::default()
         };
+        self.commit_destination(store, intent)
+    }
+
+    /// Index recovery can link the previous verified place after a failed
+    /// save. Preserve any reading destination already on the card.
+    pub(crate) fn publish_index_reopen_destination<B: Backend>(
+        &mut self, store: &mut B, digest: &[u8; 32], settings: ViewSettings,
+    ) -> CheckpointResult {
+        let Some(saved) = self.acknowledged_for(digest) else { return self.result; };
+        if !matches!(SleepResumeStore::new(store).load(),
+            Load::Empty | Load::Loaded(SleepResumeIntent { book: 0, .. }))
+            || !Self::selection_matches(store, digest)
+        {
+            return self.result;
+        }
+        self.commit_destination(store, SleepResumeIntent::reading(&saved, settings.packed(), true))
+    }
+
+    fn commit_destination<B: Backend>(&mut self, store: &mut B, intent: SleepResumeIntent) -> CheckpointResult {
         // checkpointSleepDestination makes one bounded retry of the same
         // intended value. Readable unsynced SD bytes are never confirmation.
         let confirmed =
