@@ -270,11 +270,14 @@ def failed_progress_save(binary):
         directory = Path(tmp)
         index, _ = seed_styles(binary, directory, 12, extra_members=550)
         saved, _ = traced(binary, directory, OPEN)
+        record, = (directory / 'card/Newt/State').glob('nb*.nrs')
+        acknowledged = record.read_bytes()
         log, _ = traced(binary, directory, CONTENTS, **damage(index, directory, CONTENTS, 0),
                         **BEFORE_IDLE_SAVE, **{'store.refuse': 'card-write:/newt-sd/Newt/State/nb',
                            'store.refuse.after': str(len(CONTENTS))})
         assert_open(log)
         assert position(log) != position(saved)
+        assert record.read_bytes() == acknowledged, 'refused save changed the acknowledged progress'
         clear_faults(directory)
         cold, _ = traced(binary, directory, (), from_seed=False)
         assert diag_of(cold).get('reader_open') == '1' and position(cold) == position(saved), COLD_CHECKPOINT
@@ -348,6 +351,11 @@ def main():
                 pending_selection, LOST_PLACE)
         control([(ACTION_FILE, 'self.finish_paused_exit_image(home, at, true,',
                   'self.finish_paused_exit_image(home, at, false,')],
+                failed_progress_save, COLD_CHECKPOINT)
+        control([('reader_book.rs',
+                  'self.destination(io, card, resources.pages, digest, resources.settings,\n'
+                  '                    true, anchor, source_verified, request);',
+                  'let _ = anchor;')],
                 failed_progress_save, COLD_CHECKPOINT)
         control([(ACTION_FILE, 'self.arm_reader_reopen(self.settings, at, saved, false);',
                   'let _ = saved;')], lambda b: input_during_reopen(b, POWER), WAKE_READING)
