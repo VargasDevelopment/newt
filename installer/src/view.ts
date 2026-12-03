@@ -259,8 +259,15 @@ const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   'wifi-skipped': 'Wi-Fi not set up',
 };
 
-// What an ending says comes from Newt's word on each choice, so it never
-// contradicts the rows below it. Not confirmed is never called not saved.
+// "Your choices are saved" needs at least one choice besides Wi-Fi, and Newt's
+// word that every one of them saved. Wi-Fi has its own sentence.
+function choicesSaved({ wifi: _, ...rest }: Results): boolean {
+  const words = Object.values(rest);
+  return words.length > 0 && words.every((result) => result === 'saved');
+}
+
+// What an ending says comes from Newt's word on each choice, Wi-Fi included,
+// so it never contradicts the rows below it. Not confirmed is never called not saved.
 export function endingWords(why: Ending, results: Results): [title: string, body: string] {
   const { wifi, ...rest } = results;
   const words = Object.values(rest);
@@ -269,9 +276,10 @@ export function endingWords(why: Ending, results: Results): [title: string, body
     return [why === 'not-now' ? TITLES['not-now'] : TITLES['no-answer'], 'Nothing was saved. You can choose all of this on your X3, in Settings and in Reading settings.'];
   const unsaved = words.includes('not-saved');
   const unconfirmed = words.includes('not-confirmed');
-  const title = why !== 'incomplete' ? TITLES[why] : unsaved ? "Some choices weren't saved" : "Some choices aren't confirmed";
+  const title =
+    why !== 'incomplete' ? TITLES[why] : unsaved || wifi === 'not-saved' ? "Some choices weren't saved" : "Some choices aren't confirmed";
   const body = [
-    !unsaved && !unconfirmed ? 'Your choices are saved.' : null,
+    choicesSaved(results) ? 'Your choices are saved.' : null,
     unsaved ? "Change the ones not saved on your X3, in Settings and in Reading settings." : null,
     unconfirmed ? 'Check the ones not confirmed in Settings on your X3.' : null,
     wifi === 'not-confirmed' ? 'Check Wi-Fi in Settings on your X3.' : wifi !== undefined && wifi !== 'saved' ? 'You can set up Wi-Fi on your X3, in Settings.' : null,
@@ -317,11 +325,9 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions): HTM
       });
       join.disabled = picked() === null;
       list.addEventListener('change', () => (join.disabled = picked() === null));
-      const { wifi: _, ...chosenResults } = screen.results;
-      const allSaved = Object.values(chosenResults).every((result) => result === 'saved');
       return page(
         'Choose your network',
-        h('p', { class: 'lead' }, `${allSaved ? 'Your choices are saved. ' : ''}Newt joins once to test the network, then saves it.`),
+        h('p', { class: 'lead' }, `${choicesSaved(screen.results) ? 'Your choices are saved. ' : ''}Newt joins once to test the network, then saves it.`),
         screen.failed ? h('p', { class: 'outcome' }, `The password didn't work for ${screen.failed}. Nothing else changed.`) : null,
         list,
         h('label', { class: 'field', for: 'password' }, 'Password'),

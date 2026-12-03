@@ -128,6 +128,13 @@ describe('ending words', () => {
     expect(`${title} ${body}`).not.toMatch(/weren't saved|not saved|are saved/);
   });
 
+  it('follow Wi-Fi too: a Wi-Fi-only run that did not save says so', () => {
+    const [title, body] = endingWords('incomplete', { wifi: 'not-saved' });
+    expect(title).toBe("Some choices weren't saved");
+    expect(body).not.toContain('Your choices are saved');
+    expect(body).toContain('You can set up Wi-Fi on your X3, in Settings.');
+  });
+
   it('say nothing was saved only when Newt saved nothing', () => {
     expect(endingWords('not-now', {})).toEqual(['Your X3 said not now', expect.stringContaining('Nothing was saved')]);
     expect(endingWords('lost', {})[1]).toContain('Nothing was saved');

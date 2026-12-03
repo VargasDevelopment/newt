@@ -138,6 +138,9 @@ export class Session<Port> {
   async #carryOnIfErased(): Promise<void> {
     const screen = this.#screen;
     if (!this.#carryOn || screen.kind !== 'summary' || !(await this.#spareErased(screen.survey))) return;
+    // The answer is only for the summary it was asked from. A cancel or a new
+    // connection while the chip worked replaced that screen: drop the answer.
+    if (this.#screen !== screen) return;
     this.next();
     await this.install();
   }

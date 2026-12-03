@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { md5Hex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { checkFile, type Firmware, firmwareName } from '../src/image.ts';
@@ -222,6 +222,33 @@ describe('installing', () => {
     options.port = 'port';
     await h.session.retry();
     expect(h.session.screen).toMatchObject({ kind: 'done', restarted: true });
+  });
+
+  it("from the concierge, a late MD5 from a cancelled X3 never writes to the next one", async () => {
+    const first = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const second = await x3([NEWT, CROSSINK], [[5, Valid], [6, Valid]]);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const md5 = first.md5.bind(first);
+    first.md5 = async (offset, length) => {
+      await held;
+      return md5(offset, length);
+    };
+    const devices = [first, second];
+    const session = new Session<'port'>(
+      { requestPort: async () => 'port', open: async () => devices.shift()!, newt: newtFirmware(), wait: async () => {} },
+      true,
+    );
+    const late = session.installNewt(true); // waits on the first X3's MD5
+    await vi.waitFor(() => expect(session.screen.kind).toBe('summary'));
+    await session.cancel();
+    await session.installNewt(true);
+    expect(session.screen.kind).toBe('summary'); // the second X3's spare holds CrossInk
+    release();
+    await late;
+    expect(session.screen.kind).toBe('summary');
+    expect(second.writes).toEqual([]);
+    expect(first.writes).toEqual([]);
   });
 
   it('ignores a second Install while one runs', async () => {
