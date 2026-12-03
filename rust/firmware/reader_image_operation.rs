@@ -102,7 +102,6 @@ impl Runtime {
         let progress = &self.last_progress;
         let checkpoint_due = Cell::new(progress.get().wrapping_add(interval));
         let mut producer_metadata_owed = false;
-        let was_accepted = accepted;
         let title_deferred = self.selection.flags() & flag::TITLE_DEFERRED != 0;
         let mut clock_text = [0; 9];
         let sleep_style = newt_device_ui::HomeStyle::default();
@@ -292,7 +291,7 @@ impl Runtime {
         }).map_err(|_| BookFailure::Source).and_then(|result| result));
         if initialize && accepted_save && result.is_ok() { self.selection.retire_checkpoint_metadata(); }
         if producer_metadata_owed || (matches!(step, Some(BookStep::Idle { checkpoint: true, .. }))
-            && !was_accepted && self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified) {
+            && self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified) {
             self.selection.defer_checkpoint_metadata();
         }
         if accepted { *self.selection.flags_mut() |= flag::ACCEPTED_OPEN_OWED; }

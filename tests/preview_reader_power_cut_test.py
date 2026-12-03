@@ -3,7 +3,8 @@
 and keep a refused save of the reading place from retrying faster than every 30 s
 or trying a new place sooner than 5 s after the last attempt. Home drawn from the
 card never shows an older place, and sleep writes Home's metadata after the place
-within the exit's budget. A replacement the budget cuts off brings the old record back."""
+within the exit's budget. A replacement the budget cuts off brings the old record back.
+A press during the first save after an open does not wait for Home's metadata."""
 from pathlib import Path
 import shutil
 import sys
@@ -50,6 +51,14 @@ PRODUCER_FORGETS_REFUSAL = (
             *duty.accepted_open = false;
             last_progress.set(at);
             Stop::None""",
+)
+
+# The first idle save after an accepted open wrote Home's metadata itself,
+# so a press waited for those writes.
+FIRST_SAVE_WRITES_METADATA = (
+    'reader_book_run.rs',
+    'let publish_metadata = !idle;',
+    'let publish_metadata = !idle || accepted_open_owed;',
 )
 
 # Home trusted a title record kept for another place in the same chapter.
@@ -239,6 +248,31 @@ def refused_during_page_building(binary):
     return []
 
 
+def press_during_first_save(binary):
+    """The first save after an open leaves Home's metadata to a later pass that
+    a press stops. With a metadata write stalled 3 s, a turn due 3 s after the
+    first turn's paint, during that turn's save, still paints on time."""
+    with tempfile.TemporaryDirectory(prefix='newt-reader-first-save-press-') as tmp:
+        world = Path(tmp)
+        lantern_world(binary, world)
+        run(binary, world, (CONFIRM, CONFIRM, BACK), from_seed=False)
+        cold_boot(world, {
+            'card.trace': '/newt-sd/', 'card.trace.time': '1', 'card.trace.panel': '1',
+            'card.slow': '/Cache/Meta/', 'card.slow.operation': 'card-write',
+            'card.slow.ms': '3000', 'card.slow.press': '2',
+            'script.press-after-paint-ms': '3000', 'script.next-press-after': '2',
+            'power-cut.after-paint-ms': '1000',
+        })
+        rust_preview.run(binary, world, (BACK, RIGHT, RIGHT), 'power-on')
+        tries, paints, _ = traced(world)
+    turns = paints[-2:]
+    if len(turns) != 2 or not any(turns[0] < at < turns[1] for at in tries):
+        return [f'the first turn must save before the second (turns {turns}, tries {tries})']
+    if (late := turns[1] - turns[0] - 3000) >= 1000:
+        return [f'a turn during the first save after an open painted {late} ms late']
+    return []
+
+
 def stale_metadata_home(binary):
     """A cut can leave Home's metadata a turn behind the saved place. Home drawn
     from the card then shows the saved place without a title, never the older
@@ -256,8 +290,8 @@ def stale_metadata_home(binary):
             record.unlink()
         homes['untitled'] = cold_home(binary, world)
         assert len(set(homes.values())) == 3, 'the reference Homes must differ'
-        # The first save after the open writes Home's metadata at once; the
-        # 30 s interval holds back the second turn's, and the cut keeps that.
+        # Idle saves leave Home's metadata to a pass 30 s after the open, so
+        # the cut keeps the second turn's place without its title.
         run(binary, world, (BACK, RIGHT, RIGHT), {'power-cut.after-paint-ms': '3100'})
         assert (world / 'exit.txt').read_text() == 'power-cut'
         stale = cold_home(binary, world)
@@ -273,8 +307,8 @@ def stale_metadata_home(binary):
 def sleep_world(binary, world):
     """A card read into chapter 1, and the pace and turns that cross into
     chapter 2. The exit comes 1 s after the turn into chapter 2 paints, before
-    that turn's own save, so the exit saves the place. The first turn's save
-    wrote Home's metadata, so the 30 s interval holds back the second's."""
+    that turn's own save, so the exit saves the place. Idle saves leave Home's
+    metadata to a pass 30 s after the open, so the exit writes it."""
     lantern_world(binary, world)
     run(binary, world, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK), from_seed=False)
     shutil.copytree(world / 'card', world / 'seed-card')
@@ -393,7 +427,16 @@ def sleep_metadata_in_budget(binary):
         paced, turns = sleep_world(binary, world)
         keys = turns + (POWER,)
         for case, settings in STALLS:
+            # A FAT card keeps each replaced record's backup, and the next
+            # replacement unlinks it first. Idle saves leave Home's metadata
+            # to later, so copies of the seed's records stand in for those.
+            backups = [record.with_name(record.name + '.bak') for record in
+                       (world / 'seed-card/Newt/Cache/Meta').glob('*.nt??')] if case == 'unlink' else []
+            for backup in backups:
+                shutil.copy2(backup.with_suffix(''), backup)
             rows = stalled_sleep(binary, world, keys, paced, settings)
+            for backup in backups:
+                backup.unlink()
             if rows is None:
                 failures.append(f'a sleep with a stalled metadata {case} did not sleep')
                 continue
@@ -448,7 +491,8 @@ def cancelled_replacement_restored(binary):
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     failures = (turns_survive_power_loss(binary) + refused_saves_back_off(binary)
-                + refused_during_page_building(binary) + stale_metadata_home(binary)
+                + refused_during_page_building(binary) + press_during_first_save(binary)
+                + stale_metadata_home(binary)
                 + sleep_writes_home_metadata(binary) + sleep_metadata_in_budget(binary)
                 + cancelled_replacement_restored(binary))
     if failures:
@@ -466,6 +510,8 @@ def main():
             ('no 5 s floor', NO_FLOOR, refused_saves_back_off, 'under 5 s apart'),
             ('producer forgets a refusal', PRODUCER_FORGETS_REFUSAL, refused_during_page_building,
              'during page building was retried'),
+            ('first save writes metadata', FIRST_SAVE_WRITES_METADATA, press_during_first_save,
+             'ms late'),
             ('Home trusts a stale title', STALE_TITLE, stale_metadata_home, "older place's title"),
             ('sleep skips Home metadata', SLEEP_SKIPS_METADATA, sleep_writes_home_metadata,
              'Home after a sleep in chapter 2'),
@@ -496,6 +542,7 @@ def main():
     print('PASS cold boot restores settled turns within and across chapters')
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
+    print('PASS a press during the first save after an open does not wait for Home metadata')
     print('PASS Home from the card never shows an older place, and sleep writes its metadata')
     print('PASS a cold boot after sleep reopens the place, and the metadata keeps the 20 s budget')
     print('PASS a replacement cancelled after its backup move brings the old record back')

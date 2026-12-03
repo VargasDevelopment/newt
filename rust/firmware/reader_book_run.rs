@@ -152,7 +152,10 @@ where
                     let save = !idle || (requested && ready);
                     if save {
                         let mut peers = newt_core::progress_store::PeerLocators::default();
-                        let publish_metadata = !idle || accepted_open_owed;
+                        // An admitted save finishes despite a press, so an idle one, even
+                        // the first after an accepted open, leaves Home's metadata owed
+                        // to the deferred pass, which a press stops.
+                        let publish_metadata = !idle;
                         let mut quiet = || !request.cancel.cancelled();
                         let mut admission = newt_core::durable::Admission {
                             quiet: Some(&mut quiet), entered, deferred: false,

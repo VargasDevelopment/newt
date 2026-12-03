@@ -26,10 +26,11 @@ const POSITION_CHECKPOINT_MS: u32 = 5000;
 const PERIODIC_CHECKPOINT_MS: u32 = 30000;
 // The least time between deferred rewrites of Home's chapter and progress
 // records after idle reading saves: rewriting them after every 5 s save would
-// hold back page building. An explicit save and the save after an accepted
-// open write them at once. It does not bound their age. A refused rewrite
-// waits for the next reading save, so they can stay older for as long as
-// writes fail. Leaving the book and sleep also try once, after the place.
+// hold back page building. An explicit save writes them at once, as may the
+// first save after an open made by page building. It does not bound their
+// age. A refused rewrite waits for the next reading save, so they can stay
+// older for as long as writes fail. Leaving the book and sleep also try once,
+// after the place.
 const HOME_METADATA_MS: u32 = 30000;
 #[path = "reader_image_sample.rs"]
 #[cfg(feature = "embedded-sample")]
