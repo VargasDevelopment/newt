@@ -59,8 +59,8 @@ STALE_TITLE = (
 # Sleep left Home's metadata to the next idle pass, as before this change.
 SLEEP_SKIPS_METADATA = (
     'reader_image_exit.rs',
-    '        if self.has_progress() { self.defer_exit_metadata(); }\n',
-    '',
+    'self.finish_paused_exit_image(home, millis(), true, events.action, false, true)',
+    'self.finish_paused_exit_image(home, millis(), true, events.action, false, false)',
 )
 QUIET = {'power-cut.after-paint-ms': '', 'script.press-after-paint-ms': '', 'script.next-press-after': ''}
 

@@ -3,7 +3,7 @@
 use super::*;
 use core::fmt::Write;
 use crate::{app_image::{Application, Home},
-    reader_book::checkpoint::{CheckpointResult, Outcome}, reader_exit_metadata::ExitMetadata,
+    reader_book::checkpoint::{CheckpointResult, Outcome},
     reader_pages::ReaderPages, reader_restore_policy::pending_recovery,
     retained_runtime::record::{self, Recovery, SleepRecord, Status}};
 use newt_core::{app::Screen, durable::Backend, save_notice::SaveOutcome,
@@ -12,18 +12,10 @@ use newt_native_io::UiIo;
 use newt_native_storage::{chapter_cache::{ChapterCacheState, ChapterCacheStorage}, RouteState};
 
 impl Runtime {
-    /// Back and Sleep call this before their verified checkpoint.
-    pub(super) fn defer_exit_metadata(&mut self) {
-        if self.selection.active() && self.exit_metadata.is_none() {
-            self.exit_metadata = Fixed::try_new_with(ExitMetadata::new);
-        }
-    }
-
     pub(crate) fn save_exit(&mut self, home: &mut Home<'_>, now: u32, trace: crate::reader_action::Trace<'_>) -> SaveOutcome {
         if self.has_progress() {
             trace.boundary(crate::reader_action::ActionStage::MarkClose as u8);
             let _exit = trace.scope(crate::reader_action::ActionStage::READER_EXIT);
-            self.defer_exit_metadata();
             // The physical seam runs the existing checkpoint/lease/fold bodies
             // and records real IO/loan refusal in checkpoint and save notice.
             let _ = self.finish_exit_image(home, now, false, trace);

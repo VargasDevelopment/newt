@@ -346,8 +346,8 @@ def main():
         control([(ACTION_FILE, 'if !self.finish_verification_image(home, ui, logical, events, false)',
                   'if false && !self.finish_verification_image(home, ui, logical, events, false)')],
                 pending_selection, LOST_PLACE)
-        control([(ACTION_FILE, 'self.finish_paused_exit_image(home, at, true, events.action, false);',
-                  'self.finish_paused_exit_image(home, at, false, events.action, false);')],
+        control([(ACTION_FILE, 'self.finish_paused_exit_image(home, at, true, events.action, false, false);',
+                  'self.finish_paused_exit_image(home, at, false, events.action, false, false);')],
                 failed_progress_save, COLD_CHECKPOINT)
         control([(ACTION_FILE, 'self.arm_reader_reopen(self.settings, at, saved, false);',
                   'let _ = saved;')], lambda b: input_during_reopen(b, POWER), WAKE_READING)
@@ -359,7 +359,7 @@ def main():
                 lambda broken: foreground_damage(broken, (('Contents', CONTENTS, 0, TO_CONTENTS),)),
                 NOT_REOPENED)
         control([('reader_image_action.rs',
-                  'self.finish_paused_exit_image(home, at, true, events.action, false);',
+                  'self.finish_paused_exit_image(home, at, true, events.action, false, false);',
                   'self.checkpoint.begin_operation();')],
                 lambda broken: failed_reopen(broken, unplugged=False), LOST_PLACE)
         control([('reader_image_action.rs',

@@ -325,12 +325,7 @@ where
                         #[cfg(feature = "checkpoint-fixture")]
                         Route::WholeLoop => {
                             let capture = if intent == ReaderUiIntent::Home {
-                                metadata.as_deref_mut().and_then(|slot| {
-                                    if slot.is_none() {
-                                        *slot = newt_sdk_heap::Fixed::try_new_with(crate::reader_exit_metadata::ExitMetadata::new);
-                                    }
-                                    slot.as_deref_mut()
-                                })
+                                metadata.as_deref_mut()
                             } else { None };
                             let source_verified = revision.source_verified() && revision.digest() == opened_digest;
                             let _ = checkpoint.finish_exit_captured(io, card, &mut resources, &reader, source_verified,

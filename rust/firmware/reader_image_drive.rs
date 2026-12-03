@@ -22,7 +22,8 @@ pub(super) struct RunLoan<'op, 'm, 'p> {
     pub(super) statistics: &'op mut ReadingStatsRuntime,
     pub(super) recovery: &'op mut Option<reader_book::PendingRecovery>,
     pub(super) accepted: &'op mut bool,
-    pub(super) metadata: &'op mut Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
+    /// Where an exit keeps Home's metadata. None: this operation keeps none.
+    pub(super) metadata: Option<&'op mut Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>>,
     pub(super) flags: Option<&'op mut u16>,
     pub(super) settings: &'op mut ViewSettings,
 }
@@ -67,7 +68,7 @@ impl RunLoan<'_, '_, '_> {
         let result = mounted.finish_exit_captured(scope.io, scope.card, &mut resources, &book.reader, source_verified,
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
             self.statistics, now, self.accepted, sleeping, allow_cancelled,
-            self.metadata.as_deref_mut());
+            self.metadata);
         *self.recovery = resources.recovery;
         result
     }
@@ -110,7 +111,7 @@ impl RunLoan<'_, '_, '_> {
                 scope.preferences, &mut mounted, &crate::reader_hash::package_hash,
                 self.statistics, self.accepted, self.recovery, request.identity, request.saved, digest,
                 callbacks, ledger, turn.indexed, turn.paint_first, reader_book::run::Route::Short, turn.accepted_save,
-                parts, Some(self.metadata), title_deferred, Some(saves), index_trim_owed, |between, _, _| {
+                parts, self.metadata, title_deferred, Some(saves), index_trim_owed, |between, _, _| {
                     if let Some(Err(status)) = between.composed { paint_failure = Some(status); }
                     next.take()
                 }, pause)

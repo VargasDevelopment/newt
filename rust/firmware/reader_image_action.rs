@@ -155,7 +155,7 @@ impl Runtime {
         self.pause_external_reader(at);
         // Lend the failed owner for the same checked save as a sleep checkpoint.
         self.closed_exit = ClosedExit::Cancelled;
-        self.finish_paused_exit_image(home, at, true, events.action, false);
+        self.finish_paused_exit_image(home, at, true, events.action, false, false);
         let saved = self.checkpoint.result().progress == crate::reader_book::checkpoint::Outcome::Verified;
         self.arm_reader_reopen(self.settings, at, saved, false);
         let repaint = self.reopen_reader_image(home, ui, logical, events, true);
@@ -260,7 +260,6 @@ impl Runtime {
                 self.reflow_anchor = None;
                 events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
                 let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
-                self.defer_exit_metadata();
                 if self.session.as_ref().is_some_and(|s| s.verification.state()
                     == crate::reader_verification::Verification::Pending) {
                     self.acknowledge_work_image(home, ui, logical, newt_reader_ui::SlowWork::Saving, events.control, events.action);
@@ -269,7 +268,7 @@ impl Runtime {
                     if self.memory.has_sample() { self.update_home_image(home, events.action); }
                     self.leave_for_exit_image(at);
                     self.finish_verification_image(home, ui, logical, events, false);
-                    match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit) {
+                    match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit, true) {
                         super::exit::ExitOutcome::Refused(
                             crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unavailable,
                         ) => *pending = true,

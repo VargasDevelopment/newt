@@ -51,10 +51,9 @@ impl Runtime {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
-        if self.has_progress() { self.defer_exit_metadata(); }
         let budget = ExitBudget::new(false);
         if let ExitOutcome::Complete { picture: true } =
-            self.finish_paused_exit_image(home, millis(), true, events.action, false)
+            self.finish_paused_exit_image(home, millis(), true, events.action, false, true)
         {
             self.save_picture_image(home, ui, logical, events);
             // Home's metadata is optional, so it comes after the saved place
@@ -72,7 +71,7 @@ impl Runtime {
         sleeping: bool, trace: crate::reader_action::Trace<'_>,
     ) {
         self.leave_for_exit_image(now);
-        self.finish_paused_exit_image(home, now, sleeping, trace, false);
+        self.finish_paused_exit_image(home, now, sleeping, trace, false, true);
     }
 
     pub(super) fn leave_for_exit_image(&mut self, now: u32) {
@@ -104,11 +103,13 @@ impl Runtime {
 
     /// The caller ended the old reading interval before verification. A changed
     /// source may now own a newly opened tracker, so never leave it at old time.
+    /// `capture` keeps Home's metadata for `publish_exit_metadata`.
     pub(super) fn finish_paused_exit_image(&mut self, home: &mut Home<'_>, now: u32,
-        sleeping: bool, trace: crate::reader_action::Trace<'_>, retry: bool,
+        sleeping: bool, trace: crate::reader_action::Trace<'_>, retry: bool, capture: bool,
     ) -> ExitOutcome {
         use reader_book::ExitRefusal;
         let cancel = &ExitBudget::new(retry);
+        let capture = capture && self.selection.active();
         self.selection.retire_checkpoint_metadata();
         self.checkpoint.begin_operation();
         #[cfg(feature = "embedded-sample")]
@@ -166,7 +167,8 @@ impl Runtime {
                                 }.ok_or_else(|| cancel.refusal())?;
                                 // A strict loan exists only for the reader’s already verified selection.
                                 super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                    accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
+                                    accepted: &mut accepted, metadata: capture.then_some(exit_metadata),
+                                    flags: None, settings }
                                     .finish(ports, &mut pages, true, digest, zone, now, sleeping,
                                         allow_cancelled, trace, cancel)
                             }).map_err(|_| Error::Io)?
@@ -195,7 +197,8 @@ impl Runtime {
                             }
                             let source_verified = revision.source_verified() && revision.digest() == digest;
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                accepted: &mut accepted, metadata: exit_metadata, flags: None, settings }
+                                accepted: &mut accepted, metadata: capture.then_some(exit_metadata),
+                                flags: None, settings }
                                 .finish(ports, &mut pages, source_verified, digest, zone, now, sleeping,
                                     allow_cancelled, trace, cancel)
                         }).map_err(|_| Error::Io)

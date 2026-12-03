@@ -19,7 +19,8 @@ const _: () = {
     assert!(core::mem::align_of::<ExitMetadata>() == 8);
 };
 impl ExitMetadata {
-    /// Caller allocates only at frozen deferExitMetadata, before capture.
+    /// An exit allocates this only once its place and destination are saved,
+    /// just before capture.
     pub(crate) fn new() -> Self {
         Self { digest: [0; 32], locator: Locator::default(), peers: PeerLocators::default(),
             estimate: Estimate::default(), identified: false, estimated: false,
