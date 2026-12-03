@@ -190,8 +190,8 @@ pub const FONT: Setting = Setting {
     name: "Font",
     kind: Kind::One { default: ViewSettings::DEFAULT.font as u8 },
     choices: &[
-        Choice { id: "lexend", label: "Lexend", stored: ReadingFont::Lexend as u8 },
-        Choice { id: "serif", label: "Serif", stored: ReadingFont::Serif as u8 },
+        Choice { id: "lexend", label: "Fen", stored: ReadingFont::Lexend as u8 },
+        Choice { id: "serif", label: "Axotl", stored: ReadingFont::Serif as u8 },
     ],
 };
 
