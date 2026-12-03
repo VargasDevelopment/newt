@@ -105,15 +105,19 @@ def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
 def literal_string_ranges(image, read, project_root):
     """Compiler-typed, read-only merged strings with no pointer relocations.
 
-    Clip pre-merge map sizes at the next input's start: a stale string size
-    must never cover the following pointer table. Named objects are separately
-    excluded by the caller, so their addresses still undergo the original check.
+    Section flags identify strings even when C++ puts the function name before
+    .str1. A folded input can share its address with the next input, so keep
+    map order at ties and clip before scanning the following data. The caller
+    excludes named objects from the exemption.
     """
     cache, ranges = {}, []
-    starts = sorted({entry["address"] for entry in image.inputs if entry["size"]})
-    from bisect import bisect_right
-    for entry in image.inputs:
-        if not entry["name"].startswith(".rodata.str") or not entry["size"]:
+    inputs = sorted((entry for entry in image.inputs if entry["size"]), key=lambda entry: entry["address"])
+    for index, entry in enumerate(inputs):
+        at = entry["address"]
+        end = at + entry["size"]
+        if index + 1 < len(inputs):
+            end = min(end, inputs[index + 1]["address"])
+        if end <= at:
             continue
         metadata = object_metadata(entry["path"], read, cache, project_root)
         if metadata is None:
@@ -121,8 +125,5 @@ def literal_string_ranges(image, read, project_root):
         flags = set(metadata["flags"].get(entry["name"], ""))
         if not {"A", "M", "S"} <= flags or flags & {"W", "X"} or metadata["relocations"].get(entry["name"]):
             continue
-        at = entry["address"]
-        index = bisect_right(starts, at)
-        end = min(at + entry["size"], starts[index] if index < len(starts) else at + entry["size"])
         ranges.append((at, end))
     return ranges
