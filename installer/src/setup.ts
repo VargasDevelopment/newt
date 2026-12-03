@@ -133,6 +133,9 @@ export class Setup {
   }
 
   #end(why: Ending): void {
+    // Wi-Fi comes after the choices. A setup that ends before it sent no
+    // password, so Wi-Fi didn't change; with nothing sent, there are no rows.
+    if (this.choices.wifi && Object.keys(this.#results).length > 0) this.#results.wifi ??= 'not-saved';
     this.#show({ kind: 'ended', why, results: { ...this.#results } });
     void this.#link?.close().catch(() => {});
   }

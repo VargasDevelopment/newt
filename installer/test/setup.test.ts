@@ -55,6 +55,11 @@ describe('setup after the install', () => {
     });
   });
 
+  it('a pulled cable before Wi-Fi was asked: Wi-Fi reads Not saved, never Waiting', async () => {
+    const { setup } = await run(HASH, { loseAfter: 1 });
+    expect(setup.screen).toMatchObject({ kind: 'ended', why: 'lost', results: { orientation: 'saved', wifi: 'not-saved' } });
+  });
+
   it("an X3 the page can't reach again: nothing saved", async () => {
     const { setup } = await run(NO_WIFI, {}, async () => Promise.reject(new Error('gone')));
     expect(setup.screen).toEqual({ kind: 'ended', why: 'lost', results: {} });

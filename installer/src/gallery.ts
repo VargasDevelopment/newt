@@ -40,7 +40,7 @@ function setupViews(done: Screen): [name: string, view: View][] {
     ['setup-joining', { kind: 'joining', name: 'HomeNet', results: reading }],
     ['setup-ended-not-now', { kind: 'ended', why: 'not-now', results: {} }],
     ['setup-ended-no-answer', { kind: 'ended', why: 'no-answer', results: {} }],
-    ['setup-ended-lost', { kind: 'ended', why: 'lost', results: { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'not-confirmed', 'time-zone': 'not-confirmed', 'time-format': 'not-confirmed' } }],
+    ['setup-ended-lost', { kind: 'ended', why: 'lost', results: { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'not-confirmed', 'time-zone': 'not-confirmed', 'time-format': 'not-confirmed', wifi: 'not-saved' } }],
     ['setup-ended-wifi-not-now', { kind: 'ended', why: 'wifi-not-now', results: { ...reading, wifi: 'skipped' } }],
     ['setup-ended-wifi-skipped', { kind: 'ended', why: 'wifi-skipped', results: { ...reading, wifi: 'skipped' } }],
     ['setup-ended-incomplete', { kind: 'ended', why: 'incomplete', results: { ...reading, 'sleep-screen': 'not-saved', wifi: 'saved' } }],
