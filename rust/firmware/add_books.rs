@@ -407,7 +407,8 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
     if mounted { unsafe { watch_disk(true) }; }
     let healthy = mounted && check_card();
-    let session = if healthy { unsafe { Network::open() } } else { None };
+    let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader()).unwrap_or(false);
+    let session = if powered { unsafe { Network::open() } } else { None };
     if let Some((mut network, join)) = session {
         let mut session = Session::new();
         let last_activity = ui.bus.board.millis();
@@ -437,13 +438,15 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             ui.bus.board.unmount_add_books_card();
             unsafe { watch_disk(false) };
         }
-        if !healthy {
+        if !powered {
+            use newt_library_current_ui::AddBooksPage;
+            let page = if healthy { AddBooksPage::Charge } else { AddBooksPage::Paused };
             let _ = ui.paint_add_books(frame, false, |bar, frame|
-                newt_library_current_ui::render_add_books(newt_library_current_ui::AddBooksPage::Paused, frame, bar));
+                newt_library_current_ui::render_add_books(page, frame, bar));
         } else {
             let _ = ui.paint_add_books(frame, false, |bar, frame| screens::results(frame, bar, &[], false, true));
         }
-        crate::app_power::delay_ms(if healthy { 5000 } else { 3500 });
+        crate::app_power::delay_ms(if powered { 5000 } else { 3500 });
     }
     restart(&mut ui.bus.board)
 }

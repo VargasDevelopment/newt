@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
+import preview_driver  # noqa: E402
 import update_fixtures  # noqa: E402
 
 BACK, CONFIRM, UP, DOWN = 0, 1, 4, 5
@@ -230,8 +231,38 @@ def other_firmware_labels(binary):
         return 'a lower-version Other file changed the Install note or footer'
 
 
+def add_books_loses_power_on_restart(binary):
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+        preview_driver.world(binary, directory, options)
+        preview_driver.write_conf(directory, {'add-books.power': 'off'})
+        rust_preview.boot(binary, directory, [*options['keys'], CONFIRM], 'power-on')
+        charge = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+        preview_driver.write_conf(directory, {'add-books.power': 'on'})
+        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        if reason != 'restart' or keys:
+            return 'Start did not enter the Add books boot'
+        preview_driver.write_conf(directory, {'add-books.power': 'off'})
+        reason, keys = rust_preview.boot(binary, directory, [], 'software')
+        if (directory / 'add-books-radio.txt').exists():
+            return 'the radio started after USB power was lost'
+        if reason != 'restart' or keys:
+            return 'the Add books boot did not return to Books'
+        actual = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+        if actual[120 * 66:690 * 66] != charge[120 * 66:690 * 66]:
+            return 'the Add books boot did not show the Charge page'
+        rust_preview.boot(binary, directory, [], 'software')
+        shelf = (directory / 'receipt.txt').read_text()
+        if 'screen=6' not in shelf.split():
+            return 'the return boot did not open Books'
+
+
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (add_books_loses_power_on_restart, 'add_books.rs',
+     'let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader()).unwrap_or(false);',
+     'let powered = healthy;'),
     (official_return_refusals, 'update_mode.rs',
      'let channel = ui.clock.test_builds();',
      'let channel = newt_core::update_online::TestBuilds::Off;'),

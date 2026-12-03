@@ -22,7 +22,9 @@ static bool scenario(const char *value) {
     const char *setting = getenv("NEWT_PREVIEW_ADD_BOOKS");
     return setting && strcmp(setting, value) == 0;
 }
-bool newt_add_usb_power(void) { return !scenario("charge"); }
+bool newt_add_usb_power(void) {
+    return !scenario("charge") && !preview_conf_is("add-books.power", "off");
+}
 
 static const char *path_on_card(const char *path) {
     static char mounted[128];
@@ -117,6 +119,12 @@ static size_t epub_bytes;
 static unsigned request_number;
 
 void *newt_add_net_open(struct Join *join) {
+    if (preview_conf("add-books.power")) {
+        FILE *trace = fopen(preview_path("add-books-radio.txt"), "a");
+        if (!trace) abort();
+        fputs("open\n", trace);
+        fclose(trace);
+    }
     if (scenario("failed")) { freeze_refresh = true; return NULL; }
     strcpy(join->ssid, "Newt-7K2Q");
     strcpy(join->password, "fkrwptajzq");
@@ -141,7 +149,7 @@ void newt_add_net_close(void *network) {
 
 void *newt_add_net_next(void *network) {
     (void)network;
-    if (scenario("join")) preview_freeze();
+    if (scenario("join") || preview_conf("add-books.power")) preview_freeze();
     if (scenario("idle")) { preview_advance(600000); return NULL; }
     if (epub_bytes && request_number == 0) {
         static const uint8_t name[] = "The Small Lantern.epub";

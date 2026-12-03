@@ -63,7 +63,8 @@ pub trait Sha256: Sized {
 }
 
 /// Ports check both the operation result and any disk error the filesystem masked.
-/// Closing an already-open file is the sole operation permitted after a fault.
+/// Closing an already-open file is permitted after a fault only to release it.
+/// The card port must stop sector writes before cleanup can retry a sync.
 pub trait Card {
     type File;
     type Hash: Sha256;

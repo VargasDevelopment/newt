@@ -287,6 +287,9 @@ def build_harness_binary() -> tuple[Path, list[Path]]:
     return binary, objects
 
 
+PRODUCTION_DISK_WRAPS = ["-Wl,--wrap=ff_disk_read", "-Wl,--wrap=ff_disk_write", "-Wl,--wrap=ff_disk_ioctl"]
+
+
 def build_production_harness(objects: list[Path], env: dict[str, str]) -> tuple[Path, Path]:
     stage = owned_directory(ROOT, BUILD, create=True)
     target = stage / "rust"
@@ -323,32 +326,32 @@ def build_production_harness(objects: list[Path], env: dict[str, str]) -> tuple[
     binary = owned_file(ROOT, stage / "add-books-fat-sector")
     common = [str(obj) for obj in objects if obj.name != "harness_main.o"]
     subprocess.run([*compiler, *common, str(main), str(port), str(transfer), *crypto,
-                    "-lm", "-o", str(binary)], check=True, cwd=ROOT, env=env)
+                    *PRODUCTION_DISK_WRAPS, "-lm", "-o", str(binary)], check=True, cwd=ROOT, env=env)
     return binary, transfer
 
 
-def production_integrity_control(objects: list[Path], env: dict[str, str], transfer: Path) -> None:
+def production_control(objects: list[Path], env: dict[str, str], transfer: Path, name: str,
+                       anchor: str, replacement: str, checks: str, expected: str) -> None:
     stage = transfer.parent
     source = ROOT / "rust/salamander/native_io/native/add_books_fat.c"
     original = source.read_text()
-    anchor = "    FRESULT result = ADD_BOOKS_FAT_CALL(stat)(path, &info);"
     assert original.count(anchor) == 1
-    bad_source = owned_file(ROOT, stage / "add_books_ignore_integrity.c")
-    bad_source.write_text(original.replace(anchor, anchor + "\n    if (result == FR_INT_ERR) return CARD_MISSING;"))
+    bad_source = owned_file(ROOT, stage / f"{name}.c")
+    bad_source.write_text(original.replace(anchor, replacement))
     compiler = [host.C_COMPILER, "--no-default-config", *host.SANITIZERS]
     crypto = host.crypto_flags()
-    port = owned_file(ROOT, stage / "add_books_ignore_integrity.o")
+    port = owned_file(ROOT, stage / f"{name}.o")
     subprocess.run([*compiler, "-std=c99", "-I", str(COMPAT_DIR), "-I", str(VENDOR_FATFS),
                     *crypto[:2], f'-DADD_BOOKS_FAT_SOURCE="{bad_source}"', "-c",
                     str(HARNESS_DIR / "add_books_port.c"), "-o", str(port)],
                    check=True, cwd=ROOT, env=env)
-    binary = owned_file(ROOT, stage / "add-books-ignore-integrity")
+    binary = owned_file(ROOT, stage / name)
     common = [str(obj) for obj in objects if obj.name != "harness_main.o"]
     subprocess.run([*compiler, *common, str(stage / "production_main.o"), str(port), str(transfer), *crypto,
-                    "-lm", "-o", str(binary)], check=True, cwd=ROOT, env=env)
-    control = subprocess.run([str(binary), "--production-read-checks"], cwd=ROOT, env=env, capture_output=True, text=True)
-    assert control.returncode == 1 and "FAIL production X2 faults, integrity latch" in control.stdout, control
-    print("PASS production mutation: treating FR_INT_ERR as missing fails the integrity latch check", flush=True)
+                    *PRODUCTION_DISK_WRAPS, "-lm", "-o", str(binary)], check=True, cwd=ROOT, env=env)
+    control = subprocess.run([str(binary), checks], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert control.returncode == 1 and expected in control.stdout + control.stderr, control
+    print(f"PASS production mutation {name}: {expected}", flush=True)
 
 
 def run_source_negative_controls(objects: list[Path], env: dict[str, str]) -> None:
@@ -555,9 +558,16 @@ def main() -> None:
 
     if "--production" in cli:
         production, transfer = build_production_harness(objects, env)
+        subprocess.run([str(production), "--production-fault-close-checks"], check=True, cwd=ROOT, env=env)
         subprocess.run([str(production), "--matrix"], check=True, cwd=ROOT, env=env)
         if run_controls:
-            production_integrity_control(objects, env, transfer)
+            stat = "    FRESULT result = ADD_BOOKS_FAT_CALL(stat)(path, &info);"
+            production_control(objects, env, transfer, "ignore-integrity",
+                               stat, stat + "\n    if (result == FR_INT_ERR) return CARD_MISSING;",
+                               "--production-read-checks", "FAIL production X2 faults, integrity latch")
+            production_control(objects, env, transfer, "delay-card-latch",
+                               "    if (observe_disk) failed_disk = true;", "",
+                               "--production-fault-close-checks", "FAIL production wrote to the card after a fault")
         return
 
     args = [str(binary)]

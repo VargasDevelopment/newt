@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fatfs_ops.h"
+#include "diskio.h"
 #include "ref_transfer.h"
 #include "seeds.h"
 
@@ -43,13 +44,60 @@ static FRESULT host_open(FHFile *file, const char *path, BYTE mode) {
 static FRESULT host_lseek(FHFile *file, FSIZE_t at) { return f_lseek(&file->fil, at); }
 #define ADD_BOOKS_FIRST_CLUSTER(file) ((file)->fil.obj.sclust)
 #define ADD_BOOKS_FILE_SIZE(file) f_size(&(file)->fil)
-#define ADD_BOOKS_DISK_FAILED() sector_disk_had_write_or_sync_error(sector_disk_active())
+static uint64_t first_disk_fault;
+
+static DRESULT record_disk_result(DRESULT result) {
+    if (result != RES_OK && first_disk_fault == UINT64_MAX) {
+        first_disk_fault = sector_disk_active()->write_calls;
+    }
+    return result;
+}
+
+DRESULT __real_ff_disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count);
+DRESULT __real_ff_disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count);
+DRESULT __real_ff_disk_ioctl(BYTE drive, BYTE cmd, void *data);
+
+static DRESULT measured_disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count) {
+    return record_disk_result(__real_ff_disk_read(drive, data, sector, count));
+}
+
+static DRESULT measured_disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count) {
+    return record_disk_result(__real_ff_disk_write(drive, data, sector, count));
+}
+
+static DRESULT measured_disk_ioctl(BYTE drive, BYTE cmd, void *data) {
+    DRESULT result = __real_ff_disk_ioctl(drive, cmd, data);
+    return cmd == CTRL_SYNC ? record_disk_result(result) : result;
+}
+
+#define ADD_BOOKS_HOST_DISK
+#define ADD_BOOKS_DISK_READ measured_disk_read
+#define ADD_BOOKS_DISK_WRITE measured_disk_write
+#define ADD_BOOKS_DISK_IOCTL measured_disk_ioctl
 typedef FHFile AddFile;
 typedef FHDir AddDir;
 #ifndef ADD_BOOKS_FAT_SOURCE
 #define ADD_BOOKS_FAT_SOURCE "../../salamander/native_io/native/add_books_fat.c"
 #endif
 #include ADD_BOOKS_FAT_SOURCE
+
+static bool no_writes_after_fault(void) {
+    const FHOpLog *log = &fh_ctx_active()->log;
+    uint64_t first = first_disk_fault;
+    for (uint32_t i = 0; i < log->count; ++i) {
+        const FHOpEntry *op = &log->entries[i];
+        if (op->kind == FH_OP_STAT && (op->result == FR_NO_FILE || op->result == FR_NO_PATH)) continue;
+        if (op->kind == FH_OP_OPEN && (op->mode & FA_CREATE_NEW) && op->result == FR_EXIST) continue;
+        if (op->result == FR_OK && !(op->kind == FH_OP_WRITE && op->actual < op->requested)) continue;
+        if (op->disk_writes_after < first) first = op->disk_writes_after;
+        break;
+    }
+    const uint64_t writes = sector_disk_active()->write_calls;
+    if (writes <= first) return true;
+    fprintf(stderr, "FAIL production wrote to the card after a fault (write calls: %llu -> %llu)\n",
+            (unsigned long long)first, (unsigned long long)writes);
+    return false;
+}
 
 uint8_t add_books_transfer(const char *name, const uint8_t *payload, uint32_t size,
                           const uint32_t *stems, uint32_t stem_count, uint32_t reserve,
@@ -66,13 +114,16 @@ FHTransferOutcome production_transfer(const RefTransferSpec *spec) {
             digit_place *= 36;
         }
     }
-    sector_disk_clear_sticky_error(sector_disk_active());
+    first_disk_fault = UINT64_MAX;
+    newt_add_watch_disk(true);
     taken_at_rename = spec->skip_compare_for_w5_race ? spec->dest_path : NULL;
     const char *name = strrchr(spec->dest_path, '/') + 1;
     if (strcmp(name, "COLLIDE.EPB") == 0) name = "COLLIDE.EPUB";
     bool latched = false;
     uint8_t result = add_books_transfer(name, spec->payload, spec->payload_len, stems,
                                         spec->stem_count, 0, &latched);
+    newt_add_watch_disk(false);
+    if (!no_writes_after_fault()) exit(1);
     taken_at_rename = NULL;
     switch (result) {
         case 0: return FH_OUTCOME_ADDED;
@@ -119,6 +170,49 @@ uint32_t add_operation_count(void) {
 
 bool production_card_ready(void);
 bool production_integrity_fault(void);
+
+bool production_fault_close_checks(void) {
+    SeedBundle seed;
+    SectorDisk disk;
+    FHContext ctx;
+    if (!seed_build(SEED_LFN_BOUNDARIES_FAT32, &seed)) return false;
+    if (!sector_disk_init(&disk, &seed.image)) {
+        seed_free(&seed);
+        return false;
+    }
+    sector_disk_bind_active(&disk);
+    fh_ctx_init(&ctx);
+    fh_ctx_set_active(&ctx);
+    static const uint8_t payload[3072] = {1};
+    const char *stems[] = {"NEWT0000"};
+    const RefTransferSpec spec = {.stems = stems, .stem_count = 1, .dest_path = "0:/Newt/Books/Fault.epub",
+        .payload = payload, .payload_len = sizeof(payload)};
+    const struct { FHOpKind op; unsigned occurrence; FHInjectMode mode; FRESULT result; } cases[] = {
+        {FH_OP_WRITE, 1, FH_INJECT_ERROR, FR_INT_ERR},
+        {FH_OP_WRITE, 1, FH_INJECT_ERROR, FR_DISK_ERR},
+        {FH_OP_WRITE, 1, FH_INJECT_SHORT_WRITE_OK, FR_OK},
+        {FH_OP_SYNC, 0, FH_INJECT_ERROR, FR_DISK_ERR},
+    };
+    bool good = true;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        FATFS fs;
+        sector_disk_reset_overlay(&disk);
+        sector_disk_reset_faults(&disk);
+        fh_ctx_reset(&ctx);
+        if (f_mount(&fs, "0:", 1) != FR_OK) { good = false; break; }
+        fh_fault_set(&ctx, cases[i].op, cases[i].occurrence, cases[i].mode, cases[i].result);
+        good = production_transfer(&spec) == FH_OUTCOME_NOT_CONFIRMED
+            && ctx.fault.triggered && ctx.fault.op_counts[FH_OP_CLOSE] == 1;
+        f_mount(NULL, "0:", 0);
+        if (!good) break;
+    }
+    fh_ctx_free(&ctx);
+    sector_disk_free(&disk);
+    seed_free(&seed);
+    puts(good ? "PASS production dirty close after a card fault"
+              : "FAIL production dirty close after a card fault");
+    return good;
+}
 
 bool production_read_and_budget_checks(void) {
     SeedBundle seed;

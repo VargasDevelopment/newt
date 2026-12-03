@@ -159,6 +159,8 @@ static FHOpEntry *log_push(FHContext *ctx, FHOpKind kind, const char *path, cons
     memset(e, 0, sizeof(*e));
     e->kind = kind;
     e->seq = ctx->log.count++;
+    const SectorDisk *disk = sector_disk_active();
+    e->disk_writes_after = disk ? disk->write_calls : 0;
     copy_path(e->path, path);
     copy_path(e->path2, path2);
     return e;

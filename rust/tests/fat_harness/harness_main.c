@@ -167,6 +167,7 @@ typedef struct {
 #ifdef PRODUCTION_ADD_BOOKS
 FHTransferOutcome production_transfer(const RefTransferSpec *spec);
 bool production_read_and_budget_checks(void);
+bool production_fault_close_checks(void);
 #endif
 
 static FHTransferOutcome run_transfer_mounted(SectorDisk *disk, FHContext *ctx, const RefTransferSpec *spec) {
@@ -3809,6 +3810,9 @@ int main(int argc, char **argv) {
 #ifdef PRODUCTION_ADD_BOOKS
     if (argc == 2 && strcmp(argv[1], "--production-read-checks") == 0) {
         return production_read_and_budget_checks() ? 0 : 1;
+    }
+    if (argc == 2 && strcmp(argv[1], "--production-fault-close-checks") == 0) {
+        return production_fault_close_checks() ? 0 : 1;
     }
 #endif
     bool do_mutations = false;

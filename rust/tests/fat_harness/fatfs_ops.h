@@ -52,6 +52,7 @@ typedef enum {
 typedef struct {
     FHOpKind kind;
     uint32_t seq;
+    uint64_t disk_writes_after; /* Write calls at return, including writes inside close. */
     char     path[FH_PATH_MAX];
     char     path2[FH_PATH_MAX];
     BYTE     mode;
