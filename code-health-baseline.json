@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4033024,
+      "flash_bytes": 4033104,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "48afd68ca15bd6bfbfe64aa88bc0cdb3c0240fd0",
+      "source_revision": "8f5388a3f0592969648ad82f39d30865dcb76793",
       "before": 3667200,
-      "after": 4033024,
-      "reason": "The app image grows from 3,667,168 B at b9554891 to 4,033,024 B (+365,856 B). The round-two increase was 365,824 B: 361,856 B for the NewtReadingSerif data, 2,592 B for font selection and cache keys, and 1,376 B for the separate A/B font record and Font row after the scalar codec and label trim. Damaged record recovery and uncertain saves added 112 B in round three. Requiring a font retry and skipping unrecognised font formats saved 64 B in round four. Sharing the verified save path saved another 16 B. Sparse glyph overrides and shared bitmap bands reduced the font data from 931,680 B. Both builds measured 124,096 B resident RAM, 22,528 B lent Wi-Fi RAM, and 300 B RTC. The selected stack frames fit within their existing ceilings.",
-      "reviewer": "Owner approved option A and the prior flash budget. The additional 1,408 B awaits owner review."
+      "after": 4033104,
+      "reason": "The app image grows from 3,667,168 B at b9554891 to 4,033,104 B (+365,936 B). The round-two increase was 365,824 B: 361,856 B for the NewtReadingSerif data, 2,592 B for font selection and cache keys, and 1,376 B for the separate A/B font record and Font row after the scalar codec and label trim. Damaged record recovery and uncertain saves added 112 B in round three. Requiring a font retry and skipping unrecognised font formats saved 64 B in round four. Sharing the verified save path saved another 16 B. Distinguishing corrupt records from read failures adds 80 B. Sparse glyph overrides and shared bitmap bands reduced the font data from 931,680 B. Both builds measured 124,096 B resident RAM, 22,528 B lent Wi-Fi RAM, and 300 B RTC. The selected stack frames fit within their existing ceilings.",
+      "reviewer": "Owner approved option A and the prior flash budget. The additional 1,488 B awaits owner review."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
