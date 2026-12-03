@@ -48,10 +48,13 @@ def cold_resume_has_one_progress_scan(binary):
             trace = (directory / 'card-trace.txt').read_text().splitlines()
         if SHOWN not in log or diag_fields(log).get('reader_open') != '1':
             return f'{chapters}-chapter fixture did not resume a picture and open the reader'
-        reads = [line for line in trace[:trace.index('paint /newt-sd/Newt')] if line.startswith('read ')]
+        before_picture = trace[:trace.index('paint /newt-sd/Newt')]
+        reads = [line for line in before_picture if line.startswith('read ')]
         progress = [line for line in reads if line.startswith('read /newt-sd/Newt/State/nb')]
-        # The boot peer snapshot and the existing live progress recheck
-        # each read nine chunks. The other 45 are shared by both fixtures.
+        # Exact cold resume already has the linked record from the peer scan.
+        scans = sum(line.startswith('open /newt-sd/Newt/State/nb') for line in before_picture)
+        if scans != 1:
+            return f'{chapters}-chapter wake scanned progress {scans} times before its picture'
         if len(progress) > 18 or len(reads) > 63:
             return f'{chapters}-chapter wake read {len(progress)} progress chunks and {len(reads)} total before its picture'
         observed.append(len(reads))

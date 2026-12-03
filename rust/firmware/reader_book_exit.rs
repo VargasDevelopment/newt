@@ -32,14 +32,16 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             StatsOperation::ExitLease,
         );
         if request.cancelled() { return Err(ExitRefusal::Deadline); }
-        let candidate = *owner.tracker.snapshot(at);
+        let kept = owner.saved_place_fallback.is_some();
         let mut peers = newt_core::progress_store::PeerLocators::default();
-        if !self.save_with_peers(
+        if kept {
+            self.checkpoint.keep_loaded_place(&opened_digest);
+        } else if !self.save_with_peers(
             io,
             card,
             resources,
             &opened_digest,
-            candidate,
+            *owner.tracker.snapshot(at),
             false,
             *accepted_open_owed,
             (owner.state.opened() || allow_cancelled) && source_verified,
@@ -76,12 +78,12 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             &opened_digest,
             settings,
             sleeping,
-            false,
+            kept,
             source_verified,
             request,
         );
         // The save collected its peer places above, with no extra reads.
-        if checkpoint_verified(self.checkpoint)
+        if !kept && checkpoint_verified(self.checkpoint)
             && let Some(saved) = self.checkpoint.acknowledged_for(&opened_digest)
         {
             match capture {

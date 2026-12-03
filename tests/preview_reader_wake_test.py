@@ -11,11 +11,12 @@ import struct
 import tempfile
 
 from preview_reader_wake_support import (
-    BACK, BACK_AT_OPEN, CONFIRM, LEFT, POWER, RIGHT, SLEEP_IN_BOOK, WAKE_IN_BOOK,
+    BACK, BACK_AT_OPEN, CONFIRM, LEFT, POWER, RIGHT, SLEEP_IN_BOOK, WAKE_IN_BOOK, WAIT_MINUTE,
     check_cases, check_controls, diag_fields, durable_slot, eligible,
     preview_binary, preview_driver, projection_seed, rust_preview, u32, write_slot,
 )
 from gate_tier import negative_controls  # noqa: E402
+from preview_reader_wake_progress_test import reseal_sleep
 
 
 @functools.cache
@@ -277,34 +278,35 @@ def late_failed_open_keeps_home(binary):
         root = Path(scratch)
         wake, home = root / 'wake', root / 'home'
         wake.mkdir()
-        projection_seed(binary, wake)
+        # Sealed Pages keeps the third descriptor open on the exact-page refusal.
+        options = preview_driver.parse(['--library-fixture', 'healthy', '--telemetry', 'sample'])
+        preview_driver.world(binary, wake, options)
+        rust_preview.run(binary, wake, (CONFIRM, CONFIRM, WAIT_MINUTE, RIGHT, WAIT_MINUTE, POWER))
+        preview_driver.fresh(wake)
         progress, = (wake / 'card/Newt/State').glob('nb*.nrs')
         data, slot = durable_slot(progress, b'NWTR')
-        struct.pack_into('<I', data, slot + 40, 99)  # no such chapter
+        # A warm exact-page wake still refuses a position inside a page.
+        character = u32(data, slot + 44) + 1
+        struct.pack_into('<I', data, slot + 44, character)
         struct.pack_into('<I', data, slot + 68, binascii.crc32(data[slot + 20:slot + 68]))
         write_slot(progress, data, slot)
-        intent_path = wake / 'card/Newt/State/newt-resume.nrs'
-        intent, destination = durable_slot(intent_path, b'NWBR')
-        struct.pack_into('<I', intent, destination + 40, u32(data, slot + 68))
-        fnv = 2166136261
-        for byte in intent[destination + 20:destination + 48]:
-            fnv = ((fnv ^ byte) * 16777619) & 0xffffffff
-        struct.pack_into('<I', intent, destination + 48, fnv)
-        write_slot(intent_path, intent, destination)
-        (wake / 'retained.bin').unlink(missing_ok=True)
+        retained = wake / 'retained.bin'
+        rtc = reseal_sleep(retained.read_bytes(), character=character)
+        retained.write_bytes(rtc)
         shutil.copytree(wake, home)
+        (home / 'retained.bin').unlink()
         (home / 'card/Newt/State/newt-resume.nrs').unlink()
         started, _ = rust_preview.run(binary, home, (RIGHT, LEFT))
         preview_driver.write_conf(wake, {'card.trace': '/newt-sd/Newt'})
-        _, log = rust_preview.run(binary, wake, (), boot_kind='power-on')
+        _, log = rust_preview.run(binary, wake, (), boot_kind='deep-sleep')
         diag = diag_fields(log)
         if diag.get('restored') != '1' or diag.get('reader_open') != '0':
             return f'fixture did not fail the restored open ({diag})'
         trace = (wake / 'card-trace.txt').read_text()
         if 'open /newt-sd/Newt/Cache/Meta/' not in trace:
             return 'a failed wake leaves the lookup for the next press'
-        (wake / 'retained.bin').unlink(missing_ok=True)
-        woken, _ = rust_preview.run(binary, wake, (BACK, RIGHT, LEFT), boot_kind='power-on')
+        retained.write_bytes(rtc)
+        woken, _ = rust_preview.run(binary, wake, (BACK, RIGHT, LEFT), boot_kind='deep-sleep')
         if woken[-1] != started[-1]:
             return 'a late failed open changes Home'
 

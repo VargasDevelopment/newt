@@ -20,6 +20,20 @@ pub enum RestoreFailure {
     InvalidCheckpoint,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedPlaceFallback {
+    Chapter,
+    Book,
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+    Next,
+    Previous,
+    OpenForward,
+    OpenBackward,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageRequest {
     Open,
     Menu(u32),
@@ -72,6 +86,7 @@ pub struct ExternalOwner {
     pub state: ReaderOwnerState,
     pub tracker: ReadingTracker,
     pub restore_failure: RestoreFailure,
+    pub saved_place_fallback: Option<SavedPlaceFallback>,
     failures: [Option<ReaderChapterFailure>; 8],
     next_failure: usize,
     current: Option<ReaderChapterFailure>,
@@ -84,6 +99,7 @@ impl Default for ExternalOwner {
             state: ReaderOwnerState::from_open(false, Status::NotFound, u32::MAX),
             tracker: ReadingTracker::new(Progress::default()),
             restore_failure: RestoreFailure::Unavailable,
+            saved_place_fallback: None,
             failures: [None; 8],
             next_failure: 0,
             current: None,
@@ -242,55 +258,76 @@ impl ExternalOwner {
             return false;
         }
         self.state = ReaderOwnerState::from_open(true, Status::Ok, self.state.readable_spines());
-        let mut locator = initial.locator;
-        if locator.spine >= reader.selection().spines {
-            if !fallback {
-                self.restore_failure = RestoreFailure::InvalidCheckpoint;
-                self.reject_open(reader, Status::NotFound);
-                return false;
-            }
-            locator = Locator::default();
-        }
-        let (result, _, _) = if fallback {
-            self.locate(
-                reader,
-                source,
-                locator.spine,
-                locator.character,
-                false,
-                pages,
-            )
+        let locator = initial.locator;
+        let result = if fallback {
+            let locator = if locator.spine < reader.selection().spines {
+                locator
+            } else {
+                Locator::default()
+            };
+            self.locate(reader, source, locator.spine, locator.character, Scan::Next, pages).0
         } else {
-            (
-                perform(
-                    reader,
-                    source,
-                    PageRequest::Anchor(locator.spine, locator.character),
-                    pages,
-                ),
-                false,
-                locator.spine,
-            )
+            self.restore_saved(reader, source, locator, policy, pages)
         };
         if result != Status::Ok {
             self.reject_open(reader, result);
-            return false;
-        }
-        let p = reader.info();
-        if !fallback
-            && (p.spine != locator.spine
-                || locator.character >= p.total_chars
-                || (policy.requires_exact_page() && p.char_start != locator.character))
-        {
-            self.restore_failure = RestoreFailure::InvalidCheckpoint;
-            self.reject_open(reader, Status::NotFound);
             return false;
         }
         self.restore_failure = RestoreFailure::None;
         self.resume(reader, now);
         true
     }
+    fn restore_saved<S: BookSource, P: OwnerPages<S>>(
+        &mut self,
+        reader: &mut PhasedReader<'_, '_>,
+        source: &mut S,
+        locator: Locator,
+        policy: RestorePolicy,
+        pages: &mut P,
+    ) -> Status {
+        let Locator { spine, character } = locator;
+        if spine >= reader.selection().spines {
+            self.saved_place_fallback = Some(SavedPlaceFallback::Book);
+            return self.locate(reader, source, 0, 0, Scan::OpenForward, pages).0;
+        }
+
+        let status = perform(reader, source, PageRequest::Anchor(spine, character), pages);
+        if status == Status::NotFound && reader.empty_chapter {
+            self.saved_place_fallback = Some(SavedPlaceFallback::Chapter);
+            if spine + 1 < reader.selection().spines {
+                let (status, exhausted, _) =
+                    self.locate(reader, source, spine + 1, 0, Scan::OpenForward, pages);
+                if !exhausted {
+                    return status;
+                }
+            }
+            return if spine > 0 {
+                self.locate(reader, source, spine - 1, 0, Scan::OpenBackward, pages).0
+            } else {
+                Status::NotFound
+            };
+        }
+        if status != Status::Ok {
+            return status;
+        }
+
+        let page = reader.info();
+        if page.spine != spine {
+            self.restore_failure = RestoreFailure::InvalidCheckpoint;
+            return Status::NotFound;
+        }
+        if character >= page.total_chars {
+            self.saved_place_fallback = Some(SavedPlaceFallback::Chapter);
+            return perform(reader, source, PageRequest::Anchor(spine, 0), pages);
+        }
+        if policy.requires_exact_page() && page.char_start != character {
+            self.restore_failure = RestoreFailure::InvalidCheckpoint;
+            return Status::NotFound;
+        }
+        Status::Ok
+    }
     fn reject_open(&mut self, reader: &mut PhasedReader<'_, '_>, result: Status) {
+        self.saved_place_fallback = None;
         self.failed_malformed = reader.malformed_utf8;
         reader.close();
         self.state = ReaderOwnerState::from_open(false, result, self.state.readable_spines());
@@ -302,9 +339,11 @@ impl ExternalOwner {
         source: &mut S,
         mut spine: u32,
         mut anchor: u32,
-        backward: bool,
+        scan: Scan,
         pages: &mut P,
     ) -> (Status, bool, u32) {
+        let backward = matches!(scan, Scan::Previous | Scan::OpenBackward);
+        let bounded = matches!(scan, Scan::Next | Scan::Previous);
         let mut skipped = 0;
         loop {
             if let Some(f) = self.known(spine) {
@@ -326,13 +365,13 @@ impl ExternalOwner {
             } {
                 return (status, true, spine);
             }
-            if skipped == 8 {
+            if bounded && skipped == 8 {
                 return (status, false, spine);
             }
             skipped += 1;
             if backward {
                 spine -= 1;
-                anchor = u32::MAX;
+                anchor = if matches!(scan, Scan::Previous) { u32::MAX } else { 0 };
             } else {
                 spine += 1;
                 anchor = 0;
@@ -390,7 +429,7 @@ impl ExternalOwner {
                 source,
                 spine,
                 if next { 0 } else { u32::MAX },
-                !next,
+                if next { Scan::Next } else { Scan::Previous },
                 &mut route,
             )
         };
@@ -417,6 +456,10 @@ impl ExternalOwner {
             self.tracker.pause(now);
             self.note(reader, source, attempted);
             return failed.is_some();
+        }
+        let shown = reader.info();
+        if (shown.spine, shown.page) != (old.spine, old.page) {
+            self.saved_place_fallback = None;
         }
         if failed.is_some() {
             self.tracker.pause(now);
@@ -492,6 +535,7 @@ impl ExternalOwner {
         self.failure_shown = false;
         self.tracker.pause(now);
         self.tracker.relocate(self.state.position(reader).shown);
+        self.saved_place_fallback = None;
         ChapterJumpOutcome::Moved
     }
     pub(crate) fn paint_with<S: BookSource, P: OwnerPages<S>>(

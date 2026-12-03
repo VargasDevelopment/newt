@@ -49,6 +49,10 @@ impl Projection {
         });
     }
 
+    pub(super) fn keep_place(&mut self) {
+        if let Some((_, _, present)) = self.pending.as_mut() { *present = false; }
+    }
+
     pub(super) fn status(&mut self, selection: &SelectionAuthority, saves: &ReadingSaveNotice, ready: bool) {
         let flags = selection.flags();
         self.data.set_card(newt_stage_home::card_flags(flags & flag::CARD_MISSING != 0,
@@ -100,6 +104,12 @@ impl Projection {
         // A page with no usable label keeps the saved Home chapter as before.
         if !self.data.set_chapter(Some(label)) { self.resolve(home, selection, session); }
         self.replace()
+    }
+
+    pub(super) fn set_title(&mut self, title: &[u8]) {
+        self.title.fill(0);
+        let n = title.len().min(self.title.len() - 1);
+        self.title[..n].copy_from_slice(&title[..n]);
     }
 
     pub(super) fn title_to_publish(&self) -> Option<&[u8; 256]> {

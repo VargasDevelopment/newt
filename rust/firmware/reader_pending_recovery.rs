@@ -12,6 +12,7 @@ pub(crate) struct PendingRecovery {
     pub(crate) attempted_sequence: u32,
     pub(crate) settings: ViewSettings,
     pub(crate) policy: RestorePolicy,
+    pub(crate) reflow_fallback: Option<newt_reader_ui::SavedPlaceFallback>,
 }
 impl PendingRecovery {
     /// Frozen armCheckpoint after a confirmed preference: failed progress
@@ -24,7 +25,7 @@ impl PendingRecovery {
         } else {
             (candidate, attempted_sequence)
         };
-        Self { progress, attempted_sequence, settings, policy: RestorePolicy::Validated }
+        Self { progress, attempted_sequence, settings, policy: RestorePolicy::Validated, reflow_fallback: None }
     }
     pub(crate) fn progress(&self) -> &Progress { &self.progress }
     pub(crate) fn attempted_sequence(&self) -> u32 { self.attempted_sequence }
@@ -37,6 +38,7 @@ impl PendingRecovery {
         if !durable.supersedes(&self.progress, checkpoint_saved, self.attempted_sequence) {
             return false;
         }
+        if self.reflow_fallback.is_some() { return false; }
         self.progress = durable;
         self.attempted_sequence = durable.sequence;
         if self.policy == RestorePolicy::ExactPage {
@@ -75,6 +77,7 @@ impl PendingRecovery {
                 attempted_sequence,
                 settings,
                 policy: RestorePolicy::ExactPage,
+                reflow_fallback: None,
             });
         } else {
             *pending = None;

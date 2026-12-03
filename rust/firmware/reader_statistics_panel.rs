@@ -47,6 +47,7 @@ pub(super) fn position_permille(owner: &ExternalOwner, reader: &PhasedReader<'_,
 pub(crate) fn stats_book_at(checkpoint: &ReaderCheckpoint, digest: &Digest,
     owner: &ExternalOwner, permille: u16,
 ) -> Option<StatsBook> {
+    if owner.saved_place_fallback.is_some() { return None; }
     let acknowledged = checkpoint.acknowledged_for(digest)?;
     if acknowledged.book != u64::from_le_bytes(core::array::from_fn(|i| digest[i])) { return None; }
     Some(StatsBook {

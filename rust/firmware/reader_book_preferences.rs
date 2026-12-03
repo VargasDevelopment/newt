@@ -72,7 +72,7 @@ where P::Port<'io>: Directory {
                     false,
                     revision.with_producer_source(|source| source.is_some()),
                 );
-                if checkpoint.checkpoint.notice().is_some() {
+                if owner.saved_place_fallback.is_none() && checkpoint.checkpoint.notice().is_some() {
                     checkpoint.stats(
                         io,
                         card,
@@ -143,8 +143,11 @@ where P::Port<'io>: Directory {
 
         }
         let session_checkpoint = owner.state.has_progress();
+        let fallback = owner.saved_place_fallback;
         let candidate = *owner.tracker.snapshot(at);
-        let saved = if session_checkpoint {
+        let saved = if fallback.is_some() {
+            candidate
+        } else if session_checkpoint {
             checkpoint.stats(
                 io,
                 card,
@@ -205,6 +208,7 @@ where P::Port<'io>: Directory {
         ui.selected = 0;
         ui.notice = ReaderUiNotice::None;
         if reopened {
+            if fallback.is_some() { owner.saved_place_fallback = fallback; }
             *accepted_open_owed = checkpoint.publish_open(
                 io,
                 card,

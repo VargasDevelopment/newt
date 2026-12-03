@@ -544,6 +544,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 .day
                 .anchor(utc, at, request.zone);
         }
+        if owner.saved_place_fallback.is_some() {
+            resources.recovery = None;
+            return (accepted_save, None);
+        }
         let mut saved_at = None;
         if accepted_save && source_verified {
             // The lease sees the loaded acknowledgement before the accepted-open

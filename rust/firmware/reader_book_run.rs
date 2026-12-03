@@ -53,6 +53,9 @@ where
             opened_at, &mut resources.owner())
     } else { owner.state.opened() || owner.state.has_progress() };
     let mut result = if opened {
+        if initialize && let Some(fallback) = resources.recovery.and_then(|pending| pending.reflow_fallback) {
+            owner.saved_place_fallback = Some(fallback);
+        }
         // The selected identity outlives revocable receipt authority.
         let opened_digest = digest;
         let info = request.info;
@@ -149,7 +152,7 @@ where
                     let requested = matches!(step, BookStep::Idle { checkpoint: true, .. });
                     let entered = matches!(step, BookStep::Idle { admitted: true, .. });
                     let ready = owner.state.opened() && (entered || !request.cancel.cancelled());
-                    let save = !idle || (requested && ready);
+                    let save = owner.saved_place_fallback.is_none() && (!idle || (requested && ready));
                     if save {
                         let mut peers = newt_core::progress_store::PeerLocators::default();
                         // An admitted save finishes despite a press, so an idle one, even

@@ -117,6 +117,7 @@ impl Runtime {
     }
 
     pub(super) fn refuse_checkpoint_image(&mut self, now: u32, accepted_open: bool) {
+        if self.keeps_saved_place() { return; }
         let candidate = self.book().filter(|book| book.owner.state.has_progress())
             .map(|book| *book.owner.tracker.snapshot(now));
         let state = self.session.as_ref().map(|session| session.verification.state());

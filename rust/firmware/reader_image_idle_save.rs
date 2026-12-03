@@ -16,6 +16,10 @@ pub(super) fn checkpoint(
     last_progress: &Cell<u32>, metadata_owed: &mut bool,
     cancelled: &dyn Fn() -> bool,
 ) -> (Stop, bool) {
+    if duty.owner.saved_place_fallback.is_some() {
+        last_progress.set(clock.millis());
+        return (Stop::None, false);
+    }
     let before = duty.checkpoint.notice();
     let result = (|| {
         let mut quiet = || !cancelled();

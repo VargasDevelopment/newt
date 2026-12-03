@@ -70,7 +70,8 @@ def cold_boot(directory, conf=None):
     preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.back': '', 'card.slow': '',
                                           'card.after_refresh': '', 'card.after_press': '', 'card.button': '', 'card.back.close': '',
                                           'refresh.press': '', 'work.trace': '', 'store.refuse': '',
-                                          'store.refuse.after': '', **(conf or {})})
+                                          'store.refuse.after': '', 'card.trace': '',
+                                          'card.trace.time': '', 'card.trace.calls': '', **(conf or {})})
 
 
 def run(binary, directory, keys, conf=None, *, from_seed=True):
@@ -133,11 +134,15 @@ def back_cancels_live_turn_and_saves(binary):
         shown = diag_of(run(binary, d, TO_CHAPTER_END))
         want = [shown['actual_spine'], shown['actual_character']]
         assert want != saved, (want, saved)
+        run(binary, d, TO_CHAPTER_END + (BACK,))
+        clean_home = (d / 'frame.pbm').read_bytes()
         after = first_refresh_after(binary, d, TO_CHAPTER_END)
         log = run(binary, d, TO_CHAPTER_END + (CROSS_CHAPTER_TURN,),
                   {'card.back': '/Books/', 'card.after_refresh': after})
         if screen_of(log) != HOME:
             return f'Back during a live turn did not go Home (screen={screen_of(log)})'
+        if (d / 'frame.pbm').read_bytes() != clean_home:
+            return 'cancelled exit showed a different Home frame from an ordinary Back'
         got = reopened(binary, d)
         if list(got[1:]) != want:
             return f'cold reload after a cancelled turn restored {got[1:]} instead of the shown page {want}'
@@ -155,12 +160,20 @@ def stalled_turn_exits_and_saves(binary):
             assert want != saved, (want, saved)
             after = first_refresh_after(binary, d, TO_CHAPTER_END)
             log = run(binary, d, TO_CHAPTER_END + (CROSS_CHAPTER_TURN, exit_key),
-                      {'card.slow': '/Books/', 'card.after_refresh': after})
+                      {'card.slow': '/Books/', 'card.after_refresh': after,
+                       'card.trace': '/newt-sd/Newt/State/nb', 'card.trace.time': '1',
+                       'card.trace.calls': '1'})
             exit_kind = (d / 'exit.txt').read_text().strip() if (d / 'exit.txt').exists() else ''
             if exit_key == BACK and screen_of(log) != HOME:
                 return f'Back after a stalled turn did not go Home (screen={screen_of(log)})'
             if exit_key == POWER and exit_kind != 'sleep':
                 return f'Power after a stalled turn did not sleep (exit={exit_kind!r}, screen={screen_of(log)})'
+            # Idle checkpoints may already have saved this page. Check that the
+            # exit itself still wrote a checkpoint after the final physical press.
+            trace = (d / 'card-trace.txt').read_text()
+            _, press, after_exit_press = trace.rpartition(' physical ')
+            if not press or ' card-write ' not in after_exit_press:
+                return f'{name} after a stalled turn did not checkpoint on exit'
             got = reopened(binary, d)
             if list(got[1:]) != want:
                 return f'{name} after a stalled turn: cold reload restored {got[1:]} instead of {want}'

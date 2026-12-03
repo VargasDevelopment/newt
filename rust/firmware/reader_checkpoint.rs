@@ -108,6 +108,13 @@ impl ReaderCheckpoint {
         };
     }
 
+    /// A fallback can link the already verified card record without writing it.
+    pub(crate) fn keep_loaded_place(&mut self, digest: &[u8; 32]) {
+        if self.loaded == Load::Loaded(()) && self.acknowledged_for(digest).is_some() {
+            self.observe(CheckpointResult { progress: Outcome::Verified, destination: Outcome::Unchanged });
+        }
+    }
+
     pub(crate) fn restore_uncertainty(&mut self, page: bool, destination: bool) {
         self.uncertain = u8::from(page) | (u8::from(destination) << 1);
     }
@@ -320,14 +327,19 @@ impl ReaderCheckpoint {
                 return initial;
             }
         }
-        self.acknowledged = Some(restored);
-        self.acknowledged_digest = Some(*digest);
-        if self.attempted_book == book && self.page_unconfirmed() {
-            self.note_attempted(book, restored.sequence);
-        } else {
-            self.reset_attempted(book, restored.sequence);
-        }
+        self.remember_loaded(digest, restored);
         restored
+    }
+
+    pub(crate) fn remember_loaded(&mut self, digest: &[u8; 32], progress: Progress) {
+        self.loaded = Load::Loaded(());
+        self.acknowledged = Some(progress);
+        self.acknowledged_digest = Some(*digest);
+        if self.attempted_book == progress.book && self.page_unconfirmed() {
+            self.note_attempted(progress.book, progress.sequence);
+        } else {
+            self.reset_attempted(progress.book, progress.sequence);
+        }
     }
 
     /// Frozen authority -> protected peer -> strict progress commit ordering.

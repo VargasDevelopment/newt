@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4033104,
+      "flash_bytes": 4033424,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "055ce53bb9adb0fc0c8b2e5c876c446525c27499",
-      "before": 3667600,
-      "after": 4033104,
-      "reason": "The app image grows from 3,667,168 B at b9554891 to 4,033,104 B (+365,936 B). The round-two increase was 365,824 B: 361,856 B for the NewtReadingSerif data, 2,592 B for font selection and cache keys, and 1,376 B for the separate A/B font record and Font row after the scalar codec and label trim. Damaged record recovery and uncertain saves added 112 B in round three. Requiring a font retry and skipping unrecognised font formats saved 64 B in round four. Sharing the verified save path saved another 16 B. Distinguishing corrupt records from read failures adds 80 B. Sparse glyph overrides and shared bitmap bands reduced the font data from 931,680 B. Both builds measured 124,096 B resident RAM, 22,528 B lent Wi-Fi RAM, and 300 B RTC. The selected stack frames fit within their existing ceilings. This was re-measured on top of #293.",
-      "reviewer": "Owner approved option A and the prior flash budget. The additional 1,488 B awaits owner review."
+      "source_revision": "a2c85458df79fdf46bbe5e3c4ba6847fbdbf1c84",
+      "before": 4033104,
+      "after": 4033424,
+      "reason": "A book whose saved place can't be found opens at the start of its chapter or book with a notice, and keeps the saved place until the reader moves (#292). The clean regional DEV USB build grows from 4,033,104 B at d20ac204 to 4,033,424 B (+320 B): 184 B of read-only data, 183 B of it the two notice strings, and 136 B of code. Resident RAM, lent Wi-Fi RAM and RTC are unchanged.",
+      "reviewer": "Lead accepted the 320 B for the #292 fix and reported it to the owner."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
