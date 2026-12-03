@@ -432,7 +432,7 @@ CASES = [
     (exit_sleep_and_failed_save, []),
     (mid_reflow_power_cut, [
         (NO_REFLOW_NWBR, 'mid-reflow NWBR did not point to anchored checkpoint'),
-        (NO_ANCHOR, 'cold boot after mid-reflow cut drifted'),
+        (NO_ANCHOR, 'mid-reflow nb*.nrs did not hold anchor'),
     ]),
     (sample_book_roundtrip_and_turn, [
         (NO_ANCHOR, 'sample orientation round-trip drifted'),

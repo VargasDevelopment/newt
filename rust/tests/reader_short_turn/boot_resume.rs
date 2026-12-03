@@ -87,7 +87,10 @@ fn pair(panel: &mut newt_c3_board::ReaderPanel<'_, '_>, io: &UiIo, bytes: &[u8],
     let mut digest = [0; 32];
     assert!(hash(bytes, &mut digest));
     let book = u64::from_le_bytes(digest[..8].try_into().unwrap());
-    let at = |character| Progress { book, locator: Locator { spine: 0, character }, ..Progress::default() };
+    let at = |character| Progress {
+        book, counting_model: newt_core::progress::COUNTING_MODEL,
+        locator: Locator { spine: 0, character }, ..Progress::default()
+    };
     let mut card = card::Card::default();
     // A page start under `under` that is not one under `other`.
     let start = (1..40).find_map(|page| {
