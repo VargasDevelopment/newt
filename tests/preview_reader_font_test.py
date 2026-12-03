@@ -478,7 +478,9 @@ def main():
         assert in_world(cold_restore, binary, unrestored) == 'cold boot did not restore and draw Serif from newt_font'
         early = rust_preview.control([APPLY_EARLY], optimize=False)
         assert in_world(refused_save, binary, early) == 'a refused Save changed the active font or page'
-        incompatible = rust_preview.control([WRITE_RTC_FONT], optimize=False)
+        # The NWBR codec also refuses the font bit, so lift that guard too.
+        incompatible = rust_preview.control([WRITE_RTC_FONT], optimize=False, dependencies=[(
+            'core/src/sleep_intent.rs', '!((PACKED_SETTINGS & !PACKED_FONT) | 0xc)', '!(PACKED_SETTINGS | 0xc)')])
         assert in_world(legacy_resume, binary, incompatible) == 'older NWBR decoder rejected the Serif sleep intent'
         print('PASS: controls catch missing restore, premature font application and an incompatible NWBR intent')
         no_repair = rust_preview.control([], optimize=False, dependencies=[(
