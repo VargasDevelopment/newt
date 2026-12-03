@@ -584,8 +584,10 @@ static int cover_heap_dropped;
 /* "card.trace=TEXT": each file open, close or folder listing of a card path
  * holding TEXT appends "open PATH", "close PATH" (or "close-refused PATH") or
  * "list PATH" to card-trace.txt, so a test can see which card work a boot did;
- * "card.trace.stats=1" adds "stat PATH"; "card.trace.time=1" prefixes
- * simulated milliseconds and includes physical queue receives. */
+ * "card.trace.stats=1" adds "stat PATH"; "card.trace.calls=1" adds a row as
+ * each native card call starts ("card-open PATH", "card-write PATH", ...);
+ * "card.trace.time=1" prefixes simulated milliseconds and includes physical
+ * queue receives. */
 static void trace_card(const char *operation, const char *path) {
     const char *trace = preview_conf("card.trace");
     if (!trace || !*trace || !strstr(path, trace)) return;
@@ -725,8 +727,9 @@ static void press_buttons(void) {
  * press on the same read comes as the stall ends. "card.slow.ms" overrides
  * the delay, "card.slow.skip" skips matching reads, and "card.slow.offset"
  * restricts the stall to reads starting at that offset. "card.slow.operation"
- * can select card-fstat instead of card-read, and "card.slow.press" limits
- * the stall to one script step. "card.slow.producer=1"
+ * selects another native call by its card.trace.calls name (card-fstat,
+ * card-write, card-mount, ...) instead of card-read, and "card.slow.press"
+ * limits the stall to one script step. "card.slow.producer=1"
  * restricts it to look-ahead and "card.slow.every=1" stalls every matching read.
  * "card.back.close=TEXT": card.back waits for the first close of a path holding
  * TEXT after the stall, when the timed-out work has seen its clock. */
@@ -769,10 +772,12 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
     if (preview_conf_is("card.trace.time", "1")) trace_card("inject", path);
     press_buttons();
 }
-void preview_io_fstat(int32_t fd) {
-    if (fd >= 0 && fd < 256 && preview_conf_is("card.slow.operation", "card-fstat")) {
-        card_back("card-fstat", fd, descriptors[fd]);
-    }
+/* Each native card call starts here. A NULL path names the descriptor's file.
+ * Reads stall later, in preview_io_fault, after their own faults. */
+void preview_io_call(const char *operation, int32_t fd, const char *path) {
+    if (!path) path = fd >= 0 && fd < 256 ? descriptors[fd] : "";
+    if (preview_conf_is("card.trace.calls", "1")) trace_card(operation, path);
+    if (strcmp(operation, "card-read") != 0) card_back(operation, fd, path);
 }
 size_t preview_script_step(void) { return script_next; }
 /* "xml.fail.after=N": parsers cannot be allocated once the script pressed N

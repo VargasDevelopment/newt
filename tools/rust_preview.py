@@ -69,7 +69,7 @@ def native_io(text: str) -> str:
                         'extern void preview_io_list(const char *);\n'
                         'extern void preview_io_entry(void);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
-                        'extern void preview_io_fstat(int32_t);\n'
+                        'extern void preview_io_call(const char *, int32_t, const char *);\n'
                         'extern int preview_index_error(int32_t, uint32_t, int);\n'
                         'extern int preview_stat_fault(const char *);\n'
                         'extern int preview_io_rename_exists(const char *);')
@@ -87,9 +87,6 @@ def native_io(text: str) -> str:
     text = replace_once(text, '    const size_t n = strlen(entry->d_name);',
                         '    if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) preview_io_entry();\n'
                         '    const size_t n = strlen(entry->d_name);')
-    text = replace_once(text, 'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {',
-                        'int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {\n'
-                        '    preview_io_fstat(fd);')
     text = replace_once(text, 'int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {',
                         'int32_t newt_io_stat(const char *path, uint32_t no_follow, struct newt_io_stat *out) {\n'
                         '    if (preview_stat_fault(path)) return failure(EIO);')
@@ -114,6 +111,23 @@ def native_io(text: str) -> str:
     text = replace_once(text, '    return status(rename(from, to));',
                         '    if (preview_io_rename_exists(to)) return failure(EEXIST);\n'
                         '    return status(rename(from, to));')
+    # Each card call as it starts (card.trace.calls), where card.slow can stall it.
+    for start, call in [
+        ('int32_t newt_io_open(const char *path, uint32_t mode, int32_t *out) {', '"card-open", -1, path'),
+        ('int32_t newt_io_read(int32_t fd, uint8_t *data, size_t bytes, size_t *out) {', '"card-read", fd, 0'),
+        ('int32_t newt_io_write(int32_t fd, const uint8_t *data, size_t bytes, size_t *out) {',
+         '"card-write", fd, 0'),
+        ('int32_t newt_io_seek(int32_t fd, uint32_t at, uint64_t *out) {', '"card-seek", fd, 0'),
+        ('int32_t newt_io_truncate(int32_t fd, uint32_t bytes) {', '"card-truncate", fd, 0'),
+        ('int32_t newt_io_sync(int32_t fd) {', '"card-sync", fd, 0'),
+        ('int32_t newt_io_fstat(int32_t fd, struct newt_io_stat *out) {', '"card-fstat", fd, 0'),
+        # After the stat fault, whose "stat" row (card.trace.stats) also marks the start.
+        ('    if (preview_stat_fault(path)) return failure(EIO);', '"card-stat", -1, path'),
+        ('int32_t newt_io_mkdir(const char *path) {', '"card-mkdir", -1, path'),
+        ('int32_t newt_io_unlink(const char *path) {', '"card-unlink", -1, path'),
+        ('int32_t newt_io_rename(const char *from, const char *to) {', '"card-rename", -1, from'),
+    ]:
+        text = replace_once(text, start, f'{start} preview_io_call({call});')
     return relocate(text)
 
 
