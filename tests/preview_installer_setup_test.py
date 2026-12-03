@@ -155,6 +155,14 @@ def power_exits(binary, directory, keys):
     rx_restored(directory)
 
 
+def power_during_save(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, (CONFIRM, POWER), choices=ALL,
+                     conf={'script.press-after-paint-ms': 240})
+    result('Power during Saving leaves the approved saves running',
+           events, dict.fromkeys(ALL, 'saved'))
+
+
 def books_back(binary, directory):
     seed(directory)
     boot(binary, directory, (CONFIRM, CONFIRM, BACK, POWER), choices={})
@@ -378,12 +386,22 @@ def stale_world(binary, directory):
     boot(binary, directory, SAVE_PLACE)
     stale = (directory / 'retained.bin').read_bytes()
     picture = (directory / PICTURE).read_bytes()
+    progress, = (directory / CARD).glob('nb*.nrs')
     CHECK.assertEqual(u32(stale, 32) >> 24, 0)
     opening = (BACK, *QUICK)
-    _, events = boot(binary, directory, (*opening, *FINISH), later={'font': 'serif'},
-                     conf={'usb.later-after': len(opening)})
+    choices = {'font': 'serif'}
+    conf = {'usb.later-after': len(opening)}
+    # Back out of the resumed reader in both boots. Its normal exit can save
+    # progress before Quick start begins, so compare from the consent screen.
+    pending = directory.with_name(directory.name + '-pending')
+    shutil.copytree(directory, pending)
+    _, events = boot(binary, pending, opening, later=choices, conf=conf)
+    CHECK.assertEqual(events, [])
+    kept_place = (pending / progress.relative_to(directory)).read_bytes()
+    _, events = boot(binary, directory, (*opening, *FINISH), later=choices, conf=conf)
     result('setup from Quick start in Settings, with a saved place',
            events, {'font': 'saved'}, place=True)
+    CHECK.assertEqual(progress.read_bytes(), kept_place, 'setup must preserve both progress slots')
     return stale, picture
 
 
@@ -424,6 +442,7 @@ def main():
             failed_step(binary, root / f'failed-step-{books}', books)
         for count in range(3):
             power_exits(binary, root / f'power-{count}', (CONFIRM,) * count)
+        power_during_save(binary, root / 'power-saving')
         books_back(binary, root / 'books-back')
         recover_dev_after_refusal(binary, root / 'refusal-recovery')
         refused(binary, root / 'outside', {'time-format': '12h'}, outside=True)

@@ -237,7 +237,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             let updated = ui.app.about == app::AboutView::Updated;
             if ui.setup.phase != Phase::Idle {
                 match (ui.setup.phase, action) {
-                    (Phase::Books, Action::Back) => ui.setup.phase = Phase::Idle,
+                    (Phase::Books, Action::Back) => ui.setup = computer_setup::Setup::default(),
                     (phase, Action::Sleep) if phase != Phase::Saving => {
                         ui.setup = computer_setup::Setup::default();
                     }
