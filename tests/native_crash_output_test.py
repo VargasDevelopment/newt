@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import crash_output_guard as guard
 from linked_code import parse_functions
+from object_relocations import literal_string_ranges
 
 BIN = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
 GATE = (ROOT / "rust/firmware/native/crash_output.h").read_text()
@@ -199,7 +201,7 @@ class Fixture:
         return guard.validate_crash_output(*self.inputs(), REVIEWED, REGISTERS)
 
 
-class DecimalPowerImageMode(unittest.TestCase):
+class CrashOutputImageMode(unittest.TestCase):
     """Image-mode controls use linked-data fixtures without invoking a compiler."""
 
     def test_pinned_glyphs_must_hold_their_reviewed_bytes(self):
@@ -218,9 +220,10 @@ class DecimalPowerImageMode(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "must be in read-only flash: kRuns"):
                 guard.pinned_glyphs("kRuns", 0x3fc80000, ".dram0.data", 16, loaded)
 
-    def check(self, contents, *, rust_app=False, protected=None):
-        table = [(0x3fc80000, "g     O", ".dram0.bss", 4, guard.CRASH_WORD),
-                 (0x3c000000, "g     O", ".rodata", len(contents), "__mprec_tens")]
+    def check(self, contents, *, rust_app=False, protected=None, data_symbol="__mprec_tens", literals=()):
+        table = [(0x3fc80000, "g     O", ".dram0.bss", 4, guard.CRASH_WORD)]
+        if data_symbol is not None:
+            table.append((0x3c000000, "g     O", ".rodata", len(contents), data_symbol))
         functions = {}
         for index, name in enumerate((*guard.GATES, guard.GATES[guard.CONSOLE_GATE])):
             address = 0x40380000 + index * 4
@@ -240,7 +243,26 @@ class DecimalPowerImageMode(unittest.TestCase):
               mock.patch.object(guard, "validate_cache_safe"),
               mock.patch.object(guard, "validate_install", return_value={})):
             return guard.validate_crash_output(functions, "", "", b"", "", reviewed, ({}, {}),
-                                                update_entry=None, **image_mode)
+                                                update_entry=None, literals=literals, **image_mode)
+
+    def test_cpp_merged_string_can_equal_a_protected_address(self):
+        contents = b"BT BSS\x00"
+        protected = int.from_bytes(contents[:4], "little")
+        name = ".rodata._ZN7TwoWire5writeEh.str1.4"
+        image = SimpleNamespace(inputs=[dict(name=name, address=0x3c000000, size=len(contents), path="Wire.cpp.o")])
+        section = f"  [ 1] {name} PROGBITS 00000000 000040 000007 01 AMS 0 0 4\n"
+        literals = literal_string_ranges(image, lambda _: section, ROOT)
+        self.check(contents, protected=protected, data_symbol=None, literals=literals)
+        literals = literal_string_ranges(image, lambda _: section.replace(" AMS ", " A "), ROOT)
+        with self.assertRaisesRegex(RuntimeError, "stores the address of protected_printer"):
+            self.check(contents, protected=protected, data_symbol=None, literals=literals)
+
+        image.inputs.append(dict(name=".rodata", address=0x3c000000, size=len(contents), path="callbacks.o"))
+        metadata = {"Wire.cpp.o": section,
+                    "callbacks.o": "  [ 1] .rodata PROGBITS 00000000 000040 000007 00 A 0 0 4\n"}
+        literals = literal_string_ranges(image, metadata.__getitem__, ROOT)
+        with self.assertRaisesRegex(RuntimeError, "stores the address of protected_printer"):
+            self.check(contents, protected=protected, data_symbol=None, literals=literals)
 
     def test_only_rust_exempts_verified_decimal_bytes_equal_to_a_protected_address(self):
         import struct
