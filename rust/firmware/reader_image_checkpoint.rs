@@ -44,7 +44,9 @@ impl Runtime {
             (Some(pending.progress()), pending.settings(), self.saves.checkpoint_saved(),
                 pending_recovery(pending.policy()), Some(pending.attempted_sequence()))
         } else {
-            (book_open.then_some(&self.saved), self.settings, checkpoint_saved, Recovery::Ordinary, None)
+            let recovery = if book_open && self.keeps_saved_place() { Recovery::PendingAnchor }
+                else { Recovery::Ordinary };
+            (book_open.then_some(&self.saved), self.settings, checkpoint_saved, recovery, None)
         };
         let mut retained = record::make_record(&ui.app, progress, settings, saved, recovery,
             self.selection.active());

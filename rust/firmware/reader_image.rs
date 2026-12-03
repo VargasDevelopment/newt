@@ -287,6 +287,10 @@ impl Runtime {
             _ => false,
         }
     }
+    fn keeps_saved_place(&self) -> bool {
+        self.book().is_some_and(|book| book.owner.saved_place_fallback.is_some())
+    }
+
     fn has_progress(&self) -> bool {
         match &self.memory {
             ReaderBacking::External(memory) => memory.view().owner.state.has_progress(),

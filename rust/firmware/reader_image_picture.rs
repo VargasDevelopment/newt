@@ -147,7 +147,7 @@ impl Runtime {
     pub(super) fn save_picture_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) {
-        if !self.saves.checkpoint_saved() || !self.opened() { return; }
+        if !self.saves.checkpoint_saved() || !self.opened() || self.keeps_saved_place() { return; }
         let Some(binding) = self.picture_binding_image() else { return; };
         let mut record = Record { binding, ..Record::default() };
         let Some(book) = self.book() else { return; };

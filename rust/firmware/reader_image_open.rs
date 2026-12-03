@@ -522,6 +522,11 @@ impl Runtime {
         let Some(memory) = self.memory.external() else { return; };
         let book = memory.view();
         if !book.owner.state.opened() { return; }
+        if book.owner.saved_place_fallback.is_some() {
+            self.projection.keep_place();
+            self.resolve_home(home);
+            return;
+        }
         let title = book.reader.selection().title();
         let (stored_title, data) = self.projection.live_page(home, &self.selection,
             self.session.as_deref_mut(), book.reader.current_section().label);

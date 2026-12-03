@@ -49,6 +49,10 @@ impl Projection {
         });
     }
 
+    pub(super) fn keep_place(&mut self) {
+        if let Some((_, _, present)) = self.pending.as_mut() { *present = false; }
+    }
+
     pub(super) fn status(&mut self, selection: &SelectionAuthority, saves: &ReadingSaveNotice, ready: bool) {
         let flags = selection.flags();
         self.data.set_card(newt_stage_home::card_flags(flags & flag::CARD_MISSING != 0,

@@ -36,6 +36,8 @@ pub enum ReaderUiNotice {
     FinishSaveFailed,
     FinishUnconfirmed,
     FinishOpening,
+    SavedPlaceChapter,
+    SavedPlaceBook,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]

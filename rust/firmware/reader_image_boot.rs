@@ -118,6 +118,9 @@ impl Runtime {
                                 *saved = peer;
                                 Load::Loaded(())
                             }).is_some();
+                        if durable {
+                            self.checkpoint.remember_loaded(selection.digest(), self.saved);
+                        }
                     }
                     Load::Empty => {}
                     _ => *self.selection.flags_mut() |= flag::UNAVAILABLE,
@@ -186,6 +189,7 @@ impl Runtime {
                 settings: self.settings,
                 policy: boot_restore_policy(durable_checkpoint,
                     report.restored.then_some(&boot.record), self.settings),
+                reflow_fallback: None,
             });
         }
         self.wake.available = true;

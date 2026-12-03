@@ -36,7 +36,8 @@ impl Runtime {
         self.saves.set_reader_preference_unavailable(false);
         let session_checkpoint = self.has_progress();
         if session_checkpoint {
-            let saved = self.checkpoint_reflow_image(home, ui, logical, events, proposed, at);
+            let saved = !self.keeps_saved_place()
+                && self.checkpoint_reflow_image(home, ui, logical, events, proposed, at);
             self.arm_reader_reopen(proposed, at, saved, true);
         }
         // setSettings closes the reader and its session before another
@@ -56,14 +57,16 @@ impl Runtime {
     pub(super) fn arm_reader_reopen(&mut self, proposed: newt_reader_ui::ViewSettings,
         at: u32, saved: bool, reflow: bool,
     ) {
-        self.saves.set_checkpoint_saved(saved);
+        let fallback = self.book().and_then(|book| book.owner.saved_place_fallback);
+        if fallback.is_none() { self.saves.set_checkpoint_saved(saved); }
         // Keep the live candidate for an interrupted reopen or unconfirmed save.
         if let Some(reading) = self.reading() {
             let mut candidate = *reading.tracker.snapshot(at);
             if reflow { candidate.locator = self.reflow_anchor_for(candidate.book, candidate.locator); }
             let attempted = self.checkpoint.attempted_sequence_for(&candidate);
-            self.recovery = Some(PendingRecovery::for_reflow(
-                candidate, self.saved, proposed, saved, attempted));
+            let mut pending = PendingRecovery::for_reflow(candidate, self.saved, proposed, saved, attempted);
+            pending.reflow_fallback = fallback;
+            self.recovery = Some(pending);
         }
     }
 

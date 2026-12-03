@@ -159,6 +159,7 @@ impl Runtime {
                 attempted_sequence,
                 settings: self.settings,
                 policy: if anchor.is_some() { RestorePolicy::Validated } else { RestorePolicy::ExactPage },
+                reflow_fallback: None,
             });
         } else { self.recovery = None; }
         self.last_progress.set(now);
