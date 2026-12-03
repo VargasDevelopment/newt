@@ -42,7 +42,7 @@ impl Projection {
             // A failed open can leave the card's three open files taken.
             if let Some(session) = session
                 && session.release_pages(&mut home.card.port(io), &super::boot::NoCancel, super::millis) != Ok(true) { return; }
-            let _ = super::checkpoint::with_ownerless_pages(io, filename,
+            let _ = super::checkpoint::with_ownerless_pages(io, filename, &super::boot::NoCancel,
                 |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, title, data));
             // A card pulled meanwhile may have cut the lookup short.
             if io.port().stat("/newt-sd/Newt", false).is_ok() { *pending = None; }

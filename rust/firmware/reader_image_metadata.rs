@@ -78,7 +78,8 @@ impl Runtime {
                 let Ok(pages) = ChapterCacheStorage::lend(pages, &mut native, &route) else { return false; };
                 work(&mut ReaderPages(pages), true)
             } else {
-                super::checkpoint::with_ownerless_pages(scope.io, filename, |pages| work(pages, false))
+                super::checkpoint::with_ownerless_pages(scope.io, filename, &boot::NoCancel,
+                    |pages| work(pages, false))
                     .unwrap_or(false)
             }
         })).unwrap_or(false);

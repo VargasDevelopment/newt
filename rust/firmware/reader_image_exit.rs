@@ -57,9 +57,10 @@ impl Runtime {
         {
             self.save_picture_image(home, ui, logical, events);
             // Home's metadata is optional, so it comes after the saved place
-            // and the picture and stops when the exit's time runs out. A
-            // refused write leaves the older records, which Home rejects.
-            self.publish_exit_metadata(home, &|| budget.expired());
+            // and the picture, inside the exit's budget. A refused write
+            // leaves the older records. Home shows their title only at the
+            // exact saved place, and their estimate only in the same chapter.
+            self.publish_exit_metadata(home, &budget);
         }
         self.publish_notice_image(ui);
         before != (ui.info.storage(), ui.info.page_save_unconfirmed())

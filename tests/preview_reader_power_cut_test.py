@@ -2,7 +2,8 @@
 """Restore a settled page turn after abrupt power loss in the real host firmware,
 and keep a refused save of the reading place from retrying faster than every 30 s
 or trying a new place sooner than 5 s after the last attempt. Home drawn from the
-card never shows an older place, and sleep writes Home's metadata after the place."""
+card never shows an older place, and sleep writes Home's metadata after the place
+within the exit's budget."""
 from pathlib import Path
 import shutil
 import sys
@@ -62,6 +63,13 @@ SLEEP_SKIPS_METADATA = (
     'reader_image_exit.rs',
     'self.finish_paused_exit_image(home, millis(), true, events.action, false, true)',
     'self.finish_paused_exit_image(home, millis(), true, events.action, false, false)',
+)
+# The metadata's route ignored the exit budget, so only the gaps between
+# records checked it.
+METADATA_NO_BUDGET = (
+    'reader_image_checkpoint.rs',
+    'let route = route_state.lend(cancel, millis);',
+    'let route = route_state.lend(&boot::NoCancel, millis);',
 )
 QUIET = {'power-cut.after-paint-ms': '', 'script.press-after-paint-ms': '', 'script.next-press-after': ''}
 
@@ -286,11 +294,38 @@ def sleep_writes_home_metadata(binary, *, cold_binary=None):
     return failures
 
 
+def sleep_metadata_in_budget(binary):
+    """Sleep's Home metadata stays inside the exit's 20 s. With each read of
+    the progress estimate stalled past it, the read in progress may finish,
+    but no card call starts after the budget, and the device still sleeps.
+    One estimate save makes several reads, with no check between records."""
+    with tempfile.TemporaryDirectory(prefix='newt-reader-sleep-stall-') as tmp:
+        world = Path(tmp)
+        paced, turns = sleep_world(binary, world)
+        keys = turns + (POWER,)
+        run(binary, world, keys, {**paced, 'card.trace': '/newt-sd/', 'card.trace.time': '1',
+                                  'card.slow': '.ntpe', 'card.slow.every': '1',
+                                  'card.slow.press': str(len(keys)), 'card.slow.ms': '20001'})
+        if (world / 'exit.txt').read_text() != 'sleep':
+            return ['a sleep with stalled metadata reads did not sleep']
+        rows = [row.split() for row in (world / 'card-trace.txt').read_text().splitlines()]
+    meta = [(int(row[0]), row[1]) for row in rows if len(row) > 2 and '/Cache/Meta/' in row[2]]
+    stalls = [at for at, op in meta if op == 'stall']
+    if not stalls:
+        return ['no metadata read stalled during the sleep']
+    # Stalls happen only in the sleep step, after its budget starts, so the
+    # budget has run out 20 s after the first one. Only a close may follow.
+    deadline = stalls[0] + 20000
+    if late := [f'{op} at {at} ms' for at, op in meta if at >= deadline and op != 'close']:
+        return [f'sleep started metadata card work after its budget ({deadline} ms): {", ".join(late)}']
+    return []
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     failures = (turns_survive_power_loss(binary) + refused_saves_back_off(binary)
                 + refused_during_page_building(binary) + stale_metadata_home(binary)
-                + sleep_writes_home_metadata(binary))
+                + sleep_writes_home_metadata(binary) + sleep_metadata_in_budget(binary))
     if failures:
         raise SystemExit('FAIL ' + '\n'.join(failures))
     if negative_controls(__file__):
@@ -312,6 +347,8 @@ def main():
             ('no durable restore', NO_DURABLE_RESTORE,
              lambda broken: sleep_writes_home_metadata(binary, cold_binary=broken),
              'after a sleep in chapter 2 did not reopen'),
+            ('metadata ignores the exit budget', METADATA_NO_BUDGET, sleep_metadata_in_budget,
+             'after its budget'),
         ]:
             failures = check(rust_preview.control([mutation], optimize=False))
             if not any(symptom in failure for failure in failures):
@@ -321,7 +358,7 @@ def main():
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
     print('PASS Home from the card never shows an older place, and sleep writes its metadata')
-    print('PASS a cold boot after sleep reopens the place by itself')
+    print('PASS a cold boot after sleep reopens the place, and the metadata keeps the 20 s budget')
 
 
 if __name__ == '__main__':
