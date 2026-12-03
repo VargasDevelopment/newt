@@ -30,9 +30,9 @@ const TOKEN_OFFSET: usize = {
 };
 
 #[cfg(target_os = "none")]
-const CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.css.gz"));
+const CSS: &[u8] = include_bytes!("add_books/page.css.gz");
 #[cfg(target_os = "none")]
-const JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.js.gz"));
+const JS: &[u8] = include_bytes!("add_books/page.js.gz");
 #[cfg(not(target_os = "none"))]
 const CSS: &[u8] = include_bytes!("add_books/page.css");
 #[cfg(not(target_os = "none"))]

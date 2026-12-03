@@ -1,5 +1,6 @@
 """A relocated Rust image must use its own sources and patch policy."""
 import configparser
+import gzip
 import hashlib
 from contextlib import nullcontext, redirect_stderr
 import io
@@ -23,6 +24,16 @@ BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILD)
 import daily_firmware
 import rust_app_archive
+
+
+class AddBooksAssets(unittest.TestCase):
+    def test_gzip_assets_match_the_page_sources(self):
+        page = ROOT / 'rust/firmware/add_books'
+        for name in ('page.css', 'page.js'):
+            with self.subTest(name=name):
+                source = (page / name).read_bytes()
+                packed = gzip.decompress((page / (name + '.gz')).read_bytes())
+                self.assertEqual(packed, source, f'Repack {name}.gz from {name}')
 
 
 class CheckoutSources(unittest.TestCase):
