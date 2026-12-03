@@ -801,9 +801,20 @@ impl<S: Native> Operation<'_, '_, S> {
         }
     }
     fn rollback(&mut self) -> bool {
-        if matches!(self.named_io(|s, _, names| s.stat(&names[0], false)), Err(Error::Missing)) && self.allowed() {
-            let _ = self.named_io(|s, _, names| s.rename_cstr(
-                names[1].as_c_str().ok_or(Error::Other)?, names[0].as_c_str().ok_or(Error::Other)?));
+        // Like close and unlink, rollback settles work already started.
+        self.boundary();
+        let Some(names) = self.port.state.names.as_ref() else { return false; };
+        let native = &mut *self.port.native;
+        let restored = match native.stat(&names[0], false) {
+            Ok(_) => Ok(()),
+            Err(Error::Missing) => match (names[1].as_c_str(), names[0].as_c_str()) {
+                (Some(backup), Some(canonical)) => native.rename_cstr(backup, canonical),
+                _ => Err(Error::Other),
+            },
+            Err(error) => Err(error),
+        };
+        if restored.is_err() {
+            self.producer_io_failure();
         }
         false
     }
@@ -852,13 +863,18 @@ impl<S: Native> Operation<'_, '_, S> {
         if previous.is_ok() && (self.named_io(|s, _, names| s.unlink(&names[1])).is_err() || !self.allowed()) {
             return false;
         }
-        let moved = self.named_io(|s, _, names| s.rename_cstr(
-            names[0].as_c_str().ok_or(Error::Other)?, names[1].as_c_str().ok_or(Error::Other)?)).is_ok();
-        if !self.settle(moved) {
-            return self.rollback();
+        // A native rename can report failure after moving the entry.
+        match self.named_io(|s, _, names| Ok(s.rename_cstr(
+            names[0].as_c_str().ok_or(Error::Other)?, names[1].as_c_str().ok_or(Error::Other)?))) {
+            Ok(Ok(())) => (),
+            Err(Error::Cancelled) => return false,
+            _ => {
+                self.producer_failure();
+                return self.rollback();
+            }
         }
         if !self.allowed() {
-            return false;
+            return self.rollback();
         }
         let published = self.named_io(|s, temporary, names| s.rename_cstr(
             temporary.as_c_str().ok_or(Error::Other)?, names[0].as_c_str().ok_or(Error::Other)?)).is_ok();
