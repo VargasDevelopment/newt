@@ -121,7 +121,7 @@ impl ReaderPreferences {
         } else {
             Orientation::LandscapeCcw
         };
-        let saved = self.save_view_settings(native, settings);
+        let saved = self.save(native, settings);
         self.orientation_pending = false;
         Some(saved)
     }
@@ -135,31 +135,19 @@ impl ReaderPreferences {
     ) -> bool {
         let mut settings = self.value.settings;
         settings.orientation = orientation;
-        let saved = self.save_view_settings(native, settings);
+        let saved = self.save(native, settings);
         if saved {
             self.orientation_pending = false;
         }
         saved
     }
 
-    /// Verify the font first so a refused font write leaves NWTP alone.
+    /// All NWTP writes verify the font here before touching the view record.
     /// A later NWTP failure leaves the draft unconfirmed.
     pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {
         let verify_font = self.font_state != FontState::Confirmed
             || settings.font != self.value.settings.font;
-        if self.writable && verify_font && !self.save_font(native, settings.font) {
-            self.unavailable = true;
-            return false;
-        }
-        let saved = self.save_view_settings(native, settings);
-        if saved && verify_font {
-            self.font_state = FontState::Confirmed;
-        }
-        saved
-    }
-
-    fn save_view_settings<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {
-        if !self.writable {
+        if !self.writable || (verify_font && !self.save_font(native, settings.font)) {
             self.unavailable = true;
             return false;
         }
@@ -177,14 +165,15 @@ impl ReaderPreferences {
         }
         proposed.settings.font = settings.font;
         self.value = proposed;
+        self.font_state = FontState::Confirmed;
         self.unavailable = false;
         true
     }
 
     #[inline(never)]
     fn save_font<N: nvs::Native>(&mut self, native: &mut N, font: ReadingFont) -> bool {
-        // Keep boot uncertainty until an explicit Reading settings Save
-        // verifies both records. A later failure can still leave this write.
+        // Keep uncertainty until both records are verified. A later NWTP
+        // failure can still leave this write.
         if self.font_state != FontState::UnreadableAtBoot {
             self.font_state = FontState::UnconfirmedSave;
         }

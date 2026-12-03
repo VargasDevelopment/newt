@@ -27,6 +27,17 @@ SKIP_FONT_RETRY = (
     'self.font_state != FontState::Confirmed',
     'self.font_state == FontState::UnreadableAtBoot',
 )
+QUICK_START_BYPASS = [
+    ('reader_preferences.rs',
+     'settings.orientation = orientation;\n        let saved = self.save(native, settings);',
+     'settings.orientation = orientation;\n        let saved = self.save_view_settings(native, settings);'),
+    ('reader_preferences.rs',
+     '        let mut proposed = Preferences {',
+     '        self.save_view_settings(native, settings)\n'
+     '    }\n\n'
+     '    fn save_view_settings<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {\n'
+     '        let mut proposed = Preferences {'),
+]
 SKIP_LEXEND_WRITE = (
     'reader_preferences.rs',
     '        let mut backend = NvsBlobBackend::new(native);\n'
@@ -37,13 +48,13 @@ SKIP_LEXEND_WRITE = (
 )
 COMMIT_VIEW_FIRST = (
     'reader_preferences.rs',
-    '        if self.writable && verify_font && !self.save_font',
+    '        if !self.writable || (verify_font && !self.save_font',
     '        if verify_font {\n'
-    '            let old = self.value;\n'
-    '            self.save_view_settings(native, settings);\n'
-    '            self.value = old;\n'
+    '            let mut draft = Preferences { settings: ViewSettings { font: ReadingFont::Lexend, ..settings }, ..self.value };\n'
+    '            let mut backend = PreferencesBackend::new(native);\n'
+    '            let _ = PreferencesStore::new(&mut backend).save(&mut draft);\n'
     '        }\n'
-    '        if self.writable && verify_font && !self.save_font',
+    '        if !self.writable || (verify_font && !self.save_font',
 )
 APPLY_EARLY = (
     'reader_image_preferences.rs',
@@ -269,14 +280,38 @@ def size_after_font_failure(binary, editor, failure, directory):
     print(f'PASS: size-only Save reaffirms the live font after an unconfirmed {failure}')
 
 
-def failed_font_retry(binary, directory):
+def quick_start_after_font_failure(binary, editor, directory):
+    seed(binary, directory, orientation='portrait')
+    preview_driver.write_conf(directory, {'store.drop': 'nvs-commit:newt_font$', 'store.drop.once': '1'})
+    # Back out of Reading settings and the reader, open Settings > Quick
+    # start, then select Portrait and return to the book.
+    to_quick_start = (BACK, RIGHT, RIGHT, CONFIRM, *[RIGHT] * 9, CONFIRM)
+    keys = (*settings_keys(font_presses=1), BACK, BACK, *to_quick_start,
+            CONFIRM, CONFIRM, *[BACK] * 5, POWER)
+    font, _ = picture(editor, directory, keys)
+    assert font == LEXEND and saved_view(directory)[0] == 0
+    assert (directory / FONTS / 'slot0').read_bytes() == nwtf(SERIF, sequence=1)
+    preview_driver.write_conf(directory, {'store.drop': ''})
+    if picture(binary, directory)[0] != LEXEND:
+        return 'cold boot disagreed with the font kept by Quick Start'
+    assert (directory / FONTS / 'slot1').read_bytes() == nwtf(LEXEND, sequence=2)
+    print('PASS: Quick Start verifies the live font and cold boot restores it')
+
+
+def failed_font_retry(binary, editor, directory):
     seed_serif(binary, directory)
     preview_driver.write_conf(directory, {'store.drop': 'nvs-commit:newt_font$'})
     keys = (*settings_keys(font_presses=1), BACK, BACK,
             *settings_keys(size_presses=1), BACK, BACK, POWER)
-    font, _ = picture(binary, directory, keys)
-    assert (font, (directory / PICTURE).read_bytes()[83], saved_view(directory)[3]) == (SERIF, 0, 0)
-    print('PASS: an unconfirmed font retry leaves the size draft unapplied and out of NWTP')
+    font, _ = picture(editor, directory, keys)
+    session = font, (directory / PICTURE).read_bytes()[83]
+    preview_driver.write_conf(directory, {'store.drop': ''})
+    font, _ = picture(binary, directory)
+    size = (directory / PICTURE).read_bytes()[83]
+    if (session, saved_view(directory)[3], size) != ((SERIF, 0), 0, 0):
+        return 'size draft survived an unconfirmed font retry'
+    assert font == SERIF
+    print('PASS: an unconfirmed font retry leaves the size draft unapplied, including after cold boot')
 
 
 def unknown_font(binary, editor, record, directory):
@@ -338,7 +373,9 @@ def main():
     for failure in failures:
         problem = in_world(size_after_font_failure, binary, binary, failure)
         assert problem is None, problem
-    in_world(failed_font_retry, binary)
+    for case in (quick_start_after_font_failure, failed_font_retry):
+        problem = in_world(case, binary, binary)
+        assert problem is None, problem
     unknown_records = (nwtf(SERIF, version=2), nwtf(SERIF, magic=b'XWTF'),
                        nwtf(SERIF, version=2) + b'longer')
     for record in unknown_records:
@@ -366,6 +403,9 @@ def main():
         skip_retry = rust_preview.control([SKIP_FONT_RETRY], optimize=False)
         for failure in failures:
             assert in_world(size_after_font_failure, binary, skip_retry, failure) == 'cold boot disagreed with the verified size-only Save'
+        assert in_world(failed_font_retry, binary, skip_retry) == 'size draft survived an unconfirmed font retry'
+        quick_start_bypass = rust_preview.control(QUICK_START_BYPASS, optimize=False)
+        assert in_world(quick_start_after_font_failure, binary, quick_start_bypass) == 'cold boot disagreed with the font kept by Quick Start'
         for case, edit, witness in (
             (explicit_lexend, SKIP_LEXEND_WRITE, 'Lexend Save did not write a newer explicit record'),
             (unreadable_font, IGNORE_BOOT_FAILURE, 'Save accepted boot fallback Lexend without a verified font record'),
