@@ -26,6 +26,18 @@ CONTROLS = (
      'a refused backup rename must skip rollback',
      '            Err(Error::Cancelled) => return false,',
      '            Err(Error::Cancelled) => return self.rollback(),'),
+    ('producer_cancelled_replacement_restores_the_canonical_record',
+     'cancelled producer replacement must restore the old canonical record',
+     '        self.boundary();\n        let Some(names) = self.port.state.names.as_ref()',
+     '        if !self.boundary() {\n            return false;\n        }\n        let Some(names) = self.port.state.names.as_ref()'),
+    ('producer_backup_rename_failing_after_the_move_is_rolled_back',
+     'a backup rename that fails after moving must be rolled back',
+     '                self.producer_failure();\n                return self.rollback();',
+     '                self.producer_failure();\n                return false;'),
+    ('producer_rollback_stat_failure_is_reported',
+     'a rollback stat failure must be reported',
+     '            Err(error) => Err(error),\n        };\n        if restored.is_err() {',
+     '            Err(_) => Ok(()),\n        };\n        if restored.is_err() {'),
 )
 
 def test_binary(run, workspace, target):
