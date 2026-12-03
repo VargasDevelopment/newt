@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4039200,
+      "flash_bytes": 4039680,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "0f6e59f52224c76e2967a7fa2263a48538d79911",
+      "source_revision": "643c79c092c90222128bc6ec81666231d29a459f",
       "before": 4033424,
-      "after": 4039200,
-      "reason": "Saved reading places record the counting model they were made with, so a place saved under an older or unsupported model opens approximately with a notice or at its chapter start, and the original place is kept until the reader moves (#291). The binding is checked on load, save, wake and reopen, and an ambiguous record is refused. The clean regional DEV USB build grows from 4,033,424 B at 9c2fa23a to 4,039,200 B (+5,776 B) after one cut pass that saved 672 B.",
-      "reviewer": "Owner approved the +5,776 B for #291 on 2026-12-03."
+      "after": 4039680,
+      "reason": "Saved reading places record the counting model they were made with, so a place saved under an older or unsupported model opens approximately with a notice or at its chapter start, and the original place is kept until the reader moves (#291). The binding is checked on load, save, wake and reopen, and an ambiguous record is refused. The clean regional DEV USB build grows from 4,033,424 B at 9c2fa23a to 4,039,680 B (+6,256 B) after one cut pass that saved 672 B. Of that, 480 B keeps the acknowledged place as the cold-boot destination when a save is refused during index recovery.",
+      "reviewer": "Owner approved the +5,776 B for #291 and the further +480 B for its cold-boot fix on 2026-12-03."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
