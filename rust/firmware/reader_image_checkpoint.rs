@@ -41,7 +41,8 @@ impl Runtime {
         ui.app.resume_screen = if book_open { Screen::EpubReading } else { Screen::Home };
         if !book_open { ui.app.selected = 0; }
         let (progress, settings, saved, recovery, pending_attempted) = if let Some(pending) = pending {
-            (Some(pending.progress()), pending.settings(), self.saves.checkpoint_saved(),
+            let progress = if pending.reflow_fallback.is_some() { &self.saved } else { pending.progress() };
+            (Some(progress), pending.settings(), self.saves.checkpoint_saved(),
                 pending_recovery(pending.policy()), Some(pending.attempted_sequence()))
         } else {
             let recovery = if book_open && self.keeps_saved_place() { Recovery::PendingAnchor }
