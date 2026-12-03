@@ -15,6 +15,7 @@ import gate_tier
 from host_common import ROOT
 
 from rust_gate_families import (ADAPTER_FAMILIES, FOUNDATION_CAMPAIGNS, FULL_POSITIVE_SOURCES,
+                           READER_ATLAS_CAMPAIGNS,
                            owner as rust_owner, positive_owner as rust_positive_owner)
 
 PYTHON = sys.executable
@@ -190,8 +191,14 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
         selected = controls is None or controls(rust_owner(family))
         if family in FULL_POSITIVE_SOURCES and not selected and not controls(rust_positive_owner(family)):
             continue
-        run(ROOT / "rust/check.py", f"--family={family}", "--tier=fast",
-            f"--control-family={family if selected else 'none'}")
+        command = (ROOT / "rust/check.py", f"--family={family}", "--tier=fast")
+        if family == 'reader_atlas':
+            run(*command, "--control-family=none")
+            if selected:
+                for campaign in READER_ATLAS_CAMPAIGNS:
+                    run(*command, "--control-family=reader_atlas", f"--reader-atlas-campaign={campaign}")
+        else:
+            run(*command, f"--control-family={family if selected else 'none'}")
     run(ROOT / "rust/check.py", "--target-probes", uses=shared_target)
     test("freeink_patch_destination_test.py")
     test("toolchain_share_test.py")
@@ -213,6 +220,8 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_owners_test.py", preview, after=("compile newt-preview",))
     test("preview_update_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_wake_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_wake_picture_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_wake_progress_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_finish_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_reimport_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_record_fault_test.py", preview, after=("compile newt-preview",))

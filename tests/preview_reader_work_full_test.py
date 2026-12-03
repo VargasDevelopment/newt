@@ -24,7 +24,7 @@ import rust_preview  # noqa: E402
 from preview_driver import BACK, CONFIRM, LEFT, POWER, RIGHT, WAIT_MINUTE  # noqa: E402
 from preview_reader_cache_identity_test import SLOTS, loaded  # noqa: E402
 from preview_reader_reflow_test import settings_keys  # noqa: E402
-from preview_reader_wake_test import durable_slot, u32  # noqa: E402
+from preview_reader_wake_support import durable_slot, u32  # noqa: E402
 from preview_reader_work_test import ACTION, FINISH, START  # noqa: E402
 from release_tools import destination_bases  # noqa: E402
 

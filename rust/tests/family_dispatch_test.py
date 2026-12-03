@@ -29,7 +29,7 @@ class FamilyDispatchTest(unittest.TestCase):
                 self.assertNotEqual(before, after)
                 self.assertTrue(witnesses)
 
-    def dispatch(self, args, *, closing_error=None):
+    def dispatch(self, args, *, closing_error=None, comparisons=1):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
             snapshot = root / 'snapshot'
@@ -51,7 +51,7 @@ class FamilyDispatchTest(unittest.TestCase):
                 hooks[name] = stack.enter_context(patch.object(checker, name, return_value=value))
             hooks['close_sources'].side_effect = closing_error
             family = Mock()
-            family.check.return_value = dict(comparisons=1, semantic_controls=[{'name': 'control'}],
+            family.check.return_value = dict(comparisons=comparisons, semantic_controls=[{'name': 'control'}],
                                             controls=[{'name': 'control'}])
             hooks['load_family'] = stack.enter_context(patch.object(checker, 'load_family', return_value=family))
             stack.enter_context(patch.object(checker.toolchain, 'verify_installed', return_value={}))
@@ -80,6 +80,30 @@ class FamilyDispatchTest(unittest.TestCase):
                     hooks['close_sources'].assert_called_once()
                     self.assertFalse(receipt['complete_rust_gate'])
                     self.assertEqual(receipt['scope'], name)
+
+    def test_atlas_campaigns_partition_live_controls_and_publish_distinct_receipts(self):
+        adapter = checker.load_family(ROOT, 'reader_atlas')
+        recipe = ROOT / 'rust/tests/reader_atlas'
+        expected = [row['name'] for name in ('controls.json', 'unit_controls.json')
+                    for row in json.loads((recipe / name).read_text())]
+        actual, scopes = [], set()
+        for campaign in checker.READER_ATLAS_CAMPAIGNS:
+            with self.subTest(campaign=campaign):
+                names = adapter.campaign_controls(recipe, campaign)
+                self.assertTrue(names)
+                actual.extend(names)
+                args = checker.parse_args(['--family=reader_atlas', '--tier=fast',
+                                           '--control-family=reader_atlas', '--reader-atlas-campaign=' + campaign])
+                hooks, family, receipt = self.dispatch(args, comparisons=0)
+                self.assertEqual(hooks['load_family'].call_args.args[1], 'reader_atlas')
+                self.assertEqual(family.check.call_args.kwargs, {'campaign': campaign})
+                self.assertEqual(receipt['total_comparisons'], 0)
+                self.assertEqual(receipt['total_negative_controls'], 1)
+                self.assertFalse(receipt['complete_rust_gate'])
+                scopes.add(receipt['scope'])
+        self.assertCountEqual(actual, expected)
+        self.assertEqual(len(scopes), len(checker.READER_ATLAS_CAMPAIGNS))
+        self.assertNotIn('reader_atlas', scopes)
 
     def test_foundation_controls_load_inputs_without_positive_sweep(self):
         for campaign in checker.FOUNDATION_CAMPAIGNS:

@@ -359,7 +359,8 @@ class PlanTests(unittest.TestCase):
             self.assertEqual([phase.uses for phase in phases], [(gate_plan.ROOT / '.build/rust/target',), ()])
 
     def test_rust_family_controls_follow_the_same_tier_selection(self):
-        for chosen in (None, set(), {'rust:foundation', 'rust:xml_input'}, {'rust-positive:inflate'}):
+        for chosen in (None, set(), {'rust:foundation', 'rust:xml_input', 'rust:reader_atlas'},
+                       {'rust-positive:inflate', 'rust-positive:reader_atlas'}):
             controls = None if chosen is None else chosen.__contains__
             plan = gate_plan.plan('linux', False, controls)
             phases = [phase for phase in plan if str(gate_plan.ROOT / 'rust/check.py') in phase.command]
@@ -369,11 +370,17 @@ class PlanTests(unittest.TestCase):
                       or 'rust:' + name in chosen or 'rust-positive:' + name in chosen}
             self.assertEqual({arg.removeprefix('--family=') for phase in families for arg in phase.command
                               if arg.startswith('--family=')}, wanted)
-            if chosen is None:
-                self.assertEqual(len(families) + 1, 20)  # landing owns foundation positives
+            atlas_campaigns = [arg.removeprefix('--reader-atlas-campaign=') for phase in families
+                               for arg in phase.command if arg.startswith('--reader-atlas-campaign=')]
+            expected_atlas = (list(gate_plan.READER_ATLAS_CAMPAIGNS)
+                              if chosen is None or 'rust:reader_atlas' in chosen else [])
+            self.assertEqual(atlas_campaigns, expected_atlas)
+            self.assertEqual(len(families), len(wanted) + len(expected_atlas))
             for phase in families:
                 name = next(arg.removeprefix('--family=') for arg in phase.command if arg.startswith('--family='))
                 selected = chosen is None or 'rust:' + name in chosen
+                if name == 'reader_atlas':
+                    selected = any(arg.startswith('--reader-atlas-campaign=') for arg in phase.command)
                 self.assertIn('--control-family=' + (name if selected else 'none'), phase.command)
             campaigns = {arg.split('=', 1)[1] for phase in phases for arg in phase.command
                          if arg.startswith('--foundation-controls=')}
@@ -395,7 +402,7 @@ class PlanTests(unittest.TestCase):
             return closure[name]
         rust = [phase for phase in plan if str(gate_plan.ROOT / 'rust/check.py') in phase.command
                 or phase.name in ('legacy_nvs_test.py', 'reader_recovery_test.py')]
-        self.assertEqual(len(rust), 27)
+        self.assertEqual(len(rust), 27 + len(gate_plan.READER_ATLAS_CAMPAIGNS))
         serial = {'check.py --landing', 'check.py --target-probes'}
         self.assertIn('check.py --landing', before('check.py --target-probes'))
         for phase in rust:
@@ -416,6 +423,7 @@ class PlanTests(unittest.TestCase):
                     pairs = [('compile newt-preview', name) for name in
                               ('library_preview_test.py', 'system_ui_contract_test.py', 'system_ui_rule_test.py',
                                'preview_owners_test.py', 'preview_update_test.py', 'preview_reader_wake_test.py',
+                               'preview_reader_wake_picture_test.py', 'preview_reader_wake_progress_test.py',
                                'preview_reader_finish_test.py', 'preview_reader_reimport_test.py',
                                'preview_reader_reflow_test.py',
                                'preview_reader_work_test.py',
