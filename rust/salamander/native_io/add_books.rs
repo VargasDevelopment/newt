@@ -17,6 +17,7 @@ const FILE: i32 = 4;
 
 type Count = fn(&[u8]) -> bool;
 unsafe extern "C" {
+    fn newt_add_watch_disk(enabled: bool);
     fn newt_add_space(free_clusters: *mut u32, cluster_bytes: *mut u32) -> i32;
     fn newt_add_stat(path: *const c_char, bytes: *mut u64) -> i32;
     fn newt_add_list(
@@ -33,6 +34,13 @@ unsafe extern "C" {
     fn newt_add_seek(file: *mut c_void, at: u32) -> i32;
     fn newt_add_sync(file: *mut c_void) -> i32;
     fn newt_add_close(file: *mut c_void) -> i32;
+}
+
+/// # Safety
+/// Only the dedicated Add books boot may arm this watch while it owns drive
+/// zero. Disarm after it closes all files and unmounts that drive.
+pub unsafe fn watch_disk(enabled: bool) {
+    unsafe { newt_add_watch_disk(enabled) };
 }
 
 fn status(result: i32) -> Result<(), CardError> {

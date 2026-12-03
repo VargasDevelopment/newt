@@ -2,7 +2,8 @@
 use core::fmt::Write;
 use newt_core::{add_books::Outcome, frame::Frame};
 use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
-use super::{Attempt, http::{Join, ORIGIN}};
+use super::{Attempt, ORIGIN};
+use newt_native_io::add_books_network::Join;
 
 const UNSURE: &[u8] = b"Check Books after the restart.";
 

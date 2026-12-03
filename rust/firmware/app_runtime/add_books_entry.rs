@@ -23,11 +23,11 @@ impl<'sdk> Application<'sdk> {
             (None | Some(AddBooksPage::Paused | AddBooksPage::Charge), Action::Activate) => {
                 let healthy = home.with_storage_io(|_, _| crate::add_books::check_card()).unwrap_or(false);
                 self.library.add_books_page = Some(if !healthy { AddBooksPage::Paused }
-                    else if crate::add_books::power_ready(self.hardware.battery_status()?) { AddBooksPage::Ready }
+                    else if crate::add_books::power_ready(&mut self.hardware)? { AddBooksPage::Ready }
                     else { AddBooksPage::Charge });
             }
             (Some(AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed), Action::Activate) if physical => {
-                if !crate::add_books::power_ready(self.hardware.battery_status()?) {
+                if !crate::add_books::power_ready(&mut self.hardware)? {
                     self.library.add_books_page = Some(AddBooksPage::Charge);
                     return Ok(Some(Dispatch { changed: true, work: Work::None }));
                 }

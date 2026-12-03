@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MIT
 //! Card, display and page requests stay on the update UI task.
 use core::{cell::RefCell, ffi::CStr, fmt::Write};
-use newt_c3_board::{Board, hardware::BatteryStatus};
+use newt_c3_board::{Board, hardware::{HardwareError, HardwareReader}};
 use newt_core::{
     add_books::{self, CardError, CommitStep, Outcome, Sha256, Visit},
     frame::Frame, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
     wifi_network_store::workflow::NativeWipe, zip_container::Status,
 };
-use newt_native_io::add_books::FatCard;
+use newt_native_io::{add_books::{FatCard, watch_disk}, add_books_network as http};
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
 use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::ModeUi, wifi_secrets::Wipe};
-mod http;
 mod screens;
-use http::{HOST, ORIGIN, Network, Received, Request};
+use http::{Network, Received, Request};
+
+const HOST: &[u8] = b"192.168.4.1";
+const ORIGIN: &[u8] = b"http://192.168.4.1";
+const TOKEN_BYTES: usize = 32;
 
 const IDLE_MS: u32 = 600_000;
 const CHECK_BOOK_MS: u32 = 30_000;
@@ -23,15 +26,24 @@ const MAX_REQUESTS: u16 = 256;
 const MAX_BOOKS: usize = add_books::MAX_ATTEMPTS;
 const VISIT_LIMIT: &[u8] = br#"{"why":"This visit reached its limit. Start Add books again for more.","stop":true}"#;
 
-unsafe extern "C" {
-    fn newt_add_watch_disk(enabled: bool);
-    fn newt_add_usb_power() -> bool;
-}
-
 // The X3 reports active charging, and a connected USB host is another positive
 // power observation. Battery-only admission waits for A14's measured floor.
-pub(crate) fn power_ready(battery: BatteryStatus) -> bool {
-    battery.charging_known && battery.charging || unsafe { newt_add_usb_power() }
+pub(crate) fn power_ready(hardware: &mut HardwareReader<'_>) -> Result<bool, HardwareError> {
+    let battery = hardware.battery_status()?;
+    Ok(battery.charging_known && battery.charging || hardware.usb_power_present())
+}
+
+fn session_token() -> [u8; TOKEN_BYTES] {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut token = [0; TOKEN_BYTES];
+    for group in token.chunks_exact_mut(8) {
+        let mut draw = http::random();
+        for digit in group {
+            *digit = HEX[(draw & 15) as usize];
+            draw >>= 4;
+        }
+    }
+    token
 }
 
 struct Hash(MbedHasher);
@@ -72,7 +84,7 @@ impl Attempt {
 
 struct Session {
     visit: Visit,
-    token: [u8; http::TOKEN_BYTES],
+    token: [u8; TOKEN_BYTES],
     attempts: [Attempt; MAX_BOOKS],
     count: usize,
     requests: u16,
@@ -83,7 +95,7 @@ struct Session {
 impl Session {
     fn new() -> Self {
         Self {
-            visit: Visit::default(), token: http::session_token(), attempts: [Attempt::EMPTY; MAX_BOOKS],
+            visit: Visit::default(), token: session_token(), attempts: [Attempt::EMPTY; MAX_BOOKS],
             count: 0, requests: 0, attempted_bytes: 0, checking_ms: 0,
         }
     }
@@ -93,7 +105,7 @@ impl Session {
 
     fn reply_page(&self, request: &Request) {
         const HTML: &str = include_str!("add_books/page.html");
-        let mut bytes = [0; HTML.len() + http::TOKEN_BYTES];
+        let mut bytes = [0; HTML.len() + TOKEN_BYTES];
         let mut row = crate::serial_console::Row::new(&mut bytes);
         let Some((head, tail)) = HTML.split_once("(set by Newt per session)") else { return; };
         let _ = write!(row, "{head}{}{tail}", core::str::from_utf8(&self.token).unwrap_or(""));
@@ -374,7 +386,7 @@ impl Panel<'_, '_, '_, '_> {
 pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>) -> ! {
     let mut idle = false;
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
-    if mounted { unsafe { newt_add_watch_disk(true) }; }
+    if mounted { unsafe { watch_disk(true) }; }
     let healthy = mounted && check_card();
     let session = if healthy { unsafe { Network::open() } } else { None };
     if let Some((network, join)) = session {
@@ -393,7 +405,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         }
         drop(network);
         panel.ui.bus.board.unmount_add_books_card();
-        unsafe { newt_add_watch_disk(false) };
+        unsafe { watch_disk(false) };
         Wipe.wipe(&mut panel.join.password);
         Wipe.wipe(&mut panel.join.qr);
         panel.frame.fill(0);
@@ -403,7 +415,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     } else {
         if mounted {
             ui.bus.board.unmount_add_books_card();
-            unsafe { newt_add_watch_disk(false) };
+            unsafe { watch_disk(false) };
         }
         if !healthy {
             let _ = ui.paint_add_books(frame, false, |bar, frame|

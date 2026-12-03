@@ -3,10 +3,6 @@
 use core::{ffi::{CStr, c_char, c_void}, ptr::NonNull};
 
 pub const QR_BYTES: usize = 1 + (33usize * 33).div_ceil(8);
-pub const HOST: &[u8] = b"192.168.4.1";
-pub const ORIGIN: &[u8] = b"http://192.168.4.1";
-pub const TOKEN_BYTES: usize = 32;
-
 #[repr(C)]
 pub struct Join {
     pub ssid: [u8; 10],
@@ -32,19 +28,6 @@ unsafe extern "C" {
 }
 
 pub fn random() -> u32 { unsafe { newt_wifi_random_word() } }
-
-pub fn session_token() -> [u8; TOKEN_BYTES] {
-    const HEX: &[u8] = b"0123456789abcdef";
-    let mut token = [0; TOKEN_BYTES];
-    for group in token.chunks_exact_mut(8) {
-        let mut draw = random();
-        for digit in group {
-            *digit = HEX[(draw & 15) as usize];
-            draw >>= 4;
-        }
-    }
-    token
-}
 
 impl Network {
     /// # Safety

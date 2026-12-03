@@ -56,6 +56,7 @@ const _: () = {
 // SAFETY: private hardware.h ABI; initialized UI owner serializes Wire/ACTIVE
 // and all calls are synchronous with private correctly sized/aligned outputs.
 unsafe extern "C" {
+    fn newt_add_usb_power() -> bool;
     fn nb_hw_read_battery(out: *mut RawBattery) -> i32;
     fn nb_hw_free_heap(out: *mut u32) -> i32;
     fn nb_hw_min_free_heap(out: *mut u32) -> i32;
@@ -117,6 +118,11 @@ impl HardwareReader<'_> {
             charging_known: boolean(raw.charging_known)?,
             charging: boolean(raw.charging)?,
         })
+    }
+
+    /// A connected USB data host is evidence of external power on X3.
+    pub fn usb_power_present(&mut self) -> bool {
+        unsafe { newt_add_usb_power() }
     }
 
     pub fn free_heap_bytes(&mut self) -> Result<u32, HardwareError> {
