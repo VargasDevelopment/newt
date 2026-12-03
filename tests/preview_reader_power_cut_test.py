@@ -4,7 +4,8 @@ and keep a refused save of the reading place from retrying faster than every 30 
 or trying a new place sooner than 5 s after the last attempt. Home drawn from the
 card never shows an older place, and sleep writes Home's metadata after the place
 within the exit's budget. A replacement the budget cuts off brings the old record back.
-A press during the first save after an open does not wait for Home's metadata."""
+Presses take priority over optional Home metadata during the first idle save
+and after Back."""
 from pathlib import Path
 import shutil
 import sys
@@ -59,6 +60,13 @@ FIRST_SAVE_WRITES_METADATA = (
     'reader_book_run.rs',
     'let publish_metadata = !idle;',
     'let publish_metadata = !idle || accepted_open_owed;',
+)
+
+# After Home paints, optional metadata made a queued press wait for every write.
+HOME_METADATA_IGNORES_INPUT = (
+    'reader_image_work.rs',
+    'self.publish_exit_metadata(home, &idle);',
+    'let _ = idle; self.publish_exit_metadata(home, &boot::NoCancel);',
 )
 
 # Home trusted a title record kept for another place in the same chapter.
@@ -271,6 +279,45 @@ def press_during_first_save(binary):
     if (late := turns[1] - turns[0] - 3000) >= 1000:
         return [f'a turn during the first save after an open painted {late} ms late']
     return []
+
+
+def press_during_exit_metadata(binary):
+    """After Back paints Home, a press can interrupt optional metadata work,
+    and a stack of slow syncs cannot keep it busy long after the exit."""
+    failures = []
+    keys = (CONFIRM, CONFIRM, RIGHT, BACK)
+    for offset in (None, 401):
+        with tempfile.TemporaryDirectory(prefix='newt-reader-exit-metadata-press-') as tmp:
+            world = Path(tmp)
+            lantern_world(binary, world)
+            if offset is None:
+                press = {'card.back': '.ntci', 'card.button': str(RIGHT), 'card.after_press': str(len(keys))}
+            else:
+                press = {'script.press-after-paint-ms': str(offset), 'script.next-press-after': str(len(keys))}
+            run(binary, world, keys if offset is None else keys + (RIGHT,), {
+                'card.trace': '/newt-sd/', 'card.trace.time': '1', 'card.trace.panel': '1',
+                'card.slow': '/Cache/Meta/', 'card.slow.operation': 'card-sync',
+                'card.slow.ms': '200', 'card.slow.every': '1', 'card.slow.press': str(len(keys)),
+                **press,
+            }, from_seed=False)
+            rows = [(int(at), op) for at, op, _ in (
+                line.split(' ', 2) for line in (world / 'card-trace.txt').read_text().splitlines())]
+        physical = [i for i, (_, op) in enumerate(rows) if op == 'physical']
+        assert len(physical) == len(keys) + 1, 'the reader must receive the press after Back'
+        back, received = physical[-2:]
+        home = next(at for at, op in rows[back + 1:received] if op == 'refresh')
+        if offset is None:
+            arrival, = (at for at, op in rows[back + 1:received] if op == 'inject')
+        else:
+            # The scripted press comes due just after two slow syncs. If
+            # optional work starts a third, the input poll itself will be late.
+            arrival = home + offset
+        painted = next((at for at, op in rows[received + 1:] if op == 'refresh'), None)
+        if painted is None:
+            failures.append('Home did not paint the press during metadata publication')
+        elif (late := painted - arrival) > 100:
+            failures.append(f'Home painted the press {late} ms after it arrived during metadata publication')
+    return failures
 
 
 def stale_metadata_home(binary):
@@ -492,7 +539,7 @@ def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     failures = (turns_survive_power_loss(binary) + refused_saves_back_off(binary)
                 + refused_during_page_building(binary) + press_during_first_save(binary)
-                + stale_metadata_home(binary)
+                + press_during_exit_metadata(binary) + stale_metadata_home(binary)
                 + sleep_writes_home_metadata(binary) + sleep_metadata_in_budget(binary)
                 + cancelled_replacement_restored(binary))
     if failures:
@@ -512,6 +559,8 @@ def main():
              'during page building was retried'),
             ('first save writes metadata', FIRST_SAVE_WRITES_METADATA, press_during_first_save,
              'ms late'),
+            ('Home metadata ignores input', HOME_METADATA_IGNORES_INPUT, press_during_exit_metadata,
+             'ms after it arrived'),
             ('Home trusts a stale title', STALE_TITLE, stale_metadata_home, "older place's title"),
             ('sleep skips Home metadata', SLEEP_SKIPS_METADATA, sleep_writes_home_metadata,
              'Home after a sleep in chapter 2'),
@@ -543,6 +592,7 @@ def main():
     print('PASS a refused save retries the same place every 30 s and a new turn within 5 s')
     print('PASS tries stay 5 s apart, and a refusal during page building waits 30 s')
     print('PASS a press during the first save after an open does not wait for Home metadata')
+    print('PASS Home metadata gives way to a press after Back')
     print('PASS Home from the card never shows an older place, and sleep writes its metadata')
     print('PASS a cold boot after sleep reopens the place, and the metadata keeps the 20 s budget')
     print('PASS a replacement cancelled after its backup move brings the old record back')

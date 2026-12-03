@@ -154,9 +154,6 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
             let mut cancellation = false;
             let action = match item {
                 QueueItem::Physical(event) => {
-                    // Publish Back's pending metadata before accepting a press
-                    // queued behind it. Work::None performs no navigation.
-                    reader.work(home, ui, Work::None, logical, events);
                     ui.begin_press(reader);
                     match events.control.consume_physical(event, input_screen(ui.app.screen)) {
                         Consumption::Action(action) => Some(action),
@@ -172,7 +169,6 @@ pub fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader
                 QueueItem::Synthetic { button, .. } => {
                     #[cfg(feature = "dev-usb")]
                     {
-                        reader.work(home, ui, Work::None, logical, events);
                         ui.begin_press(reader);
                         if button == dev_usb::PURGE_CACHE_BUTTON {
                             changed |= reader.purge_cache(home, ui);

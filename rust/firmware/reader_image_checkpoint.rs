@@ -142,10 +142,9 @@ impl Runtime {
             && !self.saves.unconfirmed() { self.recovery = None; }
     }
 
-    /// Move/drop the optional capture even on mismatch, mount or write failure.
-    /// Sleep passes its exit budget as `cancel`. It bounds the metadata
-    /// records' card I/O: it is checked before the mount, and the port checks
-    /// it before each call it makes for them.
+    /// Consume the optional capture, even on interruption or failure. Sleep
+    /// checks its exit budget. Home checks for input and limits how long the
+    /// optional work may keep starting card calls.
     pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>, cancel: &dyn Authority) {
         let Some(capture) = self.exit_metadata.take() else { return; };
         if !capture.identified || !self.selection.active()

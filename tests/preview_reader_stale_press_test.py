@@ -160,13 +160,6 @@ FIRST_HOME_READS = (
     'if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }',
     'finish_first_paint(home, ui, reader, logical, &events)?;',
 )
-# #199: a stale press does the card work a press on Home waits for.
-STALE_PRESS_WORKS = (
-    'app_runtime/run_loop.rs',
-    'if stale {\n',
-    'if stale {\n'
-    '                reader.work(home, ui, Work::None, logical, events);\n',
-)
 # #199: a stale press starts an answer that nothing paints.
 STALE_PRESS_BEGINS = (
     'app_runtime/run_loop.rs',
@@ -189,7 +182,6 @@ def main():
         (presses_before_home_do_nothing, [STALE_POWER_IGNORED], 'stale-power-ignored'),
         (presses_before_home_do_nothing, [CLEARED_BEFORE_PAINT], 'cleared-before-paint'),
         (presses_after_home_act, [IDLE_BEFORE_DRAIN], 'idle-before-drain'),
-        (presses_after_home_act, [STALE_PRESS_WORKS], 'stale-press-works'),
         (presses_after_home_act, [FIRST_HOME_READS], 'first-home-reads'),
         (stale_press_keeps_whats_new, [STALE_PRESS_BEGINS], 'stale-press-begins'),
     )
