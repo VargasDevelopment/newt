@@ -27,8 +27,7 @@ const DEV_TX_TIMEOUT_MS: u32 = 5;
 /// owner that polls the bridge (#170).
 pub struct SerialConsole {
     _task: PhantomData<*mut ()>,
-    #[cfg(feature = "dev-usb")]
-    receive: newt_c3_board::dev_usb::ReceiveOwner,
+    receive: Option<newt_c3_board::dev_usb::ReceiveOwner>,
     #[cfg(feature = "dev-usb")]
     skipped: core::cell::Cell<u16>,
 }
@@ -84,12 +83,19 @@ impl SerialConsole {
             #[cfg(feature = "dev-usb")]
             nsc_set_tx_timeout_ms(DEV_TX_TIMEOUT_MS);
             Self { _task: PhantomData,
-                #[cfg(feature = "dev-usb")]
-                receive: newt_c3_board::dev_usb::ReceiveOwner::acquired(),
+                receive: Some(newt_c3_board::dev_usb::ReceiveOwner::acquired()),
                 #[cfg(feature = "dev-usb")]
                 skipped: core::cell::Cell::new(0),
             }
         }
+    }
+
+    pub(crate) fn take_receiver(&mut self) -> Option<newt_c3_board::dev_usb::ReceiveOwner> {
+        self.receive.take()
+    }
+
+    pub(crate) fn return_receiver(&mut self, owner: newt_c3_board::dev_usb::ReceiveOwner) {
+        self.receive = Some(owner);
     }
 
     /// The same exclusive serial owner, borrowed only for this bridge poll.
@@ -111,7 +117,7 @@ fn sdk_write(bytes: &[u8]) -> usize {
 #[cfg(feature = "dev-usb")]
 pub struct DevChannel<'a> {
     _serial: &'a mut SerialConsole,
-    setup_rx: Option<(&'a mut crate::computer_setup::Rx, bool)>,
+    setup_rx: Option<(&'a mut dyn crate::computer_setup::Receive, bool)>,
     link: &'a mut newt_core::dev_link::LinkWatch,
     clock: newt_c3_board::MonotonicClock,
 }
@@ -120,28 +126,21 @@ pub struct DevChannel<'a> {
 impl<'a> DevChannel<'a> {
     /// Consume the sole serial loan for a granted PUT. Other bridge commands
     /// keep the normal SDK receive path and cannot nest another RX loan.
-    pub fn receive_put(self) -> PutChannel<'a> {
-        PutChannel { rx: self._serial.receive.receive(), link: self.link, clock: self.clock }
+    pub fn receive_put(self) -> Option<PutChannel<'a>> {
+        Some(PutChannel { rx: self._serial.receive.as_mut()?.receive(), link: self.link, clock: self.clock })
     }
     /// Whether the host link is up: see `newt_core::dev_link` (#170).
     pub fn connected(&mut self) -> bool {
         link_up(self.link, self.clock)
     }
-    pub fn route_setup(&mut self, rx: &'a mut crate::computer_setup::Rx, ready: bool) {
+    pub(crate) fn route_setup(&mut self, rx: &'a mut dyn crate::computer_setup::Receive, ready: bool) {
         self.setup_rx = Some((rx, ready));
     }
     pub fn read_byte(&mut self) -> i32 {
         let Some((rx, ready)) = self.setup_rx.as_mut() else {
             return newt_c3_board::dev_usb::read_byte();
         };
-        for _ in 0..64 {
-            if rx.has_request() { break; }
-            let byte = newt_c3_board::dev_usb::read_byte();
-            if byte < 0 { break; }
-            let next = rx.read(byte as u8, *ready, self.clock.millis());
-            if next >= 0 { return next; }
-        }
-        -1
+        rx.read(*ready, self.clock.millis())
     }
     pub fn write(&mut self, bytes: &[u8]) -> usize {
         newt_c3_board::dev_usb::write(bytes)

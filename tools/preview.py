@@ -39,13 +39,16 @@ def main() -> None:
     parser.add_argument("--other-firmware", choices=("crosspoint", "crossink", "stock", "missing", "failing", "unsaved",
                                                      "unconfirmed"), default="crossink",
                         help="the other app slot for Settings' firmware switch; the preview ends at a restart into it")
+    parser.add_argument("--installer-setup", choices=("consent", "saving", "mixed", "saved"),
+                        help="render a firmware screen driven by an invented installer message")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts",
                         help="directory for PBM and lossless PNG files")
     args = parser.parse_args()
     binary = cli(build())
-    export_preview(binary, "preview", args.screen, args.telemetry, args.actions, args.output,
+    name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
+    export_preview(binary, name, args.screen, args.telemetry, args.actions, args.output,
                    args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,
-                   other_firmware=args.other_firmware, date=args.date)
+                   other_firmware=args.other_firmware, date=args.date, installer_setup=args.installer_setup)
 
 
 if __name__ == "__main__":

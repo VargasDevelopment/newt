@@ -265,7 +265,9 @@ pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>,
             (x - 49) as usize / 8,
             (x + 49) as usize / 8 + 1,
         );
-        home_text(frame, plane, x, 779, label, Face::R28, 94, 1);
+        // Keep the setup prompt's full action in the standard button cell.
+        let face = if label == Some(b"Choose") { Face::R24 } else { Face::R28 };
+        home_text(frame, plane, x, 779, label, face, 94, 1);
     }
 }
 pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {

@@ -145,7 +145,7 @@ be interpreted separately; host receipts identify the observation session.
 `Newt/Books`. `Newt/Dev` remains useful for inert test files. This is a DEV
 interface: staging a book, app, update or state record can change device behavior.
 The code is `rust/core/src/dev_put.rs`; the firmware glue is
-`rust/firmware/app_runtime/card_write.rs`. None of the scoped PUT receive path is included when `dev-usb` / `NEWT_DEV_USB` is off.
+`rust/firmware/app_runtime/card_write.rs`. The PUT protocol requires `dev-usb` / `NEWT_DEV_USB`. Quick start also uses the scoped USB receiver.
 
 - **When:** only on Home with no book open, opening or due to reopen. Otherwise
   PUT answers `ERROR busy reason=reading|opening|not-home`. Update mode and a

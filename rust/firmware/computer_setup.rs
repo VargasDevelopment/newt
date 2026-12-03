@@ -2,8 +2,7 @@
 //! One installer request on the UI task, with a physical consent boundary.
 use core::fmt::Write;
 use newt_c3_board::dev_usb as usb;
-use newt_core::{app::{Action, Screen}, durable::Commit, quick_start::{self, Record, Step},
-    settings_contract::{self as contract, SETTINGS}};
+use newt_core::{app::Action, durable::Commit, quick_start::{self, Record, Step}};
 use newt_device_ui::{HolidayOutfits, SleepScreenChoices};
 use crate::{app_image::{Application, Home, Reader}, home_startup::HomeChoice,
     home_startup::preferences::SaveResult as ResultWord, serial_console::Row};
@@ -13,6 +12,7 @@ mod wire;
 #[path = "computer_setup/screen.rs"]
 mod screen;
 pub use screen::render;
+use wire::{SETTINGS, Target};
 
 const CONSENT_MS: u32 = 120_000;
 const ITEM_INTERVAL_MS: u32 = 150;
@@ -61,24 +61,46 @@ impl Setup {
 
 /// Framing shares the current serial reader with DEV. A JSON line starts
 /// with '{'; ordinary DEV lines go through as before.
-pub struct Rx {
+pub trait Receive {
+    fn read(&mut self, ready: bool, now: u32) -> i32;
+    fn take(&mut self) -> Option<[u8; wire::COUNT]> { None }
+    fn discard(&mut self) {}
+}
+
+#[derive(Default)]
+pub struct Refuse { in_line: bool, discard: bool }
+
+impl Receive for Refuse {
+    fn read(&mut self, _: bool, _: u32) -> i32 {
+        for _ in 0..64 {
+            let byte = usb::read_byte();
+            if byte < 0 { break; }
+            if !self.in_line { self.discard = byte == i32::from(b'{'); }
+            self.in_line = byte != i32::from(b'\n');
+            if !self.discard { return byte; }
+            if !self.in_line {
+                end_word("not-now");
+                break;
+            }
+        }
+        -1
+    }
+}
+
+pub struct Listener<'a> {
+    port: usb::PutReceive<'a>,
     bytes: [u8; wire::LIMIT],
     len: usize,
     started: u32,
     in_dev_line: bool,
     request: Option<[u8; wire::COUNT]>,
 }
-impl Rx {
-    pub const fn new() -> Self {
-        Self { bytes: [0; wire::LIMIT], len: 0, started: 0, in_dev_line: false, request: None }
+impl<'a> Listener<'a> {
+    pub fn new(port: usb::PutReceive<'a>) -> Self {
+        Self { port, bytes: [0; wire::LIMIT], len: 0, started: 0, in_dev_line: false, request: None }
     }
 
-    pub fn has_request(&self) -> bool { self.request.is_some() }
-
-    pub fn take(&mut self) -> Option<[u8; wire::COUNT]> { self.request.take() }
-
-    pub fn read(&mut self, byte: u8, ready: bool, now: u32) -> i32 {
-        if self.request.is_some() { return -1; }
+    fn route(&mut self, byte: u8, ready: bool, now: u32) -> i32 {
         if self.len == 0 && (self.in_dev_line || byte != b'{') {
             self.in_dev_line = byte != b'\n';
             return i32::from(byte);
@@ -203,7 +225,7 @@ pub fn tick(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Rea
                 ui.setup.next += 1;
                 let value = ui.setup.choices[index];
                 if value == wire::ABSENT { continue; }
-                let result = save(home, reader, SETTINGS[index].id, value);
+                let result = save(home, reader, SETTINGS[index].target, value);
                 ui.setup.results[index] = Some(result);
                 ui.setup.when = now;
                 send(format_args!("{{\"kind\":\"result\",\"setting\":\"{}\",\"result\":\"{}\"}}\n",
@@ -217,46 +239,45 @@ pub fn tick(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Rea
     }
 }
 
-fn save(home: &mut Home<'_>, reader: &mut impl Reader, id: &str, value: u8) -> ResultWord {
+fn save(home: &mut Home<'_>, reader: &mut impl Reader, target: Target, value: u8) -> ResultWord {
     use newt_core::{clock_format::ClockFormat, preferences::{Orientation, ReadingFont, TextSize},
         time_zone::TimeZone};
     let mut settings = home.preferences.settings();
-    let card = match id {
-        id if id == contract::ORIENTATION.id => {
+    let card = match target {
+        Target::Orientation => {
             settings.orientation = Orientation::from_byte(value).unwrap_or(Orientation::Portrait);
             None
         }
-        id if id == contract::TEXT_SIZE.id => {
+        Target::TextSize => {
             settings.text_size = TextSize::from_byte(value).unwrap_or(TextSize::Px30);
             None
         }
-        id if id == contract::FONT.id => {
+        Target::Font => {
             settings.font = ReadingFont::from_byte(value).unwrap_or_default();
             None
         }
-        id if id == contract::SLIM_PROGRESS_BAR.id => {
+        Target::SlimBar => {
             settings.slim_progress_bar = value != 0;
             None
         }
-        id if id == contract::FULL_REFRESH.id => {
+        Target::Refresh => {
             settings.refresh_pages = value;
             None
         }
-        id if id == contract::TIME_ZONE.id => Some(HomeChoice::Zone(TimeZone::from_raw_or_utc(value))),
-        id if id == contract::TIME_FORMAT.id => Some(HomeChoice::Format(ClockFormat::from_raw_or_default(value))),
-        id if id == contract::SLEEP_SCREEN.id => Some(HomeChoice::SleepScreen(SleepScreenChoices {
+        Target::Zone => Some(HomeChoice::Zone(TimeZone::from_raw_or_utc(value))),
+        Target::Format => Some(HomeChoice::Format(ClockFormat::from_raw_or_default(value))),
+        Target::Sleep => Some(HomeChoice::SleepScreen(SleepScreenChoices {
             progress: value & 1 != 0, week: value & 2 != 0, habit: value & 4 != 0,
         })),
-        id if id == contract::HOLIDAY_OUTFITS.id => Some(HomeChoice::HolidayOutfits(HolidayOutfits {
+        Target::Holiday => Some(HomeChoice::HolidayOutfits(HolidayOutfits {
             halloween: value & 1 != 0, thanksgiving: value & 2 != 0, christmas: value & 4 != 0,
         })),
-        _ => return ResultWord::NotConfirmed,
     };
     if let Some(choice) = card {
         return if home.commit(choice) == Commit::Saved { ResultWord::Saved } else { ResultWord::NotConfirmed };
     }
     let result = home.preferences.save_choice(&mut home.nvs, settings,
-        id == contract::ORIENTATION.id, id == contract::FONT.id);
+        matches!(target, Target::Orientation), matches!(target, Target::Font));
     reader.preferences_result(result == ResultWord::Saved, home.preferences.settings());
     result
 }
@@ -268,20 +289,24 @@ fn facts(home: &mut Home<'_>, reader: &impl Reader) -> (bool, bool) {
     (books, reader.has_saved_place())
 }
 
-pub fn can_start(screen: Screen) -> bool { screen == Screen::QuickStart }
-
-#[cfg(not(feature = "dev-usb"))]
-pub fn poll_serial(rx: &mut Rx, ready: bool, now: u32) {
-    for _ in 0..64 {
-        if rx.has_request() { break; }
-        let byte = usb::read_byte();
-        if byte < 0 { break; }
-        rx.read(byte as u8, ready, now);
+impl Receive for Listener<'_> {
+    fn read(&mut self, ready: bool, now: u32) -> i32 {
+        for _ in 0..64 {
+            let mut byte = [0];
+            if self.request.is_some() || self.port.read_now(&mut byte) == 0 { break; }
+            let next = self.route(byte[0], ready, now);
+            if next >= 0 { return next; }
+        }
+        -1
     }
-}
 
-pub fn discard_queued() {
-    for _ in 0..usb::available() {
-        let _ = usb::read_byte();
+    fn take(&mut self) -> Option<[u8; wire::COUNT]> { self.request.take() }
+
+    fn discard(&mut self) {
+        // Drop bytes queued behind the approved line before listening again.
+        let mut bytes = [0; 64];
+        for _ in 0..9 {
+            if self.port.read_now(&mut bytes) == 0 { break; }
+        }
     }
 }

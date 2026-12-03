@@ -1,7 +1,53 @@
 // SPDX-License-Identifier: MIT
-use newt_core::settings_contract::{self as contract, Kind, SETTINGS};
+use newt_core::settings_contract::{self as contract, Kind, Setting};
 
-pub const COUNT: usize = SETTINGS.len();
+#[derive(Clone, Copy)]
+pub enum Target { Orientation, TextSize, Font, SlimBar, Refresh, Zone, Format, Sleep, Holiday }
+
+pub struct WireSetting {
+    pub target: Target,
+    pub id: &'static str,
+    pub name: &'static str,
+    choices: &'static [WireChoice],
+    switches: bool,
+}
+
+#[derive(Clone, Copy)]
+struct WireChoice {
+    id: &'static [u8],
+    value: u8,
+}
+
+// Project out the labels and defaults; neither is needed to decode a choice.
+const fn choices<const N: usize>(setting: Setting) -> [WireChoice; N] {
+    assert!(setting.choices.len() == N);
+    let mut out = [WireChoice { id: b"", value: 0 }; N];
+    let mut index = 0;
+    while index < N {
+        let choice = setting.choices[index];
+        out[index] = WireChoice { id: choice.id.as_bytes(), value: choice.stored };
+        index += 1;
+    }
+    out
+}
+macro_rules! setting {
+    ($target:ident, $setting:ident) => {
+        WireSetting {
+            choices: &choices::<{ contract::$setting.choices.len() }>(contract::$setting),
+            target: Target::$target,
+            id: contract::$setting.id,
+            name: contract::$setting.name,
+            switches: matches!(contract::$setting.kind, Kind::Switches { .. }),
+        }
+    };
+}
+pub const COUNT: usize = contract::SETTINGS.len() - 1;
+pub static SETTINGS: [WireSetting; COUNT] = [
+    setting!(Orientation, ORIENTATION), setting!(TextSize, TEXT_SIZE), setting!(Font, FONT),
+    setting!(SlimBar, SLIM_PROGRESS_BAR), setting!(Refresh, FULL_REFRESH),
+    setting!(Zone, TIME_ZONE), setting!(Format, TIME_FORMAT), setting!(Sleep, SLEEP_SCREEN),
+    setting!(Holiday, HOLIDAY_OUTFITS),
+];
 pub const ABSENT: u8 = u8::MAX;
 pub const LIMIT: usize = 512;
 
@@ -32,26 +78,21 @@ fn read_choices(json: &mut Json<'_>) -> Option<[u8; COUNT]> {
     json.object(|json, id| {
         if let Some(index) = SETTINGS.iter().position(|setting| setting.id.as_bytes() == id) {
             let setting = &SETTINGS[index];
-            let value = match setting.kind {
-                Kind::One { .. } => stored(setting, json.string()?),
-                Kind::Switches { .. } => {
-                    let mut bits = 0;
-                    let mut empty = true;
-                    let mut known = false;
-                    json.list(b'[', b']', |json| {
-                        empty = false;
-                        if let Some(bit) = stored(setting, json.string()?) {
-                            bits |= bit;
-                            known = true;
-                        }
-                        Some(())
-                    })?;
-                    (empty || known).then_some(bits)
-                }
-                Kind::Network => {
-                    json.skip(4)?;
-                    None
-                }
+            let value = if setting.switches {
+                let mut bits = 0;
+                let mut empty = true;
+                let mut known = false;
+                json.list(b'[', b']', |json| {
+                    empty = false;
+                    if let Some(bit) = stored(setting, json.string()?) {
+                        bits |= bit;
+                        known = true;
+                    }
+                    Some(())
+                })?;
+                (empty || known).then_some(bits)
+            } else {
+                stored(setting, json.string()?)
             };
             values[index] = value.unwrap_or(ABSENT);
         } else {
@@ -62,8 +103,8 @@ fn read_choices(json: &mut Json<'_>) -> Option<[u8; COUNT]> {
     Some(values)
 }
 
-fn stored(setting: &contract::Setting, id: &[u8]) -> Option<u8> {
-    setting.choices.iter().find(|choice| choice.id.as_bytes() == id).map(|choice| choice.stored)
+fn stored(setting: &WireSetting, id: &[u8]) -> Option<u8> {
+    setting.choices.iter().find(|choice| choice.id == id).map(|choice| choice.value)
 }
 
 struct Json<'a>(&'a [u8]);

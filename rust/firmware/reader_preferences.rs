@@ -6,7 +6,7 @@
 use crate::nvs::{self, NvsBlobBackend};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum SaveResult { Saved, NotSaved, NotConfirmed }
+pub enum SaveResult { Saved, NotSaved, NotConfirmed }
 
 impl SaveResult {
     fn unverified(rejected: bool) -> Self {
@@ -172,7 +172,7 @@ impl ReaderPreferences {
 
     /// Only this item's record participates. A later choice cannot retry an
     /// earlier unconfirmed font write under the old in-use font.
-    pub(crate) fn save_choice<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings,
+    pub fn save_choice<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings,
         orientation: bool, font: bool) -> SaveResult {
         let result = if font {
             let result = self.save_font(native, settings.font);

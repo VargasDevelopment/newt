@@ -44,31 +44,23 @@ SKIP_FONT_RETRY = (
 QUICK_START_BYPASS = [
     ('reader_preferences.rs',
      'settings.orientation = orientation;\n        let saved = self.save(native, settings);',
-     'settings.orientation = orientation;\n        let saved = self.save_view_settings(native, settings);'),
-    ('reader_preferences.rs',
-     '        let mut proposed = Preferences {',
-     '        self.save_view_settings(native, settings)\n'
-     '    }\n\n'
-     '    fn save_view_settings<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {\n'
-     '        let mut proposed = Preferences {'),
+     'settings.orientation = orientation;\n        let saved = self.save_view(native, settings) == SaveResult::Saved;'),
 ]
 SKIP_LEXEND_WRITE = (
     'reader_preferences.rs',
-    '        let mut backend = NvsBlobBackend::new(native);\n'
-    '        RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).save',
-    '        if font == ReadingFont::Lexend { return true; }\n'
-    '        let mut backend = NvsBlobBackend::new(native);\n'
-    '        RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).save',
+    '    fn save_font<N: nvs::Native>(&mut self, native: &mut N, font: ReadingFont) -> SaveResult {',
+    '    fn save_font<N: nvs::Native>(&mut self, native: &mut N, font: ReadingFont) -> SaveResult {\n'
+    '        if font == ReadingFont::Lexend { return SaveResult::Saved; }',
 )
 COMMIT_VIEW_FIRST = (
     'reader_preferences.rs',
-    '        if !self.writable || (verify_font && !self.save_font',
+    '        if !self.writable || (verify_font && self.save_font',
     '        if verify_font {\n'
     '            let mut draft = Preferences { settings: ViewSettings { font: ReadingFont::Lexend, ..settings }, ..self.value };\n'
     '            let mut backend = PreferencesBackend::new(native);\n'
     '            let _ = PreferencesStore::new(&mut backend).save(&mut draft);\n'
     '        }\n'
-    '        if !self.writable || (verify_font && !self.save_font',
+    '        if !self.writable || (verify_font && self.save_font',
 )
 APPLY_EARLY = (
     'reader_image_preferences.rs',

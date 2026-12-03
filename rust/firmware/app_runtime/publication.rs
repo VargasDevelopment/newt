@@ -36,7 +36,7 @@ pub struct Published<'a, 'sdk> {
 }
 impl Published<'_, '_> {
     pub fn poll(&mut self, home: &mut Home<'_>, reader: &impl Reader, logical: &newt_core::frame::Frame,
-        events: &mut Events<'_, '_>, setup_rx: Option<(&mut crate::computer_setup::Rx, bool)>,
+        events: &mut Events<'_, '_>, setup_rx: Option<(&mut dyn crate::computer_setup::Receive, bool)>,
     ) -> Result<(), HardwareError> {
         events.task.gate().with_pending(|pending| self.bridge.drain_pending(pending));
         let facts = reader.facts();

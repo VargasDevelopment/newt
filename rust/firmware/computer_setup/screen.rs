@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: MIT
-use newt_core::settings_contract::SETTINGS;
+use super::wire::SETTINGS;
 use newt_system_ui::{SystemBar, SystemButtons, SystemPage, SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT,
-    SYSTEM_CONTENT_WIDTH as WIDTH, clamped_list_buttons};
+    SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP, clamped_list_buttons};
 use newt_ui_canvas::Frame;
 use super::{Phase, ResultWord, Setup};
 
+const TITLE: &[u8] = b"Set up from your computer?";
+
 pub fn render(setup: &Setup, bar: &SystemBar, frame: &mut Frame) {
     let (title, buttons) = match setup.phase {
-        Phase::Consent => ("Set up from your computer?", clamped_list_buttons(
+        Phase::Consent => (None, clamped_list_buttons(
             Some(b"Back"), Some(b"Choose"), u32::from(setup.not_now), 2)),
-        Phase::Saving => ("Setting up", SystemButtons { back: Some(b"Cancel"), ..SystemButtons::default() }),
-        Phase::Summary => ("Set up from your computer", SystemButtons { confirm: Some(b"Next"), ..SystemButtons::default() }),
+        Phase::Saving => (Some(b"Setting up".as_slice()), SystemButtons { back: Some(b"Cancel"), ..SystemButtons::default() }),
+        Phase::Summary => (Some(TITLE.split_at(TITLE.len() - 1).0), SystemButtons { confirm: Some(b"Next"), ..SystemButtons::default() }),
         _ => return,
     };
-    let mut page = SystemPage::new(Some(frame), bar, buttons, Some(title.as_bytes()));
+    let mut page = SystemPage::new(Some(frame), bar, buttons, title);
     let top = SYSTEM_BODY_TOP;
     match setup.phase {
         Phase::Consent => {
+            page.canvas().text(LEFT, SYSTEM_TITLE_TOP, Some(TITLE), 30, true, WIDTH, true);
             paragraph(&mut page, top, b"Your computer wants to choose some of your settings.");
             page.row(top + 88, 0, Some(b"Allow"), !setup.not_now);
             page.row(top + 88, 1, Some(b"Not now"), setup.not_now);
@@ -24,7 +27,7 @@ pub fn render(setup: &Setup, bar: &SystemBar, frame: &mut Frame) {
         }
         Phase::Saving => {
             paragraph(&mut page, top, b"Your computer is setting up Newt. Keep the cable on.");
-            paragraph(&mut page, top + 88, b"Saving your choices...");
+            paragraph(&mut page, top + 88, "Saving your choices…".as_bytes());
         }
         Phase::Summary => {
             let mut line = top;

@@ -105,7 +105,8 @@ impl<'a, N: Native> NvsBlobBackend<'a, N> {
     fn set_and_commit(&mut self, key: &str, bytes: &[u8]) -> usize {
         self.with_session(|session| session.set_and_commit(key, bytes))
     }
-    pub(crate) fn write_rejected(&self) -> bool { self.state.write_rejected }
+    /// True only when the last write failed before storing its proposed bytes.
+    pub fn write_rejected(&self) -> bool { self.state.write_rejected }
     pub fn erase_key(&mut self, key: &str) -> bool {
         self.with_session(|session| session.erase_key(key))
     }

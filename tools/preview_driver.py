@@ -131,7 +131,7 @@ def parse(arguments):
     known = {'--screen', '--telemetry', '--actions', '--clock', '--reader-orientation', '--reader-progress-bar',
              '--stats', '--other-firmware', '--update', '--library-fixture', '--build-id', '--build-date',
              '--working-preview', '--opening-preview', '--quick-start', '--quick-start-facts', '--radio',
-             '--app-package', '--date'}
+             '--app-package', '--date', '--installer-setup'}
     unknown = set(flags) - known
     if unknown:
         raise Invalid(f'unknown flags {sorted(unknown)}')
@@ -159,6 +159,8 @@ def parse(arguments):
             raise Invalid(f'{flag} is not available in the firmware preview')
     return dict(
         keys=keys,
+        installer_setup=choice('--installer-setup', last('--installer-setup'),
+                               (None, 'consent', 'saving', 'mixed', 'saved')),
         telemetry=choice('--telemetry', last('--telemetry', 'unknown'), TELEMETRY),
         clock=clock_value(last('--clock')) if '--clock' in flags else None,
         date=date_value(last('--date')) if '--date' in flags else TODAY,
@@ -423,12 +425,32 @@ def world(firmware, directory, options):
         (directory / 'clock.bin').write_bytes(clock_registers(*options['date'], *options['clock']))
 
 
+def installer_setup_world(directory, scene):
+    """Seed a USB message, then let the firmware make the requested paint."""
+    card = directory / 'card'
+    card.mkdir()
+    shutil.copyfile(SAMPLE, card / 'The Small Lantern.epub')
+    choices = {'orientation': 'portrait', 'font': 'serif', 'time-format': '12h',
+               'time-zone': 'us-pacific', 'holiday-outfits': ['christmas']}
+    message = {'newt': 'setup', 'version': 1, 'choices': choices}
+    (directory / 'usb-input.txt').write_text(json.dumps(message, separators=(',', ':')) + '\n')
+    if scene == 'mixed':
+        write_conf(directory, {'store.refuse': 'nvs-set:newt_font$',
+                               'store.drop': 'card-sync:/newt-sd/Newt/State/newt-clock.nrs'})
+    if scene in ('consent', 'saving'):
+        write_conf(directory, {'refresh.freeze': 2 if scene == 'consent' else 3})
+    return () if scene == 'consent' else (CONFIRM,)
+
+
 def preview(firmware, arguments):
     options = parse(arguments)
     with tempfile.TemporaryDirectory(prefix='newt-preview-') as scratch:
         directory = Path(scratch)
-        world(firmware, directory, options)
-        play(firmware, directory, options['keys'])
+        if scene := options['installer_setup']:
+            play(firmware, directory, (*installer_setup_world(directory, scene), *options['keys']))
+        else:
+            world(firmware, directory, options)
+            play(firmware, directory, options['keys'])
         if os.environ.get('NEWT_PREVIEW_KEEP'):
             # Debugging aid: keep the finished world (card, NVS, serial.log).
             shutil.copytree(directory, os.environ['NEWT_PREVIEW_KEEP'], dirs_exist_ok=True)
