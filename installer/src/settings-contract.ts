@@ -32,8 +32,8 @@ export const settings = [
     name: "Font",
     kind: "one",
     choices: [
-      { id: "lexend", label: "Lexend", stored: 0 },
-      { id: "serif", label: "Serif", stored: 1 },
+      { id: "lexend", label: "Fen", stored: 0 },
+      { id: "serif", label: "Axotl", stored: 1 },
     ],
     default: "lexend",
   },

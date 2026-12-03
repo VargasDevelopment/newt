@@ -132,6 +132,9 @@ the linker and adds 0 allocated bytes.
 
 ## Typography
 
+Fen and Axotl are the reader-facing names for Newt's modified builds of
+Lexend Deca and Libron, respectively.
+
 `assets/fonts/NewtReadingAtlas.json` is a modified 341-codepoint font subset
 under SIL OFL 1.1, with its full copyright and license in
 `assets/fonts/OFL.txt`; later blocks extend all four faces to 2,041
