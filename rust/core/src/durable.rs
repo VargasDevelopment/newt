@@ -105,6 +105,7 @@ pub trait Codec<const N: usize> {
     type Value: Copy;
     const NAMESPACE: &'static str;
     const REPLACE_DAMAGED: bool = false;
+    const IGNORE_UNKNOWN: bool = false;
     fn known(bytes: &[u8]) -> bool;
     fn decode(bytes: &[u8]) -> Option<Self::Value>;
     fn encode(value: Self::Value, sequence: u32, bytes: &mut [u8; N]) -> bool;
@@ -165,12 +166,13 @@ impl<const N: usize> Slots<N> {
                 BlobRead::Failed => return None,
                 BlobRead::Missing => {}
                 BlobRead::Present(observed) => {
-                    slots.present = true;
                     // A reported extent beyond capacity is unknown, never a
                     // reason to slice beyond the caller-owned buffer.
                     if observed > N || !C::known(&slots.bytes[i][..observed]) {
+                        if C::IGNORE_UNKNOWN { continue; }
                         return None;
                     }
+                    slots.present = true;
                     slots.valid[i] = C::decode(&slots.bytes[i][..observed]).is_some();
                     slots.invalid |= !slots.valid[i];
                 }
@@ -428,12 +430,12 @@ fn scalar_encode(bytes: &mut [u8; 20], magic: u32, max: u32, value: u32, sequenc
 // Only the actual schemas are public. Callers cannot pair a known magic and
 // value range with a different namespace.
 macro_rules! scalar_codec {
-    ($name:ident, $namespace:literal, $magic:literal, $max:literal $(, $replace_damaged:literal)?) => {
+    ($name:ident, $namespace:literal, $magic:literal, $max:literal $(, $policy:ident)*) => {
         pub struct $name;
         impl Codec<20> for $name {
             type Value = u32;
             const NAMESPACE: &'static str = $namespace;
-            $(const REPLACE_DAMAGED: bool = $replace_damaged;)?
+            $(const $policy: bool = true;)*
             fn known(bytes: &[u8]) -> bool {
                 scalar_known(bytes, $magic)
             }
@@ -446,7 +448,9 @@ macro_rules! scalar_codec {
         }
     };
 }
-scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1, true);
+// A downgrade can use Lexend and save other choices even with a future font
+// record. An explicit font change may supersede that unrecognised record.
+scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1, REPLACE_DAMAGED, IGNORE_UNKNOWN);
 scalar_codec!(ClockFormatCodec, "newt_clock", 0x4354_574e, 1);
 scalar_codec!(TimeZoneCodec, "newt_zone", 0x5a54_574e, 14);
 scalar_codec!(SleepScreenCodec, "newt_sleep", 0x5054_574e, 7);

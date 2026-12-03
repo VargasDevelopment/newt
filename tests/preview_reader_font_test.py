@@ -22,10 +22,10 @@ IGNORE_BOOT_FAILURE = (
     'Load::Failed | Load::Ambiguous => self.font_state = FontState::UnreadableAtBoot,',
     'Load::Failed | Load::Ambiguous => {},',
 )
-RETRY_FONT_ON_SIZE_SAVE = (
+SKIP_FONT_RETRY = (
     'reader_preferences.rs',
-    'self.font_state == FontState::UnconfirmedSave && settings == live',
-    'self.font_state == FontState::UnconfirmedSave',
+    'self.font_state != FontState::Confirmed',
+    'self.font_state == FontState::UnreadableAtBoot',
 )
 SKIP_LEXEND_WRITE = (
     'reader_preferences.rs',
@@ -67,8 +67,8 @@ def fnv32(data):
     return checksum
 
 
-def nwtf(font, sequence=7, *, damaged=False):
-    record = struct.pack('<4sIII', b'NWTF', 1, sequence, font)
+def nwtf(font, sequence=7, *, damaged=False, magic=b'NWTF', version=1):
+    record = struct.pack('<4sIII', magic, version, sequence, font)
     return record + struct.pack('<I', fnv32(record) ^ damaged)
 
 
@@ -242,18 +242,58 @@ def recover_damaged_font(binary, editor, directory):
     print('PASS: Save replaces a known damaged font record and survives cold boot')
 
 
-def size_after_font_failure(binary, editor, directory):
+def size_after_font_failure(binary, editor, failure, directory):
+    if failure == 'font commit':
+        seed_serif(binary, directory)
+        live_font = SERIF
+        first_edit = settings_keys(font_presses=1)
+        fault = {'store.drop': 'nvs-commit:newt_font$', 'store.drop.once': '1'}
+    else:
+        seed(binary, directory)
+        live_font = LEXEND
+        first_edit = settings_keys(font_presses=1, size_presses=1)
+        fault = {'store.refuse': 'nvs-set:newt_prefs$', 'store.refuse.once': '1'}
+    preview_driver.write_conf(directory, fault)
+    keys = (*first_edit, BACK, BACK,
+            *settings_keys(size_presses=1), BACK, BACK, POWER)
+    font, _ = picture(editor, directory, keys)
+    assert (font, (directory / PICTURE).read_bytes()[83], saved_view(directory)[3]) == (live_font, 34, 34)
+    # Both faults allow the first font bytes to land. The second Save must
+    # supersede them with the font it actually applied.
+    landed = directory / FONTS / ('slot1' if live_font == SERIF else 'slot0')
+    assert landed.read_bytes() == nwtf(1 - live_font, sequence=8 if live_font == SERIF else 1)
+    preview_driver.write_conf(directory, {'store.drop': '', 'store.refuse': ''})
+    font, _ = picture(binary, directory)
+    if (font, (directory / PICTURE).read_bytes()[83]) != (live_font, 34):
+        return 'cold boot disagreed with the verified size-only Save'
+    print(f'PASS: size-only Save reaffirms the live font after an unconfirmed {failure}')
+
+
+def failed_font_retry(binary, directory):
     seed_serif(binary, directory)
-    # Lose the acknowledgement after the bytes land. A Serif retry now
-    # needs a write too, so the fault will catch any unwanted retry.
     preview_driver.write_conf(directory, {'store.drop': 'nvs-commit:newt_font$'})
     keys = (*settings_keys(font_presses=1), BACK, BACK,
             *settings_keys(size_presses=1), BACK, BACK, POWER)
-    font, _ = picture(editor, directory, keys)
-    if (font, (directory / PICTURE).read_bytes()[83], saved_view(directory)[3]) != (SERIF, 34, 34):
-        return 'an unconfirmed font Save blocked a later size-only Save'
-    assert (directory / FONTS / 'slot1').read_bytes() == nwtf(LEXEND, sequence=8)
-    print('PASS: a later size-only Save applies and persists after an unconfirmed font Save')
+    font, _ = picture(binary, directory, keys)
+    assert (font, (directory / PICTURE).read_bytes()[83], saved_view(directory)[3]) == (SERIF, 0, 0)
+    print('PASS: an unconfirmed font retry leaves the size draft unapplied and out of NWTP')
+
+
+def unknown_font(binary, editor, record, directory):
+    seed(binary, directory)
+    slot = first_font_slot(directory)
+    slot.write_bytes(record)
+    font, _ = picture(editor, directory, (*settings_keys(size_presses=1), BACK, BACK, POWER))
+    if (font, (directory / PICTURE).read_bytes()[83], saved_view(directory)[3]) != (LEXEND, 34, 34):
+        return 'an unrecognised font record blocked a size-only Save'
+    assert slot.read_bytes() == record
+    font, _ = picture(editor, directory)
+    assert (font, (directory / PICTURE).read_bytes()[83]) == (LEXEND, 34)
+    assert slot.read_bytes() == record
+    font, _ = picture(editor, directory, (*settings_keys(font_presses=1), POWER))
+    assert font == SERIF and slot.read_bytes() == nwtf(SERIF, sequence=1)
+    assert picture(binary, directory)[0] == SERIF
+    print('PASS: an unrecognised font record preserves unrelated saves and permits a font change')
 
 
 def unreadable_font(binary, editor, directory):
@@ -291,8 +331,18 @@ def main():
     assert problem is None, problem
     problem = in_world(refused_save, binary, binary)
     assert problem is None, problem
-    for case in (recover_damaged_font, size_after_font_failure, unreadable_font):
+    for case in (recover_damaged_font, unreadable_font):
         problem = in_world(case, binary, binary)
+        assert problem is None, problem
+    failures = ('font commit', 'NWTP write')
+    for failure in failures:
+        problem = in_world(size_after_font_failure, binary, binary, failure)
+        assert problem is None, problem
+    in_world(failed_font_retry, binary)
+    unknown_records = (nwtf(SERIF, version=2), nwtf(SERIF, magic=b'XWTF'),
+                       nwtf(SERIF, version=2) + b'longer')
+    for record in unknown_records:
+        problem = in_world(unknown_font, binary, binary, record)
         assert problem is None, problem
     if negative_controls(__file__):
         unrestored = rust_preview.control([SKIP_RESTORE], optimize=False)
@@ -304,19 +354,26 @@ def main():
         print('PASS: controls catch missing restore, premature font application and an incompatible NWBR intent')
         no_repair = rust_preview.control([], optimize=False, dependencies=[(
             'core/src/durable.rs',
-            'scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1, true);',
-            'scalar_codec!(ReadingFontCodec, "newt_font", 0x4654_574e, 1);',
+            '1, REPLACE_DAMAGED, IGNORE_UNKNOWN);',
+            '1, IGNORE_UNKNOWN);',
         )])
         assert in_world(recover_damaged_font, binary, no_repair) == 'Save did not replace a known damaged font record'
+        no_ignore_unknown = rust_preview.control([], optimize=False, dependencies=[(
+            'core/src/durable.rs', '1, REPLACE_DAMAGED, IGNORE_UNKNOWN);', '1, REPLACE_DAMAGED);',
+        )])
+        for record in unknown_records:
+            assert in_world(unknown_font, binary, no_ignore_unknown, record) == 'an unrecognised font record blocked a size-only Save'
+        skip_retry = rust_preview.control([SKIP_FONT_RETRY], optimize=False)
+        for failure in failures:
+            assert in_world(size_after_font_failure, binary, skip_retry, failure) == 'cold boot disagreed with the verified size-only Save'
         for case, edit, witness in (
             (explicit_lexend, SKIP_LEXEND_WRITE, 'Lexend Save did not write a newer explicit record'),
-            (size_after_font_failure, RETRY_FONT_ON_SIZE_SAVE, 'an unconfirmed font Save blocked a later size-only Save'),
             (unreadable_font, IGNORE_BOOT_FAILURE, 'Save accepted boot fallback Lexend without a verified font record'),
             (refused_save, COMMIT_VIEW_FIRST, 'a refused font Save committed the draft text size'),
         ):
             problem = in_world(case, binary, rust_preview.control([edit], optimize=False))
             assert problem == witness, (case.__name__, problem, witness)
-        print('PASS: controls catch missing repair, a skipped Lexend write and incorrect save gates')
+        print('PASS: controls catch stale fonts after Save, blocked future-format saves, and incorrect save gates')
 
 
 if __name__ == '__main__':

@@ -145,10 +145,8 @@ impl ReaderPreferences {
     /// Verify the font first so a refused font write leaves NWTP alone.
     /// A later NWTP failure leaves the draft unconfirmed.
     pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {
-        let live = self.value.settings;
-        let verify_font = settings.font != live.font
-            || self.font_state == FontState::UnreadableAtBoot
-            || (self.font_state == FontState::UnconfirmedSave && settings == live);
+        let verify_font = self.font_state != FontState::Confirmed
+            || settings.font != self.value.settings.font;
         if self.writable && verify_font && !self.save_font(native, settings.font) {
             self.unavailable = true;
             return false;
