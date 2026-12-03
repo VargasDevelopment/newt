@@ -14,7 +14,7 @@ from preview_reader_wake_support import (
 )
 from gate_tier import negative_controls
 from page_turn_fixtures import _build_epub, _chapter_xhtml
-from preview_reader_reflow_test import SIZE_30_TO_22
+from preview_reader_reflow_test import SIZE_30_TO_22, settings_keys
 from preview_reader_wake_progress_test import reseal_sleep
 
 LIBRARY = (CONFIRM, CONFIRM)
@@ -38,12 +38,12 @@ SAVE_ON_OPEN = (
 )
 NO_ANCHOR = ((
     'reader_checkpoint.rs',
-    'Self::reading_intent(&saved, settings, anchor)',
-    'Self::reading_intent(&saved, settings, false)',
+    'SleepResumeIntent::reading(&saved, settings.packed(), anchor)',
+    'SleepResumeIntent::reading(&saved, settings.packed(), false)',
 ), (
     'reader_image_checkpoint.rs',
-    'if record.recovery_kind() == Some(Recovery::PendingAnchor) { 8 } else { 0 }',
-    '0',
+    'record.recovery_kind() == Some(Recovery::PendingAnchor))',
+    'false)',
 ))
 
 EMPTY = b'<html xmlns="http://www.w3.org/1999/xhtml"><body></body></html>'
@@ -211,6 +211,35 @@ def reflow_and_contents(binary):
         after, at = durable_slot(record, b'NWTR')
         assert after != before, 'Contents jump did not save its target'
         restores_move(binary, world, struct.unpack_from('<II', after, at + 40))
+
+
+def font_reflow(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-kept-font-') as scratch:
+        world = Path(scratch)
+        record = seed(binary, world, 'Lantern')
+        checkpoint = saved_place(record, 1, 0xffffffff)
+        link(world / RESUME, checkpoint)
+        before = record.read_bytes()
+        cold_boot(world)
+        diag, lexend = boot(binary, world)
+        fallback(diag, lexend, 1, 'chapter')
+
+        cold_boot(world)
+        diag, serif = boot(binary, world, settings_keys(font_presses=1))
+        fallback(diag, serif, 1, 'chapter')
+        body_end = len(b'P4\n528 792\n') + 66 * 680
+        assert serif[:body_end] != lexend[:body_end], 'font change left the Lexend page on screen'
+        assert record.read_bytes() == before, 'font reflow rewrote the kept place'
+
+        cold_boot(world)
+        boot(binary, world, (POWER,))
+        intent, at = durable_slot(world / RESUME, b'NWBR')
+        assert u32(intent, at + 40) == checkpoint and u32(intent, at + 44) & 8
+        cold_boot(world)
+        diag, reopened = boot(binary, world)
+        fallback(diag, reopened, 1, 'chapter')
+        assert reopened[:body_end] == serif[:body_end], 'cold boot lost Serif during fallback'
+        assert record.read_bytes() == before
 
 
 def missing_or_corrupt(binary):
@@ -417,6 +446,7 @@ if __name__ == '__main__':
         for route in ('Library', 'cold resume'):
             run_case(binary, binary, case, route)
     reflow_and_contents(binary)
+    font_reflow(binary)
     missing_or_corrupt(binary)
     all_empty(binary)
     for case in (home_title, production, newer_peer, old_copy, notice_priority):
