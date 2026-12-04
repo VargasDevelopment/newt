@@ -301,7 +301,13 @@ impl Runtime {
             self.last_progress.set(result.as_ref().map_or_else(|_| clock.millis(), |exit| exit.action_at));
         }
         if let Ok(exit) = &result {
-            self.apply_checkpoint(true, exit.statistics.checkpoint);
+            let checkpoint = exit.statistics.checkpoint;
+            // Actions and paint-only operations may have their exit discarded.
+            // Idle can reach its checkpoint deadline during page building.
+            debug_assert!(checkpoint == reader_book::checkpoint::CheckpointResult::default()
+                || initialize
+                || matches!(step, Some(BookStep::Idle { .. } | BookStep::Save | BookStep::ReflowCheckpoint { .. })));
+            self.apply_checkpoint(true, checkpoint);
         }
         result
     }

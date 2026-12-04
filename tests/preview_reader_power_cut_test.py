@@ -8,14 +8,16 @@ Presses take priority over optional Home metadata during the first idle save
 and after Back."""
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    BACK, CONFIRM, HOME, POWER, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview, screen_of,
+    BACK, CONFIRM, POWER, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview,
 )
 from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
 from gate_tier import negative_controls
+from preview_driver import WAIT_MINUTE
 
 
 THIRTY_SECOND_CHECKPOINT = (
@@ -536,37 +538,65 @@ def cancelled_replacement_restored(binary):
 
 
 def checkpoint_apply_controls(binary):
-    # Instrument the copied host firmware. Applying the same result twice
-    # leaves identical notice bits, so count the actual applications.
-    entry = '    pub(super) fn apply_checkpoint(&mut self, reading: bool, result: CheckpointResult) -> bool {'
-    trace = ('reader_image_checkpoint.rs', entry, entry + '''
-        if !reading && result.progress == Outcome::Unconfirmed && result.destination == Outcome::Verified {
-            unsafe extern "C" { fn nsc_write(bytes: *const u8, len: usize) -> usize; }
-            let row = b"Checkpoint applied: page unconfirmed, Home verified\\n";
-            unsafe { nsc_write(row.as_ptr(), row.len()); }
-        }''')
-    apply = '            self.apply_checkpoint(sleeping, self.checkpoint.result());'
-    for label, replacement, expected in (
-        ('ordinary Back', apply, 1),
-        ('skip application', '', 0),
-        ('duplicate application', apply + '\n' + apply, 2),
-    ):
-        edits = [trace]
-        if replacement != apply:
-            edits.append(('reader_image_exit.rs', apply, replacement))
-        traced = rust_preview.control(edits, optimize=False)
+    # Read the notice given to the compositor at publication and on entry to
+    # the sleep paint. The latter sees the idle result before the exit retries.
+    def probe(file, anchor, phase):
+        return (file, anchor, anchor + f'''
+        {{
+            unsafe extern "C" {{ fn nsc_write(bytes: *const u8, len: usize) -> usize; }}
+            let notice = ui.info.storage().unwrap_or_default();
+            for part in [b"{phase} notice: ".as_slice(), notice, b"\\n"] {{
+                unsafe {{ nsc_write(part.as_ptr(), part.len()); }}
+            }}
+        }}''')
+
+    probes = [
+        probe('reader_image_exit.rs', '            notice.storage.map(|text| text.to_bytes()), notice.page_save_unconfirmed);',
+              'Published'),
+        probe('reader_image_paint.rs', '        let extras = self.sleep_extras_image(home, ui);', 'Sleep paint'),
+    ]
+    skip_exit = ('reader_image_exit.rs', '            self.apply_checkpoint(sleeping, self.checkpoint.result());', '')
+    skip_operation = ('reader_image_operation.rs', '            self.apply_checkpoint(true, checkpoint);', '')
+    observed = rust_preview.control(probes, optimize=False)
+    no_exit = rust_preview.control([*probes, skip_exit], optimize=False)
+    no_operation = rust_preview.control([*probes, skip_operation], optimize=False)
+
+    def play(firmware, keys, after):
         with tempfile.TemporaryDirectory(prefix='newt-checkpoint-apply-') as tmp:
             world = Path(tmp)
             lantern_world(binary, world)
             run(binary, world, (CONFIRM, CONFIRM, BACK), from_seed=False)
-            log = run(traced, world, (BACK, RIGHT, BACK), {
+            log = run(firmware, world, (BACK, RIGHT, *keys), {
                 'store.refuse': 'card-write:/newt-sd/Newt/State/nb',
-                'store.refuse.after': '3',
+                'store.refuse.after': str(after),
             }, from_seed=False)
-            assert screen_of(log) == HOME, 'Back did not reach Home'
-            count = log.count('Checkpoint applied: page unconfirmed, Home verified')
-            assert count == expected, f'{label}: applied the Back result {count} times, wanted {expected}'
-        print(f'PASS checkpoint apply control: {label} applied the result {count} times')
+            recovery = 0
+            if keys[-1] == POWER:
+                assert (world / 'exit.txt').read_text() == 'sleep', 'the replay did not enter sleep'
+                recovery = struct.unpack_from('<I', (world / 'retained.bin').read_bytes(), 60)[0]
+            return log, recovery & 0xc
+
+    home_notice = 'Published notice: Page save unconfirmed. Restart returns Home.'
+    log, bits = play(observed, (BACK, POWER), 3)
+    assert home_notice in log, 'Back did not publish the confirmed Home warning'
+    assert bits == 4, f'sleep from Home retained the wrong save uncertainty ({bits})'
+    log, bits = play(no_exit, (BACK, POWER), 3)
+    assert home_notice not in log and bits == 0, 'skipping Back application did not lose the notice and RTC bits'
+
+    reading_notice = 'Save unconfirmed. Restart may use old or new page.'
+    def has_warning(log, display):
+        prefix = f'{display} notice: '
+        notices = [line.removeprefix(prefix) for line in log.splitlines() if line.startswith(prefix)]
+        if display == 'Sleep paint':
+            notices = notices[:1]
+        return reading_notice in notices
+
+    for keys, display in (((WAIT_MINUTE,), 'Published'), ((WAIT_MINUTE, POWER), 'Sleep paint')):
+        log, _ = play(observed, keys, 2)
+        assert has_warning(log, display), f'{display} did not show the unconfirmed idle checkpoint'
+        log, _ = play(no_operation, keys, 2)
+        assert not has_warning(log, display), f'{display} still showed the idle result without applying it'
+    print('PASS checkpoint apply controls: Back warning and RTC bits, idle warning and first Sleep paint')
 
 
 def main():
