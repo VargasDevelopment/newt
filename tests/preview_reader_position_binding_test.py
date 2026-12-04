@@ -231,10 +231,16 @@ def warm_model(binary, base, *, stale):
             world = Path(scratch)
             record, place = seed_warm_model(base, world, model, stale=stale)
             before = record.read_bytes()
+            preview_driver.write_conf(world, {'card.trace': '/newt-sd/Newt/Cache/Meta'})
             diag, frame = boot(binary, world, kind='deep-sleep')
             assert shown(diag) == ('1', '0', str(0 if model == 3 else place)), diag
             assert notice(frame) == expected, f'warm restore lost model {model}'
             assert record.read_bytes() == before
+            trace = (world / 'card-trace.txt').read_text().splitlines()
+            # Chapter identity records here serve Home and the sleep screen.
+            assert not any(line.startswith('open ') and line.endswith('.ntci') for line in trace), (
+                f'book wake read Home chapter identity records for model {model}'
+            )
 
 
 def boot_miss_home(binary, base):
