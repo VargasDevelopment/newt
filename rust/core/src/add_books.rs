@@ -156,15 +156,23 @@ fn books_share_cluster(card: &mut impl Card, target: NonZeroU32) -> Result<bool,
         let mut entry = [0u8; crate::library_name::FILENAME_BYTES];
         let mut len = 0usize;
         let mut seen = 0usize;
+        let mut oversized = false;
         if !card.visit_dir(BOOKS, &mut |name| {
-            if seen == offset && !name.is_empty() && name.len() < entry.len() {
-                entry[..name.len()].copy_from_slice(name);
-                len = name.len();
+            if seen == offset {
+                if !name.is_empty() && name.len() < entry.len() {
+                    entry[..name.len()].copy_from_slice(name);
+                    len = name.len();
+                } else {
+                    oversized = true;
+                }
             }
             seen += 1;
         })? {
             return Ok(false);
         }
+        // Fail closed: if a reader-supplied filename exceeds our buffer, we cannot
+        // prove its cluster chain is disjoint from `stage`, so never unlink `stage`.
+        if oversized { return Ok(true); }
         if len == 0 { return Ok(false); }
         let mut path = [0u8; DESTINATION_BYTES];
         let book = destination_path(&entry[..len], &mut path)?;

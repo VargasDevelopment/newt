@@ -277,6 +277,21 @@ bool production_read_and_budget_checks(void) {
             && f_stat(seed.foreign_incoming_path, &info) == FR_OK;
     }
 
+    // 3b. Oversized book filename (> FILENAME_BYTES) in Books must fail closed on non-empty stage.
+    if (good) {
+        step = "sweep_oversized_book_fail_closed";
+        FIL f;
+        UINT bw = 0;
+        uint32_t swept = 99;
+        const char *long_book = "0:/Newt/Books/0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789.epub";
+        good = f_open(&f, long_book, FA_CREATE_NEW | FA_WRITE) == FR_OK
+            && f_write(&f, payload, sizeof(payload), &bw) == FR_OK && bw == sizeof(payload) && f_close(&f) == FR_OK
+            && f_open(&f, "0:/Newt/Incoming/NEWT4444.NXS", FA_CREATE_NEW | FA_WRITE) == FR_OK
+            && f_write(&f, payload, sizeof(payload), &bw) == FR_OK && bw == sizeof(payload) && f_close(&f) == FR_OK
+            && production_sweep_incoming(&swept) && swept == 0
+            && f_stat("0:/Newt/Incoming/NEWT4444.NXS", &info) == FR_OK;
+    }
+
     f_mount(NULL, "0:", 0);
     fh_ctx_free(&ctx);
     sector_disk_free(&disk);

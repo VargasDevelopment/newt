@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -354,6 +355,60 @@ def production_control(objects: list[Path], env: dict[str, str], transfer: Path,
     print(f"PASS production mutation {name}: {expected}", flush=True)
 
 
+def production_core_control(objects: list[Path], env: dict[str, str], transfer: Path, name: str,
+                            anchor: str, replacement: str, checks: str, expected: str) -> None:
+    stage = transfer.parent
+    mut_dir = stage / f"mut-{name}"
+    if mut_dir.exists():
+        shutil.rmtree(mut_dir)
+    shutil.copytree(ROOT / "rust/core/src", mut_dir)
+    target_rs = mut_dir / "add_books.rs"
+    original = target_rs.read_text()
+    assert original.count(anchor) == 1
+    target_rs.write_text(original.replace(anchor, replacement))
+    rust = verify_toolchain(ROOT)
+    rust_env = build_environment(ROOT, rust, {})
+    compiled = stage / "rust/release"
+    mut_core = owned_file(ROOT, stage / f"libnewt_core_{name}.rlib")
+    mut_transfer = owned_file(ROOT, stage / f"libadd_books_port_{name}.a")
+    salamander_dev = next((compiled / "deps").glob("libsalamander_device-*.rlib"))
+    subprocess.run(
+        [str(rust / "rustc"), "--edition=2024", "--crate-name=newt_core", "--crate-type=rlib",
+         "-Copt-level=2", "-Cpanic=abort", "-L", f"dependency={compiled / 'deps'}",
+         "--extern", f"salamander_device={salamander_dev}",
+         str(mut_dir / "lib.rs"), "-o", str(mut_core)],
+        check=True, cwd=ROOT, env=rust_env,
+    )
+    mut_io_src = owned_file(ROOT, stage / f"mut_io_{name}.rs")
+    mut_io_src.write_text(f'#[path = "{ROOT / "rust/salamander/native_io/add_books.rs"}"] pub mod add_books;\n')
+    mut_io = owned_file(ROOT, stage / f"libnewt_native_io_{name}.rlib")
+    subprocess.run(
+        [str(rust / "rustc"), "--edition=2024", "--crate-name=newt_native_io", "--crate-type=rlib",
+         "-Copt-level=2", "-Cpanic=abort", "-L", f"dependency={compiled / 'deps'}",
+         "--extern", f"newt_core={mut_core}",
+         str(mut_io_src), "-o", str(mut_io)],
+        check=True, cwd=ROOT, env=rust_env,
+    )
+    subprocess.run(
+        [str(rust / "rustc"), "--edition=2024", "--crate-type=staticlib", "-Copt-level=2", "-Cpanic=abort", "-Clto=fat",
+         "-L", f"dependency={compiled / 'deps'}",
+         "--extern", f"newt_core={mut_core}",
+         "--extern", f"newt_native_io={mut_io}",
+         str(HARNESS_DIR / "add_books_port.rs"), "-o", str(mut_transfer)],
+        check=True, cwd=ROOT, env=rust_env,
+    )
+    compiler = [host.C_COMPILER, "--no-default-config", *host.SANITIZERS]
+    crypto = host.crypto_flags()
+    binary = owned_file(ROOT, stage / f"core-{name}")
+    common = [str(obj) for obj in objects if obj.name != "harness_main.o"]
+    subprocess.run([*compiler, *common, str(stage / "production_main.o"), str(stage / "add_books_port.o"),
+                    str(mut_transfer), *crypto, *PRODUCTION_DISK_WRAPS, "-lm", "-o", str(binary)],
+                   check=True, cwd=ROOT, env=env)
+    control = subprocess.run([str(binary), checks], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert control.returncode == 1 and expected in control.stdout + control.stderr, control
+    print(f"PASS production core mutation {name}: {expected}", flush=True)
+
+
 def run_source_negative_controls(objects: list[Path], env: dict[str, str]) -> None:
     """Prove every cold-checker bound (8 guards), H3 exact-shape guards (slot identity, EOC,
     both-FATs alias), Decision 33 classifier guards (window guard, non-dropped sector identity),
@@ -573,6 +628,10 @@ def main() -> None:
                                "        if (result != RES_OK) op_disk_failed = true;\n    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
                                "    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
                                "--production-read-checks", "FAIL production self-healing")
+            production_core_control(objects, env, transfer, "ignore-oversized-book",
+                                    "if oversized { return Ok(true); }",
+                                    "if oversized { return Ok(false); }",
+                                    "--production-read-checks", "step=sweep_oversized_book_fail_closed")
         return
 
     args = [str(binary)]

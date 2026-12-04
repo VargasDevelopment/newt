@@ -6,7 +6,7 @@ let busy = false;
 let stopped = false;
 const labels = {added: 'Added', same: 'Already on your Newt',
   interrupted: 'Send interrupted. You can retry.',
-  unsure: 'Not added. You can retry.'};
+  unsure: "Couldn't confirm. You can retry."};
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
 
 function say(text, bad = false) {
@@ -218,7 +218,7 @@ async function send() {
       if (stopped) break;
     }
     if (!$('note').textContent) {
-      if (books.some(book => !book.done)) say('Retry a send that didn’t finish, or choose more books.', true);
+      if (books.some(book => !book.done)) say('Retry any unfinished or unconfirmed send, or choose more books.', true);
       else say('Choose more books, or press Done on your Newt.');
     }
   } finally {
@@ -248,9 +248,11 @@ if (previous) {
   check(previous).then(result => {
     if (books.length || busy) return;
     const resume = 'Choose your books again to continue.';
+    const unsure = result?.result === 'unsure';
     say(result?.result === 'added' || result?.result === 'same'
       ? resultText(result) + '. ' + resume
-      : result?.stop ? resultText(result) : resume, result?.stop);
+      : unsure ? resultText(result) + ' ' + resume
+      : result?.stop ? resultText(result) : resume, Boolean(result?.stop || unsure));
     if (result?.stop) { stopped = true; draw(); }
   });
 }

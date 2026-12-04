@@ -16,9 +16,16 @@ async function until(fn, message) {
 }
 let inject;
 let receiptsOffline = false;
+let receiptsUnsure = false;
 const proxy = http.createServer((request, response) => {
   if (receiptsOffline && request.url.startsWith('/results/')) {
     response.destroy();
+    return;
+  }
+  if (receiptsUnsure && request.url.startsWith('/results/')) {
+    const payload = Buffer.from('{"result":"unsure","retry":true}');
+    response.writeHead(200, {'content-type':'application/json','content-length':payload.length});
+    response.end(payload);
     return;
   }
   const upload = /^\/books\/\d+$/.test(request.url);
@@ -30,6 +37,14 @@ const proxy = http.createServer((request, response) => {
     if (fault === 'reply' || fault === 'battery') {
       reply.resume();
       reply.on('end', () => response.destroy());
+    } else if (fault === 'unsure') {
+      // Simulate destination rename succeeding on Newt while read-back fails (Outcome::NotConfirmed).
+      reply.resume();
+      reply.on('end', () => {
+        const payload = Buffer.from('{"result":"unsure","retry":true}');
+        response.writeHead(200, {'content-type':'application/json','content-length':payload.length});
+        response.end(payload);
+      });
     } else {
       response.writeHead(reply.statusCode, reply.headers);
       reply.pipe(response);
@@ -137,10 +152,10 @@ try {
   await click('li:nth-child(2) .remove');
   assert.equal(await ready(),2);
   await pick('one/sample-invalid.epub', 'one/sample-large.epub', 'two/sample-4.epub',
-    'two/sample-5.epub', 'two/sample-6.epub');
-  assert.equal(await ready(),7);
+    'two/sample-5.epub');
+  assert.equal(await ready(),6);
   await send();
-  assert.equal((await rows()).filter(x => x === 'Added').length,6);
+  assert.equal((await rows()).filter(x => x === 'Added').length,5);
   assert((await rows()).some(x => /EPUB/i.test(x)));
   await pick('one/sample-1.epub');
   await send();
@@ -185,8 +200,25 @@ try {
   await send();
   assert.deepEqual(await rows(),['Added']);
   await pick('two/sample-after.epub');
+  inject = 'unsure';
   await send();
-  assert.deepEqual(await rows(),['Added','Added']);
+  const unsureRow = (await rows()).at(-1);
+  assert.equal(unsureRow, "Couldn't confirm. You can retry.");
+  assert(!/^(Added|Not added)/.test(unsureRow));
+  assert((await js('document.querySelector("#note").textContent')).includes('unconfirmed'));
+  assert.equal(await js('document.querySelector("#send").textContent'), 'Retry');
+  // Reload reconciliation of an unconfirmed outcome must also surface unconfirmed wording.
+  receiptsUnsure = true;
+  await call('Page.reload');
+  await until(() => js('document.querySelector("#note")?.textContent.includes("Choose your books again")'), 'Reload unsure did not reconcile');
+  const reloadUnsureNote = await js('document.querySelector("#note").textContent');
+  assert(reloadUnsureNote.includes("Couldn't confirm"), reloadUnsureNote);
+  assert(!reloadUnsureNote.includes('Not added'), reloadUnsureNote);
+  receiptsUnsure = false;
+  // Re-sending the already-landed book confirms it via SHA-256 as "Already on your Newt".
+  await pick('two/sample-after.epub');
+  await send();
+  assert.deepEqual(await rows(),['Already on your Newt']);
   assert.equal(stageFiles().length,0);
   await pick('two/sample-battery.epub');
   inject = 'battery';

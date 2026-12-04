@@ -55,7 +55,7 @@ const BATTERY_POLL_MS: u32 = 5_000;
 const RECEIVE_GAP_MS: u32 = 12_000;
 const LOW_BATTERY: &[u8] = br#"{"why":"Battery is low. Press Done on your Newt, then charge it and try again.","stop":true}"#;
 const BATTERY_UNKNOWN: &[u8] = br#"{"why":"Newt couldn't read its battery level. Try sending again.","retry":true}"#;
-const NOT_ADDED: &[u8] = br#"{"result":"unsure","retry":true}"#;
+const NOT_CONFIRMED: &[u8] = br#"{"result":"unsure","retry":true}"#;
 
 fn charge(hardware: &mut HardwareReader<'_>) -> Option<u16> {
     let battery = hardware.battery_status().ok()?;
@@ -385,7 +385,7 @@ fn reply_outcome(request: &Request, outcome: Outcome) {
     let result = match outcome {
         Outcome::Added => Some(br#"{"result":"added"}"#.as_slice()),
         Outcome::AlreadyOnNewt => Some(br#"{"result":"same"}"#.as_slice()),
-        Outcome::NotConfirmed => Some(NOT_ADDED),
+        Outcome::NotConfirmed => Some(NOT_CONFIRMED),
         Outcome::Interrupted => Some(br#"{"result":"interrupted","retry":true}"#.as_slice()),
         _ => None,
     };
@@ -573,8 +573,11 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
             let pass_len = newt_core::wifi_network_store::workflow::Secret::size(&password);
             let pass = &newt_core::wifi_network_store::workflow::Secret::bytes(&password)[..pass_len];
+            // SAFETY: dedicated Wi-Fi boot after SDK constructors; ssid, pass, and ip_buf
+            // are valid local slices for the duration of the synchronous STA connect call.
             unsafe { Network::open_sta(ssid, pass, &mut ip_buf) }
         } else {
+            // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
             unsafe { Network::open() }
         };
         newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
