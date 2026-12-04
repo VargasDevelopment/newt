@@ -419,6 +419,9 @@ if __name__ == '__main__':
         control(binary, stale_rtc, edits=[('retained_runtime/record.rs',
             '            durable_progress = true;',
             '            progress.counting_model = 0;\n            durable_progress = true;')])
+        control(binary, stale_rtc, edits=[('reader_image_open.rs',
+            '            self.projection.keep_place();',
+            '            self.projection.keep_place();\n            self.resolve_home(home);')])
         def torn_model(binary, base):
             torn(binary, base, 72)
         control(binary, torn_model, dependencies=[('native-storage/src/reading_state.rs',
