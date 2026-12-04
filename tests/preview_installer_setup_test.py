@@ -75,6 +75,16 @@ NO_SCOPE_RESTORE = (
     '        core::mem::forget(listener);\n'
     '        result',
 )
+NO_RECOVERY_SETTINGS_SYNC = (
+    'reader_image_app.rs',
+    '            pending.settings = settings;',
+    '',
+)
+NO_RECOVERY_VALIDATED_POLICY = (
+    'reader_image_app.rs',
+    '                pending.policy = newt_reader_ui::RestorePolicy::Validated;',
+    '',
+)
 
 
 def wire(choices):
@@ -456,10 +466,15 @@ def keep_saved_orientation_when_omitted(binary, directory):
     packed = u32((retry_state / 'retained.bin').read_bytes(), 32)
     CHECK.assertEqual(packed & 0x11, 1, 'history retry on Home paint must sync Landscape right to reader')
     CHECK.assertEqual((packed >> 16) & 0xff, 34)
-    # Same one-shot Newt/State stat failure with a saved book and an unconfirmed exit checkpoint
+    pending_recovery_retry(binary, directory, directory.with_name(directory.name + '-pending-state'))
+
+
+def pending_recovery_retry(binary, source, target):
+    # One-shot Newt/State stat failure with a saved book and an unconfirmed exit checkpoint
     # (arms PendingRecovery before Home paint retries Landscape right): reopening and changing only
     # text size must keep Landscape right across cold boot.
-    pending_state = copy_world(directory, directory.with_name(directory.name + '-pending-state'))
+    size_save = (CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM)
+    pending_state = copy_world(source, target)
     boot(binary, pending_state, SAVE_PLACE)
     for path in (pending_state / 'nvs/newt_prefs').glob('slot*'):
         path.unlink()
@@ -598,6 +613,10 @@ def main():
                             lambda mutant: check_full(mutant, root / 'no-rx-restore'))
             reject_mutation('oversize accepted', [NO_SIZE_BOUND],
                             lambda mutant: refused(mutant, root / 'no-bound', oversized))
+            reject_mutation('stale PendingRecovery settings after retry', [NO_RECOVERY_SETTINGS_SYNC],
+                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-settings'))
+            reject_mutation('stale PendingRecovery policy after retry', [NO_RECOVERY_VALIDATED_POLICY],
+                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-policy'))
 
 
 if __name__ == '__main__':
