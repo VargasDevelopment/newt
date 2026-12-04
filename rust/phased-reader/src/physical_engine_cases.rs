@@ -5,7 +5,7 @@ extern crate std;
 use super::*;
 use crate::phase_storage::{BANK_BYTES, BuildLoan, ReadScope, Storage, with_writer_index};
 use crate::imported_revision::{Digest, RevisionHasher, session};
-use newt_core::{chapter_layout::types::LineBreak, preferences::ViewSettings};
+use newt_core::{chapter_layout::types::LineBreak, preferences::{Orientation, ViewSettings}};
 use newt_phased_sink::{RUNS, TEXT, Run as PlanRun};
 use newt_target_expat::Expat;
 use std::{path::Path, vec, vec::Vec, sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}};
@@ -170,7 +170,7 @@ fn run(root: &Path, name: &str, fault: Fault, hash: &mut dyn crate::hash_provide
     };
     let result = {
         let mut operation = phase_session::OperationPhased::new(&mut reader, &mut storage, &mut loan, &mut parser, breaker);
-        let mut cache = phase_session::PhasedChapterCache { store: &mut store, hash, settings: ViewSettings::default() };
+        let mut cache = phase_session::PhasedChapterCache { store: &mut store, hash, settings: ViewSettings { orientation: Orientation::LandscapeCcw, ..ViewSettings::DEFAULT } };
         session::Cache::build(&mut cache, &mut source, &digest, 0, &mut operation)
     };
     assert_eq!(reader.active, original_active);
@@ -247,7 +247,7 @@ pub fn actual_staged_cache_case(
         fault: Fault::None, begins: 0, writes: 0, ends: 0, removes: 0,
         footers: 0, page_after_final_feed: false };
     let mut operation = phase_session::OperationPhased::new(&mut reader, &mut storage, &mut loan, &mut parser, breaker);
-    let mut cache = phase_session::PhasedChapterCache { store: &mut store, hash: identity_hash, settings: ViewSettings::default() };
+    let mut cache = phase_session::PhasedChapterCache { store: &mut store, hash: identity_hash, settings: ViewSettings { orientation: Orientation::LandscapeCcw, ..ViewSettings::DEFAULT } };
     assert_eq!(session::Session { revision: &mut revision, reader: &mut operation, cache: &mut cache }.finish_prepared_open(), Status::Ok);
     assert_eq!(session::Session { revision: &mut revision, reader: &mut operation, cache: &mut cache }.stage_owned(0), Status::Ok);
     let staged = operation.reader.staged_selection().entry;

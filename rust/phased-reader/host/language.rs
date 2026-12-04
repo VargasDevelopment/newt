@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::{entry::linebreak::NativeBreak, physical::{Bank, Key, Source, Store}};
 use core::ffi::CStr;
-use newt_core::{chapter_layout::types::LineBreak, preferences::ViewSettings, zip_container::Status};
+use newt_core::{chapter_layout::types::LineBreak, preferences::{Orientation, ViewSettings}, zip_container::Status};
 use newt_phased_reader::{CacheRequest, OperationPhased, PageLayout, PhasedChapterCache, PhasedReader, Selection,
     imported_revision::session::{Build, Cache}, phase_storage::{BANK_BYTES, Storage}};
 use newt_phased_sink::{Plan, RUNS, Run, TEXT, Target};
@@ -31,6 +31,7 @@ pub fn run(root: &Path) -> std::io::Result<()> {
     let mut runs = [Run::default(); RUNS];
     let mut text = [0; TEXT];
     let mut plan = Plan::new(&mut runs, &mut text);
+    // The cache settings must match the landscape page, not the device default.
     let mut reader = PhasedReader::new(&mut selections, Some(&mut plan), PageLayout::LANDSCAPE);
     let mut store = Store::default();
     let mut english = Store::default();
@@ -49,7 +50,7 @@ pub fn run(root: &Path) -> std::io::Result<()> {
         assert_eq!(reader.open_phased(&mut source, &mut storage, &mut *native, &mut parser), Status::Ok);
         {
             let mut operation = OperationPhased::new(&mut reader, &mut storage, &mut *native, &mut parser, &mut breaks);
-            let mut cache = PhasedChapterCache { store: &mut store, hash: &mut Key, settings: ViewSettings::default() };
+            let mut cache = PhasedChapterCache { store: &mut store, hash: &mut Key, settings: ViewSettings { orientation: Orientation::LandscapeCcw, ..ViewSettings::DEFAULT } };
             let hit = cache.capture(&mut source, &digest, request, &mut operation).hit;
             assert_eq!(hit, previous_hit, "{name}: cache from previous language");
             if hit {
