@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Durable acknowledgement of an approximate open, separate from progress.
-use newt_core::{durable::{Backend, BlobRead, StorageOpen, commit_bytes}, progress::{BYTES, Progress}};
+use newt_core::{durable::{Backend, BlobRead, StorageOpen, commit_bytes}, progress::{BYTES, Progress},
+    reading_stats_once::Sha256};
 
-pub(crate) fn key(digest: &[u8; 32], progress: &Progress) -> Option<[u8; 32]> {
+pub(crate) fn key(digest: &[u8; 32], progress: &Progress, sha256: Sha256<'_>) -> Option<[u8; 32]> {
     let mut identity = [0; 32 + BYTES];
     identity[..32].copy_from_slice(digest);
     // A valid NWTR v1 payload round-trips byte-for-byte. Only unbound positions use this key.
     identity[32..].copy_from_slice(&progress.encode()?);
     let mut key = [0; 32];
-    crate::reader_hash::package_hash(&identity, &mut key).then_some(key)
+    sha256(&identity, &mut key).then_some(key)
 }
 
 #[inline(never)]
@@ -37,6 +38,6 @@ pub(crate) fn seen(store: &mut impl Backend, key: &[u8; 32]) -> bool {
     access(store, key, false)
 }
 
-pub(crate) fn remember(store: &mut impl Backend, key: &[u8; 32]) {
+pub fn remember(store: &mut impl Backend, key: &[u8; 32]) {
     let _ = access(store, key, true);
 }

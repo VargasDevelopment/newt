@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! App work dispatch over the one persistent selected source and reader.
 use super::*;
-use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, BookStep},
+use crate::{app_image::{Application, Events, Home}, reader_book::{self, BookExit, BookStep},
     rest_app::Work};
 use newt_core::{app::Screen, frame::Frame, selection_authority::flag,
     save_notice::{ReaderIssue, ResumeIssue}};
@@ -217,7 +217,7 @@ impl Runtime {
     #[inline(never)]
     pub(super) fn save_restoration_ack(&mut self, home: &mut Home<'_>, key: Option<[u8; 32]>) {
         if let Some(key) = key {
-            let _ = self.with_store(home, |_, store| crate::restoration_ack::remember(store, &key));
+            let _ = self.with_store(home, |_, store| reader_book::restoration_ack::remember(store, &key));
         }
     }
 

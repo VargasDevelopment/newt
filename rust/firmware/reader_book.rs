@@ -17,6 +17,8 @@ mod import;
 pub(crate) use panel_statistics::stats_book;
 #[path = "reading_stats_runtime.rs"]
 mod statistics;
+#[path = "restoration_ack.rs"]
+pub mod restoration_ack;
 use crate::home_startup::{CardPort, preferences::ReaderPreferences};
 use crate::nvs::{self, NvsBlobBackend};
 use crate::reader_pages::ReaderPages;
@@ -439,9 +441,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 if ui.notice == ReaderUiNotice::SavedPlaceApproximate
                     && self.checkpoint.acknowledged_for(digest).is_some_and(|position|
                         position.counting_model == 0 && position.same_checkpoint(saved))
-                    && let Some(key) = crate::restoration_ack::key(digest, saved)
+                    && let Some(key) = restoration_ack::key(digest, saved, sha256)
                 {
-                    if crate::restoration_ack::seen(&mut store, &key) {
+                    if restoration_ack::seen(&mut store, &key) {
                         ui.notice = ReaderUiNotice::None;
                     } else {
                         ui.restoration_ack = Some(key);
