@@ -227,7 +227,7 @@ fn text_size_row_cycles_every_size_without_saving() {
 fn orientation_row_cycles_every_choice_without_saving() {
     let settings = ViewSettings::default();
     let mut ui = ReaderUiState { panel: ReaderPanel::Settings, draft: settings, ..ReaderUiState::default() };
-    for expected in [Orientation::LandscapeCw, Orientation::Portrait, Orientation::LandscapeCcw] {
+    for expected in [Orientation::LandscapeCcw, Orientation::LandscapeCw, Orientation::Portrait] {
         assert_eq!(dispatch_reader_ui(&mut ui, settings, Action::Activate, 0), ReaderUiIntent::Repaint);
         assert_eq!(ui.draft.orientation, expected);
     }

@@ -85,7 +85,12 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
     }
     else {
         let Application { app, quick_start, .. } = ui;
-        home.begin_quick_start(app, quick_start, &mut newt_core::quick_start::Facts::default(), false);
+        let before = home.preferences.settings();
+        if home.begin_quick_start(app, quick_start, &mut newt_core::quick_start::Facts::default(), false)
+            && home.preferences.settings() != before
+        {
+            reader.preferences_result(!home.preferences.unavailable(), home.preferences.settings());
+        }
     }
     let mut initial = true;
     let mut refuse = computer_setup::Refuse::default();
@@ -388,7 +393,9 @@ fn finish_first_paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mu
     ui.confirm_first_paint(home);
     if ui.first_screen != update_confirm::FirstScreen::Confirmed || ui.app.screen != Screen::Home { return Ok(()); }
     ui.first_screen = update_confirm::FirstScreen::Noted;
-    home.choose_reader_orientation();
+    if let Some(saved) = home.choose_reader_orientation() {
+        reader.preferences_result(saved, home.preferences.settings());
+    }
     let running = crate::app_dev::image_identity();
     let loaded = home.load_seen_build();
     if loaded == newt_core::durable::Load::Loaded(running) { return Ok(()); }

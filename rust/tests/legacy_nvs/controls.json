@@ -64,6 +64,30 @@
     "witness": "durable text size choice must survive a cold reset"
   },
   {
+    "name": "startup-default-orientation-landscape",
+    "file": "salamander/device/lib.rs",
+    "old": "pub const DEFAULT_ORIENTATION: &str = \"portrait\";",
+    "new": "pub const DEFAULT_ORIENTATION: &str = \"landscape-ccw\";",
+    "kind": "startup-crate",
+    "witness": "fresh device must default to portrait"
+  },
+  {
+    "name": "startup-ran-newt-overwritten",
+    "file": "firmware/reader_preferences.rs",
+    "old": "            // Cards that already ran Newt without newt_prefs keep the prior default.\n            Orientation::LandscapeCcw",
+    "new": "            Orientation::Portrait",
+    "kind": "startup",
+    "witness": "prefs-missing: cold preferences"
+  },
+  {
+    "name": "startup-failed-ran-newt-flips-portrait",
+    "file": "firmware/reader_preferences.rs",
+    "old": "        self.settings.orientation = orientation;\n        let saved = self.save_explicit_orientation(native, orientation);",
+    "new": "        let saved = self.save_explicit_orientation(native, orientation);",
+    "kind": "startup",
+    "witness": "failed first write on existing card must keep Landscape right active"
+  },
+  {
     "name": "start-failure-returns",
     "file": "firmware/app_startup.rs",
     "old": "Err(_) => stop(&mut log, Some((&mut board, logical)), \"storage unavailable\"),",

@@ -119,9 +119,15 @@ impl Reader for Runtime {
 
     fn preferences_result(&mut self, saved: bool, settings: ViewSettings) {
         self.saves.set_reader_preference_unavailable(!saved);
-        if !saved { return; }
+        if !saved && settings == self.settings { return; }
         self.settings = settings;
         self.reader_ui.draft = settings;
+        if let Some(pending) = self.recovery.as_mut() {
+            if pending.settings.page_layout() != settings.page_layout() {
+                pending.policy = newt_reader_ui::RestorePolicy::Validated;
+            }
+            pending.settings = settings;
+        }
         self.standalone_status = Status::NotFound;
         self.restore_failure = newt_reader_ui::RestoreFailure::None;
         if let Some(memory) = self.memory.external_mut() {

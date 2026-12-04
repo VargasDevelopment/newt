@@ -12,7 +12,7 @@ export const settings = [
       { id: "landscape-ccw", label: "Landscape right", stored: 1 },
       { id: "landscape-cw", label: "Landscape left", stored: 2 },
     ],
-    default: "landscape-ccw",
+    default: "portrait",
   },
   {
     id: "text-size",

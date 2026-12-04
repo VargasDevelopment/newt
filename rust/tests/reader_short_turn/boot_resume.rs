@@ -71,10 +71,11 @@ pub fn check(bytes: Vec<u8>) {
     drop(pending);
     board.with_reader_io(|panel, io| {
         let portrait = ViewSettings { orientation: Orientation::Portrait, ..ViewSettings::default() };
+        let landscape = ViewSettings { orientation: Orientation::LandscapeCcw, ..portrait };
         // Text size first, so the compiled policy controls fail on its rows (#41).
         let medium = ViewSettings { text_size: TextSize::Px27, ..portrait };
         pair(panel, io, &bytes, medium, ViewSettings { text_size: TextSize::Px24, ..portrait }, "27 -> 24 px");
-        pair(panel, io, &bytes, portrait, ViewSettings::default(), "Portrait -> Landscape");
+        pair(panel, io, &bytes, landscape, portrait, "Landscape -> Portrait");
     }).unwrap();
     println!("PASS boot restore policy reopens sleep and power-on pages under the durable settings");
 }

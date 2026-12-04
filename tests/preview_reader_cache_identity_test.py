@@ -99,7 +99,7 @@ SAVED = {'bar off': (0, 5, 0), 'refresh': (0, 10, 0), 'text size': (0, 10, 34)}
 # The firmware's newt_prefs NVS keys (SLOT_KEYS, rust/core/src/durable.rs), and
 # the settings it keeps when both are missing (ViewSettings::default).
 SLOTS = ('slot0', 'slot1')
-DEFAULTS = (1, 1, 5, 0)
+DEFAULTS = (0, 1, 5, 0)
 
 
 def events(log):

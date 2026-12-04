@@ -21,6 +21,16 @@ describe('choices in the link', () => {
     });
   });
 
+  it('omits orientation when the reader did not choose one', () => {
+    const message = setupMessage(readChoices('#text-size=24&time-format=12h'));
+    expect(message).toEqual({
+      newt: 'setup',
+      version: 1,
+      choices: { 'text-size': '24', 'time-format': '12h' },
+    });
+    expect('orientation' in message.choices).toBe(false);
+  });
+
   it('an unknown switch value leaves the setting as it is; only an empty one is all off', () => {
     expect(readChoices('#sleep-screen=retired')).toEqual({});
     expect(readChoices('#sleep-screen=')).toEqual({ 'sleep-screen': [] });

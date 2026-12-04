@@ -21,7 +21,7 @@ pub const DISPLAY: Display = Display { native_width: 792, native_height: 528 };
 // names; what an orientation means on this device lives here.
 
 /// The orientation a new X3 reads in.
-pub const DEFAULT_ORIENTATION: &str = "landscape-ccw";
+pub const DEFAULT_ORIENTATION: &str = "portrait";
 
 /// What a reader notices when holding the X3 in an orientation, added after
 /// the shared description of its pages: "Wide pages, buttons right." Never a

@@ -22,7 +22,7 @@ SAVE_PLACE = (*OPEN_BOOK, RIGHT, WAIT, POWER)
 FINISH = (CONFIRM, CONFIRM, CONFIRM)
 CARD = 'card/Newt/State'
 ALL = {
-    'orientation': 'portrait', 'text-size': '34', 'font': 'serif',
+    'orientation': 'landscape-cw', 'text-size': '34', 'font': 'serif',
     'slim-progress-bar': 'off', 'full-refresh': '10', 'time-zone': 'australia-eastern',
     'time-format': '12h', 'sleep-screen': ['book-progress', 'last-7-days', 'when-you-read'],
     'holiday-outfits': ['halloween', 'thanksgiving', 'christmas'],
@@ -74,6 +74,16 @@ NO_SCOPE_RESTORE = (
     '            #[cfg(feature = "dev-usb")] wifi_report);\n'
     '        core::mem::forget(listener);\n'
     '        result',
+)
+NO_RECOVERY_SETTINGS_SYNC = (
+    'reader_image_app.rs',
+    '            pending.settings = settings;',
+    '',
+)
+NO_RECOVERY_VALIDATED_POLICY = (
+    'reader_image_app.rs',
+    '                pending.policy = newt_reader_ui::RestorePolicy::Validated;',
+    '',
 )
 
 
@@ -383,10 +393,102 @@ def durable(binary, root):
     for directory, damaged in ((clean, False), (corrupt, True)):
         copy_world(world, directory)
         discard_settings(directory, damaged)
-    defaults = snapshot(binary, clean, root / 'default')
-    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, defaults)))
-    CHECK.assertEqual(snapshot(binary, corrupt, root / 'corrupt-default'), defaults)
-    return world, clean, corrupt, expected, defaults
+    missing_defaults = snapshot(binary, clean, root / 'default')
+    corrupt_defaults = snapshot(binary, corrupt, root / 'corrupt-default')
+    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, missing_defaults)))
+    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, corrupt_defaults)))
+    # Corrupt newt_prefs falls back to Portrait (bit 0 = 0); missing newt_prefs on a
+    # card that already has Newt/State keeps the pre-newt_prefs Landscape right (bit 0 = 1).
+    CHECK.assertEqual(corrupt_defaults[0] & 0x11, 0)
+    CHECK.assertEqual(missing_defaults[0], corrupt_defaults[0] | 1)
+    CHECK.assertEqual(corrupt_defaults[1:], missing_defaults[1:])
+    return world, clean, corrupt, expected, missing_defaults, corrupt_defaults
+
+
+def keep_saved_orientation_when_omitted(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, FINISH, choices={'orientation': 'landscape-ccw'})
+    result('save landscape-ccw before omitted setup', events, {'orientation': 'saved'})
+    prefs_dir = directory / 'nvs/newt_prefs'
+    before = {path.name: path.read_bytes() for path in prefs_dir.glob('slot*')}
+    CHECK.assertTrue(before)
+    # Sending an SD-only choice from Quick start in Settings leaves newt_prefs byte-identical.
+    opening = QUICK
+    _, events = boot(binary, directory, (*opening, *FINISH), later={'time-format': '12h'},
+                     conf={'usb.later-after': len(opening)})
+    result('omitted orientation keeps newt_prefs byte-identical', events, {'time-format': 'saved'})
+    after = {path.name: path.read_bytes() for path in prefs_dir.glob('slot*')}
+    CHECK.assertEqual(after, before, 'omitting orientation must not rewrite newt_prefs')
+    # Sending another view setting without orientation preserves the saved landscape-ccw byte.
+    _, events = boot(binary, directory, (*opening, *FINISH), later={'text-size': '24'},
+                     conf={'usb.later-after': len(opening)})
+    result('updating text-size without orientation preserves landscape-ccw', events, {'text-size': 'saved'})
+    reading = copy_world(directory, directory.with_name(directory.name + '-read'))
+    boot(binary, reading, (*OPEN_BOOK, POWER))
+    packed = u32((reading / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'saved landscape-ccw must survive text-size setup')
+    CHECK.assertEqual((packed >> 16) & 0xff, 24)
+    # Existing card (/Newt/State) with missing newt_prefs and a failed first NVS write:
+    # USB setup sending only text-size must still save Landscape right, never Portrait.
+    failed_first = copy_world(directory, directory.with_name(directory.name + '-failed-first'))
+    for path in (failed_first / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    _, events = boot(binary, failed_first, (*opening, *FINISH), later={'text-size': '27'},
+                     conf={'usb.later-after': len(opening),
+                           'store.refuse': 'nvs-set:newt_prefs$', 'store.refuse.once': '1'})
+    result('failed first write + omitted orientation preserves landscape-ccw', events, {'text-size': 'saved'})
+    after_cold = copy_world(failed_first, failed_first.with_name(failed_first.name + '-read'))
+    boot(binary, after_cold, (*OPEN_BOOK, POWER))
+    packed = u32((after_cold / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'failed first NVS write must not flip existing card to Portrait')
+    CHECK.assertEqual((packed >> 16) & 0xff, 27)
+    # Reading settings with unresolved Newt/State stat must not persist Portrait when only text size changes.
+    # Open book -> Menu -> Settings (2) -> Text size (down, confirm) -> Save (down*4, confirm).
+    size_save = (CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM)
+    unresolved = copy_world(directory, directory.with_name(directory.name + '-unresolved-state'))
+    for path in (unresolved / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    boot(binary, unresolved, (*OPEN_BOOK, *size_save, POWER),
+         conf={'store.refuse': 'card-stat:/newt-sd/Newt/State$'})
+    CHECK.assertFalse(list((unresolved / 'nvs/newt_prefs').glob('slot*')),
+                      'reading settings must not persist Portrait while Newt/State history is unresolved')
+    # Fault-free cold boot on the same card resolves Landscape right.
+    resolved = copy_world(unresolved, unresolved.with_name(unresolved.name + '-cold'))
+    boot(binary, resolved, (*OPEN_BOOK, POWER))
+    CHECK.assertEqual(u32((resolved / 'retained.bin').read_bytes(), 32) & 0x11, 1)
+    # One-shot Newt/State stat failure at boot: Home paint retries and updates the reader to Landscape right,
+    # so opening the book and saving only text size keeps Landscape right.
+    retry_state = copy_world(directory, directory.with_name(directory.name + '-retry-state'))
+    for path in (retry_state / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    boot(binary, retry_state, (*OPEN_BOOK, *size_save, POWER),
+         conf={'store.refuse': 'card-stat:/newt-sd/Newt/State$', 'store.refuse.once': '1'})
+    packed = u32((retry_state / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'history retry on Home paint must sync Landscape right to reader')
+    CHECK.assertEqual((packed >> 16) & 0xff, 34)
+    pending_recovery_retry(binary, directory, directory.with_name(directory.name + '-pending-state'))
+
+
+def pending_recovery_retry(binary, source, target):
+    # One-shot Newt/State stat failure with a saved book and an unconfirmed exit checkpoint
+    # (arms PendingRecovery before Home paint retries Landscape right): reopening and changing only
+    # text size must keep Landscape right across cold boot.
+    size_save = (CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM)
+    pending_state = copy_world(source, target)
+    boot(binary, pending_state, SAVE_PLACE)
+    for path in (pending_state / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    boot(binary, pending_state, (RIGHT, BACK, BACK, *size_save, POWER),
+         conf={'store.refuse': 'card-stat:/newt-sd/Newt/State$', 'store.refuse.once': '1',
+               'store.drop': 'card-sync:/newt-sd/Newt/State/nb'})
+    packed = u32((pending_state / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'PendingRecovery must adopt retried Landscape right orientation')
+    CHECK.assertEqual((packed >> 16) & 0xff, 34)
+    pending_cold = copy_world(pending_state, pending_state.with_name(pending_state.name + '-cold'))
+    boot(binary, pending_cold, (POWER,))
+    packed_cold = u32((pending_cold / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed_cold & 0x11, 1, 'cold boot after PendingRecovery save must stay Landscape right')
+    CHECK.assertEqual((packed_cold >> 16) & 0xff, 34)
 
 
 def cold_assert(binary, world, expected, directory):
@@ -481,7 +583,8 @@ def main():
         locked_message(binary, root / 'late', late=True)
         locked_message(binary, root / 'stalled', stalled=True)
         reset(binary, root / 'reset')
-        world, missing, corrupt, saved, defaults = durable(binary, root)
+        world, missing, corrupt, saved, missing_defaults, corrupt_defaults = durable(binary, root)
+        keep_saved_orientation_when_omitted(binary, root / 'keep-orientation')
         stale_dir = root / 'stale'
         rtc, picture = stale_world(binary, stale_dir)
         stale_assert(binary, stale_dir, root / 'stale-wake', rtc, picture)
@@ -503,13 +606,17 @@ def main():
                             lambda mutant: commit_fault(mutant, root / 'publish-failed'))
             reject_mutation('no startup card restore', [REMOVE_CARD_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-card'))
-            for directory in (missing, corrupt):
+            for directory, expected_defaults in ((missing, missing_defaults), (corrupt, corrupt_defaults)):
                 reject_mutation(f'wrong {directory.name} fallback', [WRONG_DEFAULT],
-                                lambda mutant: cold_assert(mutant, directory, defaults, root / f'wrong-{directory.name}'))
+                                lambda mutant, d=directory, exp=expected_defaults: cold_assert(mutant, d, exp, root / f'wrong-{d.name}'))
             reject_mutation('RX mask left active', [NO_SCOPE_RESTORE],
                             lambda mutant: check_full(mutant, root / 'no-rx-restore'))
             reject_mutation('oversize accepted', [NO_SIZE_BOUND],
                             lambda mutant: refused(mutant, root / 'no-bound', oversized))
+            reject_mutation('stale PendingRecovery settings after retry', [NO_RECOVERY_SETTINGS_SYNC],
+                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-settings'))
+            reject_mutation('stale PendingRecovery policy after retry', [NO_RECOVERY_VALIDATED_POLICY],
+                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-policy'))
 
 
 if __name__ == '__main__':
