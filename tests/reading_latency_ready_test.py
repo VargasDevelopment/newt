@@ -5,8 +5,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -14,6 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+REAL_SUBPROCESS_RUN = subprocess.run
 sys.path.insert(0, str(ROOT / 'tools'))
 import reading_latency
 import release_tools
@@ -89,7 +93,9 @@ class ReadingLatencyReadyTest(unittest.TestCase):
         return ['--latency-baseline', str(path)]
 
     def arguments(self, state):
-        args = ['reading-ready.py', state, '--variant', 'regional-dev-usb']
+        args = ['reading-ready.py', state]
+        if state != 'software-verified':
+            args.extend(['--variant', 'regional-dev-usb'])
         if state in ('hardware-validated', 'owner-accepted', 'journey'):
             for flag, name in (('install', 'install'), ('plan', 'plan')):
                 args.extend(['--' + flag, str(self.root / '.build' / (name + '.json'))])
@@ -267,6 +273,66 @@ class ReadingLatencyReadyTest(unittest.TestCase):
                 self.assertEqual(rejected.exception.code, 2)
         self.software.assert_not_called()
         self.resources.assert_not_called()
+
+    def run_cli_with_failing_gate(self, reading_ready_source):
+        with tempfile.TemporaryDirectory(prefix='newt-ready-gate-fail-') as workspace:
+            scratch = Path(workspace)
+            tools_dir = scratch / 'tools'
+            tools_dir.mkdir()
+            shutil.copy2(ROOT / 'tools/host_common.py', tools_dir / 'host_common.py')
+            script = tools_dir / 'reading-ready.py'
+            script.write_text(reading_ready_source)
+            (tools_dir / 'check.py').write_text('import sys\nprint("authored fresh gate failure")\nsys.exit(11)\n')
+            env = {**os.environ, 'PYTHONPATH': str(ROOT / 'tools')}
+            return REAL_SUBPROCESS_RUN([sys.executable, '-B', str(script), 'software-verified'],
+                                       cwd=scratch, env=env, capture_output=True, text=True, timeout=60)
+
+    def assert_failing_gate_blocks(self, result):
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Reading readiness blocked:', result.stderr)
+        self.assertIn('exit status 11', result.stderr)
+        self.assertEqual(result.stdout.strip(), 'authored fresh gate failure')
+
+    def test_software_verified_runs_fresh_gate_once(self):
+        code, result = self.invoke('software-verified')
+        self.assertEqual(code, 0)
+        self.assertEqual(result, {'state': 'software-verified', 'hardware': 'not-tested',
+                                  'owner': 'pending', 'ready_to_use': False})
+        self.software.assert_called_once()
+        self.resources.assert_not_called()
+
+    def test_gate_failure_stops_before_later_checks(self):
+        gate = self.root / 'tools/check.py'
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text('import sys\nsys.exit(11)\n')
+        self.software.side_effect = REAL_SUBPROCESS_RUN
+        for state in ('software-verified', 'owner-accepted'):
+            with self.subTest(state=state):
+                output = io.StringIO()
+                with patch.object(sys, 'argv', self.arguments(state)), redirect_stdout(output):
+                    with self.assertRaises(subprocess.CalledProcessError) as failed:
+                        ready.main()
+                self.assertEqual(failed.exception.returncode, 11)
+                self.assertEqual(failed.exception.cmd, [sys.executable, '-B', str(gate)])
+                self.assertEqual(output.getvalue(), '')
+        self.resources.assert_not_called()
+        self.compile.assert_not_called()
+        self.ui.assert_not_called()
+
+    def test_cli_maps_gate_failure_to_blocked_exit(self):
+        result = self.run_cli_with_failing_gate((ROOT / 'tools/reading-ready.py').read_text())
+        self.assert_failing_gate_blocks(result)
+
+    def test_fresh_gate_failure_negative_control(self):
+        source = (ROOT / 'tools/reading-ready.py').read_text()
+        anchor = 'subprocess.run(command, check=True, cwd=ROOT)'
+        self.assertEqual(source.count(anchor), 1)
+        broken = source.replace(anchor, 'subprocess.run(command, check=False, cwd=ROOT)', 1)
+        result = self.run_cli_with_failing_gate(broken)
+        with self.assertRaises(AssertionError):
+            self.assert_failing_gate_blocks(result)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1])['state'], 'software-verified')
 
 
 if __name__ == '__main__':

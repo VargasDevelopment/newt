@@ -18,10 +18,6 @@ python3 -B tools/reading-ready.py installable --variant regional-dev-usb
 
 Both run the existing host gate once. Installable additionally verifies the
 existing clean, current native resource receipt and actual linked artifacts.
-The optional `--software-proof-shadow` records available before/after software
-inputs while still running that full gate every time. Operational reuse remains
-disabled because complete execution-input closure and prior-success provenance
-are not established. See [the shadow scope and limits](software-proof-shadow.md).
 It permits the separately authorized candidate flash **before** hardware testing.
 It does not confer hardware acceptance. No extra native builds or budget changes
 are added. Target capacity is distinct from reviewed regression ceilings; measured

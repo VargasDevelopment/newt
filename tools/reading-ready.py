@@ -120,8 +120,6 @@ def main():
     parser.add_argument('--latency-baseline', type=Path, help='exact independently validated baseline bundle approved by checked-in policy')
     parser.add_argument('--latency-bundle', type=Path, help='exclusive private candidate bundle under .build; never approves it')
     parser.add_argument('--latency-report', type=Path, help='exclusive private timing analysis under .build')
-    parser.add_argument('--software-proof-shadow', action='store_true',
-                        help='Record incomplete input observations; still run the full gate every time')
     args = parser.parse_args()
     if args.latency_cycles != 0 and (args.state != 'journey' or not 20 <= args.latency_cycles <= 100):
         parser.error('--latency-cycles requires journey and 20..100 explicit cycles')
@@ -131,11 +129,7 @@ def main():
     # This single software gate already includes focused acceptance negative tests.
     # No additional native compile or duplicate full-build verification is added.
     command = [sys.executable, '-B', str(ROOT / 'tools/check.py')]
-    if args.software_proof_shadow:
-        from software_gate_shadow import run_shadow
-        run_shadow(ROOT, command)
-    else:
-        subprocess.run(command, check=True, cwd=ROOT)
+    subprocess.run(command, check=True, cwd=ROOT)
     result = {'state': 'software-verified', 'hardware': 'not-tested', 'owner': 'pending'}
     if args.state != 'software-verified':
         if not args.variant:

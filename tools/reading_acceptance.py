@@ -91,7 +91,7 @@ def procedure_identity(root):
         'tools/trusted_host.py', 'tools/firmware-build.py',
         'tools/native_toolchain.py', 'tools/toolchain-share.py', 'tools/daily_firmware.py', 'tools/rust_resource_inputs.py',
         'tools/rust_app_archive.py',
-        'tools/software_gate_shadow.py', 'tests/software_gate_shadow_test.py', 'tools/rust-toolchain.py', 'tools/linked_code.py',
+        'tools/rust-toolchain.py', 'tools/linked_code.py',
         'tools/library-redesign-preview.py', 'tools/rust_app_link.py', 'tools/rust_image_measurements.py',
         'tools/prepare-library-covers.py', 'tools/rust_preview.py', 'rust/tests/inflate/cargo_context.py')]
     return tree_hash(Path(root), authored_procedure_files(Path(root), paths))
