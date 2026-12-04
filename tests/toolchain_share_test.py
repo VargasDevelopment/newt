@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -149,6 +150,30 @@ class ShareTests(unittest.TestCase):
             share.main(["release"])
         self.assertTrue(toolchain.is_symlink())
         self.assertTrue((outside / "platformio" / IDF).is_file())
+
+    def test_release_allows_git_to_remove_a_worktree(self):
+        repo = self.root.parent / "repo"
+        worktree = self.root.parent / "worktree"
+        subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+        git = ["git", "-C", str(repo)]
+        subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "--quiet", "--allow-empty", "-m", "initial"], check=True)
+        subprocess.run([*git, "worktree", "add", "--quiet", "--detach", str(worktree)], check=True)
+        digest = share.store(self.store, "platformio", self.platformio)
+        with patch.object(share, "ROOT", worktree):
+            share.link(self.store, "platformio", digest)
+        readonly = worktree / ".toolchain/platformio" / Path(IDF).parent
+        self.assertEqual(stat.S_IMODE(readonly.stat().st_mode), 0o555)
+
+        subprocess.run([sys.executable, "-B", str(ROOT / "tools/toolchain-share.py"),
+                        "release", str(worktree)], check=True)
+        self.assertFalse(readonly.exists())
+        subprocess.run([*git, "worktree", "remove", "--force", str(worktree)], check=True)
+
+        self.assertFalse(worktree.exists())
+        registered = subprocess.check_output([*git, "worktree", "list", "--porcelain"], text=True)
+        self.assertNotIn(f"worktree {worktree}\n", registered)
+        share.verify_store(self.store, "platformio", digest)
 
     def test_store_is_pinned_read_only_and_excludes_private_state(self):
         digest = share.store(self.store, "platformio", self.platformio)

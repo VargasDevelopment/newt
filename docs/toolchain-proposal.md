@@ -79,9 +79,14 @@ every checkout's next health build would refuse the view. PlatformIO runs still 
 toolchain lock (`tools/native_toolchain.py`), because the build script's
 restoration truncates and rewrites it. The previous copies, or
 symlinks, move aside to `.toolchain/<component>.before-share-<time>`.
-Before removing a worktree, run `python3 tools/toolchain-share.py release [root]`
-to remove its current, previous and incomplete PlatformIO and LLVM views.
-Omit the root to clean up the checkout containing the script.
+From a checkout you are keeping, release the other worktree's current,
+previous and incomplete PlatformIO and LLVM views before asking Git to
+remove it. Use the same worktree path in both commands.
+
+```sh
+python3 tools/toolchain-share.py release /path/to/worktree
+git worktree remove --force /path/to/worktree
+```
 
 `python3 tools/toolchain-share.py verify` also rehashes every stored byte.
 The store must be on the checkouts' filesystem. Another checkout migrates
