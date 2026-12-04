@@ -28,7 +28,7 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "cdc92354d711e518e5ef93f51b0aaffbacf34acb",
+      "source_revision": "5b7e7c0edf04f04c57707038ebedc54eb7297179",
       "before": 4049600,
       "after": 4051648,
       "reason": "NEWT-315. Clean regional DEV USB image: 4,047,792 B on main 28b2b614, 4,048,704 B before restoration acknowledgements, 4,051,648 B with them. Newt remembers a dismissed approximate-restore notice in a separate power-safe SD record keyed to the complete book digest and legacy checkpoint payload. The progress slots are preserved. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
