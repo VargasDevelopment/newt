@@ -54,7 +54,9 @@ def page_edge(binary, base, *, chapter_end):
 def zero(binary, base):
     with tempfile.TemporaryDirectory(prefix='newt-bound-zero-') as scratch:
         world = Path(scratch)
-        record, _ = seed(base, world, INLINE + TEXT)
+        # Only a chapter with picture uncertainty distinguishes the zero
+        # shortcut from the general legacy proof.
+        record, _ = seed(base, world, INLINE + TEXT + PICTURES)
         envelope(record, 0, 0)
         _, exact = open_from_library(base, world)
         before = record.read_bytes()
