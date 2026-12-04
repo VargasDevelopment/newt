@@ -77,6 +77,7 @@ pub trait Card {
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError>;
     /// None means the name was taken. These calls never overwrite.
     fn create_new(&mut self, path: &CStr) -> Result<Option<Self::File>, CardError>;
+    /// Remove only the closed temporary file created by the current attempt.
     fn remove_stage(&mut self, path: &CStr) -> Result<(), CardError>;
     fn rename_new(&mut self, from: &CStr, to: &CStr) -> Result<(), CardError>;
     fn open_read(&mut self, path: &CStr) -> Result<Opened<Self::File>, CardError>;
@@ -306,8 +307,8 @@ fn digest_file<C: Card>(
     let Opened { mut file, bytes: size, first_cluster } = card.open_read(path)?;
     let readback = (|| {
         if size != u64::from(bytes) { return Err(CardError); }
-        // This visit never frees a cluster. A second name for the same first
-        // cluster and size reads the same bytes, including a FatFs case alias.
+        // Books are never removed or replaced during a visit. The cache only
+        // tracks those destinations, including aliases of the same FAT file.
         let cached = first_cluster.and_then(|cluster| compared.iter().flatten().find(|entry|
             entry.first_cluster == cluster && entry.bytes == bytes));
         if let Some(entry) = cached { return Ok((entry.digest, false)); }
