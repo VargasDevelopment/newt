@@ -1,18 +1,21 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Exercise the complete firmware action entry with actual revision loans."""
-import argparse
+"""Exercise the complete firmware action entry with actual revision loans.
+
+Run through `tests/reader_recovery_test.py` (the sole entry point) inside a
+sealed workspace copy with shared board fake and pinned host toolchain.
+"""
+from contextlib import contextmanager
+import importlib.util
 import json
-import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
+import sys
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[3]
-HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
 HOST = 'x86_64-unknown-linux-gnu'
+CRATES = ('newt-c3-board', 'newt-device-ui', 'newt-library-current', 'newt-input-policy', 'newt-core')
 
 
 def paths(text, parent, replacements=None):
@@ -23,240 +26,250 @@ def paths(text, parent, replacements=None):
     return re.sub(r'#\[path\s*=\s*"([^"]+)"\]', replace, text)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--tool-root', type=Path, default=ROOT)
-    parser.add_argument('--target-dir', type=Path)
-    args = parser.parse_args()
-    out = args.output.resolve()
-    assert out.is_relative_to(ROOT / '.build') and not out.exists()
-    out.mkdir(parents=True)
-    target = args.target_dir.resolve() if args.target_dir else out / 'target'
-    assert target.is_relative_to(ROOT / '.build')
-    tools = args.tool_root.resolve() / '.toolchain'
-    rustc = tools / 'rust/toolchain/bin/rustc'
-    cargo = tools / 'rust/toolchain/bin/cargo'
-    clang = tools / 'llvm/bin/clang++'
-    env = os.environ.copy()
-    env.update(RUSTC=str(rustc), RUSTDOC=str(tools / 'rust/toolchain/bin/rustdoc'),
-               CARGO_HOME=str(tools / 'rust/cargo-home'), CARGO_NET_OFFLINE='true',
-               CARGO_INCREMENTAL='0', CARGO_PROFILE_DEV_DEBUG='0')
-    commands = []
-    def run(command, succeeds=True):
-        if Path(command[0]).name in {'cargo', 'rustc', 'clang++'}:
-            subprocess.run(['free', '-g'], check=True)
-            subprocess.run(['df', '-h', '.'], cwd=ROOT, check=True)
-            available = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
-                                 if line.startswith('MemAvailable:')))
-            assert available >= 8 * 1024 * 1024, 'build requires 8 GiB available'
-            disk = os.statvfs(ROOT)
-            assert (disk.f_blocks - disk.f_bfree) / disk.f_blocks < .8, 'build requires disk below 80%'
-        result = subprocess.run(list(map(str, command)), cwd=ROOT, env=env,
-                                capture_output=True, text=True)
-        index = len(commands)
-        (out / f'{index:02d}.stdout').write_text(result.stdout)
-        (out / f'{index:02d}.stderr').write_text(result.stderr)
-        commands.append({'command': list(map(str, command)), 'exit': result.returncode})
-        (out / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')
-        if succeeds and result.returncode:
-            raise RuntimeError(result.stderr[-6000:])
-        return result
-    run([cargo, 'build', '--lib', '-p', 'newt-c3-board', '-p', 'newt-device-ui',
-         '-p', 'newt-library-current', '-p', 'newt-input-policy', '-p', 'newt-core',
-         '--features', 'newt-phased-reader/dev-usb', '--target', HOST, '--manifest-path', ROOT / 'rust/Cargo.toml',
-         '--offline', '--frozen', '--locked', '--jobs', '2', '--target-dir', target,
-         '--message-format=json'])
+@contextmanager
+def _scoped_env(run, **updates):
+    previous = {key: run.env.get(key) for key in updates}
+    run.env.update(updates)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                run.env.pop(key, None)
+            else:
+                run.env[key] = value
+
+
+def _rlibs(wire):
     libraries = {}
-    for line in (out / '00.stdout').read_text().splitlines():
+    for line in wire.splitlines():
         item = json.loads(line)
         if item.get('reason') == 'compiler-artifact':
             for file in item['filenames']:
                 if file.endswith('.rlib'):
                     libraries[item['target']['name']] = Path(file)
-    deps = target / HOST / 'debug/deps'
-    obj = out / 'board.o'
-    run([clang, '--no-default-config', '-x', 'c', '-std=c99', '-O1',
-         '-I', ROOT / 'rust/salamander/board/native', '-c',
-         ROOT / 'rust/tests/reader_checkpoint/board_fake.c', '-o', obj])
-    command = [rustc, '--edition=2024', '--target', HOST, '-Copt-level=1',
-               '-Clinker=' + str(clang), '-Clink-arg=--no-default-config',
-               '-Clink-arg=-fuse-ld=/usr/bin/x86_64-linux-gnu-ld.bfd',
-               '-Ldependency=' + str(deps)]
+    return libraries
+
+
+def _crypto_link_args(root):
+    spec = importlib.util.spec_from_file_location('action_storage_host_common', root / 'tools/host_common.py')
+    host_common = importlib.util.module_from_spec(spec)
+    tools_dir = str(root / 'tools')
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    spec.loader.exec_module(host_common)
+    return ['-Clink-arg=' + arg for arg in host_common.crypto_flags()[2:]]
+
+
+def _build_libraries(run, workspace, target):
+    args = ['build', '--lib']
+    for crate in CRATES:
+        args += ['-p', crate]
+    args += ['--features', 'newt-phased-reader/dev-usb', '--target', HOST, '--message-format=json']
+    return _rlibs(run.cargo(workspace, target, *args))
+
+
+def _rustc_base(run, deps, libraries, board_obj, crypto_args):
+    command = [
+        run.tools['rustc'], '--edition=2024', '--target', HOST,
+        '-Clinker=' + str(run.tools['clang++']), '-Clink-arg=--no-default-config',
+        '-Clink-arg=--ld-path=' + str(run.tools['native-ld']),
+        '-Ldependency=' + str(deps),
+    ]
     for name, library in libraries.items():
         command += ['--extern', name + '=' + str(library)]
-    command += ['-Clink-arg=' + str(obj), '-Clink-arg=-lcrypto']
-    fixture = (HERE / 'host.rs').read_text()
-    positive = out / 'host.rs'
-    positive.write_text(paths(fixture, HERE))
-    run([*command, positive, '-o', out / 'positive'])
-    book = out / 'generated.epub'
-    with zipfile.ZipFile(book, 'w', compression=zipfile.ZIP_STORED) as archive:
-        archive.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>')
-        archive.writestr('package.opf', '<package><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>')
-        archive.writestr('chapter.xhtml', '<html><body><p>' + 'generated ' * 1500 + '</p></body></html>')
-    result = run([out / 'positive', book, 'synthetic.epub'])
-    run([out / 'positive', book, ':Shelf:Nested:synthetic.epub'])
-    assert result.stdout.startswith('PASS whole actual operate_image:')
-    operation = ROOT / 'rust/firmware/reader_image_operation.rs'
-    source = operation.read_text()
-    before = 'session::with_source_lent(state, RevisionPorts'
-    after = '}, action_storage, |revision| {'
-    assert source.count(before) == 1 and source.count(after) == 1
-    compact = source.replace(before, 'session::with_source(state, RevisionPorts').replace(after, '}, |revision| {')
-    replacement = out / 'compact-operation.rs'
-    replacement.write_text(paths(compact, operation.parent))
-    control = out / 'compact-host.rs'
-    control.write_text(paths(fixture, HERE, {operation: replacement}))
-    run([*command, control, '-o', out / 'compact-control'])
-    rejected = run([out / 'compact-control', book, 'synthetic.epub'], succeeds=False)
-    assert rejected.returncode == 101 and 'real operate_image must lend whole-block action scratch exactly once' in rejected.stderr, rejected.stderr
-    always = source.replace('let action_storage = if initialize || paint_first',
-                            'let action_storage = if true || initialize || paint_first', 1)
-    assert always != source
-    replacement = out / 'idle-lending-operation.rs'
-    replacement.write_text(paths(always, operation.parent))
-    control = out / 'idle-lending-host.rs'
-    control.write_text(paths(fixture, HERE, {operation: replacement}))
-    run([*command, control, '-o', out / 'idle-lending-control'])
-    rejected = run([out / 'idle-lending-control', book, 'synthetic.epub'], succeeds=False)
-    assert rejected.returncode == 101 and 'idle keeps compact scratch' in rejected.stderr, rejected.stderr
-    loans = ROOT / 'rust/firmware/reader_image_sources.rs'
-    drift = loans.read_text().replace('reader_book::CACHE_ROOT', '"/newt-sd/Newt/OtherCache"')
-    assert drift != loans.read_text()
-    replacement = out / 'wrong-route-sources.rs'
-    replacement.write_text(paths(drift, loans.parent))
-    control = out / 'wrong-route-host.rs'
-    control.write_text(paths(fixture, HERE, {loans: replacement}))
-    run([*command, control, '-o', out / 'wrong-route-control'])
-    rejected = run([out / 'wrong-route-control', book, 'synthetic.epub'], succeeds=False)
-    assert rejected.returncode == 101 and 'index and operate_image must lend the same cache route' in rejected.stderr, rejected.stderr
-    invalidation = ROOT / 'rust/firmware/reader_index_invalidation.rs'
-    keep = invalidation.read_text().replace('pages.invalidate_index(digest)', 'true')
-    assert keep != invalidation.read_text()
-    replacement = out / 'keep-index.rs'
-    replacement.write_text(paths(keep, invalidation.parent))
-    control = out / 'keep-index-host.rs'
-    control.write_text(paths(fixture, HERE, {invalidation: replacement}))
-    run([*command, control, '-o', out / 'keep-index-control'])
-    rejected = run([out / 'keep-index-control', book, 'synthetic.epub'], succeeds=False)
-    assert rejected.returncode == 101 and 'failed verification must remove the derived index' in rejected.stderr, rejected.stderr
-    reopen = ROOT / 'rust/firmware/reader_index_reopen.rs'
-    controls = [
-        ('skip-prepare-hash', ROOT / 'rust/firmware/reader_standalone_open.rs',
-         'let hashed = unsafe { reader_hash::hash_source(raw, &mut digest, &mut || yielded(), observer) };',
-         'digest=expected.unwrap_or_default(); let hashed=true;',
-         'strict prepare hash must reject changed bytes'),
-        ('skip-session-reopened-verification', reopen,
-         'Some(verification) => restart_verification(verification, raw)', 'Some(verification) => true',
-         'session reopen must restart verification'),
-        ('skip-reopened-verification', reopen,
-         'None => verify_standalone_reopen(raw, digest, yielded)', 'None => true',
-         'changed reopened bytes must fail verification'),
-        ('trust-orphan', reopen,
-         'pages.0.invalidate_index(digest);', '/* retain orphan */',
-         'failed or missing reopened source must revoke its index'),
-        ('selected-after-spill-reopen', operation,
-         'None, run_turn(prepared), &yielded', 'None, run_turn(false), &yielded',
-         'a spill-reopened first open must finish the prepared import'),
-        ('no-renew-on-foreground', operation,
-         'let renew = initialize || matches!(step, Some(BookStep::Action(_)));', 'let renew = false;',
-         'foreground actions must allow long-chapter budget renewal'),
-        ('stale-published-digest', ROOT / 'rust/phased-reader/src/index_build.rs',
-         'Identity { digest: *digest, policy:', 'Identity { digest: [0;32], policy:',
-         'publication must bind the bytes digest'),
+    command += [
+        '-Clink-arg=' + str(board_obj),
+        '-Clink-arg=-fsanitize=address,undefined',
+        '-Clink-arg=-fno-sanitize-recover=all',
+        *crypto_args,
     ]
-    for name, source_file, before, after, witness in controls:
-        source_text = source_file.read_text()
-        assert before in source_text
-        if name == 'stale-published-digest':
-            assert source_text.count(before) == 1
-            mutant = out / 'mutant-rust'
-            shutil.copytree(ROOT / 'rust', mutant, ignore=shutil.ignore_patterns('target', '__pycache__'))
-            (mutant / source_file.relative_to(ROOT / 'rust')).write_text(source_text.replace(before, after, 1))
-            # The mutant's rlibs share names with the real ones, so a shared
-            # target dir would feed them to the next run's positive build.
-            mutant_target = target / 'stale-digest-mutant'
-            wire = run([cargo, 'build', '--lib', '-p', 'newt-c3-board', '-p', 'newt-device-ui',
-                        '-p', 'newt-library-current', '-p', 'newt-input-policy', '-p', 'newt-core',
-                        '--features', 'newt-phased-reader/dev-usb',
-                        '--target', HOST, '--manifest-path', mutant / 'Cargo.toml',
-                        '--offline', '--frozen', '--locked', '--jobs', '2', '--target-dir', mutant_target,
-                        '--message-format=json'])
-            mutant_libraries = {}
-            for line in wire.stdout.splitlines():
-                item = json.loads(line)
-                if item.get('reason') == 'compiler-artifact':
-                    for file in item['filenames']:
-                        if file.endswith('.rlib'):
-                            mutant_libraries[item['target']['name']] = Path(file)
-            mutant_command = list(command)
-            for i, arg in enumerate(mutant_command):
-                if arg == '-Ldependency=' + str(deps):
-                    mutant_command[i] = '-Ldependency=' + str(mutant_target / HOST / 'debug/deps')
-                elif i and mutant_command[i - 1] == '--extern':
-                    package = arg.split('=', 1)[0]
-                    mutant_command[i] = package + '=' + str(mutant_libraries[package])
-            run([*mutant_command, positive, '-o', out / name])
-            rejected = run([out / name, book, 'synthetic.epub'], succeeds=False)
-        else:
-            replacement = out / (name + '.rs')
-            replacement.write_text(paths(source_text.replace(before, after, 1), source_file.parent))
-            control = out / (name + '-host.rs')
-            control.write_text(paths(fixture, HERE, {source_file: replacement}))
-            run([*command, control, '-o', out / name])
-            rejected = run([out / name, book, 'synthetic.epub'], succeeds=False)
-        assert rejected.returncode == 101 and witness in rejected.stderr, rejected.stderr
-    print('PASS changed reopened bytes, byte-digest publication and missing-source revocation; skip-verification, stale-digest and trusted-orphan controls rejected')
-    print('PASS actual operation/index loans, physical spill release/reopen, reopen refusal, power-cut cold reads and verification revocation; compact, idle-lending, route-drift and retained-index controls rejected')
-    print('PASS spill-reopened first open opens Prepared; selected-after-spill-reopen control rejected')
-    # Real ReaderDuty progress-renewal proof and its negative controls (#103).
-    duty_src = ROOT / 'rust/firmware/reader_duty.rs'
-    duty_fixture = (HERE / 'duty_cases.rs').read_text()
-    duty_positive = out / 'duty_cases.rs'
-    duty_positive.write_text(paths(duty_fixture, HERE))
-    run([*command, duty_positive, '-o', out / 'duty-positive'])
-    duty_result = run([out / 'duty-positive'])
-    assert duty_result.stdout.startswith('PASS real ReaderDuty renewal:')
-    duty_text = duty_src.read_text()
-    duty_controls = [
-        ('duty-no-progress-renewal',
-         'self.progress_step.set(step as u8);',
-         'self.progress_step.set(step as u8); return;',
-         'long chapter up to 4096 pages must renew across milestones'),
-        ('duty-uncapped-pages',
-         'if pages <= MAX_PAGES',
-         'if true',
-         'milestones past MAX_PAGES must not renew the open budget'),
-        ('duty-stalled-renews',
-         'if pages <= MAX_PAGES && (step as u8) > self.progress_step.get()',
-         'if pages <= MAX_PAGES && step > 0',
-         'duplicate, regressive or invalid milestones must not renew'),
-        ('duty-phase-cap-progress-reset',
-         '                    let count = self.phase_renewals.get();\n                    if count < MAX_PHASE_RENEWALS {\n                        self.phase_renewals.set(count + 1);\n                        self.progress_step.set(0);',
-         '                    self.progress_step.set(0);\n                    let count = self.phase_renewals.get();\n                    if count < MAX_PHASE_RENEWALS {\n                        self.phase_renewals.set(count + 1);',
-         'phase renewals must be bounded even with repeated milestones'),
-        ('duty-uncapped-total',
-         '&& renewals < MAX_PROGRESS_RENEWALS',
-         '&& renewals < u8::MAX',
-         'page-milestone renewals must be bounded across passes'),
-    ]
-    for name, before_s, after_s, witness in duty_controls:
-        assert duty_text.count(before_s) == 1, f'expected unique {name} needle'
-        replacement = out / (name + '.rs')
-        replacement.write_text(paths(duty_text.replace(before_s, after_s, 1), duty_src.parent))
-        control = out / (name + '-host.rs')
-        control.write_text(paths(duty_fixture, HERE, {duty_src: replacement}))
-        run([*command, control, '-o', out / name])
-        rejected = run([out / name], succeeds=False)
-        assert rejected.returncode == 101 and witness in rejected.stderr, rejected.stderr
-    print('PASS real ReaderDuty renewal and negative controls (no-progress-renewal, uncapped-pages, stalled-renews, phase-cap, uncapped-total)')
-    common = [cargo, 'test', '--offline', '--frozen', '--locked',
-              '--manifest-path', ROOT / 'rust/Cargo.toml', '--target', HOST,
-              '--target-dir', target, '--jobs', '2']
-    run([*common, '-p', 'newt-reader-ui', '--test', 'action_storage'])
-    run([*common, '-p', 'newt-phased-reader', '--lib', 'cache_scope'])
+    return command
 
 
-if __name__ == '__main__':
-    main()
+def _require_kill(run, support, command, cwd, label, witness):
+    number = len(run.commands)
+    try:
+        run.run(command, cwd)
+    except RuntimeError:
+        returncode = run.commands[number].get('returncode')
+        if returncode is None:
+            raise
+        stderr = (run.output / f'{number:03d}.stderr').read_text()
+        support.require(
+            returncode == 101 and 'panicked at ' in stderr and witness in stderr,
+            f'{label}: expected panic with {witness!r}, got exit {returncode}:\n{stderr[-3000:]}',
+        )
+    else:
+        raise RuntimeError(f'{label}: mutation survived ({witness})')
+
+
+def check_action_storage(run, workspace, support, out, *, target, board_obj, controls):
+    """Run positive checks and (when `controls` is true) all negative controls."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    target = Path(target)
+    here = workspace / 'tests/reader_action_storage'
+    operation = workspace / 'firmware/reader_image_operation.rs'
+    reopen = workspace / 'firmware/reader_index_reopen.rs'
+    duty_src = workspace / 'firmware/reader_duty.rs'
+
+    with _scoped_env(run, CARGO_PROFILE_DEV_DEBUG='0'):
+        libraries = _build_libraries(run, workspace, target)
+        deps = target / HOST / 'debug/deps'
+        crypto_args = _crypto_link_args(support.ROOT)
+        base_cmd = _rustc_base(run, deps, libraries, board_obj, crypto_args)
+
+        host_fixture = (here / 'host.rs').read_text()
+        positive = out / 'host.rs'
+        positive.write_text(paths(host_fixture, here))
+        run.run([*base_cmd, '-Copt-level=1', positive, '-o', out / 'positive'], workspace)
+
+        book = out / 'generated.epub'
+        with zipfile.ZipFile(book, 'w', compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>')
+            archive.writestr('package.opf', '<package><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>')
+            archive.writestr('chapter.xhtml', '<html><body><p>' + 'generated ' * 1500 + '</p></body></html>')
+
+        positive_stderr = []
+        for name in ('synthetic.epub', ':Shelf:Nested:synthetic.epub'):
+            number = len(run.commands)
+            stdout = run.run([out / 'positive', book, name], workspace)
+            positive_stderr.append((run.output / f'{number:03d}.stderr').read_text())
+            support.require(
+                stdout.startswith('PASS whole actual operate_image:')
+                and 'PASS spill-reopened first open:' in stdout,
+                f'action-storage host fixture ({name}) did not report all PASS lines',
+            )
+
+        duty_fixture = (here / 'duty_cases.rs').read_text()
+        duty_positive = out / 'duty_cases.rs'
+        duty_positive.write_text(paths(duty_fixture, here))
+        run.run([*base_cmd, '-Copt-level=1', duty_positive, '-o', out / 'duty-positive'], workspace)
+        duty_stdout = run.run([out / 'duty-positive'], workspace)
+        support.require(duty_stdout.startswith('PASS real ReaderDuty renewal:'),
+                        'ReaderDuty host fixture did not report PASS')
+
+        # Reuse the dev-usb feature set already built into `target` (neither test
+        # has dev-usb-gated code, and `--landing` also runs workspace tests without it).
+        for args in (
+            ('-p', 'newt-reader-ui', '--test', 'action_storage'),
+            ('-p', 'newt-phased-reader', '--lib', 'cache_scope'),
+        ):
+            out_text = run.cargo(workspace, target, 'test', '--target', HOST,
+                                 '--features', 'newt-phased-reader/dev-usb', *args)
+            counts = re.findall(r'test result: ok\. (\d+) passed; 0 failed;', out_text)
+            support.require(bool(counts) and all(int(n) > 0 for n in counts),
+                            f'cargo test {" ".join(args)} did not run and pass tests')
+
+        if not controls:
+            print('PASS action storage, index loans and ReaderDuty positive checks')
+            return
+
+        host_argv = (book, 'synthetic.epub')
+        file_controls = (
+            ('compact-control', operation,
+             (('session::with_source_lent(state, RevisionPorts', 'session::with_source(state, RevisionPorts'),
+              ('}, action_storage, |revision| {', '}, |revision| {')),
+             'real operate_image must lend whole-block action scratch exactly once', host_fixture, host_argv),
+            ('idle-lending-control', operation,
+             (('let action_storage = if initialize || paint_first',
+               'let action_storage = if true || initialize || paint_first'),),
+             'idle keeps compact scratch', host_fixture, host_argv),
+            ('wrong-route-control', workspace / 'firmware/reader_image_sources.rs',
+             (('reader_book::CACHE_ROOT', '"/newt-sd/Newt/OtherCache"'),),
+             'index and operate_image must lend the same cache route', host_fixture, host_argv),
+            ('keep-index-control', workspace / 'firmware/reader_index_invalidation.rs',
+             (('pages.invalidate_index(digest)', 'true'),),
+             'failed verification must remove the derived index', host_fixture, host_argv),
+            ('skip-prepare-hash', workspace / 'firmware/reader_standalone_open.rs',
+             (('let hashed = unsafe { reader_hash::hash_source(raw, &mut digest, &mut || yielded(), observer) };',
+               'digest=expected.unwrap_or_default(); let hashed=true;'),),
+             'strict prepare hash must reject changed bytes', host_fixture, host_argv),
+            ('skip-session-reopened-verification', reopen,
+             (('Some(verification) => restart_verification(verification, raw)', 'Some(verification) => true'),),
+             'session reopen must restart verification', host_fixture, host_argv),
+            ('skip-reopened-verification', reopen,
+             (('None => verify_standalone_reopen(raw, digest, yielded)', 'None => true'),),
+             'changed reopened bytes must fail verification', host_fixture, host_argv),
+            ('trust-orphan', reopen,
+             (('            pages.0.invalidate_index(digest);\n            return Err(BookFailure::Open(status));',
+               '            /* retain orphan */\n            return Err(BookFailure::Open(status));'),),
+             'failed or missing reopened source must revoke its index', host_fixture, host_argv),
+            ('selected-after-spill-reopen', operation,
+             (('None, run_turn(prepared), &yielded', 'None, run_turn(false), &yielded'),),
+             'a spill-reopened first open must finish the prepared import', host_fixture, host_argv),
+            ('no-renew-on-foreground', operation,
+             (('let renew = initialize || matches!(step, Some(BookStep::Action(_)));', 'let renew = false;'),),
+             'foreground actions must allow long-chapter budget renewal', host_fixture, host_argv),
+            ('duty-no-progress-renewal', duty_src,
+             (('self.progress_step.set(step as u8);', 'self.progress_step.set(step as u8); return;'),),
+             'long chapter up to 4096 pages must renew across milestones', duty_fixture, ()),
+            ('duty-uncapped-pages', duty_src,
+             (('if pages <= MAX_PAGES', 'if true'),),
+             'milestones past MAX_PAGES must not renew the open budget', duty_fixture, ()),
+            ('duty-stalled-renews', duty_src,
+             (('if pages <= MAX_PAGES && (step as u8) > self.progress_step.get()',
+               'if pages <= MAX_PAGES && step > 0'),),
+             'duplicate, regressive or invalid milestones must not renew', duty_fixture, ()),
+            ('duty-phase-cap-progress-reset', duty_src,
+             (('                    let count = self.phase_renewals.get();\n'
+               '                    if count < MAX_PHASE_RENEWALS {\n'
+               '                        self.phase_renewals.set(count + 1);\n'
+               '                        self.progress_step.set(0);',
+               '                    self.progress_step.set(0);\n'
+               '                    let count = self.phase_renewals.get();\n'
+               '                    if count < MAX_PHASE_RENEWALS {\n'
+               '                        self.phase_renewals.set(count + 1);'),),
+             'phase renewals must be bounded even with repeated milestones', duty_fixture, ()),
+            ('duty-uncapped-total', duty_src,
+             (('&& renewals < MAX_PROGRESS_RENEWALS', '&& renewals < u8::MAX'),),
+             'page-milestone renewals must be bounded across passes', duty_fixture, ()),
+        )
+
+        # Positive runs exercise catch_unwind power cuts; confirm no control
+        # witness appeared in positive stderr, which would allow a false kill.
+        stale_witness = 'publication must bind the bytes digest'
+        all_witnesses = (*(row[3] for row in file_controls), stale_witness)
+        for stderr in positive_stderr:
+            for witness in all_witnesses:
+                support.require(witness not in stderr,
+                                f'positive stderr unexpectedly contained witness {witness!r}')
+
+        for name, source_file, edits, witness, fixture_text, argv in file_controls:
+            mutated = source_file.read_text()
+            for good, bad in edits:
+                support.require(mutated.count(good) == 1,
+                                f'control "{name}": anchor must appear once in {source_file.name}')
+                mutated = mutated.replace(good, bad, 1)
+            replacement = out / f'{name}.rs'
+            replacement.write_text(paths(mutated, source_file.parent))
+            control = out / f'{name}-host.rs'
+            control.write_text(paths(fixture_text, here, {source_file: replacement}))
+            run.run([*base_cmd, '-Copt-level=0', control, '-o', out / name], workspace)
+            _require_kill(run, support, [out / name, *argv], workspace, name, witness)
+
+        # Crate-level mutation: copy the sealed rust tree and build into its own
+        # target dir so mutated rlibs cannot leak back into the clean graph.
+        index_build = workspace / 'phased-reader/src/index_build.rs'
+        index_text = index_build.read_text()
+        stale_before = 'Identity { digest: *digest, policy:'
+        stale_after = 'Identity { digest: [0;32], policy:'
+        support.require(index_text.count(stale_before) == 1,
+                        'stale-published-digest anchor must appear once in index_build.rs')
+        mutant = out / 'mutant-rust'
+        shutil.copytree(workspace, mutant, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        (mutant / index_build.relative_to(workspace)).write_text(index_text.replace(stale_before, stale_after, 1))
+        mutant_target = target / 'stale-digest-mutant'
+        # Drop -Dwarnings during the crate mutant build: mutating `digest` to
+        # `[0;32]` can make a binding unused, and only the runtime assertion may kill it.
+        with _scoped_env(run, RUSTFLAGS='-Ccodegen-units=1'):
+            mutant_libraries = _build_libraries(run, mutant, mutant_target)
+        mutant_cmd = _rustc_base(run, mutant_target / HOST / 'debug/deps', mutant_libraries,
+                                 board_obj, crypto_args)
+        run.run([*mutant_cmd, '-Copt-level=0', positive, '-o', out / 'stale-published-digest'], workspace)
+        _require_kill(run, support, [out / 'stale-published-digest', *host_argv], workspace,
+                      'stale-published-digest', stale_witness)
+
+        total_controls = len(file_controls) + 1
+        print(f'PASS action storage, index loans and ReaderDuty renewal; {total_controls} compiled controls rejected')

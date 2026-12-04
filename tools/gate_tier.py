@@ -37,14 +37,19 @@ SECONDS = '.build/gate-phase-seconds.json'  # the last run's wall seconds per ph
 # Each phase's CPU seconds in a measured push-tier run; they only balance CI's shards.
 SHARD_SECONDS = 'tools/gate-shard-seconds.json'
 # Rust test packets a tests/ script runs, by that script (#360).
-RUST_PACKETS = {'slot_vectors_test.py': 'rust/tests/slot_vectors/',
-                'app_store_test.py': 'rust/tests/app_store/',
-                'dev_put_test.py': 'rust/tests/dev_put/',
-                'dev_usb_live_capture_test.py': 'rust/tests/dev_usb_live_capture/',
-                'large_epub_corpus_test.py': 'rust/tests/large_epub_corpus/',
-                'producer_fill_policy_test.py': 'rust/tests/producer_fill_policy/'}
+RUST_PACKETS = {'slot_vectors_test.py': ('rust/tests/slot_vectors/',),
+                'app_store_test.py': ('rust/tests/app_store/',),
+                'dev_put_test.py': ('rust/tests/dev_put/',),
+                'dev_usb_live_capture_test.py': ('rust/tests/dev_usb_live_capture/',),
+                'large_epub_corpus_test.py': ('rust/tests/large_epub_corpus/',),
+                'producer_fill_policy_test.py': ('rust/tests/producer_fill_policy/',),
+                'reader_recovery_test.py': ('rust/tests/reader_short_turn/',
+                                            'rust/tests/reader_action_storage/')}
 # Extra non-tests/ files owned by a test (not shared by all rust:* families).
 PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
+                 # reader_statistics/board_fake.c #includes reader_checkpoint/board_fake.c.
+                 'legacy_nvs_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
+                 'producer_fill_policy_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
                  'record_save_cancel_test.py': ('rust/native-storage/tests/record_save_cancel.rs',),
                  'preview_reader_work_full_test.py': ('reader-work-baseline.json',)}
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
@@ -181,9 +186,9 @@ def changed_rust_tests(root, changed):
             seeds.update(root / name for name in SHARED_INPUTS)
     health = root / 'rust-health'
     inputs['rust_health_test.py'] = {path for path in health.rglob('*') if path.is_file()}
-    for script, packet in RUST_PACKETS.items():
-        inputs[script] = {path for path in (root / packet).rglob('*') if path.is_file()}
-        inputs[script].update(root / name for name in changed if name.startswith(packet))
+    for script, packets in RUST_PACKETS.items():
+        inputs[script] = {path for packet in packets for path in (root / packet).rglob('*') if path.is_file()}
+        inputs[script].update(root / name for name in changed if any(name.startswith(packet) for packet in packets))
     for script, paths in PACKET_INPUTS.items():
         inputs.setdefault(script, set()).update(root / path for path in paths)
     files = {path for folder in (root / 'rust', health, root / 'tools') for path in folder.rglob('*')
