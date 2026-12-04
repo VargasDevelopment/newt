@@ -590,18 +590,19 @@ run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
 
 ## Releases in the public repository
 
-- **Who.** The Lead prepares each release as a pull request (What's new and
-  the version bump). The owner alone merges, outside contributions included.
-  CI tags the release merge. The Lead builds from the tag, makes the bench
-  install check and publishes. Nobody else publishes a release; CI publishes
-  only nightly test builds ([Nightly test builds](#nightly-test-builds)).
+- **Who.** The owner or the explicitly designated engineering Lead prepares
+  each release as a pull request (What's new and the version bump), verifies
+  the required gates and acceptance, and merges it. CI tags the release merge.
+  The owner or designated Lead builds from the tag, makes the bench install
+  check and publishes. Complete any acceptance steps reserved for the owner.
+  CI publishes nightly test builds ([Nightly test builds](#nightly-test-builds)).
 - **Outside contributions.** A pull request from anyone, forks included, runs
   public CI ([CI.md](CI.md), "Public CI") with a read-only token and no
   secret: the same gate as the owner's own work, at the local tier (every
   positive test plus the negative controls of the tests it changes). Every
   commit but a merge must be a Conventional Commit, which the gate checks,
   and firmware changes follow the same memory policy and records. The owner
-  merges with GitHub's default subject and both parents.
+  or designated Lead merges with GitHub's default subject and both parents.
 - **Trust.** HTTPS to GitHub and the manifest's SHA-256. Releases are not
   signed or attested: a signing key would be one more credential to guard,
   and the notes, the manifest and the tag already name the exact source

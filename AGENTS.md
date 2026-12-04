@@ -61,7 +61,7 @@ Some evidence CI cannot give. Add it where it applies:
 - Device behaviour: a check on a real X3 ([Evidence](#evidence)).
 - A release: release acceptance ([docs/RELEASING.md](docs/RELEASING.md)).
 - A merge: the checks of the planned merge itself
-  ([docs/RELEASING.md](docs/RELEASING.md)). Only the owner merges.
+  ([docs/RELEASING.md](docs/RELEASING.md)).
 
 For every change:
 
@@ -172,5 +172,11 @@ entry in that test.
 - The body says what changed, why, the focused checks you ran, and your
   evidence (above). Write `Closes #N` for the issue it fixes.
 - Comments explain why, briefly. Keep them true when the code changes.
-- Don't change release tooling, workflow permissions, tags or the version.
-  Only the owner merges and releases.
+- Changes to release tooling, workflow permissions, tags or the version
+  require the owner's authorization or explicit release delegation.
+- The owner or the engineering Lead explicitly designated by the owner may
+  merge reviewed work and publish releases after the required gates and
+  acceptance checks pass. Implementation agents and other contributors submit
+  changes for review. Product and strategic decisions, architecture commitments
+  outside approved scope, safety exceptions and owner-performed acceptance
+  checks remain with the owner.
