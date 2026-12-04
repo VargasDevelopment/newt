@@ -2,11 +2,12 @@
 //! The derived title and position used by Home and the sleep screen.
 use super::{Runtime, session::Session};
 use crate::app_image::Home;
-use newt_core::{progress::Locator, save_notice::ReadingSaveNotice,
-    selection_authority::{SelectionAuthority, flag}};
+use newt_core::{home_projection_cache::{self as cache, Key, Value}, progress::Locator,
+    save_notice::ReadingSaveNotice, selection_authority::{SelectionAuthority, flag}};
 use newt_device_ui::HomeData;
-use newt_native_storage::Native;
+use newt_native_storage::{Error, Kind, Native, Open};
 use crate::home_startup::CardPort;
+use crate::reader_metadata::HOME_CACHE_PATH as CACHE_PATH;
 
 pub(super) struct Projection {
     title: &'static mut [u8; 256],
@@ -15,15 +16,24 @@ pub(super) struct Projection {
     // arbitration can give the reader a different locator. A book change that
     // rolls back finds its own lookup still owed. Home's display is advisory.
     pending: Option<(u64, Locator, bool)>,
+    // Exact (book_id, locator, present) whose complete non-degraded
+    // projection can be written to `home.nhp` on Home sleep. Cleared by every
+    // method that mutates `title` or `data`, as well as on hit, save, or purge.
+    save_key: Option<(u64, Locator, bool)>,
 }
 
 impl Projection {
     pub(super) fn new(title: &'static mut [u8; 256], data: &'static mut HomeData<'static>) -> Self {
-        Self { title, data, pending: None }
+        Self { title, data, pending: None, save_key: None }
     }
 
     pub(super) fn defer(&mut self, book: u64, at: Locator, present: bool) {
         self.pending = Some((book, at, present));
+        self.save_key = None;
+    }
+
+    pub(super) fn clear_save_key(&mut self) {
+        self.save_key = None;
     }
 
     #[inline(never)]
@@ -35,22 +45,52 @@ impl Projection {
             || selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
         let Some(filename) = newt_core::library_name::name_bytes(&selection.identity().filename)
             .and_then(|name| core::str::from_utf8(name).ok()) else { return; };
-        let Self { title, data, pending } = self;
+        let Self { title, data, pending, save_key } = self;
         let _ = home.with_storage_io(|home, io| {
             // A card that is out answers nothing: the lookup stays owed.
             if io.port().stat("/newt-sd/Newt", false).is_err() { return; }
             // A failed open can leave the card's three open files taken.
             if let Some(session) = session
                 && session.release_pages(&mut home.card.port(io), &super::boot::NoCancel, super::millis) != Ok(true) { return; }
-            let _ = super::checkpoint::with_ownerless_pages(io, filename, &super::boot::NoCancel,
-                |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, title, data));
+            let key = Key::new(*selection.digest(), filename.as_bytes(), at.spine, at.character, present);
+            let hit = load_cache(&mut io.port(), &key, title, data);
+            let cacheable = if hit {
+                false
+            } else {
+                super::checkpoint::with_ownerless_pages(io, filename, &super::boot::NoCancel,
+                    |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, title, data))
+                    .unwrap_or(false)
+            };
             // A card pulled meanwhile may have cut the lookup short.
             if io.port().stat("/newt-sd/Newt", false).is_ok() { *pending = None; }
+            if pending.is_none() {
+                *save_key = cacheable.then_some((book, at, present));
+            }
         });
+    }
+
+    #[inline(never)]
+    pub(super) fn save_cache(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority,
+        at: Locator, present: bool,
+    ) {
+        if !selection.active() || selection.selection_blocked()
+            || selection.flags() & flag::TITLE_DEFERRED != 0
+            || self.save_key != Some((selection.book_id(), at, present)) { return; }
+        let Some(filename) = newt_core::library_name::name_bytes(&selection.identity().filename) else { return; };
+        let key = Key::new(*selection.digest(), filename, at.spine, at.character, present);
+        let value = Value {
+            title: self.title.as_slice(),
+            chapter: &self.data.chapter_title,
+            percent: if self.data.progress_unavailable { -1 } else { self.data.percent },
+        };
+        if home.with_storage_io(|_, io| write_cache(&mut io.port(), &key, &value)).unwrap_or(false) {
+            self.save_key = None;
+        }
     }
 
     pub(super) fn keep_place(&mut self) {
         if let Some((_, _, present)) = self.pending.as_mut() { *present = false; }
+        self.save_key = None;
     }
 
     pub(super) fn status(&mut self, selection: &SelectionAuthority, saves: &ReadingSaveNotice, ready: bool) {
@@ -77,10 +117,12 @@ impl Projection {
 
     pub(super) fn clear_title(&mut self) {
         self.pending = None;
+        self.save_key = None;
         self.title.fill(0);
     }
 
     pub(super) fn clear_position(&mut self) {
+        self.save_key = None;
         self.data.progress_unavailable = true;
         self.data.percent = -1;
         self.data.clear_chapter();
@@ -89,11 +131,18 @@ impl Projection {
     pub(super) fn set_reading_available(&mut self, value: bool) { self.data.reading_available = value; }
     pub(super) fn set_finished(&mut self, value: bool) { self.data.set_finished(value); }
 
-    pub(super) fn take(&mut self) -> HomeData<'static> { core::mem::take(self.data) }
+    pub(super) fn take(&mut self) -> HomeData<'static> {
+        self.save_key = None;
+        core::mem::take(self.data)
+    }
 
-    pub(super) fn restore(&mut self, data: HomeData<'static>) { *self.data = data; }
+    pub(super) fn restore(&mut self, data: HomeData<'static>) {
+        self.save_key = None;
+        *self.data = data;
+    }
 
     pub(super) fn replace(&mut self) -> (&mut [u8; 256], &mut HomeData<'static>) {
+        self.save_key = None;
         self.pending = None;
         (self.title, self.data)
     }
@@ -107,6 +156,7 @@ impl Projection {
     }
 
     pub(super) fn set_title(&mut self, title: &[u8]) {
+        self.save_key = None;
         self.title.fill(0);
         let n = title.len().min(self.title.len() - 1);
         self.title[..n].copy_from_slice(&title[..n]);
@@ -117,8 +167,109 @@ impl Projection {
     }
 }
 
+fn read_exact(native: &mut impl Native, fd: i32, mut out: &mut [u8]) -> bool {
+    while !out.is_empty() {
+        match native.read(fd, out) {
+            Ok(got) if got != 0 && got <= out.len() => out = &mut out[got..],
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn write_all(native: &mut impl Native, fd: i32, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        match native.write(fd, bytes) {
+            Ok(wrote) if wrote != 0 => match bytes.get(wrote..) {
+                Some(tail) => bytes = tail,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+// Keep the 1,024-byte pair buffer off resolve()'s stack while load_sd_home runs.
+#[inline(never)]
+fn load_cache(native: &mut impl Native, key: &Key, title: &mut [u8; 256], data: &mut HomeData<'_>) -> bool {
+    let Ok(fd) = native.open(CACHE_PATH, Open::SourceReadOnly) else { return false; };
+    let mut pair = [0u8; cache::FILE_BYTES];
+    let ok = matches!(native.fstat(fd), Ok(info) if info.kind == Kind::Regular && info.size == cache::FILE_BYTES as i64)
+        && read_exact(native, fd, &mut pair);
+    if native.close(fd).is_err() || !ok { return false; }
+    let Some(percent) = cache::decode_pair(
+        &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,
+    ) else { return false; };
+    if percent >= 0 { data.set_percent(percent, false); }
+    true
+}
+
+#[inline(never)]
+fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>) -> bool {
+    enum Mode { Update(i32), Repair(i32), Create }
+    let sdk = &newt_phased_reader::semantic_metadata::SDK;
+    let _ = native.mkdir("/newt-sd/Newt/Cache");
+    let mut pair = [0u8; cache::FILE_BYTES];
+    let mode = match native.open(CACHE_PATH, Open::ReadWrite) {
+        Ok(fd) => match native.fstat(fd) {
+            Ok(info) if info.kind == Kind::Regular && info.size == cache::FILE_BYTES as i64 => {
+                // Never truncate an intact 1,024-byte pair on a transient read failure.
+                if !read_exact(native, fd, &mut pair) {
+                    let _ = native.close(fd);
+                    return false;
+                }
+                Mode::Update(fd)
+            }
+            Ok(info) if info.kind == Kind::Regular => Mode::Repair(fd),
+            _ => {
+                let _ = native.close(fd);
+                return false;
+            }
+        },
+        Err(Error::Missing) => Mode::Create,
+        Err(_) => return false,
+    };
+    let (target, next_gen) = cache::next_slot(&pair);
+    let (s0, s1) = pair.split_at_mut(cache::SLOT_BYTES);
+    let slot = if target == 0 { s0 } else { s1 };
+    if !cache::encode_slot(key, value, sdk, next_gen, slot) {
+        if let Mode::Update(fd) | Mode::Repair(fd) = mode { let _ = native.close(fd); }
+        return false;
+    }
+    match mode {
+        Mode::Update(fd) => {
+            let at = (target * cache::SLOT_BYTES) as u32;
+            let ok = native.seek(fd, at) == Ok(u64::from(at))
+                && write_all(native, fd, slot)
+                && native.sync(fd).is_ok();
+            native.close(fd).is_ok() && ok
+        }
+        Mode::Repair(fd) => {
+            let ok = native.seek(fd, 0) == Ok(0)
+                && native.truncate(fd, 0).is_ok()
+                && write_all(native, fd, &pair)
+                && native.sync(fd).is_ok();
+            native.close(fd).is_ok() && ok
+        }
+        Mode::Create => {
+            let Ok(fd) = native.open(CACHE_PATH, Open::CreateExclusiveWriteOnly) else { return false; };
+            let ok = write_all(native, fd, &pair) && native.sync(fd).is_ok();
+            native.close(fd).is_ok() && ok
+        }
+    }
+}
+
 impl Runtime {
     pub(super) fn resolve_home(&mut self, home: &mut Home<'_>) {
         self.projection.resolve(home, &self.selection, self.session.as_deref_mut());
+    }
+
+    pub(super) fn save_home_cache(&mut self, home: &mut Home<'_>) {
+        // Warm Home wakes can carry a restored page-save notice even though
+        // self.saved is the durable SD locator; save_key already binds to it.
+        if !self.progress_ready || self.recovery.is_some() { return; }
+        self.projection.save_cache(home, &self.selection, self.saved.locator,
+            self.selection.saved_progress_present());
     }
 }

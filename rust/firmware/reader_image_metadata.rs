@@ -62,7 +62,9 @@ impl Runtime {
                         scope.facts, &mut medium, &mut native);
                     ExternalProgressStore::new(&mut store, Some(&digest)).load_peer_locators(&mut peers)
                 };
-                let retry = if loaded != Load::Loaded(()) { stopped() } else {
+                let retry = if loaded != Load::Loaded(()) { stopped() }
+                else if !crate::reader_metadata::invalidate_home_cache(scope.io) { false }
+                else {
                     crate::reader_book::metadata::publish(pages, &memory.runtime.reader, &digest,
                         &saved, &peers, verified, title_deferred, has_session, true, false, &stopped)
                 };
@@ -126,6 +128,7 @@ impl Runtime {
         if !flags.title_due(quiet) { return; }
         let digest = *selection.digest();
         let lookup = TitleLookup { queue, stopped: core::cell::Cell::new(false) };
+        let mut wrote = false;
         let attempt = home.with_reader_io(|scope| {
             let mut native = scope.io.port();
             let inspected = {
@@ -149,7 +152,11 @@ impl Runtime {
             let mut pages = ReaderPages(pages);
             let published = match inspected {
                 Ok(true) => true,
-                Ok(false) | Err(MissingOrInvalid) => ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None),
+                Ok(false) | Err(MissingOrInvalid) => {
+                    wrote = true;
+                    crate::reader_metadata::invalidate_home_cache(scope.io)
+                        && ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None)
+                }
                 Err(Unreadable) => {
                     pages.0.access().release_for_admission();
                     return Some(false);
@@ -158,6 +165,7 @@ impl Runtime {
             pages.0.access().close();
             Some(published)
         }).unwrap_or(Some(false));
+        if wrote { projection.clear_save_key(); }
         if let Some(published) = attempt { flags.note_title_attempt(published); }
     }
 }

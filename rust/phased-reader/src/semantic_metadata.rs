@@ -13,7 +13,7 @@ pub type Key = [u8; 123];
 pub const HEADER_BYTES: u32 = 328;
 pub const READ_ATTEMPTS: u32 = 32 + (MAX_SPINE_ITEMS as u32 + 7) / 8;
 pub const SDK_COMMIT: &[u8; 40] = b"cd6f5b831c8fad899723b6d406586f00c575f021";
-const SDK: [u8; 20] = [
+pub const SDK: [u8; 20] = [
     0xcd, 0x6f, 0x5b, 0x83, 0x1c, 0x8f, 0xad, 0x89, 0x97, 0x23, 0xb6, 0xd4, 0x06, 0x58, 0x6f, 0x00,
     0xc5, 0x75, 0xf0, 0x21,
 ];

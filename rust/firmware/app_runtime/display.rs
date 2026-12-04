@@ -236,8 +236,13 @@ pub fn home(
     home.clock.paint(&mut home.bus, marker);
     let data = HomeData { clock: home.clock.shown(marker), ..data };
     let board = &mut home.bus.board;
-    let overlay = if quiet { overlay(runtime, board, info, &data, logical, style, cover, identity,
-        shown.valid && shown.overlay && !cleanup, cleanup, &mut panels)? } else { false };
+    // Cold wakes and scheduled clears already require a full bipolar panel clear;
+    // Direct paints 4-level Stage Home in one pass instead of Overlay's three
+    // (BwGc + pre-condition + AA nudge). Warm non-cleanup returns keep Overlay.
+    let overlay = if quiet && shown.valid && !cleanup && (!shown.grayscale || shown.overlay) {
+        overlay(runtime, board, info, &data, logical, style, cover, identity,
+            shown.overlay, &mut panels)?
+    } else { false };
     let gray = if overlay { true } else {
         direct(runtime, board, info, &data, logical, style, cover, identity, &mut panels)?
     };
@@ -259,7 +264,7 @@ pub fn home(
 
 fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo,
     data: &HomeData<'_>, logical: &mut Frame, style: &HomeStyle<'_>, cover: &mut HomeCover, identity: Option<&SdResumeRecord>,
-    rebase: bool, cleanup: bool, panels: &mut Option<&mut PanelRing>,
+    rebase: bool, panels: &mut Option<&mut PanelRing>,
 ) -> Result<bool, Error> {
     if board.gray_encoding(GrayMode::Overlay)? != GrayEncoding::OverlayMasks { return Ok(false); }
     // The frozen optional one-paint mask; failure enters the real Direct path.
@@ -271,9 +276,8 @@ fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInf
     native(board, logical, true)?;
     masks.copy_from_slice(frame(board)?);
     if rebase { drive_from_inverse(board)?; }
-    else if cleanup { board.gray_resync()?; }
     if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Overlay, true, Refresh::Half),
-        if cleanup { "home-cleanup" } else if rebase { "home-inverse-rebase" } else { "home-overlay-base" })? {
+        if rebase { "home-inverse-rebase" } else { "home-overlay-base" })? {
         return Ok(false);
     }
     runtime.paint_home(info, data, HomePlane::Lsb, Some(logical), style, cover.as_ref());

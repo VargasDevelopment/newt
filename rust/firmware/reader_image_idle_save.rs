@@ -64,7 +64,9 @@ pub(super) fn checkpoint(
             // The in-parser producer still owns Pages and declines optional
             // metadata. The detached final tail may lend the reader normally.
             if accepted && !duty.pages.producing() {
-                if let Some(reader) = duty.metadata {
+                if let Some(reader) = duty.metadata
+                    && crate::reader_metadata::invalidate_home_cache(duty.io)
+                {
                     reader_book::metadata::publish(duty.pages, reader, duty.digest, &candidate,
                         &peers, true, false, true, false, false, &|| false);
                 }

@@ -19,7 +19,6 @@ unsafe extern "C" {
     fn nb_gray_display(display: *mut c_void, off: u32) -> i32;
     fn nb_gray_binary_focus(display: *mut c_void, mask: u32, off: u32, accepted: *mut u32) -> i32;
     fn nb_gray_cleanup_frame(display: *mut c_void) -> i32;
-    fn nb_gray_resync(display: *mut c_void) -> i32;
 }
 impl Board<'_> {
     pub fn gray_encoding(&mut self, mode: GrayMode) -> Result<GrayEncoding, Error> {
@@ -59,9 +58,5 @@ impl Board<'_> {
     pub fn gray_cleanup_frame(&mut self) -> Result<(), Error> {
         // SAFETY: the SDK primary frame loan ended before this synchronous call.
         status(unsafe { nb_gray_cleanup_frame(self.display.as_ptr()) })
-    }
-    pub fn gray_resync(&mut self) -> Result<(), Error> {
-        // SAFETY: synchronous SDK flag change under the sole display owner.
-        status(unsafe { nb_gray_resync(self.display.as_ptr()) })
     }
 }
