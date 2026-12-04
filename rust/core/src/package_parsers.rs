@@ -165,7 +165,7 @@ struct Package<'a, 'b> {
     spine_count: usize,
     manifest: &'a mut [ManifestItem],
     /// Scratch resolved manifest indices during Fill/ResolveSpine, copied to u16 in allocate_spine.
-    hashes: &'a mut [u32],
+    spine_scratch: &'a mut [u32],
     manifest_used: usize,
     spine_used: usize,
     error: Status,
@@ -181,7 +181,7 @@ impl<'a, 'b> Package<'a, 'b> {
         arena: &'a mut Arena<'b>,
         dir: &'a [u8],
         manifest: &'a mut [ManifestItem],
-        hashes: &'a mut [u32],
+        spine_scratch: &'a mut [u32],
     ) -> Self {
         Self {
             mode,
@@ -197,7 +197,7 @@ impl<'a, 'b> Package<'a, 'b> {
             manifest_count: 0,
             spine_count: 0,
             manifest,
-            hashes,
+            spine_scratch,
             manifest_used: 0,
             spine_used: 0,
             error: Status::Ok,
@@ -218,9 +218,9 @@ impl<'a, 'b> Package<'a, 'b> {
         })
     }
     fn resolve_spine_ref(&mut self, id: &[u8]) {
-        if self.spine_used < self.hashes.len() {
+        if self.spine_used < self.spine_scratch.len() {
             if let Some(index) = self.resolve_id(id) {
-                self.hashes[self.spine_used] = index as u32;
+                self.spine_scratch[self.spine_used] = index as u32;
                 self.spine_used += 1;
             }
         }
@@ -444,8 +444,8 @@ pub fn parse_package_allocated<
     if manifest_count > usize::from(u16::MAX) {
         return Err(Status::MetadataTooLarge);
     }
-    let (manifest, spine_hashes) = allocate_manifest(arena, manifest_count, spine_count).map_err(metadata_capacity_error)?;
-    if manifest.len() < manifest_count || spine_hashes.len() < spine_count {
+    let (manifest, spine_scratch) = allocate_manifest(arena, manifest_count, spine_count).map_err(metadata_capacity_error)?;
+    if manifest.len() < manifest_count || spine_scratch.len() < spine_count {
         return Err(Status::MetadataTooLarge);
     }
     manifest[..manifest_count].fill(ManifestItem::default());
@@ -454,25 +454,23 @@ pub fn parse_package_allocated<
         arena,
         dir,
         &mut manifest[..manifest_count],
-        &mut spine_hashes[..spine_count],
+        &mut spine_scratch[..spine_count],
     );
     filler.cover_metas = cover_metas;
     filler.defer_spine = defer_spine;
-    let status = workflow.pass(entry, &mut filler);
-    if status != Status::Ok {
-        return Err(status);
-    }
-    if filler.error != Status::Ok {
-        return Err(filler.error);
-    }
-    if defer_spine {
-        filler.mode = Mode::ResolveSpine;
-        filler.metadata_depth = 0;
-        filler.manifest_depth = 0;
-        filler.spine_depth = 0;
+    for pass in 0..=usize::from(defer_spine) {
+        if pass == 1 {
+            filler.mode = Mode::ResolveSpine;
+            filler.metadata_depth = 0;
+            filler.manifest_depth = 0;
+            filler.spine_depth = 0;
+        }
         let status = workflow.pass(entry, &mut filler);
         if status != Status::Ok {
             return Err(status);
+        }
+        if filler.error != Status::Ok {
+            return Err(filler.error);
         }
     }
     if let Some(cover_id) = filler.cover_id {
@@ -493,7 +491,7 @@ pub fn parse_package_allocated<
     }
     for (slot, &index) in spine[..filler.spine_used]
         .iter_mut()
-        .zip(&filler.hashes[..filler.spine_used])
+        .zip(&filler.spine_scratch[..filler.spine_used])
     {
         *slot = index as u16;
     }

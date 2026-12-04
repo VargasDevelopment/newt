@@ -25,12 +25,28 @@ position.
 
 The chapter index is the 0-based index of an `itemref` among the `itemref`
 elements of the package's `spine` whose `idref` matches a manifest `item`
-(one with both `id` and `href`) by exact ID, in document order.
-`linear="no"` does not change the index. When multiple manifest items share
-an `id`, the first in document order wins. An `itemref` without an `idref`,
-or whose `idref` matches no manifest `item`, is omitted from the chapter
-table and does not advance the index of later chapters.
-(`rust/core/src/package_parsers.rs`.)
+(one with both `id` and `href`), in document order. `linear="no"` does not
+change the index. When multiple manifest items share an `id`, the first in
+document order wins. An `itemref` without an `idref`, or whose `idref`
+matches no manifest `item`, is omitted from the chapter table and does not
+advance the index of later chapters.
+
+The unindexed package parser (`rust/core/src/package_parsers.rs`) matches
+`idref` to manifest `id` by exact bytes. The indexed path
+(`rust/core/src/book_index_build.rs`) joins on the 64-bit `name_hash` of
+the ID rather than storing raw ID bytes; both paths resolve 32-bit
+`hash_path` collisions distinctly.
+
+**Migration note (32-bit ID hash collisions on the unindexed path):**
+Earlier releases resolved `package_parsers.rs` references by 32-bit
+`hash_path` alone. On the unindexed path, a book whose manifest contained
+two distinct IDs with the same 32-bit hash bound the second ID's `itemref`
+to the first manifest item, and an unresolved `itemref` whose 32-bit hash
+matched a manifest item produced an extra chapter entry. Exact-ID matching
+fixes those broken bindings and counts, so a saved reading position from an
+earlier release on such an unindexed book may point at the corrected
+chapter or an out-of-range chapter index; an out-of-range index falls back
+safely to the opening chapter with the normal unfindable-place notice.
 
 ## 3. The counted stream (model 2)
 

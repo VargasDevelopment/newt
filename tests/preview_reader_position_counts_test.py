@@ -9,7 +9,7 @@ import io
 
 from preview_reader_saved_place_test import (
     BACK, CONFIRM, DOWN, LIBRARY, NOTICE, POWER, RESUME, RIGHT, STATE, TO_CONTENTS,
-    boot, cold_boot, fnv, notice, saved_place, shown,
+    boot, cold_boot, fnv, link, notice, saved_place, shown,
 )
 from preview_reader_position_binding_test import envelope
 from preview_reader_reflow_test import SIZE_30_TO_22
@@ -258,6 +258,50 @@ def verify_chapter_mapping_book(binary, name, data):
         assert record.read_bytes() == before, f'{name}: cold restore rewrote the saved place'
 
 
+def verify_colliding_out_of_range_fallback(binary):
+    """Saved chapter index 1 from legacy 32-bit hash aliasing falls back safely when now out of range."""
+    base = _build_epub('colliding-fallback', 'Colliding Fallback', [
+        ('c0.xhtml', 'Alpha Chapter', _chapter_xhtml('Alpha Chapter', 0, 14, seed=313)),
+    ])
+    # Manifest defines only COLLIDE_A; spine lists unresolved COLLIDE_B before COLLIDE_A.
+    # Legacy 32-bit hash matching saw 2 chapters (indices 0 and 1); exact-ID sees 1 chapter.
+    book_bytes = rewrite_opf(base, lambda opf: opf
+        .replace(b'id="c0"', f'id="{COLLIDE_A}"'.encode())
+        .replace(b'<itemref idref="c0"/>',
+                 f'<itemref idref="{COLLIDE_B}"/><itemref idref="{COLLIDE_A}"/>'.encode()))
+    with tempfile.TemporaryDirectory(prefix='newt-chapter-map-fallback-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'empty']))
+        book = world / 'card/Newt/Books/Colliding Fallback.epub'
+        book.parent.mkdir(parents=True, exist_ok=True)
+        book.write_bytes(book_bytes)
+
+        # Create a durable SD record and sleep-resume link, then seed a pre-fix saved place at
+        # chapter index 1 (valid under legacy 32-bit hash aliasing, now out of range for 1 chapter).
+        cold_boot(world)
+        rust_preview.run(binary, world, (*LIBRARY, RIGHT, POWER))
+        record, = (world / STATE).glob('nb*.nrs')
+        checkpoint = saved_place(record, 1, 200)
+        link(world / RESUME, checkpoint)
+        (world / 'card/Newt/Cache/resume.pic').unlink(missing_ok=True)
+        before = record.read_bytes()
+
+        # Cold-boot wake falls back safely to chapter 0 with the normal book-level notice.
+        cold_boot(world)
+        diag_wake, frame_wake = boot(binary, world)
+        assert shown(diag_wake) == ('1', '0', '0'), diag_wake
+        assert notice(frame_wake) == NOTICE['book'], notice(frame_wake)
+        assert record.read_bytes() == before, 'out-of-range cold wake rewrote the saved place'
+
+        # Opening from Library without sleep-resume also falls back safely with the same notice.
+        (world / RESUME).unlink(missing_ok=True)
+        cold_boot(world)
+        diag_lib, frame_lib = boot(binary, world, LIBRARY)
+        assert shown(diag_lib) == ('1', '0', '0'), diag_lib
+        assert notice(frame_lib) == NOTICE['book'], notice(frame_lib)
+        assert record.read_bytes() == before, 'out-of-range library open rewrote the saved place'
+
+
 if __name__ == '__main__':
     binary = preview_binary()
     expected = json.loads(GOLDEN.read_text())
@@ -265,7 +309,8 @@ if __name__ == '__main__':
     print('PASS: model 2 chapter lengths and marker positions at 30 px and 22 px')
     for name, data in chapter_mapping_books():
         verify_chapter_mapping_book(binary, name, data)
-    print('PASS: chapter mapping open, Contents and cold restore for missing-idref, unresolved-ref and colliding-hash')
+    verify_colliding_out_of_range_fallback(binary)
+    print('PASS: chapter mapping open, Contents, cold restore and out-of-range fallback')
     if negative_controls(__file__):
         fixture, labels = synthetic()
         for edit in (

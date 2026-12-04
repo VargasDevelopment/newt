@@ -539,6 +539,74 @@ fn exact_id_resolution_distinguishes_32_bit_hash_collisions() {
 }
 
 #[test]
+fn colliding_32_bit_id_migration_from_legacy_hash_matching() {
+    use Event::*;
+    // Pin main's pre-fix 32-bit hash resolution algorithm so this intentional
+    // migration on the unindexed path is explicit and regression-tested.
+    let legacy_32_bit_resolve = |manifest: &[(&[u8], &str)], idrefs: &[&[u8]]| -> Vec<String> {
+        idrefs
+            .iter()
+            .filter_map(|idref| {
+                let target = hash_path(idref);
+                manifest
+                    .iter()
+                    .find(|(id, _)| hash_path(id) == target)
+                    .map(|(_, href)| format!("OEBPS/{href}"))
+            })
+            .collect()
+    };
+
+    // Input 1: two manifest items share a 32-bit FNV-1a hash; spine names the second.
+    // Legacy 32-bit hash resolution bound chapter 0 to a.xhtml; exact-ID binds b.xhtml.
+    let legacy_in1 = legacy_32_bit_resolve(
+        &[(COLLIDE_A, "a.xhtml"), (COLLIDE_B, "b.xhtml")],
+        &[COLLIDE_B],
+    );
+    assert_eq!(legacy_in1, ["OEBPS/a.xhtml"]);
+    let exact_in1 = [
+        Start(b"manifest", &[]),
+        Start(b"item", &[(b"id", COLLIDE_A), (b"href", b"a.xhtml")]),
+        End(b"item"),
+        Start(b"item", &[(b"id", COLLIDE_B), (b"href", b"b.xhtml")]),
+        End(b"item"),
+        End(b"manifest"),
+        Start(b"spine", &[]),
+        Start(b"itemref", &[(b"idref", COLLIDE_B)]),
+        End(b"itemref"),
+        End(b"spine"),
+    ];
+    let (status, chapters, _, _, _, _) = run_events(&exact_in1);
+    assert_eq!(status, Status::Ok);
+    assert_eq!(chapters, ["OEBPS/b.xhtml"]);
+    assert_ne!(chapters, legacy_in1);
+
+    // Input 2: manifest has only COLLIDE_A; spine has unresolved COLLIDE_B then COLLIDE_A.
+    // Legacy 32-bit hash resolution produced 2 chapters (indices 0 and 1); exact-ID omits
+    // unresolved COLLIDE_B and produces 1 chapter (index 1 is now out of range).
+    let legacy_in2 = legacy_32_bit_resolve(
+        &[(COLLIDE_A, "a.xhtml")],
+        &[COLLIDE_B, COLLIDE_A],
+    );
+    assert_eq!(legacy_in2, ["OEBPS/a.xhtml", "OEBPS/a.xhtml"]);
+    let exact_in2 = [
+        Start(b"manifest", &[]),
+        Start(b"item", &[(b"id", COLLIDE_A), (b"href", b"a.xhtml")]),
+        End(b"item"),
+        End(b"manifest"),
+        Start(b"spine", &[]),
+        Start(b"itemref", &[(b"idref", COLLIDE_B)]),
+        End(b"itemref"),
+        Start(b"itemref", &[(b"idref", COLLIDE_A)]),
+        End(b"itemref"),
+        End(b"spine"),
+    ];
+    let (status, chapters, _, _, _, _) = run_events(&exact_in2);
+    assert_eq!(status, Status::Ok);
+    assert_eq!(chapters, ["OEBPS/a.xhtml"]);
+    assert_eq!((legacy_in2.len(), chapters.len()), (2, 1));
+}
+
+#[test]
 fn deferred_spine_pass_error_and_manifest_u16_bound_do_not_publish() {
     use Event::*;
     // A parse error during deferred pass 3 must fail without allocating spine or publishing out.
