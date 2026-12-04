@@ -28,6 +28,23 @@ export const READ_BLOCK = 256;
 // packet: a stream that keeps trickling bytes can run longer. esptool-js waits 100 s.
 const READ_TIMEOUT_MS = 3000;
 
+export class X3Transport extends Transport {
+  // esptool-js 0.7.1 only releases the writer after a successful write.
+  // A rejected write must also unlock the stream so disconnect can finish.
+  override async write(data: Uint8Array): Promise<void> {
+    const stream = this.device.writable;
+    if (!stream) throw new Error('The serial port cannot write');
+    const packet = this.slipWriter(data);
+    if (this.tracing) this.trace(`Write ${packet.length} bytes: ${this.hexConvert(packet)}`);
+    const writer = stream.getWriter();
+    try {
+      await writer.write(packet);
+    } finally {
+      writer.releaseLock();
+    }
+  }
+}
+
 // What readFlash needs of an ESPLoader, so a test can stand in for the stub.
 export type FlashReader = Pick<ESPLoader, 'checkCommand' | 'ESP_READ_FLASH'> & {
   transport: Pick<Transport, 'read' | 'write'>;
@@ -59,7 +76,7 @@ export async function readFlash(loader: FlashReader, offset: number, length: num
 // `debug` (the page's ?debug) logs esptool-js's own steps, every byte of the
 // connect and the small reads, and each operation's outcome and time.
 export async function openX3(port: SerialPort, debug = false): Promise<Device> {
-  const transport = new Transport(port, debug);
+  const transport = new X3Transport(port, debug);
   // USB-Serial/JTAG ignores the baud rate. One rate means esptool-js never
   // reopens the port, which would reset the X3 again.
   const loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200, debugLogging: debug });
