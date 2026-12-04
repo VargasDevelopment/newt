@@ -293,7 +293,8 @@ v0.2.0 also went to `VargasDevelopment/newt-releases`
 ([below](#newt-releases-releases-before-launch)).
 A device reads `GET /repos/<repository>/releases/latest`, then that release's
 `newt.manifest` and `newt.bin`. `tools/release_publish.py` checks every rule
-below and publishes the release there; only the Lead runs it with `--publish`.
+below and publishes the release there. Only the owner or the engineering Lead
+explicitly designated by the owner runs it with `--publish`.
 
 
 ### Rules
@@ -494,8 +495,8 @@ change. Until that release is published, Check must refuse a return and keep
 the nightly. Review all authoritative formats (preferences, progress, resume,
 statistics, scalar settings, Wi-Fi, apps and sample state), not layout caches.
 
-**When.** Public CI's `nightly` job runs after the `gate` job passes on an
-owner push to `main`, and by hand (Actions, "Public CI", Run workflow on
+**When.** Public CI's `nightly` job runs after the `gate` job passes on a
+push to `main`, and by hand (Actions, "Public CI", Run workflow on
 `main`). A push builds a nightly only when something the image is built from
 changed since the last published nightly: a change only to `.github/`,
 `docs/` (but for the `docs/toolchain-*` locks, which choose the firmware
@@ -590,12 +591,14 @@ run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
 
 ## Releases in the public repository
 
-- **Who.** The owner or the explicitly designated engineering Lead prepares
-  each release as a pull request (What's new and the version bump), verifies
-  the required gates and acceptance, and merges it. CI tags the release merge.
-  The owner or designated Lead builds from the tag, makes the bench install
-  check and publishes. Complete any acceptance steps reserved for the owner.
-  CI publishes nightly test builds ([Nightly test builds](#nightly-test-builds)).
+- **Who.** Prepare each release as a pull request (What's new and the version
+  bump). Only the owner or the explicitly designated engineering Lead may
+  merge it once the required reviews, gates and merge acceptance pass. CI tags
+  the release merge. Only the owner or designated Lead publishes after building
+  from that tag, passing the bench install check and meeting all publication
+  requirements. The owner performs any physical acceptance reserved for them
+  before the merge or publication it gates. CI publishes only nightly test
+  builds ([Nightly test builds](#nightly-test-builds)).
 - **Outside contributions.** A pull request from anyone, forks included, runs
   public CI ([CI.md](CI.md), "Public CI") with a read-only token and no
   secret: the same gate as the owner's own work, at the local tier (every

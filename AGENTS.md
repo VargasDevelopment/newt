@@ -173,11 +173,12 @@ entry in that test.
   evidence (above). Write `Closes #N` for the issue it fixes.
 - Comments explain why, briefly. Keep them true when the code changes.
 - Changes to release tooling or workflow permissions require specific owner
-  approval. The owner or designated Lead handles tags and version changes
-  through the documented release process.
-- The owner or the engineering Lead explicitly designated by the owner may
-  merge reviewed work and publish releases after the required gates and
-  acceptance checks pass. Implementation agents and other contributors submit
-  changes for review. Product and strategic decisions, architecture commitments
-  outside approved scope, safety exceptions and owner-performed acceptance
-  checks remain with the owner.
+  approval. Prepare release version changes only within the documented release
+  process and approved scope.
+- Only the owner or the engineering Lead explicitly designated by the owner
+  may merge approved work and publish a release. Each action requires its
+  documented reviews, gates and acceptance to pass first. Implementation
+  agents and other contributors submit changes for review. Product and
+  strategic decisions, architecture commitments outside approved scope,
+  safety exceptions and physical acceptance reserved for the owner stay
+  with the owner.

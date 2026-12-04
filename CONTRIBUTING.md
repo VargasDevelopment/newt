@@ -172,9 +172,10 @@ architectural direction, even when technically correct.
 
 Please don't interpret that as a judgment of the quality of your work.
 
-The project owner sets architecture and roadmap priorities. The owner or the
-engineering Lead explicitly designated by the owner may merge reviewed changes
-and publish releases that satisfy the repository's gates and acceptance checks.
+The project owner retains final authority over architecture, roadmap priorities,
+merges and releases. Only the owner or the engineering Lead explicitly designated
+by the owner may merge approved changes or publish releases that satisfy the
+repository's reviews, gates and acceptance checks.
 
 As Newt matures, the contribution process may evolve to support broader
 community participation.
