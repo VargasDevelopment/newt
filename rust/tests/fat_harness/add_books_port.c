@@ -171,6 +171,7 @@ uint32_t add_operation_count(void) {
 
 bool production_card_ready(void);
 bool production_integrity_fault(void);
+bool production_recover_transfers(void);
 
 bool production_fault_close_checks(void) {
     SeedBundle seed;
@@ -249,6 +250,9 @@ bool production_read_and_budget_checks(void) {
     good = good && add_books_transfer("Budget.epub", payload, sizeof(payload), stems,
                                       1, UINT32_MAX, &latched) == 5 && !latched;
     good = good && disk.sector_writes_attempted == before;
+    newt_add_watch_disk(true);
+    good = good && production_recover_transfers();
+    newt_add_watch_disk(false);
     f_mount(NULL, "0:", 0);
     fh_ctx_free(&ctx);
     sector_disk_free(&disk);

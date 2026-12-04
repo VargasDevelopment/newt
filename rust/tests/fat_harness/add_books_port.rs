@@ -79,3 +79,36 @@ extern "C" fn production_integrity_fault() -> bool {
         && visit.preflight(&mut card, b"Next.epub", 512, 0) == Some(Outcome::NotConfirmed)
         && unsafe { add_operation_count() } == before
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn production_recover_transfers() -> bool {
+    let mut visit = Visit::default();
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let size = 3072;
+    for _ in 0..3 {
+        let mut reads = 0;
+        let interrupted = visit.add(&mut card, b"Recovery.epub", size, 0, &mut [0; 1536],
+            || 0, |buffer| {
+                reads += 1;
+                if reads > 1 { return None; }
+                buffer.fill(7);
+                Some(buffer.len())
+            }, |_| true);
+        if interrupted != Outcome::Interrupted || check_card(&mut card).ok() != Some(0) {
+            return false;
+        }
+    }
+    let rejected = visit.add(&mut card, b"Recovery.epub", size, 0, &mut [0; 1536], || 0,
+        |buffer| {
+            buffer.fill(7);
+            Some(buffer.len())
+        }, |_| false);
+    if rejected != Outcome::Interrupted || check_card(&mut card).ok() != Some(0) {
+        return false;
+    }
+    visit.add(&mut card, b"Recovery.epub", size, 0, &mut [0; 1536], || 0,
+        |buffer| {
+            buffer.fill(7);
+            Some(buffer.len())
+        }, |_| true) == Outcome::Added
+}
