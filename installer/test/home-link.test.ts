@@ -14,14 +14,22 @@ const page = vi.hoisted(() => {
       for (const observer of observers) observer(screen);
     },
     subscribe: (observer: (screen: Screen) => void) => observers.push(observer),
+    // The page's port opener; setup starts only on a port the install opened.
+    open: undefined as ((port: SerialPort) => Promise<unknown>) | undefined,
   };
 });
 
 vi.mock('../src/session.ts', () => ({
   Session: class {
+    constructor(deps: { open: (port: SerialPort) => Promise<unknown> }) { page.open = deps.open; }
     get screen() { return page.screen; }
     subscribe = page.subscribe;
   },
+}));
+
+vi.mock('../src/esp.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/esp.ts')>(),
+  openX3: async () => ({}),
 }));
 
 vi.mock('../src/setup.ts', async (importOriginal) => ({
@@ -85,6 +93,7 @@ it('links home in the same tab and guards leaving only during install or setup w
   page.show({ kind: 'done', survey, restarted: false });
   expect(confirmsLeaving()).toBe(false);
 
+  await page.open?.({} as SerialPort);
   page.show({ kind: 'done', survey, restarted: true });
   expect(confirmsLeaving()).toBe(true); // waiting for Allow
   page.setup = { kind: 'saving', results: {} };
