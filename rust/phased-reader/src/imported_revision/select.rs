@@ -92,15 +92,4 @@ impl<'a> ImportedRevision<'a> {
         let live = self.finish_deferred_path_checks();
         selected.filter(|_| live)
     }
-
-    /// Re-enter the same selection policy using the retained genuine source;
-    /// a reset receipt is never presented as an imported revision.
-    pub fn select_held_source(
-        &mut self,
-        scratch: &mut [u8],
-        allowed: &dyn Fn() -> bool,
-    ) -> Option<(bool, Digest)> {
-        let source = self.core.source.take()?;
-        self.select_source(source, scratch, allowed)
-    }
 }

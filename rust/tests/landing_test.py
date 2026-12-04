@@ -354,7 +354,7 @@ class LandingTest(unittest.TestCase):
                     archive.parent.mkdir(parents=True)
                     archive.write_bytes(b'archive')
                     features = ['default', 'rust-app', *landing.FEATURES.split(',')]
-                    if fail == 'fixture': features.append('checkpoint-fixture')
+                    if fail == 'fixture': features.append('page-turn-trace')
                     return json.dumps({'reason': 'compiler-artifact',
                         'target': {'name': 'newt_app_image'}, 'filenames': [str(archive)],
                         'features': features}) + '\n'
@@ -385,7 +385,8 @@ class LandingTest(unittest.TestCase):
                 self.assertEqual(evidence['archive']['features'], landing.FEATURES)
                 self.assertTrue(evidence['archive']['default_features'])
                 self.assertFalse(evidence['archive']['fixture_only_feature'])
-                self.assertNotIn('checkpoint-fixture', evidence['archive']['enabled_features'])
+                self.assertEqual(set(evidence['archive']['enabled_features']),
+                                 {'default', 'rust-app', *landing.FEATURES.split(',')})
                 # This test is its own gate phase (#337); landing must not repeat it.
                 self.assertFalse(any('landing_test.py' in arg for command, _, _ in calls for arg in command))
                 self.assertIn('--workspace', calls[0][0])

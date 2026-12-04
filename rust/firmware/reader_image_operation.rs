@@ -2,8 +2,8 @@
 //! Short physical reader operations over the one selected source/session.
 use super::*;
 use crate::{app_image::{Application, Events, Home}, home_startup::CardPort,
-    reader_book::{self, BookExit, BookFailure, BookOpen, BookRequest, BookStep,
-        ProducerCallbacks, metadata::ExitCapture},
+    reader_book::{self, BookExit, BookFailure, BookRequest, BookStep,
+        ProducerCallbacks},
     reader_duty::ReaderDuty, reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
 use core::cell::Cell;
 use newt_core::{admission::WorkEvent, app::Screen, frame::Frame, reader_work_profile::ReaderWorkProfile,
@@ -75,18 +75,6 @@ impl Runtime {
         let filename = newt_core::library_name::name_bytes(&name)
             .and_then(|name| core::str::from_utf8(name).ok()).ok_or(BookFailure::Source)?;
         if !newt_core::library_catalog::listable(&name) { return Err(BookFailure::Source); }
-        // Short operations use the selected descriptor. Only the whole-book
-        // fixture opens a path; keep its backing out of the product frame.
-        #[cfg(feature = "checkpoint-fixture")]
-        let mut path = [0; b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES];
-        #[cfg(feature = "checkpoint-fixture")]
-        let path = {
-            if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"), Some(&name), Some(&mut path)) {
-                return Err(BookFailure::Source);
-            }
-            core::ffi::CStr::from_bytes_until_nul(&path).ok()
-                .and_then(|path| path.to_str().ok()).ok_or(BookFailure::Source)?
-        };
         let renew = initialize || matches!(step, Some(BookStep::Action(_)));
         let saved = self.recovery.as_ref().map_or(self.saved, |pending| *pending.progress());
         let policy = self.restore_policy_image();
@@ -118,7 +106,7 @@ impl Runtime {
             Some(reader_book::sleep::Scene { state: &app, home: &sleep_home, style: &sleep_style, extras })
         } else { None };
         let Self { memory, reader_ui, source, session: context, checkpoint, statistics, recovery,
-            cadence, exit_metadata, selection, idle, saves, index_trim_owed, settings: current_settings, .. } = self;
+            cadence, selection, idle, saves, index_trim_owed, settings: current_settings, .. } = self;
         let (Some(memory), Some(source)) = (memory.external_mut(), source.as_mut()) else {
                 return Err(BookFailure::Open(Status::OutOfMemory));
             };
@@ -187,8 +175,7 @@ impl Runtime {
             let mut receipt_native = scope.card.port(scope.io);
             let mut pages_native = scope.card.port(scope.io);
             let request = BookRequest {
-                #[cfg(feature = "checkpoint-fixture")]
-                path, filename, open: BookOpen::Receipt(digest),
+                filename, digest,
                 identity: book_identity, saved, policy, info: &info, cancel: &idle_cancel,
                 session_checkpoint: opening.as_ref().is_some_and(|opening| opening.session_checkpoint),
                 now: millis, sleep: scene.as_ref(), zone: scope.clock.zone() };
@@ -223,7 +210,7 @@ impl Runtime {
                         let allowed = || !cancel.cancelled();
                         let mut strict = strict.with_reopen_authorizer(&mut authorize, &allowed);
                         super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                            accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: None, settings: current_settings }
+                            accepted: &mut accepted, metadata: None, flags: None, settings: current_settings }
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut strict, &request, &callbacks, &mut pause,
@@ -268,7 +255,7 @@ impl Runtime {
                         // provisional import pending; only the prepared route can finish it (#171).
                         // Hint-admitted opens are not prepared and stay Selected.
                         super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                            accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: None, settings: current_settings }
+                            accepted: &mut accepted, metadata: None, flags: None, settings: current_settings }
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut pending, &request, &callbacks, &mut pause,
@@ -280,7 +267,7 @@ impl Runtime {
                         if !verification.producer_ready() { verification.reset_producer_visit(); }
                         verification.with_producer_visit(|ledger, view|
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
-                                accepted: &mut accepted, metadata: Some(ExitCapture::Now(exit_metadata)), flags: Some(selection.flags_mut()), settings: current_settings }
+                                accepted: &mut accepted, metadata: None, flags: Some(selection.flags_mut()), settings: current_settings }
                                 .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, revision, &request, &callbacks, &mut pause,

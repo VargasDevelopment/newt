@@ -17,8 +17,6 @@ pub type SourceAuthorizer<'op> = dyn FnMut(
 /// A matching receipt digest alone is not full-source verification.
 pub trait SourceOperations: PhysicalSource {
     fn digest(&self) -> Digest;
-    fn prepare_reopen(&mut self, expected: Digest, scratch: &mut [u8],
-        allowed: &dyn Fn() -> bool) -> Option<bool>;
     fn source_verified(&self) -> bool;
     /// The full check is still running and has not failed (#238). Only
     /// read-only views may use this; it never authorizes a write or an open.
@@ -29,10 +27,6 @@ pub trait SourceOperations: PhysicalSource {
 
 impl SourceOperations for ReaderSource<'_> {
     fn digest(&self) -> Digest { ReaderSource::digest(self) }
-    fn prepare_reopen(&mut self, expected: Digest, scratch: &mut [u8],
-        allowed: &dyn Fn() -> bool) -> Option<bool> {
-        ReaderSource::prepare_reopen(self, expected, scratch, allowed)
-    }
     fn source_verified(&self) -> bool { true }
     fn with_producer_source<R>(&mut self,
         work: impl FnOnce(Option<&mut ReaderSource<'_>>) -> R) -> R {
@@ -121,18 +115,6 @@ impl StrictOperations<'_> {
 }
 impl SourceOperations for StrictOperations<'_> {
     fn digest(&self) -> Digest { *self.source.digest }
-    fn prepare_reopen(&mut self, expected: Digest, scratch: &mut [u8],
-        allowed: &dyn Fn() -> bool) -> Option<bool> {
-        self.source.verified = false;
-        self.source.open_authorized = false;
-        if expected != *self.source.digest
-            || !(self.authorize)(self.source.source, &expected, scratch, allowed) {
-            return None;
-        }
-        self.source.verified = true;
-        self.source.open_authorized = true;
-        Some(false)
-    }
     fn source_verified(&self) -> bool { self.source.verified }
     fn with_producer_source<R>(&mut self,
         work: impl FnOnce(Option<&mut ReaderSource<'_>>) -> R) -> R { work(None) }
@@ -194,13 +176,6 @@ impl PendingReaderSource<'_, '_> {
 }
 impl SourceOperations for PendingReaderSource<'_, '_> {
     fn digest(&self) -> Digest { self.source.digest() }
-    fn prepare_reopen(&mut self, expected: Digest, scratch: &mut [u8],
-        allowed: &dyn Fn() -> bool) -> Option<bool> {
-        if !self.finish_verification(scratch, allowed) { return None; }
-        let selected = self.source.prepare_reopen(expected, scratch, allowed);
-        if selected.is_none() { self.verified = false; }
-        selected
-    }
     fn source_verified(&self) -> bool { self.verified }
     fn source_verification_pending(&self) -> bool { !self.verified && self.pending }
     fn with_producer_source<R>(&mut self,

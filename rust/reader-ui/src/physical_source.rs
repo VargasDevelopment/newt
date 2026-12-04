@@ -77,23 +77,6 @@ impl<'a> ReaderSource<'a> {
             ReaderSourceMode::Closed => [0; 32],
         }
     }
-    /// A settings/recovery open repeats the original complete-source
-    /// selection before it can leave Closed or replace receipt authority.
-    pub fn prepare_reopen(
-        &mut self,
-        expected: Digest,
-        scratch: &mut [u8],
-        allowed: &dyn Fn() -> bool,
-    ) -> Option<bool> {
-        let (imported, digest) = self.revision.select_held_source(scratch, allowed)?;
-        if digest != expected {
-            self.reset();
-            return None;
-        }
-        self.digest = expected;
-        self.mode = ReaderSourceMode::Revision;
-        Some(imported)
-    }
     /// Reopen an already-verified receipt after a cancelled deferred-path check
     /// closed the receipt handle. Fails closed unless the stored receipt still
     /// matches `expected` and passes validation.

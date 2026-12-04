@@ -102,9 +102,8 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
         let book = u64::from_le_bytes(digest[..8].try_into().unwrap());
         let info = DeviceInfo::default(); let saved = Progress { book, ..Progress::default() };
         let request = BookRequest {
-            #[cfg(feature = "checkpoint-fixture")]
-            path: "/newt-sd/Books/generated.epub", filename: "generated.epub",
-            open: reader_book::BookOpen::Receipt(digest), identity: book, saved, policy: RestorePolicy::ExactPage,
+            filename: "generated.epub",
+            digest, identity: book, saved, policy: RestorePolicy::ExactPage,
             session_checkpoint: false, info: &info, cancel: &Never, now,
             sleep: None, zone: newt_core::time_zone::TimeZone::Utc };
         let mut prefs = home_startup::preferences::ReaderPreferences::default();
@@ -136,7 +135,7 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
             let exit = reader_book::run::drive(io, &mut card, &request, &mut reader, &mut owner, ui,
                 &mut source, &mut resources, &mut prefs, &mut mounted, &hash, &mut statistics,
                 &mut accepted, &mut recovery, book, saved, digest, &callbacks, None, if initialize { Some(&indexed) } else { None },
-                paint_first, reader_book::run::Route::Short, false, None, None, false, None, &mut false,
+                paint_first, false, None, false, None, &mut false,
                 |turn, _, _| {
                     if let Some(composed) = turn.composed { assert!(composed.is_ok()); compositions += 1; }
                     step.take()

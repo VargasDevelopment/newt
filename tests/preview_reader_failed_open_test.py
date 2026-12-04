@@ -360,22 +360,27 @@ def wake_open_index_failed(binary: Path):
         )
 
 
+def seed_pending_recovery(binary, d):
+    durable = seed_generated(binary, d)
+    # Turn one more page and sleep with durable progress write refused -> RTC holds pending place.
+    run(binary, d, (BACK, RIGHT, POWER),
+        conf={'store.refuse': 'card-write:/newt-sd/Newt/State/nb'})
+    pending_rtc = (d / 'retained.bin').read_bytes()
+    pending_char = str(struct.unpack_from('<I', pending_rtc, 24)[0])
+    assert int(pending_char) > int(durable[2]), (pending_char, durable)
+    assert struct.unpack_from('<I', pending_rtc, 56)[0] == 0, 'expected unconfirmed checkpoint_saved=0'
+    shutil.rmtree(d / 'seed-card')
+    shutil.copytree(d / 'card', d / 'seed-card')
+    want = (durable[0], durable[1], pending_char)
+    return pending_rtc, want
+
+
 def recovery_open_index_failed_keeps_pending_position(binary: Path):
     """A failed recovery open (unconfirmed checkpoint in RTC) still lets Back go
     Home and Power sleep while preserving the pending unsaved reading position."""
     with tempfile.TemporaryDirectory(prefix='newt-fail-recovery-') as td:
         d = Path(td)
-        durable = seed_generated(binary, d)
-        # Turn one more page and sleep with durable progress write refused -> RTC holds pending place.
-        run(binary, d, (BACK, RIGHT, POWER),
-            conf={'store.refuse': 'card-write:/newt-sd/Newt/State/nb'})
-        pending_rtc = (d / 'retained.bin').read_bytes()
-        pending_char = str(struct.unpack_from('<I', pending_rtc, 24)[0])
-        assert int(pending_char) > int(durable[2]), (pending_char, durable)
-        assert struct.unpack_from('<I', pending_rtc, 56)[0] == 0, 'expected unconfirmed checkpoint_saved=0'
-        shutil.rmtree(d / 'seed-card')
-        shutil.copytree(d / 'card', d / 'seed-card')
-        want = (durable[0], durable[1], pending_char)
+        pending_rtc, want = seed_pending_recovery(binary, d)
 
         fault = {'store.refuse': 'card-write:/newt-sd/Newt/Cache/Index/'}
 
@@ -411,6 +416,31 @@ def recovery_open_index_failed_keeps_pending_position(binary: Path):
         if err or place != want:
             return f'recovery-open: wake after Power restored {err or place}, want pending {want}'
     return None
+
+
+def settings_save_requires_recovery(binary):
+    """A failed reopen of the pending page must stop Save before it writes NVS."""
+    with tempfile.TemporaryDirectory(prefix='newt-fail-recovery-settings-') as td:
+        d = Path(td)
+        _, want = seed_pending_recovery(binary, d)
+        delete_index(d)
+        def preferences():
+            return {path: path.read_bytes() for namespace in ('newt_prefs', 'newt_font')
+                    for path in (d / 'nvs' / namespace).glob('*')}
+
+        before = preferences()
+        # A closed book's menu starts on Reading settings. Change orientation and font.
+        keys = (CONFIRM, CONFIRM, CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, RIGHT, RIGHT, CONFIRM)
+        log = run(binary, d, (*keys, POWER), boot='deep-sleep', from_seed=False, drop_rtc=False,
+                  conf={'store.refuse': 'card-write:/newt-sd/Newt/Cache/Index/'})
+        if preferences() != before:
+            return 'Settings Save wrote NVS before recovery succeeded'
+        assert len(INDEX_RESULT.findall(log)) >= 2, log
+
+        assert exit_of(d) == 'sleep'
+        place, err = reopen_place(binary, d, boot='deep-sleep', keys=())
+        if err or place != want:
+            return f'Settings Save changed the pending page: {err or place}, wanted {want}'
 
 
 def sample_admission_refused_closes_existing_owner(binary: Path):
@@ -485,6 +515,7 @@ CASES = (
     prepare_source_missing,
     wake_open_index_failed,
     recovery_open_index_failed_keeps_pending_position,
+    settings_save_requires_recovery,
     sample_admission_refused_closes_existing_owner,
 )
 
@@ -513,6 +544,14 @@ def main():
         if not problem:
             raise SystemExit('FAIL control drop-sample-release -> sample_admission_refused_closes_existing_owner did not notice')
         print(f'PASS control drop-sample-release -> sample_admission_refused_closes_existing_owner: {problem}')
+        skip_recovery = rust_preview.control([(
+            'reader_image_preferences.rs',
+            'if self.recovery.is_some() || !self.opened() {',
+            'if false && (self.recovery.is_some() || !self.opened()) {',
+        )], optimize=False)
+        problem = settings_save_requires_recovery(skip_recovery)
+        assert problem == 'Settings Save wrote NVS before recovery succeeded', problem
+        print(f'PASS control skip-recovery: {problem}')
     print('PASS preview_reader_failed_open_test')
 
 
