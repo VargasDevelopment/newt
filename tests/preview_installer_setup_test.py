@@ -456,6 +456,24 @@ def keep_saved_orientation_when_omitted(binary, directory):
     packed = u32((retry_state / 'retained.bin').read_bytes(), 32)
     CHECK.assertEqual(packed & 0x11, 1, 'history retry on Home paint must sync Landscape right to reader')
     CHECK.assertEqual((packed >> 16) & 0xff, 34)
+    # Same one-shot Newt/State stat failure with a saved book and an unconfirmed exit checkpoint
+    # (arms PendingRecovery before Home paint retries Landscape right): reopening and changing only
+    # text size must keep Landscape right across cold boot.
+    pending_state = copy_world(directory, directory.with_name(directory.name + '-pending-state'))
+    boot(binary, pending_state, SAVE_PLACE)
+    for path in (pending_state / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    boot(binary, pending_state, (RIGHT, BACK, BACK, *size_save, POWER),
+         conf={'store.refuse': 'card-stat:/newt-sd/Newt/State$', 'store.refuse.once': '1',
+               'store.drop': 'card-sync:/newt-sd/Newt/State/nb'})
+    packed = u32((pending_state / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'PendingRecovery must adopt retried Landscape right orientation')
+    CHECK.assertEqual((packed >> 16) & 0xff, 34)
+    pending_cold = copy_world(pending_state, pending_state.with_name(pending_state.name + '-cold'))
+    boot(binary, pending_cold, (POWER,))
+    packed_cold = u32((pending_cold / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed_cold & 0x11, 1, 'cold boot after PendingRecovery save must stay Landscape right')
+    CHECK.assertEqual((packed_cold >> 16) & 0xff, 34)
 
 
 def cold_assert(binary, world, expected, directory):
