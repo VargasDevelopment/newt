@@ -351,16 +351,14 @@ def v081_upgrade(binary, directory):
     assert b'Synthetic Short Chapters (S)' in records[title]
     assert loaded([records[path] for path in settings]) == (0, 0, 5, 0)
     preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.trace': '/newt-sd/Newt',
-                                           'card.trace.reads': '1'})
-    frames, log = rust_preview.run(binary, directory, (WAIT_MINUTE,), boot_kind='power-on')
+                                           'card.trace.reads': '1', 'script.final-settle-ms': 8000})
+    settled, log = rust_preview.run(binary, directory, (WAIT_MINUTE,), boot_kind='power-on')
     problem = mismatch((LAID_OUT, *CHAPTERS_1_AND_2), log)
     assert problem is None, f'v0.8.1 Pages did not rebuild: {problem}'
     diag = dict(re.findall(r'(\w+)=(\d+)', log.split(' DIAG ')[-1].splitlines()[0]))
     assert (diag['restored'], diag['reader_open'], diag['actual_spine']) == ('1', '1', '0')
     if int(diag['actual_character']) != V081_CHARACTER:
         return f"rebuild lost reading position: character {diag['actual_character']}"
-    approximate = frames[-1]
-    approximate_pbm = (directory / 'frame.pbm').read_bytes()
     trace = (directory / 'card-trace.txt').read_text()
     assert any(row.startswith('read ') and row.endswith(receipt.name) for row in trace.splitlines())
     rebuilt = {path: path.read_bytes() for path in pages.glob('*.fibp')}
@@ -369,11 +367,12 @@ def v081_upgrade(binary, directory):
 
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
-    shown, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+    preview_driver.write_conf(directory, {'script.final-settle-ms': 500})
+    _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
     assert events(log) == [HIT], 'second cold boot rebuilt Pages again'
-    assert shown[-1] == approximate, 'cached boot landed on another page'
+    approximate_pbm = (directory / 'frame.pbm').read_bytes()
     # The prior reviewed frame still pins the exact page. The legacy
-    # encoding adds the notice in the existing band.
+    # encoding adds a notice near the bottom of the page.
     raw, at = durable_slot(progress, b'NWTR')
     struct.pack_into('<I', raw, at + 72, 2)
     write_slot(progress, raw, at)
@@ -381,6 +380,7 @@ def v081_upgrade(binary, directory):
     (directory / 'retained.bin').unlink(missing_ok=True)
     exact, _ = rust_preview.run(binary, directory, (), boot_kind='power-on')
     assert hashlib.sha256(exact[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
+    assert settled[-1] == exact[-1], 'expiry changed the page after rebuilding Pages'
     exact_pbm = (directory / 'frame.pbm').read_bytes()
     magic, dimensions, _ = approximate_pbm.split(b'\n', 2)
     width, height = map(int, dimensions.split())

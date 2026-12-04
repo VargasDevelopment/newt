@@ -64,6 +64,22 @@ def zero(binary, base):
         assert record.read_bytes() == before
 
 
+def notice_lifetime(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-notice-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT)
+        envelope(record, place, 2)
+        _, exact = open_from_library(base, world)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        _, showing = open_from_library(binary, world, settle_ms=2500)
+        assert notice(showing) == APPROXIMATE, 'notice dismissed early'
+        diag, dismissed = open_from_library(binary, world, settle_ms=4000)
+        assert shown(diag) == ('1', '0', str(place)), diag
+        assert dismissed == exact, 'expiry did not restore the unobstructed page'
+        assert record.read_bytes() == before, 'expiry wrote a saved place'
+
+
 BOUNDS = 'phased-reader/src/legacy_position.rs'
 REFUSALS = {
     'depth': (TEXT + '<div>' * 15 + '<span style="display:none">hidden</span>' + '</div>' * 15,
@@ -119,15 +135,18 @@ if __name__ == '__main__':
     for chapter_end in (False, True):
         page_edge(binary, binary, chapter_end=chapter_end)
     zero(binary, binary)
+    notice_lifetime(binary, binary)
     print('PASS: legacy page proofs, bounds, fallback and notices', flush=True)
 
     if negative_controls(__file__):
         def approximate(binary, base):
             compare_open(binary, base, INLINE + TEXT, 0, APPROXIMATE, cache=True)
 
-        control(binary, approximate, dependencies=[('reader-ui/src/physical_owner.rs',
+        control(binary, approximate, dependencies=[('reader-ui/src/notice.rs',
             'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,',
             'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::None,')])
+        control(binary, notice_lifetime, dependencies=[('reader-ui/src/notice.rs',
+            'const DISMISS_MS: u32 = 3_000;', 'const DISMISS_MS: u32 = 5_000;')])
         control(binary, zero, dependencies=[(OWNER,
             'model == COUNTING_MODEL || model == 0 && character == 0', 'model == COUNTING_MODEL')])
         for case, (_, _, old, new) in REFUSALS.items():

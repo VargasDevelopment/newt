@@ -53,6 +53,7 @@ where
             {
                 owner.saved_place_fallback = Some(newt_reader_ui::SavedPlaceFallback::Exact);
             }
+            ui.note_saved_place_open(owner.saved_place_fallback);
         }
         // The selected identity outlives revocable receipt authority.
         let opened_digest = digest;

@@ -200,7 +200,8 @@ entire chapter to bound the position. This includes hidden, decorative and
 unplaced pictures. The resulting range must fit strictly before the next
 page start or chapter end.
 
-A successful approximate open shows “Opened near your saved place.”
+A successful approximate open shows “Opened near your saved place.” The notice
+dismisses after three seconds or when the reader presses a button on the page.
 When the check fails, or the model is unsupported, Newt opens at the start
 of the chapter with a notice. If that chapter cannot display a page, the
 usual chapter or book fallback applies. Opening a saved place leaves the

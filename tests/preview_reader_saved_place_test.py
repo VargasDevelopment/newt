@@ -20,10 +20,10 @@ from preview_reader_wake_progress_test import reseal_sleep
 LIBRARY = (CONFIRM, CONFIRM)
 STATE = Path('card/Newt/State')
 RESUME = STATE / 'newt-resume.nrs'
-# Portrait notice band, cropped to the existing reader text margins.
+# Portrait notice card, cropped to the reader text margins.
 NOTICE = {
-    'chapter': 'bbc1e3a49c9371d938adb11f5e9d292419a033ef3d3e9a26987159d60d6bb599',
-    'book': 'dff09d2651d99657cd02c118e9d5a30a6b1b95023bf4ccac15a2a78a903ed408',
+    'chapter': 'bf327f0337edffc50ec93abf6b5d1d99d12c74489bce3e171446f5bbce53050c',
+    'book': 'e04166a79bb5c87d940aa061dee237d797869cb32d217ad3c21cf1ae35ad4676',
 }
 
 NO_FALLBACK = (
@@ -60,7 +60,7 @@ def notice(frame):
     assert frame.startswith(header)
     pixels = frame[len(header):]
     return hashlib.sha256(b''.join(pixels[y * 66 + 2:y * 66 + 64]
-                                   for y in range(680, 744))).hexdigest()
+                                   for y in range(696, 740))).hexdigest()
 
 
 def fnv(data):
@@ -115,7 +115,9 @@ def seed(binary, world, title):
     return record
 
 
-def boot(binary, world, keys=(), kind='power-on'):
+def boot(binary, world, keys=(), kind='power-on', *, settle_ms=500):
+    # Inspect the first settled page before timed notices dismiss by default.
+    preview_driver.write_conf(world, {'script.final-settle-ms': settle_ms})
     _, log = rust_preview.run(binary, world, keys, kind)
     return diag_fields(log), (world / 'frame.pbm').read_bytes()
 
@@ -152,9 +154,10 @@ def exercise(binary, base, scratch, case, route):
     fallback(diag, frame, expected, kind)
     cold_boot(world)
     boundary = (LEFT,) if kind == 'book' else ()
-    diag, frame = boot(binary, world, (*keys, *boundary, WAIT_MINUTE))
+    diag, frame = boot(binary, world, (*keys, *boundary, WAIT_MINUTE), settle_ms=4000)
     assert record.read_bytes() == before, 'idling rewrote the kept place'
-    fallback(diag, frame, expected, kind)
+    assert shown(diag) == ('1', str(expected), '0'), diag
+    assert notice(frame) != NOTICE[kind], 'notice stayed after idling'
 
     # Back publishes Home, and Library can open the same kept place again.
     # Sleep publishes an anchor to the unchanged checkpoint. Wake uses RTC in
@@ -167,7 +170,7 @@ def exercise(binary, base, scratch, case, route):
     assert record.read_bytes() == before, 'sleep rewrote the kept place'
     intent, at = durable_slot(world / RESUME, b'NWBR')
     assert u32(intent, at + 40) == checkpoint and u32(intent, at + 44) & 8, 'sleep lost its kept anchor'
-    diag, frame = boot(binary, world, (WAIT_MINUTE,), 'deep-sleep')
+    diag, frame = boot(binary, world, kind='deep-sleep')
     fallback(diag, frame, expected, kind)
     assert record.read_bytes() == before, 'wake rewrote the kept place'
     cold_boot(world)
@@ -201,7 +204,7 @@ def reflow_and_contents(binary):
         (world / RESUME).unlink()
         before = record.read_bytes()
         cold_boot(world)
-        diag, frame = boot(binary, world, (*LIBRARY, *SIZE_30_TO_22, WAIT_MINUTE))
+        diag, frame = boot(binary, world, (*LIBRARY, *SIZE_30_TO_22))
         fallback(diag, frame, 1, 'chapter')
         assert record.read_bytes() == before, 'reflow rewrote the kept place'
         cold_boot(world)
@@ -472,9 +475,9 @@ if __name__ == '__main__':
             (newer_peer, (), 'cold boot ignored the linked checkpoint', [('reader_image_boot.rs',
                 'if durable {\n                            self.checkpoint.remember_loaded',
                 'if durable && !target.anchor {\n                            self.checkpoint.remember_loaded')], ()),
-            (notice_priority, (), 'fallback hid the settings save error', (), [('reader-ui/src/physical_owner.rs',
-                'if painted.ready && ui.notice == ReaderUiNotice::None {',
-                'if painted.ready {')]),
+            (notice_priority, (), 'fallback hid the settings save error', (), [('reader-ui/src/overlay.rs',
+                '(true, ReaderUiNotice::SaveFailed, _) =>',
+                '(true, ReaderUiNotice::SavedPlaceChapter, _) =>')]),
         )
         for case, args, failure, edits, dependencies in extra:
             control = rust_preview.control(edits, optimize=False, dependencies=dependencies)

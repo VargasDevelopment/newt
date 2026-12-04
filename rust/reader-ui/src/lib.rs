@@ -17,6 +17,8 @@ pub use source_state::ReaderSourceState;
 pub use physical_source::{PendingReaderSource, PhysicalSource, PhysicalSourceRef, ReaderSource,
     SourceAuthorizer, SourceOperations, StrictOperations, StrictSource};
 mod lifecycle;
+mod notice;
+pub use notice::{PageNoticeAction, PageNoticePaint};
 mod overlay;
 mod owner;
 pub use external_owner::*;

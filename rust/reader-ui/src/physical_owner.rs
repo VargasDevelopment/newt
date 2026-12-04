@@ -585,20 +585,11 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         painted: PhysicalPaint,
         book: Option<&BookStatsView>,
     ) -> Result<(), Status> {
-        let mut ui = *ui;
-        if painted.ready && ui.notice == ReaderUiNotice::None {
-            ui.notice = match owner.saved_place_fallback {
-                Some(SavedPlaceFallback::Chapter) => ReaderUiNotice::SavedPlaceChapter,
-                Some(SavedPlaceFallback::Book) => ReaderUiNotice::SavedPlaceBook,
-                Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,
-                _ => ui.notice,
-            };
-        }
         self.panel.with_frame(|frame| {
             compose_reader_ui(
                 reader,
                 &owner.state,
-                &ui,
+                ui,
                 settings,
                 info,
                 progress,

@@ -316,37 +316,6 @@ pub fn render_chapter_failure(
         }
     }
 }
-pub fn render_verification_notice(
-    notice: ReaderUiNotice,
-    settings: ViewSettings,
-    ready: bool,
-    frame: Option<&mut Frame>,
-) {
-    let Some(frame) = frame else { return };
-    let g = newt_core::preferences::geometry(settings);
-    let (w, h, m, bottom) = (
-        i32::from(g.width),
-        i32::from(g.height),
-        i32::from(g.margin),
-        i32::from(g.content_bottom),
-    );
-    let mut c = UiCanvas::new(Some(frame), w, h);
-    let line: &[u8] = match notice {
-        ReaderUiNotice::VerificationTimedOut => b"Book check timed out. Press again.",
-        ReaderUiNotice::VerificationFailed if !ready => b"Could not check book. Press Back to reopen.",
-        ReaderUiNotice::SavedPlaceChapter =>
-            b"Couldn't find your saved place. Opened at the start of the chapter. Your saved place is kept.",
-        ReaderUiNotice::SavedPlaceApproximate => b"Opened near your saved place.",
-        ReaderUiNotice::SavedPlaceBook =>
-            b"Couldn't find your saved place. Opened at the start of the book. Your saved place is kept.",
-        _ => return,
-    };
-    if notice != ReaderUiNotice::VerificationFailed {
-        c.rect(m, bottom - 64, w - 2 * m, 64, false);
-    }
-    c.fixed_complete_paragraph(m, bottom - 64, Some(line), 21, w - 2 * m, bottom);
-}
-
 #[cfg(test)]
 mod footer_bound_tests {
     use super::*;

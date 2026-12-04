@@ -68,10 +68,10 @@ def seed(binary, world, body, *, root="html"):
     return record, place
 
 
-def open_from_library(binary, world, keys=()):
+def open_from_library(binary, world, keys=(), *, settle_ms=500):
     (world / RESUME).unlink(missing_ok=True)
     cold_boot(world)
-    return boot(binary, world, (*LIBRARY, *keys))
+    return boot(binary, world, (*LIBRARY, *keys), settle_ms=settle_ms)
 
 
 def kept(binary, base, model, expected):
@@ -150,8 +150,11 @@ def no_op(binary, base):
         record, position = seed(base, world, INLINE + TEXT)
         envelope(record, position, 3)
         before = record.read_bytes()
+        preview_driver.write_conf(world, {'script.next-press-after': len(LIBRARY),
+                                           'script.next-press-ms': 200})
         diag, frame = open_from_library(binary, world, (LEFT,))
-        fallback(diag, frame, 0, 'chapter')
+        assert shown(diag) == ('1', '0', '0'), diag
+        assert notice(frame) != NOTICE['chapter'], 'boundary press left the expired notice on screen'
         assert record.read_bytes() == before, 'no-op page turn wrote a saved place'
         open_from_library(binary, world, (*TO_CONTENTS, CONFIRM, BACK))
         raw, at = durable_slot(record, b'NWTR')
@@ -362,8 +365,8 @@ def control(binary, case, *, edits=(), dependencies=()):
 
 
 # Hashes cover the existing notice band on the synthetic middle page.
-EXACT = '1b5794cb3f8ec95997ab4d57b2351c21db2b897e28562b0583a0a2a19db57ca2'
-APPROXIMATE = 'c1083d4cafdf7ef9c2e4bcfc804dbe6898de98c296792cb0ca85017a87030236'
+EXACT = 'f8875fa56f34ccdd69bbc7ed13ee63f4047ddd38bb72c98359650a9c1d1b957c'
+APPROXIMATE = '0dfabb6a1d2ebaf58e713b497868277991e9e38017c243fc1128637e8d3bb955'
 OWNER = 'reader-ui/src/external_owner.rs'
 def rollback_controls(binary):
     rollback = '                self.saved = previous_saved;'
