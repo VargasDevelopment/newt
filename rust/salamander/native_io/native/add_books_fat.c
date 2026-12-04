@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "ff.h"
 
 #ifndef ADD_BOOKS_FAT_CALL
@@ -121,19 +122,28 @@ int32_t newt_add_stat(const char *path, uint64_t *bytes) {
     return CARD_FILE;
 }
 
-int32_t newt_add_list(const char *path, bool (*visit_name)(const uint8_t *, size_t, void *),
-                      void *context, uint32_t *count) {
+int32_t newt_add_list(const char *path, bool with_cluster,
+                      bool (*visit_entry)(const uint8_t *, size_t, uint32_t, void *),
+                      void *context) {
     uint64_t bytes;
     int32_t kind = newt_add_stat(path, &bytes);
     if (kind == CARD_MISSING) return CARD_MISSING;
     if (kind != CARD_DIRECTORY) return CARD_ERROR;
 
+    AddFile *file = NULL;
+    if (with_cluster) {
+        file = calloc(1, sizeof(*file));
+        if (!file) return CARD_ERROR;
+    }
     AddDir directory;
     ADD_BOOKS_RESET_DISK_ERR();
-    if (status(ADD_BOOKS_FAT_CALL(opendir)(&directory, path))) return CARD_ERROR;
+    if (status(ADD_BOOKS_FAT_CALL(opendir)(&directory, path))) {
+        free(file);
+        return CARD_ERROR;
+    }
 
+    size_t path_len = strlen(path);
     FILINFO info;
-    *count = 0;
     int32_t result;
     for (;;) {
         ADD_BOOKS_RESET_DISK_ERR();
@@ -142,10 +152,29 @@ int32_t newt_add_list(const char *path, bool (*visit_name)(const uint8_t *, size
         if (info.fattrib & AM_DIR) continue;
         size_t length = 0;
         while (info.fname[length] != '\0') length++;
-        if (visit_name((const uint8_t *)info.fname, length, context) && *count != UINT32_MAX) ++*count;
+        uint32_t first_cluster = 0;
+        if (with_cluster && length > 0 && length < 96) {
+            char child[128];
+            if (path_len + 1 + length >= sizeof(child)) {
+                result = CARD_ERROR;
+                break;
+            }
+            memcpy(child, path, path_len);
+            child[path_len] = '/';
+            memcpy(child + path_len + 1, info.fname, length + 1);
+            ADD_BOOKS_RESET_DISK_ERR();
+            result = status(ADD_BOOKS_FAT_CALL(open)(file, child, FA_READ));
+            if (result != CARD_OK) break;
+            first_cluster = ADD_BOOKS_FIRST_CLUSTER(file);
+            ADD_BOOKS_RESET_DISK_ERR();
+            result = status(ADD_BOOKS_FAT_CALL(close)(file));
+            if (result != CARD_OK) break;
+        }
+        if (!visit_entry((const uint8_t *)info.fname, length, first_cluster, context)) break;
     }
     ADD_BOOKS_RESET_DISK_ERR();
     int32_t closed = status(ADD_BOOKS_FAT_CALL(closedir)(&directory));
+    free(file);
     return result == CARD_OK ? closed : result;
 }
 

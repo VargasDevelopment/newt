@@ -461,25 +461,40 @@ impl Panel<'_, '_, '_, '_> {
             frame, bar, attempt, position, total, added, state));
     }
 
+    /// Drain queued presses while receiving or deciding Stop before rename.
+    /// Returns `true` when the reader confirmed Stop and the transfer must exit.
+    fn drain_confirm_buttons(
+        &mut self, attempt: &Attempt, position: usize, total: usize, added: usize,
+    ) -> bool {
+        use newt_core::app::Action;
+        let was_confirming = self.confirming;
+        while let Some(button) = self.button() {
+            match (self.confirming, button) {
+                (true, Action::Activate | Action::Sleep) => {
+                    self.exit = true;
+                    return true;
+                }
+                (_, Action::Back | Action::Sleep) => {
+                    self.confirming = !self.confirming;
+                }
+                _ => {}
+            }
+        }
+        if self.confirming != was_confirming {
+            self.show_receiving(attempt, position, total, added);
+        }
+        false
+    }
+
     fn receive(&mut self, request: &Request, buffer: &mut [u8], attempt: &Attempt,
         position: usize, total: usize, added: usize,
     ) -> Option<usize> {
-        use newt_core::app::Action;
         // A duplicate can spend time reading the existing copy before the
         // first socket read. Only time spent waiting for bytes counts here.
         let waiting_since = self.now();
         loop {
             if self.battery_cut_due() { return None; }
-            if let Some(button) = self.button() {
-                match (self.confirming, button) {
-                    (true, Action::Activate | Action::Sleep) => { self.exit = true; return None; }
-                    (_, Action::Back | Action::Sleep) => {
-                        self.confirming = !self.confirming;
-                        self.show_receiving(attempt, position, total, added);
-                    }
-                    _ => {}
-                }
-            }
+            if self.drain_confirm_buttons(attempt, position, total, added) { return None; }
             if self.now().wrapping_sub(waiting_since) >= RECEIVE_GAP_MS { return None; }
             match request.receive(buffer) {
                 Received::Bytes(count) => { self.touch(); return Some(count); }
@@ -489,29 +504,31 @@ impl Panel<'_, '_, '_, '_> {
         }
     }
 
+    fn leave_requested(&mut self) -> bool {
+        while let Some(button) = self.button() {
+            if matches!(button, newt_core::app::Action::Back | newt_core::app::Action::Sleep) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn commit(&mut self, step: CommitStep, attempt: &Attempt, position: usize, total: usize, added: usize) -> bool {
-        use newt_core::app::Action;
         match step {
             CommitStep::BeforeRename => {
                 if self.battery_cut_due() { return false; }
                 if self.idle() { self.exit = true; return false; }
-                match self.button() {
-                    Some(Action::Back | Action::Sleep) => self.confirming = true,
-                    _ => {}
-                }
-                if self.confirming { self.show_receiving(attempt, position, total, added); }
+                if self.drain_confirm_buttons(attempt, position, total, added) { return false; }
                 while self.confirming {
                     if self.battery_cut_due() { return false; }
-                    match self.button() {
-                        Some(Action::Activate | Action::Sleep) => { self.exit = true; return false; }
-                        Some(Action::Back) => self.confirming = false,
-                        _ if self.idle() => { self.exit = true; return false; }
-                        _ => crate::app_power::delay_ms(25),
-                    }
+                    if self.drain_confirm_buttons(attempt, position, total, added) { return false; }
+                    if !self.confirming { break; }
+                    if self.idle() { self.exit = true; return false; }
+                    crate::app_power::delay_ms(25);
                 }
             }
             CommitStep::ReadBack => {
-                self.exit = self.idle() || matches!(self.button(), Some(Action::Back | Action::Sleep));
+                self.exit = self.idle() || self.leave_requested();
                 if self.exit {
                     let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::finishing(frame, bar, attempt));
                 }
@@ -601,9 +618,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             last_battery_poll: last_activity, low_battery: false };
         panel.show_join(0);
         loop {
-            if matches!(panel.button(), Some(newt_core::app::Action::Back | newt_core::app::Action::Sleep)) {
-                break;
-            }
+            if panel.leave_requested() { break; }
             if panel.idle() { idle = true; break; }
             if let Some(request) = network.next() {
                 if panel.idle() { idle = true; break; }

@@ -13,6 +13,8 @@
 extern int32_t nb_mount_sd(void);
 extern void preview_advance(uint32_t ms);
 extern void nb_delay_ms(uint32_t ms);
+extern uint32_t nb_millis(void);
+extern uint8_t np_tail(void *queue, uint8_t button);
 int32_t nb_mount_add_books_sd(void) { return nb_mount_sd(); }
 void nb_unmount_add_books_sd(void) {}
 void newt_sd_disk_retries(uint32_t *reads, uint32_t *writes) {
@@ -21,6 +23,11 @@ void newt_sd_disk_retries(uint32_t *reads, uint32_t *writes) {
 }
 
 static bool freeze_refresh;
+static bool confirm_prompted, confirm_queued;
+
+static long confirm_key_setting(void) {
+    return preview_conf_long("add-books.confirm-key", -1);
+}
 
 static bool scenario(const char *value) {
     const char *setting = getenv("NEWT_PREVIEW_ADD_BOOKS");
@@ -48,17 +55,18 @@ int32_t newt_add_stat(const char *path, uint64_t *bytes) {
     *bytes = (uint64_t)info.size;
     return info.kind == 2 ? 3 : info.kind == 1 ? 4 : -1;
 }
-int32_t newt_add_list(const char *path, bool (*visit_name)(const uint8_t *, size_t, void *),
-                      void *context, uint32_t *count) {
+int32_t newt_add_list(const char *path, bool with_cluster,
+                      bool (*visit_entry)(const uint8_t *, size_t, uint32_t, void *),
+                      void *context) {
+    (void)with_cluster;
     void *dir;
     int32_t status = newt_io_opendir(path_on_card(path), &dir);
     if (status == N_MISSING) return 1;
     if (status != N_OK) return -1;
-    *count = 0;
     const char *name;
     uint32_t kind;
     while ((status = newt_io_readdir_entry(dir, &name, &kind)) == 0 && name) {
-        if (kind != 1 && visit_name((const uint8_t *)name, strlen(name), context)) ++*count;
+        if (kind != 1 && !visit_entry((const uint8_t *)name, strlen(name), 0, context)) break;
     }
     return newt_io_closedir(dir) || status ? -1 : 0;
 }
@@ -108,7 +116,15 @@ int32_t newt_add_write(void *file, const uint8_t *data, uint32_t length) {
     size_t bytes;
     return newt_io_write(descriptor(file), data, length, &bytes) == N_OK ? (int32_t)bytes : -1;
 }
-int32_t newt_add_sync(void *file) { return newt_io_sync(descriptor(file)) == N_OK ? 0 : -1; }
+int32_t newt_add_sync(void *file) {
+    int32_t result = newt_io_sync(descriptor(file)) == N_OK ? 0 : -1;
+    long key = confirm_key_setting();
+    if (result == 0 && key >= 0 && confirm_prompted && !confirm_queued) {
+        confirm_queued = true;
+        np_tail(NULL, (uint8_t)key);
+    }
+    return result;
+}
 int32_t newt_add_close(void *file) { return newt_io_close(descriptor(file)) == N_OK ? 0 : -1; }
 
 struct Join {
@@ -135,7 +151,8 @@ void *newt_add_net_open(struct Join *join) {
     if (!qrcodegen_encodeText("WIFI:T:WPA;S:Newt-7K2Q;P:fkrwptajzq;;", scratch, join->qr,
             qrcodegen_Ecc_QUARTILE, 4, 4, qrcodegen_Mask_AUTO, false)) abort();
     if (scenario("receiving") || scenario("results") || scenario("between")
-        || scenario("stop") || scenario("finishing") || scenario("problems")) {
+        || scenario("stop") || scenario("finishing") || scenario("problems")
+        || confirm_key_setting() >= 0) {
         FILE *file = fopen("tests/fixtures/the-small-lantern.epub", "rb");
         if (!file) abort();
         epub_bytes = fread(epub, 1, sizeof(epub), file);
@@ -150,13 +167,18 @@ void *newt_add_net_open(struct Join *join) {
 void newt_add_net_close(void *network) {
     (void)network;
     if (live) preview_http_close();
+    if (confirm_key_setting() >= 0) {
+        FILE *file = fopen(preview_path("add-books-confirm-ms.txt"), "w");
+        if (file) { fprintf(file, "%u\n", (unsigned)nb_millis()); fclose(file); }
+        np_tail(NULL, 1);
+    }
     freeze_refresh = scenario("results") || scenario("idle") || scenario("problems");
 }
 
 void *newt_add_net_next(void *network) {
     (void)network;
     if (live) return preview_http_next(&req) ? &req : NULL;
-    if (!getenv("NEWT_PREVIEW_ADD_BOOKS") || scenario("join") || preview_conf("add-books.battery")) preview_freeze();
+    if (confirm_key_setting() < 0 && (!getenv("NEWT_PREVIEW_ADD_BOOKS") || scenario("join") || preview_conf("add-books.battery"))) preview_freeze();
     if (scenario("idle")) { preview_advance(600000); return NULL; }
     if (epub_bytes && request_number == 0) {
         static const uint8_t name[] = "The Small Lantern.epub";
@@ -164,6 +186,11 @@ void *newt_add_net_next(void *network) {
     } else if (epub_bytes && request_number == 1) {
         req = (struct Request){"/books/1", epub, epub_bytes, 0, true};
     } else {
+        if (confirm_key_setting() >= 0) {
+            np_tail(NULL, 0);
+            np_tail(NULL, 1);
+            return NULL;
+        }
         if (scenario("between")) preview_freeze();
         if (scenario("results") || scenario("problems")) preview_advance(600000);
         else nb_delay_ms(50);
@@ -205,6 +232,11 @@ int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
             if (req->read) preview_freeze();
             nb_delay_ms(4000);
             req->read = 1;
+            return -2;
+        }
+        if (confirm_key_setting() >= 0 && !confirm_prompted) {
+            confirm_prompted = true;
+            np_tail(NULL, 0);
             return -2;
         }
     }

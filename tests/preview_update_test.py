@@ -11,6 +11,7 @@ generated copy (never in rust/firmware). Each control must fail its case.
 These are host facts only. They say nothing about the X3's radio, TLS,
 flash or panel.
 """
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -281,8 +282,52 @@ def add_books_restores_clock(binary):
             return 'Add books did not start the clock with the saved format'
 
 
+def add_books_queued_confirm(binary):
+    # A Stop-confirmation press queued during sync/read-back/admission must be
+    # honored immediately before rename rather than dropped into the idle wait.
+    for key, expect_added, expect_reply in ((1, False, '"interrupted"'), (0, True, '"added"')):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+            preview_driver.world(binary, directory, options)
+            preview_driver.write_conf(directory, {'add-books.battery': 15, 'add-books.confirm-key': key})
+            previous_env = os.environ.get('NEWT_PREVIEW_ADD_BOOKS')
+            os.environ['NEWT_PREVIEW_ADD_BOOKS'] = 'confirm'
+            try:
+                reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+                if reason != 'restart' or keys:
+                    return f'Start did not enter Add books for confirm-key={key}'
+                reason, keys = rust_preview.boot(binary, directory, [], 'software')
+            finally:
+                if previous_env is None:
+                    os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+                else:
+                    os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+            if reason != 'restart' or keys:
+                return f'Add books did not exit cleanly for confirm-key={key}: {reason}'
+            book = directory / 'card/Newt/Books/The Small Lantern.epub'
+            if book.exists() != expect_added:
+                return f'confirm-key={key} book exists={book.exists()}, expected {expect_added}'
+            http_log = (directory / 'http.txt').read_text() if (directory / 'http.txt').exists() else ''
+            if expect_reply not in http_log:
+                return f'confirm-key={key} expected {expect_reply} in http.txt, got {http_log!r}'
+            ms_file = directory / 'add-books-confirm-ms.txt'
+            elapsed = int(ms_file.read_text().strip()) if ms_file.exists() else 999999
+            if elapsed >= 60000:
+                return f'confirm-key={key} stalled until idle ({elapsed} ms)'
+
+
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (add_books_queued_confirm, 'add_books.rs',
+     'if self.idle() { self.exit = true; return false; }\n'
+     '                if self.drain_confirm_buttons(attempt, position, total, added) { return false; }',
+     'if self.idle() { self.exit = true; return false; }\n'
+     '                match self.button() {\n'
+     '                    Some(newt_core::app::Action::Back | newt_core::app::Action::Sleep) => self.confirming = true,\n'
+     '                    _ => {}\n'
+     '                }\n'
+     '                if self.confirming { self.show_receiving(attempt, position, total, added); }'),
     (add_books_restores_clock, 'add_books.rs',
      'state.restore_clock(&mut ui.bus.board, &mut ui.clock);', 'let _ = state;'),
     (add_books_battery_floor, 'add_books.rs',

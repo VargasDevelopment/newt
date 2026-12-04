@@ -629,9 +629,13 @@ def main() -> None:
                                "    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
                                "--production-read-checks", "FAIL production self-healing")
             production_core_control(objects, env, transfer, "ignore-oversized-book",
-                                    "if oversized { return Ok(true); }",
-                                    "if oversized { return Ok(false); }",
+                                    "if name.is_empty() || name.len() >= crate::library_name::FILENAME_BYTES {\n            unsafe_to_unlink = true;",
+                                    "if false {\n            unsafe_to_unlink = true;",
                                     "--production-read-checks", "step=sweep_oversized_book_fail_closed")
+            production_core_control(objects, env, transfer, "ignore-sweep-budget",
+                                    "if books_visited > SWEEP_BOOKS_BUDGET {\n            unsafe_to_unlink = true;",
+                                    "if false {\n            unsafe_to_unlink = true;",
+                                    "--production-read-checks", "step=sweep_books_budget_fail_closed")
         return
 
     args = [str(binary)]

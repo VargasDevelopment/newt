@@ -68,9 +68,15 @@ pub trait Card {
     type Hash: Sha256;
 
     fn space(&mut self) -> Result<Space, CardError>;
-    /// Missing folders return Ok(false). Visiting to completion distinguishes a
-    /// read error from end of directory.
-    fn visit_dir(&mut self, path: &CStr, visit: &mut dyn FnMut(&[u8])) -> Result<bool, CardError>;
+    /// Missing folders return Ok(false). Visiting stops early if `visit` returns
+    /// false. When `with_cluster` is true, ports supply each file's first FAT
+    /// cluster if available.
+    fn visit_dir(
+        &mut self,
+        path: &CStr,
+        with_cluster: bool,
+        visit: &mut dyn FnMut(&[u8], Option<NonZeroU32>) -> bool,
+    ) -> Result<bool, CardError>;
     fn stat(&mut self, path: &CStr) -> Result<Entry, CardError>;
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError>;
     /// None means the name was taken. These calls never overwrite.
@@ -103,86 +109,110 @@ fn stage_name(name: &[u8]) -> bool {
 }
 
 pub fn check_card(card: &mut impl Card) -> Result<u32, CardError> {
-    card.visit_dir(BOOKS, &mut |_| {})?;
+    card.visit_dir(BOOKS, false, &mut |_, _| true)?;
     let space = card.space()?;
     if space.cluster_bytes == 0 { return Err(CardError); }
     let mut stages = 0u32;
-    let _ = card.visit_dir(INCOMING, &mut |name| {
+    let _ = card.visit_dir(INCOMING, false, &mut |name, _| {
         if stage_name(name) { stages = stages.saturating_add(1); }
+        true
     })?;
     Ok(stages)
+}
+
+const SWEEP_STAGE_LIMIT: usize = 32;
+const SWEEP_INCOMING_BUDGET: usize = 256;
+const SWEEP_BOOKS_BUDGET: usize = 256;
+
+#[derive(Clone, Copy)]
+struct SweepStage {
+    name: [u8; 12],
+    cluster: Option<NonZeroU32>,
+}
+
+fn stage_path<'a>(buf: &'a mut [u8; 30], name: &[u8; 12]) -> Result<&'a CStr, CardError> {
+    buf[17..29].copy_from_slice(name);
+    CStr::from_bytes_with_nul(buf).map_err(|_| CardError)
 }
 
 /// Remove Newt-owned `0:/Newt/Incoming/NEWTxxxx.NXS` leftovers while preserving
 /// every other file on the card and never unlinking a stage file whose cluster
 /// chain is shared with a book in `0:/Newt/Books/` (e.g. after a torn rename).
+/// Runs in at most one bounded pass over `Incoming` and one bounded pass over
+/// `Books`; if the `Books` budget or filename buffer is exceeded, fails closed
+/// and retains all non-empty stage files.
 pub fn sweep_incoming(card: &mut impl Card) -> Result<u32, CardError> {
-    let mut removed = 0u32;
-    let mut skip = 0usize;
-    for _ in 0..32 {
-        let mut path = *b"0:/Newt/Incoming/NEWT0000.NXS\0";
-        let mut seen = 0usize;
-        let mut found = false;
-        if !card.visit_dir(INCOMING, &mut |name| {
-            if !stage_name(name) { return; }
-            if seen == skip {
-                path[17..29].copy_from_slice(name);
-                found = true;
-            }
-            seen += 1;
-        })? {
-            return Ok(removed);
+    let mut stages = [SweepStage { name: [0; 12], cluster: None }; SWEEP_STAGE_LIMIT];
+    let mut stage_count = 0usize;
+    let mut incoming_visited = 0usize;
+    if !card.visit_dir(INCOMING, false, &mut |name, _| {
+        incoming_visited += 1;
+        if stage_name(name) && stage_count < SWEEP_STAGE_LIMIT {
+            stages[stage_count].name.copy_from_slice(name);
+            stage_count += 1;
         }
-        if !found { return Ok(removed); }
-        let stage = CStr::from_bytes_with_nul(&path).map_err(|_| CardError)?;
+        stage_count < SWEEP_STAGE_LIMIT && incoming_visited < SWEEP_INCOMING_BUDGET
+    })? {
+        return Ok(0);
+    }
+    if stage_count == 0 { return Ok(0); }
+
+    let mut removed = 0u32;
+    let mut nonempty_count = 0usize;
+    let mut path = *b"0:/Newt/Incoming/NEWT0000.NXS\0";
+    for index in 0..stage_count {
+        let name = stages[index].name;
+        let stage = stage_path(&mut path, &name)?;
         let opened = card.open_read(stage)?;
         let cluster = opened.first_cluster;
         card.close(opened.file)?;
-        if let Some(cluster) = cluster {
-            if books_share_cluster(card, cluster)? {
-                skip += 1;
-                continue;
-            }
+        if cluster.is_some() {
+            stages[nonempty_count] = SweepStage { name, cluster };
+            nonempty_count += 1;
+        } else {
+            card.remove_stage(stage)?;
+            removed = removed.saturating_add(1);
         }
+    }
+    if nonempty_count == 0 { return Ok(removed); }
+
+    let candidates = &mut stages[..nonempty_count];
+    let mut remaining = nonempty_count;
+    let mut books_visited = 0usize;
+    let mut unsafe_to_unlink = false;
+    let books_present = card.visit_dir(BOOKS, true, &mut |name, cluster| {
+        books_visited += 1;
+        // Fail closed when the Books directory exceeds the startup scan budget
+        // or holds a filename longer than our buffer: we cannot prove every
+        // book's cluster chain is disjoint from these stage files.
+        if books_visited > SWEEP_BOOKS_BUDGET {
+            unsafe_to_unlink = true;
+            return false;
+        }
+        if name.is_empty() || name.len() >= crate::library_name::FILENAME_BYTES {
+            unsafe_to_unlink = true;
+            return false;
+        }
+        if cluster.is_some() {
+            for candidate in candidates.iter_mut() {
+                if candidate.cluster == cluster {
+                    candidate.cluster = None;
+                    remaining -= 1;
+                }
+            }
+            if remaining == 0 { return false; }
+        }
+        true
+    })?;
+    if books_present && unsafe_to_unlink { return Ok(removed); }
+
+    for candidate in candidates.iter() {
+        if candidate.cluster.is_none() { continue; }
+        let stage = stage_path(&mut path, &candidate.name)?;
         card.remove_stage(stage)?;
         removed = removed.saturating_add(1);
     }
     Ok(removed)
-}
-
-fn books_share_cluster(card: &mut impl Card, target: NonZeroU32) -> Result<bool, CardError> {
-    let mut offset = 0usize;
-    loop {
-        let mut entry = [0u8; crate::library_name::FILENAME_BYTES];
-        let mut len = 0usize;
-        let mut seen = 0usize;
-        let mut oversized = false;
-        if !card.visit_dir(BOOKS, &mut |name| {
-            if seen == offset {
-                if !name.is_empty() && name.len() < entry.len() {
-                    entry[..name.len()].copy_from_slice(name);
-                    len = name.len();
-                } else {
-                    oversized = true;
-                }
-            }
-            seen += 1;
-        })? {
-            return Ok(false);
-        }
-        // Fail closed: if a reader-supplied filename exceeds our buffer, we cannot
-        // prove its cluster chain is disjoint from `stage`, so never unlink `stage`.
-        if oversized { return Ok(true); }
-        if len == 0 { return Ok(false); }
-        let mut path = [0u8; DESTINATION_BYTES];
-        let book = destination_path(&entry[..len], &mut path)?;
-        let opened = card.open_read(book)?;
-        let cluster = opened.first_cluster;
-        card.close(opened.file)?;
-        if cluster == Some(target) { return Ok(true); }
-        if seen <= offset + 1 { return Ok(false); }
-        offset += 1;
-    }
 }
 
 #[derive(Clone, Copy)]
