@@ -25,9 +25,8 @@ use home_startup::CardPort;
 use newt_core::{progress::Progress, selection_authority::SelectionAuthority};
 use newt_phased_reader::imported_revision::{Digest, ImportedRevision, RevisionHasher, RevisionPorts};
 use newt_core::zip_window::source::BookSource;
-use newt_reader_ui::{ReaderSource, ReaderSourceState, ViewSettings};
+use newt_reader_ui::{ReaderSource, ViewSettings};
 use reader_book::{BookFailure, ReaderCheckpoint, ReadingStatsRuntime};
-use newt_sdk_heap::Fixed;
 
 #[derive(Default)] pub struct Log;
 impl core::fmt::Write for Log { fn write_str(&mut self, _: &str) -> core::fmt::Result { Ok(()) } }
@@ -91,7 +90,6 @@ mod reader_duty {
 }
 mod reader_hash {
     use super::*;
-    #[link(name = "crypto")]
     unsafe extern "C" { fn SHA256(data: *const u8, length: usize, out: *mut u8) -> *mut u8; }
     pub trait SourceHashObserver {}
     pub fn package_hash(input: &[u8], out: &mut Digest) -> bool {
@@ -155,15 +153,20 @@ mod selected {
     }
 }
 mod image {
-    use crate::{app_image, card, home_startup, nvs, reader_action, reader_book,
+    use crate::{app_image, card, home_startup, reader_book,
         reader_exit_metadata, reader_hash, reader_pages, sd_revision, selected, Flash, Log, Native};
     use core::{cell::Cell, ffi::CStr};
     use newt_core::{progress::Progress, selection_authority::SelectionAuthority};
-    use newt_phased_reader::imported_revision::Digest;
-    use newt_core::zip_window::source::BookSource;
     use newt_reader_ui::{ReaderSourceState, ViewSettings};
     use reader_book::{BookFailure, ReaderCheckpoint, ReadingStatsRuntime};
     use newt_sdk_heap::Fixed;
+    const PERIODIC_CHECKPOINT_MS: u32 = 30000;
+    pub struct Projection;
+    impl Projection {
+        pub fn view(&mut self, _: &SelectionAuthority, _: bool) -> newt_device_ui::HomeData<'_> {
+            panic!("no sleep scene in source-loan fixture")
+        }
+    }
     pub mod profile {
         use super::*;
         pub struct Observations<'a> { pub profile: &'a newt_core::reader_work_profile::ReaderWorkProfile, pub clock: newt_c3_board::MonotonicClock }
@@ -172,10 +175,11 @@ mod image {
     }
     pub mod producer {
         use super::*;
+        pub fn checkpoint_due(now: u32, deadline: u32) -> bool { now.wrapping_sub(deadline) < (1 << 31) }
         pub struct Poll<'a, 'task> {
             pub duty: &'a crate::reader_duty::ReaderDuty<'a, 'task>, pub clock: newt_c3_board::MonotonicClock,
             pub queue: &'a app_image::Queue, pub console: &'a Log, pub view_valid: bool, pub card_missing: bool,
-            pub power: &'a Cell<bool>, pub progress: &'a Cell<u32>, pub battery: &'a Cell<u32>, pub began: Cell<u32>,
+            pub power: &'a Cell<bool>, pub checkpoint_due: &'a Cell<u32>, pub battery: &'a Cell<u32>, pub began: Cell<u32>,
         }
         impl Poll<'_, '_> {
             pub fn entry(&self, _: u32) -> reader_book::ProducerEntry { reader_book::ProducerEntry::Blocked }
@@ -222,15 +226,17 @@ mod image {
     }
     pub struct Runtime {
         pub memory: Memory, pub reader_ui: newt_reader_ui::ReaderUiState, pub selection: SelectionAuthority,
-        pub saved: Progress, pub title: &'static mut [u8;256], pub home: &'static mut newt_device_ui::HomeData<'static>,
+        pub saved: Progress, pub projection: Projection,
         pub source: Option<Box<selected::SelectedSource>>, pub session: Option<Box<session::Session>>,
         pub checkpoint: ReaderCheckpoint, pub statistics: ReadingStatsRuntime, pub recovery: Option<reader_book::PendingRecovery>,
         pub cadence: newt_core::reader_scheduler::YieldCadence, pub settings: ViewSettings,
-        pub exit_metadata: Option<Fixed<reader_exit_metadata::ExitMetadata>>, pub last_progress: Cell<u32>, pub saves: Saves, pub idle: Idle, pub index_trim_owed: bool,
+        pub exit_metadata: Option<Fixed<reader_exit_metadata::ExitMetadata>>, pub metadata_at: u32,
+        pub last_progress: Cell<u32>, pub saves: Saves, pub idle: Idle, pub index_trim_owed: bool,
     }
     impl Runtime {
         pub fn book(&self) -> Option<&newt_c3_board::reader_memory::Runtime<'static,'static>> { Some(&self.memory.runtime) }
         pub fn restore_policy_image(&self) -> newt_reader_ui::RestorePolicy { newt_reader_ui::RestorePolicy::ExactPage }
+        pub fn checkpoint_interval(&self, _: u32) -> u32 { PERIODIC_CHECKPOINT_MS }
         pub fn refuse_checkpoint_image(&mut self, _: u32, _: bool) { panic!("no requested save in source-loan fixture") }
     }
     #[path = "../../firmware/reader_standalone_open.rs"] pub(crate) mod standalone_open;
@@ -238,7 +244,7 @@ mod image {
     #[path = "../../firmware/reader_index_invalidation.rs"] pub(crate) mod index_invalidation;
     pub mod drive {
         use super::*;
-        pub struct Opening { pub accepted_save: bool, pub at: u32, pub indexed: newt_phased_reader::index_build::Indexed }
+        pub struct Opening { pub accepted_save: bool, pub session_checkpoint: bool, pub at: u32, pub indexed: newt_phased_reader::index_build::Indexed }
         // Whether the last turn opened through the prepared import route.
         thread_local! { pub static PREPARED: Cell<Option<bool>> = const { Cell::new(None) }; }
         #[derive(Clone, Copy)] pub struct Turn<'a> { pub indexed: Option<&'a newt_phased_reader::index_build::Indexed>, pub paint_first: bool, pub accepted_save: bool, pub step: Option<reader_book::BookStep>, pub settings: ViewSettings, pub cache_only: bool, pub open: newt_reader_ui::PhysicalOpen }
@@ -251,7 +257,7 @@ mod image {
             pub memory: &'a mut Memory, pub ui: &'a mut newt_reader_ui::ReaderUiState,
             pub checkpoint: &'a mut ReaderCheckpoint, pub statistics: &'a mut ReadingStatsRuntime,
             pub recovery: &'a mut Option<reader_book::PendingRecovery>, pub accepted: &'a mut bool,
-            pub metadata: &'a mut Option<Fixed<reader_exit_metadata::ExitMetadata>>, pub flags: Option<&'a mut u16>, pub settings: &'a mut ViewSettings,
+            pub metadata: Option<reader_book::metadata::ExitCapture<'a>>, pub flags: Option<&'a mut u16>, pub settings: &'a mut ViewSettings,
         }
         impl RunLoan<'_> {
             pub fn run<'io>(self, _: Ports<'_,'io,'_,'_>, pages: &mut reader_pages::ReaderPages<'_, impl Native>,
@@ -288,7 +294,7 @@ mod image {
     #[path = "../../firmware/reader_image_operation.rs"] mod operation;
     #[path = "../reader_action_storage/index_loans.rs"] pub(crate) mod index_loans;
     pub fn execute_open(runtime: &mut Runtime, home: &mut app_image::Home<'_>, ui: &mut app_image::Application<'_>, logical: &mut newt_core::frame::Frame, events: &mut app_image::Events<'_,'_>, indexed: newt_phased_reader::index_build::Indexed) {
-        let opening=drive::Opening { accepted_save:false,at:0,indexed };
+        let opening=drive::Opening { accepted_save:false,session_checkpoint:false,at:0,indexed };
         assert!(matches!(runtime.operate_image(home,ui,logical,events,Some(opening),None,false,None,None), Err(BookFailure::Open(newt_core::zip_container::Status::Unsupported))));
     }
     pub fn execute(runtime: &mut Runtime, home: &mut app_image::Home<'_>, ui: &mut app_image::Application<'_>, logical: &mut newt_core::frame::Frame, events: &mut app_image::Events<'_,'_>, step: reader_book::BookStep) {
@@ -343,19 +349,51 @@ fn main() {
         session.source = Some(ReaderSource::new(revision).into_state());
     }).unwrap();
     reads.borrow_mut().clear();
-    let selections=Box::leak(Box::new([newt_phased_reader::Selection::default(),newt_phased_reader::Selection::default()]));
-    let runs=Box::leak(Box::new([newt_phased_sink::Run::default();newt_phased_sink::RUNS]));
-    let text=Box::leak(Box::new([0;newt_phased_sink::TEXT]));
-    let plan=Box::leak(Box::new(newt_phased_sink::Plan::new(runs,text)));
+    // Owned heap backing dropped after `runtime` on normal return and panic unwind alike.
+    struct Backing {
+        selections: *mut [newt_phased_reader::Selection; 2],
+        runs: *mut [newt_phased_sink::Run; newt_phased_sink::RUNS],
+        text: *mut [u8; newt_phased_sink::TEXT],
+        plan: *mut newt_phased_sink::Plan<'static>,
+    }
+    impl Backing {
+        fn new() -> Self {
+            let selections = Box::into_raw(Box::new([newt_phased_reader::Selection::default(), newt_phased_reader::Selection::default()]));
+            let runs = Box::into_raw(Box::new([newt_phased_sink::Run::default(); newt_phased_sink::RUNS]));
+            let text = Box::into_raw(Box::new([0; newt_phased_sink::TEXT]));
+            // SAFETY: `Drop` frees `plan` before `runs` and `text`, and `Backing` outlives `runtime`.
+            let plan = Box::into_raw(Box::new(unsafe { newt_phased_sink::Plan::new(&mut *runs, &mut *text) }));
+            Self { selections, runs, text, plan }
+        }
+        /// # Safety
+        /// Call at most once, and drop the returned `Runtime` before `self` is dropped.
+        unsafe fn runtime(&mut self) -> newt_c3_board::reader_memory::Runtime<'static, 'static> {
+            // SAFETY: caller upholds single-call uniqueness and drops the returned runtime before `self`.
+            unsafe { newt_c3_board::reader_memory::Runtime::new(&mut *self.selections, &mut *self.plan) }
+        }
+    }
+    impl Drop for Backing {
+        fn drop(&mut self) {
+            // SAFETY: `runtime` has already dropped; free `plan` before the `runs`/`text` it borrows.
+            unsafe {
+                drop(Box::from_raw(self.plan));
+                drop(Box::from_raw(self.text));
+                drop(Box::from_raw(self.runs));
+                drop(Box::from_raw(self.selections));
+            }
+        }
+    }
+    let mut backing = Backing::new();
     let mut selection = SelectionAuthority::new();
     assert!(selection.publish_candidate(&std::ffi::CString::new(filename).unwrap(),digest,&mut || {},&mut || {}));
+    // SAFETY: called once; `backing` is declared before `runtime`, so `runtime` drops first (including on unwind).
     let mut runtime=image::Runtime {
-        memory:image::Memory { runtime:newt_c3_board::reader_memory::Runtime::new(selections,plan), probe:b"unwritten" },
+        memory:image::Memory { runtime:unsafe { backing.runtime() }, probe:b"unwritten" },
         reader_ui:newt_reader_ui::ReaderUiState::default(), selection,
-        saved:Progress::default(), title:Box::leak(Box::new([0;256])), home:Box::leak(Box::new(newt_device_ui::HomeData::default())),
+        saved:Progress::default(), projection:image::Projection,
         source:Some(source), session:Some(session), checkpoint:ReaderCheckpoint::new(reader_book::CheckpointRestore::Latest),
         statistics:ReadingStatsRuntime::default(), recovery:None, cadence:newt_core::reader_scheduler::YieldCadence::new(),
-        settings:ViewSettings::default(), exit_metadata:None, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false,
+        settings:ViewSettings::default(), exit_metadata:None, metadata_at:0, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false,
     };
     let mut ui=app_image::Application {
         info:newt_reader_ui::DeviceInfo::default(), app:newt_core::app::AppState::default(),
