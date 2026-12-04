@@ -2,6 +2,7 @@
 // SDK network and HTTP ports. Rust owns the visit, storage and presentation.
 #include "join_qr.h"
 #include "request.h"
+#include "response.h"
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
@@ -282,11 +283,9 @@ extern "C" int32_t newt_add_net_read(Request *req, uint8_t *out, size_t length) 
 }
 extern "C" void newt_add_net_reply(Request *req, const char *status, const char *type,
                                   const uint8_t *body, size_t length, bool gzip) {
-    char header[256];
-    const int bytes = std::snprintf(header, sizeof(header),
-        "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-        "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'\r\n"
-        "Connection: close\r\n%s\r\n", status, type, length, gzip ? "Content-Encoding: gzip\r\n" : "");
+    char header[NEWT_ADD_BOOKS_REPLY_HEADER_CAP];
+    const int bytes = std::snprintf(header, sizeof(header), NEWT_ADD_BOOKS_REPLY_HEADER_FMT,
+        status, type, length, gzip ? "Content-Encoding: gzip\r\n" : "");
     if (bytes > 0 && static_cast<size_t>(bytes) < sizeof(header) && send_all(req->socket, header, bytes)) {
         send_all(req->socket, body, length);
     }

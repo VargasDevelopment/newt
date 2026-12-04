@@ -3,6 +3,7 @@
 // admission, file writes, response bodies and the UI are the real firmware.
 #include "add_books_http.h"
 #include "fixture.h"
+#include "../../../salamander/add-books/native/response.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
@@ -137,9 +138,8 @@ static bool write_all(const void *bytes, size_t length) {
 }
 
 void preview_http_reply(const char *status, const char *mime, const uint8_t *body, size_t length) {
-    char response[192];
-    int bytes = snprintf(response, sizeof response,
-        "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-        "Cache-Control: no-store\r\nConnection: close\r\n\r\n", status, mime, length);
+    char response[NEWT_ADD_BOOKS_REPLY_HEADER_CAP];
+    int bytes = snprintf(response, sizeof response, NEWT_ADD_BOOKS_REPLY_HEADER_FMT,
+        status, mime, length, "");
     if (bytes > 0 && (size_t)bytes < sizeof response && write_all(response, bytes)) write_all(body, length);
 }

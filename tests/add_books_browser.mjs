@@ -2,6 +2,53 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {readdirSync, statSync, writeFileSync} from 'node:fs';
 import http from 'node:http';
+import {inflateSync} from 'node:zlib';
+
+const EXPECTED_CSP = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
+
+function decodePngPixels(png) {
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  let width = 0, height = 0, colorType = 0;
+  const idats = [];
+  for (let at = 8; at + 8 <= png.length; ) {
+    const length = png.readUInt32BE(at);
+    const kind = png.subarray(at + 4, at + 8).toString('ascii');
+    const body = png.subarray(at + 8, at + 8 + length);
+    if (kind === 'IHDR') {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      assert.equal(body[8], 8, 'Expected 8-bit PNG');
+      colorType = body[9];
+      assert(colorType === 2 || colorType === 6, `Unexpected PNG colorType ${colorType}`);
+      assert.equal(body[12], 0, 'Expected non-interlaced PNG');
+    } else if (kind === 'IDAT') idats.push(body);
+    else if (kind === 'IEND') break;
+    at += 12 + length;
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const inflated = inflateSync(Buffer.concat(idats));
+  const raw = Buffer.alloc(height * stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y++) {
+    const filter = inflated[y * (stride + 1)];
+    const src = y * (stride + 1) + 1;
+    const dst = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const byte = inflated[src + x];
+      const left = x >= bpp ? raw[dst + x - bpp] : 0;
+      const up = y > 0 ? raw[dst - stride + x] : 0;
+      const upLeft = y > 0 && x >= bpp ? raw[dst - stride + x - bpp] : 0;
+      raw[dst + x] = (byte + (filter === 0 ? 0 : filter === 1 ? left : filter === 2 ? up :
+        filter === 3 ? ((left + up) >> 1) : paeth(left, up, upLeft))) & 255;
+    }
+  }
+  return {width, height, bpp, raw};
+}
 
 const [chrome, directory, devicePort, mode] = process.argv.slice(2);
 const location = '127.0.0.1:' + devicePort;
@@ -17,6 +64,7 @@ async function until(fn, message) {
 let inject;
 let receiptsOffline = false;
 let receiptsUnsure = false;
+const seenCsp = new Map();
 const proxy = http.createServer((request, response) => {
   if (receiptsOffline && request.url.startsWith('/results/')) {
     response.destroy();
@@ -46,6 +94,7 @@ const proxy = http.createServer((request, response) => {
         response.end(payload);
       });
     } else {
+      if (request.method === 'GET') seenCsp.set(request.url, reply.headers['content-security-policy']);
       response.writeHead(reply.statusCode, reply.headers);
       reply.pipe(response);
     }
@@ -79,6 +128,7 @@ try {
   let number = 0;
   const callbacks = new Map();
   const events = [];
+  const securityLogs = [];
   wire.addEventListener('message', message => {
     const data = JSON.parse(message.data);
     if (data.id) {
@@ -86,7 +136,15 @@ try {
       callbacks.delete(data.id);
       if (data.error) reject(Error(data.error.message));
       else resolve(data.result);
-    } else events.push(data);
+    } else {
+      events.push(data);
+      if (data.method === 'Log.entryAdded') {
+        const entry = data.params?.entry;
+        if (entry?.source === 'security' || /Content Security Policy/i.test(entry?.text || '')) {
+          securityLogs.push(entry);
+        }
+      }
+    }
   });
   await new Promise((resolve, reject) => { wire.onopen = resolve; wire.onerror = reject; });
   function call(method, params = {}) {
@@ -104,6 +162,16 @@ try {
   const root = directory + '/samples/';
   await call('Page.enable');
   await call('DOM.enable');
+  await call('Log.enable');
+  await call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__cspViolations = [];
+      document.addEventListener('securitypolicyviolation', event => {
+        window.__cspViolations.push({
+          directive: event.effectiveDirective || event.violatedDirective,
+          blockedURI: event.blockedURI,
+        });
+      });`
+  });
   await call('Page.setInterceptFileChooserDialog', {enabled:true});
   if (mode === 'mobile') {
     await call('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:2,mobile:true});
@@ -111,6 +179,29 @@ try {
   }
   await call('Page.navigate', {url});
   await until(() => js('typeof send === "function"'), 'Page did not load');
+  await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  // Device and browser-test transports must serve the exact same CSP, and the
+  // embedded SVG wordmark (.mark) must render under that policy with 0 violations.
+  for (const path of ['/', '/style.css', '/books.js']) {
+    assert.equal(seenCsp.get(path), EXPECTED_CSP, `Unexpected CSP on ${path}`);
+  }
+  assert.deepEqual(await js('window.__cspViolations'), [], 'CSP violation on page load');
+  assert.deepEqual(securityLogs, [], 'Browser logged a security/CSP error on page load');
+  const markRect = await js('(() => { const r = document.querySelector(".mark").getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; })()');
+  assert(markRect.width > 40 && markRect.height > 10, `Unexpected .mark rect: ${JSON.stringify(markRect)}`);
+  const {data: markPng} = await call('Page.captureScreenshot', {
+    format: 'png',
+    clip: {x: markRect.x, y: markRect.y, width: markRect.width, height: markRect.height, scale: 1},
+  });
+  const markPixels = decodePngPixels(Buffer.from(markPng, 'base64'));
+  let inkPixels = 0, irisPixels = 0;
+  for (let i = 0; i < markPixels.raw.length; i += markPixels.bpp) {
+    const r = markPixels.raw[i], g = markPixels.raw[i + 1], b = markPixels.raw[i + 2];
+    if (r < 90 && g < 90 && b < 90) inkPixels++;
+    if (b > r + 15 && b > g + 30) irisPixels++;
+  }
+  assert(inkPixels > 50 && irisPixels > 5,
+    `Newt wordmark (.mark) did not render under CSP (ink=${inkPixels}, iris=${irisPixels})`);
   assert(await js('document.documentElement.scrollWidth <= innerWidth'));
   async function click(selector) {
     const {x,y} = await js(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); node.scrollIntoView(); const r = node.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
@@ -226,6 +317,8 @@ try {
   assert((await js('document.querySelector("#note").textContent')).includes('Battery is low.'));
   assert.equal(stageFiles().length,0);
   assert(readdirSync(staging).includes('keep-me.txt'));
+  assert.deepEqual(await js('window.__cspViolations'), [], 'CSP violation during journey');
+  assert.deepEqual(securityLogs, [], 'Browser logged a security/CSP error during journey');
   wire.close();
   console.log(`PASS ${mode}: picker, accumulate, remove, duplicate, multi-send, 21 MiB, bad EPUB, disconnect, lost receipt, reload, retry, later send and battery cut`);
 } finally {

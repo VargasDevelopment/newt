@@ -35,6 +35,39 @@ class AddBooksAssets(unittest.TestCase):
                 packed = gzip.decompress((page / (name + '.gz')).read_bytes())
                 self.assertEqual(packed, source, f'Repack {name}.gz from {name}')
 
+    def test_device_and_host_transports_share_strict_logo_csp(self):
+        header = (ROOT / 'rust/salamander/add-books/native/response.h').read_text()
+        device = (ROOT / 'rust/salamander/add-books/native/network.cpp').read_text()
+        host = (ROOT / 'rust/host/preview/fakes/add_books_http.c').read_text()
+        css = (ROOT / 'rust/firmware/add_books/page.css').read_text()
+        # Both transports must format replies from the single shared header.
+        self.assertIn('#include "response.h"', device)
+        self.assertIn('#include "../../../salamander/add-books/native/response.h"', host)
+        for name, text in (('network.cpp', device), ('add_books_http.c', host)):
+            with self.subTest(transport=name):
+                self.assertIn('NEWT_ADD_BOOKS_REPLY_HEADER_FMT', text)
+                self.assertIn('NEWT_ADD_BOOKS_REPLY_HEADER_CAP', text)
+                self.assertNotIn('Content-Security-Policy:', text)
+        # Policy allows only data: images (for the embedded SVG wordmark) without
+        # relaxing default-src or script-src.
+        self.assertIn('data:image/svg+xml', css)
+        self.assertIn("default-src 'self'; img-src 'self' data:; frame-ancestors 'none'", header)
+        for forbidden in ('unsafe-inline', 'unsafe-eval', 'script-src'):
+            self.assertNotIn(forbidden, header)
+        # Worst-case reply header (longest status + MIME + gzip + 10-digit size) must fit.
+        cap_line = [line for line in header.splitlines() if line.startswith('#define NEWT_ADD_BOOKS_REPLY_HEADER_CAP ')][0]
+        cap = int(cap_line.split()[-1])
+        worst = (
+            'HTTP/1.1 403 Forbidden\r\n'
+            'Content-Type: text/html; charset=utf-8\r\n'
+            'Content-Length: 4294967295\r\n'
+            'Cache-Control: no-store\r\n'
+            "Content-Security-Policy: default-src 'self'; img-src 'self' data:; frame-ancestors 'none'\r\n"
+            'Connection: close\r\n'
+            'Content-Encoding: gzip\r\n\r\n'
+        )
+        self.assertLess(len(worst), cap)
+
 
 class CheckoutSources(unittest.TestCase):
     def _relocated(self, arguments, payload=b'unit-test certificate bundle'):
