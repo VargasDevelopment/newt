@@ -262,8 +262,29 @@ def add_books_battery_floor(binary):
             return 'the return boot did not open Books'
 
 
+def add_books_restores_clock(binary):
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+        preview_driver.world(binary, directory, options)
+        rust_preview.boot(binary, directory, [3, 3, CONFIRM, 3, CONFIRM], 'power-on')
+        preview_driver.write_conf(directory, {'add-books.battery': 15})
+        (directory / 'clock.bin').write_bytes(preview_driver.clock_registers(2026, 10, 10, 21, 35))
+        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        if reason != 'restart' or keys:
+            return 'Start did not enter Add books with the saved clock format'
+        log = directory / 'serial.log'
+        log.unlink()
+        rust_preview.boot(binary, directory, [], 'software')
+        if not any(line.startswith('CLOCK reason=boot ') and 'valid=1' in line and 'format=12h' in line
+                   for line in log.read_text().splitlines()):
+            return 'Add books did not start the clock with the saved format'
+
+
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (add_books_restores_clock, 'add_books.rs',
+     'state.restore_clock(&mut ui.bus.board, &mut ui.clock);', 'let _ = state;'),
     (add_books_battery_floor, 'add_books.rs',
      'let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());',
      'let powered = healthy;'),

@@ -489,11 +489,19 @@ impl Panel<'_, '_, '_, '_> {
 }
 
 #[inline(never)]
-pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>) -> ! {
+pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>,
+    state: &mut crate::update_state::State,
+) -> ! {
     let mut idle = false;
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
-    // SAFETY: this Add books boot has mounted and owns drive zero on success.
-    if mounted { unsafe { watch_disk(true) }; }
+    if mounted {
+        // SAFETY: this Add books boot has mounted and owns drive zero.
+        unsafe { watch_disk(true) };
+        // This borrows the existing mount so restoring the clock never
+        // prepares folders before a transfer.
+        state.restore_clock(&mut ui.bus.board, &mut ui.clock);
+    }
+    ui.begin_clock();
     let healthy = mounted && check_card();
     let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
     // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.

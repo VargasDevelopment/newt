@@ -139,10 +139,10 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
             let mut events = Events { action: crate::reader_action::Trace::borrow(&action, ui.bus.board.monotonic_clock()), queue: &mut queue, control: &mut control,
                 task: TaskAccess::Running(&mut task) };
             if ui.read_info().is_err() { crate::stop(); }
-            if request == UpdateModeRequest::AddBooks {
-                crate::add_books::run(&mut ui, logical, &mut events);
-            }
             let mut state = crate::update_state::State::new(nvs);
+            if request == UpdateModeRequest::AddBooks {
+                crate::add_books::run(&mut ui, logical, &mut events, &mut state);
+            }
             let card_ready = state.restore_clock(&mut ui.bus.board, &mut ui.clock);
             ui.begin_clock();
             // Only empty secret fields move into their final pinned slot.

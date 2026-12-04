@@ -190,18 +190,21 @@ impl<'a> Board<'a> {
             _exclusive: PhantomData,
         })
     }
-    /// Whether this owner registered the card VFS. This is not evidence that
-    /// the card remains present or that any write reached durable storage.
-    /// Add books starts on a fresh boot and creates folders only after admitting a book.
+    /// A fresh Add books boot mounts without preparing any folders.
     pub fn mount_add_books_card(&mut self) -> Result<(), Error> {
-        status(unsafe { nb_mount_add_books_sd() })
+        status(unsafe { nb_mount_add_books_sd() })?;
+        self.sd_mounted = true;
+        Ok(())
     }
 
     /// All transfer files have closed before the visit releases the card.
     pub fn unmount_add_books_card(&mut self) {
-        unsafe { nb_unmount_add_books_sd() }
+        unsafe { nb_unmount_add_books_sd() };
+        self.sd_mounted = false;
     }
 
+    /// Whether this owner registered the card VFS. This is not evidence that
+    /// the card remains present or that any write reached durable storage.
     pub fn sd_mounted(&self) -> bool {
         self.sd_mounted
     }
