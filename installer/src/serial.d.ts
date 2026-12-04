@@ -7,6 +7,7 @@ interface SerialPortInfo {
 }
 
 interface SerialPort extends EventTarget {
+  readonly writable: WritableStream<Uint8Array> | null;
   getInfo(): SerialPortInfo;
   readonly readable: ReadableStream<Uint8Array> | null;
   readonly writable: WritableStream<Uint8Array> | null;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromHex, md5Hex } from '../src/digest.ts';
-import { type FlashReader, readFlash } from '../src/esp.ts';
+import { type FlashReader, readFlash, X3Transport } from '../src/esp.ts';
 
 // The flasher stub's READ_FLASH (esptool-legacy-flasher-stub handle_flash_read)
 // behind macOS's tty input queue as Chrome configures it: 1024 bytes, each
@@ -84,5 +84,41 @@ describe('readFlash over macOS Chrome', () => {
       return frame;
     };
     await expect(readFlash(stub, 0x8000, 0x100)).rejects.toThrow('MD5');
+  });
+});
+
+describe('ROM serial writes', () => {
+  it('releases the stream after a rejected write so the port can close and reopen', async () => {
+    const failure = new DOMException('Serial write failed', 'NetworkError');
+    const written: Uint8Array[] = [];
+    class Port extends EventTarget {
+      readonly readable = null;
+      writable: WritableStream<Uint8Array> | null = null;
+      getInfo() { return {}; }
+      async open() {
+        this.writable = new WritableStream<Uint8Array>({
+          write(bytes) {
+            written.push(bytes);
+            if (written.length === 1) throw failure;
+          },
+        });
+      }
+      async close() {
+        this.writable = null;
+      }
+    }
+    const port = new Port();
+    await port.open();
+    const transport = new X3Transport(port);
+
+    await expect(transport.write(new Uint8Array([1]))).rejects.toBe(failure);
+    expect(port.writable?.locked).toBe(false);
+    await transport.disconnect();
+    expect(port.writable).toBeNull();
+
+    await port.open();
+    await transport.write(new Uint8Array([0xc0, 0xdb]));
+    expect(written[1]).toEqual(new Uint8Array([0xc0, 0xdb, 0xdc, 0xdb, 0xdd, 0xc0]));
+    await transport.disconnect();
   });
 });
