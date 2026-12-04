@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Frozen main's settings transaction runs after every physical reader loan.
+//! Reading settings save and reflow after releasing the reader loan.
 use super::*;
 use crate::{app_image::{Application, Events, Home}, reader_book::{self, BookStep, PendingRecovery}};
 use newt_core::{frame::Frame, zip_container::Status};
@@ -27,24 +27,36 @@ impl Runtime {
             }
             self.pause_external_reader(at);
         }
-        let proposed = self.reader_ui.draft;
-        if !self.reader_ui.preferences_writable || !home.preferences.save(&mut home.nvs, proposed) {
-            self.saves.set_reader_preference_unavailable(true);
+        let draft = self.reader_ui.draft;
+        let confirmed = home.preferences.save(&mut home.nvs, draft).confirmed();
+        self.saves.set_reader_preference_unavailable(!confirmed);
+        let applied = home.preferences.settings();
+        if !confirmed && applied == self.settings {
             self.reader_ui.notice = ReaderUiNotice::SaveFailed;
             return;
         }
-        self.saves.set_reader_preference_unavailable(false);
         let session_checkpoint = self.has_progress();
         if session_checkpoint {
             let saved = !self.keeps_saved_place()
-                && self.checkpoint_reflow_image(home, ui, logical, events, proposed, at);
-            self.arm_reader_reopen(proposed, at, saved, true);
+                && self.checkpoint_reflow_image(home, ui, logical, events, applied, at);
+            self.arm_reader_reopen(applied, at, saved, true);
         }
         // setSettings closes the reader and its session before another
         // allocation can start. The selected physical FD remains selected.
         if self.close_for_reflow_image(home).is_err() { crate::app_power::stop(); }
-        self.settings = proposed;
-        self.reopen_reader_image(home, ui, logical, events, session_checkpoint);
+        self.settings = applied;
+        if confirmed {
+            self.reader_ui.panel = ReaderPanel::Page;
+            self.reader_ui.selected = 0;
+        }
+        self.open_selected_image(home, ui, logical, events, session_checkpoint, OpenOrigin::Background);
+        if self.reader_ui.notice == ReaderUiNotice::BookChanged {
+            self.reader_ui.panel = ReaderPanel::Page;
+            self.reader_ui.selected = 0;
+        } else if !confirmed {
+            self.reader_ui.draft = draft;
+            self.reader_ui.notice = ReaderUiNotice::PartialSave;
+        }
     }
 
     pub(super) fn pause_external_reader(&mut self, at: u32) {

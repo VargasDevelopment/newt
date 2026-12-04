@@ -233,6 +233,7 @@ fn joined<'a>(out: &'a mut [u8; 64], first: &str, between: &str, second: &str) -
 fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
     match (ui.preferences_writable, ui.notice, SettingsRow::at(ui.selected)) {
         (false, _, _) => b"Settings storage unavailable",
+        (true, ReaderUiNotice::PartialSave, _) => b"Some changes saved. Try again.",
         (true, ReaderUiNotice::SaveFailed, _) => b"Could not verify save. Draft kept.",
         // The same pages line as Quick start's card, with the device's note.
         (true, _, SettingsRow::Orientation) => {

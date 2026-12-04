@@ -122,9 +122,10 @@ where P::Port<'io>: Directory {
             resources.recovery = None;
             owner.pause(at);
         }
-        let proposed = ui.draft;
-        if !ui.preferences_writable || !preferences.save(&mut *checkpoint.nvs, proposed)
-        {
+        let confirmed = ui.preferences_writable
+            && preferences.save(&mut *checkpoint.nvs, ui.draft).confirmed();
+        let proposed = preferences.settings();
+        if !confirmed && proposed == settings {
             ui.notice = ReaderUiNotice::SaveFailed;
             return checkpoint.paint(
                 io,
@@ -207,9 +208,13 @@ where P::Port<'io>: Directory {
             at,
             request.cancel,
         );
-        ui.panel = newt_reader_ui::ReaderPanel::Page;
-        ui.selected = 0;
-        ui.notice = ReaderUiNotice::None;
+        if confirmed {
+            ui.panel = newt_reader_ui::ReaderPanel::Page;
+            ui.selected = 0;
+            ui.notice = ReaderUiNotice::None;
+        } else {
+            ui.notice = ReaderUiNotice::PartialSave;
+        }
         if reopened {
             if fallback.is_some() && !approximate { owner.saved_place_fallback = fallback; }
             *accepted_open_owed = checkpoint.publish_open(

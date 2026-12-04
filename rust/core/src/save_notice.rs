@@ -226,7 +226,7 @@ impl ReadingSaveNotice {
         if let Some(value) = ReaderIssue::text_raw(self.field(13, 15)) { return Some(value); }
         if let Some(value) = ResumeIssue::text_raw(self.field(17, 1)) { return Some(value); }
         if self.field(18, 1) != 0 { return Some(c"Saved reading progress unavailable. Existing data kept."); }
-        if self.field(19, 1) != 0 { return Some(c"Reader preferences unavailable. Existing selection kept."); }
+        if self.field(19, 1) != 0 { return Some(c"Could not verify all reading settings."); }
         None
     }
     pub fn publish(self) -> DeviceNotice { DeviceNotice { storage: self.message(), page_save_unconfirmed: self.page_unconfirmed() } }
