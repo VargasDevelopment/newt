@@ -423,9 +423,8 @@ python3 -B tools/ci_environment.py --plan
 
 The environment plan selects the current OS; Linux selection can be inspected
 through `settings(root, 'linux-x86_64')` without acquisition. Materialization is
-restricted to GitHub Actions and the selected runtime. Existing execution and
-provenance gaps in [software-proof-shadow.md](software-proof-shadow.md) still
-prevent exact software-proof reuse; this is not a hermetic attestation system.
+restricted to GitHub Actions and the selected runtime. Software-proof reuse is
+not supported; this is not a hermetic attestation system.
 
 ## Rollout and acceptance
 

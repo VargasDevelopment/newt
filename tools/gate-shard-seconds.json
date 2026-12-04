@@ -52,7 +52,6 @@
  "reading_latency_test.py": 1.5,
  "repo_files_test.py": 0.1,
  "sd-shared-bus-tests": 0.1,
- "software_gate_shadow_test.py": 1.8,
  "source_fixture_test.py": 0.1,
  "system_ui_contract_test.py": 35.0,
  "system_ui_rule_test.py": 30.5,

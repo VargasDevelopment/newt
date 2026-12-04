@@ -37,7 +37,6 @@ NOT_DOCS_CHECKS = {
     'tests/nightly_test.py': 'path names it classifies, never their text',
     'tools/ci_toolchain.py': 'the toolchain locks in docs/, which are not in the lane',
     'tools/nightly.py': 'a path prefix it classifies, never file text',
-    'tools/software_gate_shadow.py': 'hashes docs/ as one observed input; no doc text decides a result',
 }
 # A path's mode after the change: a regular file, or deleted.
 LANE_MODES = ('100644', '000000')
