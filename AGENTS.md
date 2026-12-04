@@ -172,8 +172,9 @@ entry in that test.
 - The body says what changed, why, the focused checks you ran, and your
   evidence (above). Write `Closes #N` for the issue it fixes.
 - Comments explain why, briefly. Keep them true when the code changes.
-- Changes to release tooling, workflow permissions, tags or the version
-  require the owner's authorization or explicit release delegation.
+- Changes to release tooling or workflow permissions require specific owner
+  approval. The owner or designated Lead handles tags and version changes
+  through the documented release process.
 - The owner or the engineering Lead explicitly designated by the owner may
   merge reviewed work and publish releases after the required gates and
   acceptance checks pass. Implementation agents and other contributors submit
