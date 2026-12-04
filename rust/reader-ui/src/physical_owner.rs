@@ -20,7 +20,7 @@ mod receipt;
 use receipt::{begin_receipt_action, finish_receipt_action, finish_reader_action, reject_changed_receipt};
 
 /// One SDK context supplies BOTH loans; it cannot expose a frame from with_parse.
-/// Frame bytes are logical until compose_native consumes a completed UI paint.
+/// Reader UI composition leaves logical pixels in the borrowed frame.
 /// No refresh is performed here. SDK callers require the existing panic=abort contract.
 pub trait ReaderPanelLoan: BuildLoan {
     fn with_frame<R>(
@@ -572,9 +572,9 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             }
         }
     }
-    /// Call immediately after paint_ui, before any new parse loan. SDK inversion
-    /// happens ONCE, after page AND chrome/overlay. Caller refreshes after return.
-    pub fn compose_native(
+    /// Compose page and chrome before the next parse loan. The caller encodes
+    /// and rotates these logical pixels for publication.
+    pub fn compose_logical(
         &mut self,
         reader: &PhasedReader<'_, '_>,
         owner: &ExternalOwner,
@@ -608,9 +608,6 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                 owner.last_chapter_failure(),
                 book,
             );
-            for byte in frame {
-                *byte = !*byte;
-            }
         })
     }
 }

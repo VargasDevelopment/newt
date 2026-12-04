@@ -119,7 +119,7 @@ impl<N: Native + newt_native_storage::page_entries::PageEntries> Resources<'_, '
                         *byte = !*byte;
                     }
                 }
-                // ReaderPanel holds SDK polarity, as compose_native does.
+                // The sleep plane is handed back in SDK polarity.
                 for byte in frame {
                     *byte = !*byte;
                 }
