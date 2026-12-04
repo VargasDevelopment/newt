@@ -224,6 +224,7 @@ impl Session {
         #[cfg(feature = "dev-add-books-sta")]
         if request.post() && request.path() == b"/dev/done" {
             request.json(br#"{"ok":true}"#);
+            panel.last_activity = panel.now().wrapping_sub(IDLE_MS);
             panel.exit = true;
             return true;
         }

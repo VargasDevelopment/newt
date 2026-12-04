@@ -26,7 +26,8 @@ impl<'sdk> Application<'sdk> {
                     else if crate::add_books::power_ready(&mut self.hardware) { AddBooksPage::Ready }
                     else { AddBooksPage::Charge });
             }
-            (Some(AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed), Action::Activate) if physical => {
+            (Some(AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed), Action::Activate)
+                if physical || cfg!(feature = "dev-add-books-sta") => {
                 if !crate::add_books::power_ready(&mut self.hardware) {
                     self.library.add_books_page = Some(AddBooksPage::Charge);
                     return Ok(Some(Dispatch { changed: true, work: Work::None }));
