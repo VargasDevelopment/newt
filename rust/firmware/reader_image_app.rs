@@ -119,7 +119,7 @@ impl Reader for Runtime {
 
     fn preferences_result(&mut self, saved: bool, settings: ViewSettings) {
         self.saves.set_reader_preference_unavailable(!saved);
-        if !saved { return; }
+        if !saved && settings == self.settings { return; }
         self.settings = settings;
         self.reader_ui.draft = settings;
         self.standalone_status = Status::NotFound;

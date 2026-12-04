@@ -247,9 +247,9 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
 
     /// Frozen chooseReaderOrientation: retry before the first history write
     /// when the startup card history was unknown. No history is written here.
-    pub fn choose_reader_orientation(&mut self) {
+    pub fn choose_reader_orientation(&mut self) -> Option<bool> {
         if !self.preferences.orientation_pending() {
-            return;
+            return None;
         }
         let history = {
             let mut native = HomePort {
@@ -266,12 +266,14 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
             let folder = store.state_folder();
             preferences::card_history(&mut store, folder)
         };
-        if self.preferences.choose_orientation(&mut self.nvs, history) == Some(false) {
+        let result = self.preferences.choose_orientation(&mut self.nvs, history);
+        if result == Some(false) {
             let _ = writeln!(
                 self.bus.log,
                 "Reader orientation default unconfirmed; session keeps the defaults"
             );
         }
+        result
     }
 
     /// #272 main.cpp:554 / quick_start_runtime.h::beginQuickStart. Call after

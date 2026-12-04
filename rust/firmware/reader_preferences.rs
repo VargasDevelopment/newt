@@ -176,9 +176,12 @@ impl ReaderPreferences {
         };
         let view = if self.font_state == FontState::UnreadableAtBoot {
             SaveResult::NotConfirmed
+        } else if self.orientation_pending && settings.orientation == self.settings.orientation {
+            SaveResult::NotSaved
         } else {
             self.save_view(native, settings)
         };
+        if view == SaveResult::Saved { self.orientation_pending = false; }
         let result = SettingsSave { font, view };
         self.unavailable = !result.confirmed();
         result

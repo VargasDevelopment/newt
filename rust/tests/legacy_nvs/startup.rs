@@ -204,6 +204,8 @@ fn orientation_upgrade_and_fresh_device(tokens: &mut [u8; 2]) {
     assert!(home.preferences.save_choice(&mut home.nvs, resized, false, false)
         == home_startup::preferences::SaveResult::NotSaved,
         "unrelated view save must wait until orientation history resolves");
+    assert!(!home.preferences.save(&mut home.nvs, resized).confirmed(),
+        "reading settings text-size save must wait until orientation history resolves");
     assert!(!home.nvs.spaces.contains_key("newt_prefs"));
     drop(home);
 

@@ -432,6 +432,30 @@ def keep_saved_orientation_when_omitted(binary, directory):
     packed = u32((after_cold / 'retained.bin').read_bytes(), 32)
     CHECK.assertEqual(packed & 0x11, 1, 'failed first NVS write must not flip existing card to Portrait')
     CHECK.assertEqual((packed >> 16) & 0xff, 27)
+    # Reading settings with unresolved Newt/State stat must not persist Portrait when only text size changes.
+    # Open book -> Menu -> Settings (2) -> Text size (down, confirm) -> Save (down*4, confirm).
+    size_save = (CONFIRM, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM)
+    unresolved = copy_world(directory, directory.with_name(directory.name + '-unresolved-state'))
+    for path in (unresolved / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    boot(binary, unresolved, (*OPEN_BOOK, *size_save, POWER),
+         conf={'store.refuse': 'card-stat:/newt-sd/Newt/State$'})
+    CHECK.assertFalse(list((unresolved / 'nvs/newt_prefs').glob('slot*')),
+                      'reading settings must not persist Portrait while Newt/State history is unresolved')
+    # Fault-free cold boot on the same card resolves Landscape right.
+    resolved = copy_world(unresolved, unresolved.with_name(unresolved.name + '-cold'))
+    boot(binary, resolved, (*OPEN_BOOK, POWER))
+    CHECK.assertEqual(u32((resolved / 'retained.bin').read_bytes(), 32) & 0x11, 1)
+    # One-shot Newt/State stat failure at boot: Home paint retries and updates the reader to Landscape right,
+    # so opening the book and saving only text size keeps Landscape right.
+    retry_state = copy_world(directory, directory.with_name(directory.name + '-retry-state'))
+    for path in (retry_state / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    boot(binary, retry_state, (*OPEN_BOOK, *size_save, POWER),
+         conf={'store.refuse': 'card-stat:/newt-sd/Newt/State$', 'store.refuse.once': '1'})
+    packed = u32((retry_state / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'history retry on Home paint must sync Landscape right to reader')
+    CHECK.assertEqual((packed >> 16) & 0xff, 34)
 
 
 def cold_assert(binary, world, expected, directory):
