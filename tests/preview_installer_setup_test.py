@@ -40,7 +40,7 @@ REMOVE_SAVE = (
 )
 WRONG_DEFAULT = (
     'reader_preferences.rs', '        *self = Self::default();',
-    '        *self = Self::default();\n        self.value.settings.slim_progress_bar = false;',
+    '        *self = Self::default();\n        self.settings.slim_progress_bar = false;',
 )
 PUBLISH_FAILED = (
     'computer_setup.rs',

@@ -2,8 +2,12 @@
 
 //! Durable reader preferences store over NVS.
 //! NVS is the fixed device-settings authority; State is consulted only for
-//! the first orientation choice. A failed save never publishes its draft.
+//! the first orientation choice. Each record is published after verification.
 use crate::nvs::{self, NvsBlobBackend};
+use newt_core::durable::{Backend, BlobRead, Commit, DurableWrite, Load, ReadingFontCodec, RecordStore, StorageOpen};
+use newt_core::preferences::{BYTES, Orientation, Preferences, ReadingFont, ViewSettings};
+use newt_core::preferences_store::{NAMESPACE, PreferencesStore, StoreError};
+use newt_core::reading_stats_store::StatsBackend;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SaveResult { Saved, NotSaved, NotConfirmed }
@@ -13,10 +17,17 @@ impl SaveResult {
         if rejected { Self::NotSaved } else { Self::NotConfirmed }
     }
 }
-use newt_core::durable::{Backend, BlobRead, Commit, DurableWrite, Load, ReadingFontCodec, RecordStore, StorageOpen};
-use newt_core::preferences::{BYTES, Orientation, Preferences, ReadingFont, ViewSettings};
-use newt_core::preferences_store::{NAMESPACE, PreferencesStore, StoreError};
-use newt_core::reading_stats_store::StatsBackend;
+
+pub struct SettingsSave {
+    font: SaveResult,
+    view: SaveResult,
+}
+
+impl SettingsSave {
+    pub fn confirmed(&self) -> bool {
+        self.font == SaveResult::Saved && self.view == SaveResult::Saved
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CardHistory {
@@ -48,7 +59,7 @@ pub fn card_history<B: StatsBackend>(store: &mut B, folder: StorageOpen) -> Card
 /// The boot's published preference record and its frozen write gate.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReaderPreferences {
-    value: Preferences,
+    settings: ViewSettings,
     writable: bool,
     orientation_pending: bool,
     unavailable: bool,
@@ -60,6 +71,7 @@ enum FontState {
     #[default]
     Confirmed,
     UnreadableAtBoot,
+    // A later Reading settings Save can verify the face it intends to use.
     UnconfirmedSave,
 }
 
@@ -71,7 +83,7 @@ impl ReaderPreferences {
         let mut backend = PreferencesBackend::new(native);
         let loaded = match PreferencesStore::new(&mut backend).load() {
             Ok(value) => {
-                self.value = value;
+                self.settings = value.settings;
                 self.writable = true;
                 None
             }
@@ -94,7 +106,7 @@ impl ReaderPreferences {
         let mut backend = NvsBlobBackend::new(native);
         match RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).load() {
             Load::Loaded(value) => {
-                self.value.settings.font = ReadingFont::from_byte(value as u8).unwrap_or_default();
+                self.settings.font = ReadingFont::from_byte(value as u8).unwrap_or_default();
             }
             Load::Empty | Load::Corrupt => {}
             Load::Failed | Load::Ambiguous => self.font_state = FontState::UnreadableAtBoot,
@@ -102,7 +114,7 @@ impl ReaderPreferences {
     }
 
     pub fn settings(&self) -> ViewSettings {
-        self.value.settings
+        self.settings
     }
     pub fn writable(&self) -> bool {
         self.writable
@@ -124,13 +136,12 @@ impl ReaderPreferences {
         if !self.orientation_pending || history == CardHistory::Unknown {
             return None;
         }
-        let mut settings = self.value.settings;
-        settings.orientation = if history == CardHistory::New {
+        let orientation = if history == CardHistory::New {
             Orientation::Portrait
         } else {
             Orientation::LandscapeCcw
         };
-        let saved = self.save(native, settings);
+        let saved = self.save_explicit_orientation(native, orientation);
         self.orientation_pending = false;
         Some(saved)
     }
@@ -142,87 +153,71 @@ impl ReaderPreferences {
         native: &mut N,
         orientation: Orientation,
     ) -> bool {
-        let mut settings = self.value.settings;
+        let mut settings = self.settings;
         settings.orientation = orientation;
-        let saved = self.save(native, settings);
-        if saved {
-            self.orientation_pending = false;
-        }
-        saved
+        self.save_choice(native, settings, true, false) == SaveResult::Saved
     }
 
-    /// All NWTP writes verify the font here before touching the view record.
-    /// A later NWTP failure leaves the draft unconfirmed.
-    pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> bool {
-        let font_changed = settings.font != self.value.settings.font;
-        // The fallback face draws the page but cannot authorize a write.
-        if self.font_state == FontState::UnreadableAtBoot && !font_changed {
+    pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> SettingsSave {
+        let font_changed = settings.font != self.settings.font;
+        // The boot fallback must not authorize a combined Save.
+        if !self.writable || (self.font_state == FontState::UnreadableAtBoot && !font_changed) {
             self.unavailable = true;
-            return false;
+            return SettingsSave { font: SaveResult::NotConfirmed, view: SaveResult::NotConfirmed };
         }
-        let verify_font = self.font_state != FontState::Confirmed || font_changed;
-        if !self.writable || (verify_font && self.save_font(native, settings.font) != SaveResult::Saved) {
-            self.unavailable = true;
-            return false;
-        }
-        let result = self.save_view(native, settings);
-        if result == SaveResult::Saved { self.font_state = FontState::Confirmed; }
-        result == SaveResult::Saved
+        let font = if self.font_state != FontState::Confirmed || font_changed {
+            self.save_font(native, settings.font)
+        } else {
+            SaveResult::Saved
+        };
+        let view = self.save_view(native, settings);
+        let result = SettingsSave { font, view };
+        self.unavailable = !result.confirmed();
+        result
     }
 
-    /// Only this item's record participates. A later choice cannot retry an
-    /// earlier unconfirmed font write under the old in-use font.
+    /// Only this item's record participates.
     pub fn save_choice<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings,
         orientation: bool, font: bool) -> SaveResult {
         let result = if font {
-            let result = self.save_font(native, settings.font);
-            if result == SaveResult::Saved {
-                self.value.settings.font = settings.font;
-                self.font_state = FontState::Confirmed;
-                self.unavailable = false;
-            } else {
-                self.unavailable = true;
-            }
-            result
-        } else if self.writable {
-            self.save_view(native, settings)
+            self.save_font(native, settings.font)
         } else {
-            SaveResult::NotConfirmed
+            self.save_view(native, settings)
         };
+        self.unavailable = result != SaveResult::Saved;
         if orientation && result == SaveResult::Saved { self.orientation_pending = false; }
         result
     }
 
     fn save_view<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> SaveResult {
+        if !self.writable { return SaveResult::NotConfirmed; }
         let mut proposed = Preferences {
             settings: ViewSettings { font: ReadingFont::Lexend, ..settings },
-            ..self.value
+            sequence: 0,
         };
         let mut backend = PreferencesBackend::new(native);
         if PreferencesStore::new(&mut backend)
             .save(&mut proposed)
             .is_err()
         {
-            self.unavailable = true;
             return SaveResult::unverified(backend.inner.write_rejected());
         }
-        proposed.settings.font = settings.font;
-        self.value = proposed;
-        self.unavailable = false;
+        proposed.settings.font = self.settings.font;
+        self.settings = proposed.settings;
         SaveResult::Saved
     }
 
     #[inline(never)]
     fn save_font<N: nvs::Native>(&mut self, native: &mut N, font: ReadingFont) -> SaveResult {
-        // Keep uncertainty until both records are verified. A later NWTP
-        // failure can still leave this write.
-        if self.font_state != FontState::UnreadableAtBoot {
-            self.font_state = FontState::UnconfirmedSave;
-        }
         let mut backend = NvsBlobBackend::new(native);
         if RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).save(font as u32) == Commit::Saved {
+            self.settings.font = font;
+            self.font_state = FontState::Confirmed;
             SaveResult::Saved
         } else {
+            if self.font_state != FontState::UnreadableAtBoot {
+                self.font_state = FontState::UnconfirmedSave;
+            }
             SaveResult::unverified(backend.write_rejected())
         }
     }

@@ -69,7 +69,7 @@ fn durable_choice(tokens: &mut [u8; 2], choice: ViewSettings, fallback: ViewSett
         }
         assert_eq!(home.preferences.settings(), choice, "durable {what} choice must survive a cold reset");
         home.nvs.fail_commit = case == "failed-commit";
-        assert_eq!(home.preferences.save(&mut home.nvs, fallback), case == "saved");
+        assert_eq!(home.preferences.save(&mut home.nvs, fallback).confirmed(), case == "saved");
         // The runtime keeps the old choice until the commit verifies.
         assert_eq!(home.preferences.settings(), if case == "saved" { fallback } else { choice });
         let flash = core::mem::take(&mut home.nvs);
@@ -103,7 +103,7 @@ fn resume_target(tokens: &mut [u8; 2]) {
             _ => (portrait, portrait),
         };
         let mut home = start(tokens, Flash { free_entries: 32, ..Flash::default() }, Card::new(), true);
-        assert!(home.preferences.save(&mut home.nvs, under));
+        assert!(home.preferences.save(&mut home.nvs, under).confirmed());
         let mut saved = Progress { book: u64::from_le_bytes(digest[..8].try_into().unwrap()),
             locator: Locator { spine: 2, character: 21 }, ..Progress::default() };
         home.with_state_store(|_, store| {
@@ -114,9 +114,9 @@ fn resume_target(tokens: &mut [u8; 2]) {
                 assert_eq!(SleepResumeStore::new(store).save(intent), Commit::Saved);
             }
         });
-        if case == "stale-size" { assert!(home.preferences.save(&mut home.nvs, size(TextSize::Px30))); }
+        if case == "stale-size" { assert!(home.preferences.save(&mut home.nvs, size(TextSize::Px30)).confirmed()); }
         home.nvs.fail_commit = case == "failed-commit";
-        if chosen != under { assert_eq!(home.preferences.save(&mut home.nvs, chosen), case != "failed-commit"); }
+        if chosen != under { assert_eq!(home.preferences.save(&mut home.nvs, chosen).confirmed(), case != "failed-commit"); }
         let mut flash = core::mem::take(&mut home.nvs);
         flash.fail_commit = false;
         let card = home.card.clone();
@@ -203,7 +203,7 @@ fn main() {
             let mut proposed = choice.settings;
             proposed.orientation = Orientation::LandscapeCcw; // Explicit durable fallback.
             home.nvs.fail_commit = case == "failed-commit";
-            assert_eq!(home.preferences.save(&mut home.nvs, proposed), case != "failed-commit");
+            assert_eq!(home.preferences.save(&mut home.nvs, proposed).confirmed(), case != "failed-commit");
             assert_eq!(home.preferences.settings(), if case == "failed-commit" { choice.settings } else { proposed });
         } else {
             assert_eq!(home.nvs.spaces.get(&name), legacy_before.as_ref());
