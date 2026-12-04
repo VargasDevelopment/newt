@@ -150,7 +150,7 @@ void newt_add_net_close(void *network) {
 void *newt_add_net_next(void *network) {
     (void)network;
     if (live) return preview_http_next(&req) ? &req : NULL;
-    if (scenario("join") || preview_conf("add-books.battery")) preview_freeze();
+    if (!getenv("NEWT_PREVIEW_ADD_BOOKS") || scenario("join") || preview_conf("add-books.battery")) preview_freeze();
     if (scenario("idle")) { preview_advance(600000); return NULL; }
     if (epub_bytes && request_number == 0) {
         static const uint8_t name[] = "The Small Lantern.epub";
