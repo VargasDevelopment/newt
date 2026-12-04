@@ -22,7 +22,7 @@ SAVE_PLACE = (*OPEN_BOOK, RIGHT, WAIT, POWER)
 FINISH = (CONFIRM, CONFIRM, CONFIRM)
 CARD = 'card/Newt/State'
 ALL = {
-    'orientation': 'portrait', 'text-size': '34', 'font': 'serif',
+    'orientation': 'landscape-cw', 'text-size': '34', 'font': 'serif',
     'slim-progress-bar': 'off', 'full-refresh': '10', 'time-zone': 'australia-eastern',
     'time-format': '12h', 'sleep-screen': ['book-progress', 'last-7-days', 'when-you-read'],
     'holiday-outfits': ['halloween', 'thanksgiving', 'christmas'],
@@ -383,10 +383,41 @@ def durable(binary, root):
     for directory, damaged in ((clean, False), (corrupt, True)):
         copy_world(world, directory)
         discard_settings(directory, damaged)
-    defaults = snapshot(binary, clean, root / 'default')
-    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, defaults)))
-    CHECK.assertEqual(snapshot(binary, corrupt, root / 'corrupt-default'), defaults)
-    return world, clean, corrupt, expected, defaults
+    missing_defaults = snapshot(binary, clean, root / 'default')
+    corrupt_defaults = snapshot(binary, corrupt, root / 'corrupt-default')
+    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, missing_defaults)))
+    CHECK.assertTrue(all(saved != default for saved, default in zip(expected, corrupt_defaults)))
+    # Corrupt newt_prefs falls back to Portrait (bit 0 = 0); missing newt_prefs on a
+    # card that already has Newt/State keeps the pre-newt_prefs Landscape right (bit 0 = 1).
+    CHECK.assertEqual(corrupt_defaults[0] & 0x11, 0)
+    CHECK.assertEqual(missing_defaults[0], corrupt_defaults[0] | 1)
+    CHECK.assertEqual(corrupt_defaults[1:], missing_defaults[1:])
+    return world, clean, corrupt, expected, missing_defaults, corrupt_defaults
+
+
+def keep_saved_orientation_when_omitted(binary, directory):
+    seed(directory)
+    _, events = boot(binary, directory, FINISH, choices={'orientation': 'landscape-ccw'})
+    result('save landscape-ccw before omitted setup', events, {'orientation': 'saved'})
+    prefs_dir = directory / 'nvs/newt_prefs'
+    before = {path.name: path.read_bytes() for path in prefs_dir.glob('slot*')}
+    CHECK.assertTrue(before)
+    # Sending an SD-only choice from Quick start in Settings leaves newt_prefs byte-identical.
+    opening = QUICK
+    _, events = boot(binary, directory, (*opening, *FINISH), later={'time-format': '12h'},
+                     conf={'usb.later-after': len(opening)})
+    result('omitted orientation keeps newt_prefs byte-identical', events, {'time-format': 'saved'})
+    after = {path.name: path.read_bytes() for path in prefs_dir.glob('slot*')}
+    CHECK.assertEqual(after, before, 'omitting orientation must not rewrite newt_prefs')
+    # Sending another view setting without orientation preserves the saved landscape-ccw byte.
+    _, events = boot(binary, directory, (*opening, *FINISH), later={'text-size': '24'},
+                     conf={'usb.later-after': len(opening)})
+    result('updating text-size without orientation preserves landscape-ccw', events, {'text-size': 'saved'})
+    reading = copy_world(directory, directory.with_name(directory.name + '-read'))
+    boot(binary, reading, (*OPEN_BOOK, POWER))
+    packed = u32((reading / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'saved landscape-ccw must survive text-size setup')
+    CHECK.assertEqual((packed >> 16) & 0xff, 24)
 
 
 def cold_assert(binary, world, expected, directory):
@@ -481,7 +512,8 @@ def main():
         locked_message(binary, root / 'late', late=True)
         locked_message(binary, root / 'stalled', stalled=True)
         reset(binary, root / 'reset')
-        world, missing, corrupt, saved, defaults = durable(binary, root)
+        world, missing, corrupt, saved, missing_defaults, corrupt_defaults = durable(binary, root)
+        keep_saved_orientation_when_omitted(binary, root / 'keep-orientation')
         stale_dir = root / 'stale'
         rtc, picture = stale_world(binary, stale_dir)
         stale_assert(binary, stale_dir, root / 'stale-wake', rtc, picture)
@@ -503,9 +535,9 @@ def main():
                             lambda mutant: commit_fault(mutant, root / 'publish-failed'))
             reject_mutation('no startup card restore', [REMOVE_CARD_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-card'))
-            for directory in (missing, corrupt):
+            for directory, expected_defaults in ((missing, missing_defaults), (corrupt, corrupt_defaults)):
                 reject_mutation(f'wrong {directory.name} fallback', [WRONG_DEFAULT],
-                                lambda mutant: cold_assert(mutant, directory, defaults, root / f'wrong-{directory.name}'))
+                                lambda mutant, d=directory, exp=expected_defaults: cold_assert(mutant, d, exp, root / f'wrong-{d.name}'))
             reject_mutation('RX mask left active', [NO_SCOPE_RESTORE],
                             lambda mutant: check_full(mutant, root / 'no-rx-restore'))
             reject_mutation('oversize accepted', [NO_SIZE_BOUND],

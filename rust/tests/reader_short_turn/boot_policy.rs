@@ -12,7 +12,7 @@ pub fn check() {
     use RestorePolicy::{AllowInitialFallback, ColdCheckpoint, ExactPage, Validated};
 
     let settings = ViewSettings::default();
-    let other = ViewSettings { orientation: Orientation::Portrait, ..settings };
+    let other = ViewSettings { orientation: Orientation::LandscapeCcw, ..settings };
     let record = |bits: u32, under: ViewSettings|
         SleepRecord { recovery: bits | 12, reader_settings: under.packed(), ..SleepRecord::default() };
     for (durable, bits, under, expected) in [

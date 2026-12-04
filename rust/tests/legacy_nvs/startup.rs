@@ -12,9 +12,9 @@ pub mod flash;
 use flash::Flash;
 use home_startup::HomeRuntime;
 use newt_c3_board::Board;
-use newt_core::{preferences::{Orientation, Preferences, TextSize, ViewSettings}, wire::{crc32, put32},
+use newt_core::{preferences::{Orientation, Preferences, ReadingFont, TextSize, ViewSettings}, wire::{crc32, put32},
     progress::{Progress, Locator}, external_progress_store::ExternalProgressStore,
-    durable::{Backend, Commit, Load, StorageOpen}, save_notice::ReadingSaveNotice,
+    durable::{Backend, Codec, Commit, Load, ReadingFontCodec, StorageOpen}, save_notice::ReadingSaveNotice,
     sleep_intent::{SleepResumeIntent, SleepResumeStore, progress_checkpoint}};
 use std::collections::BTreeMap;
 use transport::Card;
@@ -87,9 +87,9 @@ fn durable_choice(tokens: &mut [u8; 2], choice: ViewSettings, fallback: ViewSett
 /// settings (a save with no page turn after it), which then reopens at its
 /// anchor. Each row cold-boots from durable bytes alone.
 fn resume_target(tokens: &mut [u8; 2]) {
-    let landscape = ViewSettings::default();
-    let portrait = ViewSettings { orientation: Orientation::Portrait, ..landscape };
-    let clockwise = ViewSettings { orientation: Orientation::LandscapeCw, ..landscape };
+    let portrait = ViewSettings { orientation: Orientation::Portrait, ..ViewSettings::default() };
+    let landscape = ViewSettings { orientation: Orientation::LandscapeCcw, ..portrait };
+    let clockwise = ViewSettings { orientation: Orientation::LandscapeCw, ..portrait };
     let size = |text_size| ViewSettings { text_size, ..portrait };
     let digest = [17; 32];
     for case in ["same", "stale-size", "stale", "explicit-fallback", "failed-commit", "prefs-missing",
@@ -147,7 +147,10 @@ fn resume_target(tokens: &mut [u8; 2]) {
                 .map(|target| (target.settings, target.anchor, progress.locator))
         });
         let expected = match case {
-            "prefs-missing" | "prefs-corrupt" => landscape,
+            // Card already ran Newt (/Newt/State exists), so missing newt_prefs keeps Landscape right;
+            // corrupt newt_prefs falls back to ViewSettings::default().
+            "prefs-missing" => landscape,
+            "prefs-corrupt" => ViewSettings::default(),
             "failed-commit" => durable,
             _ => chosen,
         };
@@ -160,23 +163,101 @@ fn resume_target(tokens: &mut [u8; 2]) {
         }
     }
 }
+fn sealed_nwtp(version: u32, sequence: u32, orientation: u8, slim: u8, refresh: u8, text_size: u8) -> [u8; 24] {
+    let mut bytes = [0; 24];
+    bytes[..4].copy_from_slice(b"NWTP");
+    put32(&mut bytes, 4, version);
+    put32(&mut bytes, 8, sequence);
+    bytes[12] = orientation;
+    bytes[13] = slim;
+    bytes[14] = refresh;
+    bytes[15] = text_size;
+    let checksum = crc32(&bytes[..20]);
+    put32(&mut bytes, 20, checksum);
+    bytes
+}
+fn card_with_state() -> Card {
+    let card = Card::new();
+    card.0.borrow_mut().dirs.insert("/newt-sd/Newt/State".into());
+    card
+}
+/// Fresh devices default to Portrait; every existing 0.9.0/0.10.1 saved record stays byte-identical.
+fn orientation_upgrade_and_fresh_device(tokens: &mut [u8; 2]) {
+    // 1. Fresh NVS + fresh card: starts Portrait and writes NWTP v2 with byte 12 = 0.
+    let home = start(tokens, Flash { free_entries: 16, ..Flash::default() }, Card::new(), true);
+    assert_eq!(home.preferences.settings().orientation, Orientation::Portrait,
+        "fresh device must default to portrait");
+    assert!(!home.preferences.orientation_pending());
+    let written = home.nvs.spaces.get("newt_prefs").and_then(|s| s.get("slot0")).expect("fresh slot0");
+    assert_eq!(written[12], Orientation::Portrait as u8, "fresh device must persist portrait");
+    drop(home);
+
+    // 2. Fresh NVS + no SD card: defaults to Portrait while deferring history check.
+    let home = start(tokens, Flash { free_entries: 16, ..Flash::default() }, Card::new(), false);
+    assert_eq!(home.preferences.settings().orientation, Orientation::Portrait,
+        "fresh device must default to portrait");
+    assert!(home.preferences.orientation_pending());
+    assert!(!home.nvs.spaces.contains_key("newt_prefs"));
+    drop(home);
+
+    // 3. Fresh NVS + existing card (/Newt/State without newt_prefs): preserves prior Landscape right.
+    let home = start(tokens, Flash { free_entries: 16, ..Flash::default() }, card_with_state(), true);
+    assert_eq!(home.preferences.settings().orientation, Orientation::LandscapeCcw,
+        "existing card without newt_prefs must keep Landscape right");
+    drop(home);
+
+    // 4. Existing 0.9.0 and 0.10.1 saved records (v1/v2/v3/v4, every orientation, with/without
+    // 0.10.1 Serif font, on both fresh and existing cards) stay byte-identical and keep their orientation.
+    let records = [
+        ("v0.9.0-v1-landscape", sealed_nwtp(1, 1, 1, 1, 0, 0), Orientation::LandscapeCcw, false),
+        ("v0.9.0-v2-portrait", sealed_nwtp(2, 2, 0, 1, 5, 0), Orientation::Portrait, false),
+        ("v0.9.0-v2-landscape", sealed_nwtp(2, 3, 1, 1, 5, 0), Orientation::LandscapeCcw, false),
+        ("v0.9.0-v3-clockwise", sealed_nwtp(3, 4, 2, 0, 10, 0), Orientation::LandscapeCw, false),
+        ("v0.9.0-v4-landscape-size", sealed_nwtp(4, 5, 1, 1, 5, 24), Orientation::LandscapeCcw, false),
+        ("v0.10.1-v2-landscape-serif", sealed_nwtp(2, 6, 1, 1, 5, 0), Orientation::LandscapeCcw, true),
+        ("v0.10.1-v4-portrait-serif", sealed_nwtp(4, 7, 0, 0, 1, 34), Orientation::Portrait, true),
+    ];
+    for (label, bytes, expected_orientation, serif) in records {
+        for has_state in [false, true] {
+            let mut flash = Flash { free_entries: 16, ..Flash::default() };
+            flash.spaces.insert("newt_prefs".into(), BTreeMap::from([("slot0".into(), bytes.to_vec())]));
+            if serif {
+                let mut font = [0u8; 20];
+                assert!(ReadingFontCodec::encode(ReadingFont::Serif as u32, 1, &mut font));
+                flash.spaces.insert("newt_font".into(), BTreeMap::from([("slot0".into(), font.to_vec())]));
+            }
+            let prefs_before = flash.spaces.get("newt_prefs").cloned();
+            let font_before = flash.spaces.get("newt_font").cloned();
+            let card = if has_state { card_with_state() } else { Card::new() };
+            let home = start(tokens, flash, card, true);
+            assert_eq!(home.preferences.settings().orientation, expected_orientation,
+                "{label} (state={has_state}): saved orientation must survive upgrade");
+            assert_eq!(home.preferences.settings().font,
+                if serif { ReadingFont::Serif } else { ReadingFont::Lexend });
+            assert!(!home.preferences.orientation_pending());
+            assert_eq!(home.nvs.spaces.get("newt_prefs"), prefs_before.as_ref(),
+                "{label} (state={has_state}): existing newt_prefs must stay byte-identical on upgrade");
+            assert_eq!(home.nvs.spaces.get("newt_font"), font_before.as_ref(),
+                "{label} (state={has_state}): existing newt_font must stay byte-identical on upgrade");
+        }
+    }
+}
 fn main() {
     let tokens = &mut [0; 2];
     // Each fallback must differ from defaults, or a lost record would pass:
-    // a full bar for the landscapes, portrait for the 30 px fallback (a v2 record).
-    let counterclockwise = ViewSettings { slim_progress_bar: false, ..Default::default() };
+    // a full bar for the landscapes and the 30 px fallback (a v2 record).
+    let counterclockwise = ViewSettings { orientation: Orientation::LandscapeCcw, slim_progress_bar: false, ..Default::default() };
     let clockwise = ViewSettings { orientation: Orientation::LandscapeCw, ..counterclockwise };
     durable_choice(tokens, clockwise, counterclockwise, 2, "clockwise");
-    let portrait = ViewSettings { orientation: Orientation::Portrait, ..Default::default() };
-    let small = ViewSettings { text_size: TextSize::Px22, ..portrait };
-    durable_choice(tokens, small, portrait, 3, "text size");
+    let small = ViewSettings { text_size: TextSize::Px22, ..counterclockwise };
+    durable_choice(tokens, small, counterclockwise, 3, "text size");
     resume_target(tokens);
     // One row per startup invariant: no cross-product of unrelated faults.
     for case in ["first-write", "full", "near-full", "failed-commit", "missing", "corrupt", "sd-absent", "sd-readonly", "sd-sync"] {
         let mut flash = Flash { free_entries: usize::from(case == "near-full"), ..Flash::default() };
         let (name, digest) = legacy(&mut flash);
         let choice = Preferences { sequence: 4, settings: newt_core::preferences::ViewSettings {
-            orientation: Orientation::Portrait, ..Default::default()
+            orientation: Orientation::LandscapeCcw, ..Default::default()
         }};
         flash.spaces.insert("newt_prefs".into(), BTreeMap::from([
             ("slot0".into(), choice.encode().unwrap().to_vec()),
@@ -196,12 +277,12 @@ fn main() {
         let legacy_before = flash.spaces.get(&name).cloned();
         let mut tokens = [0; 2];
         let mut home = start(&mut tokens, flash, card, case != "sd-absent");
-        assert_eq!(home.preferences.settings(), if case == "corrupt" || case == "first-write" { Default::default() } else { choice.settings });
+        assert_eq!(home.preferences.settings(), if case == "corrupt" { Default::default() } else { choice.settings });
         let migrated = matches!(case, "first-write" | "full" | "near-full" | "failed-commit");
         if migrated {
             assert!(home.nvs.spaces[&name].is_empty());
             let mut proposed = choice.settings;
-            proposed.orientation = Orientation::LandscapeCcw; // Explicit durable fallback.
+            proposed.orientation = Orientation::Portrait; // Explicit durable fallback.
             home.nvs.fail_commit = case == "failed-commit";
             assert_eq!(home.preferences.save(&mut home.nvs, proposed).confirmed(), case != "failed-commit");
             assert_eq!(home.preferences.settings(), if case == "failed-commit" { choice.settings } else { proposed });
@@ -224,10 +305,11 @@ fn main() {
             card.0.borrow_mut().power();
             let restored = start(&mut tokens, flash, card, true);
             let mut fallback = choice.settings;
-            fallback.orientation = Orientation::LandscapeCcw;
+            fallback.orientation = Orientation::Portrait;
             if case == "failed-commit" {
                 assert!([choice.settings, fallback].contains(&restored.preferences.settings()));
             } else { assert_eq!(restored.preferences.settings(), fallback); }
         }
     }
+    orientation_upgrade_and_fresh_device(tokens);
 }

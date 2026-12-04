@@ -118,3 +118,36 @@ fn packed_words_round_trip_and_reject_a_half_turn_without_landscape() {
     // The default size and font add no bits, so older builds keep reading the word.
     assert_eq!(portrait >> 16, 0);
 }
+
+#[test]
+fn portrait_is_default_while_existing_landscape_records_decode_unchanged() {
+    assert_eq!(Orientation::DEVICE_DEFAULT, Orientation::Portrait);
+    assert_eq!(Orientation::default(), Orientation::Portrait);
+    assert_eq!(ViewSettings::DEFAULT.orientation, Orientation::Portrait);
+
+    // Exact 24-byte NWTP records written by 0.9.0 and 0.10.1 (v1/v2/v3/v4),
+    // including Landscape right (byte 12 = 1): decoding never depends on the default.
+    let v1_landscape = sealed([
+        b'N', b'W', b'T', b'P', 1, 0, 0, 0, 1, 0, 0, 0,
+        1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    let v2_landscape = sealed([
+        b'N', b'W', b'T', b'P', 2, 0, 0, 0, 2, 0, 0, 0,
+        1, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    let v3_clockwise = sealed([
+        b'N', b'W', b'T', b'P', 3, 0, 0, 0, 3, 0, 0, 0,
+        2, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    let v4_landscape_small = sealed([
+        b'N', b'W', b'T', b'P', 4, 0, 0, 0, 4, 0, 0, 0,
+        1, 1, 5, 24, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    let landscape = ViewSettings { orientation: Orientation::LandscapeCcw, ..ViewSettings::DEFAULT };
+    assert_eq!(Preferences::decode(&v1_landscape).unwrap().settings, landscape);
+    assert_eq!(Preferences::decode(&v2_landscape).unwrap().settings, landscape);
+    assert_eq!(Preferences::decode(&v3_clockwise).unwrap().settings,
+        ViewSettings { orientation: Orientation::LandscapeCw, ..landscape });
+    assert_eq!(Preferences::decode(&v4_landscape_small).unwrap().settings,
+        ViewSettings { text_size: TextSize::Px24, ..landscape });
+}

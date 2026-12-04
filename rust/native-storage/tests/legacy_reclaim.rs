@@ -31,7 +31,7 @@ fn full_and_near_full_stores_confirm_a_changed_setting_after_reclaim() {
             ("slot0".into(), original.encode().unwrap().to_vec()),
         ]));
         let mut choice = original;
-        choice.settings.orientation = Orientation::Portrait;
+        choice.settings.orientation = Orientation::LandscapeCcw;
         assert_ne!(choice.settings, original.settings);
         assert!(PreferencesStore::new(&mut nvs::NvsBlobBackend::new(&mut flash)).save(&mut choice).is_err());
         assert!(run(&mut flash, &mut model::Model::default(), &mut StateFacts::new()).complete);

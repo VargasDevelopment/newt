@@ -137,8 +137,9 @@ impl ReaderPreferences {
             return None;
         }
         let orientation = if history == CardHistory::New {
-            Orientation::Portrait
+            Orientation::DEVICE_DEFAULT
         } else {
+            // Cards that already ran Newt without newt_prefs keep the prior default.
             Orientation::LandscapeCcw
         };
         let saved = self.save_explicit_orientation(native, orientation);
