@@ -56,7 +56,8 @@ def journey(binary, directory, chrome, mode):
     rust_preview.boot(binary, directory, [1, 1, 3, 3], 'power-on')
     original = reading_place(directory)
     assert original[1:] != (0, 0)
-    preview_driver.write_conf(directory, {'add-books.battery': 15, 'script.final-settle-ms': 300000})
+    preview_driver.write_conf(directory, {'add-books.battery': 15, 'add-books.destination-read-ms': 20000,
+                                         'script.final-settle-ms': 300000})
     reason, keys = rust_preview.boot(binary, directory, [0, *options['keys'], 2, 1, 1], 'power-on')
     assert reason == 'restart' and not keys
     (directory / 'script.txt').write_text('')

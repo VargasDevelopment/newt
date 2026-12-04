@@ -75,6 +75,9 @@ int32_t newt_add_rename(const char *from, const char *to) {
     return result == N_OK ? 0 : -1;
 }
 int32_t newt_add_open(const char *path, bool create, void **out, uint64_t *bytes, uint32_t *first_cluster) {
+    if (!create && !strncmp(path, "0:/Newt/Books/", sizeof("0:/Newt/Books/") - 1)) {
+        preview_advance((uint32_t)preview_conf_long("add-books.destination-read-ms", 0));
+    }
     int32_t fd;
     int32_t result = newt_io_open(path_on_card(path), create ? 5 : 0, &fd);
     if (result == N_EXISTS) return 2;

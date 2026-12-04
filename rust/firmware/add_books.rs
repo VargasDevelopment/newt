@@ -415,6 +415,9 @@ impl Panel<'_, '_, '_, '_> {
         position: usize, total: usize, added: usize,
     ) -> Option<usize> {
         use newt_core::app::Action;
+        // A duplicate can spend time reading the existing copy before the
+        // first socket read. Only time spent waiting for bytes counts here.
+        let waiting_since = self.now();
         loop {
             if self.battery_cut_due() { return None; }
             if let Some(button) = self.button() {
@@ -427,7 +430,7 @@ impl Panel<'_, '_, '_, '_> {
                     _ => {}
                 }
             }
-            if self.now().wrapping_sub(self.last_activity) >= RECEIVE_GAP_MS { return None; }
+            if self.now().wrapping_sub(waiting_since) >= RECEIVE_GAP_MS { return None; }
             match request.receive(buffer) {
                 Received::Bytes(count) => { self.touch(); return Some(count); }
                 Received::Timeout => {}
