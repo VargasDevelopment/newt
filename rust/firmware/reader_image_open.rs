@@ -532,8 +532,8 @@ impl Runtime {
             self.projection.set_title(book.reader.selection().title());
         }
         if book.owner.saved_place_is_inexact() {
+            // Home and the sleep screen resolve their projection when shown.
             self.projection.keep_place();
-            self.resolve_home(home);
             return;
         }
         let (_, data) = self.projection.live_page(home, &self.selection,

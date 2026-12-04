@@ -20,6 +20,21 @@ TEXT = PARAGRAPH * 40
 # Missing picture files still exercise the counted picture elements.
 PICTURES = '<p><img src="lost.png" alt=""/><image href="lost.svg"/></p>'
 INLINE = '<p>A <b>bird</b><br/> was seen.</p>'
+CARD_TRACE = {'card.trace': '/newt-sd/Newt', 'card.trace.paint': '1'}
+PAINT = 'paint /newt-sd/Newt'
+
+
+def home_record_opens(trace):
+    # Chapter identities and estimates are for Home and Sleep. The reader
+    # also uses semantic metadata (.ntsm) during an ordinary open.
+    return [index for index, line in enumerate(trace)
+            if line.startswith('open /newt-sd/Newt/Cache/Meta/') and line.endswith(('.ntci', '.ntpe'))]
+
+
+def assert_no_home_lookup(world):
+    trace = (world / 'card-trace.txt').read_text().splitlines()
+    assert PAINT in trace, 'the reader did not paint'
+    assert not home_record_opens(trace), 'book wake read Home records'
 
 
 def book(body, root, *, title="Counted Place"):
@@ -75,10 +90,12 @@ def kept(binary, base, model, expected):
         assert u32(raw, at + 40) == checkpoint, 'sleep changed the checkpoint'
         assert bool(u32(raw, at + 44) & 8) == (model != 2), 'wrong sleep anchor'
         cold_boot(world)
+        preview_driver.write_conf(world, CARD_TRACE)
         diag, frame = boot(binary, world)
         assert shown(diag) == ('1', '0', str(0 if model == 3 else position)), diag
         assert notice(frame) == expected, notice(frame)
         assert record.read_bytes() == before, 'cold boot wrote a saved place'
+        assert_no_home_lookup(world)
         cold_boot(world)
         boot(binary, world, (RIGHT, BACK))
         raw, at = durable_slot(record, b'NWTR')
@@ -231,10 +248,30 @@ def warm_model(binary, base, *, stale):
             world = Path(scratch)
             record, place = seed_warm_model(base, world, model, stale=stale)
             before = record.read_bytes()
+            preview_driver.write_conf(world, CARD_TRACE)
             diag, frame = boot(binary, world, kind='deep-sleep')
             assert shown(diag) == ('1', '0', str(0 if model == 3 else place)), diag
             assert notice(frame) == expected, f'warm restore lost model {model}'
             assert record.read_bytes() == before
+            assert_no_home_lookup(world)
+
+
+def sleep_resolves_deferred_home(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-wake-then-sleep-') as scratch:
+        world = Path(scratch)
+        record, _ = seed_warm_model(base, world, 0, stale=True)
+        before = record.read_bytes()
+        preview_driver.write_conf(world, CARD_TRACE)
+        boot(binary, world, (POWER,), kind='deep-sleep')
+        assert (world / 'exit.txt').read_text().strip() == 'sleep'
+        assert record.read_bytes() == before, 'sleep changed the unbound saved place'
+        trace = (world / 'card-trace.txt').read_text().splitlines()
+        paints = [index for index, line in enumerate(trace) if line == PAINT]
+        opens = home_record_opens(trace)
+        # The last two paints are the reopened reading page and the sleep screen.
+        assert len(paints) >= 2 and opens and paints[-2] < opens[0] < paints[-1], (
+            'the sleep screen did not resolve Home records after the book wake'
+        )
 
 
 def boot_miss_home(binary, base):
@@ -370,6 +407,7 @@ if __name__ == '__main__':
     sample(binary, binary)
     warm_model(binary, binary, stale=True)
     warm_model(binary, binary, stale=False)
+    sleep_resolves_deferred_home(binary, binary)
     boot_miss_home(binary, binary)
     navigate_then_reflow(binary, binary)
     conflicting_models(binary, binary)
@@ -413,6 +451,11 @@ if __name__ == '__main__':
         control(binary, stale_rtc, edits=[('retained_runtime/record.rs',
             '            durable_progress = true;',
             '            progress.counting_model = 0;\n            durable_progress = true;')])
+        control(binary, stale_rtc, edits=[('reader_image_open.rs',
+            '            self.projection.keep_place();',
+            '            self.projection.keep_place();\n            self.resolve_home(home);')])
+        control(binary, sleep_resolves_deferred_home, edits=[('reader_image_paint.rs',
+            '        self.resolve_home(home);', '        // Skip the pending projection.')])
         def torn_model(binary, base):
             torn(binary, base, 72)
         control(binary, torn_model, dependencies=[('native-storage/src/reading_state.rs',
