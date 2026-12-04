@@ -10,7 +10,7 @@ import { type Actions, type Concierge, type NewtOffer, render, type View } from 
 
 const NEWT_NAME = 'Newt 0.1.0-alpha.11';
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, retrySetup: noop, join: noop, skipWifi: noop };
 
 // A reader's choices from readnewt.com/choose, as its link carries them.
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
@@ -43,6 +43,7 @@ function setupViews(done: Screen): [name: string, view: View][] {
     ['setup-ended-lost', { kind: 'ended', why: 'lost', results: { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'not-confirmed', 'time-zone': 'not-confirmed', 'time-format': 'not-confirmed', wifi: 'not-saved' } }],
     ['setup-ended-wifi-not-now', { kind: 'ended', why: 'wifi-not-now', results: { ...reading, wifi: 'skipped' } }],
     ['setup-ended-wifi-skipped', { kind: 'ended', why: 'wifi-skipped', results: { ...reading, wifi: 'skipped' } }],
+    ['setup-ended-wifi-unavailable', { kind: 'ended', why: 'wifi-unavailable', results: { ...reading, wifi: 'not-saved' } }],
     ['setup-ended-incomplete', { kind: 'ended', why: 'incomplete', results: { ...reading, 'sleep-screen': 'not-saved', wifi: 'saved' } }],
   ];
   return steps.map(([name, setup]) => [name, { screen: done, setup, concierge }]);

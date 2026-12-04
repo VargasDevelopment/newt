@@ -63,6 +63,28 @@ describe('setup after the install', () => {
     expect(setup.screen).toEqual({ kind: 'ended', why: 'not-now', results: {} });
   });
 
+  it.each(['allow', 'not-now'] as const)('allows navigation or retry only after USB closes (%s)', async (answer) => {
+    const link = mockLink({ answer });
+    let release!: () => void;
+    const closed = new Promise<void>((resolve) => { release = resolve; });
+    let closing!: () => void;
+    const closeStarted = new Promise<void>((resolve) => { closing = resolve; });
+    const setup = new Setup(async () => ({
+      ...link,
+      close: () => {
+        closing();
+        return closed;
+      },
+    }), readChoices(NO_WIFI));
+
+    const started = setup.start();
+    await closeStarted;
+    expect(setup.screen.kind).toBe(answer === 'allow' ? 'saving' : 'allow');
+    release();
+    await started;
+    expect(setup.screen.kind).toBe(answer === 'allow' ? 'ready' : 'ended');
+  });
+
   it('a pulled cable: what was saved stays Saved, the rest is Not confirmed, never Not saved', async () => {
     const { setup } = await run(NO_WIFI, { loseAfter: 1 });
     expect(setup.screen).toEqual({
@@ -78,7 +100,8 @@ describe('setup after the install', () => {
   });
 
   it('a link that throws at the second Allow ends as lost, keeping what was saved', async () => {
-    const link: SetupLink = { ...mockLink({}), askWifi: () => Promise.reject(new Error('port gone')) };
+    const mock = mockLink({});
+    const link: SetupLink = { ...mock, wifi: { ...mock.wifi, ask: () => Promise.reject(new Error('port gone')) } };
     const setup = new Setup(async () => link, readChoices('orientation=portrait&wifi=set-up'));
     await setup.start();
     expect(setup.screen).toEqual({ kind: 'ended', why: 'lost', results: { orientation: 'saved', wifi: 'not-saved' } });
@@ -105,7 +128,7 @@ describe('setup after the install', () => {
 
   it('skipping Wi-Fi keeps the rest saved and ends without Ready', async () => {
     const { setup } = await run(HASH, {});
-    setup.skipWifi();
+    await setup.skipWifi();
     expect(setup.screen).toMatchObject({ kind: 'ended', why: 'wifi-skipped', results: { orientation: 'saved', wifi: 'skipped' } });
   });
 
@@ -136,7 +159,8 @@ describe('ending words', () => {
   });
 
   it('say nothing was saved only when Newt saved nothing', () => {
-    expect(endingWords('not-now', {})).toEqual(['Your X3 said not now', expect.stringContaining('Nothing was saved')]);
-    expect(endingWords('lost', {})[1]).toContain('Nothing was saved');
+    expect(endingWords('not-now', {})).toEqual(['Setup did not start', expect.stringContaining('Nothing was saved')]);
+    expect(endingWords('lost', {})[1]).toContain('Newt did not confirm your choices');
+    expect(endingWords('no-answer', {})[1]).toContain('Newt did not confirm your choices');
   });
 });

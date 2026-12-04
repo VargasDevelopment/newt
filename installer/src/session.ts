@@ -306,9 +306,9 @@ export class Session<Port> {
     const hold = problem.code === 'unconfirmed';
     const device = this.#device;
     if (hold && device) await device.reset().catch(() => {});
-    this.#show({ kind: 'error', problem });
     if (hold) await this.deps.wait(CONFIRM_SECONDS * 1000);
     await this.#release(!hold);
+    this.#show({ kind: 'error', problem });
   }
 
   async #release(reset: boolean): Promise<void> {

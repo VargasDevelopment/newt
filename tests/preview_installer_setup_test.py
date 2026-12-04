@@ -189,6 +189,19 @@ def check_full(binary, directory):
     CHECK.assertEqual(scalar(directory, 'sleep'), 7)
 
 
+def check_installer_wire(binary, root):
+    fixture = json.loads((rust_preview.ROOT / 'installer/test/setup-wire.json').read_text())
+    for name, keys, expected in (
+        ('allowed', (CONFIRM,), fixture['allowed']),
+        ('declined', (RIGHT, CONFIRM), [fixture['declined']]),
+    ):
+        directory = root / name
+        seed(directory)
+        boot(binary, directory, keys, choices=fixture['request'])
+        rows = (directory / 'serial.log').read_text().splitlines()
+        CHECK.assertEqual([row for row in rows if row.startswith('{"kind":')], expected)
+
+
 def refused(binary, directory, message, keys=(), *, outside=False):
     seed(directory)
     if outside:
@@ -438,6 +451,7 @@ def main():
         root = Path(scratch)
         oversized = wire({'time-format': '12h', 'unknown': 'x' * 540})
         check_full(binary, root / 'full')
+        check_installer_wire(binary, root / 'installer-wire')
         refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM, RIGHT, CONFIRM))
         rx_restored(root / 'not-now')
         for books in (False, True):

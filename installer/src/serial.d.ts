@@ -8,6 +8,10 @@ interface SerialPortInfo {
 
 interface SerialPort extends EventTarget {
   getInfo(): SerialPortInfo;
+  readonly readable: ReadableStream<Uint8Array> | null;
+  readonly writable: WritableStream<Uint8Array> | null;
+  open(options: { baudRate: number }): Promise<void>;
+  close(): Promise<void>;
 }
 
 interface Serial extends EventTarget {

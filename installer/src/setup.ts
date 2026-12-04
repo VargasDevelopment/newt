@@ -1,10 +1,8 @@
 // Setup from the computer: the choices a reader made on
 // readnewt.com/choose, the one message that carries them to Newt, what Newt
-// answers, and the page's steps after the install. No DOM, no Web Serial: the
-// page (main.ts), the gallery and the tests all drive it.
+// answers, and the page's steps after the install. No DOM or Web Serial.
 //
-// Newt can't take the message over USB yet, so the page
-// sends nothing while SETUP_FROM_COMPUTER is false. The concierge has the same
+// The page sends nothing while SETUP_FROM_COMPUTER is false. The concierge has the same
 // switch (readnewt public/choose/concierge.js); turn both on together.
 import { type Setting, settings } from './settings-contract.ts';
 
@@ -74,8 +72,7 @@ export function sent(choices: Choices): Sent[] {
   return settings.flatMap((setting) => (setting.kind !== 'network' && choices[setting.id] !== undefined ? [setting.id] : []));
 }
 
-// The one setup message, by contract id, never by label. Wi-Fi is not in it:
-// Newt asks for it in its own boot, after a second Allow.
+// The one setup message, by contract id. Wi-Fi needs a separate request.
 export interface SetupMessage {
   readonly newt: 'setup';
   readonly version: 1;
@@ -96,27 +93,30 @@ export type SetupEvent = { readonly kind: 'allowed' } | { readonly kind: 'result
 // How the message ended. `done` carries what the Ready page says.
 export type SetupEnd =
   | { readonly kind: 'not-now' }
-  | { readonly kind: 'no-answer' } // two minutes and no press
-  | { readonly kind: 'lost' } // the cable or the port went away
+  | { readonly kind: 'no-answer' } // no consent reply before the deadline
+  | { readonly kind: 'lost' } // connection, write or save reply failed
   | { readonly kind: 'done'; readonly books: boolean; readonly place: boolean };
 
 export type WifiAsk = { readonly kind: 'networks'; readonly names: readonly string[] } | { readonly kind: 'not-now' } | { readonly kind: 'no-answer' } | { readonly kind: 'lost' };
 export type WifiJoin = { readonly kind: Saved } | { readonly kind: 'wrong-password' } | { readonly kind: 'lost' };
 
-// The USB link to Newt after it starts. Built with Newt's USB setup listener.
-export interface SetupLink {
-  send(message: SetupMessage, on: (event: SetupEvent) => void): Promise<SetupEnd>;
+interface WifiLink {
   // After the restart into update mode: a second Allow, then the networks Newt sees.
-  askWifi(): Promise<WifiAsk>;
+  ask(): Promise<WifiAsk>;
   // The password goes to the X3 over the cable and nowhere else.
   join(name: string, password: string): Promise<WifiJoin>;
+}
+
+export interface SetupLink {
+  send(message: SetupMessage, on: (event: SetupEvent) => void): Promise<SetupEnd>;
+  readonly wifi?: WifiLink;
   close(): Promise<void>;
 }
 
 export type Results = Readonly<Partial<Record<Sent | 'wifi', Saved | 'skipped'>>>;
 
 // Why setup ended quietly. `incomplete`: Newt answered, but not everything saved.
-export type Ending = 'not-now' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'incomplete';
+export type Ending = 'not-now' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'wifi-unavailable' | 'incomplete';
 
 export type SetupScreen =
   | { readonly kind: 'allow'; readonly wifi: boolean } // waiting for a press on the X3
@@ -158,12 +158,19 @@ export class Setup {
     for (const listener of this.#listeners) listener(screen);
   }
 
-  #end(why: Ending): void {
+  async #complete(screen: Extract<SetupScreen, { kind: 'ready' | 'ended' }>): Promise<void> {
+    // The next action may reopen this port or leave the page.
+    const link = this.#link;
+    this.#link = null;
+    await link?.close().catch(() => {});
+    this.#show(screen);
+  }
+
+  #end(why: Ending): Promise<void> {
     // Wi-Fi comes after the choices. A setup that ends before it sent no
     // password, so Wi-Fi didn't change; with nothing sent, there are no rows.
     if (this.choices.wifi && Object.keys(this.#results).length > 0) this.#results.wifi ??= 'not-saved';
-    this.#show({ kind: 'ended', why, results: { ...this.#results } });
-    void this.#link?.close().catch(() => {});
+    return this.#complete({ kind: 'ended', why, results: { ...this.#results } });
   }
 
   // The choices: Allow on the X3, then each one saved and read back.
@@ -174,6 +181,7 @@ export class Setup {
     } catch {
       return this.#end('lost');
     }
+    if (this.choices.wifi && ids.length === 0 && !this.#link.wifi) return this.#wifiUnavailable();
     // A link that throws (the port went away mid-call) is a lost X3, never a stuck page.
     const end = await this.#link
       .send(setupMessage(this.choices), (event) => {
@@ -189,55 +197,55 @@ export class Setup {
     this.#summary = { books: end.books, place: end.place };
     for (const id of ids) this.#results[id] ??= 'not-confirmed';
     if (this.choices.wifi) return this.#askWifi();
-    this.#finish();
+    await this.#finish();
+  }
+
+  #wifiUnavailable(): Promise<void> {
+    this.#results.wifi = 'not-saved';
+    return this.#end('wifi-unavailable');
   }
 
   async #askWifi(): Promise<void> {
+    const wifi = this.#link?.wifi;
+    if (!wifi) return this.#wifiUnavailable();
     this.#show({ kind: 'allow', wifi: true });
-    const asked = (await this.#link?.askWifi().catch((): WifiAsk => ({ kind: 'lost' }))) ?? { kind: 'lost' };
+    const asked = await wifi.ask().catch((): WifiAsk => ({ kind: 'lost' }));
     if (asked.kind === 'networks') return this.#show({ kind: 'networks', names: asked.names, results: { ...this.#results } });
     // No password was sent, so Wi-Fi can't have changed.
     this.#results.wifi = asked.kind === 'not-now' ? 'skipped' : 'not-saved';
-    this.#end(asked.kind === 'not-now' ? 'wifi-not-now' : asked.kind);
+    await this.#end(asked.kind === 'not-now' ? 'wifi-not-now' : asked.kind);
   }
 
   async join(name: string, password: string): Promise<void> {
     const screen = this.#screen;
-    if (screen.kind !== 'networks' || this.#busy) return;
+    const wifi = this.#link?.wifi;
+    if (screen.kind !== 'networks' || this.#busy || !wifi) return;
     this.#busy = true;
     try {
       this.#show({ kind: 'joining', name, results: { ...this.#results } });
-      const joined = (await this.#link?.join(name, password).catch((): WifiJoin => ({ kind: 'lost' }))) ?? { kind: 'lost' };
+      const joined = await wifi.join(name, password).catch((): WifiJoin => ({ kind: 'lost' }));
       // Wrong password: nothing changed on the X3, so the reader can try again.
       if (joined.kind === 'wrong-password') return this.#show({ ...screen, failed: name });
       this.#results.wifi = joined.kind === 'lost' ? 'not-confirmed' : joined.kind;
       if (joined.kind === 'lost') return this.#end('lost');
-      this.#finish();
+      await this.#finish();
     } finally {
       this.#busy = false;
     }
   }
 
-  skipWifi(): void {
-    if (this.#screen.kind !== 'networks') return;
+  async skipWifi(): Promise<void> {
+    if (this.#screen.kind !== 'networks' || !this.#link) return;
     this.#results.wifi = 'skipped';
-    this.#end('wifi-skipped');
+    await this.#end('wifi-skipped');
   }
 
   // Ready only when everything asked for is saved; anything less ends quietly.
-  #finish(): void {
+  #finish(): Promise<void> {
     const all = Object.values(this.#results).every((result) => result === 'saved');
     if (!all) return this.#end('incomplete');
-    void this.#link?.close().catch(() => {});
-    this.#show({ kind: 'ready', ...this.#summary });
+    return this.#complete({ kind: 'ready', ...this.#summary });
   }
-}
-
-// The real link: Newt's USB setup listener, found again with serial.getPorts()
-// after the restart. It is built with that listener; until
-// then SETUP_FROM_COMPUTER is false and nothing calls this.
-export async function usbLink(): Promise<SetupLink> {
-  throw new Error("Newt can't take setup from a computer yet");
 }
 
 // Where the page goes once everything is saved: readnewt.com/choose's Ready step,
@@ -250,7 +258,7 @@ export function readyHref(choices: Choices, books: boolean, place: boolean): str
   return `../choose/#${params}`;
 }
 
-// A stand-in for Newt, for the gallery and the tests, until the listener exists.
+// A stand-in for Newt, for the gallery and the tests.
 export interface MockPlan {
   readonly answer?: 'allow' | 'not-now' | 'no-answer';
   readonly loseAfter?: number; // the cable goes after this many results
@@ -261,7 +269,7 @@ export interface MockPlan {
   readonly place?: boolean;
 }
 
-export function mockLink(plan: MockPlan = {}): SetupLink & { readonly received: SetupMessage[] } {
+export function mockLink(plan: MockPlan = {}): SetupLink & { readonly wifi: WifiLink; readonly received: SetupMessage[] } {
   const received: SetupMessage[] = [];
   return {
     received,
@@ -276,11 +284,13 @@ export function mockLink(plan: MockPlan = {}): SetupLink & { readonly received: 
       }
       return { kind: 'done', books: plan.books ?? false, place: plan.place ?? false };
     },
-    async askWifi() {
-      return plan.wifi === 'not-now' ? { kind: 'not-now' } : { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'] };
-    },
-    async join(_name, password) {
-      return plan.password === undefined || password === plan.password ? { kind: 'saved' } : { kind: 'wrong-password' };
+    wifi: {
+      async ask() {
+        return plan.wifi === 'not-now' ? { kind: 'not-now' } : { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'] };
+      },
+      async join(_name, password) {
+        return plan.password === undefined || password === plan.password ? { kind: 'saved' } : { kind: 'wrong-password' };
+      },
     },
     async close() {},
   };
