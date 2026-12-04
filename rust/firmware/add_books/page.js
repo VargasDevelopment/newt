@@ -165,10 +165,21 @@ async function send() {
   draw();
   try {
     for (const [index, book] of queue.entries()) {
-      let id;
+      let id = book.attempt;
       book.text = 'Checking';
       draw();
       try {
+        if (id) {
+          const previous = await check(id);
+          if (!previous) throw 0;
+          book.attempt = null;
+          if (!previous.retry) {
+            apply(book, previous);
+            if (stopped) break;
+            continue;
+          }
+        }
+        id = null;
         const preflight = await post('/books/names', book.file.name, {
           headers: {'X-Newt-Size': String(book.file.size)}
         });
@@ -176,6 +187,7 @@ async function send() {
         if (!id) {
           apply(book, preflight);
         } else {
+          book.attempt = id;
           receipt(id);
           const result = await post('/books/' + id, book.file, {
             headers: {'X-Newt-Position': `${index + 1}/${queue.length}`}, timeout: 600000,
@@ -185,6 +197,7 @@ async function send() {
               draw();
             }
           });
+          book.attempt = null;
           apply(book, result);
         }
       } catch (status) {
@@ -193,6 +206,7 @@ async function send() {
         draw();
         const result = id && await check(id);
         if (result) {
+          book.attempt = null;
           apply(book, result);
         } else {
           book.bad = true;
@@ -204,7 +218,7 @@ async function send() {
       if (stopped) break;
     }
     if (!$('note').textContent) {
-      if (books.some(book => !book.done)) say('You can retry interrupted sends or choose more books.', true);
+      if (books.some(book => !book.done)) say('Retry a send that didn’t finish, or choose more books.', true);
       else say('Choose more books, or press Done on your Newt.');
     }
   } finally {

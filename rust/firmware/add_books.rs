@@ -153,12 +153,18 @@ impl Session {
             return false;
         }
         panel.touch();
+        let path = request.path();
+        // A spent visit can still answer whether an earlier upload arrived.
+        if let Some(index) = request_index(path, b"/results/", self.count).filter(|_| request.post()) {
+            if let Some(result) = self.attempts[index].result { reply_outcome(request, result); }
+            else { request.json(br#"{"pending":true}"#); }
+            return false;
+        }
         if self.requests >= MAX_REQUESTS {
             request.json(VISIT_LIMIT);
             return false;
         }
         self.requests += 1;
-        let path = request.path();
         if !request.post() {
             match path {
                 b"/" => self.reply_page(request),
@@ -170,11 +176,6 @@ impl Session {
         }
         if path == b"/books/names" {
             self.preflight(request, panel);
-            return false;
-        }
-        if let Some(index) = request_index(path, b"/results/", self.count) {
-            if let Some(result) = self.attempts[index].result { reply_outcome(request, result); }
-            else { request.json(br#"{"pending":true}"#); }
             return false;
         }
         let Some(index) = request_index(path, b"/books/", self.count) else {
@@ -341,6 +342,13 @@ impl Panel<'_, '_, '_, '_> {
         }
     }
 
+    fn battery_cut_due(&mut self) -> bool {
+        if self.now().wrapping_sub(self.last_battery_poll) >= BATTERY_POLL_MS {
+            let _ = self.upload_blocked();
+        }
+        self.low_battery
+    }
+
     fn button(&mut self) -> Option<newt_core::app::Action> {
         while let Some(item) = self.events.queue.try_receive() {
             let newt_input_policy::native::QueueItem::Physical(event) = item else { continue; };
@@ -374,8 +382,7 @@ impl Panel<'_, '_, '_, '_> {
     ) -> Option<usize> {
         use newt_core::app::Action;
         loop {
-            if self.now().wrapping_sub(self.last_battery_poll) >= BATTERY_POLL_MS
-                && self.upload_blocked() == Some(LOW_BATTERY) { return None; }
+            if self.battery_cut_due() { return None; }
             if let Some(button) = self.button() {
                 match (self.confirming, button) {
                     (true, Action::Activate | Action::Sleep) => { self.exit = true; return None; }
@@ -399,6 +406,7 @@ impl Panel<'_, '_, '_, '_> {
         use newt_core::app::Action;
         match step {
             CommitStep::BeforeRename => {
+                if self.battery_cut_due() { return false; }
                 if self.idle() { self.exit = true; return false; }
                 match self.button() {
                     Some(Action::Back | Action::Sleep) => self.confirming = true,
@@ -406,6 +414,7 @@ impl Panel<'_, '_, '_, '_> {
                 }
                 if self.confirming { self.show_receiving(attempt, position, total, added); }
                 while self.confirming {
+                    if self.battery_cut_due() { return false; }
                     match self.button() {
                         Some(Action::Activate | Action::Sleep) => { self.exit = true; return false; }
                         Some(Action::Back) => self.confirming = false,

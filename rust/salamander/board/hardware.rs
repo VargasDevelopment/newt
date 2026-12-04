@@ -119,7 +119,6 @@ impl HardwareReader<'_> {
         })
     }
 
-
     pub fn free_heap_bytes(&mut self) -> Result<u32, HardwareError> {
         let mut out = MaybeUninit::<u32>::uninit();
         // SAFETY: the acquired capability grants this call; one private u32 output.
