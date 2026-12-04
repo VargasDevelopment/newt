@@ -211,7 +211,10 @@ A nightly test build is not a release
 
 Merge the reviewed release branch like any other change, with both parents
 kept. That release merge is the release.
-CI tags it. Once a `fresh-gates.yml` push run's gate job passes, the run's
+The public repository's automatic tag requires a push to `main` by
+`VargasDevelopment`. Before merging a release, confirm the GitHub session uses
+the authorized `VargasDevelopment` identity. Once the push run's gate passes,
+the run's
 `release-tag` job runs `python3 -B tools/release_tag.py --ci-run RUN_ID COMMIT`
 with this run's id and the commit its gate checked. If that commit is not the
 release, it says so and changes nothing. Otherwise it confirms through the API
@@ -221,8 +224,9 @@ tags: it may test a commit other than its own.
 
 The tool finds the release merge: the oldest commit on origin/main's
 first-parent history with main's version. It checks that commit's own version
-files and refuses unless a `fresh-gates.yml` push run for exactly that commit
-has a successful gate job. It then creates the annotated tag `v<version>` (its
+files and refuses unless the matching workflow (`public-ci.yml` in the public
+repo, `fresh-gates.yml` in the private repo) has a successful push gate for that
+exact commit. It then creates the annotated tag `v<version>` (its
 message names the version, the source commit, the CI run and that the tag makes
 no hardware acceptance claim) and pushes exactly that one tag to origin. It
 never moves, deletes or force-pushes a tag and never uses `--tags`. A rerun
@@ -496,8 +500,9 @@ the nightly. Review all authoritative formats (preferences, progress, resume,
 statistics, scalar settings, Wi-Fi, apps and sample state), not layout caches.
 
 **When.** Public CI's `nightly` job runs after the `gate` job passes on a
-push to `main`, and by hand (Actions, "Public CI", Run workflow on
-`main`). A push builds a nightly only when something the image is built from
+push to `main` by `VargasDevelopment`, or on a manual run by that account
+(Actions, "Public CI", Run workflow on `main`). A push builds a nightly only
+when something the image is built from
 changed since the last published nightly: a change only to `.github/`,
 `docs/` (but for the `docs/toolchain-*` locks, which choose the firmware
 toolchain), `installer/`, `tests/`, `rust/tests/`, `rust/host/` or a
