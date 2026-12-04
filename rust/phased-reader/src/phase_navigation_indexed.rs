@@ -70,7 +70,7 @@ fn parse_toc<B: ParserBackend + ?Sized>(parse: &mut [u8], source: &mut dyn BookS
     let mut parts = Parts(parse);
     let mut r = io(&mut parts, backend)?;
     let mut scheduled = crate::admission::ScheduledSource::new(source, hook, policy);
-    let mut workflow = Workflow { source: &mut scheduled, backend: r.backend,
+    let mut workflow = Workflow { source: &mut scheduled as &mut dyn BookSource, backend: r.backend,
         decoder: r.decoder.take(), buffer: r.xml_buffer.take(), filter: r.filter.take(), policy };
     let dir = newt_core::xml_input::c_bytes(directory);
     match entries {

@@ -7,12 +7,15 @@ import tempfile
 import zipfile
 import io
 
-from preview_reader_saved_place_test import BACK, LIBRARY, POWER, RESUME, STATE, cold_boot, saved_place
+from preview_reader_saved_place_test import (
+    BACK, CONFIRM, DOWN, LIBRARY, NOTICE, POWER, RESUME, RIGHT, STATE, TO_CONTENTS,
+    boot, cold_boot, fnv, notice, saved_place, shown,
+)
 from preview_reader_position_binding_test import envelope
 from preview_reader_reflow_test import SIZE_30_TO_22
-from preview_reader_wake_support import ROOT, preview_binary, preview_driver, rust_preview
+from preview_reader_wake_support import ROOT, durable_slot, preview_binary, preview_driver, rust_preview, u32
 from gate_tier import negative_controls
-from page_turn_fixtures import _build_epub, _write_deterministic_zip
+from page_turn_fixtures import _build_epub, _chapter_xhtml, _write_deterministic_zip
 
 GOLDEN = ROOT / 'tests/fixtures/reading-position-counts.json'
 ENGINE = 'core/src/chapter_layout/engine.rs'
@@ -180,11 +183,89 @@ def collect(binary):
     return result
 
 
+COLLIDE_A = 'ica4fef2f4f5e837e'
+COLLIDE_B = 'iebf558cad0143146'
+
+
+def rewrite_opf(package, transform):
+    with zipfile.ZipFile(io.BytesIO(package)) as epub:
+        entries = []
+        for item in epub.infolist():
+            data = epub.read(item)
+            if item.filename.endswith('.opf'):
+                data = transform(data)
+            entries.append((item.filename, data, item.compress_type != zipfile.ZIP_STORED))
+    return _write_deterministic_zip(entries)
+
+
+def chapter_mapping_books():
+    assert COLLIDE_A != COLLIDE_B and fnv(COLLIDE_A.encode()) == fnv(COLLIDE_B.encode())
+    base = _build_epub('chapter-mapping', 'Chapter Mapping', [
+        ('c0.xhtml', 'Alpha Chapter', _chapter_xhtml('Alpha Chapter', 0, 14, seed=311)),
+        ('c1.xhtml', 'Beta Chapter', _chapter_xhtml('Beta Chapter', 1, 18, seed=312)),
+    ])
+    return (
+        ('missing-idref', rewrite_opf(base, lambda opf: opf
+            .replace(b'<item id="c0"', b'<item href="no-id.xhtml"/><item id="c0"')
+            .replace(b'<itemref idref="c0"/>', b'<itemref/><itemref idref="c0"/><itemref/>'))),
+        ('unresolved-ref', rewrite_opf(base, lambda opf: opf
+            .replace(b'<itemref idref="c0"/>',
+                     b'<itemref idref="missing-first"/><itemref idref="c0"/><itemref idref="missing-mid"/>'))),
+        ('colliding-hash', rewrite_opf(base, lambda opf: opf
+            .replace(b'id="c0"', f'id="{COLLIDE_A}"'.encode())
+            .replace(b'id="c1"', f'id="{COLLIDE_B}"'.encode())
+            .replace(b'idref="c0"', f'idref="{COLLIDE_A}"'.encode())
+            .replace(b'idref="c1"', f'idref="{COLLIDE_B}"'.encode()))),
+    )
+
+
+def verify_chapter_mapping_book(binary, name, data):
+    with tempfile.TemporaryDirectory(prefix=f'newt-chapter-map-{name}-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'empty']))
+        book = world / 'card/Newt/Books/Chapter Mapping.epub'
+        book.parent.mkdir(parents=True, exist_ok=True)
+        book.write_bytes(data)
+
+        # Open lands on chapter 0 (Alpha Chapter), not a missing/unresolved prefix.
+        cold_boot(world)
+        diag0, frame0 = boot(binary, world, LIBRARY)
+        assert shown(diag0) == ('1', '0', '0'), (name, diag0)
+
+        # Contents jump to Beta Chapter lands on chapter 1 with distinct rendered text.
+        cold_boot(world)
+        (world / RESUME).unlink(missing_ok=True)
+        diag1, frame1 = boot(binary, world, (*LIBRARY, *TO_CONTENTS, DOWN, CONFIRM))
+        assert shown(diag1) == ('1', '1', '0'), (name, diag1)
+        assert frame1 != frame0, f'{name}: chapter 1 rendered the same page as chapter 0'
+
+        # Advance inside chapter 1, sleep to save a model-2 record, then cold-boot restore.
+        cold_boot(world)
+        (world / RESUME).unlink(missing_ok=True)
+        _, log = rust_preview.run(binary, world, (*LIBRARY, *TO_CONTENTS, DOWN, CONFIRM, RIGHT, POWER))
+        record, = (world / STATE).glob('nb*.nrs')
+        raw, at = durable_slot(record, b'NWTR')
+        saved_spine, saved_char = u32(raw, at + 40), u32(raw, at + 44)
+        saved_model = u32(raw, at + 72)
+        assert saved_spine == 1 and saved_char > 0 and saved_model == 2, (name, saved_spine, saved_char, saved_model, log)
+        (world / 'card/Newt/Cache/resume.pic').unlink(missing_ok=True)
+        before = record.read_bytes()
+
+        cold_boot(world)
+        restored, frame_restored = boot(binary, world)
+        assert shown(restored) == ('1', '1', str(saved_char)), (name, restored, saved_char)
+        assert notice(frame_restored) not in NOTICE.values(), f'{name}: unexpected fallback notice on restore'
+        assert record.read_bytes() == before, f'{name}: cold restore rewrote the saved place'
+
+
 if __name__ == '__main__':
-    preview_binary()
+    binary = preview_binary()
     expected = json.loads(GOLDEN.read_text())
     assert collect(instrument()) == expected, 'model 2 counts changed'
     print('PASS: model 2 chapter lengths and marker positions at 30 px and 22 px')
+    for name, data in chapter_mapping_books():
+        verify_chapter_mapping_book(binary, name, data)
+    print('PASS: chapter mapping open, Contents and cold restore for missing-idref, unresolved-ref and colliding-hash')
     if negative_controls(__file__):
         fixture, labels = synthetic()
         for edit in (

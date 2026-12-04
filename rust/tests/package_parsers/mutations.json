@@ -13,8 +13,8 @@
   },
   {
     "id": "cover-promotion",
-    "old": "if filler.cover_hash != 0 {",
-    "new": "if filler.cover_hash == 0 {",
+    "old": "filler.manifest[index].is_cover_image = true;",
+    "new": "filler.manifest[index].is_cover_image = false;",
     "witness": "package-fields"
   },
   {

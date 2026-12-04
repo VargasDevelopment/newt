@@ -66,6 +66,11 @@ INDEX_TOC_CONTROL = (
     "Contents ignores the TOC-declared header bit", "phased-reader/src/phase_navigation_indexed.rs",
     "index.header().navigation_declared, status", "false, status", "toc-declared-missing",
 )
+PACKAGE_EXACT_ID_CONTROL = (
+    "package resolution uses 32-bit hash equality instead of exact IDs", "core/src/package_parsers.rs",
+    "m.id_hash == hash && m.id.is_some_and(|mid| self.arena.c_string_eq(mid, id))",
+    "m.id_hash == hash", "colliding-id-second/normal",
+)
 CONTROLS = (
     ("the 1,024-entry cap is raised", ADMISSION, "CATALOG_MAX_ENTRIES: u32 = 1024;", "CATALOG_MAX_ENTRIES: u32 = 2048;", "zip-entries-over"),
     ("the 1 MiB central-directory cap is raised", ADMISSION, "d.size > 1024 * 1024", "d.size > 2 * 1024 * 1024", "central-dir-over"),
@@ -497,7 +502,7 @@ def run_controls(binary, run, workspace, target, support, epubs_dir, output):
     manifest = Path(run.env["NEWT_LARGE_EPUB_MANIFEST"])
     baseline = run_clean_cases(binary, run, workspace, support, manifest)
     support.require("INDEX stylesheet-application " in baseline, "stylesheet oracle baseline absent")
-    for control in (INDEX_STYLE_CONTROL, INDEX_STYLE_HEADER_CONTROL, INDEX_NAME_CONTROL, INDEX_TOC_CONTROL):
+    for control in (INDEX_STYLE_CONTROL, INDEX_STYLE_HEADER_CONTROL, INDEX_NAME_CONTROL, INDEX_TOC_CONTROL, PACKAGE_EXACT_ID_CONTROL):
         run_control(run, workspace, target, support, manifest, {control[-1]}, builds, *control)
         binary = test_binary(run, workspace, target)
         builds.admit(binary, None)
@@ -596,7 +601,7 @@ def main(argv=None):
             binary = test_binary(run, workspace, target)
             if args.negative_controls:
                 run_controls(binary, run, workspace, target, support, epubs_dir, output)
-                print(f"PASS large-EPUB corpus controls ({len(CONTROLS) + len(CACHE_LIMIT_CONTROLS) + 8} controls; "
+                print(f"PASS large-EPUB corpus controls ({len(CONTROLS) + len(CACHE_LIMIT_CONTROLS) + 9} controls; "
                       f"total {time.perf_counter() - started:.2f}s)", flush=True)
                 return
             exec_t0 = time.perf_counter()

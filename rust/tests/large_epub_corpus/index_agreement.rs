@@ -407,47 +407,67 @@ fn colliding_32_bit_ids_select_the_exact_indexed_item() {
     let (first, second) = ("ica4fef2f4f5e837e", "iebf558cad0143146");
     assert_eq!(newt_core::zip_container::hash_path(first.as_bytes()), newt_core::zip_container::hash_path(second.as_bytes()));
     assert_ne!(index::name_hash(first.as_bytes()), index::name_hash(second.as_bytes()));
-    let opf = package("", &(item(first, "a.xhtml", "") + &item(second, "b.xhtml", "")),
-        &format!("<itemref idref='{second}'/>"));
-    for (buffer_bytes, min_read, run_bytes) in [(32768, 512, 32768), (512, 32, 128), (448, 32, 64)] {
-        let mut source = book(&opf, &[("OEBPS/a.xhtml", b"a"), ("OEBPS/b.xhtml", b"bbb")]);
-        let mut host = HostScratch::new();
-        host.with_resources(|catalog, parse, resources| {
-            let book = canonical::open(&mut source, catalog, resources, false, None, None).unwrap();
-            let entries = book.catalog().len();
-            let parts = book.into_parts();
-            let view = canonical::CatalogView::new(&parts.entries[..entries], parts.arena, parts.directory_offset);
-            // The parser oracle joins 32-bit hashes and picks the first item.
-            // Schema two's 64-bit join fixes this intentional divergence.
-            let oracle_item = &parts.manifest[usize::from(parts.spine[0])];
-            assert_eq!(oracle_item.href.and_then(|href| parts.arena.c_string(href)), Some(b"OEBPS/a.xhtml".as_slice()));
-            let opf_entry = view.find(b"OEBPS/book.opf").unwrap().1;
-            let opf_entry = view.check(parts.workflow.source, &opf_entry).unwrap();
-            let mut buffer = vec![0; buffer_bytes];
-            let mut store = BuildStore::default();
-            let mut build = builder::Builder::new(&mut buffer, min_read, run_bytes).unwrap();
-            assert_eq!(admission::walk_central(&mut admission::ScheduledSource::new(parts.workflow.source, None, None),
-                parse, &mut [0; 4099], index::MAX_MEMBERS, |member| build.visit(&mut store, member, &mut |_| true)), Status::Ok);
-            let mut positions = [0; builder::POSITION_WORDS];
-            let mut cursors = [builder::Cursor::default(); builder::CURSORS];
-            let mut saved = [0; builder::WRITER_PREFIX];
-            let mut state = builder::JoinState::new(&mut positions, &mut cursors, &mut saved);
-            let identity = index::Identity { digest: [17; 32], policy: 1 };
-            build.parse(parts.workflow, &opf_entry, b"OEBPS", identity, &mut store, &mut |_| true).unwrap()
-                .join(&mut store, &mut state, &mut |_| true).unwrap()
-                .publish(&mut store, &mut state, &mut |_| true, &mut || true).unwrap();
-            let index = index::Reader::open(&mut store, &identity).unwrap();
-            let spine = index.spine(&mut store, 0).unwrap();
-            let member = index.member(&mut store, spine.member).unwrap();
-            assert_eq!(member.local_offset, view.find(b"OEBPS/b.xhtml").unwrap().1.local_header_offset);
-            assert_eq!(index.header().spine_bytes, 3);
-        });
+    // Exact-ID resolution makes canonical package parsing and the 64-bit index
+    // agree on both forward and spine-before-manifest orders, covers, and
+    // unresolved colliding idrefs.
+    let manifest = item(first, "a.xhtml", "") + &item(second, "b.xhtml", "");
+    let files = [("OEBPS/a.xhtml", b"a".as_slice()), ("OEBPS/b.xhtml", b"bbb".as_slice())];
+    for (label, opf) in [
+        (
+            "colliding-id-second",
+            package(
+                &format!("<meta name='cover' content='{second}'/>"),
+                &manifest,
+                &format!("<itemref idref='{second}'/>"),
+            ),
+        ),
+        (
+            "colliding-id-both",
+            package("", &manifest, &format!("<itemref idref='{first}'/><itemref idref='{second}'/>")),
+        ),
+        (
+            "colliding-id-early-spine",
+            format!("<package><spine><itemref idref='{second}'/></spine><manifest>{manifest}</manifest></package>"),
+        ),
+        (
+            "colliding-id-unresolved",
+            package("", &item(first, "a.xhtml", ""), &format!("<itemref idref='{second}'/><itemref idref='{first}'/>")),
+        ),
+    ] {
+        agreement(&mut book(&opf, &files), label);
+    }
+    let opf = package("", &manifest, &format!("<itemref idref='{second}'/>"));
+    let mut source = book(&opf, &files);
+    let mut host = HostScratch::new();
+    host.with_resources(|catalog, _, resources| {
+        let opened = canonical::open(&mut source, catalog, resources, false, None, None).unwrap();
+        let parts = opened.into_parts();
+        let oracle_item = &parts.manifest[usize::from(parts.spine[0])];
+        assert_eq!(
+            oracle_item.href.and_then(|href| parts.arena.c_string(href)),
+            Some(b"OEBPS/b.xhtml".as_slice())
+        );
+    });
+}
+
+fn missing_idref_and_unresolved_prefix_agree() {
+    let manifest = item("a", "a.xhtml", "") + &item("b", "b.xhtml", "");
+    let manifest_with_missing =
+        format!("<item href='no-id.xhtml'/><item id='no-href'/>{manifest}");
+    let files = [("OEBPS/a.xhtml", b"a".as_slice()), ("OEBPS/b.xhtml", b"bbb".as_slice())];
+    for (label, items, spine) in [
+        ("missing-idref-prefix", manifest_with_missing.as_str(), "<itemref/><itemref idref='a'/><itemref/><itemref idref='b'/>"),
+        ("unresolved-idref-prefix", manifest.as_str(), "<itemref idref='missing'/><itemref idref='a'/><itemref idref='b'/>"),
+    ] {
+        let opf = package("", items, spine);
+        agreement(&mut book(&opf, &files), label);
     }
 }
 
 pub fn small_cases() {
     index_opens_do_not_grow_with_toc();
     colliding_32_bit_ids_select_the_exact_indexed_item();
+    missing_idref_and_unresolved_prefix_agree();
     stylesheet_declarations_agree();
     contents_requires_one_supported_text_spine_item();
     normalized_hrefs_and_progress_agree();

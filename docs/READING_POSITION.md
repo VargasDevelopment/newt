@@ -24,13 +24,13 @@ position.
 ## 2. Chapter index
 
 The chapter index is the 0-based index of an `itemref` among the `itemref`
-elements of the package's `spine` that have an `idref`, in document order.
-`linear="no"` does not change the index.
-(`rust/core/src/package_parsers.rs:293`.)
-
-**Not pinned:** an `itemref` without an `idref`, and an `idref` that names no
-manifest item. Today the chapter count and the chapter table treat a missing
-`idref` differently.
+elements of the package's `spine` whose `idref` matches a manifest `item`
+(one with both `id` and `href`) by exact ID, in document order.
+`linear="no"` does not change the index. When multiple manifest items share
+an `id`, the first in document order wins. An `itemref` without an `idref`,
+or whose `idref` matches no manifest `item`, is omitted from the chapter
+table and does not advance the index of later chapters.
+(`rust/core/src/package_parsers.rs`.)
 
 ## 3. The counted stream (model 2)
 
