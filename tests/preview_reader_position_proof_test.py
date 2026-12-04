@@ -2,15 +2,17 @@
 """Legacy saved positions open near the saved place only when the page is proved."""
 from functools import partial
 import shutil
+import struct
 import tempfile
+import zlib
 from pathlib import Path
 
 from preview_reader_position_binding_test import (
     APPROXIMATE, EXACT, INLINE, OWNER, PARAGRAPH, PICTURES, TEXT, control, envelope,
     open_from_library, seed,
 )
-from preview_reader_saved_place_test import POWER, RIGHT, boot, cold_boot, fallback, notice, shown
-from preview_reader_wake_support import preview_binary, rust_preview
+from preview_reader_saved_place_test import BACK, LIBRARY, POWER, RIGHT, STATE, boot, cold_boot, fallback, notice, shown
+from preview_reader_wake_support import durable_slot, preview_binary, preview_driver, rust_preview, write_slot
 
 from gate_tier import negative_controls
 
@@ -102,6 +104,56 @@ def notice_lifetime(binary, base):
         assert shown(diag) == ('1', '0', str(place)), diag
         assert dismissed == exact, 'expiry did not restore the unobstructed page'
         assert record.read_bytes() == before, 'expiry wrote a saved place'
+        _, reopened = open_from_library(binary, world)
+        assert reopened == exact, 'the acknowledged notice reappeared'
+        open_from_library(binary, world, (POWER,))
+        diag, frame = boot(binary, world, kind='deep-sleep')
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact
+        cold_boot(world)
+        diag, frame = boot(binary, world)
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact
+        assert record.read_bytes() == before, 'acknowledged opens rewrote the saved place'
+
+
+def acknowledgement_input(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-ack-input-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        preview_driver.write_conf(world, {'script.next-press-after': len(LIBRARY),
+                                           'script.next-press-ms': 200})
+        open_from_library(binary, world, (BACK,))
+        assert record.read_bytes() == before, 'input dismissal wrote a saved place'
+        _, frame = open_from_library(binary, world)
+        assert notice(frame) == EXACT, 'input dismissal was forgotten'
+
+        # The same book, locator and sequence with changed counter bytes is a different record.
+        raw, at = durable_slot(record, b'NWTR')
+        raw[at + 48] ^= 1
+        struct.pack_into('<I', raw, at + 68, zlib.crc32(raw[at + 20:at + 68]))
+        write_slot(record, raw, at)
+        changed = record.read_bytes()
+        diag, frame = open_from_library(binary, world)
+        assert shown(diag) == ('1', '0', str(place))
+        assert notice(frame) == APPROXIMATE, 'a different record inherited the acknowledgement'
+        assert record.read_bytes() == changed
+
+
+def acknowledgement_write_failed(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-ack-refused-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        cold_boot(world, {'store.refuse': 'card-write:/newt-sd/Newt/State/na'})
+        _, frame = boot(binary, world, LIBRARY, settle_ms=4000)
+        assert notice(frame) == EXACT, 'a failed acknowledgement held the notice on screen'
+        assert not list((world / STATE).glob('na*.nrs')), 'the failed acknowledgement was stored'
+        diag, frame = open_from_library(binary, world)
+        assert shown(diag) == ('1', '0', str(place))
+        assert notice(frame) == APPROXIMATE, 'failed acknowledgement suppressed the notice'
+        assert record.read_bytes() == before
 
 
 BOUNDS = 'phased-reader/src/legacy_position.rs'
@@ -162,6 +214,12 @@ def check_controls(binary, build_control):
         'if uncertainty == 0', 'if false')])
     check(notice_lifetime, dependencies=[('reader-ui/src/notice.rs',
         'const DISMISS_MS: u32 = 3_000;', 'const DISMISS_MS: u32 = 5_000;')])
+    check(notice_lifetime, edits=[('restoration_ack.rs',
+        'let _ = access(store, key, true);', 'let _ = (store, key);')])
+    check(acknowledgement_input, edits=[('restoration_ack.rs',
+        'identity[32..].copy_from_slice(&progress.encode()?);', 'let _ = progress;')])
+    check(acknowledgement_write_failed, edits=[('restoration_ack.rs',
+        'access(store, key, false)', 'let _ = (store, key); true')])
     check(zero, dependencies=[(OWNER,
         'model == COUNTING_MODEL || model == 0 && character == 0', 'model == COUNTING_MODEL')])
     for case, (_, _, old, new) in REFUSALS.items():
@@ -187,6 +245,8 @@ if __name__ == '__main__':
     zero(binary, binary)
     silent_exact(binary, binary)
     notice_lifetime(binary, binary)
+    acknowledgement_input(binary, binary)
+    acknowledgement_write_failed(binary, binary)
     print('PASS: legacy page proofs, bounds, fallback and notices', flush=True)
 
     if negative_controls(__file__):

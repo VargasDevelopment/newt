@@ -203,7 +203,10 @@ page start or chapter end.
 When the range contains a single offset, Newt opens the exact place silently
 and keeps the unbound record. When the proved range contains more than one offset,
 an approximate open shows “Opened near your saved place.” The notice dismisses
-after three seconds or when the reader presses a button on the page.
+after three seconds or when the reader presses a button on the page. Newt saves
+the dismissal separately from progress, keyed to the EPUB digest and the exact
+legacy progress payload. Later opens of that record stay silent. If the
+dismissal cannot be saved, the notice can appear again.
 When the check fails, or the model is unsupported, Newt opens at the start
 of the chapter with a notice. If that chapter cannot display a page, the
 usual chapter or book fallback applies. Opening a saved place leaves the

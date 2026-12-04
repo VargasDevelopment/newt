@@ -76,6 +76,7 @@ pub struct ReaderUiState {
     pub preferences_writable: bool,
     pub notice: ReaderUiNotice,
     pub notice_paint: PageNoticePaint,
+    pub restoration_ack: Option<[u8; 32]>,
     pub finish: ReaderFinishRow,
 }
 impl Default for ReaderUiState {
@@ -87,6 +88,7 @@ impl Default for ReaderUiState {
             preferences_writable: true,
             notice: ReaderUiNotice::None,
             notice_paint: PageNoticePaint::default(),
+            restoration_ack: None,
             finish: ReaderFinishRow::Hidden,
         }
     }

@@ -9,7 +9,7 @@ pub struct PageNoticePaint(Option<(ReaderUiNotice, u32)>);
 pub enum PageNoticeAction {
     Inactive,
     Waiting,
-    Repaint,
+    Repaint(Option<[u8; 32]>),
 }
 
 impl ReaderUiNotice {
@@ -30,6 +30,7 @@ impl ReaderUiNotice {
 impl ReaderUiState {
     pub fn note_saved_place_open(&mut self, fallback: Option<SavedPlaceFallback>) {
         self.notice_paint = PageNoticePaint::default();
+        self.restoration_ack = None;
         if self.notice != ReaderUiNotice::None { return; }
         self.notice = match fallback {
             Some(SavedPlaceFallback::Chapter) => ReaderUiNotice::SavedPlaceChapter,
@@ -52,6 +53,14 @@ impl ReaderUiState {
         }
     }
 
+    pub fn take_restoration_ack(&mut self) -> Option<[u8; 32]> {
+        if self.notice_paint.0.is_some_and(|(notice, _)| notice == ReaderUiNotice::SavedPlaceApproximate) {
+            self.restoration_ack.take()
+        } else {
+            None
+        }
+    }
+
     pub fn page_notice_action(&mut self, now: u32) -> PageNoticeAction {
         let Some((notice, shown)) = self.notice_paint.0 else { return PageNoticeAction::Inactive };
         if self.panel != ReaderPanel::Page {
@@ -63,8 +72,9 @@ impl ReaderUiState {
             if now.wrapping_sub(shown) < DISMISS_MS { return PageNoticeAction::Waiting; }
             self.notice = ReaderUiNotice::None;
         }
+        let acknowledgement = self.take_restoration_ack();
         self.notice_paint.0 = None;
-        PageNoticeAction::Repaint
+        PageNoticeAction::Repaint(acknowledgement)
     }
 }
 

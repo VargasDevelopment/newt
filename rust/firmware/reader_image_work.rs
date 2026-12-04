@@ -214,6 +214,13 @@ impl Runtime {
         })
     }
 
+    #[inline(never)]
+    pub(super) fn save_restoration_ack(&mut self, home: &mut Home<'_>, key: Option<[u8; 32]>) {
+        if let Some(key) = key {
+            let _ = self.with_store(home, |_, store| crate::restoration_ack::remember(store, &key));
+        }
+    }
+
     pub(super) fn idle_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
@@ -251,7 +258,10 @@ impl Runtime {
         if home.bus.log.available() > 0 || !ui.bridge.background_work_ready() { return false; }
         // Give the notice its full display interval before starting slow idle work.
         match self.reader_ui.page_notice_action(now) {
-            PageNoticeAction::Repaint => return true,
+            PageNoticeAction::Repaint(acknowledgement) => {
+                self.save_restoration_ack(home, acknowledgement);
+                return true;
+            }
             PageNoticeAction::Waiting => return false,
             PageNoticeAction::Inactive => {}
         }

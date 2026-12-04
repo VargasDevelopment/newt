@@ -11,6 +11,7 @@ impl Runtime {
     pub(super) fn reader_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
     ) -> bool {
+        let mut acknowledgement = self.reader_ui.take_restoration_ack();
         let mut pending = self.recovery.is_some();
         let mut action = action;
         let mut left = false;
@@ -24,6 +25,7 @@ impl Runtime {
                 // A waiting Back or Power (snapshot reason bit 0) exits by itself.
                 (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
+            self.save_restoration_ack(home, acknowledgement.take());
             if left {
                 // Keep a pending page from before the exit or from its own timeout.
                 if !pending {

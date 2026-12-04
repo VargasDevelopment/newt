@@ -82,6 +82,8 @@ def kept(binary, base, model, expected):
         before = record.read_bytes()
         open_from_library(binary, world, (BACK,))
         assert record.read_bytes() == before, 'exit wrote the restored place'
+        if model == 0:
+            expected = EXACT
         diag, frame = open_from_library(binary, world, (WAIT_MINUTE, POWER, rust_preview.WAKE))
         assert shown(diag) == ('1', '0', str(0 if model == 3 else position)), diag
         assert notice(frame) == expected, notice(frame)
@@ -186,7 +188,8 @@ def refuse_sync(binary, base):
         record, position = seed(base, world, INLINE + TEXT + PICTURES)
         checkpoint = envelope(record, position, 0)
         link(world / RESUME, checkpoint, anchor=True)
-        cold_boot(world, {'store.drop': 'card-sync:/newt-sd/Newt/State/nb'})
+        cold_boot(world, {'store.drop': 'card-sync:/newt-sd/Newt/State/nb',
+                          'store.refuse': 'card-write:/newt-sd/Newt/State/na'})
         _, log = rust_preview.run(binary, world, (RIGHT, POWER))
         assert 'storage-warning=1' in log.split('Newt sleep request:')[-1], 'failed sync was acknowledged'
         raw, at = durable_slot(world / RESUME, b'NWBR')

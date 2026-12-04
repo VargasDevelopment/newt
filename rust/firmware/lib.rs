@@ -29,6 +29,7 @@ pub mod app_runtime;
 pub mod reader_book;
 pub mod reader_image;
 mod reader_restore_policy;
+mod restoration_ack;
 pub mod reader_exit_metadata;
 pub mod reader_metadata;
 pub mod reader_duty;
