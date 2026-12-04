@@ -1,3 +1,3 @@
 #pragma once
 // Firmware release label only. App/package/protocol versions are independent.
-#define NEWT_FIRMWARE_VERSION "0.9.0"
+#define NEWT_FIRMWARE_VERSION "0.10.0"

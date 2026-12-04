@@ -15,6 +15,27 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.10.0
+
+### Feat
+- **setup**: save installer choices after consent on the X3 (#300)
+- **reader**: name the reading fonts Fen and Axotl (#299)
+- **reader**: add a serif reading font (#294)
+- **installer**: carry choices from readnewt.com/choose into setup behind a flag (#295)
+- **settings**: one shared table for setting names and choices (#285)
+### Fix
+- **wake**: defer Home metadata after saved-place fallback (#303)
+- **build**: exempt C++ merged string sections from the crash-output address scan (#301)
+- **reader**: bind saved places to their counting model (#298)
+- **reader**: open books whose saved place can't be found (#297)
+- **reader**: save the reading place soon after turning stops (#293)
+- **storage**: restore the canonical record after a cancelled save (#290)
+- **installer**: shorten the unusual-layout card note (#288)
+- **ci**: read the new release draft directly (#284)
+- **reader**: key the resume picture by font and font data (#277)
+### Perf
+- **reader-atlas**: store the reading font 1-bit and trimmed (#280)
+
 ## v0.9.0
 
 ### Feat
