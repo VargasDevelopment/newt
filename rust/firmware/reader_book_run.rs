@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Short image loans, plus the fixture-only whole-book loop.
+//! Reader operations within a short image loan.
 use super::*;
-
-#[derive(Clone, Copy)]
-pub(crate) enum Route {
-    Short,
-    #[cfg(feature = "checkpoint-fixture")]
-    WholeLoop,
-}
 
 #[inline(never)]
 pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::Native>(
@@ -20,9 +13,8 @@ pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::N
     accepted_open: &mut bool, recovery: &mut Option<PendingRecovery>,
     book_identity: u64, saved: Progress, digest: Digest,
     producer: &ProducerCallbacks<'_>, producer_ledger: Option<&mut [u8; 256]>,
-    indexed: Option<&newt_phased_reader::index_build::Indexed>, paint_first: bool, route: Route, accepted_save: bool,
+    indexed: Option<&newt_phased_reader::index_build::Indexed>, paint_first: bool, accepted_save: bool,
     visit_parts: Option<VisitParts<'_>>,
-    _metadata: Option<&mut Option<newt_sdk_heap::Fixed<crate::reader_exit_metadata::ExitMetadata>>>,
     title_deferred: bool, mut saves: Option<&mut newt_core::save_notice::ReadingSaveNotice>,
     index_trim_owed: &mut bool,
     mut next: F, pause: &mut ProducerPauseFn<'_, 'io, N, P>,
@@ -32,8 +24,6 @@ where
     F: FnMut(Between<'_, 'io, 'm, 'p, 'scope, 'sdk, '_, P>, &mut N, &mut StateFacts)
         -> Option<BookStep>,
 {
-    #[cfg(feature = "checkpoint-fixture")]
-    let mut metadata = _metadata;
     let initialize = indexed.is_some();
     checkpoint.checkpoint.begin_operation();
     let (mut reader, mut owner, mut ui) = (reader, owner, ui);
@@ -89,12 +79,7 @@ where
             accepted_open_owed = owed;
             if let Some(at) = saved_at { action_at = at; }
         }
-        let paint = match route {
-            Route::Short => paint_first,
-            #[cfg(feature = "checkpoint-fixture")]
-            Route::WholeLoop => initialize || paint_first,
-        };
-        let first = if paint { Some(checkpoint.paint(
+        let first = if paint_first { Some(checkpoint.paint(
             io, card, &mut resources, &statistics, &opened_digest, request,
             &mut reader, &mut *revision, &mut owner, &mut ui, info, now(),
         )) } else { None };
@@ -321,90 +306,14 @@ where
                 ReaderUiWork::Intent(ReaderUiIntent::None) => {}
                 ReaderUiWork::Intent(ReaderUiIntent::Repaint) => {
                     // The image loop composes after this short action returns.
-                    match route {
-                        Route::Short => break Some(ReaderUiIntent::Repaint),
-                        #[cfg(feature = "checkpoint-fixture")]
-                        Route::WholeLoop => {
-                            let painted = checkpoint.paint(
-                                io, card, &mut resources, &statistics, &opened_digest, request,
-                                &mut reader, &mut *revision, &mut owner, &mut ui, info, at,
-                            );
-                            composed = Some(painted);
-                        }
-                    }
-                }
-                ReaderUiWork::Intent(intent @ (ReaderUiIntent::Home | ReaderUiIntent::Sleep)) => {
-                    match route {
-                        Route::Short => break Some(intent),
-                        #[cfg(feature = "checkpoint-fixture")]
-                        Route::WholeLoop => {
-                            let capture = if intent == ReaderUiIntent::Home {
-                                metadata.as_deref_mut().map(super::metadata::ExitCapture::Now)
-                            } else { None };
-                            let source_verified = revision.source_verified() && revision.digest() == opened_digest;
-                            let _ = checkpoint.finish_exit_captured(io, card, &mut resources, &reader, source_verified,
-                                &mut owner, &mut ui, opened_digest, request, stats_sha256,
-                                &mut statistics, at, &mut accepted_open_owed,
-                                intent == ReaderUiIntent::Sleep, false, capture);
-                            break Some(intent);
-                        }
-                    }
+                    break Some(ReaderUiIntent::Repaint);
                 }
                 ReaderUiWork::Intent(ReaderUiIntent::MarkFinished) => {
-                    match route {
-                        // Carry the mark intent explicitly so the image layer
-                        // settles verification and owed commits before marking.
-                        Route::Short => break Some(ReaderUiIntent::MarkFinished),
-                        #[cfg(feature = "checkpoint-fixture")]
-                        Route::WholeLoop => {
-                            checkpoint.stats(
-                                io,
-                                card,
-                                &mut resources,
-                                &reader,
-                                &mut owner,
-                                &mut ui,
-                                &opened_digest,
-                                revision.source_verified() && revision.digest() == opened_digest,
-                                request,
-                                stats_sha256,
-                                &mut statistics,
-                                at,
-                                StatsOperation::Mark {
-                                    opening: accepted_open_owed || revision.source_verification_pending(),
-                                    mark: if ui.finish == ReaderFinishRow::Undo {
-                                        newt_core::reading_stats::StatsMark::NotFinished
-                                    } else {
-                                        newt_core::reading_stats::StatsMark::Finished
-                                    },
-                                },
-                            );
-                            // Parsing may have lent the logical frame as scratch.
-                            // Reconstruct the complete raw page before its overlay.
-                            composed = Some(checkpoint.paint(
-                                io, card, &mut resources, &statistics, &opened_digest, request,
-                                &mut reader, &mut *revision, &mut owner, &mut ui, info, at,
-                            ));
-                        }
-                    }
+                    // Carry the mark intent explicitly so the image layer
+                    // settles verification and owed commits before marking.
+                    break Some(ReaderUiIntent::MarkFinished);
                 }
-                ReaderUiWork::Intent(ReaderUiIntent::SaveSettings) => {
-                    // Firmware's app layer must end this loan before
-                    // setSettings releases the backing and opens fresh storage.
-                    match route {
-                        Route::Short => break Some(ReaderUiIntent::SaveSettings),
-                        #[cfg(feature = "checkpoint-fixture")]
-                        Route::WholeLoop => {
-                            composed = Some(super::preferences::SettingsChange {
-                                io, card, request, reader: &mut reader, owner: &mut owner,
-                                ui: &mut ui, revision, resources: &mut resources, preferences,
-                                checkpoint, statistics: &mut statistics, stats_sha256,
-                                accepted_open_owed: &mut accepted_open_owed,
-                                opened_digest, book_identity, at,
-                            }.apply());
-                        }
-                    }
-                }
+                // Settings and exits settle after this loan ends.
                 ReaderUiWork::Intent(intent) => break Some(intent),
                 // complete_ui settles every turn and jump into an intent.
                 ReaderUiWork::Turn(_) | ReaderUiWork::Jump(_) => {}
@@ -422,8 +331,6 @@ where
     let index_removed = resources.pages.0.take_index_removed();
     if let Ok(exit) = &mut result { exit.index_removed = index_removed; }
     *recovery = resources.recovery;
-    #[cfg(feature = "checkpoint-fixture")]
-    if matches!(route, Route::WholeLoop) { owner.close(&mut reader); }
     result
 }
 

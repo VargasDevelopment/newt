@@ -36,8 +36,6 @@ newt-nvs-guard = { path = "../salamander/nvs_guard" }
 newt-wake-evidence = { path = "../wake-evidence" }
 
 [features]
-# TODO #295: retire the fixture-only whole-book entry.
-checkpoint-fixture = []
 default = ["rust-app", "dev-usb"]
 rust-app = ["newt-c3-board/rust-app"]
 # The first bench image is reading-only by owner decision.

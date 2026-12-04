@@ -196,25 +196,25 @@ def composition_controls(run, command, epub, workspace, out):
     book = workspace / 'firmware/reader_book.rs'
     driver = workspace / 'firmware/reader_book_run.rs'
     source = driver.read_text()
-    # Mutate reached short-route code, without enabling the retired comparison.
+    # Deliberately compose inside the short loan, or discard the mark intent.
     paint = source[source.index('Some(checkpoint.paint('):source.index(')) } else { None };') + 2]
-    repaint_guard = 'Route::Short => break Some(ReaderUiIntent::Repaint),'
-    mark_guard = 'Route::Short => break Some(ReaderUiIntent::MarkFinished),'
+    repaint_guard = 'break Some(ReaderUiIntent::Repaint);'
+    mark_guard = 'break Some(ReaderUiIntent::MarkFinished);'
     mark_step = source.index('BookStep::MarkFinished(mark) => {')
     mark_step_end = source.index('BookStep::Sleep(plane) => {', mark_step)
     repaint = source.index('ReaderUiWork::Intent(ReaderUiIntent::Repaint) => {')
     mark = source.index('ReaderUiWork::Intent(ReaderUiIntent::MarkFinished) => {')
     controls = (
         ('eager-open',
-         source.replace('Route::Short => paint_first', 'Route::Short => initialize || paint_first', 1),
+         source.replace('let first = if paint_first', 'let first = if initialize || paint_first', 1),
          'short open leaves composition'),
         ('eager-action',
          source[:repaint] + source[repaint:mark].replace(repaint_guard,
-             'Route::Short => { composed = ' + paint + '; },', 1) + source[mark:],
+             'composed = ' + paint + ';', 1) + source[mark:],
          'short action must not compose'),
         ('eager-finished',
          source[:mark] + source[mark:].replace(mark_guard,
-             'Route::Short => { composed = ' + paint + '; },', 1),
+             'composed = ' + paint + ';', 1),
          'short action must not compose'),
         ('mark-returns-repaint-early',
          source[:mark] + source[mark:].replace(mark_guard, repaint_guard, 1),

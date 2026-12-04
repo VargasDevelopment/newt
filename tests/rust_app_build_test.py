@@ -117,8 +117,7 @@ class CheckoutSources(unittest.TestCase):
                 self.assertTrue(dependency.split('=')[1].startswith('symlink://.build/'), dependency)
 
     def test_fixture_features_refuse_before_any_process_or_output(self):
-        for features in ('checkpoint-fixture', 'dev-usb,checkpoint-fixture',
-                         'newt-app-image/checkpoint-fixture', 'newt-core/pinned-harness', 'unreviewed-feature'):
+        for features in ('newt-core/pinned-harness', 'dev-usb,newt-core/pinned-harness', 'unreviewed-feature'):
             with self.subTest(features=features), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory)/'absent'
                 with patch.object(sys, 'argv', ['rust-app-build.py', '--output', str(output),

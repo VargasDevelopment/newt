@@ -103,22 +103,13 @@ impl RunLoan<'_, '_, '_> {
             }
             None => (None, None),
         };
-        let digest = match request.open {
-            reader_book::BookOpen::Receipt(digest) => digest,
-            reader_book::BookOpen::Import => source.digest(),
-        };
-        // Reading's own exits capture at once; only sleep keeps peers alone.
-        let metadata = match self.metadata {
-            Some(ExitCapture::Now(slot)) => Some(slot),
-            Some(ExitCapture::Peers(_)) | None => None,
-        };
         let result = book.reader.with_scoped_work(yielded, Some(observed), |reader| {
             reader_book::run::drive(scope.io, scope.card, request, reader,
                 &mut book.owner, self.ui, source, &mut resources,
                 scope.preferences, &mut mounted, &crate::reader_hash::package_hash,
-                self.statistics, self.accepted, self.recovery, request.identity, request.saved, digest,
-                callbacks, ledger, turn.indexed, turn.paint_first, reader_book::run::Route::Short, turn.accepted_save,
-                parts, metadata, title_deferred, Some(saves), index_trim_owed, |between, _, _| {
+                self.statistics, self.accepted, self.recovery, request.identity, request.saved, request.digest,
+                callbacks, ledger, turn.indexed, turn.paint_first, turn.accepted_save,
+                parts, title_deferred, Some(saves), index_trim_owed, |between, _, _| {
                     if let Some(Err(status)) = between.composed { paint_failure = Some(status); }
                     next.take()
                 }, pause)

@@ -250,8 +250,8 @@ def boundary_press_keeps_anchor(binary):
         return f'boundary press lost the reflow anchor ({last_char} -> {back_diag["actual_character"]})'
 
 
-def exit_sleep_and_failed_save(binary):
-    """Exit+reopen, sleep+wake, book switch and failed NVS save respect anchor lifetime."""
+def exit_sleep_and_switch_book(binary):
+    """Exit+reopen, sleep+wake and book switch end the RAM-only anchor lifetime."""
     _, start_diag, _ = play_sd(binary, TO_MID_PAGE)
     start_char = int(start_diag['actual_character'])
 
@@ -278,17 +278,31 @@ def exit_sleep_and_failed_save(binary):
         if not (int(switch_diag['actual_character']) < start_char):
             return f'book switch did not clear anchor ({switch_diag["actual_character"]} vs {start_char})'
 
-    # 4. Failed NVS save before reflow does not change orientation or arm a stale anchor.
+
+def refused_view_save(binary):
+    """A refused view setting keeps the live page and the cold-boot view."""
     with tempfile.TemporaryDirectory(prefix='newt-reflow-nvsfail-') as scratch:
         directory = Path(scratch)
-        seed_world(binary, directory, orientation='portrait', with_sd_book=True)
-        # Fail nvs-set:newt_prefs during Save, then Back out of Settings+Menu.
-        keys_fail = (*TO_MID_PAGE, *P_TO_LCCW, BACK, BACK)
-        _, fail_diag, fail_orient = run_step(
-            binary, directory, keys_fail,
-            conf={'store.refuse': 'nvs-set:newt_prefs'})
-        if fail_orient != 'portrait' or int(fail_diag['actual_character']) != start_char:
-            return f'failed NVS save altered state (orient={fail_orient} char={fail_diag["actual_character"]})'
+        seed_world(binary, directory)
+        _, before, _ = play_sd(binary, TO_MID_PAGE)
+        keys = (*TO_MID_PAGE, *P_TO_LCCW, BACK, BACK)
+        fault = {'store.refuse': 'nvs-set:newt_prefs'}
+        _, live, orientation = run_step(binary, directory, keys, conf=fault)
+        place = (before['actual_spine'], before['actual_character'])
+        if orientation != 'portrait' or (live['actual_spine'], live['actual_character']) != place:
+            return f'failed NVS save altered the live view ({orientation}, {live})'
+
+        cold_world = directory / 'cold'
+        seed_world(binary, cold_world)
+        preview_driver.write_conf(cold_world, fault)
+        rust_preview.run(binary, cold_world, (*keys, POWER), 'power-on')
+        (cold_world / 'retained.bin').unlink()
+        (cold_world / 'card/Newt/Cache/resume.pic').unlink(missing_ok=True)
+        _, cold, orientation = run_step(binary, cold_world, (), conf={'store.refuse': ''})
+        if (cold.get('reader_open'), orientation, cold['actual_spine'], cold['actual_character']) != (
+                '1', 'portrait', *place):
+            return f'failed NVS save altered the cold-boot view ({orientation}, {cold})'
+
 
 
 def mid_reflow_power_cut(binary, reference=None):
@@ -424,12 +438,19 @@ NO_REFLOW_NWBR = (
     '                            }',
 )
 
+APPLY_REFUSED_VIEW = (
+    'reader_preferences.rs',
+    '.save(&mut proposed)\n            .is_err()',
+    '.save(&mut proposed)\n            .is_err() && false',
+)
+
 CASES = [
     (orientation_roundtrip, [(NO_ANCHOR, 'drifted')]),
     (text_size_roundtrip, [(NO_ANCHOR, 'drifted')]),
     (page_turn_clears_anchor, [(NO_CLEAR_EXTERNAL_TURN, 'did not clear anchor')]),
     (boundary_press_keeps_anchor, [(NO_ANCHOR, 'lost the reflow anchor')]),
-    (exit_sleep_and_failed_save, []),
+    (exit_sleep_and_switch_book, []),
+    (refused_view_save, [(APPLY_REFUSED_VIEW, 'altered the live view')]),
     (mid_reflow_power_cut, [
         (NO_REFLOW_NWBR, 'mid-reflow NWBR did not point to anchored checkpoint'),
         (NO_ANCHOR, 'mid-reflow nb*.nrs did not hold anchor'),

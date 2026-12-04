@@ -595,7 +595,7 @@ where
             };
             let request = BookRequest {
                 filename: "synthetic.epub",
-                open: reader_book::BookOpen::Import,
+                digest,
                 identity: book,
                 saved,
                 policy: RestorePolicy::Validated,
@@ -634,9 +634,9 @@ where
                 io, &mut card, &request, &mut reader, &mut owner, &mut ui, &mut source,
                 &mut resources, &mut prefs, &mut mounted, &sha256, &mut statistics,
                 &mut accepted, &mut recovery, book, saved, digest, &blocked_cb,
-                Some(&mut ledger), Some(&indexed), false, reader_book::run::Route::Short,
+                Some(&mut ledger), Some(&indexed), false,
                 false, Some(VisitParts { view: &mut visit_view, flags: &mut visit_flags }),
-                None, false, None, &mut index_trim_owed, |_, _, _| None, &mut noop_pause,
+                false, None, &mut index_trim_owed, |_, _, _| None, &mut noop_pause,
             )
             .unwrap();
             let info = reader.info();
@@ -658,9 +658,9 @@ where
                         io, &mut card, &request, &mut reader, &mut owner, &mut ui, &mut source,
                         &mut resources, &mut prefs, &mut mounted, &sha256, &mut statistics,
                         &mut accepted, &mut recovery, book, saved, digest, callbacks,
-                        Some(&mut ledger), None, false, reader_book::run::Route::Short, false,
+                        Some(&mut ledger), None, false, false,
                         Some(VisitParts { view: &mut visit_view, flags: &mut visit_flags }),
-                        None, false, None, trim_owed, |_, _, _| step.take(), &mut pause,
+                        false, None, trim_owed, |_, _, _| step.take(), &mut pause,
                     )
                     .unwrap();
                     let (target, tries, target_tries, admission, pending) =

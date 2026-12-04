@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! One book's reader-owner operations inside HomeRuntime's mounted reader
 //! scope: the source file, receipt and Pages owners, the PhasedReader and
-//! ExternalOwner over the scope's sole panel. Fixture-only
-//! cold entry closes its descriptors; reader_image lends persistent
-//! source/session states to the same operation bodies, returning every short
-//! panel/parser/native loan before Home or blocking display publication.
-#[path = "reader_inputs.rs"]
-mod inputs;
-pub use inputs::{BookMemory, BookOpen, BookProviders};
+//! ExternalOwner over the scope's sole panel. reader_image lends persistent
+//! source/session states, returning every short panel/parser/native loan
+//! before Home or blocking display publication.
 #[path = "reader_sleep.rs"]
 pub mod sleep;
 #[path = "reader_checkpoint.rs"]
@@ -41,21 +37,11 @@ use newt_core::{
 use newt_native_io::UiIo;
 use newt_native_storage::reading_state::{ReadingStateRouter, StateFacts};
 use newt_native_storage::{Authority, Directory, Native};
-use newt_phased_reader::imported_revision::{Digest, RevisionHasher};
-use newt_phased_reader::phase_storage::{BANK_BYTES, Storage};
-#[cfg(feature = "checkpoint-fixture")]
-use newt_phased_reader::phase_storage::BuildLoan;
-use newt_phased_reader::{PhasedChapterCache, PhasedReader};
-pub use newt_c3_board::reader_memory::Runtime as BookRuntime;
+use newt_phased_reader::{PhasedChapterCache, PhasedReader, imported_revision::Digest, phase_storage::Storage};
 use newt_reader_ui::{
     Action, DeviceInfo, ExternalOwner, PhysicalOpen, PhysicalOwner, ReaderFinishRow,
     ReaderUiIntent, ReaderUiNotice, ReaderUiState, ReaderUiWork, RestorePolicy, ViewSettings,
 };
-#[cfg(feature = "checkpoint-fixture")]
-use {crate::sd_revision::SdRevisionStorage, newt_core::zip_window::source::BookSource,
-    newt_native_storage::{chapter_cache::{ChapterCacheStorage, ChapterCacheState},
-        sd_source::SdSourceState, source_file::FileBookSource, RouteState},
-    newt_phased_reader::imported_revision::ImportedRevision, newt_reader_ui::initial_progress};
 use newt_target_expat::Expat;
 pub use statistics::ReadingStatsRuntime;
 
@@ -73,12 +59,10 @@ pub enum StatsCondition {
 pub const CACHE_ROOT: &str = "/newt-sd/Newt/Cache";
 
 pub struct BookRequest<'a> {
-    /// Only the whole-book fixture opens a path; short operations hold a source.
-    #[cfg(feature = "checkpoint-fixture")]
-    pub path: &'a str,
     /// The catalog filename; its SHA-256 names the cache route (cacheRouteKey).
     pub filename: &'a str,
-    pub open: BookOpen,
+    /// The selected digest, which the source and receipt must match.
+    pub digest: Digest,
     pub identity: u64,
     pub saved: Progress,
     pub policy: RestorePolicy,
@@ -222,207 +206,6 @@ pub struct BookExit {
     /// assertion that the durable record stayed unchanged.
     pub preferences_unavailable: bool,
     pub index_removed: bool,
-}
-
-/// The sole book entry uses the mounted Home scope's State resources.
-/// Each turn briefly reborrows NVS/facts so State work cannot overlap parsing.
-/// A cold component caller supplies a fresh Committed checkpoint owner.
-#[cfg(feature = "checkpoint-fixture")]
-#[allow(clippy::too_many_arguments)]
-pub fn with_book_checkpoint<'io, 'm, 'p, 'scope, 'sdk, N, P: CardPort, F>(
-    panel: &mut ReaderPanel<'scope, 'sdk>,
-    io: &'io UiIo,
-    card: &mut P,
-    nvs: &mut N,
-    facts: &mut StateFacts,
-    preferences: &mut ReaderPreferences,
-    request: &BookRequest<'_>,
-    providers: BookProviders<'m>,
-    memory: BookMemory<'m, 'p>,
-    checkpoint: &mut ReaderCheckpoint,
-    next: F,
-    pause: &mut ProducerPauseFn<'_, 'io, N, P>,
-) -> Result<BookExit, BookFailure>
-where
-    N: nvs::Native,
-    P::Port<'io>: Directory + newt_native_storage::page_entries::PageEntries,
-    F: FnMut(
-        Between<'_, 'io, 'm, 'p, 'scope, 'sdk, '_, P>,
-        &mut N,
-        &mut StateFacts,
-    ) -> Option<BookStep>,
-{
-    let mut state = MountedCheckpoint {
-        checkpoint,
-        nvs,
-        facts,
-    };
-    let mut key = [0; 64];
-    let key = route_key(request.filename, &mut *providers.identity, &mut key)
-        .ok_or(BookFailure::Route)?;
-    let route_state = RouteState::new(CACHE_ROOT, key);
-    let route = route_state.lend(request.cancel, request.now);
-    let mut source_native = card.port(io);
-    let mut receipt_native = card.port(io);
-    let mut pages_native = card.port(io);
-    let mut file_state = SdSourceState::new();
-    let mut file = file_state.lend(&mut source_native);
-    let mut receipt_state = crate::sd_revision::SdRevisionState::new(&mut receipt_native, &route);
-    let mut receipt = SdRevisionStorage::lend(&mut receipt_state, &mut receipt_native, &route)
-        .map_err(|_| BookFailure::Route)?;
-    let mut pages_state = ChapterCacheState::new();
-    let mut pages = ReaderPages(ChapterCacheStorage::lend(&mut pages_state, &mut pages_native, &route)
-        .map_err(|_| BookFailure::Route)?);
-    let mut source = FileBookSource::new(Some(request.cancel));
-    let result = if file.open(request.path) && source.bind(&mut file) {
-        read_book(
-            panel,
-            io,
-            card,
-            request,
-            providers,
-            memory,
-            &mut source,
-            &mut receipt,
-            &mut pages,
-            preferences,
-            next,
-            &mut state,
-            pause,
-        )
-    } else {
-        Err(BookFailure::Source)
-    };
-    // Pinned close(): read_book dropped the revision; then the receipt and
-    // Pages descriptors, then the outer owner's source loan and file.
-    receipt.close();
-    let mut access = pages.0.access();
-    access.close();
-    access.forget_absent();
-    source.release();
-    file.close();
-    result
-}
-
-/// The revision borrows the source and receipt, so it ends here, before
-/// the outer entry closes them.
-#[cfg(feature = "checkpoint-fixture")]
-#[allow(clippy::too_many_arguments)]
-fn read_book<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::Native>(
-    panel: &mut ReaderPanel<'scope, 'sdk>,
-    io: &'io UiIo,
-    card: &mut P,
-    request: &BookRequest<'_>,
-    providers: BookProviders<'m>,
-    memory: BookMemory<'m, 'p>,
-    source: &mut dyn BookSource,
-    receipt: &mut SdRevisionStorage<'route, P::Port<'io>>,
-    pages: &mut ReaderPages<'route, P::Port<'io>>,
-    preferences: &mut ReaderPreferences,
-    next: F,
-    checkpoint: &mut MountedCheckpoint<'_, N>,
-    pause: &mut ProducerPauseFn<'_, 'io, N, P>,
-) -> Result<BookExit, BookFailure>
-where
-    P::Port<'io>: Directory + newt_native_storage::page_entries::PageEntries,
-    F: FnMut(
-        Between<'_, 'io, 'm, 'p, 'scope, 'sdk, '_, P>,
-        &mut N,
-        &mut StateFacts,
-    ) -> Option<BookStep>,
-{
-    let BookProviders {
-        whole,
-        block,
-        identity,
-        breaker,
-        stats_sha256,
-        on_yield,
-        producer,
-    } = providers;
-    let BookMemory {
-        bank,
-        runtime,
-        receipt: scratch,
-        producer_ledger,
-    } = memory;
-    let mut revision = ImportedRevision::compact(receipt, whole, block, scratch);
-    let mut saved = request.saved;
-    let mut book_identity = request.identity;
-    let open = match request.open {
-        BookOpen::Import => {
-            if revision.begin_import(source) {
-                if let Some(restored) = checkpoint.restore(io, card, pages, revision.digest()) {
-                    saved = restored;
-                    book_identity = restored.book;
-                }
-                Ok(PhysicalOpen::Prepared)
-            } else {
-                Err(BookFailure::Revision)
-            }
-        }
-        BookOpen::Receipt(expected) => {
-            let allowed = || !request.cancel.cancelled();
-            // Pinned openExternal: the session warm-opens initialProgress's
-            // spine. On any miss Session strictly reimports the source it
-            // holds, then the owner normalizes the locator (openRevision).
-            match revision.select_source(source, &mut bank[..], &allowed) {
-                None => Err(BookFailure::Revision),
-                // prepareRetainedSource: the restored checkpoint's digest must
-                // name the selected source exactly, or the open is Stale.
-                Some((_, digest)) if digest != expected => Err(BookFailure::Open(Status::Stale)),
-                Some((imported, _)) => {
-                    if let Some(restored) = checkpoint.restore(io, card, pages, &expected) {
-                        saved = restored;
-                        book_identity = restored.book;
-                    }
-                    let initial = initial_progress(saved, book_identity);
-                    Ok(if imported {
-                        PhysicalOpen::Prepared
-                    } else {
-                        PhysicalOpen::Selected {
-                            digest: expected,
-                            spine: initial.locator.spine,
-                        }
-                    })
-                }
-            }
-        }
-    };
-    let open = match open {
-        Ok(open) => open,
-        Err(failure) => {
-            // Also aborts a reimport's provisional receipt.
-            revision.reset();
-            return Err(failure);
-        }
-    };
-    let revision = newt_reader_ui::ReaderSource::new(revision);
-    let mut revision = revision;
-    let mut storage = Storage::new(bank);
-    runtime.reader.on_yield = on_yield;
-    let mut resources = Resources {
-        panel, pages, storage: &mut storage, parser: Expat::default(), breaker,
-        hash: identity, settings: preferences.settings(), open, cache_only: false, recovery: None,
-    };
-    let digest = revision.digest();
-    let mut statistics = ReadingStatsRuntime::default();
-    let mut accepted_open = false;
-    let mut recovery = None;
-    // Fixture-only: the imported revision owns this source loan; BookSource
-    // cannot release its descriptor. Missing indexes that spill are refused;
-    // product opens use SelectedSource::with_index_source/open_releasing.
-    let indexed = newt_phased_reader::index_build::open(&mut revision, &digest, resources.storage,
-        resources.panel, &mut resources.parser, resources.pages, on_yield,
-        newt_phased_reader::index_build::Verification::Verified).map_err(BookFailure::Open)?;
-    let mut index_trim_owed = indexed.built();
-    let result = run::drive(io, card, request, &mut runtime.reader, &mut runtime.owner,
-        &mut runtime.ui, &mut revision, &mut resources,
-        preferences, checkpoint, stats_sha256, &mut statistics, &mut accepted_open,
-        &mut recovery, book_identity, saved, digest, &producer, Some(producer_ledger),
-        Some(&indexed), true, run::Route::WholeLoop, true, None, None, false, None, &mut index_trim_owed, next, pause);
-    revision.reset();
-    result
 }
 
 #[path = "reader_book_resources.rs"]
@@ -723,37 +506,6 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         complete
     }
 
-    #[cfg(feature = "checkpoint-fixture")]
-    fn restore<'io, P: CardPort>(
-        &mut self,
-        io: &'io UiIo,
-        card: &mut P,
-        pages: &mut ReaderPages<'_, P::Port<'io>>,
-        digest: &[u8; 32],
-    ) -> Option<Progress> {
-        let mut access = pages.0.access();
-        let mut medium = MountedStateMedium::new(io, Some(&mut access));
-        let mut native = card.port(io);
-        let nvs = NvsBlobBackend::new(&mut *self.nvs);
-        let mut store = ReadingStateRouter::new(nvs, &mut *self.facts, &mut medium, &mut native);
-        Some(self.checkpoint.restore(&mut store, digest))
-    }
-    #[cfg(feature = "checkpoint-fixture")]
-    fn save<'io, P: CardPort>(
-        &mut self,
-        io: &'io UiIo,
-        card: &mut P,
-        resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        digest: &[u8; 32],
-        candidate: Progress,
-        reading: bool,
-        accepted_open: bool,
-        ready: bool, request: &impl StatsRequest,
-    ) {
-        self.save_with_peers(io, card, resources, digest, candidate, reading,
-            accepted_open, ready, None, request);
-    }
-
     pub(crate) fn save_with_peers<'io, P: CardPort>(
         &mut self,
         io: &'io UiIo,
@@ -832,9 +584,6 @@ pub use producer::{ProducerCallbacks, ProducerEntry, ProducerPause, ProducerPaus
 #[cfg(all(feature = "rust-app", feature = "dev-usb"))]
 pub use producer::ProducerEvent;
 
-#[cfg(feature = "checkpoint-fixture")]
-#[path = "reader_book_preferences.rs"]
-mod preferences;
 #[path = "reader_book_run.rs"]
 pub(crate) mod run;
 
