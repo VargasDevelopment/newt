@@ -252,11 +252,12 @@ function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer)
 
 const INSTALLED = 'Newt is installed. You can unplug your X3.';
 const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
-  'not-now': 'Your X3 said not now',
+  'not-now': 'Setup did not start',
   'no-answer': "Your X3 didn't answer",
   lost: 'Your X3 stopped answering',
   'wifi-not-now': 'Wi-Fi not set up',
   'wifi-skipped': 'Wi-Fi not set up',
+  'wifi-unavailable': 'Wi-Fi setup is unavailable from this page',
 };
 
 // "Your choices are saved" needs at least one choice besides Wi-Fi, and Newt's
@@ -271,13 +272,18 @@ function choicesSaved({ wifi: _, ...rest }: Results): boolean {
 export function endingWords(why: Ending, results: Results): [title: string, body: string] {
   const { wifi, ...rest } = results;
   const words = Object.values(rest);
-  // Nothing sent, or lost before any Allow: nothing can have been saved.
-  if (words.length === 0 && wifi === undefined)
-    return [why === 'not-now' ? TITLES['not-now'] : TITLES['no-answer'], 'Nothing was saved. You can choose all of this on your X3, in Settings and in Reading settings.'];
   const unsaved = words.includes('not-saved');
   const unconfirmed = words.includes('not-confirmed');
   const title =
     why !== 'incomplete' ? TITLES[why] : unsaved || wifi === 'not-saved' ? "Some choices weren't saved" : "Some choices aren't confirmed";
+  // The firmware can drop a reply even when a setting saved.
+  if (words.length === 0 && wifi === undefined)
+    return [
+      title,
+      why === 'not-now'
+        ? 'Nothing was saved. You can choose all of this on your X3, in Settings and in Reading settings.'
+        : 'Newt did not confirm your choices. Check them on your X3, in Settings and in Reading settings.',
+    ];
   const body = [
     choicesSaved(results) ? 'Your choices are saved.' : null,
     unsaved ? "Change the ones not saved on your X3, in Settings and in Reading settings." : null,

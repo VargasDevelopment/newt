@@ -43,6 +43,7 @@ function setupViews(done: Screen): [name: string, view: View][] {
     ['setup-ended-lost', { kind: 'ended', why: 'lost', results: { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'not-confirmed', 'time-zone': 'not-confirmed', 'time-format': 'not-confirmed', wifi: 'not-saved' } }],
     ['setup-ended-wifi-not-now', { kind: 'ended', why: 'wifi-not-now', results: { ...reading, wifi: 'skipped' } }],
     ['setup-ended-wifi-skipped', { kind: 'ended', why: 'wifi-skipped', results: { ...reading, wifi: 'skipped' } }],
+    ['setup-ended-wifi-unavailable', { kind: 'ended', why: 'wifi-unavailable', results: { ...reading, wifi: 'not-saved' } }],
     ['setup-ended-incomplete', { kind: 'ended', why: 'incomplete', results: { ...reading, 'sleep-screen': 'not-saved', wifi: 'saved' } }],
   ];
   return steps.map(([name, setup]) => [name, { screen: done, setup, concierge }]);

@@ -78,7 +78,8 @@ describe('setup after the install', () => {
   });
 
   it('a link that throws at the second Allow ends as lost, keeping what was saved', async () => {
-    const link: SetupLink = { ...mockLink({}), askWifi: () => Promise.reject(new Error('port gone')) };
+    const mock = mockLink({});
+    const link: SetupLink = { ...mock, wifi: { ...mock.wifi, ask: () => Promise.reject(new Error('port gone')) } };
     const setup = new Setup(async () => link, readChoices('orientation=portrait&wifi=set-up'));
     await setup.start();
     expect(setup.screen).toEqual({ kind: 'ended', why: 'lost', results: { orientation: 'saved', wifi: 'not-saved' } });
@@ -136,7 +137,8 @@ describe('ending words', () => {
   });
 
   it('say nothing was saved only when Newt saved nothing', () => {
-    expect(endingWords('not-now', {})).toEqual(['Your X3 said not now', expect.stringContaining('Nothing was saved')]);
-    expect(endingWords('lost', {})[1]).toContain('Nothing was saved');
+    expect(endingWords('not-now', {})).toEqual(['Setup did not start', expect.stringContaining('Nothing was saved')]);
+    expect(endingWords('lost', {})[1]).toContain('Newt did not confirm your choices');
+    expect(endingWords('no-answer', {})[1]).toContain('Newt did not confirm your choices');
   });
 });

@@ -5,7 +5,8 @@ import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { Session } from './session.ts';
-import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, usbLink } from './setup.ts';
+import { usbLink } from './setup-usb.ts';
+import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER } from './setup.ts';
 import { type Concierge, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
 
 const MANIFEST_URL = 'firmware/newt.manifest';
@@ -33,11 +34,16 @@ if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathnam
 const serial = navigator.serial;
 const newt = loadNewt();
 let offer: NewtOffer = { status: 'loading' };
+let installedPort: SerialPort | undefined;
 
 const session = new Session<SerialPort>(
   {
     requestPort: () => (serial ? serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null) : Promise.resolve(null)),
-    open: (port) => openX3(port, debugEnabled),
+    open: async (port) => {
+      const device = await openX3(port, debugEnabled);
+      installedPort = port;
+      return device;
+    },
     newt,
     wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   },
@@ -75,13 +81,16 @@ session.subscribe(show);
 optOutHref = observeCounts(session);
 // Once the new Newt runs, its setup takes over the page. Only Newt takes it.
 session.subscribe((screen) => {
-  if (!concierge || setup || screen.kind !== 'done' || !screen.restarted || screen.survey.firmware.identity.kind !== 'newt') return;
-  const started = new Setup(usbLink, concierge.choices);
+  const port = installedPort;
+  if (!concierge || setup || !port || screen.kind !== 'done' || !screen.restarted || screen.survey.firmware.identity.kind !== 'newt') return;
+  const started = new Setup(() => usbLink(port), concierge.choices);
   setup = started;
   started.subscribe((step) => {
+    if (debugEnabled) console.log('newt: setup', JSON.stringify(step));
     if (step.kind === 'ready') location.assign(readyHref(concierge.choices, step.books, step.place));
     show();
   });
+  show();
   void started.start();
 });
 void newt.then((firmware) => {
