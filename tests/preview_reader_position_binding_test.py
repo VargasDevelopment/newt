@@ -68,10 +68,10 @@ def seed(binary, world, body, *, root="html"):
     return record, place
 
 
-def open_from_library(binary, world, keys=()):
+def open_from_library(binary, world, keys=(), *, settle_ms=500):
     (world / RESUME).unlink(missing_ok=True)
     cold_boot(world)
-    return boot(binary, world, (*LIBRARY, *keys))
+    return boot(binary, world, (*LIBRARY, *keys), settle_ms=settle_ms)
 
 
 def kept(binary, base, model, expected):
@@ -82,6 +82,8 @@ def kept(binary, base, model, expected):
         before = record.read_bytes()
         open_from_library(binary, world, (BACK,))
         assert record.read_bytes() == before, 'exit wrote the restored place'
+        if model == 0:
+            expected = EXACT
         diag, frame = open_from_library(binary, world, (WAIT_MINUTE, POWER, rust_preview.WAKE))
         assert shown(diag) == ('1', '0', str(0 if model == 3 else position)), diag
         assert notice(frame) == expected, notice(frame)
@@ -124,7 +126,7 @@ def linked(binary, base, older_model, newer_model, expected):
 def torn(binary, base, tear):
     with tempfile.TemporaryDirectory(prefix='newt-bound-torn-') as scratch:
         world = Path(scratch)
-        record, place = seed(base, world, INLINE + TEXT)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
         raw, newest = durable_slot(record, b'NWTR')
         peer = newest + (512 if (newest // 512) % 2 else -512)
         raw[peer:peer + 256] = raw[newest:newest + 256]
@@ -150,8 +152,12 @@ def no_op(binary, base):
         record, position = seed(base, world, INLINE + TEXT)
         envelope(record, position, 3)
         before = record.read_bytes()
+        preview_driver.write_conf(world, {'script.next-press-after': len(LIBRARY),
+                                           'script.next-press-ms': 200})
         diag, frame = open_from_library(binary, world, (LEFT,))
-        fallback(diag, frame, 0, 'chapter')
+        assert shown(diag) == ('1', '0', '0'), diag
+        assert notice(frame) != NOTICE['chapter'], 'boundary press left the notice on screen'
+        open_from_library(binary, world, (LEFT, BACK))
         assert record.read_bytes() == before, 'no-op page turn wrote a saved place'
         open_from_library(binary, world, (*TO_CONTENTS, CONFIRM, BACK))
         raw, at = durable_slot(record, b'NWTR')
@@ -179,10 +185,11 @@ def digest_failure(binary, base, missing):
 def refuse_sync(binary, base):
     with tempfile.TemporaryDirectory(prefix='newt-bound-refused-sync-') as scratch:
         world = Path(scratch)
-        record, position = seed(base, world, INLINE + TEXT)
+        record, position = seed(base, world, INLINE + TEXT + PICTURES)
         checkpoint = envelope(record, position, 0)
         link(world / RESUME, checkpoint, anchor=True)
-        cold_boot(world, {'store.drop': 'card-sync:/newt-sd/Newt/State/nb'})
+        cold_boot(world, {'store.drop': 'card-sync:/newt-sd/Newt/State/nb',
+                          'store.refuse': 'card-write:/newt-sd/Newt/State/na'})
         _, log = rust_preview.run(binary, world, (RIGHT, POWER))
         assert 'storage-warning=1' in log.split('Newt sleep request:')[-1], 'failed sync was acknowledged'
         raw, at = durable_slot(world / RESUME, b'NWBR')
@@ -229,7 +236,7 @@ def sample(binary, base):
 
 
 def seed_warm_model(binary, world, model, *, stale):
-    record, place = seed(binary, world, INLINE + TEXT)
+    record, place = seed(binary, world, INLINE + TEXT + PICTURES)
     envelope(record, place, model)
     raw, at = durable_slot(record, b'NWTR')
     rtc = (world / 'retained.bin').read_bytes()
@@ -351,8 +358,8 @@ def rejected_book_keeps_checkpoint(binary, base):
         assert a.read_bytes() == before
 
 
-def control(binary, case, *, edits=(), dependencies=()):
-    broken = rust_preview.control(edits, optimize=False, dependencies=dependencies)
+def control(binary, case, *, edits=(), dependencies=(), build_control=rust_preview.control):
+    broken = build_control(edits, optimize=False, dependencies=dependencies)
     try:
         case(broken, binary)
     except AssertionError:
@@ -362,8 +369,8 @@ def control(binary, case, *, edits=(), dependencies=()):
 
 
 # Hashes cover the existing notice band on the synthetic middle page.
-EXACT = '1b5794cb3f8ec95997ab4d57b2351c21db2b897e28562b0583a0a2a19db57ca2'
-APPROXIMATE = 'c1083d4cafdf7ef9c2e4bcfc804dbe6898de98c296792cb0ca85017a87030236'
+EXACT = 'f8875fa56f34ccdd69bbc7ed13ee63f4047ddd38bb72c98359650a9c1d1b957c'
+APPROXIMATE = '0dfabb6a1d2ebaf58e713b497868277991e9e38017c243fc1128637e8d3bb955'
 OWNER = 'reader-ui/src/external_owner.rs'
 def rollback_controls(binary):
     rollback = '                self.saved = previous_saved;'

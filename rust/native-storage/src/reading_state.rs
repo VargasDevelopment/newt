@@ -35,6 +35,7 @@ use newt_core::durable::{Backend, BlobRead, DurableWrite, SLOT_KEYS, StorageOpen
 mod namespace;
 use namespace::{numbered_namespace, reading_state_namespace, stats_namespace};
 use newt_core::reading_stats_store::StatsBackend;
+use newt_core::reading_state_namespace::restoration_ack_namespace;
 use newt_core::sd_record::{
     FILE_BYTES, HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, SECTOR_BYTES, header, intact, seal, seal_with_model,
 };
@@ -746,8 +747,8 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
             self.fail(legacy);
             return StorageOpen::Failed;
         }
-        if active.stats {
-            return self.begin_stats(legacy, name, readonly, found);
+        if active.stats || restoration_ack_namespace(name) {
+            return self.begin_without_legacy(legacy, name, readonly, found);
         }
         // Absent, or damaged until the first write sets it aside: legacy NVS is
         // authoritative until a valid file exists.
@@ -778,9 +779,9 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
         StorageOpen::Opened
     }
 
-    // Statistics have no legacy NVS: damaged waits for repair; a write creates.
+    // SD-only records never fall back to NVS.
     #[inline(never)]
-    fn begin_stats<L: ScopedTransaction<State = T>>(
+    fn begin_without_legacy<L: ScopedTransaction<State = T>>(
         &mut self,
         legacy: &mut L,
         name: &str,

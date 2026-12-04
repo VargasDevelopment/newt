@@ -7,7 +7,7 @@ pub(super) fn finish_reader_action(reader: &mut PhasedReader<'_, '_>, source: &m
     // Pending preserves the actual deferred verification/source for a retry.
     // A failed admission still closes before the checked receiptAction exit.
     if request == PageRequest::Open
-        && !matches!(work.result, Completion::Published | Completion::VerificationPending) {
+        && !matches!(work.result, Completion::Published(_) | Completion::VerificationPending) {
         reader.close();
         source.revision.close_receipt();
         source.mode = ReaderSourceMode::Closed;
@@ -38,7 +38,7 @@ pub(super) fn finish_receipt_action(
     } else {
         revision.finish_immutable_read()
     };
-    if !fresh && (fragment || matches!(work.result, Completion::Published | Completion::UnprovedPlace)) {
+    if !fresh && (fragment || matches!(work.result, Completion::Published(_) | Completion::UnprovedPlace)) {
         reject_changed_receipt(reader, revision);
         return PageWork::failed(Status::Stale);
     }

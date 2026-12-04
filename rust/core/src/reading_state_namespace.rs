@@ -48,11 +48,16 @@ pub fn stats_namespace(name: &str) -> bool {
         || numbered_namespace(name, *b"ci", 13, true)
 }
 
-/// Every namespace the SD reading-state store owns once attached: the fixed
-/// names, per-book progress `nb<13 hex>` and every statistics name.
+/// Acknowledgements are SD-only and belong to one legacy restoration.
+pub fn restoration_ack_namespace(name: &str) -> bool {
+    numbered_namespace(name, *b"na", 28, true)
+}
+
+/// Every namespace the SD reading-state store owns once attached.
 pub fn reading_state_namespace(name: &str) -> bool {
     READING_STATE_NAMESPACES.contains(&name)
         || numbered_namespace(name, *b"nb", 13, true)
+        || restoration_ack_namespace(name)
         || stats_namespace(name)
 }
 
@@ -93,5 +98,12 @@ mod tests {
         ] {
             assert!(!reading_state_namespace(name), "{name}");
         }
+    }
+
+    #[test]
+    fn restoration_acknowledgements_route_to_state_without_joining_statistics() {
+        let name = "na0123456789abcdef0123456789ab";
+        assert!(reading_state_namespace(name) && !stats_namespace(name));
+        assert!(!reading_state_namespace("na0123456789abc"));
     }
 }

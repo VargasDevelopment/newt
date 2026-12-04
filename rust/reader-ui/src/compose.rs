@@ -265,12 +265,8 @@ fn compose_reader_ui_with(
         ReaderUiNotice::ChapterLocationUnresolved | ReaderUiNotice::ChapterJumpFailed
     );
     let retained = !chapters || !failed_jump || menu.as_ref().is_some_and(|menu| menu.info().valid);
-    let label = if ui.notice == ReaderUiNotice::BookChanged {
-        Some(if ready {
-            b"Book changed. Reopened.".as_slice()
-        } else {
-            b"Book changed. Reopen required.".as_slice()
-        })
+    let label = if ui.notice == ReaderUiNotice::BookChanged && !ready {
+        Some(b"Book changed. Reopen required.".as_slice())
     } else {
         Some(section.map_or(b"".as_slice(), |section| section.label))
     };
@@ -283,7 +279,7 @@ fn compose_reader_ui_with(
         section_label: label,
     };
     render_reader_chrome(&footer, info, settings, ready && retained, Some(frame));
-    render_verification_notice(ui.notice, settings, ready, Some(frame));
+    crate::notice::render_page_notice(ui, settings, ready, frame);
     if !(ready && retained) {
         if let Some(failure) = failure {
             render_chapter_failure(failure, info, settings, Some(frame));

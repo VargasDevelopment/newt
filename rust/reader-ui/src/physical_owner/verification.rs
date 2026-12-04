@@ -64,7 +64,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             let digest = source.digest();
             self.execute_raw(reader, source, &digest, request)
         })();
-        if request == PageRequest::Open && work.result != Completion::Published {
+        if request == PageRequest::Open && !work.result.published() {
             reader.close();
         }
         work

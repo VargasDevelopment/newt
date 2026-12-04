@@ -27,6 +27,16 @@ impl<'op, 'sel, 'plan, 'bank, B: ParserBackend + ?Sized, L: BuildLoan>
     pub fn limit_verification(&mut self, bytes: u64) {
         self.verify_limit = bytes;
     }
+    pub fn prove_legacy_place(
+        &mut self, source: &mut dyn BookSource, position: u32,
+    ) -> Option<LegacyPlace> {
+        let proof = self.reader.legacy_place(source, position, self.storage, self.lender, self.backend);
+        if proof.is_none() {
+            self.discard_candidate(Status::Unsupported);
+        }
+        proof
+    }
+
     pub fn discard_candidate(&mut self, status: Status) -> Status {
         self.staged = None;
         self.reader.failed(status)

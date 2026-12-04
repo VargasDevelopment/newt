@@ -17,6 +17,7 @@ the input fake, a software reset on each restart (exit 75), until the presses
 are used up and the loop is idle.
 """
 import atexit
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -284,15 +285,56 @@ def _remove_owned_controls() -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def control(edits, *, optimize: bool = True, dependencies=()) -> Path:
+@contextmanager
+def dependency_control_batch():
+    """Give sequential controls one private Cargo workspace and target."""
+    controls = WORK / 'controls'
+    controls.mkdir(parents=True, exist_ok=True)
+    sweep_controls(controls)
+    with tempfile.TemporaryDirectory(prefix=f'00000000-{os.getpid()}-', dir=controls) as directory:
+        batch = Path(directory)
+        _copy_control_workspace(batch)
+
+        def build(edits, *, optimize=True, dependencies=()):
+            return control(edits, optimize=optimize, dependencies=dependencies, dependency_batch=batch)
+
+        yield build
+
+
+def _copy_control_workspace(directory: Path) -> Path:
+    workspace = directory / 'rust'
+    shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+    return workspace
+
+
+@contextmanager
+def _dependency_edits(workspace: Path, edits):
+    originals = {}
+    try:
+        for name, old, new in edits:
+            path = workspace / name
+            source = path.read_bytes()
+            originals.setdefault(path, source)
+            old = old.encode() if isinstance(old, str) else old
+            new = new.encode() if isinstance(new, str) else new
+            if source.count(old) != 1:
+                raise ValueError(f'{name}: the control input must occur exactly once')
+            path.write_bytes(source.replace(old, new))
+        yield
+    finally:
+        for path, source in originals.items():
+            path.write_bytes(source)
+
+
+def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
 
     Gate phases run at once and may ask for the same control, so each call
     links into a folder of its own that no other call touches; this process
-    removes it on exit. Controls are never reused: a complete build-input
-    identity is hard to state, and a stale control could pass for a real one."""
+    removes it on exit. Each variant is relinked. A serial batch lets Cargo
+    reuse unchanged dependency crates across variants."""
     link = json.loads(LINK.read_text())
     command = _control_command(link['command'], optimize)
     key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies), default=bytes.hex).encode())
@@ -328,19 +370,11 @@ def control(edits, *, optimize: bool = True, dependencies=()) -> Path:
     host.write_text(rewire((WORK / 'host.rs').read_text()))
     env = {**os.environ, **link['environment']}
     if dependencies:
-        workspace = out / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
-        for name, old, new in dependencies:
-            path = workspace / name
-            old = old.encode() if isinstance(old, str) else old
-            new = new.encode() if isinstance(new, str) else new
-            source = path.read_bytes()
-            if source.count(old) != 1:
-                raise ValueError(f'{name}: the control input must occur exactly once')
-            path.write_bytes(source.replace(old, new))
-        build = host_build.Build(out, ROOT, host_build.logged_runner(out, env, timeout=900))
+        workspace = _copy_control_workspace(out) if dependency_batch is None else dependency_batch / 'rust'
+        build = host_build.Build(dependency_batch or out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
-        build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
+        with _dependency_edits(workspace, dependencies):
+            build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
         for i, arg in enumerate(command):
             if arg.startswith('-Ldependency='):
                 command[i] = f'-Ldependency={build.deps}'

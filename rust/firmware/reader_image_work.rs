@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! App work dispatch over the one persistent selected source and reader.
 use super::*;
-use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, BookStep},
+use crate::{app_image::{Application, Events, Home}, reader_book::{self, BookExit, BookStep},
     rest_app::Work};
 use newt_core::{app::Screen, frame::Frame, selection_authority::flag,
     save_notice::{ReaderIssue, ResumeIssue}};
 use newt_input_policy::native::UiQueue;
 use newt_native_storage::Authority;
-use newt_reader_ui::{ReaderPanel, ReaderUiNotice};
+use newt_reader_ui::{PageNoticeAction, ReaderPanel};
 
 struct ExitMetadataIdle<'a, 'queue> {
     queue: &'a UiQueue<'queue>,
@@ -140,6 +140,8 @@ impl Runtime {
                 matches!(loaded, Load::Loaded(()) | Load::Empty)
             }).unwrap_or(false);
             self.recovery = None;
+            self.reader_ui.panel = ReaderPanel::Page;
+            self.reader_ui.selected = 0;
             let prepared = selected.then(|| *self.selection.digest());
             let opened = loaded && self.open_selected_profile(home, ui, logical, events, profile, prepared, false,
                 OpenOrigin::Reader)
@@ -203,9 +205,6 @@ impl Runtime {
                 }
             }
             self.selection.publish_selection_notice(&mut self.saves);
-            self.reader_ui.panel = ReaderPanel::Page;
-            self.reader_ui.selected = 0;
-            self.reader_ui.notice = ReaderUiNotice::None;
             ui.catalog = None;
             ui.app.screen = Screen::EpubReading;
             // Action parsing may borrow the published logical frame; its next
@@ -213,6 +212,13 @@ impl Runtime {
             let _ = logical;
             true
         })
+    }
+
+    #[inline(never)]
+    pub(super) fn save_restoration_ack(&mut self, home: &mut Home<'_>, key: Option<[u8; 32]>) {
+        if let Some(key) = key {
+            let _ = self.with_store(home, |_, store| reader_book::restoration_ack::remember(store, &key));
+        }
     }
 
     pub(super) fn idle_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -247,10 +253,19 @@ impl Runtime {
         }
         if ui.app.screen != Screen::EpubReading || !self.opened() { return false; }
         let now = millis();
-        if !self.idle.reading_ready(ui.app.screen, ui.displayed.generation, now) { return false; }
         if events.queue.pending() { return false; }
         #[cfg(feature = "dev-usb")]
         if home.bus.log.available() > 0 || !ui.bridge.background_work_ready() { return false; }
+        // Give the notice its full display interval before starting slow idle work.
+        match self.reader_ui.page_notice_action(now) {
+            PageNoticeAction::Repaint(acknowledgement) => {
+                self.save_restoration_ack(home, acknowledgement);
+                return true;
+            }
+            PageNoticeAction::Waiting => return false,
+            PageNoticeAction::Inactive => {}
+        }
+        if !self.idle.reading_ready(ui.app.screen, ui.displayed.generation, now) { return false; }
         let checkpoint_at = self.last_progress.get();
         let due = now.wrapping_sub(checkpoint_at) >= self.checkpoint_interval(now);
         #[cfg(feature = "embedded-sample")]

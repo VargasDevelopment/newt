@@ -1303,6 +1303,7 @@ fn inspect_chapter<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
 
 #[path = "legacy_position.rs"]
 mod legacy_position;
+pub use legacy_position::LegacyPlace;
 
 impl PhasedReader<'_, '_> {
     fn confirm_chapter_anchor<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(

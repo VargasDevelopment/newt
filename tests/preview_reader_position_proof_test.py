@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Legacy saved positions open near the saved place only when the page is proved."""
+from functools import partial
 import shutil
+import struct
 import tempfile
+import zlib
 from pathlib import Path
 
 from preview_reader_position_binding_test import (
-    APPROXIMATE, INLINE, OWNER, PARAGRAPH, PICTURES, TEXT, control, envelope,
+    APPROXIMATE, EXACT, INLINE, OWNER, PARAGRAPH, PICTURES, TEXT, control, envelope,
     open_from_library, seed,
 )
-from preview_reader_saved_place_test import RIGHT, fallback, notice, shown
-from preview_reader_wake_support import preview_binary, rust_preview
+from preview_reader_saved_place_test import BACK, LIBRARY, POWER, RIGHT, STATE, boot, cold_boot, fallback, notice, shown
+from preview_reader_wake_support import durable_slot, preview_binary, preview_driver, rust_preview, write_slot
 
 from gate_tier import negative_controls
 
@@ -54,13 +57,102 @@ def page_edge(binary, base, *, chapter_end):
 def zero(binary, base):
     with tempfile.TemporaryDirectory(prefix='newt-bound-zero-') as scratch:
         world = Path(scratch)
-        record, _ = seed(base, world, INLINE + TEXT)
+        # Only a chapter with picture uncertainty distinguishes the zero
+        # shortcut from the general legacy proof.
+        record, _ = seed(base, world, INLINE + TEXT + PICTURES)
         envelope(record, 0, 0)
         _, exact = open_from_library(base, world)
         before = record.read_bytes()
         diag, frame = open_from_library(binary, world)
         assert shown(diag) == ('1', '0', '0'), diag
         assert notice(frame) == notice(exact), 'unbound chapter start must be silent'
+        assert record.read_bytes() == before
+
+
+def silent_exact(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-silent-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT)
+        _, exact = open_from_library(base, world)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        diag, frame = open_from_library(binary, world)
+        assert shown(diag) == ('1', '0', str(place)), diag
+        assert frame == exact, 'zero uncertainty showed a notice'
+        assert record.read_bytes() == before, 'exact open rewrote the legacy record'
+        open_from_library(binary, world, (POWER,))
+        diag, frame = boot(binary, world, kind='deep-sleep')
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact, 'wake changed the exact place'
+        assert record.read_bytes() == before, 'wake rewrote the legacy record'
+        cold_boot(world)
+        diag, frame = boot(binary, world)
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact, 'cold boot changed the exact place'
+        assert record.read_bytes() == before, 'cold boot rewrote the legacy record'
+
+
+def notice_lifetime(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-notice-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
+        envelope(record, place, 2)
+        _, exact = open_from_library(base, world)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        _, showing = open_from_library(binary, world, settle_ms=2500)
+        assert notice(showing) == APPROXIMATE, 'notice dismissed early'
+        diag, dismissed = open_from_library(binary, world, settle_ms=4000)
+        assert shown(diag) == ('1', '0', str(place)), diag
+        assert dismissed == exact, 'expiry did not restore the unobstructed page'
+        assert record.read_bytes() == before, 'expiry wrote a saved place'
+        _, reopened = open_from_library(binary, world)
+        assert reopened == exact, 'the acknowledged notice reappeared'
+        open_from_library(binary, world, (POWER,))
+        diag, frame = boot(binary, world, kind='deep-sleep')
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact
+        cold_boot(world)
+        diag, frame = boot(binary, world)
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact
+        assert record.read_bytes() == before, 'acknowledged opens rewrote the saved place'
+
+
+def acknowledgement_input(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-ack-input-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        preview_driver.write_conf(world, {'script.next-press-after': len(LIBRARY),
+                                           'script.next-press-ms': 200})
+        open_from_library(binary, world, (BACK,))
+        assert record.read_bytes() == before, 'input dismissal wrote a saved place'
+        _, frame = open_from_library(binary, world)
+        assert notice(frame) == EXACT, 'input dismissal was forgotten'
+
+        # The same book, locator and sequence with changed counter bytes is a different record.
+        raw, at = durable_slot(record, b'NWTR')
+        raw[at + 48] ^= 1
+        struct.pack_into('<I', raw, at + 68, zlib.crc32(raw[at + 20:at + 68]))
+        write_slot(record, raw, at)
+        changed = record.read_bytes()
+        diag, frame = open_from_library(binary, world)
+        assert shown(diag) == ('1', '0', str(place))
+        assert notice(frame) == APPROXIMATE, 'a different record inherited the acknowledgement'
+        assert record.read_bytes() == changed
+
+
+def acknowledgement_write_failed(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-ack-refused-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        cold_boot(world, {'store.refuse': 'card-write:/newt-sd/Newt/State/na'})
+        _, frame = boot(binary, world, LIBRARY, settle_ms=4000)
+        assert notice(frame) == EXACT, 'a failed acknowledgement held the notice on screen'
+        assert not list((world / STATE).glob('na*.nrs')), 'the failed acknowledgement was stored'
+        diag, frame = open_from_library(binary, world)
+        assert shown(diag) == ('1', '0', str(place))
+        assert notice(frame) == APPROXIMATE, 'failed acknowledgement suppressed the notice'
         assert record.read_bytes() == before
 
 
@@ -78,7 +170,7 @@ REFUSALS = {
 }
 
 
-def unproved_bounds(binary):
+def unproved_bounds(binary, check, build_control):
     def rejected(candidate, base):
         compare_open(candidate, base, INLINE + TEXT, 0, 'chapter', cache=False)
 
@@ -99,9 +191,9 @@ def unproved_bounds(binary):
           (BOUNDS, 'status == Ok(Status::Ok) && bounds.seen_body', 'bounds.seen_body')]),
     )
     for fault, bypass in checks:
-        with_fault = rust_preview.control([], optimize=False, dependencies=fault)
+        with_fault = build_control([], optimize=False, dependencies=fault)
         rejected(with_fault, binary)
-        control(binary, rejected, dependencies=bypass)
+        check(rejected, dependencies=bypass)
 
 
 def refusal(binary, base, case):
@@ -109,33 +201,54 @@ def refusal(binary, base, case):
     compare_open(binary, base, body, 0, 'chapter', cache=False, root=root)
 
 
+def check_controls(binary, build_control):
+    check = partial(control, binary, build_control=build_control)
+
+    def approximate(binary, base):
+        compare_open(binary, base, INLINE + TEXT + PICTURES, 0, APPROXIMATE, cache=True)
+
+    check(approximate, dependencies=[('reader-ui/src/notice.rs',
+        'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,',
+        'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::None,')])
+    check(silent_exact, dependencies=[(BOUNDS,
+        'if uncertainty == 0', 'if false')])
+    check(notice_lifetime, dependencies=[('reader-ui/src/notice.rs',
+        'const DISMISS_MS: u32 = 3_000;', 'const DISMISS_MS: u32 = 5_000;')])
+    check(notice_lifetime, edits=[('restoration_ack.rs',
+        'let _ = access(store, key, true);', 'let _ = (store, key);')])
+    check(acknowledgement_input, edits=[('restoration_ack.rs',
+        'identity[32..].copy_from_slice(&progress.encode()?);', 'let _ = progress;')])
+    check(acknowledgement_write_failed, edits=[('restoration_ack.rs',
+        'access(store, key, false)', 'let _ = (store, key); true')])
+    check(zero, dependencies=[(OWNER,
+        'model == COUNTING_MODEL || model == 0 && character == 0', 'model == COUNTING_MODEL')])
+    for case, (_, _, old, new) in REFUSALS.items():
+        def refuses(binary, base):
+            refusal(binary, base, case)
+        check(refuses, dependencies=[(BOUNDS, old, new)])
+    def next_boundary(binary, base):
+        page_edge(binary, base, chapter_end=False)
+    check(next_boundary, dependencies=[(BOUNDS, '|last| last < end', '|last| last <= end')])
+    check(next_boundary, dependencies=[(BOUNDS, 'bounds.pictures', '0')])
+    unproved_bounds(binary, check, build_control)
+
+
 if __name__ == '__main__':
     binary = preview_binary()
     for cache in (False, True):
-        compare_open(binary, binary, INLINE + TEXT, 0, APPROXIMATE, cache=cache)
+        compare_open(binary, binary, INLINE + TEXT, 0, EXACT, cache=cache)
         compare_open(binary, binary, INLINE + TEXT + PICTURES, 0, APPROXIMATE, cache=cache)
     for case in REFUSALS:
         refusal(binary, binary, case)
     for chapter_end in (False, True):
         page_edge(binary, binary, chapter_end=chapter_end)
     zero(binary, binary)
+    silent_exact(binary, binary)
+    notice_lifetime(binary, binary)
+    acknowledgement_input(binary, binary)
+    acknowledgement_write_failed(binary, binary)
     print('PASS: legacy page proofs, bounds, fallback and notices', flush=True)
 
     if negative_controls(__file__):
-        def approximate(binary, base):
-            compare_open(binary, base, INLINE + TEXT, 0, APPROXIMATE, cache=True)
-
-        control(binary, approximate, dependencies=[('reader-ui/src/physical_owner.rs',
-            'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,',
-            'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::None,')])
-        control(binary, zero, dependencies=[(OWNER,
-            'model == COUNTING_MODEL || model == 0 && character == 0', 'model == COUNTING_MODEL')])
-        for case, (_, _, old, new) in REFUSALS.items():
-            def refuses(binary, base):
-                refusal(binary, base, case)
-            control(binary, refuses, dependencies=[(BOUNDS, old, new)])
-        def next_boundary(binary, base):
-            page_edge(binary, base, chapter_end=False)
-        control(binary, next_boundary, dependencies=[(BOUNDS, '|last| last < end', '|last| last <= end')])
-        control(binary, next_boundary, dependencies=[(BOUNDS, 'bounds.pictures', '0')])
-        unproved_bounds(binary)
+        with rust_preview.dependency_control_batch() as build_control:
+            check_controls(binary, build_control)

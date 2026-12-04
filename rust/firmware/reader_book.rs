@@ -17,6 +17,8 @@ mod import;
 pub(crate) use panel_statistics::stats_book;
 #[path = "reading_stats_runtime.rs"]
 mod statistics;
+#[path = "restoration_ack.rs"]
+pub mod restoration_ack;
 use crate::home_startup::{CardPort, preferences::ReaderPreferences};
 use crate::nvs::{self, NvsBlobBackend};
 use crate::reader_pages::ReaderPages;
@@ -271,8 +273,8 @@ fn observe(
     }
 }
 
-enum StatsOperation {
-    RestoreFinish,
+enum StatsOperation<'a> {
+    RestoreOpen(&'a Progress),
     Lease { idle: bool },
     ExitLease,
     ExitFold,
@@ -314,7 +316,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             stats_sha256,
             runtime,
             opened_at,
-            StatsOperation::RestoreFinish,
+            StatsOperation::RestoreOpen(&request.saved),
         );
         // publishReaderOpen anchors once, even if the first checkpoint cannot
         // yet be acknowledged. The RTC read itself touches no State storage.
@@ -408,7 +410,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         sha256: Sha256<'_>,
         runtime: &mut ReadingStatsRuntime,
         now: u32,
-        operation: StatsOperation,
+        operation: StatsOperation<'_>,
     ) -> bool
     where
         P::Port<'io>: Directory,
@@ -435,7 +437,18 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         };
         let mut cancelled = || request.cancelled();
         let complete = match operation {
-            StatsOperation::RestoreFinish => {
+            StatsOperation::RestoreOpen(saved) => {
+                if ui.notice == ReaderUiNotice::SavedPlaceApproximate
+                    && self.checkpoint.acknowledged_for(digest).is_some_and(|position|
+                        position.counting_model == 0 && position.same_checkpoint(saved))
+                    && let Some(key) = restoration_ack::key(digest, saved, sha256)
+                {
+                    if restoration_ack::seen(&mut store, &key) {
+                        ui.notice = ReaderUiNotice::None;
+                    } else {
+                        ui.restoration_ack = Some(key);
+                    }
+                }
                 // Frozen noteHomeFinished reads the selected book's committed
                 // finish at every open, while its file check may still be
                 // running (a fast open): a read, never a write (#319).

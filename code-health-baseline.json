@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4049600,
+      "flash_bytes": 4051648,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "ba97b1af8e84e3e9d42cfe771a89ee884f304b82",
-      "before": 4039680,
-      "after": 4049600,
-      "reason": "The firmware setup message lets the web installer finish first-run setup over USB: it saves the reader's choices from the installer, asks for physical consent on the X3, recovers from failed steps and keeps saving after a USB loss. The installer flag stays off. Measured clean on main f2652945: the regional DEV USB image grows from 4,039,680 B to 4,049,600 B (+9,920 B). Before this rebase it measured +9,904 B on 9c2fa23a; the rebase moved it by 16 B. RAM, the Wi-Fi loan and RTC are unchanged.",
-      "reviewer": "Owner approved +9,904 B for the setup message on 2026-12-03, and the further 16 B from the rebase onto #298 on 2026-12-03."
+      "source_revision": "5b7e7c0edf04f04c57707038ebedc54eb7297179",
+      "before": 4049600,
+      "after": 4051648,
+      "reason": "NEWT-315. Clean regional DEV USB image: 4,047,792 B on main 28b2b614, 4,048,704 B before restoration acknowledgements, 4,051,648 B with them. Newt remembers a dismissed approximate-restore notice in a separate power-safe SD record keyed to the complete book digest and legacy checkpoint payload. The progress slots are preserved. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
+      "reviewer": "Independent local correctness and maintainability review (GPT-6 Astra, 2026-12-04)."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

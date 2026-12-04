@@ -75,6 +75,8 @@ pub struct ReaderUiState {
     pub draft: ViewSettings,
     pub preferences_writable: bool,
     pub notice: ReaderUiNotice,
+    pub notice_paint: PageNoticePaint,
+    pub restoration_ack: Option<[u8; 32]>,
     pub finish: ReaderFinishRow,
 }
 impl Default for ReaderUiState {
@@ -85,6 +87,8 @@ impl Default for ReaderUiState {
             draft: ViewSettings::default(),
             preferences_writable: true,
             notice: ReaderUiNotice::None,
+            notice_paint: PageNoticePaint::default(),
+            restoration_ack: None,
             finish: ReaderFinishRow::Hidden,
         }
     }
@@ -160,7 +164,7 @@ pub fn dispatch_reader_ui(
     use ReaderPanel as P;
     use ReaderUiIntent as I;
     use ReaderUiNotice as N;
-    if matches!(ui.notice, N::BookChanged | N::VerificationTimedOut) {
+    if ui.notice.page_text().is_some() {
         ui.notice = N::None;
     }
     if action == Action::Sleep {
