@@ -22,7 +22,7 @@ use crate::nvs::{self, NvsBlobBackend};
 use crate::reader_pages::ReaderPages;
 use crate::reading_state_medium::MountedStateMedium;
 use crate::stats_clock::read_panel_stats_session_clock;
-pub use checkpoint::{CheckpointRestore, ReaderCheckpoint};
+pub use checkpoint::ReaderCheckpoint;
 use newt_c3_board::ReaderPanel;
 use newt_core::chapter_layout::types::LineBreak;
 use newt_core::progress::Progress;

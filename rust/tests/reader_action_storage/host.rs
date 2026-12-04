@@ -238,6 +238,11 @@ mod image {
         pub fn restore_policy_image(&self) -> newt_reader_ui::RestorePolicy { newt_reader_ui::RestorePolicy::ExactPage }
         pub fn checkpoint_interval(&self, _: u32) -> u32 { PERIODIC_CHECKPOINT_MS }
         pub fn refuse_checkpoint_image(&mut self, _: u32, _: bool) { panic!("no requested save in source-loan fixture") }
+        pub fn apply_checkpoint(&mut self, _: bool, result: reader_book::checkpoint::CheckpointResult) -> bool {
+            assert_eq!(result, reader_book::checkpoint::CheckpointResult::default(),
+                "source-loan fixture should return without checkpointing");
+            false
+        }
     }
     #[path = "../../firmware/reader_standalone_open.rs"] pub(crate) mod standalone_open;
     #[path = "../../firmware/reader_index_reopen.rs"] pub(crate) mod index_reopen;
@@ -391,7 +396,7 @@ fn main() {
         memory:image::Memory { runtime:unsafe { backing.runtime() }, probe:b"unwritten" },
         reader_ui:newt_reader_ui::ReaderUiState::default(), selection,
         saved:Progress::default(), projection:image::Projection,
-        source:Some(source), session:Some(session), checkpoint:ReaderCheckpoint::new(reader_book::CheckpointRestore::Latest),
+        source:Some(source), session:Some(session), checkpoint:ReaderCheckpoint::new(),
         statistics:ReadingStatsRuntime::default(), recovery:None, cadence:newt_core::reader_scheduler::YieldCadence::new(),
         settings:ViewSettings::default(), exit_metadata:None, metadata_at:0, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false,
     };

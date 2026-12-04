@@ -22,7 +22,7 @@ fn settings() -> ViewSettings {
         ..ViewSettings::default() }
 }
 fn checkpoint(acknowledged: Progress) -> ReaderCheckpoint {
-    let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+    let mut checkpoint = ReaderCheckpoint::new();
     checkpoint.acknowledged = Some(acknowledged);
     checkpoint.acknowledged_digest = Some(DIGEST);
     checkpoint

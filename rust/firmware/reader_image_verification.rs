@@ -36,7 +36,7 @@ impl Runtime {
                 state = self.session.as_ref().map_or(Verification::Verified, |s| s.verification.state());
                 if !self.book().is_some_and(|book| book.owner.state.opened()) {
                     if record_checkpoint_failure {
-                        self.saves.checkpoint(ReadingCommitResult { progress: SaveOutcome::Unconfirmed,
+                        self.apply_checkpoint(true, ReadingCommitResult { progress: SaveOutcome::Unconfirmed,
                             destination: SaveOutcome::Unchanged });
                     }
                     return false;
@@ -49,7 +49,7 @@ impl Runtime {
                 else if state == Verification::Failed { ReaderUiNotice::VerificationFailed }
                 else { self.reader_ui.notice };
                 if record_checkpoint_failure {
-                    self.saves.checkpoint(ReadingCommitResult { progress: SaveOutcome::Unconfirmed,
+                    self.apply_checkpoint(true, ReadingCommitResult { progress: SaveOutcome::Unconfirmed,
                         destination: SaveOutcome::Unchanged });
                 }
                 return false;

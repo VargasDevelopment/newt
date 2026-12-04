@@ -144,13 +144,7 @@ impl Runtime {
         self.checkpoint.begin_operation();
         let result = home.with_state_store(|_, store|
             self.checkpoint.save_sample(store, candidate, self.progress_ready));
-        if result.progress == crate::reader_book::checkpoint::Outcome::Verified {
-            if let Some(saved) = self.checkpoint.acknowledged_sample(sample_epub::IDENTITY) { self.saved = saved; }
-        }
-        let committed = newt_core::save_notice::ReadingCommitResult {
-            progress: super::exit::outcome(result.progress), destination: super::exit::outcome(result.destination),
-        };
-        let complete = self.saves.checkpoint(committed);
+        let complete = self.apply_checkpoint(true, result);
         if result.progress == crate::reader_book::checkpoint::Outcome::Unconfirmed || self.saves.unconfirmed() {
             let progress = if result.progress == crate::reader_book::checkpoint::Outcome::Verified {
                 self.saved

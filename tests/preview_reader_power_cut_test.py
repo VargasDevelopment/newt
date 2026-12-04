@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from preview_reader_cancel_test import (
-    BACK, CONFIRM, POWER, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview,
+    BACK, CONFIRM, HOME, POWER, RIGHT, cold_boot, diag_of, preview_driver, reopened, run, rust_preview, screen_of,
 )
 from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
 from gate_tier import negative_controls
@@ -535,6 +535,40 @@ def cancelled_replacement_restored(binary):
     return failures
 
 
+def checkpoint_apply_controls(binary):
+    # Instrument the copied host firmware. Applying the same result twice
+    # leaves identical notice bits, so count the actual applications.
+    entry = '    pub(super) fn apply_checkpoint(&mut self, reading: bool, result: CheckpointResult) -> bool {'
+    trace = ('reader_image_checkpoint.rs', entry, entry + '''
+        if !reading && result.progress == Outcome::Unconfirmed && result.destination == Outcome::Verified {
+            unsafe extern "C" { fn nsc_write(bytes: *const u8, len: usize) -> usize; }
+            let row = b"Checkpoint applied: page unconfirmed, Home verified\\n";
+            unsafe { nsc_write(row.as_ptr(), row.len()); }
+        }''')
+    apply = '            self.apply_checkpoint(sleeping, self.checkpoint.result());'
+    for label, replacement, expected in (
+        ('ordinary Back', apply, 1),
+        ('skip application', '', 0),
+        ('duplicate application', apply + '\n' + apply, 2),
+    ):
+        edits = [trace]
+        if replacement != apply:
+            edits.append(('reader_image_exit.rs', apply, replacement))
+        traced = rust_preview.control(edits, optimize=False)
+        with tempfile.TemporaryDirectory(prefix='newt-checkpoint-apply-') as tmp:
+            world = Path(tmp)
+            lantern_world(binary, world)
+            run(binary, world, (CONFIRM, CONFIRM, BACK), from_seed=False)
+            log = run(traced, world, (BACK, RIGHT, BACK), {
+                'store.refuse': 'card-write:/newt-sd/Newt/State/nb',
+                'store.refuse.after': '3',
+            }, from_seed=False)
+            assert screen_of(log) == HOME, 'Back did not reach Home'
+            count = log.count('Checkpoint applied: page unconfirmed, Home verified')
+            assert count == expected, f'{label}: applied the Back result {count} times, wanted {expected}'
+        print(f'PASS checkpoint apply control: {label} applied the result {count} times')
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     failures = (turns_survive_power_loss(binary) + refused_saves_back_off(binary)
@@ -545,6 +579,7 @@ def main():
     if failures:
         raise SystemExit('FAIL ' + '\n'.join(failures))
     if negative_controls(__file__):
+        checkpoint_apply_controls(binary)
         control = rust_preview.control([THIRTY_SECOND_CHECKPOINT], optimize=False)
         failures = turns_survive_power_loss(control, cold_binary=binary)
         if len(failures) != 2 or any('at 3100 ms' not in failure for failure in failures):

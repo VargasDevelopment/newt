@@ -9,7 +9,7 @@ use newt_core::{durable::Load,
     selection_authority::SelectionAuthority};
 use newt_device_ui::HomeData;
 use newt_sdk_heap::Fixed;
-use crate::reader_book::{ReaderCheckpoint, CheckpointRestore, ReadingStatsRuntime};
+use crate::reader_book::{ReaderCheckpoint, ReadingStatsRuntime};
 use crate::retained_runtime::wake::WakeEvidence;
 use newt_core::{reader_scheduler::YieldCadence, save_notice::ReadingSaveNotice};
 use newt_core::{reading_stats::{BookFacts, BookFinish, book_finish},
@@ -241,7 +241,7 @@ impl Runtime {
                 crate::reading_storage::initialize(home, || HomeData { book_title: None,
                     reading_available: false, ..HomeData::default() })), source: None, session: None,
             picture: crate::reading_storage::initialize(picture, newt_core::resume_picture::Mark::new),
-            checkpoint: ReaderCheckpoint::new(CheckpointRestore::Latest),
+            checkpoint: ReaderCheckpoint::new(),
             statistics: ReadingStatsRuntime::default(), recovery: None,
             receipt_rebuilds: open::ReceiptRebuilds::default(), reflow_anchor: None,
             #[cfg(feature = "embedded-sample")]

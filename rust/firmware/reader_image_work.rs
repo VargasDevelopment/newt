@@ -4,7 +4,7 @@ use super::*;
 use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, BookStep},
     rest_app::Work};
 use newt_core::{app::Screen, frame::Frame, selection_authority::flag,
-    save_notice::{ReaderIssue, ReadingCommitResult, ResumeIssue}};
+    save_notice::{ReaderIssue, ResumeIssue}};
 use newt_input_policy::native::UiQueue;
 use newt_native_storage::Authority;
 use newt_reader_ui::{ReaderPanel, ReaderUiNotice};
@@ -77,10 +77,6 @@ impl Runtime {
     pub(super) fn observe_operation(&mut self, exit: &BookExit) {
         self.saves.set_reader_preference_unavailable(exit.preferences_unavailable);
         self.saves.set_fold_owed(exit.statistics.lifecycle.fold_owed);
-        self.saves.checkpoint(ReadingCommitResult {
-            progress: super::exit::outcome(exit.statistics.checkpoint.progress),
-            destination: super::exit::outcome(exit.statistics.checkpoint.destination),
-        });
     }
 
     /// Keep book-switch rollback locals out of the shared work dispatch frame.

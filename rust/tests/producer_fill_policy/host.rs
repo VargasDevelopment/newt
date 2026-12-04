@@ -50,7 +50,7 @@ use newt_reader_ui::{
     StrictSource, ViewSettings,
 };
 use reader_book::{
-    BookRequest, BookStep, CheckpointRestore, MountedCheckpoint, ProducerCallbacks,
+    BookRequest, BookStep, MountedCheckpoint, ProducerCallbacks,
     ProducerEntry, ProducerPause, ReaderCheckpoint, ReadingStatsRuntime, Resources, VisitParts,
 };
 
@@ -607,7 +607,7 @@ where
                 zone: newt_core::time_zone::TimeZone::Utc,
             };
             let mut prefs = home_startup::preferences::ReaderPreferences::default();
-            let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+            let mut checkpoint = ReaderCheckpoint::new();
             let mut flash = Flash;
             let mut facts = newt_native_storage::reading_state::StateFacts::default();
             let mut mounted = MountedCheckpoint::new(&mut checkpoint, &mut flash, &mut facts);

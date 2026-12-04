@@ -46,7 +46,7 @@ fn candidate(character: u32) -> Progress {
 #[test]
 fn sample_uses_only_nvs_progress_and_keeps_destination_unchanged() {
     let mut store = Store::default();
-    let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+    let mut checkpoint = ReaderCheckpoint::new();
     let candidate = candidate(100);
     let result = checkpoint.save_sample(&mut store, candidate, true);
     assert_eq!(result, CheckpointResult { progress: Outcome::Verified, destination: Outcome::Unchanged });
@@ -63,7 +63,7 @@ fn sample_uses_only_nvs_progress_and_keeps_destination_unchanged() {
 #[test]
 fn unavailable_sample_progress_does_no_storage_work() {
     let mut store = Store::default();
-    let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+    let mut checkpoint = ReaderCheckpoint::new();
     let result = checkpoint.save_sample(&mut store, candidate(100), false);
     assert_eq!(result, CheckpointResult { progress: Outcome::Unconfirmed, destination: Outcome::Unchanged });
     assert!(store.opened.is_empty());
@@ -74,7 +74,7 @@ fn unavailable_sample_progress_does_no_storage_work() {
 #[test]
 fn failed_sample_save_keeps_previous_acknowledgement_and_reports_uncertainty() {
     let mut store = Store::default();
-    let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+    let mut checkpoint = ReaderCheckpoint::new();
     checkpoint.save_sample(&mut store, candidate(100), true);
     let before = checkpoint.acknowledged();
     store.fail_open = true;
@@ -88,7 +88,7 @@ fn failed_sample_save_keeps_previous_acknowledgement_and_reports_uncertainty() {
 
 #[test]
 fn external_digest_acknowledgement_is_not_a_sample_acknowledgement() {
-    let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+    let mut checkpoint = ReaderCheckpoint::new();
     checkpoint.acknowledged = Some(candidate(100));
     checkpoint.acknowledged_digest = Some([7; 32]);
     assert!(checkpoint.acknowledged_sample(candidate(100).book).is_none());

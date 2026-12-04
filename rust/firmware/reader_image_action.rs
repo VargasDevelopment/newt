@@ -156,7 +156,7 @@ impl Runtime {
         // Lend the failed owner for the same checked save as a sleep checkpoint.
         self.closed_exit = ClosedExit::Cancelled;
         let outcome = self.finish_paused_exit_image(home, at, true, events.action, false, super::exit::Keep::Nothing);
-        use crate::reader_book::checkpoint::Outcome;
+        use crate::reader_book::checkpoint::{CheckpointResult, Outcome};
         let result = self.checkpoint.result();
         if matches!(outcome, super::exit::ExitOutcome::Complete { .. })
             && result.progress == Outcome::Unconfirmed && result.destination == Outcome::Unchanged
@@ -164,7 +164,9 @@ impl Runtime {
             if let Ok(result) = self.with_store(home, |this, store| {
                 this.checkpoint.publish_index_reopen_destination(store, this.selection.digest(), this.settings)
             }) {
-                self.saves.destination(true, super::exit::outcome(result.destination));
+                self.apply_checkpoint(true, CheckpointResult {
+                    progress: Outcome::Unchanged, destination: result.destination,
+                });
             }
         }
         let saved = result.progress == Outcome::Verified;
