@@ -154,7 +154,8 @@ def no_op(binary, base):
                                            'script.next-press-ms': 200})
         diag, frame = open_from_library(binary, world, (LEFT,))
         assert shown(diag) == ('1', '0', '0'), diag
-        assert notice(frame) != NOTICE['chapter'], 'boundary press left the expired notice on screen'
+        assert notice(frame) != NOTICE['chapter'], 'boundary press left the notice on screen'
+        open_from_library(binary, world, (LEFT, BACK))
         assert record.read_bytes() == before, 'no-op page turn wrote a saved place'
         open_from_library(binary, world, (*TO_CONTENTS, CONFIRM, BACK))
         raw, at = durable_slot(record, b'NWTR')
