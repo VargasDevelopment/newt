@@ -163,13 +163,15 @@ impl Runtime {
             report.restored && ui.app.screen != Screen::EpubReading,
             report.restored && self.saved.book != 0 && !report.checkpoint_saved);
         self.checkpoint.restore_uncertainty(self.saves.page_unconfirmed(), self.saves.destination_unconfirmed());
-        let restored_attempted = if durable || report.durable_progress || report.checkpoint_saved {
+        let checkpoint_saved = durable || report.checkpoint_saved;
+        let durable_position = durable || report.durable_progress;
+        let restored_attempted = if durable_position || checkpoint_saved {
             self.saved.sequence
         } else {
             boot.record.attempted_sequence()
         };
         if report.restored || durable {
-            if durable || report.durable_progress || report.checkpoint_saved {
+            if durable_position || checkpoint_saved {
                 self.checkpoint.reset_attempted(self.saved.book, restored_attempted);
             } else {
                 self.checkpoint.restore_attempted(self.saved.book, restored_attempted);
@@ -178,7 +180,7 @@ impl Runtime {
         let retained_recovery = boot.record.recovery_kind();
         if (report.restored || durable) && (ui.app.screen == Screen::EpubReading
             || (!report.durable_progress && retained_recovery != Some(record::Recovery::Ordinary))) {
-            self.saves.set_checkpoint_saved(durable || report.checkpoint_saved);
+            self.saves.set_checkpoint_saved(checkpoint_saved);
             let durable_checkpoint = if durable {
                 Some(DurableCheckpoint::of(&target))
             } else if report.durable_progress {
@@ -209,10 +211,9 @@ impl Runtime {
         self.wake.durable_resume = durable;
         self.wake.restored_screen = ui.app.screen as u8;
         if durable || report.status == Status::Valid {
-            let durable_position = durable || report.durable_progress;
             self.wake.requested = if durable { Screen::EpubReading as u8 } else { boot.record.resume_screen as u8 };
             self.wake.rejected_entry = if durable { UNAVAILABLE } else { boot.record.rejected_sleep as u8 };
-            self.wake.checkpoint_saved = durable || report.checkpoint_saved;
+            self.wake.checkpoint_saved = checkpoint_saved;
             self.wake.book = if durable_position { self.saved.book } else { record::join_words(boot.record.book_low, boot.record.book_high) };
             self.wake.spine = if durable_position { self.saved.locator.spine } else { boot.record.spine };
             self.wake.character = if durable_position { self.saved.locator.character } else { boot.record.character };

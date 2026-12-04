@@ -31,7 +31,7 @@ use newt_phased_reader::{PageLayout, PhasedReader, Selection, phase_storage::{BA
 use newt_phased_sink::{Plan, Run, RUNS, TEXT};
 use newt_reader_ui::{Action, DeviceInfo, ExternalOwner, PhysicalOpen, ReaderPanel, ReaderUiIntent,
     ReaderUiState, RestorePolicy, StrictSource, ViewSettings};
-use reader_book::{BookRequest, BookStep, CheckpointRestore, MountedCheckpoint, ProducerCallbacks,
+use reader_book::{BookRequest, BookStep, MountedCheckpoint, ProducerCallbacks,
     ReaderCheckpoint, ReadingStatsRuntime, Resources};
 
 unsafe extern "C" { fn SHA256(data: *const u8, length: usize, out: *mut u8) -> *mut u8; }
@@ -107,7 +107,7 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
             session_checkpoint: false, info: &info, cancel: &Never, now,
             sleep: None, zone: newt_core::time_zone::TimeZone::Utc };
         let mut prefs = home_startup::preferences::ReaderPreferences::default();
-        let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+        let mut checkpoint = ReaderCheckpoint::new();
         let mut flash = Flash; let mut facts = newt_native_storage::reading_state::StateFacts::default();
         if finished {
             let selected = newt_core::sd_resume::SdResumeRecord::new(c"generated.epub", digest).unwrap();

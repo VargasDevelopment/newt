@@ -300,8 +300,14 @@ impl Runtime {
         } else if save_requested && self.checkpoint.result().progress != reader_book::checkpoint::Outcome::Unchanged {
             self.last_progress.set(result.as_ref().map_or_else(|_| clock.millis(), |exit| exit.action_at));
         }
-        if result.is_ok() && self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified {
-            if let Some(saved) = self.checkpoint.acknowledged_for(&digest) { self.saved = saved; }
+        if let Ok(exit) = &result {
+            let checkpoint = exit.statistics.checkpoint;
+            // Actions and paint-only operations may have their exit discarded.
+            // Idle can reach its checkpoint deadline during page building.
+            debug_assert!(checkpoint == reader_book::checkpoint::CheckpointResult::default()
+                || initialize
+                || matches!(step, Some(BookStep::Idle { .. } | BookStep::Save | BookStep::ReflowCheckpoint { .. })));
+            self.apply_checkpoint(true, checkpoint);
         }
         result
     }

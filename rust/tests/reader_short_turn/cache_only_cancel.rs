@@ -549,7 +549,7 @@ pub fn check() {
 
             // Seed selection on SD so MountedCheckpoint can commit progress + stats.
             let selected_record = newt_core::sd_resume::SdResumeRecord::new(c"generated.epub", digest).unwrap();
-            let mut checkpoint = ReaderCheckpoint::new(CheckpointRestore::Latest);
+            let mut checkpoint = ReaderCheckpoint::new();
             with_router(&mut card, io, |store| {
                 assert_eq!(
                     newt_core::selected_book::SelectedBookStore::new(store).save(selected_record),

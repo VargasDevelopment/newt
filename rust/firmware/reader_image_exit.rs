@@ -4,8 +4,7 @@ use super::*;
 use crate::{app_image::Home, home_startup::CardPort, reader_book::{self, metadata::ExitCapture},
     reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
 use newt_c3_board::Error;
-use newt_core::{progress_store::PeerLocators, selection_authority::flag,
-    save_notice::{ReadingCommitResult, SaveOutcome}};
+use newt_core::{progress_store::PeerLocators, selection_authority::flag};
 use newt_native_storage::{Authority, RouteState, chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
 use newt_phased_reader::imported_revision::RevisionPorts;
 use newt_reader_ui::{SourceOperations, StrictSource};
@@ -126,9 +125,7 @@ impl Runtime {
             && state == Some(crate::reader_verification::Verification::Pending);
         if let Some(result) = reader_book::PendingRecovery::blocked_checkpoint(&mut self.recovery,
             &mut self.checkpoint, candidate, self.settings, self.selection.digest(), changed, accepted_pending) {
-            self.saves.checkpoint(ReadingCommitResult {
-                progress: outcome(result.progress), destination: outcome(result.destination),
-            });
+            self.apply_checkpoint(true, result);
         }
     }
 
@@ -161,7 +158,7 @@ impl Runtime {
         let digest = *self.selection.digest();
         let clock = home.bus.board.monotonic_clock();
         let Self { memory, reader_ui, source, session: context, checkpoint, statistics, recovery,
-            saved, cadence, exit_metadata, settings, selection, .. } = self;
+            cadence, exit_metadata, settings, selection, .. } = self;
         let metadata = match keep {
             Keep::Nothing => None,
             Keep::Capture => Some(ExitCapture::Now(exit_metadata)),
@@ -243,11 +240,6 @@ impl Runtime {
             _ => Err(Error::Io),
         };
         let result = result.unwrap_or_else(|_| Err(cancel.refusal()));
-        let result = result.map(|_| {
-            if self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified {
-                if let Some(acknowledged) = self.checkpoint.acknowledged_for(&digest) { *saved = acknowledged; }
-            }
-        });
         // The exit fold may commit the finish (#319); Home and the sleep
         // screen are composed after this, so follow the row again here.
         self.projection.set_finished(self.reader_ui.finish != newt_reader_ui::ReaderFinishRow::Mark);
@@ -257,18 +249,8 @@ impl Runtime {
             self.refuse_checkpoint_image(now, false);
             ExitOutcome::Refused(reason)
         } else {
-            let result_value = self.checkpoint.result();
-            self.saves.checkpoint_to(sleeping, ReadingCommitResult {
-                progress: outcome(result_value.progress), destination: outcome(result_value.destination),
-            });
+            self.apply_checkpoint(sleeping, self.checkpoint.result());
             ExitOutcome::Complete { picture: !cancel.expired() }
         }
-    }
-}
-pub(super) fn outcome(value: reader_book::checkpoint::Outcome) -> SaveOutcome {
-    match value {
-        reader_book::checkpoint::Outcome::Unchanged => SaveOutcome::Unchanged,
-        reader_book::checkpoint::Outcome::Verified => SaveOutcome::Verified,
-        reader_book::checkpoint::Outcome::Unconfirmed => SaveOutcome::Unconfirmed,
     }
 }

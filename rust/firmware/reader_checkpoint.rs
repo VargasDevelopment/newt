@@ -12,13 +12,7 @@ use newt_core::{
     sleep_intent::{SleepResumeIntent, SleepResumeStore},
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Outcome {
-    #[default]
-    Unchanged,
-    Verified,
-    Unconfirmed,
-}
+pub use newt_core::save_notice::{ReadingCommitResult as CheckpointResult, SaveOutcome as Outcome};
 
 #[cfg(test)]
 #[path = "reader_checkpoint_tests.rs"]
@@ -28,40 +22,24 @@ mod tests;
 #[path = "reader_sample_checkpoint_tests.rs"]
 mod sample_tests;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CheckpointResult {
-    pub progress: Outcome,
-    pub destination: Outcome,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckpointRestore {
-    /// An explicit ordinary book open uses the newest valid progress record.
-    Latest,
-    /// The cold component route resolves the checkpoint named by NWBR.
-    Committed,
-}
-
 #[derive(Clone, Copy)]
 pub struct ReaderCheckpoint {
     acknowledged: Option<Progress>,
     acknowledged_digest: Option<[u8; 32]>,
     attempted_book: u64,
     attempted_sequence: Option<u32>,
-    restore: CheckpointRestore,
     loaded: Load<()>,
     result: CheckpointResult,
     uncertain: u8,
 }
 
 impl ReaderCheckpoint {
-    pub const fn new(restore: CheckpointRestore) -> Self {
+    pub const fn new() -> Self {
         Self {
             acknowledged: None,
             acknowledged_digest: None,
             attempted_book: 0,
             attempted_sequence: None,
-            restore,
             loaded: Load::Failed,
             result: CheckpointResult {
                 progress: Outcome::Unchanged,
@@ -167,7 +145,7 @@ impl ReaderCheckpoint {
         let prior = (page_uncertain && self.attempted_book == book)
             .then_some(self.attempted_sequence)
             .flatten();
-        *self = Self::new(CheckpointRestore::Latest);
+        *self = Self::new();
         self.restore_uncertainty(page_uncertain, destination_uncertain);
         if let Some(sequence) = prior {
             self.restore_attempted(book, sequence);
@@ -286,18 +264,19 @@ impl ReaderCheckpoint {
         self.commit_destination(store, SleepResumeIntent::reading(&saved, settings.packed(), true))
     }
 
+    pub(crate) fn save_destination<B: Backend>(store: &mut B, intent: SleepResumeIntent) -> Outcome {
+        // Retry the same intent once. Readable unsynced SD bytes cannot confirm it.
+        if Self::store_destination(store, intent) || Self::store_destination(store, intent) {
+            Outcome::Verified
+        } else {
+            Outcome::Unconfirmed
+        }
+    }
+
     fn commit_destination<B: Backend>(&mut self, store: &mut B, intent: SleepResumeIntent) -> CheckpointResult {
-        // checkpointSleepDestination makes one bounded retry of the same
-        // intended value. Readable unsynced SD bytes are never confirmation.
-        let confirmed =
-            Self::store_destination(store, intent) || Self::store_destination(store, intent);
         let result = CheckpointResult {
             progress: self.result.progress,
-            destination: if confirmed {
-                Outcome::Verified
-            } else {
-                Outcome::Unconfirmed
-            },
+            destination: Self::save_destination(store, intent),
         };
         self.observe(result);
         result
@@ -328,24 +307,6 @@ impl ReaderCheckpoint {
         }
         if self.loaded != Load::Loaded(()) {
             return initial;
-        }
-        if self.restore == CheckpointRestore::Committed {
-            let intent = match SleepResumeStore::new(store).load() {
-                Load::Loaded(intent) if intent.book == book => intent,
-                Load::Loaded(_) | Load::Empty => {
-                    self.loaded = Load::Empty;
-                    return initial;
-                }
-                _ => {
-                    self.loaded = Load::Failed;
-                    return initial;
-                }
-            };
-            self.loaded = ExternalProgressStore::new(store, Some(digest))
-                .load_checkpoint(&mut restored, intent.checkpoint);
-            if self.loaded != Load::Loaded(()) {
-                return initial;
-            }
         }
         self.remember_loaded(digest, restored);
         restored

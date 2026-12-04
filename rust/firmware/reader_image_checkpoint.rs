@@ -12,6 +12,22 @@ use newt_native_io::UiIo;
 use newt_native_storage::{chapter_cache::{ChapterCacheState, ChapterCacheStorage}, Authority, RouteState};
 
 impl Runtime {
+    /// Publish an operation's acknowledgement after its storage loan ends.
+    /// Only verified progress can replace the saved page. A destination-only
+    /// result leaves the page and its attempted sequence alone.
+    #[inline(never)]
+    pub(super) fn apply_checkpoint(&mut self, reading: bool, result: CheckpointResult) -> bool {
+        if result.progress == Outcome::Verified {
+            let saved = if self.memory.has_sample() {
+                self.checkpoint.acknowledged_sample(self.unselected_book_id())
+            } else {
+                self.checkpoint.acknowledged_for(self.selection.digest())
+            };
+            if let Some(saved) = saved { self.saved = saved; }
+        }
+        self.saves.checkpoint_to(reading, result)
+    }
+
     pub(crate) fn save_exit(&mut self, home: &mut Home<'_>, now: u32, trace: crate::reader_action::Trace<'_>) -> SaveOutcome {
         if self.has_progress() {
             trace.boundary(crate::reader_action::ActionStage::MarkClose as u8);
@@ -63,9 +79,6 @@ impl Runtime {
             }
             retained.stamp_attempted(attempted);
         }
-        retained.recovery |= self.saves.retained();
-        retained.checksum = retained.checksum();
-
         // Like selection.retain: an inactive source clears ONLY its old magic.
         let sd = if self.selection.active() {
             home.write_retained_sd_identity(self.selection.identity())
@@ -84,7 +97,7 @@ impl Runtime {
             } else { SaveOutcome::Unchanged };
             self.observe_destination(retained.resume_screen == Screen::EpubReading as u32, destination);
         }
-        retained.recovery = (retained.recovery & !12) | self.saves.retained();
+        retained.recovery |= self.saves.retained();
         retained.checksum = retained.checksum();
         self.saves.set_fold_owed(self.statistics.fold_owed);
         let notice = self.saves.publish();
@@ -138,12 +151,10 @@ impl Runtime {
     fn observe_destination(&mut self, reading: bool, destination: SaveOutcome) {
         let previous = self.checkpoint.result();
         self.checkpoint.observe(CheckpointResult { progress: previous.progress,
-            destination: match destination {
-                SaveOutcome::Unchanged => Outcome::Unchanged,
-                SaveOutcome::Verified => Outcome::Verified,
-                SaveOutcome::Unconfirmed => Outcome::Unconfirmed,
-            } });
-        self.saves.destination(reading, destination);
+            destination });
+        self.apply_checkpoint(reading, CheckpointResult {
+            progress: Outcome::Unchanged, destination,
+        });
         if destination == SaveOutcome::Verified && self.saves.checkpoint_saved()
             && !self.saves.unconfirmed() { self.recovery = None; }
     }
@@ -188,11 +199,7 @@ fn checkpoint_destination<B: Backend>(store: &mut B, record: &SleepRecord) -> Sa
         SleepResumeIntent::reading(&progress, record.reader_settings,
             record.recovery_kind() == Some(Recovery::PendingAnchor))
     } else { SleepResumeIntent::default() };
-    // Reuse the existing durable-save/readback body, with the original single
-    // bounded retry of the SAME intended value. Unsynced SD readback cannot ack.
-    if ReaderCheckpoint::store_destination(store, intent) || ReaderCheckpoint::store_destination(store, intent) {
-        SaveOutcome::Verified
-    } else { SaveOutcome::Unconfirmed }
+    ReaderCheckpoint::save_destination(store, intent)
 }
 
 pub(super) fn with_ownerless_pages<R>(io: &UiIo, filename: &str, cancel: &dyn Authority,
