@@ -141,7 +141,10 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
             if ui.read_info().is_err() { crate::stop(); }
             let mut state = crate::update_state::State::new(nvs);
             if request == UpdateModeRequest::AddBooks {
+                #[cfg(not(feature = "dev-add-books-sta"))]
                 crate::add_books::run(&mut ui, logical, &mut events, &mut state);
+                #[cfg(feature = "dev-add-books-sta")]
+                crate::add_books::run(&mut ui, logical, &mut events, &mut state, &mut sdk);
             }
             let card_ready = state.restore_clock(&mut ui.bus.board, &mut ui.clock);
             ui.begin_clock();

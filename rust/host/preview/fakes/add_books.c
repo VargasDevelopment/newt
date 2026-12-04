@@ -15,7 +15,10 @@ extern void preview_advance(uint32_t ms);
 extern void nb_delay_ms(uint32_t ms);
 int32_t nb_mount_add_books_sd(void) { return nb_mount_sd(); }
 void nb_unmount_add_books_sd(void) {}
-void newt_add_watch_disk(bool enabled) { (void)enabled; }
+void newt_sd_disk_retries(uint32_t *reads, uint32_t *writes) {
+    if (reads) *reads = 0;
+    if (writes) *writes = 0;
+}
 
 static bool freeze_refresh;
 
@@ -45,8 +48,8 @@ int32_t newt_add_stat(const char *path, uint64_t *bytes) {
     *bytes = (uint64_t)info.size;
     return info.kind == 2 ? 3 : info.kind == 1 ? 4 : -1;
 }
-int32_t newt_add_list(const char *path, bool (*count_name)(const uint8_t *, size_t, const void *),
-                      const void *context, uint32_t *count) {
+int32_t newt_add_list(const char *path, bool (*visit_name)(const uint8_t *, size_t, void *),
+                      void *context, uint32_t *count) {
     void *dir;
     int32_t status = newt_io_opendir(path_on_card(path), &dir);
     if (status == N_MISSING) return 1;
@@ -55,7 +58,7 @@ int32_t newt_add_list(const char *path, bool (*count_name)(const uint8_t *, size
     const char *name;
     uint32_t kind;
     while ((status = newt_io_readdir_entry(dir, &name, &kind)) == 0 && name) {
-        if (kind != 1 && count_name((const uint8_t *)name, strlen(name), context)) ++*count;
+        if (kind != 1 && visit_name((const uint8_t *)name, strlen(name), context)) ++*count;
     }
     return newt_io_closedir(dir) || status ? -1 : 0;
 }

@@ -17,6 +17,11 @@ pub struct Request<'a>(NonNull<c_void>, PhantomData<&'a mut Network>);
 // including the C layout of Join and the opaque handles.
 unsafe extern "C" {
     fn newt_add_net_open(join: *mut Join) -> *mut c_void;
+    #[cfg(feature = "dev-add-books-sta")]
+    fn newt_add_net_open_sta(
+        ssid: *const u8, ssid_len: usize, pass: *const u8, pass_len: usize,
+        join: *mut Join, ip_out: *mut u8, ip_cap: usize,
+    ) -> *mut c_void;
     fn newt_add_net_close(network: *mut c_void);
     fn newt_add_net_next(network: *mut c_void) -> *mut c_void;
     fn newt_add_net_uri(req: *mut c_void) -> *const c_char;
@@ -41,6 +46,21 @@ impl Network {
         let mut join = Join { ssid: [0; 10], password: [0; 11], qr: [0; QR_BYTES] };
         // SAFETY: this boot owns the SDK, and join is a live, writable C-layout output.
         let network = NonNull::new(unsafe { newt_add_net_open(&mut join) })?;
+        Some((Self(network), join))
+    }
+
+    /// # Safety
+    /// Dev-only STA mode on the dedicated Wi-Fi boot; never compiled into release images.
+    #[cfg(feature = "dev-add-books-sta")]
+    pub unsafe fn open_sta(ssid: &[u8], pass: &[u8], ip_out: &mut [u8; 24]) -> Option<(Self, Join)> {
+        let mut join = Join { ssid: [0; 10], password: [0; 11], qr: [0; QR_BYTES] };
+        // SAFETY: all slices and output buffers are live for the synchronous native call.
+        let network = NonNull::new(unsafe {
+            newt_add_net_open_sta(
+                ssid.as_ptr(), ssid.len(), pass.as_ptr(), pass.len(),
+                &mut join, ip_out.as_mut_ptr(), ip_out.len(),
+            )
+        })?;
         Some((Self(network), join))
     }
 

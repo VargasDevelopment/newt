@@ -6,7 +6,7 @@ let busy = false;
 let stopped = false;
 const labels = {added: 'Added', same: 'Already on your Newt',
   interrupted: 'Send interrupted. You can retry.',
-  unsure: "Newt couldn't confirm the save. Press Done, check the card, then start Add books again."};
+  unsure: 'Not added. You can retry.'};
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
 
 function say(text, bad = false) {

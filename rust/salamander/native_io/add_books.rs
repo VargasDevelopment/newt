@@ -15,17 +15,16 @@ const TAKEN: i32 = 2;
 const DIRECTORY: i32 = 3;
 const FILE: i32 = 4;
 
-type Count = fn(&[u8]) -> bool;
 // SAFETY: these declarations match the synchronous native FatFs adapter ABI.
 unsafe extern "C" {
-    fn newt_add_watch_disk(enabled: bool);
+    fn newt_sd_disk_retries(reads: *mut u32, writes: *mut u32);
     fn newt_add_space(free_clusters: *mut u32, cluster_bytes: *mut u32) -> i32;
     fn newt_add_stat(path: *const c_char, bytes: *mut u64) -> i32;
     fn newt_add_list(
         path: *const c_char,
         // SAFETY: the adapter supplies a live name and the caller's context.
-        count_name: unsafe extern "C" fn(*const u8, usize, *const c_void) -> bool,
-        context: *const c_void,
+        visit_name: unsafe extern "C" fn(*const u8, usize, *mut c_void) -> bool,
+        context: *mut c_void,
         count: *mut u32,
     ) -> i32;
     fn newt_add_mkdir(path: *const c_char) -> i32;
@@ -39,12 +38,12 @@ unsafe extern "C" {
     fn newt_add_close(file: *mut c_void) -> i32;
 }
 
-/// # Safety
-/// Only the dedicated Add books boot may arm this watch while it owns drive
-/// zero. Disarm after it closes all files and unmounts that drive.
-pub unsafe fn watch_disk(enabled: bool) {
-    // SAFETY: the caller owns drive zero and observes the mount/close order above.
-    unsafe { newt_add_watch_disk(enabled) };
+/// Cumulative SD sector retry counts (`(read_retries, write_and_sync_retries)`).
+pub fn disk_retries() -> (u32, u32) {
+    let (mut reads, mut writes) = (0, 0);
+    // SAFETY: both output slots are live and aligned.
+    unsafe { newt_sd_disk_retries(&mut reads, &mut writes) };
+    (reads, writes)
 }
 
 fn status(result: i32) -> Result<(), CardError> {
@@ -97,18 +96,20 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
         Ok(Space { free_clusters, cluster_bytes })
     }
 
-    fn list(&mut self, path: &CStr, count: Count) -> Result<Option<u32>, CardError> {
-        // SAFETY: called only from newt_add_list with a live name and Count context.
-        unsafe extern "C" fn count_name(name: *const u8, length: usize, context: *const c_void) -> bool {
-            // SAFETY: the port supplies one live FatFs name and the Count pointer below.
-            unsafe { (*context.cast::<Count>())(slice::from_raw_parts(name, length)) }
+    fn visit_dir(&mut self, path: &CStr, visit: &mut dyn FnMut(&[u8])) -> Result<bool, CardError> {
+        // SAFETY: called only from newt_add_list with a live name and visit pointer.
+        unsafe extern "C" fn on_name(name: *const u8, length: usize, context: *mut c_void) -> bool {
+            // SAFETY: the port supplies one live FatFs name and the fat-pointer slot below.
+            unsafe { (*context.cast::<&mut dyn FnMut(&[u8])>())(slice::from_raw_parts(name, length)) };
+            false
         }
         let mut total = 0;
-        // SAFETY: path is NUL-terminated, and the native callback borrows count
-        // synchronously while count and total are live.
-        match unsafe { newt_add_list(path.as_ptr(), count_name, (&raw const count).cast(), &mut total) } {
-            OK => Ok(Some(total)),
-            MISSING => Ok(None),
+        let mut slot: &mut dyn FnMut(&[u8]) = visit;
+        // SAFETY: path is NUL-terminated, and the native callback borrows slot
+        // synchronously while slot and total are live.
+        match unsafe { newt_add_list(path.as_ptr(), on_name, (&raw mut slot).cast(), &mut total) } {
+            OK => Ok(true),
+            MISSING => Ok(false),
             _ => Err(CardError),
         }
     }

@@ -7,7 +7,7 @@ use newt_core::{
     frame::Frame, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
     wifi_network_store::workflow::NativeWipe, zip_container::Status,
 };
-use newt_native_io::{add_books::{FatCard, watch_disk}, add_books_network as http};
+use newt_native_io::{add_books::{FatCard, disk_retries}, add_books_network as http};
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
 use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::ModeUi, wifi_secrets::Wipe};
 mod screens;
@@ -55,7 +55,7 @@ const BATTERY_POLL_MS: u32 = 5_000;
 const RECEIVE_GAP_MS: u32 = 12_000;
 const LOW_BATTERY: &[u8] = br#"{"why":"Battery is low. Press Done on your Newt, then charge it and try again.","stop":true}"#;
 const BATTERY_UNKNOWN: &[u8] = br#"{"why":"Newt couldn't read its battery level. Try sending again.","retry":true}"#;
-const CARD_FAULT: &[u8] = br#"{"result":"unsure","stop":true}"#;
+const NOT_ADDED: &[u8] = br#"{"result":"unsure","retry":true}"#;
 
 fn charge(hardware: &mut HardwareReader<'_>) -> Option<u16> {
     let battery = hardware.battery_status().ok()?;
@@ -104,6 +104,12 @@ pub(crate) fn check_card() -> bool {
     add_books::check_card(&mut card).is_ok()
 }
 
+fn sweep_incoming() {
+    // SAFETY: called once at Add books session start while this boot owns drive zero.
+    let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
+    let _ = add_books::sweep_incoming(&mut card);
+}
+
 #[derive(Clone, Copy)]
 enum ChargeIssue { Low, Unreadable }
 
@@ -146,6 +152,14 @@ impl Attempt {
 struct Session {
     visit: Visit,
     token: [u8; TOKEN_BYTES],
+    #[cfg(feature = "dev-add-books-sta")]
+    host: [u8; 24],
+    #[cfg(feature = "dev-add-books-sta")]
+    host_len: usize,
+    #[cfg(feature = "dev-add-books-sta")]
+    origin: [u8; 32],
+    #[cfg(feature = "dev-add-books-sta")]
+    origin_len: usize,
     attempts: [Attempt; MAX_BOOKS],
     count: usize,
     requests: u16,
@@ -154,11 +168,41 @@ struct Session {
 }
 
 impl Session {
+    #[cfg(not(feature = "dev-add-books-sta"))]
     fn new() -> Self {
         Self {
             visit: Visit::default(), token: session_token(), attempts: [Attempt::EMPTY; MAX_BOOKS],
             count: 0, requests: 0, attempted_bytes: 0, checking_ms: 0,
         }
+    }
+    #[cfg(feature = "dev-add-books-sta")]
+    fn new(ip: &[u8]) -> Self {
+        let mut host = [0u8; 24];
+        let mut origin = [0u8; 32];
+        let src = if ip.is_empty() { HOST } else { ip };
+        let host_len = src.len().min(host.len());
+        host[..host_len].copy_from_slice(&src[..host_len]);
+        origin[..7].copy_from_slice(b"http://");
+        let origin_len = 7 + host_len.min(origin.len() - 7);
+        origin[7..origin_len].copy_from_slice(&host[..origin_len - 7]);
+        Self {
+            visit: Visit::default(), token: session_token(),
+            host, host_len, origin, origin_len,
+            attempts: [Attempt::EMPTY; MAX_BOOKS],
+            count: 0, requests: 0, attempted_bytes: 0, checking_ms: 0,
+        }
+    }
+    fn expected_host(&self) -> &[u8] {
+        #[cfg(feature = "dev-add-books-sta")]
+        { &self.host[..self.host_len] }
+        #[cfg(not(feature = "dev-add-books-sta"))]
+        { HOST }
+    }
+    fn expected_origin(&self) -> &[u8] {
+        #[cfg(feature = "dev-add-books-sta")]
+        { &self.origin[..self.origin_len] }
+        #[cfg(not(feature = "dev-add-books-sta"))]
+        { ORIGIN }
     }
     fn added(&self) -> usize {
         self.attempts[..self.count].iter().filter(|attempt| attempt.outcome() == Some(Outcome::Added)).count()
@@ -177,8 +221,14 @@ impl Session {
     }
 
     fn request(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) -> bool {
-        if !request.matches(c"Host", HOST)
-            || request.post() && (!request.matches(c"Origin", ORIGIN) || !request.matches(c"X-Newt-Session", &self.token)) {
+        #[cfg(feature = "dev-add-books-sta")]
+        if request.post() && request.path() == b"/dev/done" {
+            request.json(br#"{"ok":true}"#);
+            panel.exit = true;
+            return true;
+        }
+        if !request.matches(c"Host", self.expected_host())
+            || request.post() && (!request.matches(c"Origin", self.expected_origin()) || !request.matches(c"X-Newt-Session", &self.token)) {
             request.reply(c"403 Forbidden", c"text/plain", b"This isn't open on your Newt.");
             return false;
         }
@@ -272,7 +322,6 @@ impl Session {
     }
 
     fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) {
-        if self.visit.card_fault() { return request.json(CARD_FAULT); }
         if let Some(issue) = panel.upload_blocked() { return Receipt::Battery(issue).reply(request); }
         if self.count >= MAX_BOOKS || self.checking_ms >= CHECK_VISIT_MS || self.attempted_bytes >= MAX_UPLOAD_BYTES {
             return request.json(VISIT_LIMIT);
@@ -335,7 +384,7 @@ fn reply_outcome(request: &Request, outcome: Outcome) {
     let result = match outcome {
         Outcome::Added => Some(br#"{"result":"added"}"#.as_slice()),
         Outcome::AlreadyOnNewt => Some(br#"{"result":"same"}"#.as_slice()),
-        Outcome::NotConfirmed => Some(CARD_FAULT),
+        Outcome::NotConfirmed => Some(NOT_ADDED),
         Outcome::Interrupted => Some(br#"{"result":"interrupted","retry":true}"#.as_slice()),
         _ => None,
     };
@@ -494,23 +543,55 @@ impl Panel<'_, '_, '_, '_> {
 #[inline(never)]
 pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>,
     state: &mut crate::update_state::State,
+    #[cfg(feature = "dev-add-books-sta")] sdk: &mut crate::update_native::Sdk,
 ) -> ! {
     let mut idle = false;
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
+    #[cfg(feature = "dev-add-books-sta")]
+    let mut choice = newt_core::wifi_network_store::workflow::WifiChoice::default();
+    #[cfg(feature = "dev-add-books-sta")]
+    let mut password = crate::wifi_secrets::SecretBytes::<64>::empty();
     if mounted {
-        // SAFETY: this Add books boot has mounted and owns drive zero.
-        unsafe { watch_disk(true) };
         // This borrows the existing mount so restoring the clock never
         // prepares folders before a transfer.
         state.restore_clock(&mut ui.bus.board, &mut ui.clock);
+        #[cfg(feature = "dev-add-books-sta")]
+        state.restore(&mut ui.bus.board, &mut choice, Some(&mut password), sdk);
     }
     ui.begin_clock();
     let healthy = mounted && check_card();
     let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
+    #[cfg(feature = "dev-add-books-sta")]
+    let mut ip_buf = [0u8; 24];
     // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
+    #[cfg(not(feature = "dev-add-books-sta"))]
     let session = if powered { unsafe { Network::open() } } else { None };
+    #[cfg(feature = "dev-add-books-sta")]
+    let session = if powered {
+        let opened = if choice.saved {
+            let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
+            let pass_len = newt_core::wifi_network_store::workflow::Secret::size(&password);
+            let pass = &newt_core::wifi_network_store::workflow::Secret::bytes(&password)[..pass_len];
+            unsafe { Network::open_sta(ssid, pass, &mut ip_buf) }
+        } else {
+            unsafe { Network::open() }
+        };
+        newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
+        opened
+    } else {
+        newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
+        None
+    };
     if let Some((mut network, join)) = session {
+        sweep_incoming();
+        #[cfg(not(feature = "dev-add-books-sta"))]
         let mut session = Session::new();
+        #[cfg(feature = "dev-add-books-sta")]
+        let mut session = {
+            let ip = CStr::from_bytes_until_nul(&ip_buf).map_or(b"".as_slice(), CStr::to_bytes);
+            let _ = writeln!(ui.bus.log, "ADD_BOOKS_STA ip={}", core::str::from_utf8(ip).unwrap_or(""));
+            Session::new(ip)
+        };
         let last_activity = ui.bus.board.millis();
         let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false,
             last_battery_poll: last_activity, low_battery: false };
@@ -527,8 +608,12 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         }
         drop(network);
         panel.ui.bus.board.unmount_add_books_card();
-        // SAFETY: requests have closed their files and drive zero is unmounted.
-        unsafe { watch_disk(false) };
+        #[cfg(feature = "dev-usb")]
+        {
+            let (read_retries, write_retries) = disk_retries();
+            let _ = writeln!(panel.ui.bus.log, "Newt add books: added {}, sd-retries {}/{}",
+                session.added(), read_retries, write_retries);
+        }
         Wipe.wipe(&mut panel.join.password);
         Wipe.wipe(&mut panel.join.qr);
         panel.frame.fill(0);
@@ -538,8 +623,6 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     } else {
         if mounted {
             ui.bus.board.unmount_add_books_card();
-            // SAFETY: checks have finished and drive zero is unmounted.
-            unsafe { watch_disk(false) };
         }
         if !powered {
             use newt_library_current_ui::AddBooksPage;

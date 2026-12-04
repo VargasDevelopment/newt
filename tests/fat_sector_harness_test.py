@@ -564,10 +564,15 @@ def main() -> None:
             stat = "    FRESULT result = ADD_BOOKS_FAT_CALL(stat)(path, &info);"
             production_control(objects, env, transfer, "ignore-integrity",
                                stat, stat + "\n    if (result == FR_INT_ERR) return CARD_MISSING;",
-                               "--production-read-checks", "FAIL production X2 faults, integrity latch")
-            production_control(objects, env, transfer, "delay-card-latch",
-                               "    if (observe_disk) failed_disk = true;", "",
-                               "--production-fault-close-checks", "FAIL production wrote to the card after a fault")
+                               "--production-read-checks", "FAIL production self-healing")
+            production_control(objects, env, transfer, "skip-disk-retry",
+                               "enum { NEWT_SD_DISK_RETRIES = 3 };",
+                               "enum { NEWT_SD_DISK_RETRIES = 0 };",
+                               "--production-read-checks", "FAIL production self-healing")
+            production_control(objects, env, transfer, "ignore-fat2-disk-err",
+                               "        if (result != RES_OK) op_disk_failed = true;\n    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
+                               "    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
+                               "--production-read-checks", "FAIL production self-healing")
         return
 
     args = [str(binary)]

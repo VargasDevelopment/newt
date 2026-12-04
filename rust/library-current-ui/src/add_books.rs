@@ -23,7 +23,7 @@ pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) 
         AddBooksPage::Paused => {
             c.text(50, 148, Some(b"Paused"), 28, true, 428, true);
             c.paragraph(50, 205, Some(b"Newt couldn't read part of the card, so Add books didn't start."), 24, 428, 425);
-            c.paragraph(50, 449, Some(b"Help: readnewt.com/help/add-books"), 21, 428, 640);
+            c.paragraph(50, 449, Some(b"Check the SD card and try again."), 21, 428, 640);
         }
         AddBooksPage::Charge => {
             c.paragraph(50, 148, Some(b"Charge your X3 to at least 15% and try again."), 24, 428, 325);

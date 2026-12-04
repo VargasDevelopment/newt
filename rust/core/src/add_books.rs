@@ -4,7 +4,6 @@ use core::{ffi::CStr, num::NonZeroU32};
 const ROOT: &CStr = c"0:/Newt";
 const BOOKS: &CStr = c"0:/Newt/Books";
 const INCOMING: &CStr = c"0:/Newt/Incoming";
-const CAP: u32 = 2;
 const STEM_ATTEMPTS: usize = 8;
 pub const MAX_ATTEMPTS: usize = 16;
 pub const MAX_BOOK_BYTES: u32 = 32 * 1024 * 1024;
@@ -16,7 +15,6 @@ pub enum Outcome {
     AlreadyOnNewt,
     DifferentCopy,
     NotConfirmed,
-    UnfinishedSends,
     Full,
     BadName,
     BadSize,
@@ -63,21 +61,21 @@ pub trait Sha256: Sized {
 }
 
 /// Ports check both the operation result and any disk error the filesystem masked.
-/// Closing an already-open file is permitted after a fault only to release it.
-/// The card port must stop sector writes before cleanup can retry a sync.
+/// Failures scope to the failing operation; transient disk glitches are retried at
+/// the shared diskio layer rather than latching the whole session.
 pub trait Card {
     type File;
     type Hash: Sha256;
 
     fn space(&mut self) -> Result<Space, CardError>;
-    /// Missing folders return None. Listing to completion distinguishes a read error
-    /// from end of directory even if enough matching names have already been found.
-    fn list(&mut self, path: &CStr, count: fn(&[u8]) -> bool) -> Result<Option<u32>, CardError>;
+    /// Missing folders return Ok(false). Visiting to completion distinguishes a
+    /// read error from end of directory.
+    fn visit_dir(&mut self, path: &CStr, visit: &mut dyn FnMut(&[u8])) -> Result<bool, CardError>;
     fn stat(&mut self, path: &CStr) -> Result<Entry, CardError>;
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError>;
     /// None means the name was taken. These calls never overwrite.
     fn create_new(&mut self, path: &CStr) -> Result<Option<Self::File>, CardError>;
-    /// Remove only the closed temporary file created by the current attempt.
+    /// Remove only a Newt-owned stage file (`0:/Newt/Incoming/NEWTxxxx.NXS`).
     fn remove_stage(&mut self, path: &CStr) -> Result<(), CardError>;
     fn rename_new(&mut self, from: &CStr, to: &CStr) -> Result<(), CardError>;
     fn open_read(&mut self, path: &CStr) -> Result<Opened<Self::File>, CardError>;
@@ -105,10 +103,78 @@ fn stage_name(name: &[u8]) -> bool {
 }
 
 pub fn check_card(card: &mut impl Card) -> Result<u32, CardError> {
-    card.list(BOOKS, |_| false)?;
+    card.visit_dir(BOOKS, &mut |_| {})?;
     let space = card.space()?;
     if space.cluster_bytes == 0 { return Err(CardError); }
-    Ok(card.list(INCOMING, stage_name)?.unwrap_or(0))
+    let mut stages = 0u32;
+    let _ = card.visit_dir(INCOMING, &mut |name| {
+        if stage_name(name) { stages = stages.saturating_add(1); }
+    })?;
+    Ok(stages)
+}
+
+/// Remove Newt-owned `0:/Newt/Incoming/NEWTxxxx.NXS` leftovers while preserving
+/// every other file on the card and never unlinking a stage file whose cluster
+/// chain is shared with a book in `0:/Newt/Books/` (e.g. after a torn rename).
+pub fn sweep_incoming(card: &mut impl Card) -> Result<u32, CardError> {
+    let mut removed = 0u32;
+    let mut skip = 0usize;
+    for _ in 0..32 {
+        let mut path = *b"0:/Newt/Incoming/NEWT0000.NXS\0";
+        let mut seen = 0usize;
+        let mut found = false;
+        if !card.visit_dir(INCOMING, &mut |name| {
+            if !stage_name(name) { return; }
+            if seen == skip {
+                path[17..29].copy_from_slice(name);
+                found = true;
+            }
+            seen += 1;
+        })? {
+            return Ok(removed);
+        }
+        if !found { return Ok(removed); }
+        let stage = CStr::from_bytes_with_nul(&path).map_err(|_| CardError)?;
+        let opened = card.open_read(stage)?;
+        let cluster = opened.first_cluster;
+        card.close(opened.file)?;
+        if let Some(cluster) = cluster {
+            if books_share_cluster(card, cluster)? {
+                skip += 1;
+                continue;
+            }
+        }
+        card.remove_stage(stage)?;
+        removed = removed.saturating_add(1);
+    }
+    Ok(removed)
+}
+
+fn books_share_cluster(card: &mut impl Card, target: NonZeroU32) -> Result<bool, CardError> {
+    let mut offset = 0usize;
+    loop {
+        let mut entry = [0u8; crate::library_name::FILENAME_BYTES];
+        let mut len = 0usize;
+        let mut seen = 0usize;
+        if !card.visit_dir(BOOKS, &mut |name| {
+            if seen == offset && !name.is_empty() && name.len() < entry.len() {
+                entry[..name.len()].copy_from_slice(name);
+                len = name.len();
+            }
+            seen += 1;
+        })? {
+            return Ok(false);
+        }
+        if len == 0 { return Ok(false); }
+        let mut path = [0u8; DESTINATION_BYTES];
+        let book = destination_path(&entry[..len], &mut path)?;
+        let opened = card.open_read(book)?;
+        let cluster = opened.first_cluster;
+        card.close(opened.file)?;
+        if cluster == Some(target) { return Ok(true); }
+        if seen <= offset + 1 { return Ok(false); }
+        offset += 1;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -126,17 +192,13 @@ struct Compared {
 
 #[derive(Default)]
 pub struct Visit {
-    card_fault: bool,
     compared: [Option<Compared>; MAX_ATTEMPTS],
 }
 
 impl Visit {
-    pub fn card_fault(&self) -> bool { self.card_fault }
-
     pub fn preflight(
         &mut self, card: &mut impl Card, name: &[u8], bytes: u32, reading_reserve: u32,
     ) -> Option<Outcome> {
-        if self.card_fault { return Some(Outcome::NotConfirmed); }
         if !valid_name(name) { return Some(Outcome::BadName); }
         if bytes == 0 || bytes > MAX_BOOK_BYTES { return Some(Outcome::BadSize); }
         let decision = (|| {
@@ -151,10 +213,7 @@ impl Visit {
         })();
         match decision {
             Ok(outcome) => outcome,
-            Err(CardError) => {
-                self.card_fault = true;
-                Some(Outcome::NotConfirmed)
-            }
+            Err(CardError) => Some(Outcome::NotConfirmed),
         }
     }
 
@@ -169,15 +228,11 @@ impl Visit {
         receive: impl FnMut(&mut [u8]) -> Option<usize>,
         commit: impl FnMut(CommitStep) -> bool,
     ) -> Outcome {
-        if self.card_fault { return Outcome::NotConfirmed; }
         if !valid_name(name) { return Outcome::BadName; }
         if bytes == 0 || bytes > MAX_BOOK_BYTES || buffer.is_empty() { return Outcome::BadSize; }
         match add(card, name, bytes, reading_reserve, buffer, random, receive, commit, &mut self.compared) {
             Ok(outcome) => outcome,
-            Err(CardError) => {
-                self.card_fault = true;
-                Outcome::NotConfirmed
-            }
+            Err(CardError) => Outcome::NotConfirmed,
         }
     }
 }
@@ -193,14 +248,12 @@ fn add<C: Card>(
     mut commit: impl FnMut(CommitStep) -> bool,
     compared: &mut [Option<Compared>],
 ) -> Result<Outcome, CardError> {
-    let leftovers = card.list(INCOMING, stage_name)?;
-    if leftovers.unwrap_or(0) >= CAP { return Ok(Outcome::UnfinishedSends); }
-
     let mut path = [0; DESTINATION_BYTES];
     let destination = destination_path(name, &mut path)?;
 
     let need_root = missing_directory(card, ROOT)?;
     let need_books = missing_directory(card, BOOKS)?;
+    let need_incoming = missing_directory(card, INCOMING)?;
     match card.stat(destination)? {
         Entry::File(size) if size == u64::from(bytes) => {
             let existing = digest_file(card, destination, bytes, buffer, compared)?;
@@ -213,7 +266,7 @@ fn add<C: Card>(
     }
 
     if !card.space()?.fits(bytes, reading_reserve)? { return Ok(Outcome::Full); }
-    for (path, missing) in [(ROOT, need_root), (BOOKS, need_books), (INCOMING, leftovers.is_none())] {
+    for (path, missing) in [(ROOT, need_root), (BOOKS, need_books), (INCOMING, need_incoming)] {
         if missing { card.mkdir(path)?; }
     }
 
@@ -233,29 +286,52 @@ fn add<C: Card>(
         }
     }
     let mut file = created.ok_or(CardError)?;
+    let stage = CStr::from_bytes_with_nul(&stage).map_err(|_| CardError)?;
     let sent = receive_digest::<C::Hash>(bytes, buffer, &mut receive, |chunk| {
         if card.write(&mut file, chunk)? == chunk.len() { Ok(()) } else { Err(CardError) }
     });
     let synced = if matches!(sent, Ok(Some(_))) { card.sync(&mut file) } else { Ok(()) };
-    card.close(file)?;
-    synced?;
-    let stage = CStr::from_bytes_with_nul(&stage).map_err(|_| CardError)?;
-    // Only discard the file created by this request, after a clean close
-    // and before rename. Fault paths preserve the file and stop card writes.
-    let Some(sent) = sent? else {
-        card.remove_stage(stage)?;
-        return Ok(Outcome::Interrupted);
+    let closed = card.close(file);
+    let sent = match (sent, synced, closed) {
+        (Ok(Some(digest)), Ok(()), Ok(())) => digest,
+        (Ok(None), _, Ok(())) => {
+            let _ = card.remove_stage(stage);
+            return Ok(Outcome::Interrupted);
+        }
+        _ => {
+            // Only discard the stage file this attempt created; never touch any
+            // other file. Best-effort cleanup keeps the session usable.
+            let _ = card.remove_stage(stage);
+            return Err(CardError);
+        }
     };
-    if digest_file(card, stage, bytes, buffer, &mut [])? != sent { return Err(CardError); }
-    if !card.validate_epub(stage, bytes)? {
-        card.remove_stage(stage)?;
-        return Ok(Outcome::InvalidEpub);
+    if digest_file(card, stage, bytes, buffer, &mut [])? != sent {
+        let _ = card.remove_stage(stage);
+        return Err(CardError);
+    }
+    match card.validate_epub(stage, bytes) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = card.remove_stage(stage);
+            return Ok(Outcome::InvalidEpub);
+        }
+        Err(CardError) => {
+            let _ = card.remove_stage(stage);
+            return Err(CardError);
+        }
     }
     if !commit(CommitStep::BeforeRename) {
-        card.remove_stage(stage)?;
+        let _ = card.remove_stage(stage);
         return Ok(Outcome::Interrupted);
     }
-    card.rename_new(stage, destination)?;
+    if let Err(CardError) = card.rename_new(stage, destination) {
+        // Only remove the stage file if destination did not appear during a
+        // torn rename (otherwise sweep_incoming's cluster guard handles it).
+        if matches!(card.stat(destination), Ok(Entry::Missing)) {
+            let _ = card.remove_stage(stage);
+        }
+        return Err(CardError);
+    }
     // Once W5 succeeds, finishing the read-back is mandatory.
     let _ = commit(CommitStep::ReadBack);
     if digest_file(card, destination, bytes, buffer, &mut [])? != sent { return Err(CardError); }

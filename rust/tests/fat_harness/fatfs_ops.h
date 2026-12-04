@@ -107,6 +107,7 @@ typedef struct {
     bool        dest_existed_before;
     bool        dest_matched_before;
     uint32_t    preexisting_nxs_count; /* ground-truth NEWTxxxx.NXS count before transfer */
+    bool        production_self_healing; /* true for production bounded-retry + stage-cleanup mode */
 } FHSafetyPolicy;
 
 typedef struct {

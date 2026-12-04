@@ -62,6 +62,12 @@ def journey(binary, directory, chrome, mode):
     assert reason == 'restart' and not keys
     (directory / 'script.txt').write_text('')
     (directory / 'boot.txt').write_text('software\n')
+    # Seed leftover 0-byte Newt stage files + a foreign file to verify startup sweep.
+    incoming = directory / 'card/Newt/Incoming'
+    incoming.mkdir(parents=True, exist_ok=True)
+    (incoming / 'NEWT4OF8.NXS').write_bytes(b'')
+    (incoming / 'NEWTXF9S.NXS').write_bytes(b'')
+    (incoming / 'keep-me.txt').write_bytes(b'foreign')
     make_files(directory)
     env = {**os.environ, 'NEWT_PREVIEW_DIR': str(directory), 'NEWT_PREVIEW_ADD_BOOKS': 'http'}
     with subprocess.Popen([binary], cwd=ROOT, env=env) as firmware:

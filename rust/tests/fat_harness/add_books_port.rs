@@ -1,6 +1,6 @@
 //! Exercise the firmware's transfer and card adapter over the sector harness.
 use std::{ffi::{CStr, c_char, c_void}, ptr::NonNull, slice};
-use newt_core::add_books::{CardError, Outcome, Sha256, Visit, check_card};
+use newt_core::add_books::{CardError, Outcome, Sha256, Visit, check_card, sweep_incoming};
 use newt_native_io::add_books::FatCard;
 
 unsafe extern "C" {
@@ -8,7 +8,6 @@ unsafe extern "C" {
     fn add_hash_update(ctx: *mut c_void, bytes: *const u8, length: usize) -> bool;
     fn add_hash_finish(ctx: *mut c_void, output: *mut u8) -> bool;
     fn add_hash_drop(ctx: *mut c_void);
-    fn add_operation_count() -> u32;
 }
 
 struct Hash(NonNull<c_void>);
@@ -35,7 +34,7 @@ impl Sha256 for Hash {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn add_books_transfer(
     name: *const c_char, payload: *const u8, size: u32,
-    stems: *const u32, stem_count: u32, reserve: u32, latched: *mut bool,
+    stems: *const u32, stem_count: u32, reserve: u32,
 ) -> u8 {
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
     let mut payload = unsafe { slice::from_raw_parts(payload, size as usize) };
@@ -44,7 +43,7 @@ unsafe extern "C" fn add_books_transfer(
     // The frozen sector matrix uses synthetic payloads to reach each storage
     // boundary. EPUB admission has its own reader tests.
     let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
-    let result = visit.add(&mut card, name, size, reserve, &mut [0; 1536],
+    visit.add(&mut card, name, size, reserve, &mut [0; 1536],
         || stems.next().unwrap_or(0),
         |buffer| {
             let count = payload.len().min(buffer.len());
@@ -52,15 +51,7 @@ unsafe extern "C" fn add_books_transfer(
             buffer[..count].copy_from_slice(next);
             payload = tail;
             Some(count)
-        }, |_| true);
-    unsafe { *latched = visit.card_fault() };
-    if visit.card_fault() {
-        let before = unsafe { add_operation_count() };
-        assert_eq!(visit.add(&mut card, name, size, reserve, &mut [0; 1536],
-            || unreachable!(), |_| unreachable!(), |_| unreachable!()), Outcome::NotConfirmed);
-        assert_eq!(unsafe { add_operation_count() }, before);
-    }
-    result as u8
+        }, |_| true) as u8
 }
 
 #[unsafe(no_mangle)]
@@ -70,14 +61,26 @@ extern "C" fn production_card_ready() -> bool {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn production_sweep_incoming(removed: *mut u32) -> bool {
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    match sweep_incoming(&mut card) {
+        Ok(n) => {
+            if !removed.is_null() { unsafe { *removed = n }; }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn production_integrity_fault() -> bool {
     let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
     let mut visit = Visit::default();
-    let outcome = visit.preflight(&mut card, b"Integrity.epub", 512, 0);
-    let before = unsafe { add_operation_count() };
-    outcome == Some(Outcome::NotConfirmed)
-        && visit.preflight(&mut card, b"Next.epub", 512, 0) == Some(Outcome::NotConfirmed)
-        && unsafe { add_operation_count() } == before
+    // Per-operation integrity fault fails this preflight without permanently
+    // latching the session: a subsequent healthy preflight still runs.
+    let first = visit.preflight(&mut card, b"Integrity.epub", 512, 0);
+    let second = visit.preflight(&mut card, b"Next.epub", 512, 0);
+    first == Some(Outcome::NotConfirmed) && second.is_none()
 }
 
 #[unsafe(no_mangle)]

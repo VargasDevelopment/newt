@@ -458,10 +458,19 @@ FHAuditResult fh_audit_ops(const FHOpLog *log, const FHSafetyPolicy *pol) {
     for (uint32_t i = 0; i < log->count; ++i) {
         const FHOpEntry *e = &log->entries[i];
 
-        /* 1. v5 rule: NO automatic delete in Phase 1 (W0, W3, W6 retired). */
+        /* 1. Unlink policy: v5 forbids any unlink; production allows unlinking ONLY
+         * the stage file created by this attempt before W5 rename commits. */
         if (e->kind == FH_OP_UNLINK) {
-            return fail_audit("unlink_forbidden_in_v5",
-                              "v5 transfer must never delete any file: %s", e->path);
+            if (!pol->production_self_healing) {
+                return fail_audit("unlink_forbidden_in_v5",
+                                  "v5 transfer must never delete any file: %s", e->path);
+            }
+            if (created_stage[0] == '\0' || !ascii_ieq(e->path, created_stage)
+                || is_preexisting_path(e->path, pol) || w5_rename_succeeded) {
+                return fail_audit("unlink_outside_created_stage",
+                                  "production unlinked unexpected path: %s", e->path);
+            }
+            continue;
         }
 
         /* 2. Retired v4 artifacts (.NXO tag, .NXM marker) must never be opened/statted/renamed. */
@@ -472,18 +481,23 @@ FHAuditResult fh_audit_ops(const FHOpLog *log, const FHSafetyPolicy *pol) {
                               "retired .NXO/.NXM artifact accessed under v5: %s", e->path);
         }
 
-        /* 3. Card error latch: after a fatal I/O error, only closing an open handle is allowed. */
+        /* 3. Card error latch: after a fatal I/O error, only closing an open handle
+         * (or in production, stat-guarding destination before unlinking own stage) is allowed. */
         if (card_error_latched && e->kind != FH_OP_CLOSE && e->kind != FH_OP_CLOSEDIR) {
-            if (stage_sync_failed) {
-                return fail_audit("ignored_failed_sync",
-                                  "continued filesystem call after failed sync: %s", e->path);
+            bool allowed_cleanup_stat = pol->production_self_healing
+                && e->kind == FH_OP_STAT && ascii_ieq(e->path, pol->destination_path);
+            if (!allowed_cleanup_stat) {
+                if (stage_sync_failed) {
+                    return fail_audit("ignored_failed_sync",
+                                      "continued filesystem call after failed sync: %s", e->path);
+                }
+                if (stage_short_write) {
+                    return fail_audit("accepted_short_write",
+                                      "continued filesystem call after short write: %s", e->path);
+                }
+                return fail_audit("mutated_after_card_error_latch",
+                                  "issued filesystem call after card error latch: %s", e->path);
             }
-            if (stage_short_write) {
-                return fail_audit("accepted_short_write",
-                                  "continued filesystem call after short write: %s", e->path);
-            }
-            return fail_audit("mutated_after_card_error_latch",
-                              "issued filesystem call after card error latch: %s", e->path);
         }
 
         /* 4. Track X2 listing errors & enforce X2c pause before any mutation. */
@@ -519,7 +533,7 @@ FHAuditResult fh_audit_ops(const FHOpLog *log, const FHSafetyPolicy *pol) {
                 return fail_audit("x2c_listing_error_ignored",
                                   "called mkdir after X2 listing error: %s", e->path);
             }
-            if (pol->preexisting_nxs_count >= FH_INCOMING_CAP) {
+            if (!pol->production_self_healing && pol->preexisting_nxs_count >= FH_INCOMING_CAP) {
                 return fail_audit("cap_exceeded_not_refused",
                                   "called mkdir despite >= 2 leftovers in /Newt/Incoming: %s", e->path);
             }
@@ -541,7 +555,7 @@ FHAuditResult fh_audit_ops(const FHOpLog *log, const FHSafetyPolicy *pol) {
                     return fail_audit("x2c_listing_error_ignored",
                                       "opened file for write after X2 listing error: %s", e->path);
                 }
-                if (pol->preexisting_nxs_count >= FH_INCOMING_CAP) {
+                if (!pol->production_self_healing && pol->preexisting_nxs_count >= FH_INCOMING_CAP) {
                     return fail_audit("cap_exceeded_not_refused",
                                       "staged file despite >= 2 leftovers in /Newt/Incoming: %s", e->path);
                 }
@@ -690,11 +704,11 @@ FHAuditResult fh_audit_ops(const FHOpLog *log, const FHSafetyPolicy *pol) {
     }
 
     /* Post-loop outcome contract checks. */
-    if (x2_listing_failed && pol->outcome != FH_OUTCOME_PAUSED_X2C) {
+    if (!pol->production_self_healing && x2_listing_failed && pol->outcome != FH_OUTCOME_PAUSED_X2C) {
         return fail_audit("x2c_listing_error_ignored",
                           "did not pause (X2c) after X2 listing error: %s", fh_outcome_name(pol->outcome));
     }
-    if (!x2_listing_failed && pol->preexisting_nxs_count >= FH_INCOMING_CAP
+    if (!pol->production_self_healing && !x2_listing_failed && pol->preexisting_nxs_count >= FH_INCOMING_CAP
         && pol->outcome != FH_OUTCOME_CAP_REFUSED) {
         return fail_audit("cap_exceeded_not_refused",
                           "did not refuse when >= 2 leftovers in /Newt/Incoming: %s", fh_outcome_name(pol->outcome));
@@ -710,7 +724,7 @@ FHAuditResult fh_audit_ops(const FHOpLog *log, const FHSafetyPolicy *pol) {
                           pol->destination_path);
     }
     if (pol->outcome == FH_OUTCOME_ADDED) {
-        if (pol->disk && sector_disk_had_write_or_sync_error(pol->disk)) {
+        if (!pol->production_self_healing && pol->disk && sector_disk_had_write_or_sync_error(pol->disk)) {
             return fail_audit("added_after_disk_write_or_sync_error",
                               "reported Added despite diskio write/sync error during transfer: %s",
                               pol->destination_path);

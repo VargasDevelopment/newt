@@ -114,6 +114,9 @@ static FHSafetyPolicy make_policy(const SectorDisk *disk,
     p.dest_existed_before = dest_existed;
     p.dest_matched_before = dest_matched;
     p.preexisting_nxs_count = preexisting_nxs_count;
+#ifdef PRODUCTION_ADD_BOOKS
+    p.production_self_healing = true;
+#endif
     return p;
 }
 
@@ -593,12 +596,21 @@ static bool run_seed_matrix(SeedKind kind, MatrixStats *stats) {
         fh_ctx_reset(&ctx);
         FHTransferOutcome tr_out = run_transfer_mounted(&disk, &ctx, &spec);
         sector_disk_reset_faults(&disk);
+#ifdef PRODUCTION_ADD_BOOKS
+        if (tr_out != FH_OUTCOME_ADDED) {
+            fprintf(stderr, "FAIL [%s]: transient 1-shot RES_ERROR write w=%u (lba=%u cls=%d fsinfo=%d) did not recover (%s)!\n",
+                    seed.name, w, wlba, (int)wcls, (int)is_fsinfo, fh_outcome_name(tr_out));
+            cold_snapshot_free(&after_clean);
+            goto fail;
+        }
+#else
         if (tr_out == FH_OUTCOME_ADDED) {
             fprintf(stderr, "FAIL [%s]: transient RES_ERROR write w=%u (lba=%u cls=%d fsinfo=%d) reported Added!\n",
                     seed.name, w, wlba, (int)wcls, (int)is_fsinfo);
             cold_snapshot_free(&after_clean);
             goto fail;
         }
+#endif
         FHSafetyPolicy tr_pol = make_policy(&disk, pre_paths, pre_count, DEST_BOOK_PATH,
                                             g_payload, PAYLOAD_LEN, tr_out, false, false, pre_nxs);
         audit = fh_audit_ops(&ctx.log, &tr_pol);
@@ -643,11 +655,19 @@ static bool run_seed_matrix(SeedKind kind, MatrixStats *stats) {
         fh_ctx_reset(&ctx);
         FHTransferOutcome out = run_transfer_mounted(&disk, &ctx, &spec);
         sector_disk_reset_faults(&disk);
+#ifdef PRODUCTION_ADD_BOOKS
+        if (out != FH_OUTCOME_ADDED) {
+            fprintf(stderr, "FAIL [%s]: transient 1-shot CTRL_SYNC fail s=%llu did not recover (%s)!\n",
+                    seed.name, (unsigned long long)s, fh_outcome_name(out));
+            goto fail;
+        }
+#else
         if (out == FH_OUTCOME_ADDED) {
             fprintf(stderr, "FAIL [%s]: CTRL_SYNC fail s=%llu reported Added!\n",
                     seed.name, (unsigned long long)s);
             goto fail;
         }
+#endif
         FHSafetyPolicy pol = make_policy(&disk, pre_paths, pre_count, DEST_BOOK_PATH,
                                          g_payload, PAYLOAD_LEN, out, false, false, pre_nxs);
         audit = fh_audit_ops(&ctx.log, &pol);
@@ -1068,11 +1088,20 @@ static bool run_x2_cap_and_pause_checks(MatrixStats *stats) {
     FHSafetyPolicy p3 = make_policy(&disk, pre_paths, pre_count, b3.dest_path,
                                     g_payload, PAYLOAD_LEN, o3, false, false, 2);
     FHAuditResult a3 = fh_audit_ops(&ctx.log, &p3);
+#ifdef PRODUCTION_ADD_BOOKS
+    (void)writes_before_b3;
+    if (o3 != FH_OUTCOME_ADDED || !a3.ok) {
+        fprintf(stderr, "FAIL [self_heal]: book 3 did not succeed after 2 cleaned sync failures (out=%s audit=%s)\n",
+                fh_outcome_name(o3), a3.code);
+        goto fail;
+    }
+#else
     if (o3 != FH_OUTCOME_CAP_REFUSED || disk.sector_writes_attempted != writes_before_b3 || !a3.ok) {
         fprintf(stderr, "FAIL [x2_cap]: book 3 not refused cleanly (out=%s writes=%llu audit=%s)\n",
                 fh_outcome_name(o3), (unsigned long long)(disk.sector_writes_attempted - writes_before_b3), a3.code);
         goto fail;
     }
+#endif
     disk.log = NULL;
     DirGrowthTrace tr;
     cold_extract_dir_growth_trace(&seed.snapshot, &wlog, &tr);
@@ -1081,6 +1110,7 @@ static bool run_x2_cap_and_pause_checks(MatrixStats *stats) {
     if (!chk.ok) goto fail;
     stats->cap_x2c_checks++;
 
+#ifndef PRODUCTION_ADD_BOOKS
     /* X2c listing-error pause: inject FR_DISK_ERR on stat(/Newt/Incoming), opendir, readdir, closedir. */
     static const FHOpKind x2_ops[] = {FH_OP_STAT, FH_OP_OPENDIR, FH_OP_READDIR, FH_OP_CLOSEDIR};
     for (size_t i = 0; i < sizeof(x2_ops) / sizeof(x2_ops[0]); ++i) {
@@ -1100,6 +1130,7 @@ static bool run_x2_cap_and_pause_checks(MatrixStats *stats) {
         }
         stats->cap_x2c_checks++;
     }
+#endif
 
     fh_ctx_free(&ctx);
     sector_disk_free(&disk);
@@ -1304,7 +1335,11 @@ static bool run_stat_failure_write_count_checks(MatrixStats *stats) {
             fh_fault_set(&ctx, FH_OP_STAT, (int32_t)occ, FH_INJECT_ERROR, FR_DISK_ERR);
             FHTransferOutcome out = run_transfer_mounted(&disk, &ctx, &spec);
             uint64_t writes = disk.sector_writes_attempted;
+#ifdef PRODUCTION_ADD_BOOKS
+            FHTransferOutcome want_out = FH_OUTCOME_NOT_CONFIRMED;
+#else
             FHTransferOutcome want_out = (occ == 0u) ? FH_OUTCOME_PAUSED_X2C : FH_OUTCOME_NOT_CONFIRMED;
+#endif
             FHSafetyPolicy pol = make_policy(&disk, pre_paths, pre_count, DEST_BOOK_PATH,
                                              g_payload, PAYLOAD_LEN, out, false, false, 0);
             FHAuditResult aud = fh_audit_ops(&ctx.log, &pol);

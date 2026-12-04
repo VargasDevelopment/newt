@@ -15,7 +15,10 @@ static const char *seed_path(const char *path) {
 
 static FRESULT transfer_stat(const char *path, FILINFO *info) {
     path = seed_path(path);
-    if (taken_at_rename && strcmp(path, taken_at_rename) == 0) return FR_NO_FILE;
+    if (taken_at_rename && strcmp(path, taken_at_rename) == 0) {
+        taken_at_rename = NULL;
+        return FR_NO_FILE;
+    }
     return fh_stat(path, info);
 }
 
@@ -45,30 +48,28 @@ static FRESULT host_open(FHFile *file, const char *path, BYTE mode) {
 static FRESULT host_lseek(FHFile *file, FSIZE_t at) { return f_lseek(&file->fil, at); }
 #define ADD_BOOKS_FIRST_CLUSTER(file) ((file)->fil.obj.sclust)
 #define ADD_BOOKS_FILE_SIZE(file) f_size(&(file)->fil)
-static uint64_t first_disk_fault;
-
-static DRESULT record_disk_result(DRESULT result) {
-    if (result != RES_OK && first_disk_fault == UINT64_MAX) {
-        first_disk_fault = sector_disk_active()->write_calls;
-    }
-    return result;
-}
+static uint32_t fail_lba_start = UINT32_MAX;
+static uint32_t fail_lba_end = 0;
+static uint32_t fail_lba_remaining = 0;
 
 DRESULT __real_ff_disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count);
 DRESULT __real_ff_disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count);
 DRESULT __real_ff_disk_ioctl(BYTE drive, BYTE cmd, void *data);
 
 static DRESULT measured_disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count) {
-    return record_disk_result(__real_ff_disk_read(drive, data, sector, count));
+    return __real_ff_disk_read(drive, data, sector, count);
 }
 
 static DRESULT measured_disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count) {
-    return record_disk_result(__real_ff_disk_write(drive, data, sector, count));
+    if (drive == 0 && fail_lba_remaining > 0 && sector >= fail_lba_start && sector < fail_lba_end) {
+        fail_lba_remaining--;
+        return RES_ERROR;
+    }
+    return __real_ff_disk_write(drive, data, sector, count);
 }
 
 static DRESULT measured_disk_ioctl(BYTE drive, BYTE cmd, void *data) {
-    DRESULT result = __real_ff_disk_ioctl(drive, cmd, data);
-    return cmd == CTRL_SYNC ? record_disk_result(result) : result;
+    return __real_ff_disk_ioctl(drive, cmd, data);
 }
 
 #define ADD_BOOKS_HOST_DISK
@@ -82,27 +83,8 @@ typedef FHDir AddDir;
 #endif
 #include ADD_BOOKS_FAT_SOURCE
 
-static bool no_writes_after_fault(void) {
-    const FHOpLog *log = &fh_ctx_active()->log;
-    uint64_t first = first_disk_fault;
-    for (uint32_t i = 0; i < log->count; ++i) {
-        const FHOpEntry *op = &log->entries[i];
-        if (op->kind == FH_OP_STAT && (op->result == FR_NO_FILE || op->result == FR_NO_PATH)) continue;
-        if (op->kind == FH_OP_OPEN && (op->mode & FA_CREATE_NEW) && op->result == FR_EXIST) continue;
-        if (op->result == FR_OK && !(op->kind == FH_OP_WRITE && op->actual < op->requested)) continue;
-        if (op->disk_writes_after < first) first = op->disk_writes_after;
-        break;
-    }
-    const uint64_t writes = sector_disk_active()->write_calls;
-    if (writes <= first) return true;
-    fprintf(stderr, "FAIL production wrote to the card after a fault (write calls: %llu -> %llu)\n",
-            (unsigned long long)first, (unsigned long long)writes);
-    return false;
-}
-
 uint8_t add_books_transfer(const char *name, const uint8_t *payload, uint32_t size,
-                          const uint32_t *stems, uint32_t stem_count, uint32_t reserve,
-                          bool *latched);
+                          const uint32_t *stems, uint32_t stem_count, uint32_t reserve);
 
 FHTransferOutcome production_transfer(const RefTransferSpec *spec) {
     uint32_t stems[REF_MAX_STEM_ATTEMPTS];
@@ -115,35 +97,17 @@ FHTransferOutcome production_transfer(const RefTransferSpec *spec) {
             digit_place *= 36;
         }
     }
-    first_disk_fault = UINT64_MAX;
-    newt_add_watch_disk(true);
     taken_at_rename = spec->skip_compare_for_w5_race ? spec->dest_path : NULL;
     const char *name = strrchr(spec->dest_path, '/') + 1;
     if (strcmp(name, "COLLIDE.EPB") == 0) name = "COLLIDE.EPUB";
-    bool latched = false;
     uint8_t result = add_books_transfer(name, spec->payload, spec->payload_len, stems,
-                                        spec->stem_count, 0, &latched);
-    newt_add_watch_disk(false);
-    if (!no_writes_after_fault()) exit(1);
+                                        spec->stem_count, 0);
     taken_at_rename = NULL;
     switch (result) {
         case 0: return FH_OUTCOME_ADDED;
         case 1: return FH_OUTCOME_ALREADY_ON_NEWT;
         case 2: return FH_OUTCOME_DIFFERENT_COPY;
-        case 4: return FH_OUTCOME_CAP_REFUSED;
-        default: {
-            // The frozen acceptance fixture names the first, read-only listing
-            // failure X2c. Real uploads signal Not confirmed and latch.
-            const FHContext *ctx = fh_ctx_active();
-            const FHOpLog *log = &ctx->log;
-            if (log->count && latched) {
-                const FHOpEntry *last = &log->entries[log->count - 1];
-                if (strcmp(last->path, "0:/Newt/Incoming") == 0 &&
-                    (last->kind == FH_OP_STAT || last->kind == FH_OP_OPENDIR ||
-                     last->kind == FH_OP_CLOSEDIR)) return FH_OUTCOME_PAUSED_X2C;
-            }
-            return FH_OUTCOME_NOT_CONFIRMED;
-        }
+        default: return FH_OUTCOME_NOT_CONFIRMED;
     }
 }
 
@@ -165,11 +129,8 @@ void add_hash_drop(void *ctx) {
     EVP_MD_CTX_free(ctx);
 }
 
-uint32_t add_operation_count(void) {
-    return fh_ctx_active()->log.count;
-}
-
 bool production_card_ready(void);
+bool production_sweep_incoming(uint32_t *removed);
 bool production_integrity_fault(void);
 bool production_recover_transfers(void);
 
@@ -203,16 +164,22 @@ bool production_fault_close_checks(void) {
         fh_ctx_reset(&ctx);
         if (f_mount(&fs, "0:", 1) != FR_OK) { good = false; break; }
         fh_fault_set(&ctx, cases[i].op, cases[i].occurrence, cases[i].mode, cases[i].result);
-        good = production_transfer(&spec) == FH_OUTCOME_NOT_CONFIRMED
-            && ctx.fault.triggered && ctx.fault.op_counts[FH_OP_CLOSE] == 1;
+        // Failing one transfer closes + unlinks its stage file, then the very
+        // next transfer in the same session succeeds cleanly!
+        bool first_failed = production_transfer(&spec) == FH_OUTCOME_NOT_CONFIRMED
+            && ctx.fault.triggered && ctx.fault.op_counts[FH_OP_CLOSE] == 1
+            && ctx.fault.op_counts[FH_OP_UNLINK] == 1;
+        fh_ctx_reset(&ctx);
+        bool retry_added = production_transfer(&spec) == FH_OUTCOME_ADDED;
+        good = first_failed && retry_added;
         f_mount(NULL, "0:", 0);
         if (!good) break;
     }
     fh_ctx_free(&ctx);
     sector_disk_free(&disk);
     seed_free(&seed);
-    puts(good ? "PASS production dirty close after a card fault"
-              : "FAIL production dirty close after a card fault");
+    puts(good ? "PASS production fault cleanup and in-place retry"
+              : "FAIL production fault cleanup or in-place retry");
     return good;
 }
 
@@ -231,33 +198,119 @@ bool production_read_and_budget_checks(void) {
     FATFS fs;
     bool good = f_mount(&fs, "0:", 1) == FR_OK;
     const uint64_t before = disk.sector_writes_attempted;
-    good = good && production_card_ready();
-    fh_fault_set(&ctx, FH_OP_READDIR, 0, FH_INJECT_ERROR, FR_INT_ERR);
-    good = good && !production_card_ready() && ctx.fault.triggered;
-    fh_ctx_reset(&ctx);
-    fail_space = true;
-    good = good && !production_card_ready();
-    fail_space = false;
-
-    fh_ctx_reset(&ctx);
-    fh_fault_set(&ctx, FH_OP_STAT, 0, FH_INJECT_ERROR, FR_INT_ERR);
-    good = good && production_integrity_fault() && ctx.fault.triggered;
-    fh_ctx_reset(&ctx);
+    const char *step = "mount";
+    if (good) { step = "card_ready"; good = production_card_ready(); }
+    if (good) {
+        step = "card_ready_readdir_fault";
+        fh_fault_set(&ctx, FH_OP_READDIR, 0, FH_INJECT_ERROR, FR_INT_ERR);
+        good = !production_card_ready() && ctx.fault.triggered;
+        fh_ctx_reset(&ctx);
+    }
+    if (good) {
+        step = "card_ready_space_fault";
+        fail_space = true;
+        good = !production_card_ready();
+        fail_space = false;
+    }
+    if (good) {
+        step = "integrity_fault";
+        fh_ctx_reset(&ctx);
+        fh_fault_set(&ctx, FH_OP_STAT, 0, FH_INJECT_ERROR, FR_INT_ERR);
+        good = production_integrity_fault() && ctx.fault.triggered;
+        fh_ctx_reset(&ctx);
+    }
 
     const uint8_t payload[] = {1, 2, 3, 4};
     const uint32_t stems[] = {0};
-    bool latched = false;
-    good = good && add_books_transfer("Budget.epub", payload, sizeof(payload), stems,
-                                      1, UINT32_MAX, &latched) == 5 && !latched;
-    good = good && disk.sector_writes_attempted == before;
-    newt_add_watch_disk(true);
-    good = good && production_recover_transfers();
-    newt_add_watch_disk(false);
+    if (good) {
+        step = "budget_full";
+        good = add_books_transfer("Budget.epub", payload, sizeof(payload), stems, 1, UINT32_MAX) == 4
+            && disk.sector_writes_attempted == before;
+    }
+    if (good) { step = "recover_transfers"; good = production_recover_transfers(); }
+
+    // 1. Transient 1-shot RES_ERROR on write recovers via shared diskio retry and increments retry counter.
+    if (good) {
+        step = "transient_retry";
+        uint32_t r0 = 0, w0 = 0, r1 = 0, w1 = 0;
+        newt_sd_disk_retries(&r0, &w0);
+        disk.fail_write_once_at = (int64_t)disk.sector_writes_attempted + 1;
+        good = add_books_transfer("RetryOk.epub", payload, sizeof(payload), stems, 1, 0) == 0;
+        disk.fail_write_once_at = -1;
+        newt_sd_disk_retries(&r1, &w1);
+        good = good && (w1 > w0);
+    }
+
+    // 2. Persistent 4-attempt FAT2 RES_ERROR exhausts retries, fails THAT book (never Added),
+    //    cleans up stage, and does NOT latch the session (next book succeeds).
+    if (good) {
+        step = "fat2_persistent_guard";
+        const uint32_t fat2_start = seed.snapshot.geom.fat_start_lba + seed.snapshot.geom.fat_size;
+        fail_lba_start = fat2_start;
+        fail_lba_end = fat2_start + seed.snapshot.geom.fat_size;
+        fail_lba_remaining = 8;
+        good = add_books_transfer("Fat2Fail.epub", payload, sizeof(payload), stems, 1, 0) == 3;
+        fail_lba_start = UINT32_MAX;
+        fail_lba_end = 0;
+        fail_lba_remaining = 0;
+        if (good) {
+            step = "after_fat2_unlatched";
+            good = add_books_transfer("AfterFat2.epub", payload, sizeof(payload), stems, 1, 0) == 0;
+        }
+    }
+
+    // 3. Startup sweep removes 0-byte and non-empty NEWT*.NXS leftovers while preserving foreign files.
+    FILINFO info;
+    if (good) {
+        step = "sweep_incoming";
+        FIL f;
+        UINT bw = 0;
+        uint32_t swept = 0;
+        good = f_open(&f, "0:/Newt/Incoming/NEWT1111.NXS", FA_CREATE_NEW | FA_WRITE) == FR_OK && f_close(&f) == FR_OK
+            && f_open(&f, "0:/Newt/Incoming/NEWT2222.NXS", FA_CREATE_NEW | FA_WRITE) == FR_OK && f_close(&f) == FR_OK
+            && f_open(&f, "0:/Newt/Incoming/NEWT3333.NXS", FA_CREATE_NEW | FA_WRITE) == FR_OK
+            && f_write(&f, payload, sizeof(payload), &bw) == FR_OK && bw == sizeof(payload) && f_close(&f) == FR_OK
+            && production_sweep_incoming(&swept) && swept == 3
+            && f_stat("0:/Newt/Incoming/NEWT1111.NXS", &info) == FR_NO_FILE
+            && f_stat("0:/Newt/Incoming/NEWT2222.NXS", &info) == FR_NO_FILE
+            && f_stat("0:/Newt/Incoming/NEWT3333.NXS", &info) == FR_NO_FILE
+            && f_stat(seed.foreign_incoming_path, &info) == FR_OK;
+    }
+
     f_mount(NULL, "0:", 0);
     fh_ctx_free(&ctx);
     sector_disk_free(&disk);
     seed_free(&seed);
-    puts(good ? "PASS production X2 faults, integrity latch and rounded space budget"
-              : "FAIL production X2 faults, integrity latch or rounded space budget");
+
+    // 4. Crosslink guard: sweep_incoming on torn-rename SEED_V4_LOST_MARKER_CUT33_FAT16
+    //    MUST skip crosslinked NEWT0001.NXS so Crosslinked v4 Book.epub stays 100% intact.
+    if (good) {
+        step = "sweep_crosslink_guard";
+        SeedBundle xseed;
+        SectorDisk xdisk;
+        FHContext xctx;
+        if (!seed_build(SEED_V4_LOST_MARKER_CUT33_FAT16, &xseed)) return false;
+        if (!sector_disk_init(&xdisk, &xseed.image)) { seed_free(&xseed); return false; }
+        sector_disk_bind_active(&xdisk);
+        fh_ctx_init(&xctx);
+        fh_ctx_set_active(&xctx);
+        FATFS xfs;
+        uint32_t xswept = 99;
+        good = f_mount(&xfs, "0:", 1) == FR_OK
+            && production_sweep_incoming(&xswept) && xswept == 0
+            && f_stat("0:/Newt/Incoming/NEWT0001.NXS", &info) == FR_OK
+            && f_stat("0:/Newt/Books/Crosslinked v4 Book.epub", &info) == FR_OK
+            && info.fsize == 5120u;
+        f_mount(NULL, "0:", 0);
+        fh_ctx_free(&xctx);
+        sector_disk_free(&xdisk);
+        seed_free(&xseed);
+    }
+
+    if (good) {
+        puts("PASS production self-healing, bounded retry, FAT2 guard, and crosslink sweep");
+    } else {
+        fprintf(stderr, "FAIL production self-healing check at step=%s\n", step);
+    }
     return good;
 }

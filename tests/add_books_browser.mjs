@@ -121,6 +121,16 @@ try {
     await until(() => js('!busy'), 'Send did not finish');
   }
   await pick('one/sample-1.epub');
+  // Secondary "Choose books" button must keep high contrast after first pick
+  // (including under sticky touch hover on mobile and pointer hover on desktop).
+  if (mode === 'desktop') {
+    const {x,y} = await js('(() => { const r = document.querySelector(".pick").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
+    await call('Input.dispatchMouseEvent', {type:'mouseMoved', x, y});
+  }
+  const pickColors = await js('(() => { const s = getComputedStyle(document.querySelector(".pick")); return {color: s.color, bg: s.backgroundColor}; })()');
+  assert.equal(pickColors.color, 'rgb(41, 43, 37)');
+  assert.notEqual(pickColors.bg, 'rgb(25, 29, 23)', 'Choose books must not render dark-on-dark after pick');
+  assert.notEqual(pickColors.bg, 'rgb(41, 43, 37)', 'Choose books must not render dark-on-dark after pick');
   await pick('two/sample-2.epub', 'two/sample-3.epub');
   await pick('one/sample-1.epub');
   assert.equal(await ready(),3);
@@ -143,11 +153,14 @@ try {
     await until(async () => await ready() === 1, 'Drop was not queued');
     await send();
   }
+  const stageFiles = () => readdirSync(directory+'/card/Newt/Incoming').filter(n => /^NEWT[A-Z0-9]{4}\.NXS$/i.test(n));
+  assert.deepEqual(stageFiles(), [], 'Startup sweep must clear leftover NEWT*.NXS files');
+  assert(readdirSync(directory+'/card/Newt/Incoming').includes('keep-me.txt'), 'Startup sweep must keep foreign files');
   await pick('two/sample-retry.epub');
   inject = 'drop';
   await send();
   assert((await rows()).includes('Send interrupted. You can retry.'));
-  assert.equal(readdirSync(directory+'/card/Newt/Incoming').length,0);
+  assert.equal(stageFiles().length,0);
   await send();
   assert.equal((await rows()).filter(x=>x==='Send interrupted. You can retry.').length,0);
   await pick('two/sample-receipt.epub');
@@ -163,23 +176,24 @@ try {
   await click('#send');
   const staging = directory+'/card/Newt/Incoming';
   await until(() => readdirSync(staging).some(name => {
-    try { return statSync(staging+'/'+name).size > 65536; } catch { return false; }
+    try { return /^NEWT[A-Z0-9]{4}\.NXS$/i.test(name) && statSync(staging+'/'+name).size > 65536; } catch { return false; }
   }), 'No partial staged file before reload');
   await call('Page.reload');
   await until(() => js('document.querySelector("#note")?.textContent.includes("Choose your books again")'), 'Reload did not reconcile');
-  assert.equal(readdirSync(staging).length,0);
+  assert.equal(stageFiles().length,0);
   await pick('two/sample-reload.epub');
   await send();
   assert.deepEqual(await rows(),['Added']);
   await pick('two/sample-after.epub');
   await send();
   assert.deepEqual(await rows(),['Added','Added']);
-  assert.equal(readdirSync(staging).length,0);
+  assert.equal(stageFiles().length,0);
   await pick('two/sample-battery.epub');
   inject = 'battery';
   await send();
   assert((await js('document.querySelector("#note").textContent')).includes('Battery is low.'));
-  assert.equal(readdirSync(staging).length,0);
+  assert.equal(stageFiles().length,0);
+  assert(readdirSync(staging).includes('keep-me.txt'));
   wire.close();
   console.log(`PASS ${mode}: picker, accumulate, remove, duplicate, multi-send, 21 MiB, bad EPUB, disconnect, lost receipt, reload, retry, later send and battery cut`);
 } finally {

@@ -5,13 +5,12 @@ use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
 use super::{Attempt, ORIGIN};
 use newt_native_io::add_books_network::Join;
 
-const UNSURE: &[u8] = b"Check Books after the restart.";
+const UNSURE: &[u8] = b"Couldn't confirm the save. You can retry.";
 
 pub fn reason(outcome: Outcome) -> &'static [u8] {
     match outcome {
         Outcome::DifferentCopy => b"A different copy is already on your Newt. Rename it and send it again.",
         Outcome::Full => b"There isn't enough space to add this book.",
-        Outcome::UnfinishedSends => b"Two or more unfinished sends are in Newt/Incoming. Help: readnewt.com/help/add-books",
         Outcome::BadName => b"Newt can't use this file name.",
         Outcome::BadSize => b"This EPUB is empty or too large.",
         Outcome::InvalidEpub => b"Newt can't open this EPUB.",
@@ -160,5 +159,9 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
             c.text(50, y.min(630), Some(&line.bytes[..line.length]), 18, false, 428, true);
         }
     }
-    c.text(50, 675, Some(b"Newt restarts to Books."), 21, false, 428, true);
+    let has_failures = attempts.iter().any(|attempt| attempt.outcome().is_some_and(|outcome|
+        !matches!(outcome, Outcome::Added | Outcome::AlreadyOnNewt)));
+    if !has_failures {
+        c.text(50, 675, Some(b"Newt restarts to Books."), 21, false, 428, true);
+    }
 }

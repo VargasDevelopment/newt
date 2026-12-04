@@ -156,6 +156,91 @@ extern "C" Network *newt_add_net_open(Join *join) {
     return nullptr;
 }
 
+#ifdef NEWT_DEV_ADD_BOOKS_STA
+namespace {
+struct StaSync {
+    volatile bool got_ip = false;
+    volatile uint16_t disc_reason = 0;
+};
+void sta_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    auto *sync = static_cast<StaSync *>(arg);
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sync->got_ip = true;
+    else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        auto *ev = static_cast<const wifi_event_sta_disconnected_t *>(data);
+        sync->disc_reason = ev->reason ? ev->reason : 1;
+    }
+}
+bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t *pass, size_t pass_len,
+              Join &join, char *ip_out, size_t ip_cap) {
+    net.loop = esp_event_loop_create_default() == ESP_OK;
+    if (!net.loop || esp_netif_init() != ESP_OK) return false;
+    net.ap = esp_netif_create_default_wifi_sta();
+    if (!net.ap) return false;
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    init.nvs_enable = 0;
+    net.initialized = esp_wifi_init(&init) == ESP_OK;
+    if (!net.initialized || esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
+    phy_bbpll_en_usb(true);
+    StaSync sync{};
+    if (esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb, &sync) != ESP_OK) return false;
+    if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event_cb, &sync) != ESP_OK) {
+        esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb);
+        return false;
+    }
+    wifi_config_t config{};
+    if (ssid_len >= sizeof(config.sta.ssid) || pass_len >= sizeof(config.sta.password)) {
+        esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event_cb);
+        esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb);
+        return false;
+    }
+    std::memcpy(config.sta.ssid, ssid, ssid_len);
+    std::memcpy(config.sta.password, pass, pass_len);
+    bool ok = esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK
+        && esp_wifi_set_config(WIFI_IF_STA, &config) == ESP_OK;
+    mbedtls_platform_zeroize(&config, sizeof(config));
+    if (ok) {
+        ok = esp_wifi_start() == ESP_OK;
+        net.running = ok;
+    }
+    if (ok) ok = esp_wifi_connect() == ESP_OK;
+    const int64_t deadline = esp_timer_get_time() + 15000000LL;
+    while (ok && !sync.got_ip && !sync.disc_reason && esp_timer_get_time() < deadline) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event_cb);
+    esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb);
+    if (!ok || !sync.got_ip) return false;
+    esp_netif_ip_info_t info{};
+    if (esp_netif_get_ip_info(net.ap, &info) != ESP_OK || info.ip.addr == 0) return false;
+    const uint32_t ip = info.ip.addr;
+    std::snprintf(ip_out, ip_cap, "%u.%u.%u.%u",
+                  unsigned(ip & 255), unsigned((ip >> 8) & 255),
+                  unsigned((ip >> 16) & 255), unsigned((ip >> 24) & 255));
+    std::memcpy(join.ssid, "DevSTA   ", 10);
+    std::memcpy(join.password, "devsta0000", 11);
+    std::memset(join.qr, 0, sizeof(join.qr));
+    net.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_port = htons(80);
+    local.sin_addr.s_addr = info.ip.addr;
+    return net.listener >= 0 && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
+        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
+        && listen(net.listener, 3) == 0;
+}
+}
+extern "C" Network *newt_add_net_open_sta(const uint8_t *ssid, size_t ssid_len,
+                                          const uint8_t *pass, size_t pass_len,
+                                          Join *join, char *ip_out, size_t ip_cap) {
+    auto *network = new(std::nothrow) Network{};
+    if (!network) return nullptr;
+    newt_wifi_fence(1);
+    if (open_sta(*network, ssid, ssid_len, pass, pass_len, *join, ip_out, ip_cap)) return network;
+    newt_add_net_close(network);
+    return nullptr;
+}
+#endif
+
 extern "C" Request *newt_add_net_next(Network *network) {
     auto &request = network->request;
     if (request.socket < 0) {
