@@ -97,6 +97,7 @@ fn resume_target(tokens: &mut [u8; 2]) {
         // The page was saved under `under`, then `chosen` was saved with no page turn.
         let (under, chosen) = match case {
             "stale" | "failed-commit" => (landscape, portrait),
+            "prefs-corrupt" => (landscape, landscape),
             // 27 -> 30 -> 24 px (#41): the middle save is also stale.
             "stale-size" => (size(TextSize::Px27), size(TextSize::Px24)),
             "explicit-fallback" => (portrait, clockwise),
@@ -192,19 +193,42 @@ fn orientation_upgrade_and_fresh_device(tokens: &mut [u8; 2]) {
     assert_eq!(written[12], Orientation::Portrait as u8, "fresh device must persist portrait");
     drop(home);
 
-    // 2. Fresh NVS + no SD card: defaults to Portrait while deferring history check.
-    let home = start(tokens, Flash { free_entries: 16, ..Flash::default() }, Card::new(), false);
+    // 2. Fresh NVS + no SD card: defaults to Portrait while deferring history check;
+    // an unrelated view choice cannot lock in Portrait while history is unknown.
+    let mut home = start(tokens, Flash { free_entries: 16, ..Flash::default() }, Card::new(), false);
     assert_eq!(home.preferences.settings().orientation, Orientation::Portrait,
         "fresh device must default to portrait");
     assert!(home.preferences.orientation_pending());
+    let mut resized = home.preferences.settings();
+    resized.text_size = TextSize::Px24;
+    assert!(home.preferences.save_choice(&mut home.nvs, resized, false, false)
+        == home_startup::preferences::SaveResult::NotSaved,
+        "unrelated view save must wait until orientation history resolves");
     assert!(!home.nvs.spaces.contains_key("newt_prefs"));
     drop(home);
 
-    // 3. Fresh NVS + existing card (/Newt/State without newt_prefs): preserves prior Landscape right.
+    // 3. Fresh NVS + existing card (/Newt/State without newt_prefs): preserves prior Landscape right,
+    // even if the first NVS commit fails and a later non-orientation view save runs.
     let home = start(tokens, Flash { free_entries: 16, ..Flash::default() }, card_with_state(), true);
     assert_eq!(home.preferences.settings().orientation, Orientation::LandscapeCcw,
         "existing card without newt_prefs must keep Landscape right");
     drop(home);
+    let mut home = start(tokens, Flash { free_entries: 16, fail_commit: true, ..Flash::default() }, card_with_state(), true);
+    assert_eq!(home.preferences.settings().orientation, Orientation::LandscapeCcw,
+        "failed first write on existing card must keep Landscape right active");
+    home.nvs.fail_commit = false;
+    let mut resized = home.preferences.settings();
+    resized.text_size = TextSize::Px24;
+    assert!(home.preferences.save_choice(&mut home.nvs, resized, false, false)
+        == home_startup::preferences::SaveResult::Saved);
+    let flash = core::mem::take(&mut home.nvs);
+    let card = home.card.clone();
+    drop(home);
+    let restored = start(tokens, flash, card, true);
+    assert_eq!(restored.preferences.settings().orientation, Orientation::LandscapeCcw,
+        "later non-orientation save must not flip existing card to Portrait");
+    assert_eq!(restored.preferences.settings().text_size, TextSize::Px24);
+    drop(restored);
 
     // 4. Existing 0.9.0 and 0.10.1 saved records (v1/v2/v3/v4, every orientation, with/without
     // 0.10.1 Serif font, on both fresh and existing cards) stay byte-identical and keep their orientation.

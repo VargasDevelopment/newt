@@ -127,7 +127,8 @@ impl ReaderPreferences {
     }
 
     /// Unknown history defers without a write. Otherwise the pending choice
-    /// retires even when its commit is unconfirmed, retaining runtime defaults.
+    /// retires even when its commit is unconfirmed, keeping the history's
+    /// default active for this boot.
     pub fn choose_orientation<N: nvs::Native>(
         &mut self,
         native: &mut N,
@@ -142,6 +143,7 @@ impl ReaderPreferences {
             // Cards that already ran Newt without newt_prefs keep the prior default.
             Orientation::LandscapeCcw
         };
+        self.settings.orientation = orientation;
         let saved = self.save_explicit_orientation(native, orientation);
         self.orientation_pending = false;
         Some(saved)
@@ -187,6 +189,8 @@ impl ReaderPreferences {
         orientation: bool, font: bool) -> SaveResult {
         let result = if font {
             self.save_font(native, settings.font)
+        } else if !orientation && self.orientation_pending {
+            SaveResult::NotSaved
         } else {
             self.save_view(native, settings)
         };

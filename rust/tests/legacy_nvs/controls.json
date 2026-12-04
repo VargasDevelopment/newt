@@ -80,6 +80,14 @@
     "witness": "prefs-missing: cold preferences"
   },
   {
+    "name": "startup-failed-ran-newt-flips-portrait",
+    "file": "firmware/reader_preferences.rs",
+    "old": "        self.settings.orientation = orientation;\n        let saved = self.save_explicit_orientation(native, orientation);",
+    "new": "        let saved = self.save_explicit_orientation(native, orientation);",
+    "kind": "startup",
+    "witness": "failed first write on existing card must keep Landscape right active"
+  },
+  {
     "name": "start-failure-returns",
     "file": "firmware/app_startup.rs",
     "old": "Err(_) => stop(&mut log, Some((&mut board, logical)), \"storage unavailable\"),",

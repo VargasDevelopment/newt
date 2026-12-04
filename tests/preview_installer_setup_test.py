@@ -418,6 +418,20 @@ def keep_saved_orientation_when_omitted(binary, directory):
     packed = u32((reading / 'retained.bin').read_bytes(), 32)
     CHECK.assertEqual(packed & 0x11, 1, 'saved landscape-ccw must survive text-size setup')
     CHECK.assertEqual((packed >> 16) & 0xff, 24)
+    # Existing card (/Newt/State) with missing newt_prefs and a failed first NVS write:
+    # USB setup sending only text-size must still save Landscape right, never Portrait.
+    failed_first = copy_world(directory, directory.with_name(directory.name + '-failed-first'))
+    for path in (failed_first / 'nvs/newt_prefs').glob('slot*'):
+        path.unlink()
+    _, events = boot(binary, failed_first, (*opening, *FINISH), later={'text-size': '27'},
+                     conf={'usb.later-after': len(opening),
+                           'store.refuse': 'nvs-set:newt_prefs$', 'store.refuse.once': '1'})
+    result('failed first write + omitted orientation preserves landscape-ccw', events, {'text-size': 'saved'})
+    after_cold = copy_world(failed_first, failed_first.with_name(failed_first.name + '-read'))
+    boot(binary, after_cold, (*OPEN_BOOK, POWER))
+    packed = u32((after_cold / 'retained.bin').read_bytes(), 32)
+    CHECK.assertEqual(packed & 0x11, 1, 'failed first NVS write must not flip existing card to Portrait')
+    CHECK.assertEqual((packed >> 16) & 0xff, 27)
 
 
 def cold_assert(binary, world, expected, directory):
