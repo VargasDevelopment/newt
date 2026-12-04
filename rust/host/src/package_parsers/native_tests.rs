@@ -139,7 +139,8 @@ fn typed_admission_boundaries_preserve_publication_and_pass_order() {
     for (manifest_cap, hash_cap, spine_cap, passes, expected) in [
         (0, 2, 2, 1, Status::MetadataTooLarge),
         (1, 1, 2, 1, Status::MetadataTooLarge),
-        (1, 2, 1, 2, Status::MetadataTooLarge),
+        (1, 2, 0, 2, Status::MetadataTooLarge),
+        (1, 2, 1, 2, Status::Ok),
         (1, 2, 2, 2, Status::Ok),
     ] {
         let mut source = BorrowedSource(xml.as_bytes());

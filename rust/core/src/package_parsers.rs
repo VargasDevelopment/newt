@@ -140,6 +140,7 @@ pub fn parse_container<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
 enum Mode {
     Count,
     Fill,
+    ResolveSpine,
 }
 #[derive(Clone, Copy)]
 enum Field {
@@ -163,11 +164,14 @@ struct Package<'a, 'b> {
     manifest_count: usize,
     spine_count: usize,
     manifest: &'a mut [ManifestItem],
-    hashes: &'a mut [u32],
+    /// Scratch resolved manifest indices during Fill/ResolveSpine, copied to u16 in allocate_spine.
+    spine_scratch: &'a mut [u32],
     manifest_used: usize,
     spine_used: usize,
     error: Status,
-    cover_hash: u32,
+    cover_id: Option<CStringRef>,
+    cover_metas: usize,
+    defer_spine: bool,
     interned: [Option<CStringRef>; 12],
     interned_count: usize,
 }
@@ -177,7 +181,7 @@ impl<'a, 'b> Package<'a, 'b> {
         arena: &'a mut Arena<'b>,
         dir: &'a [u8],
         manifest: &'a mut [ManifestItem],
-        hashes: &'a mut [u32],
+        spine_scratch: &'a mut [u32],
     ) -> Self {
         Self {
             mode,
@@ -193,17 +197,33 @@ impl<'a, 'b> Package<'a, 'b> {
             manifest_count: 0,
             spine_count: 0,
             manifest,
-            hashes,
+            spine_scratch,
             manifest_used: 0,
             spine_used: 0,
             error: Status::Ok,
-            cover_hash: 0,
+            cover_id: None,
+            cover_metas: 0,
+            defer_spine: false,
             interned: [None; 12],
             interned_count: 0,
         }
     }
     fn fail(&mut self, status: Status) {
         if self.error == Status::Ok { self.error = status; }
+    }
+    fn resolve_id(&self, id: &[u8]) -> Option<usize> {
+        let hash = hash_path(id);
+        self.manifest[..self.manifest_used].iter().position(|m| {
+            m.id_hash == hash && m.id.is_some_and(|mid| self.arena.c_string_eq(mid, id))
+        })
+    }
+    fn resolve_spine_ref(&mut self, id: &[u8]) {
+        if self.spine_used < self.spine_scratch.len() {
+            if let Some(index) = self.resolve_id(id) {
+                self.spine_scratch[self.spine_used] = index as u32;
+                self.spine_used += 1;
+            }
+        }
     }
     fn intern(&mut self, media: &[u8]) -> Option<CStringRef> {
         for value in &self.interned[..self.interned_count] {
@@ -235,7 +255,17 @@ impl Handler for Package<'_, '_> {
         } else if self.metadata_depth > 0 && local_is(name, b"meta") {
             if atts.local(b"name") == Some(b"cover".as_slice()) {
                 if let Some(content) = atts.local(b"content") {
-                    self.cover_hash = hash_path(content);
+                    if self.mode == Mode::Count {
+                        self.cover_metas += 1;
+                    } else if self.mode == Mode::Fill && self.cover_metas > 0 {
+                        self.cover_metas -= 1;
+                        if self.cover_metas == 0 {
+                            self.cover_id = self.arena.copy_nul_ref(Some(content));
+                            if self.cover_id.is_none() {
+                                self.fail(Status::MetadataTooLarge);
+                            }
+                        }
+                    }
                 }
             }
         } else if self.metadata_depth > 0 && self.mode == Mode::Count {
@@ -254,10 +284,14 @@ impl Handler for Package<'_, '_> {
                 self.capture.begin();
             }
         } else if self.manifest_depth > 0 && local_is(name, b"item") {
-            if self.mode == Mode::Count {
-                self.manifest_count += 1;
-            } else if self.manifest_used < self.manifest.len() {
-                if let (Some(id), Some(href)) = (atts.local(b"id"), atts.local(b"href")) {
+            // Count and Fill share one admission rule: both id and href are required.
+            if let (Some(id), Some(href)) = (atts.local(b"id"), atts.local(b"href")) {
+                if self.mode == Mode::Count {
+                    self.manifest_count += 1;
+                    if self.spine_count > 0 {
+                        self.defer_spine = true;
+                    }
+                } else if self.mode == Mode::Fill && self.manifest_used < self.manifest.len() {
                     let mut item = ManifestItem {
                         id: self.arena.copy_nul_ref(Some(id)),
                         id_hash: hash_path(id),
@@ -291,12 +325,13 @@ impl Handler for Package<'_, '_> {
                 }
             }
         } else if self.spine_depth > 0 && local_is(name, b"itemref") {
-            if self.mode == Mode::Count {
-                self.spine_count += 1;
-            } else if self.spine_used < self.hashes.len() {
-                if let Some(id) = atts.local(b"idref") {
-                    self.hashes[self.spine_used] = hash_path(id);
-                    self.spine_used += 1;
+            // Count, Fill and deferred ResolveSpine share one admission rule: idref is required.
+            if let Some(id) = atts.local(b"idref") {
+                match self.mode {
+                    Mode::Count => self.spine_count += 1,
+                    Mode::Fill if !self.defer_spine => self.resolve_spine_ref(id),
+                    Mode::ResolveSpine => self.resolve_spine_ref(id),
+                    Mode::Fill => {}
                 }
             }
         }
@@ -395,17 +430,22 @@ pub fn parse_package_allocated<
     if counter.error != Status::Ok {
         return Err(counter.error);
     }
-    let (manifest_count, spine_count, metadata, toc_id) = (
+    let (manifest_count, spine_count, metadata, toc_id, cover_metas, defer_spine) = (
         counter.manifest_count,
         counter.spine_count,
         counter.metadata,
         counter.toc_id,
+        counter.cover_metas,
+        counter.defer_spine,
     );
     if manifest_count == 0 || spine_count == 0 {
         return Err(Status::NotEpub);
     }
-    let (manifest, spine_hashes) = allocate_manifest(arena, manifest_count, spine_count).map_err(metadata_capacity_error)?;
-    if manifest.len() < manifest_count || spine_hashes.len() < spine_count {
+    if manifest_count > usize::from(u16::MAX) {
+        return Err(Status::MetadataTooLarge);
+    }
+    let (manifest, spine_scratch) = allocate_manifest(arena, manifest_count, spine_count).map_err(metadata_capacity_error)?;
+    if manifest.len() < manifest_count || spine_scratch.len() < spine_count {
         return Err(Status::MetadataTooLarge);
     }
     manifest[..manifest_count].fill(ManifestItem::default());
@@ -414,45 +454,51 @@ pub fn parse_package_allocated<
         arena,
         dir,
         &mut manifest[..manifest_count],
-        &mut spine_hashes[..spine_count],
+        &mut spine_scratch[..spine_count],
     );
-    let status = workflow.pass(entry, &mut filler);
-    if status != Status::Ok {
-        return Err(status);
-    }
-    if filler.error != Status::Ok {
-        return Err(filler.error);
-    }
-    if filler.cover_hash != 0 {
-        if let Some(item) = filler
-            .manifest
-            .iter_mut()
-            .find(|m| m.id_hash == filler.cover_hash)
-        {
-            item.is_cover_image = true;
+    filler.cover_metas = cover_metas;
+    filler.defer_spine = defer_spine;
+    for pass in 0..=usize::from(defer_spine) {
+        if pass == 1 {
+            filler.mode = Mode::ResolveSpine;
+            filler.metadata_depth = 0;
+            filler.manifest_depth = 0;
+            filler.spine_depth = 0;
         }
+        let status = workflow.pass(entry, &mut filler);
+        if status != Status::Ok {
+            return Err(status);
+        }
+        if filler.error != Status::Ok {
+            return Err(filler.error);
+        }
+    }
+    if let Some(cover_id) = filler.cover_id {
+        if let Some(index) = filler
+            .arena
+            .c_string(cover_id)
+            .and_then(|id| filler.resolve_id(id))
+        {
+            filler.manifest[index].is_cover_image = true;
+        }
+    }
+    if filler.spine_used == 0 {
+        return Err(Status::NotEpub);
     }
     let spine = allocate_spine(filler.arena, filler.spine_used).map_err(metadata_capacity_error)?;
     if spine.len() < filler.spine_used {
         return Err(Status::MetadataTooLarge);
     }
-    let mut used = 0;
-    for hash in &filler.hashes[..filler.spine_used] {
-        if let Some(index) = filler.manifest[..filler.manifest_used]
-            .iter()
-            .position(|m| m.id_hash == *hash)
-        {
-            spine[used] = index as u16;
-            used += 1;
-        }
-    }
-    if used == 0 {
-        return Err(Status::NotEpub);
+    for (slot, &index) in spine[..filler.spine_used]
+        .iter_mut()
+        .zip(&filler.spine_scratch[..filler.spine_used])
+    {
+        *slot = index as u16;
     }
     let mut result = PackageResult {
         metadata,
         manifest_count: filler.manifest_used,
-        spine_count: used,
+        spine_count: filler.spine_used,
         nav_index: None,
         ncx_index: None,
     };
@@ -800,7 +846,7 @@ mod tests {
         assert_eq!(p.arena.used(), used + 4);
     }
     #[test]
-    fn count_includes_missing_attributes_but_fill_skips() {
+    fn count_and_fill_share_missing_attribute_admission() {
         let mut memory = [0; 64];
         let mut arena = Arena::new(&mut memory);
         let mut empty = Attrs {
@@ -812,7 +858,7 @@ mod tests {
         p.start_element(b"item", &mut empty);
         p.start_element(b"spine", &mut empty);
         p.start_element(b"itemref", &mut empty);
-        assert_eq!((p.manifest_count, p.spine_count), (1, 1));
+        assert_eq!((p.manifest_count, p.spine_count), (0, 0));
         let mut manifest = [ManifestItem::default(); 1];
         let mut hashes = [0; 1];
         let mut p = Package::new(Mode::Fill, &mut arena, b"", &mut manifest, &mut hashes);

@@ -130,12 +130,12 @@ impl<'a> Builder<'a> {
             metadata_depth: 0, manifest_depth: 0, spine_depth: 0, field: 0,
             title: [0; 256], title_set: false, stylesheets: false, language: BookLanguage::Default,
             language_set: false, toc: None, cover: None, manifests: 0, idrefs: 0,
-            raw_items: 0, raw_refs: 0, path_peak: 0, progressed: 0, error: Status::Ok,
+            path_peak: 0, progressed: 0, error: Status::Ok,
         };
         let status = workflow.pass(entry, &mut package);
         if status != Status::Ok { return Err(Error::Book(status)); }
         if package.error != Status::Ok { return Err(Error::Book(package.error)); }
-        if package.raw_items == 0 || package.raw_refs == 0 { return Err(Error::Book(Status::NotEpub)); }
+        if package.manifests == 0 || package.idrefs == 0 { return Err(Error::Book(Status::NotEpub)); }
         if !package.title_set { copy_display_title(&mut package.title, None); }
         let header = Header { stylesheets: package.stylesheets, navigation_declared: false, identity, members: self.members, spine: 0, spine_bytes: 0,
             nav: NONE, ncx: NONE, cover: NONE, title: package.title, language: package.language };
@@ -176,8 +176,6 @@ struct Package<'a, 'b, W: WorkFile + ?Sized> {
     cover: Option<u64>,
     manifests: usize,
     idrefs: usize,
-    raw_items: usize,
-    raw_refs: usize,
     path_peak: usize,
     progressed: u64,
     error: Status,
@@ -187,7 +185,6 @@ impl<W: WorkFile + ?Sized> Package<'_, '_, W> {
         if self.error == Status::Ok { self.error = status; }
     }
     fn item(&mut self, atts: &mut dyn Attributes) {
-        self.raw_items += 1;
         let (Some(id), Some(href)) = (atts.local(b"id"), atts.local(b"href")) else { return; };
         if self.manifests == MAX_MEMBERS as usize {
             self.fail(Status::MetadataTooLarge);
@@ -247,7 +244,6 @@ impl<W: WorkFile + ?Sized> Handler for Package<'_, '_, W> {
             if self.field != 0 { self.capture.begin(); }
         } else if self.manifest_depth > 0 && local_is(name, b"item") { self.item(atts); }
         else if self.spine_depth > 0 && local_is(name, b"itemref") {
-            self.raw_refs += 1;
             if let Some(id) = atts.local(b"idref") {
                 if self.idrefs == MAX_SPINE as usize { self.fail(Status::MetadataTooLarge); }
                 else {
