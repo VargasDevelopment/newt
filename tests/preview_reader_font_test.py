@@ -37,6 +37,11 @@ SAVE_BOOT_FALLBACK = (
     '        if !self.writable || (self.font_state == FontState::UnreadableAtBoot && !font_changed) {',
     '        if !self.writable {',
 )
+SAVE_VIEW_WITH_UNREADABLE_FONT = (
+    'reader_preferences.rs',
+    '        let view = if self.font_state == FontState::UnreadableAtBoot {',
+    '        let view = if false {',
+)
 SKIP_FONT_RETRY = (
     'reader_preferences.rs',
     'self.font_state != FontState::Confirmed',
@@ -349,7 +354,17 @@ def unreadable_font(binary, editor, directory):
         assert record_slots(directory, 'newt_font') == {'slot0': nwtf(SERIF)}
         preview_driver.write_conf(directory, {'store.refuse': ''})
         assert picture(binary, directory)[0] == SERIF
-    print('PASS: a size-only Save defers after a persistent or boot-only font read fault')
+    # A boot read fault still blocks the view save when an explicit new face
+    # cannot be verified. A directory at the fake's staging path refuses set.
+    first_font_slot(directory).write_bytes(nwtf(LEXEND))
+    (directory / FONTS / 'slot1.tmp').mkdir()
+    preview_driver.write_conf(directory, {'store.refuse': 'nvs-get:newt_font$', 'store.refuse.once': '1'})
+    keys = (*settings_keys(size_presses=1, font_presses=1), BACK, BACK, POWER)
+    font, _ = picture(editor, directory, keys)
+    assert record_slots(directory, 'newt_font') == {'slot0': nwtf(LEXEND)}
+    if (font, (directory / PICTURE).read_bytes()[83], record_slots(directory, 'newt_prefs')) != (LEXEND, 0, prefs):
+        return 'a refused font change let the view save under the boot fallback'
+    print('PASS: a boot font read fault blocks size-only Save and mixed Save with a refused font write')
 
 
 def quick_start_with_unreadable_font(binary, editor, directory):
@@ -489,6 +504,8 @@ def main():
         assert in_world(first_run_orientation, binary, quick_start_writes_font, 'unreadable') == 'first-run orientation replaced unreadable Serif with Lexend'
         boot_fallback = rust_preview.control([SAVE_BOOT_FALLBACK], optimize=False)
         assert in_world(unreadable_font, binary, boot_fallback) == 'Save accepted boot fallback Lexend without a verified font record'
+        view_without_font = rust_preview.control([SAVE_VIEW_WITH_UNREADABLE_FONT], optimize=False)
+        assert in_world(unreadable_font, binary, view_without_font) == 'a refused font change let the view save under the boot fallback'
         corrupt_is_unreadable = rust_preview.control([CORRUPT_IS_UNREADABLE], optimize=False)
         assert in_world(size_with_corrupt_font, binary, corrupt_is_unreadable) == 'corrupt font records blocked a size-only Save'
         for case, edit, witness in (

@@ -158,9 +158,10 @@ impl ReaderPreferences {
         self.save_choice(native, settings, true, false) == SaveResult::Saved
     }
 
+    /// An unreadable boot font requires an explicit, verified font choice
+    /// before the view record can change.
     pub fn save<N: nvs::Native>(&mut self, native: &mut N, settings: ViewSettings) -> SettingsSave {
         let font_changed = settings.font != self.settings.font;
-        // The boot fallback must not authorize a combined Save.
         if !self.writable || (self.font_state == FontState::UnreadableAtBoot && !font_changed) {
             self.unavailable = true;
             return SettingsSave { font: SaveResult::NotConfirmed, view: SaveResult::NotConfirmed };
@@ -170,7 +171,11 @@ impl ReaderPreferences {
         } else {
             SaveResult::Saved
         };
-        let view = self.save_view(native, settings);
+        let view = if self.font_state == FontState::UnreadableAtBoot {
+            SaveResult::NotConfirmed
+        } else {
+            self.save_view(native, settings)
+        };
         let result = SettingsSave { font, view };
         self.unavailable = !result.confirmed();
         result

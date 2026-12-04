@@ -50,7 +50,10 @@ impl Runtime {
             self.reader_ui.selected = 0;
         }
         self.open_selected_image(home, ui, logical, events, session_checkpoint, OpenOrigin::Background);
-        if !confirmed {
+        if self.reader_ui.notice == ReaderUiNotice::BookChanged {
+            self.reader_ui.panel = ReaderPanel::Page;
+            self.reader_ui.selected = 0;
+        } else if !confirmed {
             self.reader_ui.draft = draft;
             self.reader_ui.notice = ReaderUiNotice::PartialSave;
         }
