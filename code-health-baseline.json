@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4051648,
+      "flash_bytes": 4051984,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "5b7e7c0edf04f04c57707038ebedc54eb7297179",
-      "before": 4049600,
-      "after": 4051648,
-      "reason": "NEWT-315. Clean regional DEV USB image: 4,047,792 B on main 28b2b614, 4,048,704 B before restoration acknowledgements, 4,051,648 B with them. Newt remembers a dismissed approximate-restore notice in a separate power-safe SD record keyed to the complete book digest and legacy checkpoint payload. The progress slots are preserved. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
-      "reviewer": "Independent local correctness and maintainability review (GPT-6 Astra, 2026-12-04)."
+      "source_revision": "75743ea43333c964182735719eb7688bb2530594",
+      "before": 4051648,
+      "after": 4051984,
+      "reason": "Owner decision 2026-12-04: new readers default to Portrait. Clean regional DEV USB image 4,051,648 B on main 834199fa, 4,051,984 B with the default (+336 B). Saved orientations and cards that ran Newt keep their orientation. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
+      "reviewer": "Codex review clean on 75743ea4; Lead resource ruling 2026-12-04."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
