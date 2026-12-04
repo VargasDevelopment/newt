@@ -21,7 +21,7 @@ fn access(store: &mut impl Backend, key: &[u8; 32], write: bool) -> bool {
         pair[0] = HEX[usize::from(byte >> 4)];
         pair[1] = HEX[usize::from(byte & 15)];
     }
-    let name = core::str::from_utf8(&name).expect("hex namespace");
+    let Ok(name) = core::str::from_utf8(&name) else { return false };
     if store.begin(name, !write) != StorageOpen::Opened { return false; }
     let mut observed = [0; 32];
     // The full key is checked even though the file name uses a prefix.
