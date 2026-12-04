@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4051728,
+      "flash_bytes": 4051648,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "37bcdba00aa263c051da7238b15f75c43fd7e160",
+      "source_revision": "cdc92354d711e518e5ef93f51b0aaffbacf34acb",
       "before": 4049600,
-      "after": 4051728,
-      "reason": "NEWT-315. Clean regional DEV USB image: 4,047,792 B on main 28b2b614, 4,048,704 B before restoration acknowledgements, 4,051,728 B with them. Newt remembers a dismissed approximate-restore notice in a separate power-safe SD record keyed to the complete book digest and legacy checkpoint payload. The progress slots are preserved. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
+      "after": 4051648,
+      "reason": "NEWT-315. Clean regional DEV USB image: 4,047,792 B on main 28b2b614, 4,048,704 B before restoration acknowledgements, 4,051,648 B with them. Newt remembers a dismissed approximate-restore notice in a separate power-safe SD record keyed to the complete book digest and legacy checkpoint payload. The progress slots are preserved. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
       "reviewer": "Independent local correctness and maintainability review (GPT-6 Astra, 2026-12-04)."
     },
     "ram_bytes": {
