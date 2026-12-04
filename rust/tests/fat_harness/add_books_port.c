@@ -31,6 +31,7 @@ static FRESULT transfer_space(const char *path, DWORD *clusters, FATFS **fs) {
 #define host_readdir fh_readdir
 #define host_closedir fh_closedir
 #define host_mkdir fh_mkdir
+#define host_unlink fh_unlink
 static FRESULT host_rename(const char *from, const char *to) {
     return fh_rename(from, seed_path(to));
 }

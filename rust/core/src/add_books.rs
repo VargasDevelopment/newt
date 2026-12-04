@@ -77,6 +77,7 @@ pub trait Card {
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError>;
     /// None means the name was taken. These calls never overwrite.
     fn create_new(&mut self, path: &CStr) -> Result<Option<Self::File>, CardError>;
+    fn remove_stage(&mut self, path: &CStr) -> Result<(), CardError>;
     fn rename_new(&mut self, from: &CStr, to: &CStr) -> Result<(), CardError>;
     fn open_read(&mut self, path: &CStr) -> Result<Opened<Self::File>, CardError>;
     fn read(&mut self, file: &mut Self::File, out: &mut [u8]) -> Result<usize, CardError>;
@@ -237,12 +238,22 @@ fn add<C: Card>(
     let synced = if matches!(sent, Ok(Some(_))) { card.sync(&mut file) } else { Ok(()) };
     card.close(file)?;
     synced?;
-    let Some(sent) = sent? else { return Ok(Outcome::Interrupted); };
-
     let stage = CStr::from_bytes_with_nul(&stage).map_err(|_| CardError)?;
+    // Only discard the file created by this request, after a clean close
+    // and before rename. Fault paths preserve the file and stop card writes.
+    let Some(sent) = sent? else {
+        card.remove_stage(stage)?;
+        return Ok(Outcome::Interrupted);
+    };
     if digest_file(card, stage, bytes, buffer, &mut [])? != sent { return Err(CardError); }
-    if !card.validate_epub(stage, bytes)? { return Ok(Outcome::InvalidEpub); }
-    if !commit(CommitStep::BeforeRename) { return Ok(Outcome::Interrupted); }
+    if !card.validate_epub(stage, bytes)? {
+        card.remove_stage(stage)?;
+        return Ok(Outcome::InvalidEpub);
+    }
+    if !commit(CommitStep::BeforeRename) {
+        card.remove_stage(stage)?;
+        return Ok(Outcome::Interrupted);
+    }
     card.rename_new(stage, destination)?;
     // Once W5 succeeds, finishing the read-back is mandatory.
     let _ = commit(CommitStep::ReadBack);

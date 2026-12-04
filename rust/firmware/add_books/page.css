@@ -41,3 +41,6 @@ li.bad .s::before,#note.bad::before{content:"!";display:inline-grid;place-items:
 #note:not(:empty)+ol{border-top:0}
 footer{margin-top:3.5rem;padding-top:.9rem;border-top:1px solid var(--rule)}
 @media (hover:none){.hint{display:none}#drop{border:0;padding:0;text-align:left}.pick{display:block;text-align:center}}
+.remove{grid-column:2;justify-self:end;min-width:0;min-height:44px;padding:.5rem .65rem;background:transparent;color:var(--ink);text-decoration:underline}
+.remove:hover{background:#e8e4d7}
+#drop:has(input:disabled) .pick{opacity:.45;cursor:default}

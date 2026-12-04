@@ -231,22 +231,26 @@ def other_firmware_labels(binary):
         return 'a lower-version Other file changed the Install note or footer'
 
 
-def add_books_loses_power_on_restart(binary):
+def add_books_battery_floor(binary):
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
         options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
         preview_driver.world(binary, directory, options)
-        preview_driver.write_conf(directory, {'add-books.power': 'off'})
-        rust_preview.boot(binary, directory, [*options['keys'], CONFIRM], 'power-on')
+        start = [*options['keys'], CONFIRM, CONFIRM]
+        for percentage, charging in ((14, 'off'), (14, 'on'), (-1, 'on')):
+            preview_driver.write_conf(directory, {'add-books.battery': percentage, 'add-books.charging': charging})
+            reason, _ = rust_preview.boot(binary, directory, start, 'power-on')
+            if reason == 'restart':
+                return 'Start accepted a low or unreadable battery'
         charge = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
-        preview_driver.write_conf(directory, {'add-books.power': 'on'})
-        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        preview_driver.write_conf(directory, {'add-books.battery': 15, 'add-books.charging': 'off'})
+        reason, keys = rust_preview.boot(binary, directory, start, 'power-on')
         if reason != 'restart' or keys:
-            return 'Start did not enter the Add books boot'
-        preview_driver.write_conf(directory, {'add-books.power': 'off'})
+            return 'Start refused battery-only operation at the floor'
+        preview_driver.write_conf(directory, {'add-books.battery': 14, 'add-books.charging': 'on'})
         reason, keys = rust_preview.boot(binary, directory, [], 'software')
         if (directory / 'add-books-radio.txt').exists():
-            return 'the radio started after USB power was lost'
+            return 'the radio started below the battery floor'
         if reason != 'restart' or keys:
             return 'the Add books boot did not return to Books'
         actual = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
@@ -260,8 +264,8 @@ def add_books_loses_power_on_restart(binary):
 
 # (case, generated firmware file, exact text, replacement)
 CASES = [
-    (add_books_loses_power_on_restart, 'add_books.rs',
-     'let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader()).unwrap_or(false);',
+    (add_books_battery_floor, 'add_books.rs',
+     'let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());',
      'let powered = healthy;'),
     (official_return_refusals, 'update_mode.rs',
      'let channel = ui.clock.test_builds();',

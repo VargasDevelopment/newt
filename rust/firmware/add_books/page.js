@@ -1,105 +1,242 @@
-// Newt's page: names and sizes first, then one book at a time. Status words match the X3.
+// Files stay in the browser until Send. Newt receives one book at a time.
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name=newt-session]').content;
-const W = {wait:'Waiting', check:'Checking', added:'Added', same:'Already on your Newt', unsure:'Not confirmed. Check Books on your X3.'};
-let books = [];
-const say = (text, bad) => { $('note').textContent = text; $('note').className = bad ? 'bad' : ''; };
+const books = [];
+let busy = false;
+let stopped = false;
+const labels = {added: 'Added', same: 'Already on your Newt',
+  interrupted: 'Send interrupted. You can retry.',
+  unsure: "Newt couldn't confirm the save. Press Done, check the card, then start Add books again."};
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
-function draw() {
-  $('list').replaceChildren(...books.map(b => {
-    const li = document.createElement('li'), n = document.createElement('span'), z = document.createElement('span'), s = document.createElement('span');
-    n.className = 'n'; n.textContent = b.file.name;  // names are text, never markup
-    z.className = 'size'; z.textContent = size(b.file.size);
-    s.className = 's'; s.textContent = b.text;
-    li.append(n, z, s);
-    li.className = b.kind || '';
-    if (b.pct != null) { const p = document.createElement('progress'); p.max = 100; p.value = b.pct; li.append(p); }
-    return li;
-  }));
-  const ready = books.filter(b => b.go && !b.final).length;
-  $('send').hidden = !ready; $('send').textContent = ready > 1 ? `Send ${ready} books` : 'Send';
+
+function say(text, bad = false) {
+  $('note').textContent = text;
+  $('note').className = bad ? 'bad' : '';
 }
-let post = (path, body, onProgress, headers = {}) => new Promise((ok, fail) => {
-  const x = new XMLHttpRequest();
-  x.open('POST', path); x.setRequestHeader('X-Newt-Session', token);
-  for (const [name, value] of Object.entries(headers)) x.setRequestHeader(name, value);
-  if (onProgress) x.upload.onprogress = e => e.lengthComputable && onProgress(Math.round(100 * e.loaded / e.total));
-  x.onload = () => x.status === 200 ? ok(JSON.parse(x.responseText)) : fail(x.status);
-  x.onerror = () => fail(0); x.send(body);
-});
+
+function draw() {
+  const ready = books.filter(book => !book.done).length;
+  $('f').disabled = busy || stopped;
+  $('send').hidden = !ready || stopped;
+  $('send').disabled = busy;
+  $('send').textContent = ready > 1 ? `Send ${ready} books` : books.some(book => !book.done && book.bad) ? 'Retry' : 'Send';
+  $('list').replaceChildren(...books.map(book => {
+    const row = document.createElement('li');
+    row.className = book.bad ? 'bad' : book.done && !book.error ? 'ok' : '';
+    for (const [className, text] of [['n', book.file.name], ['size', size(book.file.size)], ['s', book.text]]) {
+      const span = document.createElement('span');
+      span.className = className;
+      span.textContent = text;
+      row.append(span);
+    }
+    if (book.pct != null) {
+      const progress = document.createElement('progress');
+      progress.max = 100;
+      progress.value = book.pct;
+      progress.setAttribute('aria-label', 'Book upload');
+      row.append(progress);
+    }
+    if (!book.done) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'remove';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + book.file.name);
+      remove.disabled = busy;
+      remove.onclick = () => {
+        const index = books.indexOf(book);
+        books.splice(index, 1);
+        draw();
+        ($('list').querySelectorAll('.remove')[index] || $('f')).focus();
+      };
+      row.append(remove);
+    }
+    return row;
+  }));
+}
+
+async function sameFile(left, right) {
+  if (left.name !== right.name || left.size !== right.size) return false;
+  if (left === right) return true;
+  // Equal names and sizes aren't enough across folders. Compare bounded slices.
+  const chunk = 256 * 1024;
+  for (let at = 0; at < left.size; at += chunk) {
+    const [a, b] = await Promise.all([left, right].map(file => file.slice(at, at + chunk).arrayBuffer()));
+    const x = new Uint8Array(a), y = new Uint8Array(b);
+    if (x.some((byte, i) => byte !== y[i])) return false;
+  }
+  return true;
+}
+
 async function choose(files) {
-  const send = $('send');
-  if (send.disabled) return;
-  send.disabled = true;
+  if (busy || stopped || !files.length) return;
+  busy = true;
   say('');
-  const fresh = [...files].map(file => ({file, text: W.wait, go: true}));
-  books = books.filter(b => b.final).concat(fresh);
   draw();
   try {
-    for (const book of fresh) {
-      const attempt = await post('/books/names', book.file.name, null, {
-        'X-Newt-Size': String(book.file.size)
-      });
-      if (attempt.id) book.id = attempt.id;
-      else finish(book, attempt);
-      if (attempt.stop) break;
+    for (const file of files) {
+      let duplicate = false;
+      for (const book of books) {
+        if (!book.done && await sameFile(book.file, file)) { duplicate = true; break; }
+      }
+      if (!duplicate) books.push({file, text: 'Ready to send'});
     }
-  } catch (code) {
-    lost(code);
+  } catch {
+    say("Couldn't read a selected file. Choose it again.", true);
   } finally {
-    for (const book of fresh) if (!book.id) book.go = false;
-    send.disabled = false;
+    busy = false;
     draw();
   }
 }
-function finish(book, result) {
-  Object.assign(book, {final: true, pct: null, kind: result.why ? 'bad' : result.result === 'added' ? 'ok' : '',
-    text: result.why ? 'Not added: ' + result.why : W[result.result]});
+
+function post(path, body, {headers = {}, progress, timeout = 15000} = {}) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', path);
+    request.timeout = timeout;
+    request.setRequestHeader('X-Newt-Session', token);
+    for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
+    if (progress) request.upload.onprogress = event => {
+      if (event.lengthComputable) progress(Math.round(100 * event.loaded / event.total));
+    };
+    request.onload = () => {
+      if (request.status !== 200) return reject(request.status);
+      try { resolve(JSON.parse(request.responseText)); } catch { reject(0); }
+    };
+    request.onerror = request.ontimeout = request.onabort = () => reject(0);
+    request.send(body);
+  });
+}
+
+function resultText(result) {
+  return result.why || labels[result.result];
+}
+
+function apply(book, result) {
+  const text = resultText(result);
+  const success = result.result === 'added' || result.result === 'same';
+  Object.assign(book, {text, pct: null, bad: !success, error: !success, done: !result.retry});
+  if (result.stop) {
+    stopped = true;
+    say(text, true);
+  }
   draw();
 }
-async function recover(book) {
-  for (let i = 0; i < 4; i++) {
-    await new Promise(resolve => setTimeout(resolve, 1500));
+
+function receipt(id) {
+  try {
+    if (id === undefined) return sessionStorage.getItem('newt-attempt-' + token);
+    if (id === null) sessionStorage.removeItem('newt-attempt-' + token);
+    else sessionStorage.setItem('newt-attempt-' + token, String(id));
+  } catch {
+    // Re-selecting the same file still checks its contents on Newt.
+  }
+}
+
+async function check(id) {
+  for (let tries = 0; tries < 3; tries++) {
     try {
-      const result = await post('/results/' + book.id, null);
-      if (!result.pending) { finish(book, result); return true; }
-    } catch (code) {
-      if (code) return;
+      const result = await post('/results/' + id, null, {timeout: 4000});
+      // Newt serves requests in order. A pending receipt means this upload
+      // never reached the transfer handler.
+      return result.pending ? {result: 'interrupted', retry: true} : result;
+    } catch (status) {
+      if (status) break;
     }
   }
 }
+
+function disconnected(status) {
+  if (status === 403 || status === 410) {
+    stopped = true;
+    return 'This visit ended. Start Add books on your Newt and open the new page.';
+  }
+  return "Couldn't reach your Newt. Reconnect to its Wi-Fi and try again.";
+}
+
 async function send() {
-  $('send').disabled = true;
-  const queue = books.filter(b => b.go && !b.final);
-  for (const [index, book] of queue.entries()) {
-    try {
-      const result = await post('/books/' + book.id, book.file,
-        pct => { book.text = pct < 100 ? `Sending ${pct}%` : W.check; book.pct = pct < 100 ? pct : null; draw(); },
-        {'X-Newt-Position': `${index + 1}/${queue.length}`});
-      finish(book, result);
-      if (result.stop) break;
-    } catch (code) {
-      book.pct = null;
-      book.text = 'Connection lost. Check Books on your X3.';
-      book.final = true; book.kind = 'bad';
-      draw();
-      const found = !code && book.id && await recover(book);
-      if (!found) lost(code);
-      break;
-    }
-  }
-  $('send').disabled = false;
+  if (busy || stopped) return;
+  busy = true;
+  say('');
+  const queue = books.filter(book => !book.done);
   draw();
-  if (!$('note').textContent) say('Finished. Send more, or press Done on your Newt.');
+  try {
+    for (const [index, book] of queue.entries()) {
+      let id;
+      book.text = 'Checking';
+      draw();
+      try {
+        const preflight = await post('/books/names', book.file.name, {
+          headers: {'X-Newt-Size': String(book.file.size)}
+        });
+        id = preflight.id;
+        if (!id) {
+          apply(book, preflight);
+        } else {
+          receipt(id);
+          const result = await post('/books/' + id, book.file, {
+            headers: {'X-Newt-Position': `${index + 1}/${queue.length}`}, timeout: 600000,
+            progress: pct => {
+              book.pct = pct < 100 ? pct : null;
+              book.text = pct < 100 ? `Sending ${pct}%` : 'Checking';
+              draw();
+            }
+          });
+          receipt(null);
+          apply(book, result);
+        }
+      } catch (status) {
+        book.pct = null;
+        book.text = id ? 'Checking whether it arrived…' : disconnected(status);
+        draw();
+        const result = id && await check(id);
+        if (result) {
+          receipt(null);
+          apply(book, result);
+        } else {
+          book.bad = true;
+          book.text = disconnected(status);
+          say(id && !stopped ? "Couldn't check the send. Reconnect to your Newt and retry this book." : book.text, true);
+          break;
+        }
+      }
+      if (stopped) break;
+    }
+    if (!$('note').textContent) {
+      if (books.some(book => !book.done)) say('You can retry interrupted sends or choose more books.', true);
+      else say('Choose more books, or press Done on your Newt.');
+    }
+  } finally {
+    busy = false;
+    draw();
+  }
 }
-function lost(code) {
-  say(code === 410 ? 'Your Newt ended this visit. Check Books on your X3.'
-    : code === 403 ? 'This isn’t open on your Newt.'
-    : 'Connection lost. Check Books on your X3 before sending again.', true);
-}
-$('f').onchange = e => { choose(e.target.files); e.target.value = ''; };
+
+$('f').onchange = event => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  choose(files);
+};
 $('send').onclick = send;
 const drop = $('drop');
-drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragover = event => { event.preventDefault(); if (!busy && !stopped) drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
-drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); choose(e.dataTransfer.files); };
+drop.ondrop = event => {
+  event.preventDefault();
+  drop.classList.remove('over');
+  choose([...event.dataTransfer.files]);
+};
+
+const previous = receipt();
+if (previous) {
+  say('Checking the previous send…');
+  check(previous).then(result => {
+    if (result) receipt(null);
+    if (books.length || busy) return;
+    const resume = 'Choose your books again to continue.';
+    say(result?.result === 'added' || result?.result === 'same'
+      ? resultText(result) + '. ' + resume
+      : result?.stop ? resultText(result) : resume, result?.stop);
+    if (result?.stop) { stopped = true; draw(); }
+  });
+}

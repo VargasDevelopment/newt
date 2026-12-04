@@ -114,6 +114,10 @@ int32_t newt_add_list(const char *path, bool (*count_name)(const uint8_t *, size
 }
 
 int32_t newt_add_mkdir(const char *path) { return status(ADD_BOOKS_FAT_CALL(mkdir)(path)); }
+int32_t newt_add_unlink(const char *path) {
+    if (ADD_BOOKS_DISK_FAILED()) return CARD_ERROR;
+    return status(ADD_BOOKS_FAT_CALL(unlink)(path));
+}
 int32_t newt_add_rename(const char *from, const char *to) {
     return status(ADD_BOOKS_FAT_CALL(rename)(from, to));
 }

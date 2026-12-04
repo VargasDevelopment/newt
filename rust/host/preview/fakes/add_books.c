@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Card and HTTP ports for the firmware preview. Requests use the CC0 fixture.
 #include "fixture.h"
+#include "add_books_http.h"
 #include "native_io.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,9 +22,6 @@ static bool freeze_refresh;
 static bool scenario(const char *value) {
     const char *setting = getenv("NEWT_PREVIEW_ADD_BOOKS");
     return setting && strcmp(setting, value) == 0;
-}
-bool newt_add_usb_power(void) {
-    return !scenario("charge") && !preview_conf_is("add-books.power", "off");
 }
 
 static const char *path_on_card(const char *path) {
@@ -60,6 +58,9 @@ int32_t newt_add_list(const char *path, bool (*count_name)(const uint8_t *, size
         if (kind != 1 && count_name((const uint8_t *)name, strlen(name), context)) ++*count;
     }
     return newt_io_closedir(dir) || status ? -1 : 0;
+}
+int32_t newt_add_unlink(const char *path) {
+    return newt_io_unlink(path_on_card(path)) == N_OK ? 0 : -1;
 }
 int32_t newt_add_mkdir(const char *path) { return newt_io_mkdir(path_on_card(path)) == N_OK ? 0 : -1; }
 int32_t newt_add_rename(const char *from, const char *to) {
@@ -108,18 +109,14 @@ struct Join {
     char ssid[10], password[11];
     uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
 };
-struct Request {
-    const char *uri;
-    const uint8_t *body;
-    size_t size, read;
-};
 static struct Request req;
+static bool live;
 static uint8_t epub[32768];
 static size_t epub_bytes;
 static unsigned request_number;
 
 void *newt_add_net_open(struct Join *join) {
-    if (preview_conf("add-books.power")) {
+    if (preview_conf("add-books.battery")) {
         FILE *trace = fopen(preview_path("add-books-radio.txt"), "a");
         if (!trace) abort();
         fputs("open\n", trace);
@@ -139,23 +136,27 @@ void *newt_add_net_open(struct Join *join) {
         if (!feof(file) || ferror(file)) abort();
         fclose(file);
     }
+    live = scenario("http");
+    if (live) preview_http_open();
     return &req;
 }
 
 void newt_add_net_close(void *network) {
     (void)network;
+    if (live) preview_http_close();
     freeze_refresh = scenario("results") || scenario("idle") || scenario("problems");
 }
 
 void *newt_add_net_next(void *network) {
     (void)network;
-    if (scenario("join") || preview_conf("add-books.power")) preview_freeze();
+    if (live) return preview_http_next(&req) ? &req : NULL;
+    if (scenario("join") || preview_conf("add-books.battery")) preview_freeze();
     if (scenario("idle")) { preview_advance(600000); return NULL; }
     if (epub_bytes && request_number == 0) {
         static const uint8_t name[] = "The Small Lantern.epub";
-        req = (struct Request){"/books/names", name, sizeof name - 1, 0};
+        req = (struct Request){"/books/names", name, sizeof name - 1, 0, true};
     } else if (epub_bytes && request_number == 1) {
-        req = (struct Request){"/books/1", epub, epub_bytes, 0};
+        req = (struct Request){"/books/1", epub, epub_bytes, 0, true};
     } else {
         if (scenario("between")) preview_freeze();
         if (scenario("results") || scenario("problems")) preview_advance(600000);
@@ -167,10 +168,11 @@ void *newt_add_net_next(void *network) {
 }
 
 const char *newt_add_net_uri(struct Request *req) { return req->uri; }
-bool newt_add_net_post(struct Request *req) { (void)req; return true; }
+bool newt_add_net_post(struct Request *req) { return req->post; }
 size_t newt_add_net_size(struct Request *req) { return req->size; }
 bool newt_add_net_header(struct Request *req, const char *name, char *out, size_t length) {
     (void)req;
+    if (live) return preview_http_header(name, out, length);
     const char *value = NULL;
     char size[20];
     if (!strcmp(name, "Host")) value = "192.168.4.1";
@@ -185,6 +187,12 @@ bool newt_add_net_header(struct Request *req, const char *name, char *out, size_
     return true;
 }
 int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
+    if (length > req->size - req->read) length = req->size - req->read;
+    if (live) {
+        int32_t count = preview_http_read(out, length);
+        if (count > 0) req->read += (size_t)count;
+        return count;
+    }
     if (req->body == epub) {
         if (scenario("receiving")) preview_freeze();
         if (scenario("stop")) {
@@ -194,17 +202,16 @@ int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
             return -2;
         }
     }
-    if (length > req->size - req->read) length = req->size - req->read;
     memcpy(out, req->body + req->read, length);
     req->read += length;
     return (int32_t)length;
 }
 void newt_add_net_reply(struct Request *req, const char *status, const char *mime, const uint8_t *body, size_t length, bool gzip) {
     (void)req;
-    (void)mime;
     if (gzip) abort();
+    if (live) preview_http_reply(status, mime, body, length);
     FILE *file = fopen(preview_path("http.txt"), "a");
     if (file) { fprintf(file, "%s %.*s\n", status, (int)length, body); fclose(file); }
 }
-void newt_add_net_complete(struct Request *req) { (void)req; }
+void newt_add_net_complete(struct Request *req) { (void)req; if (live) preview_http_complete(); }
 void preview_add_books_refresh(void) { if (freeze_refresh) preview_freeze(); }

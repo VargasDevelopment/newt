@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Card, display and page requests stay on the update UI task.
 use core::{cell::RefCell, ffi::CStr, fmt::Write};
-use newt_c3_board::{Board, hardware::{HardwareError, HardwareReader}};
+use newt_c3_board::{Board, hardware::HardwareReader};
 use newt_core::{
     add_books::{self, CardError, CommitStep, Outcome, Sha256, Visit},
     frame::Frame, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
@@ -47,11 +47,23 @@ const MAX_REQUESTS: u16 = 256;
 const MAX_BOOKS: usize = add_books::MAX_ATTEMPTS;
 const VISIT_LIMIT: &[u8] = br#"{"why":"This visit reached its limit. Start Add books again for more.","stop":true}"#;
 
-// The X3 reports active charging, and a connected USB host is another positive
-// power observation. Battery-only admission waits for A14's measured floor.
-pub(crate) fn power_ready(hardware: &mut HardwareReader<'_>) -> Result<bool, HardwareError> {
-    let battery = hardware.battery_status()?;
-    Ok(battery.charging_known && battery.charging || hardware.usb_power_present())
+// A 15-minute visit at an estimated 120 mA uses 30 mAh (under 5% of
+// the X3's 650 mAh). The lower cut also covers visits that run longer.
+const START_CHARGE: u16 = 15;
+const STOP_CHARGE: u16 = 10;
+const BATTERY_POLL_MS: u32 = 5_000;
+const RECEIVE_GAP_MS: u32 = 12_000;
+const LOW_BATTERY: &[u8] = br#"{"why":"Battery is low. Press Done on your Newt, then charge it and try again.","stop":true}"#;
+const BATTERY_UNKNOWN: &[u8] = br#"{"why":"Newt couldn't read its battery level. Try sending again.","retry":true}"#;
+const CARD_FAULT: &[u8] = br#"{"result":"unsure","stop":true}"#;
+
+fn charge(hardware: &mut HardwareReader<'_>) -> Option<u16> {
+    let battery = hardware.battery_status().ok()?;
+    (battery.percentage_known && battery.percentage <= 100).then_some(battery.percentage)
+}
+
+pub(crate) fn power_ready(hardware: &mut HardwareReader<'_>) -> bool {
+    charge(hardware).is_some_and(|percentage| percentage >= START_CHARGE)
 }
 
 fn session_token() -> [u8; TOKEN_BYTES] {
@@ -182,10 +194,12 @@ impl Session {
             request.json(VISIT_LIMIT);
             return false;
         }
-        self.attempted_bytes += attempt.size;
+        if let Some(reason) = panel.upload_blocked() { request.json(reason); return false; }
         let (position, total) = position(request);
         let added = self.added();
-        panel.receive_book(&attempt, position, total, added);
+        panel.confirming = false;
+        panel.show_receiving(&attempt, position, total, added);
+        panel.touch();
         // These synchronous closures use the same panel only in disjoint calls:
         // receive consumes HTTP bytes, then admission borrows the screen RAM.
         let panel = RefCell::new(panel);
@@ -201,12 +215,20 @@ impl Session {
             }) };
             self.visit.add(&mut card, attempt.name(), attempt.size, READING_RESERVE,
                 &mut [0; 1536], http::random,
-                |buffer| panel.borrow_mut().receive(request, buffer, &attempt, position, total, added),
+                |buffer| {
+                    let count = panel.borrow_mut().receive(request, buffer, &attempt, position, total, added)?;
+                    self.attempted_bytes += count as u32;
+                    Some(count)
+                },
                 |step| panel.borrow_mut().commit(step, &attempt, position, total, added))
         };
         self.attempts[index].result = Some(result);
-        reply_outcome(request, result);
         let panel = panel.into_inner();
+        if result == Outcome::Interrupted && panel.low_battery {
+            request.json(LOW_BATTERY);
+        } else {
+            reply_outcome(request, result);
+        }
         let stopped = panel.exit || panel.idle();
         if !stopped {
             panel.touch();
@@ -216,6 +238,8 @@ impl Session {
     }
 
     fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) {
+        if self.visit.card_fault() { return request.json(CARD_FAULT); }
+        if let Some(reason) = panel.upload_blocked() { return request.json(reason); }
         if self.count >= MAX_BOOKS || self.checking_ms >= CHECK_VISIT_MS || self.attempted_bytes >= MAX_UPLOAD_BYTES {
             return request.json(VISIT_LIMIT);
         }
@@ -276,7 +300,8 @@ fn reply_outcome(request: &Request, outcome: Outcome) {
     let result = match outcome {
         Outcome::Added => Some(br#"{"result":"added"}"#.as_slice()),
         Outcome::AlreadyOnNewt => Some(br#"{"result":"same"}"#.as_slice()),
-        Outcome::NotConfirmed => Some(br#"{"result":"unsure"}"#.as_slice()),
+        Outcome::NotConfirmed => Some(CARD_FAULT),
+        Outcome::Interrupted => Some(br#"{"result":"interrupted","retry":true}"#.as_slice()),
         _ => None,
     };
     if let Some(result) = result { return request.json(result); }
@@ -294,12 +319,27 @@ struct Panel<'a, 'sdk, 'events, 'task> {
     last_activity: u32,
     exit: bool,
     confirming: bool,
+    last_battery_poll: u32,
+    low_battery: bool,
 }
 
 impl Panel<'_, '_, '_, '_> {
     fn now(&mut self) -> u32 { self.ui.bus.board.millis() }
     fn touch(&mut self) { self.last_activity = self.now(); }
     fn idle(&mut self) -> bool { self.now().wrapping_sub(self.last_activity) >= IDLE_MS }
+
+    fn upload_blocked(&mut self) -> Option<&'static [u8]> {
+        if self.low_battery { return Some(LOW_BATTERY); }
+        self.last_battery_poll = self.now();
+        match charge(&mut self.ui.bus.board.hardware_reader()) {
+            None => Some(BATTERY_UNKNOWN),
+            Some(level) if level <= STOP_CHARGE => {
+                self.low_battery = true;
+                Some(LOW_BATTERY)
+            }
+            Some(_) => None,
+        }
+    }
 
     fn button(&mut self) -> Option<newt_core::app::Action> {
         while let Some(item) = self.events.queue.try_receive() {
@@ -322,10 +362,6 @@ impl Panel<'_, '_, '_, '_> {
         let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::join(frame, bar, &self.join, added));
     }
 
-    fn receive_book(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
-        self.confirming = false;
-        self.show_receiving(attempt, position, total, added);
-    }
 
     fn show_receiving(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
         let state = if self.confirming { screens::Receiving::ConfirmStop } else { screens::Receiving::Book };
@@ -338,6 +374,8 @@ impl Panel<'_, '_, '_, '_> {
     ) -> Option<usize> {
         use newt_core::app::Action;
         loop {
+            if self.now().wrapping_sub(self.last_battery_poll) >= BATTERY_POLL_MS
+                && self.upload_blocked() == Some(LOW_BATTERY) { return None; }
             if let Some(button) = self.button() {
                 match (self.confirming, button) {
                     (true, Action::Activate | Action::Sleep) => { self.exit = true; return None; }
@@ -348,7 +386,7 @@ impl Panel<'_, '_, '_, '_> {
                     _ => {}
                 }
             }
-            if self.idle() { self.exit = true; return None; }
+            if self.now().wrapping_sub(self.last_activity) >= RECEIVE_GAP_MS { return None; }
             match request.receive(buffer) {
                 Received::Bytes(count) => { self.touch(); return Some(count); }
                 Received::Timeout => {}
@@ -414,13 +452,14 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     // SAFETY: this Add books boot has mounted and owns drive zero on success.
     if mounted { unsafe { watch_disk(true) }; }
     let healthy = mounted && check_card();
-    let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader()).unwrap_or(false);
+    let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
     // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
     let session = if powered { unsafe { Network::open() } } else { None };
     if let Some((mut network, join)) = session {
         let mut session = Session::new();
         let last_activity = ui.bus.board.millis();
-        let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false };
+        let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false,
+            last_battery_poll: last_activity, low_battery: false };
         panel.show_join(0);
         loop {
             if matches!(panel.button(), Some(newt_core::app::Action::Back | newt_core::app::Action::Sleep)) {

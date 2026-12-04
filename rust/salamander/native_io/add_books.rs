@@ -29,6 +29,7 @@ unsafe extern "C" {
         count: *mut u32,
     ) -> i32;
     fn newt_add_mkdir(path: *const c_char) -> i32;
+    fn newt_add_unlink(path: *const c_char) -> i32;
     fn newt_add_rename(from: *const c_char, to: *const c_char) -> i32;
     fn newt_add_open(path: *const c_char, create: bool, out: *mut *mut c_void, bytes: *mut u64, first_cluster: *mut u32) -> i32;
     fn newt_add_read(file: *mut c_void, data: *mut u8, length: u32) -> i32;
@@ -126,6 +127,11 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError> {
         // SAFETY: the mounted adapter borrows the NUL-terminated path for this call.
         status(unsafe { newt_add_mkdir(path.as_ptr()) })
+    }
+
+    fn remove_stage(&mut self, path: &CStr) -> Result<(), CardError> {
+        // SAFETY: the card is mounted and the stage path is NUL-terminated.
+        status(unsafe { newt_add_unlink(path.as_ptr()) })
     }
 
     fn rename_new(&mut self, from: &CStr, to: &CStr) -> Result<(), CardError> {

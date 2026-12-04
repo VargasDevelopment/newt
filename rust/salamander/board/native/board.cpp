@@ -15,7 +15,6 @@
 #include "../../native_io/native/sd_card_paths.h"
 #include <sys/stat.h>
 #include <driver/gpio.h>
-#include <driver/usb_serial_jtag.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #if !FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4 || !EINK_DISPLAY_SINGLE_BUFFER_MODE
@@ -58,7 +57,6 @@ static int32_t mount_sd(bool prepare) {
 int32_t nb_mount_sd(void) { return mount_sd(true); }
 int32_t nb_mount_add_books_sd(void) { return mount_sd(false); }
 void nb_unmount_add_books_sd(void) { SD.end(); }
-extern "C" bool newt_add_usb_power() { return usb_serial_jtag_is_connected(); }
 int32_t nb_frame(void *display, struct nb_frame *out) {
     if (!out) return NB_NULL;
     *out = {}; // Failed calls never publish a stale pointer.

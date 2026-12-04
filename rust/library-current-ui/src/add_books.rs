@@ -4,8 +4,7 @@ use crate::{AddBooksPage, Frame, SystemBar, SystemButtons, SystemPage};
 pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) {
     let confirm = match page {
         AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed => Some(b"Start".as_slice()),
-        AddBooksPage::Paused => Some(b"Try again".as_slice()),
-        AddBooksPage::Charge => None,
+        AddBooksPage::Paused | AddBooksPage::Charge => Some(b"Try again".as_slice()),
     };
     let buttons = SystemButtons { back: Some(b"Back"), confirm, ..SystemButtons::default() };
     let mut page_ui = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
@@ -27,7 +26,8 @@ pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) 
             c.paragraph(50, 449, Some(b"Help: readnewt.com/help/add-books"), 21, 428, 640);
         }
         AddBooksPage::Charge => {
-            c.paragraph(50, 148, Some(b"Charge your X3 to add books."), 24, 428, 325);
+            c.paragraph(50, 148, Some(b"Charge your X3 to at least 15% and try again."), 24, 428, 325);
+            c.paragraph(50, 315, Some(b"If the battery level is blank, restart your X3 and try again."), 21, 428, 490);
         }
     }
 }
