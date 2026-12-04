@@ -93,6 +93,11 @@ a {
   padding-block: clamp(1.25rem, 2.6vw, 2.25rem);
 }
 
+.brand .home-link {
+  display: flex;
+  align-items: flex-end;
+}
+
 /* Multiply gives an opaque black-on-white wordmark the page's Paper, and
    leaves the transparent Ink one as it is. Either file works. */
 .brand .mark {
@@ -104,10 +109,9 @@ a {
 }
 
 /* The full stop, in the site's proportions (site.css, .wordmark__stop). */
-.brand::after {
-  content: "";
+.brand .home-link::after {
+  content: "" / "";
   flex: none;
-  order: 1;
   width: 0.42rem;
   height: 0.42rem;
   margin: 0 0 0.24rem 0.09rem;
@@ -116,7 +120,6 @@ a {
 }
 
 .brand .for {
-  order: 2;
   margin-left: auto;
   font-family: var(--mono);
   font-size: 0.75rem;
@@ -636,7 +639,7 @@ footer > p {
   .spinner {
     forced-color-adjust: none;
   }
-  .brand::after {
+  .brand .home-link::after {
     background: CanvasText;
   }
   /* Solid blocks lose their fill here, so a thick border stands in. */

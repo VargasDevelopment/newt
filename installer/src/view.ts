@@ -42,7 +42,7 @@ type Child = Node | string | null | false;
 
 function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
-  props: Partial<Record<'class' | 'href' | 'role' | 'aria-live' | 'download' | 'target' | 'rel' | 'src' | 'alt' | 'width' | 'height' | 'for' | 'id', string>> = {},
+  props: Partial<Record<'class' | 'href' | 'role' | 'aria-label' | 'aria-live' | 'download' | 'target' | 'rel' | 'src' | 'alt' | 'width' | 'height' | 'for' | 'id', string>> = {},
   ...children: Child[]
 ): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -508,7 +508,16 @@ export interface View {
 export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
   const { screen, setup, concierge } = view;
   root.replaceChildren(
-    h('header', { class: 'brand' }, h('img', { class: 'mark', src: wordmark, alt: 'Newt', width: '628', height: '210' }), h('span', { class: 'for' }, 'for Xteink X3')),
+    h(
+      'header',
+      { class: 'brand' },
+      h(
+        'a',
+        { class: 'home-link', href: 'https://readnewt.com/', 'aria-label': 'Newt home' },
+        h('img', { class: 'mark', src: wordmark, alt: '', width: '628', height: '210' }),
+      ),
+      h('span', { class: 'for' }, 'for Xteink X3'),
+    ),
     setup && concierge ? setupPage(setup, concierge.choices, actions) : screenPage(screen, actions, newt, concierge),
     h(
       'footer',

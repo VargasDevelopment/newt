@@ -63,6 +63,8 @@ CONTROLS = {
         ('src/session.ts', 'if (this.#screen !== screen) return;', 'if (false && this.#screen !== screen) return;'),
     'the setup link keeps fields that were never checked':
         ('src/setup.ts', 'return found as Choices;', 'return { ...Object.fromEntries(params), ...found } as Choices;'),
+    'leaving during install or setup is allowed without confirmation':
+        ('src/main.ts', 'event.preventDefault();', 'void event;'),
 }
 RECORD = 32
 
