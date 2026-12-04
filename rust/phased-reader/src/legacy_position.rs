@@ -74,27 +74,35 @@ impl Handler for Bounds {
     fn stop_parse(&self) -> bool { self.refused }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum LegacyPlace {
+    Exact,
+    Approximate,
+}
+
 impl PhasedReader<'_, '_> {
     /// An unbound position can be shown only when both legacy models put
     /// every possible position on the captured page.
     #[inline(never)]
-    pub fn proves_legacy_place<B: ParserBackend + ?Sized>(
+    pub(super) fn legacy_place<B: ParserBackend + ?Sized>(
         &self, source: &mut dyn BookSource, position: u32,
         storage: &mut Storage<'_>, lender: &mut impl BuildLoan, backend: &mut B,
-    ) -> bool {
-        let Some((_, pages, chars, page)) = self.pending else { return false; };
+    ) -> Option<LegacyPlace> {
+        let (_, pages, chars, page) = self.pending?;
         let end = if page.page_index + 1 == pages { chars } else { page.char_end };
-        if position < page.char_start || position >= end { return false; }
+        if position < page.char_start || position >= end { return None; }
         let entry = &self.staged_selection().entry;
         if u64::from(entry.compressed_size) > CHAPTER_BYTES
             || u64::from(entry.uncompressed_size) > CHAPTER_BYTES {
-            return false;
+            return None;
         }
         let mut bounds = Bounds::default();
         let status = storage.with_loan(lender, |phase| phase.stream(backend, |io| {
             inspect_chapter(source, entry, io, self.on_yield, &mut bounds)
         }));
-        status == Ok(Status::Ok) && bounds.seen_body && !bounds.refused
-            && position.checked_add(bounds.pictures).is_some_and(|last| last < end)
+        let uncertainty = bounds.pictures;
+        (status == Ok(Status::Ok) && bounds.seen_body && !bounds.refused
+            && position.checked_add(uncertainty).is_some_and(|last| last < end))
+            .then(|| if uncertainty == 0 { LegacyPlace::Exact } else { LegacyPlace::Approximate })
     }
 }

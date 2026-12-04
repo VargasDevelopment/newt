@@ -8,7 +8,7 @@ use newt_core::{
     zip_container::Status,
     zip_window::source::BookSource,
 };
-use newt_phased_reader::{OperationReader, PhasedReader};
+use newt_phased_reader::{LegacyPlace, OperationReader, PhasedReader};
 
 /// Pinned initialProgress (src/sample_reader.cpp:26-31): the saved progress
 /// of this book, else a fresh start of it. Open and its warm spine share it.
@@ -61,17 +61,22 @@ pub struct PageWork {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Completion {
     Captured,
-    Published,
+    Published(Option<LegacyPlace>),
     Failed(Status),
     VerificationPending,
     UnprovedPlace,
+}
+impl Completion {
+    fn published(self) -> bool {
+        matches!(self, Self::Published(_))
+    }
 }
 impl PageWork {
     const CAPTURED: Self = Self {
         result: Completion::Captured,
     };
     const PUBLISHED: Self = Self {
-        result: Completion::Published,
+        result: Completion::Published(None),
     };
     const VERIFICATION_PENDING: Self = Self {
         result: Completion::VerificationPending,
@@ -307,8 +312,11 @@ impl ExternalOwner {
         if !exact {
             if model == 0 {
                 match pages.execute(reader, source, PageRequest::LegacyAnchor(spine, character)).result {
-                    Completion::Published => {
-                        self.saved_place_fallback = Some(SavedPlaceFallback::Approximate);
+                    Completion::Published(Some(proof)) => {
+                        self.saved_place_fallback = Some(match proof {
+                            LegacyPlace::Exact => SavedPlaceFallback::Exact,
+                            LegacyPlace::Approximate => SavedPlaceFallback::Approximate,
+                        });
                         return Status::Ok;
                     }
                     Completion::UnprovedPlace => {}
@@ -637,7 +645,7 @@ fn perform<S: BookSource, P: OwnerPages<S>>(
 }
 fn completion_status(result: Completion) -> Status {
     match result {
-        Completion::Published => Status::Ok,
+        Completion::Published(_) => Status::Ok,
         Completion::Failed(status) => status,
         Completion::VerificationPending | Completion::UnprovedPlace => Status::NotFound,
         // Captured is consumed by the concrete route before it reaches policy.

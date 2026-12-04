@@ -124,7 +124,7 @@ def linked(binary, base, older_model, newer_model, expected):
 def torn(binary, base, tear):
     with tempfile.TemporaryDirectory(prefix='newt-bound-torn-') as scratch:
         world = Path(scratch)
-        record, place = seed(base, world, INLINE + TEXT)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
         raw, newest = durable_slot(record, b'NWTR')
         peer = newest + (512 if (newest // 512) % 2 else -512)
         raw[peer:peer + 256] = raw[newest:newest + 256]
@@ -183,7 +183,7 @@ def digest_failure(binary, base, missing):
 def refuse_sync(binary, base):
     with tempfile.TemporaryDirectory(prefix='newt-bound-refused-sync-') as scratch:
         world = Path(scratch)
-        record, position = seed(base, world, INLINE + TEXT)
+        record, position = seed(base, world, INLINE + TEXT + PICTURES)
         checkpoint = envelope(record, position, 0)
         link(world / RESUME, checkpoint, anchor=True)
         cold_boot(world, {'store.drop': 'card-sync:/newt-sd/Newt/State/nb'})
@@ -233,7 +233,7 @@ def sample(binary, base):
 
 
 def seed_warm_model(binary, world, model, *, stale):
-    record, place = seed(binary, world, INLINE + TEXT)
+    record, place = seed(binary, world, INLINE + TEXT + PICTURES)
     envelope(record, place, model)
     raw, at = durable_slot(record, b'NWTR')
     rtc = (world / 'retained.bin').read_bytes()

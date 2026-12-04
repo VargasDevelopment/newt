@@ -5,10 +5,10 @@ import tempfile
 from pathlib import Path
 
 from preview_reader_position_binding_test import (
-    APPROXIMATE, INLINE, OWNER, PARAGRAPH, PICTURES, TEXT, control, envelope,
+    APPROXIMATE, EXACT, INLINE, OWNER, PARAGRAPH, PICTURES, TEXT, control, envelope,
     open_from_library, seed,
 )
-from preview_reader_saved_place_test import RIGHT, fallback, notice, shown
+from preview_reader_saved_place_test import POWER, RIGHT, boot, cold_boot, fallback, notice, shown
 from preview_reader_wake_support import preview_binary, rust_preview
 
 from gate_tier import negative_controls
@@ -64,10 +64,31 @@ def zero(binary, base):
         assert record.read_bytes() == before
 
 
+def silent_exact(binary, base):
+    with tempfile.TemporaryDirectory(prefix='newt-position-silent-') as scratch:
+        world = Path(scratch)
+        record, place = seed(base, world, INLINE + TEXT)
+        _, exact = open_from_library(base, world)
+        envelope(record, place, 0)
+        before = record.read_bytes()
+        diag, frame = open_from_library(binary, world)
+        assert shown(diag) == ('1', '0', str(place)), diag
+        assert frame == exact, 'zero uncertainty showed a notice'
+        assert record.read_bytes() == before, 'exact open rewrote the legacy record'
+        open_from_library(binary, world, (POWER,))
+        diag, frame = boot(binary, world, kind='deep-sleep')
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact, 'wake changed the exact place'
+        assert record.read_bytes() == before, 'wake rewrote the legacy record'
+        cold_boot(world)
+        diag, frame = boot(binary, world)
+        assert shown(diag) == ('1', '0', str(place)) and frame == exact, 'cold boot changed the exact place'
+        assert record.read_bytes() == before, 'cold boot rewrote the legacy record'
+
+
 def notice_lifetime(binary, base):
     with tempfile.TemporaryDirectory(prefix='newt-position-notice-') as scratch:
         world = Path(scratch)
-        record, place = seed(base, world, INLINE + TEXT)
+        record, place = seed(base, world, INLINE + TEXT + PICTURES)
         envelope(record, place, 2)
         _, exact = open_from_library(base, world)
         envelope(record, place, 0)
@@ -128,23 +149,26 @@ def refusal(binary, base, case):
 if __name__ == '__main__':
     binary = preview_binary()
     for cache in (False, True):
-        compare_open(binary, binary, INLINE + TEXT, 0, APPROXIMATE, cache=cache)
+        compare_open(binary, binary, INLINE + TEXT, 0, EXACT, cache=cache)
         compare_open(binary, binary, INLINE + TEXT + PICTURES, 0, APPROXIMATE, cache=cache)
     for case in REFUSALS:
         refusal(binary, binary, case)
     for chapter_end in (False, True):
         page_edge(binary, binary, chapter_end=chapter_end)
     zero(binary, binary)
+    silent_exact(binary, binary)
     notice_lifetime(binary, binary)
     print('PASS: legacy page proofs, bounds, fallback and notices', flush=True)
 
     if negative_controls(__file__):
         def approximate(binary, base):
-            compare_open(binary, base, INLINE + TEXT, 0, APPROXIMATE, cache=True)
+            compare_open(binary, base, INLINE + TEXT + PICTURES, 0, APPROXIMATE, cache=True)
 
         control(binary, approximate, dependencies=[('reader-ui/src/notice.rs',
             'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,',
             'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::None,')])
+        control(binary, silent_exact, dependencies=[(BOUNDS,
+            'if uncertainty == 0', 'if false')])
         control(binary, notice_lifetime, dependencies=[('reader-ui/src/notice.rs',
             'const DISMISS_MS: u32 = 3_000;', 'const DISMISS_MS: u32 = 5_000;')])
         control(binary, zero, dependencies=[(OWNER,

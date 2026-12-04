@@ -368,29 +368,11 @@ def v081_upgrade(binary, directory):
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
     preview_driver.write_conf(directory, {'script.final-settle-ms': 500})
-    _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+    cached, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
     assert events(log) == [HIT], 'second cold boot rebuilt Pages again'
-    approximate_pbm = (directory / 'frame.pbm').read_bytes()
-    # The prior reviewed frame still pins the exact page. The legacy
-    # encoding adds a notice near the bottom of the page.
-    raw, at = durable_slot(progress, b'NWTR')
-    struct.pack_into('<I', raw, at + 72, 2)
-    write_slot(progress, raw, at)
-    preview_driver.fresh(directory)
-    (directory / 'retained.bin').unlink(missing_ok=True)
-    exact, _ = rust_preview.run(binary, directory, (), boot_kind='power-on')
-    assert hashlib.sha256(exact[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
-    assert settled[-1] == exact[-1], 'expiry changed the page after rebuilding Pages'
-    exact_pbm = (directory / 'frame.pbm').read_bytes()
-    magic, dimensions, _ = approximate_pbm.split(b'\n', 2)
-    width, height = map(int, dimensions.split())
-    header = len(magic) + len(dimensions) + 2
-    stride = width // 8
-    band = slice(header + stride * (height - 112), header + stride * (height - 48))
-    assert approximate_pbm[band] != exact_pbm[band], 'legacy place opened without a notice'
-    assert approximate_pbm[:band.start] == exact_pbm[:band.start]
-    assert approximate_pbm[band.stop:] == exact_pbm[band.stop:]
-    progress.write_bytes(records[progress])
+    assert cached[-1] == settled[-1], 'cached legacy open changed the picture-free page'
+    assert hashlib.sha256(cached[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
+    assert progress.read_bytes() == records[progress], 'exact legacy open rewrote the record'
     assert rebuilt == {path: path.read_bytes() for path in pages.glob('*.fibp')}
 
     preview_driver.fresh(directory)

@@ -79,6 +79,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         let work = (|| {
             let mut publication = ActionScope::inactive();
             let mut cached = false;
+            let mut legacy_place = None;
             // OperationPhased is constructed only here, with source/lender supplied
             // for THIS operation. All real parser/query/native loans end below.
             let mut op =
@@ -166,11 +167,11 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
                         }
                         if result.result.status == Status::Ok
                             && let PageRequest::LegacyAnchor(_, position) = request
-                            && !session.reader.reader.proves_legacy_place(session.revision,
-                                position, session.reader.storage, session.reader.lender, session.reader.backend)
                         {
-                            session.reader.discard_candidate(Status::Unsupported);
-                            return PageWork { result: Completion::UnprovedPlace };
+                            legacy_place = session.reader.prove_legacy_place(session.revision, position);
+                            if legacy_place.is_none() {
+                                return PageWork { result: Completion::UnprovedPlace };
+                            }
                         }
                         result.result.status
                     }
@@ -180,11 +181,11 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             if capture != Status::Ok {
                 return PageWork::failed(capture);
             }
-            let work = self.publish_source(reader, revision);
-            if cached && work.result != Completion::Published { reader.trace_cache_miss(CacheMissReason::Capture); }
+            let work = self.publish_source(reader, revision, legacy_place);
+            if cached && !work.result.published() { reader.trace_cache_miss(CacheMissReason::Capture); }
             drop(publication);
-            if cached && work.result == Completion::Published { reader.trace_route(ReaderOpenRoute::CacheHit); }
-            if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) && work.result == Completion::Published {
+            if cached && work.result.published() { reader.trace_route(ReaderOpenRoute::CacheHit); }
+            if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) && work.result.published() {
                 reader.trace_route(ReaderOpenRoute::PageReady);
             }
             work
@@ -215,9 +216,11 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         &mut self,
         reader: &mut PhasedReader<'_, '_>,
         source: &mut S,
+        legacy_place: Option<LegacyPlace>,
     ) -> PageWork {
         match self.panel.with_frame(|frame| reader.publish(source, frame)) {
-            Ok(status) => completed(status),
+            Ok(Status::Ok) => PageWork { result: Completion::Published(legacy_place) },
+            Ok(status) => PageWork::failed(status),
             Err(error) => {
                 OperationPhased::new(reader, self.storage, self.panel, self.backend, self.breaker)
                     .discard_candidate(error);
@@ -285,16 +288,18 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
         if status != Status::Ok {
             return PageWork::failed(status);
         }
-        if let PageRequest::LegacyAnchor(_, position) = request
-            && !reader.proves_legacy_place(source, position, self.storage, self.panel, self.backend)
-        {
-            OperationPhased::new(reader, self.storage, self.panel, self.backend, self.breaker)
-                .discard_candidate(Status::Unsupported);
-            return PageWork { result: Completion::UnprovedPlace };
-        }
-        let work = self.publish_source(reader, source);
+        let legacy_place = if let PageRequest::LegacyAnchor(_, position) = request {
+            let mut op = OperationPhased::new(reader, self.storage, self.panel, self.backend, self.breaker);
+            let Some(proof) = op.prove_legacy_place(source, position) else {
+                return PageWork { result: Completion::UnprovedPlace };
+            };
+            Some(proof)
+        } else {
+            None
+        };
+        let work = self.publish_source(reader, source, legacy_place);
         drop(publication);
-        if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) && work.result == Completion::Published {
+        if matches!(request, PageRequest::Page(..) | PageRequest::Anchor(..) | PageRequest::LegacyAnchor(..)) && work.result.published() {
             reader.trace_route(ReaderOpenRoute::PageReady);
         }
         work
