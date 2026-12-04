@@ -22,7 +22,7 @@ function draw() {
   $('send').textContent = ready > 1 ? `Send ${ready} books` : books.some(book => !book.done && book.bad) ? 'Retry' : 'Send';
   $('list').replaceChildren(...books.map(book => {
     const row = document.createElement('li');
-    row.className = book.bad ? 'bad' : book.done && !book.error ? 'ok' : '';
+    row.className = book.bad ? 'bad' : book.done ? 'ok' : '';
     for (const [className, text] of [['n', book.file.name], ['size', size(book.file.size)], ['s', book.text]]) {
       const span = document.createElement('span');
       span.className = className;
@@ -115,7 +115,7 @@ function resultText(result) {
 function apply(book, result) {
   const text = resultText(result);
   const success = result.result === 'added' || result.result === 'same';
-  Object.assign(book, {text, pct: null, bad: !success, error: !success, done: !result.retry});
+  Object.assign(book, {text, pct: null, bad: !success, done: !result.retry});
   if (result.stop) {
     stopped = true;
     say(text, true);
@@ -125,9 +125,12 @@ function apply(book, result) {
 
 function receipt(id) {
   try {
-    if (id === undefined) return sessionStorage.getItem('newt-attempt-' + token);
-    if (id === null) sessionStorage.removeItem('newt-attempt-' + token);
-    else sessionStorage.setItem('newt-attempt-' + token, String(id));
+    const key = 'newt-last-send';
+    if (id !== undefined) sessionStorage.setItem(key, token + ':' + id);
+    else {
+      const saved = sessionStorage.getItem(key);
+      if (saved?.startsWith(token + ':')) return saved.slice(token.length + 1);
+    }
   } catch {
     // Re-selecting the same file still checks its contents on Newt.
   }
@@ -182,7 +185,6 @@ async function send() {
               draw();
             }
           });
-          receipt(null);
           apply(book, result);
         }
       } catch (status) {
@@ -191,7 +193,6 @@ async function send() {
         draw();
         const result = id && await check(id);
         if (result) {
-          receipt(null);
           apply(book, result);
         } else {
           book.bad = true;
@@ -231,7 +232,6 @@ const previous = receipt();
 if (previous) {
   say('Checking the previous send…');
   check(previous).then(result => {
-    if (result) receipt(null);
     if (books.length || busy) return;
     const resume = 'Choose your books again to continue.';
     say(result?.result === 'added' || result?.result === 'same'
