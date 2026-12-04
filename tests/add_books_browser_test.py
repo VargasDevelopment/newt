@@ -33,7 +33,7 @@ def reading_place(directory):
 
 def make_files(directory):
     for folder, names in [('one', ('1', 'invalid', 'large')),
-                          ('two', ('2', '3', '4', '5', '6', 'drop', 'retry', 'receipt', 'reload', 'after'))]:
+                          ('two', ('2', '3', '4', '5', '6', 'drop', 'retry', 'receipt', 'reload', 'after', 'battery'))]:
         target = directory / 'samples' / folder
         target.mkdir(parents=True)
         for name in names:
@@ -42,10 +42,10 @@ def make_files(directory):
                 file.write_bytes(b'Malformed synthetic EPUB')
             else:
                 shutil.copyfile(FIXTURE, file)
-                if name in ('large', 'retry', 'reload'):
+                if name in ('large', 'retry', 'reload', 'battery'):
                     # Newt accepts these 21 MiB files within its per-member limit.
                     with zipfile.ZipFile(file, 'a') as archive:
-                        for index in range(1 if name == 'retry' else 7):
+                        for index in range(7 if name in ('large', 'reload') else 1):
                             archive.writestr(f'padding-{index}.bin', bytes(3 * 1024 * 1024))
 
 

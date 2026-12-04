@@ -23,7 +23,7 @@ pub fn reason(outcome: Outcome) -> &'static [u8] {
 
 fn title(attempt: &Attempt) -> &[u8] {
     let name = attempt.name();
-    if attempt.result == Some(Outcome::InvalidEpub) { return name; }
+    if attempt.outcome() == Some(Outcome::InvalidEpub) { return name; }
     name.strip_suffix(b".epub").or_else(|| name.strip_suffix(b".EPUB")).unwrap_or(name)
 }
 
@@ -125,7 +125,7 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
             (Outcome::NotConfirmed, "Not confirmed"),
             (Outcome::InvalidEpub, "Not added"),
         ] {
-            let matches = |attempt: &&Attempt| attempt.result.is_some_and(|result|
+            let matches = |attempt: &&Attempt| attempt.outcome().is_some_and(|result|
                 result == group || group == Outcome::InvalidEpub
                     && !matches!(result, Outcome::Added | Outcome::AlreadyOnNewt | Outcome::NotConfirmed));
             let count = attempts.iter().filter(matches).count();
@@ -136,7 +136,7 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
             y += 35;
             for attempt in attempts.iter().filter(matches).take(left) {
                 if y > 583 { break; }
-                let Some(outcome) = attempt.result else { continue; };
+                let Some(outcome) = attempt.outcome() else { continue; };
                 let name = title(attempt);
                 let detail = reason(outcome);
                 if detail.is_empty() {

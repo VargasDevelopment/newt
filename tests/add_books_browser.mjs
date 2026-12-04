@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
+import {readdirSync, statSync, writeFileSync} from 'node:fs';
 import http from 'node:http';
 
 const [chrome, directory, devicePort, mode] = process.argv.slice(2);
@@ -27,7 +27,7 @@ const proxy = http.createServer((request, response) => {
   const headers = {...request.headers, host: location};
   if (headers.origin) headers.origin = 'http://' + location;
   const upstream = http.request({host:'127.0.0.1', port:devicePort, method:request.method, path:request.url, headers}, reply => {
-    if (fault === 'reply') {
+    if (fault === 'reply' || fault === 'battery') {
       reply.resume();
       reply.on('end', () => response.destroy());
     } else {
@@ -37,7 +37,7 @@ const proxy = http.createServer((request, response) => {
   });
   upstream.on('error', () => response.destroy());
   response.on('close', () => { if (!response.writableEnded) upstream.destroy(); });
-  if (fault === 'drop' || fault === 'reload') {
+  if (fault === 'drop' || fault === 'reload' || fault === 'battery') {
     let passed = 0;
     request.on('data', chunk => {
       const piece = chunk.subarray(0, Math.max(0, 131072 - passed));
@@ -46,6 +46,7 @@ const proxy = http.createServer((request, response) => {
       if (passed >= 131072) {
         request.pause();
         if (fault === 'drop') setTimeout(() => response.destroy(), 300);
+        if (fault === 'battery') writeFileSync(directory + '/add-books-gauge.txt', '10');
       }
     });
   } else request.pipe(upstream);
@@ -174,8 +175,13 @@ try {
   await send();
   assert.deepEqual(await rows(),['Added','Added']);
   assert.equal(readdirSync(staging).length,0);
+  await pick('two/sample-battery.epub');
+  inject = 'battery';
+  await send();
+  assert((await js('document.querySelector("#note").textContent')).includes('Battery is low.'));
+  assert.equal(readdirSync(staging).length,0);
   wire.close();
-  console.log(`PASS ${mode}: picker, accumulate, remove, duplicate, multi-send, 21 MiB, bad EPUB, disconnect, lost receipt, reload, retry and later send`);
+  console.log(`PASS ${mode}: picker, accumulate, remove, duplicate, multi-send, 21 MiB, bad EPUB, disconnect, lost receipt, reload, retry, later send and battery cut`);
 } finally {
   browser.kill('SIGTERM');
   proxy.closeAllConnections();

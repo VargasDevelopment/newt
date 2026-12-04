@@ -174,6 +174,12 @@ int32_t nb_hw_read_battery(struct nb_hw_battery *out) {
     *out = (struct nb_hw_battery){0};
     if (preview_conf("add-books.battery")) {
         long percentage = preview_conf_long("add-books.battery", -1);
+        FILE *gauge = fopen(preview_path("add-books-gauge.txt"), "r");
+        if (gauge) {
+            long sample;
+            if (fscanf(gauge, "%ld", &sample) == 1) percentage = sample;
+            fclose(gauge);
+        }
         *out = (struct nb_hw_battery){(uint16_t)percentage, 0, percentage >= 0, 0, 1,
             preview_conf_is("add-books.charging", "on")};
     } else if (getenv("NEWT_PREVIEW_ADD_BOOKS")) {

@@ -105,14 +105,39 @@ pub(crate) fn check_card() -> bool {
 }
 
 #[derive(Clone, Copy)]
+enum ChargeIssue { Low, Unreadable }
+
+#[derive(Clone, Copy)]
+enum Receipt {
+    Transfer(Outcome),
+    Battery(ChargeIssue),
+}
+
+impl Receipt {
+    fn reply(self, request: &Request) {
+        match self {
+            Self::Transfer(outcome) => reply_outcome(request, outcome),
+            Self::Battery(ChargeIssue::Low) => request.json(LOW_BATTERY),
+            Self::Battery(ChargeIssue::Unreadable) => request.json(BATTERY_UNKNOWN),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Attempt {
     name: [u8; FILENAME_BYTES],
     size: u32,
-    result: Option<Outcome>,
+    result: Option<Receipt>,
 }
 
 impl Attempt {
     const EMPTY: Self = Self { name: [0; FILENAME_BYTES], size: 0, result: None };
+    fn outcome(&self) -> Option<Outcome> {
+        Some(match self.result? {
+            Receipt::Transfer(outcome) => outcome,
+            Receipt::Battery(_) => Outcome::Interrupted,
+        })
+    }
     fn name(&self) -> &[u8] {
         CStr::from_bytes_until_nul(&self.name).map_or(b"", CStr::to_bytes)
     }
@@ -136,7 +161,12 @@ impl Session {
         }
     }
     fn added(&self) -> usize {
-        self.attempts[..self.count].iter().filter(|attempt| attempt.result == Some(Outcome::Added)).count()
+        self.attempts[..self.count].iter().filter(|attempt| attempt.outcome() == Some(Outcome::Added)).count()
+    }
+
+    fn record(&mut self, request: &Request, index: usize, receipt: Receipt) {
+        self.attempts[index].result = Some(receipt);
+        receipt.reply(request);
     }
 
     fn reply_page(&self, request: &Request) {
@@ -156,7 +186,7 @@ impl Session {
         let path = request.path();
         // A spent visit can still answer whether an earlier upload arrived.
         if let Some(index) = request_index(path, b"/results/", self.count).filter(|_| request.post()) {
-            if let Some(result) = self.attempts[index].result { reply_outcome(request, result); }
+            if let Some(receipt) = self.attempts[index].result { receipt.reply(request); }
             else { request.json(br#"{"pending":true}"#); }
             return false;
         }
@@ -183,19 +213,22 @@ impl Session {
             return false;
         };
         let attempt = self.attempts[index];
-        if let Some(result) = attempt.result {
-            reply_outcome(request, result);
+        if let Some(receipt) = attempt.result {
+            receipt.reply(request);
             return false;
         }
         if request.size() != attempt.size as usize || attempt.size == 0 {
-            reply_outcome(request, Outcome::BadSize);
+            self.record(request, index, Receipt::Transfer(Outcome::BadSize));
             return false;
         }
         if self.attempted_bytes.saturating_add(attempt.size) > MAX_UPLOAD_BYTES || self.checking_ms >= CHECK_VISIT_MS {
             request.json(VISIT_LIMIT);
             return false;
         }
-        if let Some(reason) = panel.upload_blocked() { request.json(reason); return false; }
+        if let Some(issue) = panel.upload_blocked() {
+            self.record(request, index, Receipt::Battery(issue));
+            return false;
+        }
         let (position, total) = position(request);
         let added = self.added();
         panel.confirming = false;
@@ -223,13 +256,13 @@ impl Session {
                 },
                 |step| panel.borrow_mut().commit(step, &attempt, position, total, added))
         };
-        self.attempts[index].result = Some(result);
         let panel = panel.into_inner();
-        if result == Outcome::Interrupted && panel.low_battery {
-            request.json(LOW_BATTERY);
+        let receipt = if result == Outcome::Interrupted && panel.low_battery {
+            Receipt::Battery(ChargeIssue::Low)
         } else {
-            reply_outcome(request, result);
-        }
+            Receipt::Transfer(result)
+        };
+        self.record(request, index, receipt);
         let stopped = panel.exit || panel.idle();
         if !stopped {
             panel.touch();
@@ -240,7 +273,7 @@ impl Session {
 
     fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) {
         if self.visit.card_fault() { return request.json(CARD_FAULT); }
-        if let Some(reason) = panel.upload_blocked() { return request.json(reason); }
+        if let Some(issue) = panel.upload_blocked() { return Receipt::Battery(issue).reply(request); }
         if self.count >= MAX_BOOKS || self.checking_ms >= CHECK_VISIT_MS || self.attempted_bytes >= MAX_UPLOAD_BYTES {
             return request.json(VISIT_LIMIT);
         }
@@ -263,10 +296,11 @@ impl Session {
         }
         // SAFETY: preflight runs on the UI task that owns the mounted card.
         let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
-        attempt.result = self.visit.preflight(&mut card, &attempt.name[..length], size, READING_RESERVE);
+        attempt.result = self.visit.preflight(&mut card, &attempt.name[..length], size, READING_RESERVE)
+            .map(Receipt::Transfer);
         self.attempts[self.count] = attempt;
         self.count += 1;
-        if let Some(result) = attempt.result { return reply_outcome(request, result); }
+        if let Some(receipt) = attempt.result { return receipt.reply(request); }
         let mut bytes = [0; 24];
         let mut row = crate::serial_console::Row::new(&mut bytes);
         let _ = write!(row, "{{\"id\":{}}}", self.count);
@@ -329,14 +363,14 @@ impl Panel<'_, '_, '_, '_> {
     fn touch(&mut self) { self.last_activity = self.now(); }
     fn idle(&mut self) -> bool { self.now().wrapping_sub(self.last_activity) >= IDLE_MS }
 
-    fn upload_blocked(&mut self) -> Option<&'static [u8]> {
-        if self.low_battery { return Some(LOW_BATTERY); }
+    fn upload_blocked(&mut self) -> Option<ChargeIssue> {
+        if self.low_battery { return Some(ChargeIssue::Low); }
         self.last_battery_poll = self.now();
         match charge(&mut self.ui.bus.board.hardware_reader()) {
-            None => Some(BATTERY_UNKNOWN),
+            None => Some(ChargeIssue::Unreadable),
             Some(level) if level <= STOP_CHARGE => {
                 self.low_battery = true;
-                Some(LOW_BATTERY)
+                Some(ChargeIssue::Low)
             }
             Some(_) => None,
         }
