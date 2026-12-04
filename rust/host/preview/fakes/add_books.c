@@ -172,7 +172,6 @@ bool newt_add_net_post(struct Request *req) { return req->post; }
 size_t newt_add_net_size(struct Request *req) { return req->size; }
 bool newt_add_net_header(struct Request *req, const char *name, char *out, size_t length) {
     (void)req;
-    if (live) return preview_http_header(name, out, length);
     const char *value = NULL;
     char size[20];
     if (!strcmp(name, "Host")) value = "192.168.4.1";
@@ -182,6 +181,7 @@ bool newt_add_net_header(struct Request *req, const char *name, char *out, size_
         snprintf(size, sizeof size, "%zu", epub_bytes);
         value = size;
     } else if (!strcmp(name, "X-Newt-Position")) value = "2/5";
+    if (live) return preview_http_header(name, out, length, value);
     if (!value || strlen(value) >= length) return false;
     strcpy(out, value);
     return true;

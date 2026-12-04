@@ -44,7 +44,7 @@ void preview_http_close(void) {
 }
 
 static char *headers;
-bool preview_http_header(const char *name, char *out, size_t capacity) {
+bool preview_http_header(const char *name, char *out, size_t capacity, const char *device_value) {
     size_t key = strlen(name);
     for (const char *line = headers; *line; ) {
         const char *end = strstr(line, "\r\n");
@@ -55,11 +55,9 @@ bool preview_http_header(const char *name, char *out, size_t capacity) {
             size_t size = end - value;
             // The preview accepts its own loopback authority. Firmware sees
             // the normal device values only after matching the actual headers.
-            if (!strcmp(name, "Host") && size == strlen(authority) && !memcmp(value, authority, size)) {
-                value = "192.168.4.1";
-                size = strlen(value);
-            } else if (!strcmp(name, "Origin") && size == strlen(origin) && !memcmp(value, origin, size)) {
-                value = "http://192.168.4.1";
+            const char *local = !strcmp(name, "Host") ? authority : !strcmp(name, "Origin") ? origin : NULL;
+            if (device_value && local && size == strlen(local) && !memcmp(value, local, size)) {
+                value = device_value;
                 size = strlen(value);
             }
             if (size >= capacity) return false;
@@ -90,7 +88,7 @@ static bool read_request(struct Request *request) {
         headers += 2;
         char size[24];
         size_t length = 0;
-        if (preview_http_header("Content-Length", size, sizeof size)) {
+        if (preview_http_header("Content-Length", size, sizeof size, NULL)) {
             char *rest;
             length = strtoul(size, &rest, 10);
             if (rest == size || *rest) return false;
