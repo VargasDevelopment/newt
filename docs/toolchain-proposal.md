@@ -78,8 +78,10 @@ so a root build's rewrite of `idf_component.yml` would reach the store, and
 every checkout's next health build would refuse the view. PlatformIO runs still take turns at the checkout's
 toolchain lock (`tools/native_toolchain.py`), because the build script's
 restoration truncates and rewrites it. The previous copies, or
-symlinks, move aside to `.toolchain/<component>.before-share-<time>`. The tool
-never deletes anything; remove them yourself once satisfied.
+symlinks, move aside to `.toolchain/<component>.before-share-<time>`.
+Before removing a worktree, run `python3 tools/toolchain-share.py release [root]`
+to remove its current, previous and incomplete PlatformIO and LLVM views.
+Omit the root to clean up the checkout containing the script.
 
 `python3 tools/toolchain-share.py verify` also rehashes every stored byte.
 The store must be on the checkouts' filesystem. Another checkout migrates

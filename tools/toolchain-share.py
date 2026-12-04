@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Share one pinned, read-only toolchain among checkouts; never deletes a copy.
+"""Share one pinned, read-only toolchain among checkouts.
 
 `store` copies this checkout's private .toolchain/<component> into
 STORE/<component>-<digest>, named by the SHA-256 of its manifest (every path,
@@ -15,7 +15,9 @@ the platform's ordinary writes, not an owner who changes them, so a health
 build checks every recorded view (check_views) before capturing its identity:
 each shared file must still be the stored, unmodified inode with the exact
 mode its recorded executable bit gives it. The previous copy (or symlink)
-moves aside to .toolchain/<component>.before-share-<time>; nothing is deleted.
+moves aside to .toolchain/<component>.before-share-<time>.
+`release [root]` removes those copies, the current components, and incomplete
+views before a worktree is removed. It only changes permissions on checkout directories.
 `verify` also rehashes every stored byte. `migrate` stores and links both
 components; a linked component is only verified, by `store` and `migrate`
 alike. Store and checkouts must share one filesystem.
@@ -153,7 +155,9 @@ def verify_store(store, component, digest):
         full = tree / path
         mode = full.lstat().st_mode
         if mode & 0o222 and not stat.S_ISLNK(mode):
-            raise RuntimeError(f"Stored toolchain entry is writable: {full}")
+            raise RuntimeError(f"Stored toolchain entry is writable: {full}. "
+                               "Recursive chmod on a view can change the store. "
+                               "Use python3 tools/toolchain-share.py release [root] for cleanup.")
         if kind == "symlink":
             if not stat.S_ISLNK(mode) or os.readlink(full) != details[0]:
                 raise RuntimeError(f"Stored link differs: {full}")
@@ -250,6 +254,36 @@ def read_record(root):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def release(root: Path) -> None:
+    """Remove component trees and their previous copies from one checkout."""
+    root = root.resolve(strict=True)
+    toolchain = root / ".toolchain"
+    if not os.path.lexists(toolchain):
+        return
+    with native_toolchain.quiescent(root):
+        owned_directory(root, toolchain)
+        patterns = tuple(pattern for name in COMPONENTS
+                         for pattern in (name, f"{name}.before-share-*", f".{name}-view-*"))
+        targets = [path for path in toolchain.iterdir()
+                   if any(fnmatch(path.name, pattern) for pattern in patterns)]
+        for pin in read_record(root).values():
+            store_root = Path(pin["store"]).resolve()
+            if any(store_root.is_relative_to(path) for path in targets):
+                raise RuntimeError(f"Release would remove a recorded toolchain store: {store_root}")
+        for path in targets:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+                continue
+            # fwalk opens real directories without following links. Applying
+            # permissions through the descriptor cannot chmod a shared file.
+            for _, _, _, fd in os.fwalk(path, onerror=unreadable):
+                mode = stat.S_IMODE(os.fstat(fd).st_mode)
+                if mode & stat.S_IWUSR == 0:
+                    os.fchmod(fd, mode | stat.S_IWUSR)
+            shutil.rmtree(path)
+        (root / RECORD).unlink(missing_ok=True)
+
+
 def same_filesystem(first, second):
     return os.stat(first).st_dev == os.stat(second).st_dev
 
@@ -263,14 +297,14 @@ def link(store_root, component, digest):
     record = verify_store(store_root, component, digest)
     tree = entry_path(store_root, component, digest) / "tree"
     current = toolchain / component
-    view = Path(tempfile.mkdtemp(prefix=f".{component}-view-", dir=toolchain))
-    view.chmod(0o755)
-    try:
-        build_view(component, record, tree, view, current if current.exists() else None)
-    except BaseException:
-        print(f"Incomplete view left at {view}; nothing else changed", file=sys.stderr)
-        raise
     with native_toolchain.quiescent(ROOT):
+        view = Path(tempfile.mkdtemp(prefix=f".{component}-view-", dir=toolchain))
+        view.chmod(0o755)
+        try:
+            build_view(component, record, tree, view, current if current.exists() else None)
+        except BaseException:
+            print(f"Incomplete view left at {view}; nothing else changed", file=sys.stderr)
+            raise
         moved = None
         if current.is_symlink() or current.exists():
             stamp = f"{component}.before-share-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -360,7 +394,12 @@ def main(argv=None):
         if name == "link":
             command.add_argument("--digest", required=True, help="the store entry digest that `store` printed")
     commands.add_parser("verify")
+    cleanup = commands.add_parser("release", help="remove local components, previous copies and incomplete views")
+    cleanup.add_argument("root", nargs="?", type=Path, default=ROOT, help="checkout to clean up (default: this checkout)")
     args = parser.parse_args(argv)
+    if args.command == "release":
+        release(args.root)
+        return 0
     if args.command == "verify":
         shared = read_record(ROOT)
         if not shared:
