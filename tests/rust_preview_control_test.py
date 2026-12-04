@@ -110,6 +110,53 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(run(first), token, "another call replaced or removed this caller's control")
         self.assertNotEqual(run(second), token)
 
+    def test_dependency_batch_reuses_a_target_and_restores_sources(self):
+        source = self.scratch / 'rust/probe.rs'
+        source.parent.mkdir()
+        source.write_text('first second')
+        observed = []
+
+        def inspect_build(*_, manifest):
+            text = (manifest.parent / source.name).read_text()
+            observed.append((manifest.parent.parent, text))
+            if 'fail' in text:
+                raise RuntimeError('compiler failed')
+
+        with (
+            mock.patch.object(rust_preview, 'ROOT', self.scratch),
+            mock.patch.object(rust_preview.host_build, 'Build') as builder,
+        ):
+            compiler = builder.return_value
+            compiler.environment.return_value = {}
+            compiler.dependencies.side_effect = inspect_build
+            with self.assertRaisesRegex(RuntimeError, 'end the batch'):
+                with rust_preview.dependency_control_batch() as build:
+                    first = build([], dependencies=[('probe.rs', 'first', 'changed')])
+                    workspace = observed[0][0]
+                    probe = workspace / 'rust/probe.rs'
+                    self.assertEqual(probe.read_text(), 'first second')
+                    with self.assertRaisesRegex(RuntimeError, 'compiler failed'):
+                        build([], dependencies=[('probe.rs', 'first', 'fail')])
+                    with self.assertRaisesRegex(ValueError, 'exactly once'):
+                        build([], dependencies=[('probe.rs', 'first', 'changed'),
+                                                ('probe.rs', 'missing', 'changed')])
+                    self.assertEqual(probe.read_text(), 'first second')
+                    second = build([], dependencies=[('probe.rs', 'second', 'changed')])
+                    independent = rust_preview.control(
+                        [], dependencies=[('probe.rs', 'first', 'ordinary')])
+                    self.assertEqual(observed, [(workspace, 'changed second'),
+                                                (workspace, 'fail second'),
+                                                (workspace, 'first changed'),
+                                                (independent.parent, 'ordinary second')])
+                    self.assertEqual([call.args[0] for call in builder.call_args_list],
+                                     [workspace] * 4 + [independent.parent])
+                    self.assertNotEqual(first, second)
+                    self.assertNotEqual(workspace, independent.parent)
+                    self.assertEqual(source.read_text(), 'first second')
+                    raise RuntimeError('end the batch')
+            self.assertFalse(workspace.exists())
+            self.assertTrue(first.is_file())
+
     def test_the_sweep_removes_a_dead_owners_folder_and_keeps_a_live_one(self):
         self.controls.mkdir()
         child = subprocess.Popen([sys.executable, '-c', 'pass'])
@@ -145,6 +192,9 @@ CONTROLS = (
      '    return False\n\n\ndef sweep_controls(',
      ('test_the_sweep_removes_a_dead_owners_folder_and_keeps_a_live_one',
       'test_a_kept_path_still_runs_its_own_control_while_another_builds')),
+    ('            path.write_bytes(source)\n',
+     '            pass\n',
+     ('test_dependency_batch_reuses_a_target_and_restores_sources',)),
 )
 
 

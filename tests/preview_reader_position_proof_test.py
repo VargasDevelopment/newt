@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Legacy saved positions open near the saved place only when the page is proved."""
+from functools import partial
 import shutil
 import tempfile
 from pathlib import Path
@@ -117,7 +118,7 @@ REFUSALS = {
 }
 
 
-def unproved_bounds(binary):
+def unproved_bounds(binary, check, build_control):
     def rejected(candidate, base):
         compare_open(candidate, base, INLINE + TEXT, 0, 'chapter', cache=False)
 
@@ -138,14 +139,40 @@ def unproved_bounds(binary):
           (BOUNDS, 'status == Ok(Status::Ok) && bounds.seen_body', 'bounds.seen_body')]),
     )
     for fault, bypass in checks:
-        with_fault = rust_preview.control([], optimize=False, dependencies=fault)
+        with_fault = build_control([], optimize=False, dependencies=fault)
         rejected(with_fault, binary)
-        control(binary, rejected, dependencies=bypass)
+        check(rejected, dependencies=bypass)
 
 
 def refusal(binary, base, case):
     body, root, _, _ = REFUSALS[case]
     compare_open(binary, base, body, 0, 'chapter', cache=False, root=root)
+
+
+def check_controls(binary, build_control):
+    check = partial(control, binary, build_control=build_control)
+
+    def approximate(binary, base):
+        compare_open(binary, base, INLINE + TEXT + PICTURES, 0, APPROXIMATE, cache=True)
+
+    check(approximate, dependencies=[('reader-ui/src/notice.rs',
+        'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,',
+        'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::None,')])
+    check(silent_exact, dependencies=[(BOUNDS,
+        'if uncertainty == 0', 'if false')])
+    check(notice_lifetime, dependencies=[('reader-ui/src/notice.rs',
+        'const DISMISS_MS: u32 = 3_000;', 'const DISMISS_MS: u32 = 5_000;')])
+    check(zero, dependencies=[(OWNER,
+        'model == COUNTING_MODEL || model == 0 && character == 0', 'model == COUNTING_MODEL')])
+    for case, (_, _, old, new) in REFUSALS.items():
+        def refuses(binary, base):
+            refusal(binary, base, case)
+        check(refuses, dependencies=[(BOUNDS, old, new)])
+    def next_boundary(binary, base):
+        page_edge(binary, base, chapter_end=False)
+    check(next_boundary, dependencies=[(BOUNDS, '|last| last < end', '|last| last <= end')])
+    check(next_boundary, dependencies=[(BOUNDS, 'bounds.pictures', '0')])
+    unproved_bounds(binary, check, build_control)
 
 
 if __name__ == '__main__':
@@ -163,24 +190,5 @@ if __name__ == '__main__':
     print('PASS: legacy page proofs, bounds, fallback and notices', flush=True)
 
     if negative_controls(__file__):
-        def approximate(binary, base):
-            compare_open(binary, base, INLINE + TEXT + PICTURES, 0, APPROXIMATE, cache=True)
-
-        control(binary, approximate, dependencies=[('reader-ui/src/notice.rs',
-            'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::SavedPlaceApproximate,',
-            'Some(SavedPlaceFallback::Approximate) => ReaderUiNotice::None,')])
-        control(binary, silent_exact, dependencies=[(BOUNDS,
-            'if uncertainty == 0', 'if false')])
-        control(binary, notice_lifetime, dependencies=[('reader-ui/src/notice.rs',
-            'const DISMISS_MS: u32 = 3_000;', 'const DISMISS_MS: u32 = 5_000;')])
-        control(binary, zero, dependencies=[(OWNER,
-            'model == COUNTING_MODEL || model == 0 && character == 0', 'model == COUNTING_MODEL')])
-        for case, (_, _, old, new) in REFUSALS.items():
-            def refuses(binary, base):
-                refusal(binary, base, case)
-            control(binary, refuses, dependencies=[(BOUNDS, old, new)])
-        def next_boundary(binary, base):
-            page_edge(binary, base, chapter_end=False)
-        control(binary, next_boundary, dependencies=[(BOUNDS, '|last| last < end', '|last| last <= end')])
-        control(binary, next_boundary, dependencies=[(BOUNDS, 'bounds.pictures', '0')])
-        unproved_bounds(binary)
+        with rust_preview.dependency_control_batch() as build_control:
+            check_controls(binary, build_control)

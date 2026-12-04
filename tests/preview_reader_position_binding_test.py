@@ -355,8 +355,8 @@ def rejected_book_keeps_checkpoint(binary, base):
         assert a.read_bytes() == before
 
 
-def control(binary, case, *, edits=(), dependencies=()):
-    broken = rust_preview.control(edits, optimize=False, dependencies=dependencies)
+def control(binary, case, *, edits=(), dependencies=(), build_control=rust_preview.control):
+    broken = build_control(edits, optimize=False, dependencies=dependencies)
     try:
         case(broken, binary)
     except AssertionError:
