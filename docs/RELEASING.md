@@ -211,7 +211,10 @@ A nightly test build is not a release
 
 Merge the reviewed release branch like any other change, with both parents
 kept. That release merge is the release.
-CI tags it. Once a `fresh-gates.yml` push run's gate job passes, the run's
+The public repository's automatic tag requires a push to `main` by
+`VargasDevelopment`. Before merging a release, confirm the GitHub session uses
+the authorized `VargasDevelopment` identity. Once the push run's gate passes,
+the run's
 `release-tag` job runs `python3 -B tools/release_tag.py --ci-run RUN_ID COMMIT`
 with this run's id and the commit its gate checked. If that commit is not the
 release, it says so and changes nothing. Otherwise it confirms through the API
@@ -221,8 +224,9 @@ tags: it may test a commit other than its own.
 
 The tool finds the release merge: the oldest commit on origin/main's
 first-parent history with main's version. It checks that commit's own version
-files and refuses unless a `fresh-gates.yml` push run for exactly that commit
-has a successful gate job. It then creates the annotated tag `v<version>` (its
+files and refuses unless the matching workflow (`public-ci.yml` in the public
+repo, `fresh-gates.yml` in the private repo) has a successful push gate for that
+exact commit. It then creates the annotated tag `v<version>` (its
 message names the version, the source commit, the CI run and that the tag makes
 no hardware acceptance claim) and pushes exactly that one tag to origin. It
 never moves, deletes or force-pushes a tag and never uses `--tags`. A rerun
@@ -293,7 +297,8 @@ v0.2.0 also went to `VargasDevelopment/newt-releases`
 ([below](#newt-releases-releases-before-launch)).
 A device reads `GET /repos/<repository>/releases/latest`, then that release's
 `newt.manifest` and `newt.bin`. `tools/release_publish.py` checks every rule
-below and publishes the release there; only the Lead runs it with `--publish`.
+below and publishes the release there. Only the owner or the engineering Lead
+explicitly designated by the owner runs it with `--publish`.
 
 
 ### Rules
@@ -494,9 +499,10 @@ change. Until that release is published, Check must refuse a return and keep
 the nightly. Review all authoritative formats (preferences, progress, resume,
 statistics, scalar settings, Wi-Fi, apps and sample state), not layout caches.
 
-**When.** Public CI's `nightly` job runs after the `gate` job passes on an
-owner push to `main`, and by hand (Actions, "Public CI", Run workflow on
-`main`). A push builds a nightly only when something the image is built from
+**When.** Public CI's `nightly` job runs after the `gate` job passes on a
+push to `main` by `VargasDevelopment`, or on a manual run by that account
+(Actions, "Public CI", Run workflow on `main`). A push builds a nightly only
+when something the image is built from
 changed since the last published nightly: a change only to `.github/`,
 `docs/` (but for the `docs/toolchain-*` locks, which choose the firmware
 toolchain), `installer/`, `tests/`, `rust/tests/`, `rust/host/` or a
@@ -590,18 +596,21 @@ run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
 
 ## Releases in the public repository
 
-- **Who.** The Lead prepares each release as a pull request (What's new and
-  the version bump). The owner alone merges, outside contributions included.
-  CI tags the release merge. The Lead builds from the tag, makes the bench
-  install check and publishes. Nobody else publishes a release; CI publishes
-  only nightly test builds ([Nightly test builds](#nightly-test-builds)).
+- **Who.** Prepare each release as a pull request (What's new and the version
+  bump). Only the owner or the explicitly designated engineering Lead may
+  merge it once the required reviews, gates and merge acceptance pass. CI tags
+  the release merge. Only the owner or designated Lead publishes after building
+  from that tag, passing the bench install check and meeting all publication
+  requirements. The owner performs any physical acceptance reserved for them
+  before the merge or publication it gates. CI publishes only nightly test
+  builds ([Nightly test builds](#nightly-test-builds)).
 - **Outside contributions.** A pull request from anyone, forks included, runs
   public CI ([CI.md](CI.md), "Public CI") with a read-only token and no
   secret: the same gate as the owner's own work, at the local tier (every
   positive test plus the negative controls of the tests it changes). Every
   commit but a merge must be a Conventional Commit, which the gate checks,
   and firmware changes follow the same memory policy and records. The owner
-  merges with GitHub's default subject and both parents.
+  or designated Lead merges with GitHub's default subject and both parents.
 - **Trust.** HTTPS to GitHub and the manifest's SHA-256. Releases are not
   signed or attested: a signing key would be one more credential to guard,
   and the notes, the manifest and the tag already name the exact source

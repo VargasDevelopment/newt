@@ -102,7 +102,7 @@ Some evidence CI can't give. Add it where it applies:
 
 - ImageIO path changes and releases: the [Mac ImageIO cover gate](docs/CI.md#explicit-cover-coverage-boundary) on the exact commit.
 - Device behavior: testing on a real X3 (below).
-- Releases and merges: the owner's release acceptance and merge checks
+- Releases and merges: release acceptance and planned-merge checks
   ([docs/RELEASING.md](docs/RELEASING.md)).
 
 Tests of persistence and cold-boot restore, memory limits, recoverable flash
@@ -172,8 +172,10 @@ architectural direction, even when technically correct.
 
 Please don't interpret that as a judgment of the quality of your work.
 
-The project owner retains final authority over architecture, roadmap
-priorities, merges, and releases.
+The project owner retains final authority over architecture, roadmap priorities,
+merges and releases. Only the owner or the engineering Lead explicitly designated
+by the owner may merge approved changes or publish releases that satisfy the
+repository's reviews, gates and acceptance checks.
 
 As Newt matures, the contribution process may evolve to support broader
 community participation.
