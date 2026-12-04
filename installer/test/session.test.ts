@@ -392,6 +392,26 @@ describe('failures while installing', () => {
     expect(device.events.slice(-2)).toEqual(['reset', 'close']);
   });
 
+  it('offers a fresh install after releasing the failed connection', async () => {
+    const device = await x3([CROSSPOINT, null], [[7, Valid], [6, Valid]]);
+    const h = harness(device, newtFirmware());
+    await toConsent(h);
+    device.faults = { write: (offset) => offset === slot1, tearAt: 100 };
+    const visible = new Promise<string | undefined>((resolve) => {
+      h.session.subscribe((screen) => {
+        if (screen.kind === 'error') resolve(device.events.at(-1));
+      });
+    });
+    await h.session.install();
+    expect(await visible).toBe('close');
+
+    device.faults = {};
+    h.session.restart();
+    await toConsent(h);
+    await h.session.install();
+    expect(h.session.screen).toMatchObject({ kind: 'done', restarted: true });
+  });
+
   it.each(['wrong', 'throw'] as const)('an MD5 that is %s: never selected', async (md5) => {
     const { device, found, otaBefore } = await failed({ md5 });
     expect(found?.code).toBe('check-failed');

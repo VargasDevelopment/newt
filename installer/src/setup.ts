@@ -158,12 +158,19 @@ export class Setup {
     for (const listener of this.#listeners) listener(screen);
   }
 
-  #end(why: Ending): void {
+  async #complete(screen: Extract<SetupScreen, { kind: 'ready' | 'ended' }>): Promise<void> {
+    // The next action may reopen this port or leave the page.
+    const link = this.#link;
+    this.#link = null;
+    await link?.close().catch(() => {});
+    this.#show(screen);
+  }
+
+  #end(why: Ending): Promise<void> {
     // Wi-Fi comes after the choices. A setup that ends before it sent no
     // password, so Wi-Fi didn't change; with nothing sent, there are no rows.
     if (this.choices.wifi && Object.keys(this.#results).length > 0) this.#results.wifi ??= 'not-saved';
-    this.#show({ kind: 'ended', why, results: { ...this.#results } });
-    void this.#link?.close().catch(() => {});
+    return this.#complete({ kind: 'ended', why, results: { ...this.#results } });
   }
 
   // The choices: Allow on the X3, then each one saved and read back.
@@ -190,12 +197,12 @@ export class Setup {
     this.#summary = { books: end.books, place: end.place };
     for (const id of ids) this.#results[id] ??= 'not-confirmed';
     if (this.choices.wifi) return this.#askWifi();
-    this.#finish();
+    await this.#finish();
   }
 
-  #wifiUnavailable(): void {
+  #wifiUnavailable(): Promise<void> {
     this.#results.wifi = 'not-saved';
-    this.#end('wifi-unavailable');
+    return this.#end('wifi-unavailable');
   }
 
   async #askWifi(): Promise<void> {
@@ -206,7 +213,7 @@ export class Setup {
     if (asked.kind === 'networks') return this.#show({ kind: 'networks', names: asked.names, results: { ...this.#results } });
     // No password was sent, so Wi-Fi can't have changed.
     this.#results.wifi = asked.kind === 'not-now' ? 'skipped' : 'not-saved';
-    this.#end(asked.kind === 'not-now' ? 'wifi-not-now' : asked.kind);
+    await this.#end(asked.kind === 'not-now' ? 'wifi-not-now' : asked.kind);
   }
 
   async join(name: string, password: string): Promise<void> {
@@ -221,24 +228,23 @@ export class Setup {
       if (joined.kind === 'wrong-password') return this.#show({ ...screen, failed: name });
       this.#results.wifi = joined.kind === 'lost' ? 'not-confirmed' : joined.kind;
       if (joined.kind === 'lost') return this.#end('lost');
-      this.#finish();
+      await this.#finish();
     } finally {
       this.#busy = false;
     }
   }
 
-  skipWifi(): void {
-    if (this.#screen.kind !== 'networks') return;
+  async skipWifi(): Promise<void> {
+    if (this.#screen.kind !== 'networks' || !this.#link) return;
     this.#results.wifi = 'skipped';
-    this.#end('wifi-skipped');
+    await this.#end('wifi-skipped');
   }
 
   // Ready only when everything asked for is saved; anything less ends quietly.
-  #finish(): void {
+  #finish(): Promise<void> {
     const all = Object.values(this.#results).every((result) => result === 'saved');
     if (!all) return this.#end('incomplete');
-    void this.#link?.close().catch(() => {});
-    this.#show({ kind: 'ready', ...this.#summary });
+    return this.#complete({ kind: 'ready', ...this.#summary });
   }
 }
 

@@ -18,6 +18,8 @@ export interface Actions {
   cancel(): void;
   restart(): void;
   retry(): void;
+  sendChoices(): void;
+  retrySetup(): void;
   join(name: string, password: string): void;
   skipWifi(): void;
 }
@@ -193,7 +195,7 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
       return page(
         "Couldn't confirm the last step",
         h('p', { class: 'outcome' }, `Your X3 will start either ${problem.survey.firmware.name} or ${runningName(problem.survey)}. Both are complete.`),
-        h('p', { class: 'warn' }, 'Keep the cable on for a minute. To be sure, run the install again.'),
+        h('p', {}, 'Reconnect the cable and run the install again to check what is running.'),
         again,
       );
   }
@@ -243,7 +245,7 @@ function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer)
       { class: 'steps' },
       h('li', {}, 'Connect your X3 to this computer with its cable, and wake it.'),
       h('li', {}, 'Click Install Newt, then pick your X3 from the list.'),
-      h('li', {}, 'Keep the cable on until your X3 asks to use your choices.'),
+      h('li', {}, 'Keep the cable connected until your X3 finishes saving.'),
     ),
     buttons(button('Install Newt', actions.installNewt)),
     h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
@@ -251,6 +253,7 @@ function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer)
 }
 
 const INSTALLED = 'Newt is installed. You can unplug your X3.';
+const FINISH_QUICK_START = 'Once your X3 shows Saved, follow Next through Quick start.';
 const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   'not-now': 'Setup did not start',
   'no-answer': "Your X3 didn't answer",
@@ -287,7 +290,7 @@ export function endingWords(why: Ending, results: Results): [title: string, body
   const body = [
     choicesSaved(results) ? 'Your choices are saved.' : null,
     unsaved ? "Change the ones not saved on your X3, in Settings and in Reading settings." : null,
-    unconfirmed ? 'Check the ones not confirmed in Settings on your X3.' : null,
+      unconfirmed ? 'Check the ones not confirmed on your X3, in Settings and in Reading settings.' : null,
     wifi === 'not-confirmed' ? 'Check Wi-Fi in Settings on your X3.' : wifi !== undefined && wifi !== 'saved' ? 'You can set up Wi-Fi on your X3, in Settings.' : null,
   ];
   return [title, body.filter((sentence) => sentence !== null).join(' ')];
@@ -303,13 +306,19 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions): HTM
           { class: 'lead' },
           screen.wifi
             ? 'Your X3 restarted to look for Wi-Fi. It asks “Set up Wi-Fi from your computer?” Each Allow covers one request.'
-            : 'It asks “Set up from your computer?” Allow is chosen: press the second button along the bottom. Only a press on your X3 counts.',
+            : 'When your X3 asks “Set up from your computer?”, press the second button along the bottom to Allow, or choose Not now to skip.',
         ),
         h('p', { class: 'status', 'aria-live': 'polite' }, 'Waiting for your X3…'),
         h('p', { class: 'warn' }, 'Keep the cable on and this page open.'),
+        screen.wifi ? null : h('p', {}, FINISH_QUICK_START),
       );
     case 'saving':
-      return page('Saving your choices…', h('p', { class: 'lead' }, 'Newt saves each one, then reads it back.'), resultRows(choices, screen.results), h('p', { class: 'warn' }, 'Keep the cable on and this page open.'));
+      return page(
+        'Saving your choices…',
+        h('p', { class: 'lead' }, 'Newt saves each one, then reads it back.'),
+        resultRows(choices, screen.results),
+        h('p', { class: 'warn' }, 'Keep the cable on and this page open.'),
+      );
     case 'networks': {
       const list = h('div', { class: 'networks', role: 'radiogroup' });
       // Nothing is picked for the reader: only after a wrong password is their own pick kept.
@@ -347,17 +356,21 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions): HTM
     case 'ended': {
       const anySent = Object.keys(screen.results).length > 0;
       const [title, body] = endingWords(screen.why, screen.results);
+      const interrupted = screen.why === 'lost' || screen.why === 'no-answer' || screen.why === 'not-now';
+      const retry = interrupted || screen.why === 'incomplete' ||
+        sent(choices).some((id) => screen.results[id] === 'not-saved' || screen.results[id] === 'not-confirmed');
       return page(
         title,
-        h('p', { class: 'lead' }, INSTALLED),
+        h('p', { class: 'lead' }, screen.why === 'lost' || screen.why === 'no-answer' ? 'You can unplug your X3.' : INSTALLED),
         h('p', {}, body),
         anySent ? resultRows(choices, screen.results) : null,
-        h('p', { class: 'quiet' }, 'Copy EPUB books anywhere on the card.'),
+        retry ? h('p', {}, 'To send your choices again, make sure your X3 is connected and pick it in the list.') : null,
+        retry ? buttons(button('Try setup again', actions.retrySetup)) : null,
       );
     }
     case 'ready':
       // The page moves on to readnewt.com/choose's Ready step at once.
-      return page('Your Newt is ready', h('p', { class: 'lead' }, INSTALLED));
+      return page('Your Newt is ready', h('p', { class: 'lead' }, INSTALLED), h('p', {}, FINISH_QUICK_START));
   }
 }
 
@@ -375,7 +388,7 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
           { class: 'steps' },
           h('li', {}, 'Connect your X3 to this computer with its cable, and wake it.'),
           h('li', {}, 'Click Install Newt, then pick your X3 from the list.'),
-          h('li', {}, "Keep the cable on until Newt's Home appears."),
+          h('li', {}, 'Keep the cable connected until this page says Done.'),
         ),
         buttons(button('Install Newt', actions.installNewt), button('Install another firmware', actions.chooseOther, 'secondary')),
         h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
@@ -385,6 +398,7 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
       return page(
         "This browser can't install Newt",
         h('p', { class: 'lead' }, 'Open this page in Chrome or Edge on a computer. Safari and phone browsers cannot connect to the X3.'),
+        concierge ? h('p', {}, 'Copy this page’s address to keep your choices when you switch browsers.') : null,
         cardPath(true),
       );
     case 'choose': {
@@ -448,7 +462,9 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
     case 'starting':
       return page(
         ['Starting ', screen.survey.firmware.name, '…'],
-        h('p', { class: 'lead' }, 'Your X3 is restarting. Keep the cable on until its home screen appears.'),
+        h('p', { class: 'lead' }, concierge && screen.survey.firmware.identity.kind === 'newt'
+          ? 'Your X3 is restarting. Keep the cable connected and leave Quick start open while we reconnect.'
+          : 'Your X3 is restarting. Keep the cable connected until this page says Done.'),
         h('p', { class: 'status', 'aria-live': 'polite' }, `Finishing in ${screen.secondsLeft} s`),
       );
     case 'done': {
@@ -457,7 +473,8 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
       const kept = plan.images[plan.running];
       return page(
         'Done',
-        h('p', { class: 'lead' }, screen.restarted ? `${firmware.name} is installed. Unplug your X3 once its home screen is up.` : `${firmware.name} is installed. Restart your X3 to start it.`),
+        h('p', { class: 'lead' }, screen.restarted ? `${firmware.name} is installed. You can unplug your X3.` : `${firmware.name} is installed. Restart your X3 to start it.`),
+        isNewt ? h('p', {}, 'If Quick start appears on your X3, follow the steps on its screen.') : null,
         isNewt ? h('p', {}, 'Copy EPUB books anywhere on the card.') : null,
         h('p', {}, `${runningName(screen.survey)} stays on your X3 as the spare.`),
         // Newt's Settings names the kept firmware the same way (N4).
@@ -468,6 +485,13 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
       );
     }
     case 'already':
+      if (concierge)
+        return page(
+          ['', screen.survey.firmware.name, ' is already installed'],
+          h('p', { class: 'lead' }, 'You can send your choices now.'),
+          h('p', {}, 'If your X3 is at Home, open Settings → Quick start. Then send your choices and press Allow on your X3.'),
+          buttons(button('Send choices', actions.sendChoices), button('Start over', actions.restart, 'secondary')),
+        );
       return page(['', screen.survey.firmware.name, ' is already installed'], h('p', { class: 'lead' }, 'Your X3 runs it now, so there is nothing to do.'), buttons(button('Start over', actions.restart, 'secondary')));
     case 'error':
       return problemPage(screen.problem, actions);

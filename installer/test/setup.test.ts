@@ -63,6 +63,28 @@ describe('setup after the install', () => {
     expect(setup.screen).toEqual({ kind: 'ended', why: 'not-now', results: {} });
   });
 
+  it.each(['allow', 'not-now'] as const)('allows navigation or retry only after USB closes (%s)', async (answer) => {
+    const link = mockLink({ answer });
+    let release!: () => void;
+    const closed = new Promise<void>((resolve) => { release = resolve; });
+    let closing!: () => void;
+    const closeStarted = new Promise<void>((resolve) => { closing = resolve; });
+    const setup = new Setup(async () => ({
+      ...link,
+      close: () => {
+        closing();
+        return closed;
+      },
+    }), readChoices(NO_WIFI));
+
+    const started = setup.start();
+    await closeStarted;
+    expect(setup.screen.kind).toBe(answer === 'allow' ? 'saving' : 'allow');
+    release();
+    await started;
+    expect(setup.screen.kind).toBe(answer === 'allow' ? 'ready' : 'ended');
+  });
+
   it('a pulled cable: what was saved stays Saved, the rest is Not confirmed, never Not saved', async () => {
     const { setup } = await run(NO_WIFI, { loseAfter: 1 });
     expect(setup.screen).toEqual({
@@ -106,7 +128,7 @@ describe('setup after the install', () => {
 
   it('skipping Wi-Fi keeps the rest saved and ends without Ready', async () => {
     const { setup } = await run(HASH, {});
-    setup.skipWifi();
+    await setup.skipWifi();
     expect(setup.screen).toMatchObject({ kind: 'ended', why: 'wifi-skipped', results: { orientation: 'saved', wifi: 'skipped' } });
   });
 
