@@ -5,8 +5,8 @@ use newt_phased_reader::{CachePresence, PhasedReader, phase_storage::ReadScope};
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
     PhysicalOwner<'_, '_, '_, B, L, C>
 {
-    /// This restores pixels only; it neither certifies the source nor clears
-    /// an owner failure, resumes tracking, or publishes a display refresh.
+    /// Restore logical pixels in the native buffer used for staging.
+    /// Source verification, owner failures, tracking and refresh are separate.
     pub fn restore_retained_native(
         &mut self, reader: &PhasedReader<'_, '_>, owner: &ExternalOwner,
         ui: &ReaderUiState, settings: ViewSettings, info: &DeviceInfo<'_>,
@@ -14,7 +14,7 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
     ) -> Result<(), Status> {
         let status = self.panel.with_frame(|frame| reader.restore_retained_frame(frame))?;
         if status != Status::Ok { return Err(status); }
-        self.compose_native(reader, owner, ui, settings, info, progress,
+        self.compose_logical(reader, owner, ui, settings, info, progress,
             PhysicalPaint { ready: true }, book)
     }
 }

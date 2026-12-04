@@ -218,9 +218,11 @@ impl Runtime {
         let bare = BareReaderUi { runtime: self, previous, previous_result };
         if bare.runtime.operate_image(home, ui, logical, events, None, None, true, None, None).is_err()
             || bare.runtime.status() != Status::Ok { return false; }
-        let Ok(native) = home.bus.board.frame() else { return false; };
-        if native.len() != logical.len() { return false; }
-        for (out, byte) in logical.iter_mut().zip(native) { *out = !*byte; }
+        let Ok(staged) = home.bus.board.frame() else { return false; };
+        if staged.len() != logical.len() { return false; }
+        for (out, byte) in logical.iter_mut().zip(staged) {
+            *out = *byte;
+        }
         true
     }
 }

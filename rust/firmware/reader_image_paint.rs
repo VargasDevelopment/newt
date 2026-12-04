@@ -32,9 +32,12 @@ impl Runtime {
                     .map(|exit| self.observe_operation(&exit))
             };
             match operated {
-                // compose_native wrote the logical image in SDK polarity.
-                // Return it before rotating into that same SDK frame.
-                Ok(()) => for (out, byte) in logical.iter_mut().zip(home.bus.board.frame()?) { *out = !*byte; },
+                // Copy out the logical pixels before encoding into the same SDK buffer.
+                Ok(()) => {
+                    for (out, byte) in logical.iter_mut().zip(home.bus.board.frame()?) {
+                        *out = *byte;
+                    }
+                }
                 Err(error) => {
                     self.open_failed(error);
                     self.publish_notice_image(ui);

@@ -123,7 +123,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         } else {
             None
         };
-        resources.owner().compose_native(
+        resources.owner().compose_logical(
             reader,
             owner,
             ui,
