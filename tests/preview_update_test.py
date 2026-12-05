@@ -388,9 +388,12 @@ def main():
     if not negative_controls(__file__):
         print(f'PASS: {len(flows)} update, Wi-Fi, switch and test-build flows run the firmware (controls not in this tier)')
         return
+    built = {}
     for case, name, old, new in CASES:
-        control = rust_preview.control([(name, old, new)],
-                                       optimize=case not in (official_return, official_return_refusals))
+        key = (name, old, new)
+        control = built.get(key)
+        if control is None:
+            control = built[key] = rust_preview.control([key], optimize=False)
         assert case(control) is not None, f'{case.__name__}: passes with {name} changed'
     print(f'PASS: {len(flows)} update, Wi-Fi, switch and test-build flows run the firmware; each of {len(CASES)} controls fails')
 
