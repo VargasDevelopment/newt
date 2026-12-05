@@ -107,6 +107,62 @@ fn repeating_heading_does_not_advance_positions_or_duplicate_body_rows() {
 }
 
 #[test]
+fn grids_try_the_font_size_floor_before_falling_back() {
+    struct Scaled;
+    impl Font for Scaled {
+        fn covers(&mut self, _: u32) -> bool {
+            true
+        }
+        fn advance(&mut self, _: u32, size: u16, _: u8) -> i16 {
+            size as i16
+        }
+        fn line_height(&mut self, size: u16) -> i16 {
+            size as i16
+        }
+        fn ascent(&mut self, size: u16) -> i16 {
+            size as i16
+        }
+    }
+
+    for size in [22, 27] {
+        // Four floor-size glyphs plus six pixels of padding per cell.
+        for (width, fits) in [(104, true), (103, false)] {
+            let mut capture = Capture::default();
+            let mut backend = SplitBackend { font: &mut Scaled, sink: &mut capture };
+            with_backend(&mut backend, 2048, |e| {
+                e.params.table_grids = true;
+                e.params.base_size = size;
+                e.params.width = width;
+                e.params.height = 144;
+                start(e, b"body");
+                start(e, b"table");
+                start(e, b"tr");
+                for label in b"ABCD" {
+                    cell(e, b"th", StartAttrs::default(), &[*label]);
+                }
+                e.end(b"tr");
+                e.end(b"table");
+                assert!(e.finish());
+                assert_eq!(e.chars, 4);
+            });
+            assert_eq!(capture.pages.len(), 1);
+            let runs = &capture.pages[0].2;
+            assert_eq!(
+                runs.iter().map(|r| r.0[0]).collect::<Vec<_>>(),
+                b"ABCD"
+            );
+            if fits {
+                assert!(runs.iter().all(|r| r.2 == runs[0].2 && r.3 == 20));
+                assert!(runs.windows(2).all(|pair| pair[0].1 < pair[1].1));
+            } else {
+                assert!(runs.iter().all(|r| r.3 == size));
+                assert!(runs.windows(2).all(|pair| pair[0].2 < pair[1].2));
+            }
+        }
+    }
+}
+
+#[test]
 fn fallback_replays_the_complete_table_when_a_row_is_tall_or_a_span_is_unsupported() {
     for rowspan in [None, Some(b"2".as_slice())] {
         let mut legacy = Capture::default();

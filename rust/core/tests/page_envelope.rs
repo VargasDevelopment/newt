@@ -51,8 +51,8 @@ fn older_envelope_versions_are_rejected() {
         old[60..].copy_from_slice(&checksum.to_le_bytes());
         old
     };
-    // Pages (.fibp) and unnamed manifests reject v1..=v6 and future versions.
-    for other in [1u32, 2, 3, 4, 5, 6, VERSION + 1] {
+    // Pages (.fibp) and unnamed manifests reject all prior versions and future versions.
+    for other in (1..VERSION).chain([VERSION + 1]) {
         let old = stamped(other);
         let mut out = 765;
         assert!(!inspect(&old, 69, &[0; 32], &mut out), "accepted v{other}");

@@ -528,13 +528,14 @@ impl EngineState<'_> {
         };
         self.probing_row = true;
         let mut sized = self.size_grid(backend, &mut grid, events, available);
-        // Try the reader's text size first. The dense table sizes preserve a
-        // 20 px floor and keep numerical cells on a single line.
+        // Round each reduction up to the 20 px floor so a table that fits
+        // at the floor still gets a chance when the ratio falls below it.
         for size in [
             base_size.saturating_mul(4) / 5,
             base_size.saturating_mul(2) / 3,
         ] {
-            if sized.is_ok() || self.failed || size < 20 || size >= grid.font_size {
+            let size = size.max(20);
+            if sized.is_ok() || self.failed || size >= grid.font_size {
                 break;
             }
             grid.font_size = size;
