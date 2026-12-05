@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4124592,
+      "flash_bytes": 4124640,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "5e7b191c457b953b3b677832727ce84e9350af70",
+      "source_revision": "6053e545241715111650318804bd9849136928b8",
       "before": 4107952,
-      "after": 4124592,
-      "reason": "Clean regional dev USB build for #43 adds bounded EPUB grid layout, colspan, scoped table CSS and cached rule painting. Flash measures 4,100,800 B on b692d242 and 4,124,592 B with the change (+23,792 B). Static RAM 124,096 B, RTC 300 B, lent Wi-Fi 22,528 B and selected stack frames 0/16/32/48/528 B are unchanged. Table layout borrows an 8,192 B SAX journal within the existing shared bank. Virtual X3 landscape measured 5,384 B of reader stack free and 63,848 B of internal heap free, against 5,448 B and 63,848 B on the pre-table image.",
-      "reviewer": "Owner resource approval, 2026-12-05, conditional on no more than 24 KiB additional flash and preserving memory floors and stack margins."
+      "after": 4124640,
+      "reason": "Clean regional dev USB builds measure 4,100,800 B on b692d242 and 4,124,640 B with #43 bounded EPUB grids (+23,840 B). This adds colspan, scoped table CSS and cached rules. Static RAM 124,096 B, RTC 300 B, lent Wi-Fi 22,528 B and selected stack frames 0/16/32/48/528 B are unchanged. The table journal borrows 8,192 B from the existing layout bank; the sample reserves its mandatory page first.",
+      "reviewer": "GPT-6 Astra independent review and clean focused follow-up. Owner resource approval on 2026-12-05 permits up to 24 KiB additional flash with the existing memory floors and stack margins."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
