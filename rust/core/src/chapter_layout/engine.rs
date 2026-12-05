@@ -1936,7 +1936,7 @@ impl<'a> EngineState<'a> {
         }
         let split_rest = if let Some(start) = next_start {
             let (end, flags) = (r.end, r.flags);
-            let prev_end = segs[n - 1].end;
+            let prev_end = segs[n - 1].end();
             r = self.line_metrics(backend, r.start, prev_end, flags & !2);
             left = max - r.width;
             gaps = justification_gaps(r, justify_hangul);
@@ -2060,16 +2060,16 @@ impl<'a> EngineState<'a> {
             if self.par_case {
                 x += i32::from(sg.shy_margin);
             }
-            if (!self.par_case || !is_only_shy(&self.storage.text[sg.start..sg.end]))
-                && sg.start == usize::from(span.start)
+            if (!self.par_case || !is_only_shy(&self.storage.text[sg.start()..sg.end()]))
+                && sg.start() == usize::from(span.start)
             {
                 x += if !self.par_case {
                     self.margin(span)
                 } else {
-                    self.margin_at_byte(sg.span, sg.start)
+                    self.margin_at_byte(sg.span, sg.start())
                 };
             }
-            let hy = sg.end == r.end && r.flags & 2 != 0 && !self.rtl;
+            let hy = sg.end() == r.end && r.flags & 2 != 0 && !self.rtl;
             if !self.emit_segment(backend, sg, span, base_sz, hy, baseline, &mut x, &mut active_link) {
                 // Unpublished runs, links and bytes are discarded together.
                 // The caller retries this whole line at the top of the next page.
@@ -2148,9 +2148,10 @@ impl<'a> EngineState<'a> {
         let small_cap = sg.flags & SEG_SMALL_CAP != 0;
         let sz = if small_cap { case::small_cap_px(base_sz) } else { base_sz };
         let style = (span.flags | sg.extra) & STYLE_MASK;
-        let (mut width, mut prev, mut i) = (0, 0, sg.start);
-        while i < sg.end {
-            let (cp, _) = self.shaped_case(backend, sg.end, &mut i, sg.span, small_cap);
+        let (start, end, span_index) = (sg.start(), sg.end(), sg.span);
+        let (mut width, mut prev, mut i) = (0, 0, start);
+        while i < end {
+            let (cp, _) = self.shaped_case(backend, end, &mut i, span_index, small_cap);
             if cp == 0x00ad && self.par_case {
                 continue;
             }
@@ -2161,14 +2162,14 @@ impl<'a> EngineState<'a> {
             };
             prev = cp
         }
-        let n = sg.end - sg.start;
+        let n = end - start;
         let need = n + n / 2 + usize::from(hy) + 4;
         let Some(at) = reserve_page_bytes(self.storage.page, &mut self.pool_len, need) else {
             return false;
         };
-        let (mut len, mut i) = (0, sg.start);
-        while i < sg.end {
-            let (mut cp, _) = self.shaped_case(backend, sg.end, &mut i, sg.span, small_cap);
+        let (mut len, mut i) = (0, start);
+        while i < end {
+            let (mut cp, _) = self.shaped_case(backend, end, &mut i, span_index, small_cap);
             if cp == 0xad {
                 continue;
             }
