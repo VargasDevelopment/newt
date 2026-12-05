@@ -118,7 +118,7 @@ fn with_text_capacity(backend: &mut dyn Backend, page_cap: usize, text_cap: usiz
     let mut images = [Image::default(); 2];
     let mut links = [Link::default(); 4];
     let mut page = vec![0; page_cap];
-    let mut style = [0; 128];
+    let mut style = [0; newt_core::chapter_layout::engine::TABLE_SCRATCH_BYTES];
     let mut pl = [ParLink::default(); 4];
     let mut rules = vec![CssRule::default(); 512];
     let mut builder = CssStylesheetBuilder::default();
@@ -890,3 +890,6 @@ fn plain_justified_multi_span_hyphen_and_margin_match_right_edge() {
     assert_eq!(second_line.len(), 1);
     assert_eq!((second_line[0].0.as_slice(), second_line[0].1, second_line[0].3, second_line[0].4), (b"efgh".as_slice(), 0, 15, BOLD));
 }
+
+#[path = "chapter_layout/tables.rs"]
+mod tables;

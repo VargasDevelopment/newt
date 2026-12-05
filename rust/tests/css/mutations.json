@@ -50,24 +50,24 @@
   {
     "name": "eight-class-cap",
     "file": "src/lib.rs",
-    "needle": ".take(8)",
-    "replacement": ".take(7)",
+    "needle": ".take(hashes.len())",
+    "replacement": ".take(hashes.len() - 1)",
     "witness": "eight-classes",
     "discriminator": "Eighth class sets weight 1 in C; mutant leaves -1."
   },
   {
     "name": "specificity",
     "file": "src/lib.rs",
-    "needle": "for pass in 0..3 {",
-    "replacement": "for pass in (0..3).rev() {",
+    "needle": "for pass in 0..if scope.is_some() { 5 } else { 3 } {",
+    "replacement": "for pass in (0..if scope.is_some() { 5 } else { 3 }).rev() {",
     "witness": "specificity",
     "discriminator": "C final size 200; reversed passes final size 400."
   },
   {
     "name": "star-match",
     "file": "src/lib.rs",
-    "needle": "                r.elem_hash != 0\n",
-    "replacement": "                true\n",
+    "needle": "pass == 0 && (rule.elem_hash != 0 || scope.is_some())",
+    "replacement": "pass == 0",
     "witness": "star-rejected",
     "discriminator": "C rejects stored wildcard; mutant sets display_none=1."
   },

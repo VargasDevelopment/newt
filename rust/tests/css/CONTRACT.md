@@ -108,3 +108,31 @@ No raw Rust memory is written to or read from a catalog in this stage.
 
 Integration: the implementation is now newt-core::css. Probe bodies are in
 the target-probe crate, and host transport/core tests use the same engine.
+
+## Newt table extensions
+
+The table cascade supports the following on XHTML table elements.
+
+- `width` in integer pixels or percent, and `auto`. Widths are preferences
+  limited by the page and the minimum readable content width.
+- Cell `text-align` and `vertical-align: top | middle | bottom`.
+- Visible `border` and individual side shorthands as one-pixel rules.
+  `none`, `hidden` and zero suppress a rule. Adjacent sides share a rule.
+- The `display: table*` roles on matching HTML elements. A conflicting
+  display falls back to linear reading. CSS-generated table structure and
+  at-rules are outside this subset.
+- `th[scope="row"]`, `table[.class] td` (also `th`, `tr` and
+  `caption`), and `#section table.class` with optional `td` or
+  `tr.class` descendants. These selectors apply only in table layout.
+
+A caption stays before or after its rows according to its source position.
+The first header row repeats when it and at least one body row fit together
+on a new page. Repetition does not consume a reading position. The fixed
+limits are eight logical columns, 64 rows, 8,192 journal bytes and 512
+journal bytes per cell, and 16 styled segments per cell line. A grid that exceeds these limits, cannot fit, or
+contains unsupported structure (such as rowspan, nested tables or links)
+uses source-order layout. Colspans fit within the same eight columns.
+
+The extension cases are in `rust/core/tests/css.rs` and
+`rust/core/tests/chapter_layout/tables.rs`. The SDK parity suite still checks
+the original fields and selectors.

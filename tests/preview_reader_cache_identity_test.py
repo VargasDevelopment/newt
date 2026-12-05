@@ -57,16 +57,12 @@ FINISH = re.compile(r'^PC finish: at=\d+ status=(\d+) interrupted=(\d+)$')
 ROWS = {'Reader action: ': ('turn', ACTION), 'PC start: ': ('build', START), 'PC finish: ': ('sealed', FINISH)}
 CHARACTER = re.compile(r'\bactual_character=(\d+)')
 
-# This build's names for chapters 1 and 2, and the names v0.8.0 (cache
-# revision 5) gave the same files: pinned from a v0.8.0 build of this world.
-# The renamed files keep this build's bytes, so a firmware that still looked
-# them up would accept them and skip the rebuild this test expects.
-V080_NAMES = {
-    '748dfbf4b51c4f2d5ed19b06b4d90fdd2cb673719dde8fd45e90421c5d3e1380':
-        '234dd21bc87c6a76db0ce88283284c41562343e90b7fa87271dc24ec65280f5d',
-    'c4995fad2f9bc91dca13b246b7dc464efe678e5853f081564c8d141bc1662ac3':
-        '8f245c8b851af27665821c9e411dc4c8f350448cf3fc0f827913b83c8b7d3ead',
-}
+# Revision 5 filenames pinned from a v0.8.0 build of this world. The rename
+# exercises the retired namespace. The v0.8.1 card below has legacy envelopes.
+V080_NAMES = (
+    '234dd21bc87c6a76db0ce88283284c41562343e90b7fa87271dc24ec65280f5d',
+    '8f245c8b851af27665821c9e411dc4c8f350448cf3fc0f827913b83c8b7d3ead',
+)
 
 # From a reading page: the menu, then Reading settings. Rows: Orientation,
 # Text size, Font, Slim bar, Refresh, Save, Cancel.
@@ -222,16 +218,18 @@ class Card:
         return {path.stem.split('-')[1]: path.read_bytes() for path in self.pages.glob('*.fibp')}
 
     def rename_to_v080(self):
-        for path in list(self.pages.glob('*.fibp')):
-            book, name = path.stem.split('-')
-            path.rename(self.pages / f'{book}-{V080_NAMES[name]}.fibp')
+        for path, old_name in zip(sorted(self.pages.glob('*.fibp')), V080_NAMES, strict=True):
+            book, _ = path.stem.split('-')
+            path.rename(self.pages / f'{book}-{old_name}.fibp')
 
 
 def journey(binary, directory):
     card = Card(binary, directory)
     page, saved, _ = card.launch('seed', (CONFIRM, CONFIRM, RIGHT, RIGHT, WAIT_MINUTE))
     assert saved > 0, 'the seed never left the first page'
-    assert set(card.files()) == set(V080_NAMES), f'Pages names changed: {sorted(card.files())}'
+    current_names = set(card.files())
+    assert len(current_names) == len(V080_NAMES), f'unexpected seed Pages: {sorted(current_names)}'
+    assert current_names.isdisjoint(V080_NAMES), 'the new build reused a v0.8.0 Pages name'
     home, _, _ = card.launch('home', (BACK,))
 
     card.rename_to_v080()
@@ -242,7 +240,7 @@ def journey(binary, directory):
     assert (shown, character) == (page, saved), f'Read landed on character {character}, not {saved}'
     rebuilt = card.files()
     assert {name: rebuilt.get(name) for name in upgraded} == upgraded, 'v0.8.0 Pages files changed'
-    assert set(rebuilt) == set(upgraded) | set(V080_NAMES), f'unexpected Pages files: {sorted(rebuilt)}'
+    assert set(rebuilt) == set(upgraded) | current_names, f'unexpected Pages files: {sorted(rebuilt)}'
 
     # Reading a saved place does not replace Home's wake destination.
     # Sleep in the reader to prepare the next launch's cached wake.

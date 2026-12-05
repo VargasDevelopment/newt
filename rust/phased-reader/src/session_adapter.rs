@@ -12,11 +12,11 @@ use newt_core::{
 // upgraded cards kept unreadable v3 files under the current names. Bumping
 // this revision changes the filenames and leaves the old files behind.
 // Revision 6 took the slim bar and refresh cadence out of the name (#190).
-const CACHE_ENGINE_REVISION: u32 = 6;
+const CACHE_ENGINE_REVISION: u32 = 8;
 // Change these two together: a new envelope version under the old revision
 // would reuse the old filenames.
 const _: () = assert!(
-    newt_core::page_envelope::VERSION == 6 && CACHE_ENGINE_REVISION == 6,
+    newt_core::page_envelope::VERSION == 8 && CACHE_ENGINE_REVISION == 8,
     "a Pages envelope version change needs a CACHE_ENGINE_REVISION bump"
 );
 

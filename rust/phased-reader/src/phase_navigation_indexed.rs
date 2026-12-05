@@ -12,8 +12,7 @@ impl Phase<'_> {
         // Neither the TOC nor its mapping survives this callback. The retained
         // projection owns its labels and section identities.
         *self.held = false;
-        let (shared, _) = top::<Home>(self.shared)?;
-        let mut shared = Parts(shared);
+        let mut shared = Parts(metadata_shared(self.shared)?);
         let directory = shared.fixed::<512>()?;
         let path = shared.fixed::<512>()?;
         let scan = shared.fixed::<4099>()?;

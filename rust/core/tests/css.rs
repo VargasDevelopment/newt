@@ -26,6 +26,7 @@ fn independent_every_field_and_stale_root_flag() {
             underline: 1,
             vert_align: 2,
             text_case: 0,
+            ..CssDecl::default()
         }
     );
     let mut over = got;
@@ -46,6 +47,7 @@ fn independent_every_field_and_stale_root_flag() {
             underline: 0,
             vert_align: 0,
             text_case: 0,
+            ..inline(b"display:block")
         }
     );
 }
@@ -87,7 +89,7 @@ fn selectors_cascade_and_eighth_class_boundary() {
     assert!(b.begin(&mut slots));
     b.add_text(b"*{display:none} @media x{p{font-size:4em}} p.a{font-size:2em}.a{font-size:3em} body>p{font-size:1em} p:hover{display:none} .ninth{font-style:italic} .eighth{font-weight:bold} p{font-size:1.5em}");
     let s = b.finish();
-    let d = cascade_for(&s, Some(b"p"), Some(b"a b c d e f g eighth ninth"), None);
+    let d = cascade_for(&s, Some(b"p"), Some(b"a b c d e f g eighth ninth"), None, None);
     assert_eq!(
         d,
         CssDecl {
@@ -101,6 +103,7 @@ fn selectors_cascade_and_eighth_class_boundary() {
         Some(b"p"),
         Some(b"a"),
         Some(&inline(b"font-size:50%;text-align:center")),
+        None,
     );
     assert_eq!(
         d,
@@ -110,7 +113,7 @@ fn selectors_cascade_and_eighth_class_boundary() {
             ..CssDecl::default()
         }
     );
-    assert_eq!(cascade_for(&s, None, None, None), CssDecl::default());
+    assert_eq!(cascade_for(&s, None, None, None, None), CssDecl::default());
 }
 #[test]
 fn cap_inert_hash_and_rebegin() {
@@ -190,8 +193,8 @@ fn sheet_status_precedence_and_no_partial_commit() {
 
 #[test]
 fn small_caps_and_text_transform_parse_and_cascade_independently() {
-    assert_eq!(core::mem::size_of::<CssDecl>(), 18);
-    assert_eq!(core::mem::size_of::<CssRule>(), 28);
+    assert_eq!(core::mem::size_of::<CssDecl>(), 22);
+    assert_eq!(core::mem::size_of::<CssRule>(), 32);
 
     // font-variant tokens and font-variant-caps single values.
     for decl in [
@@ -255,13 +258,13 @@ fn small_caps_and_text_transform_parse_and_cascade_independently() {
           span.norm{font-variant-caps:normal}",
     );
     let sheet = b.finish();
-    let d1 = cascade_for(&sheet, Some(b"span"), Some(b"up"), None);
+    let d1 = cascade_for(&sheet, Some(b"span"), Some(b"up"), None, None);
     assert_eq!(d1.text_case & SMALL_CAPS_MASK, SMALL_CAPS_ON);
     assert_eq!(
         (d1.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
         TEXT_TRANSFORM_UPPERCASE
     );
-    let d2 = cascade_for(&sheet, Some(b"span"), Some(b"up norm"), None);
+    let d2 = cascade_for(&sheet, Some(b"span"), Some(b"up norm"), None, None);
     assert_eq!(d2.text_case & SMALL_CAPS_MASK, SMALL_CAPS_NORMAL);
     assert_eq!(
         (d2.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
@@ -272,6 +275,7 @@ fn small_caps_and_text_transform_parse_and_cascade_independently() {
         Some(b"span"),
         Some(b"up"),
         Some(&inline(b"text-transform:none")),
+        None,
     );
     assert_eq!(d3.text_case & SMALL_CAPS_MASK, SMALL_CAPS_ON);
     assert_eq!(
@@ -291,10 +295,38 @@ fn small_caps_and_text_transform_parse_and_cascade_independently() {
     let mut b2 = CssStylesheetBuilder::default();
     assert!(b2.begin(&mut slots2));
     b2.add_text(b".mc{FONT-VARIANT-CAPS: All-Petite-Caps; TEXT-TRANSFORM: Capitalize}");
-    let d_mc = cascade_for(&b2.finish(), Some(b"p"), Some(b"mc"), None);
+    let d_mc = cascade_for(&b2.finish(), Some(b"p"), Some(b"mc"), None, None);
     assert_eq!(d_mc.text_case & SMALL_CAPS_MASK, SMALL_CAPS_ON);
     assert_eq!(
         (d_mc.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
         TEXT_TRANSFORM_CAPITALIZE
     );
+}
+
+#[test]
+fn table_selectors_keep_scope_and_cascade_each_border_side() {
+    let mut slots = [CssRule::default(); MAX_RULES];
+    let mut builder = CssStylesheetBuilder::default();
+    assert!(builder.begin(&mut slots));
+    builder.add_text(b"
+        td { border: 1px solid; border-left: none; text-align: right; width: 25%; }
+        th[scope='row'] { border-bottom: solid; text-align: initial; vertical-align: middle; }
+        #appendix table.lenses td { border: none; text-align: left; }
+    ");
+    let sheet = builder.finish();
+    let scope = TableScope { ancestor: hash(b"appendix"), table_classes: Some(b"wide lenses"), row_header: false };
+    let lenses = cascade_for(&sheet, Some(b"td"), None, None, Some(scope));
+    assert_eq!(lenses.align, TextAlign::Left);
+    assert_eq!(lenses.table_border(), 0);
+    assert_eq!(lenses.table_width_px(480), 120);
+    let elsewhere = cascade_for(&sheet, Some(b"td"), None, None, Some(TableScope { ancestor: hash(b"other"), ..scope }));
+    assert_eq!(elsewhere.align, TextAlign::Right);
+    assert_eq!(elsewhere.table_border(), BORDER_TOP | BORDER_RIGHT | BORDER_BOTTOM);
+    let row = cascade_for(&sheet, Some(b"th"), None, None, Some(TableScope { row_header: true, ..scope }));
+    assert_eq!(row.align, TextAlign::Left);
+    assert_eq!(row.table_vertical(), 2);
+    assert!(inline(b"display:table-cell").accepts_table_role(TableRole::Cell));
+    assert!(!inline(b"display:block").accepts_table_role(TableRole::Cell));
+    assert_eq!(row.table_border(), BORDER_BOTTOM);
+    assert_eq!(cascade_for(&sheet, Some(b"th"), None, None, None), CssDecl::default());
 }

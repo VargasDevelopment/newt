@@ -24,6 +24,7 @@ pub struct OperationHandler<'e, 'a, 'b> {
 }
 impl Handler for OperationHandler<'_, '_, '_> {
     fn start_element(&mut self, n: &[u8], atts: &mut dyn Attributes) {
+        let cell = matches!(local(n), b"td" | b"th");
         self.engine.start_tag(self.backend, n, StartAttrs {
             class: atts.local(b"class"),
             inline: atts.local(b"style"),
@@ -32,6 +33,9 @@ impl Handler for OperationHandler<'_, '_, '_> {
             src: atts.local(b"src"),
             // Only <img> carries alt; skip the scan on every other tag.
             alt: if local(n) == b"img" { atts.local(b"alt") } else { None },
+            scope: if cell { atts.local(b"scope") } else { None },
+            colspan: if cell { atts.local(b"colspan") } else { None },
+            rowspan: if cell { atts.local(b"rowspan") } else { None },
         })
     }
     fn end_element(&mut self, n: &[u8]) { self.engine.end(self.backend, n) }

@@ -4,6 +4,9 @@ use super::{arabic, case, style, text::*, types::*};
 mod links;
 mod initialization;
 mod segments;
+mod table_events;
+mod tables;
+pub use table_events::BYTES as TABLE_SCRATCH_BYTES;
 use segments::{
     LineSegments, MAX_SEGMENTS, SEG_COMPRESS, SEG_GAP, SEG_SCRIPT, SEG_SMALL_CAP, SEG_SPACE,
     Segment,
@@ -21,6 +24,9 @@ pub struct StartAttrs<'x> {
     pub href: Option<&'x [u8]>,
     pub src: Option<&'x [u8]>,
     pub alt: Option<&'x [u8]>,
+    pub scope: Option<&'x [u8]>,
+    pub colspan: Option<&'x [u8]>,
+    pub rowspan: Option<&'x [u8]>,
 }
 /// Existing callers retain their backend; all layout policy lives in EngineState.
 pub struct Engine<'a> {
@@ -103,6 +109,10 @@ pub struct EngineState<'a> {
     /// Exact resolved pixel advance of unplaced inline margins carried across
     /// a continuing text-buffer cut (avoids re-aggregating fractional percents).
     carried_margin_px: i16,
+    table_bytes: usize,
+    linear_tables: u16,
+    probing_row: bool,
+    table_caption: bool,
 }
 impl<'a> EngineState<'a> {
     fn size(&self, pct: u16) -> u16 {
@@ -310,6 +320,10 @@ impl<'a> EngineState<'a> {
             self.pending_margin = 0;
         }
         if text_full || span_flush {
+            if self.probing_row {
+                self.failed = true;
+                return 0;
+            }
             if span_flush || (text_full && self.state().flags & !STYLE_MASK != 0) {
                 self.par_case = true;
             }
@@ -418,14 +432,77 @@ impl<'a> EngineState<'a> {
         href: Option<&[u8]>,
         src: Option<&[u8]>,
     ) {
-        self.start_tag(backend, name, StartAttrs { class, inline, id, href, src, alt: None })
+        self.start_tag(backend, name, StartAttrs { class, inline, id, href, src, ..StartAttrs::default() })
     }
     pub fn start_tag(&mut self, backend: &mut dyn Backend, name: &[u8], attrs: StartAttrs<'_>) {
-        let StartAttrs { class, inline, id, href, src, alt } = attrs;
+        let n = local(name);
+        let capture = self.table_bytes != 0 || (n == b"table" && self.params.table_grids
+            && self.in_body && self.suppress == 0 && !self.state().hidden
+            && self.style_len == 0 && self.linear_tables == 0 && !self.failed && !self.stopped);
+        if capture {
+            if let Some(tag) = table_events::Tag::of(n) {
+                if (tag != table_events::Tag::TABLE || self.table_bytes == 0)
+                    && self.capture_table(|dst| table_events::start(dst, tag, attrs))
+                {
+                    return;
+                }
+            }
+            self.finish_table(backend, false);
+        }
+        self.start_tag_linear(backend, n, attrs)
+    }
+
+    fn element_decl(
+        &self,
+        name: &[u8],
+        class: Option<&[u8]>,
+        inline: Option<&[u8]>,
+        scope: Option<css::TableScope<'_>>,
+    ) -> CssDecl {
+        let mut decl = style::defaults(name);
+        if let Some(scope) = scope {
+            match name {
+                b"th" if scope.row_header => {
+                    decl.weight_bold = 0;
+                    decl.align = TextAlign::Left;
+                }
+                b"th" => {
+                    decl.weight_bold = 1;
+                    decl.align = TextAlign::Center;
+                    decl.table_box = 2;
+                }
+                b"caption" => {
+                    decl.style_italic = 1;
+                    decl.align = TextAlign::Left;
+                }
+                _ => {}
+            }
+        }
+        if let Some(sheet) = self.params.stylesheet {
+            decl.apply_over(&css::cascade_for(&sheet, Some(name), class, None, scope));
+        }
+        decl.apply_over(&css::cascade_for(
+            &self.chapter_css.finish(),
+            Some(name),
+            class,
+            None,
+            scope,
+        ));
+        if inline.is_some() {
+            let mut inline = css::parse_inline_style(inline);
+            if scope.is_some() {
+                inline.resolve_table_initial();
+            }
+            decl.apply_over(&inline);
+        }
+        decl
+    }
+
+    fn start_tag_linear(&mut self, backend: &mut dyn Backend, n: &[u8], attrs: StartAttrs<'_>) {
+        let StartAttrs { class, inline, id, href, src, alt, .. } = attrs;
         if self.failed || self.stopped {
             return;
         }
-        let n = local(name);
         if style::suppressed(n) {
             self.suppress += 1;
             if n == b"style" {
@@ -436,14 +513,14 @@ impl<'a> EngineState<'a> {
         if n == b"body" {
             self.in_body = true;
             let chapter_case =
-                css::cascade_for(&self.chapter_css.finish(), Some(n), class, None).text_case;
+                css::cascade_for(&self.chapter_css.finish(), Some(n), class, None, None).text_case;
             let inline_case = inline
                 .map(|v| css::parse_inline_style(Some(v)).text_case)
                 .unwrap_or(0);
             if self.params.stylesheet.is_some() || chapter_case != 0 || inline_case != 0 {
                 let mut d = style::defaults(n);
                 if let Some(sheet) = self.params.stylesheet {
-                    d.apply_over(&css::cascade_for(&sheet, Some(n), class, None));
+                    d.apply_over(&css::cascade_for(&sheet, Some(n), class, None, None));
                 }
                 for tc in [chapter_case, inline_case] {
                     if tc != 0 {
@@ -462,20 +539,14 @@ impl<'a> EngineState<'a> {
         if !self.in_body || self.suppress > 0 {
             return;
         }
-        let mut d = style::defaults(n);
-        if let Some(sheet) = self.params.stylesheet {
-            d.apply_over(&css::cascade_for(&sheet, Some(n), class, None));
+        if n == b"table" {
+            self.linear_tables = self.linear_tables.saturating_add(1);
         }
-        d.apply_over(&css::cascade_for(
-            &self.chapter_css.finish(),
-            Some(n),
-            class,
-            None,
-        ));
-        if let Some(v) = inline {
-            d.apply_over(&css::parse_inline_style(Some(v)))
-        }
+        let d = self.element_decl(n, class, inline, None);
         self.push(d);
+        if let Some(id) = id.filter(|_| self.overflow == 0 && self.params.table_grids) {
+            self.storage.elements[self.top].id = css::hash(id);
+        }
         if d.margin_left_pct >= 0 {
             self.pending_margin += u32::from(self.state().size) * d.margin_left_pct as u32 / 100;
             self.note()
@@ -516,10 +587,26 @@ impl<'a> EngineState<'a> {
         }
     }
     pub fn end(&mut self, backend: &mut dyn Backend, name: &[u8]) {
+        let n = local(name);
+        if self.table_bytes != 0 {
+            if n == b"table" {
+                self.finish_table(backend, true);
+                return;
+            }
+            if let Some(tag) = table_events::Tag::of(n) {
+                if self.capture_table(|dst| table_events::end(dst, tag)) {
+                    return;
+                }
+            }
+            self.finish_table(backend, false);
+        }
+        self.end_linear(backend, n)
+    }
+
+    fn end_linear(&mut self, backend: &mut dyn Backend, n: &[u8]) {
         if self.failed || self.stopped {
             return;
         }
-        let n = local(name);
         if style::suppressed(n) {
             if self.suppress > 0 {
                 self.suppress -= 1
@@ -545,6 +632,9 @@ impl<'a> EngineState<'a> {
         if !self.in_body || self.suppress > 0 {
             return;
         }
+        if n == b"table" {
+            self.linear_tables = self.linear_tables.saturating_sub(1);
+        }
         self.pop();
         if n == b"a" && self.current_link != 0 {
             self.current_link = 0;
@@ -558,6 +648,16 @@ impl<'a> EngineState<'a> {
         }
     }
     pub fn text(&mut self, backend: &mut dyn Backend, t: &[u8]) {
+        if self.table_bytes != 0 {
+            if t.is_empty() || self.capture_table(|dst| table_events::text(dst, t)) {
+                return;
+            }
+            self.finish_table(backend, false);
+        }
+        self.text_linear(backend, t)
+    }
+
+    fn text_linear(&mut self, backend: &mut dyn Backend, t: &[u8]) {
         if self.in_style > 0 && self.style_ok && self.params.embedded_styles {
             for b in t {
                 if self.style_len + 1 < self.storage.style_text.len() {
@@ -611,6 +711,7 @@ impl<'a> EngineState<'a> {
         if self.failed {
             return false;
         }
+        self.finish_table(backend, false);
         self.flush(backend);
         if !self.failed && (self.run_count > 0 || self.image_count > 0) {
             self.emit_page(backend)
@@ -1651,6 +1752,7 @@ impl<'a> EngineState<'a> {
                     break;
                 }
                 self.emit_page(backend);
+                if self.failed { break; }
                 continue;
             }
             let mut take = avail.min(remain);
@@ -1664,6 +1766,7 @@ impl<'a> EngineState<'a> {
                     break;
                 }
                 self.emit_page(backend);
+                if self.failed { break; }
                 continue;
             }
             let end = idx + take;
@@ -1681,7 +1784,12 @@ impl<'a> EngineState<'a> {
                 if idx == end { break; }
                 let first = idx == 0 && continuation.is_none();
                 let line = continuation.unwrap_or(self.storage.lines[idx]);
-                match self.place_line(backend, line, size, lh, first, has_tall_span) {
+                let placed = if self.probing_row || self.table_caption {
+                    self.place_cell_line(backend, line, size, lh, first, has_tall_span)
+                } else {
+                    self.place_line(backend, line, size, lh, first, has_tall_span)
+                };
+                match placed {
                     LinePlacement::Placed(rest) => {
                         continuation = rest;
                         if rest.is_none() { idx += 1; }
@@ -1743,11 +1851,42 @@ impl<'a> EngineState<'a> {
     fn place_line(
         &mut self,
         backend: &mut dyn Backend,
+        r: Line,
+        size: u16,
+        lh: i16,
+        first: bool,
+        has_tall_span: bool,
+    ) -> LinePlacement {
+        let mut segs = [Segment::default(); MAX_SEGMENTS];
+        self.place_line_with(backend, r, size, lh, first, has_tall_span, &mut segs)
+    }
+
+    #[inline(never)]
+    fn place_cell_line(
+        &mut self,
+        backend: &mut dyn Backend,
+        r: Line,
+        size: u16,
+        lh: i16,
+        first: bool,
+        has_tall_span: bool,
+    ) -> LinePlacement {
+        // Table layout is already on the parser's call stack. A compact
+        // segment bank keeps that extra nesting inside the reader's margin.
+        let mut segs = [Segment::default(); 16];
+        self.place_line_with(backend, r, size, lh, first, has_tall_span, &mut segs)
+    }
+
+    #[inline(never)]
+    fn place_line_with(
+        &mut self,
+        backend: &mut dyn Backend,
         mut r: Line,
         size: u16,
         lh: i16,
         first: bool,
         has_tall_span: bool,
+        segs: &mut [Segment],
     ) -> LinePlacement {
         if r.end == r.start {
             if has_tall_span && self.overflows_page_bottom(lh) {
@@ -1776,9 +1915,11 @@ impl<'a> EngineState<'a> {
         let justify =
             self.paragraph.align == TextAlign::Justify && r.flags & 1 == 0 && gaps > 0 && left > 0;
         let baseline = self.y.wrapping_add(backend.ascent(size));
-        let mut segs = [Segment::default(); MAX_SEGMENTS];
         let LineSegments { count: n, next_start, trailing } =
-            self.segment_line(backend, r, justify, justify_hangul, &mut segs);
+            self.segment_line(backend, r, justify, justify_hangul, segs);
+        if self.probing_row && next_start.is_some() {
+            return LinePlacement::TooLarge;
+        }
         if n == 0 {
             if has_tall_span && self.overflows_page_bottom(lh) {
                 return LinePlacement::NextPage;
@@ -1795,7 +1936,7 @@ impl<'a> EngineState<'a> {
         }
         let split_rest = if let Some(start) = next_start {
             let (end, flags) = (r.end, r.flags);
-            let prev_end = segs[n - 1].end;
+            let prev_end = segs[n - 1].end();
             r = self.line_metrics(backend, r.start, prev_end, flags & !2);
             left = max - r.width;
             gaps = justification_gaps(r, justify_hangul);
@@ -1919,16 +2060,16 @@ impl<'a> EngineState<'a> {
             if self.par_case {
                 x += i32::from(sg.shy_margin);
             }
-            if (!self.par_case || !is_only_shy(&self.storage.text[sg.start..sg.end]))
-                && sg.start == usize::from(span.start)
+            if (!self.par_case || !is_only_shy(&self.storage.text[sg.start()..sg.end()]))
+                && sg.start() == usize::from(span.start)
             {
                 x += if !self.par_case {
                     self.margin(span)
                 } else {
-                    self.margin_at_byte(sg.span, sg.start)
+                    self.margin_at_byte(sg.span, sg.start())
                 };
             }
-            let hy = sg.end == r.end && r.flags & 2 != 0 && !self.rtl;
+            let hy = sg.end() == r.end && r.flags & 2 != 0 && !self.rtl;
             if !self.emit_segment(backend, sg, span, base_sz, hy, baseline, &mut x, &mut active_link) {
                 // Unpublished runs, links and bytes are discarded together.
                 // The caller retries this whole line at the top of the next page.
@@ -2007,9 +2148,10 @@ impl<'a> EngineState<'a> {
         let small_cap = sg.flags & SEG_SMALL_CAP != 0;
         let sz = if small_cap { case::small_cap_px(base_sz) } else { base_sz };
         let style = (span.flags | sg.extra) & STYLE_MASK;
-        let (mut width, mut prev, mut i) = (0, 0, sg.start);
-        while i < sg.end {
-            let (cp, _) = self.shaped_case(backend, sg.end, &mut i, sg.span, small_cap);
+        let (start, end, span_index) = (sg.start(), sg.end(), sg.span);
+        let (mut width, mut prev, mut i) = (0, 0, start);
+        while i < end {
+            let (cp, _) = self.shaped_case(backend, end, &mut i, span_index, small_cap);
             if cp == 0x00ad && self.par_case {
                 continue;
             }
@@ -2020,14 +2162,14 @@ impl<'a> EngineState<'a> {
             };
             prev = cp
         }
-        let n = sg.end - sg.start;
+        let n = end - start;
         let need = n + n / 2 + usize::from(hy) + 4;
         let Some(at) = reserve_page_bytes(self.storage.page, &mut self.pool_len, need) else {
             return false;
         };
-        let (mut len, mut i) = (0, sg.start);
-        while i < sg.end {
-            let (mut cp, _) = self.shaped_case(backend, sg.end, &mut i, sg.span, small_cap);
+        let (mut len, mut i) = (0, start);
+        while i < end {
+            let (mut cp, _) = self.shaped_case(backend, end, &mut i, span_index, small_cap);
             if cp == 0xad {
                 continue;
             }
@@ -2182,6 +2324,10 @@ impl<'a> EngineState<'a> {
         self.chars = at.wrapping_add(1);
     }
     fn emit_page(&mut self, backend: &mut dyn Backend) {
+        if self.probing_row {
+            self.failed = true;
+            return;
+        }
         let page = Page {
             bytes: &self.storage.page[..self.pool_len],
             runs: &self.storage.runs[..self.run_count],

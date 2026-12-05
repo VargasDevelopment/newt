@@ -144,6 +144,9 @@ fn priority(d: &CssDecl) -> u8 {
         || d.underline >= 0
         || d.vert_align >= 0
         || d.text_case != 0
+        || d.table_width != 0
+        || d.table_box != 0
+        || d.table_borders != 0
     {
         1
     } else {
@@ -554,8 +557,10 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
         if !self.legacy && self.seen && !self.oversized && !self.matches(self.first, self.used) {
             self.rejected = true;
         }
-        let kept = self.seen && !self.rejected;
-        if self.rejected {
+        let table_scope = !self.legacy && self.seen && !self.oversized
+            && crate::css::table_selector(&self.scratch.text[self.first..self.used]).is_some();
+        let kept = self.seen && (!self.rejected || table_scope);
+        if self.rejected && !table_scope {
             self.projection = true;
             if !self.legacy {
                 self.slot.issues |= SELECTOR;
@@ -1326,9 +1331,9 @@ mod text_case_priority_tests {
         let status = build(&mut empty, &sources, Some(&mut scratch), None, None, &mut slot, 0, None);
         assert_eq!(status, Status::Ok);
         let sheet = slot.sheet();
-        let sc = cascade_for(&sheet, Some(b"span"), Some(b"sc"), None);
+        let sc = cascade_for(&sheet, Some(b"span"), Some(b"sc"), None, None);
         assert_eq!(sc.text_case & SMALL_CAPS_MASK, SMALL_CAPS_ON);
-        let up = cascade_for(&sheet, Some(b"span"), Some(b"up"), None);
+        let up = cascade_for(&sheet, Some(b"span"), Some(b"up"), None, None);
         assert_eq!(
             (up.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
             TEXT_TRANSFORM_UPPERCASE

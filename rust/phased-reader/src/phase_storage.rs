@@ -176,9 +176,9 @@ struct Home {
 const _: () = assert!(
     size_of::<Home>()
         == if cfg!(target_pointer_width = "64") {
-            1824
+            2080
         } else {
-            1812
+            2068
         }
 );
 impl Home {
@@ -220,6 +220,7 @@ fn seal(home: &Home) -> u32 {
     for rule in home.rules.iter().take(home.state.count) {
         mix(rule.elem_hash);
         mix(rule.class_hash);
+        mix(u32::from(rule.table_scope));
         let d = rule.decl;
         mix(u32::from(d.size_pct));
         mix(u32::from(d.size_root_relative));
@@ -234,19 +235,32 @@ fn seal(home: &Home) -> u32 {
         mix(d.underline as u32);
         mix(d.vert_align as u32);
         mix(u32::from(d.text_case));
+        mix(u32::from(d.table_width));
+        mix(u32::from(d.table_box));
+        mix(u32::from(d.table_borders));
     }
     h
 }
 fn top<T>(bytes: &mut [u8]) -> Result<(&mut [u8], &mut [u8]), Status> {
-    let start = bytes
-        .len()
-        .checked_sub(size_of::<T>())
-        .ok_or(Status::OutOfMemory)?;
+    split_tail(bytes, size_of::<T>(), align_of::<T>())
+}
+
+fn split_tail(bytes: &mut [u8], size: usize, alignment: usize) -> Result<(&mut [u8], &mut [u8]), Status> {
+    let start = bytes.len().checked_sub(size).ok_or(Status::OutOfMemory)?;
     let address = bytes.as_ptr() as usize;
-    let offset = (address + start) & !(align_of::<T>() - 1);
+    let offset = (address + start) & !(alignment - 1);
     let at = offset.checked_sub(address).ok_or(Status::OutOfMemory)?;
     Ok(bytes.split_at_mut(at))
 }
+
+// Metadata runs before a stylesheet is live. Preserve its shared-bank budget
+// independently of the stored rule size. The reserved tails are the original
+// metadata limits for host and RV32, including alignment.
+fn metadata_shared(bytes: &mut [u8]) -> Result<&mut [u8], Status> {
+    const TAIL: usize = if cfg!(target_pointer_width = "64") { 1824 } else { 1812 };
+    split_tail(bytes, TAIL, align_of::<usize>()).map(|(shared, _)| shared)
+}
+
 fn initialized<T>(bytes: &mut [u8]) -> &mut T {
     // SAFETY: private callers supply either the aligned top::<Home> initialized
     // below, its intact held home, or a checked Parts prefix initialized by
@@ -478,7 +492,7 @@ impl Phase<'_> {
     ) -> Result<R, Status> {
         *self.held = false;
         let bank_base = self.shared.as_ptr() as usize;
-        let (shared, _) = top::<Home>(self.shared)?;
+        let shared = metadata_shared(self.shared)?;
         let (parse, record_bytes) = top::<SourceRecord>(self.parse)?;
         let record = Parts(record_bytes).one(SourceRecord::default())?;
         let mut shared = Parts(shared);
@@ -561,8 +575,7 @@ impl Phase<'_> {
         on_yield: newt_core::admission::Yield<'_>,
     ) -> Result<Status, Status> {
         *self.held = false;
-        let (shared, home_bytes) = top::<Home>(self.shared)?;
-        let at = shared
+        let at = top::<Home>(self.shared)?.0
             .len()
             .checked_sub(styles::EMBEDDED)
             .ok_or(Status::OutOfMemory)?;
@@ -583,13 +596,14 @@ impl Phase<'_> {
                 .offset
                 .checked_add(capacity)
                 .ok_or(Status::OutOfMemory)?;
-            if record.used > capacity || capture_end > shared.len() || end > capture_end {
+            if record.used > capacity || capture_end > metadata_shared(self.shared)?.len() || end > capture_end {
                 return Err(Status::OutOfMemory);
             }
-            // All metadata/typed views have died. Source may lie below the
-            // ordinary text region; overlap is legal only in this byte phase.
-            shared.copy_within(record.offset..end, at);
+            // Move the capture before constructing the style home. The old
+            // metadata loan may have used bytes at the eventual home's edge.
+            self.shared.copy_within(record.offset..end, at);
         }
+        let (shared, home_bytes) = top::<Home>(self.shared)?;
         let (shared, text) = shared.split_at_mut(at);
         let mut shared = Parts(shared);
         let mut parse = Parts(parse);
@@ -712,7 +726,7 @@ impl Phase<'_> {
             images: shared.array::<layout::Image>(8)?,
             links: shared.array::<layout::Link>(16)?,
             page: shared.fixed::<7168>()?,
-            style_text: shared.fixed::<3072>()?,
+            style_text: shared.fixed::<{newt_core::chapter_layout::engine::TABLE_SCRATCH_BYTES}>()?,
             paragraph_links: shared.array::<layout::ParLink>(6)?,
         };
         let path_scratch = shared.bytes(1024, 1)?;
@@ -1001,6 +1015,7 @@ mod join_state_tests {
         let home = init_home(bytes);
         home.with_slot(|slot| {
             slot.rules[0] = CssRule {
+                table_scope: 0,
                 elem_hash: 1,
                 class_hash: 2,
                 decl: newt_core::css::CssDecl {

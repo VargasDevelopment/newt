@@ -12,15 +12,15 @@ pub(super) const SEG_SMALL_CAP: u8 = 16;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Segment {
-    pub(super) start: usize,
-    pub(super) end: usize,
+    // Storage::validate bounds text offsets by u16::MAX.
+    start: u16,
+    end: u16,
     pub(super) span: usize,
     /// Accumulated advance of pending justified space(s) before this segment
     /// in case-styled paragraphs, priced in each space's own span style.
     pub(super) space_adv: i16,
     /// Physical left inline margin carried across skipped soft hyphen(s)
-    /// directly onto this segment (never reordered as a BiDi word gap; fits
-    /// in the original 20 B RV32 / 32 B x86_64 size of `Segment`).
+    /// directly onto this segment, independent of BiDi gap reordering.
     pub(super) shy_margin: i16,
     /// Number of pending justification gaps before this segment.
     pub(super) space_gaps: u8,
@@ -30,13 +30,18 @@ pub(super) struct Segment {
     pub(super) flags: u8,
 }
 const _: () = assert!(
-    core::mem::size_of::<Segment>()
-        == if cfg!(target_pointer_width = "64") {
-            32
-        } else {
-            20
-        }
+    core::mem::size_of::<Segment>() == if cfg!(target_pointer_width = "64") { 24 } else { 16 }
 );
+
+impl Segment {
+    pub(super) fn start(self) -> usize {
+        usize::from(self.start)
+    }
+
+    pub(super) fn end(self) -> usize {
+        usize::from(self.end)
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct TrailingAdvance {
@@ -74,7 +79,7 @@ impl EngineState<'_> {
         line: Line,
         justify: bool,
         justify_hangul: bool,
-        segments: &mut [Segment; MAX_SEGMENTS],
+        segments: &mut [Segment],
     ) -> LineSegments {
         if self.par_case {
             return self.segment_line_case(backend, line, justify, justify_hangul, segments);
@@ -82,7 +87,7 @@ impl EngineState<'_> {
         let mut used = 0;
         let mut si = self.span_index(line.start);
         let mut segment = Segment {
-            start: line.start,
+            start: line.start as u16,
             span: si,
             level: self.storage.levels[line.start] & 7,
             extra: self.extra(line.start),
@@ -108,7 +113,7 @@ impl EngineState<'_> {
                     next_si += 1;
                 }
                 segment = Segment {
-                    start: offset,
+                    start: offset as u16,
                     span: next_si,
                     level: self.storage.levels[next] & 7,
                     extra: self.extra(next),
@@ -145,7 +150,7 @@ impl EngineState<'_> {
                     flags |= SEG_COMPRESS;
                 }
                 segment = Segment {
-                    start: at,
+                    start: at as u16,
                     span,
                     level,
                     extra,
@@ -160,7 +165,7 @@ impl EngineState<'_> {
             None
         } else {
             // A new segment after the last slot starts a forced line break.
-            let mut start = segment.start;
+            let mut start = segment.start();
             while start < line.end && self.storage.text[start] == b' ' {
                 start += 1;
             }
@@ -180,12 +185,12 @@ impl EngineState<'_> {
         line: Line,
         justify: bool,
         justify_hangul: bool,
-        segments: &mut [Segment; MAX_SEGMENTS],
+        segments: &mut [Segment],
     ) -> LineSegments {
         let mut used = 0;
         let first_span = self.span_index(line.start);
         let mut segment = Segment {
-            start: line.start,
+            start: line.start as u16,
             span: first_span,
             level: self.storage.levels[line.start] & 7,
             extra: self.extra(line.start),
@@ -211,7 +216,7 @@ impl EngineState<'_> {
                 if has_visible {
                     close_segment(segments, &mut used, segment, at);
                     segment = Segment {
-                        start: offset,
+                        start: offset as u16,
                         span,
                         level,
                         extra,
@@ -224,7 +229,7 @@ impl EngineState<'_> {
                     // Consecutive spaces or a space after a margin-bearing soft hyphen:
                     // any pending shy_margin preceded this space, so it joins the
                     // intervening justified gap rather than shifting the next glyph.
-                    segment.start = offset;
+                    segment.start = offset as u16;
                     segment.span = span;
                     segment.level = level;
                     segment.extra = extra;
@@ -251,7 +256,7 @@ impl EngineState<'_> {
                     if has_visible {
                         close_segment(segments, &mut used, segment, at);
                         segment = Segment {
-                            start: at,
+                            start: at as u16,
                             span: segment.span,
                             level: segment.level,
                             extra: segment.extra,
@@ -275,7 +280,7 @@ impl EngineState<'_> {
                 && (justify_hangul || !(hangul(previous) && hangul(codepoint)));
             let mixed = previous != 0 && crosses(previous, codepoint);
             if !has_visible {
-                segment.start = at;
+                segment.start = at as u16;
                 segment.span = span;
                 segment.level = level;
                 segment.extra = extra;
@@ -327,7 +332,7 @@ impl EngineState<'_> {
                     flags |= SEG_COMPRESS;
                 }
                 segment = Segment {
-                    start: at,
+                    start: at as u16,
                     span,
                     level,
                     extra,
@@ -341,7 +346,7 @@ impl EngineState<'_> {
             previous = codepoint
         }
         let (next_start, trailing) = if used < segments.len() {
-            if has_visible || (line.flags & 2 != 0 && !self.rtl && segment.start < line.end) {
+            if has_visible || (line.flags & 2 != 0 && !self.rtl && segment.start() < line.end) {
                 close_segment(segments, &mut used, segment, line.end);
                 (None, TrailingAdvance::default())
             } else {
@@ -427,12 +432,12 @@ impl EngineState<'_> {
                         }
                     }
                 };
-                let (mut start, only_shy_tail) = skip_leading(segment.start);
+                let (mut start, only_shy_tail) = skip_leading(segment.start());
                 if keep_trailing_shy && only_shy_tail && used > 1 {
                     // Keep a chosen LTR discretionary hyphen attached to the final
                     // visible run so it retains that run's size and style on row 2.
                     used -= 1;
-                    start = skip_leading(segments[used - 1].end).0;
+                    start = skip_leading(segments[used - 1].end()).0;
                 }
                 if start < line.end && used > 1 {
                     let mut probe = start;
@@ -449,18 +454,19 @@ impl EngineState<'_> {
                         // retained margin-bearing soft hyphen).
                         while used > 1 {
                             let prev_seg = segments[used - 1];
-                            if prev_seg.end == prev_seg.start
-                                || self.storage.text[prev_seg.end - 1] == b' '
-                                || self.storage.text[prev_seg.end..start].contains(&b' ')
+                            let (prev_start, prev_end) = (prev_seg.start(), prev_seg.end());
+                            if prev_end == prev_start
+                                || self.storage.text[prev_end - 1] == b' '
+                                || self.storage.text[prev_end..start].contains(&b' ')
                             {
                                 break;
                             }
                             used -= 1;
-                            start = skip_leading(segments[used - 1].end).0;
-                            let mut p = prev_seg.start;
+                            start = skip_leading(segments[used - 1].end()).0;
+                            let mut p = prev_start;
                             let mut cp = 0u32;
-                            while p < prev_seg.end {
-                                cp = super::decode(&self.storage.text[..prev_seg.end], &mut p);
+                            while p < prev_end {
+                                cp = super::decode(&self.storage.text[..prev_end], &mut p);
                                 if cp != 0x00ad {
                                     break;
                                 }
@@ -479,10 +485,10 @@ impl EngineState<'_> {
     }
 }
 
-fn close_segment(segments: &mut [Segment; MAX_SEGMENTS], used: &mut usize, mut segment: Segment, end: usize) {
-    if end > segment.start {
+fn close_segment(segments: &mut [Segment], used: &mut usize, mut segment: Segment, end: usize) {
+    if end > segment.start() {
         debug_assert!(*used < segments.len());
-        segment.end = end;
+        segment.end = end as u16;
         segments[*used] = segment;
         *used += 1;
     }
