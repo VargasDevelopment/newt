@@ -646,12 +646,14 @@ impl EngineState<'_> {
 
     fn draw_caption(&mut self, backend: &mut dyn Backend, grid: &Grid<'_>, caption: Item<'_>) {
         let decl = self.table_decl(Tag::CAPTION, caption.attrs, grid.table);
+        self.push(grid.decl);
         self.push(decl);
         self.latch(b"caption", decl, false);
         self.table_caption = true;
         self.replay(backend, caption.body);
         self.flush(backend);
         self.table_caption = false;
+        self.pop();
         self.pop();
     }
 

@@ -251,6 +251,42 @@ fn a_crowded_page_is_emitted_before_grid_retries() {
 }
 
 #[test]
+fn grid_caption_inherits_table_style_without_leaking_it() {
+    for trailing in [false, true] {
+        let mut capture = Capture::default();
+        fixture(&mut capture, 2048, |e| {
+            e.params.table_grids = true;
+            start(e, b"body");
+            e.start_tag(
+                b"table",
+                StartAttrs {
+                    inline: Some(b"font-size: 50%; text-transform: uppercase; border: 1px solid"),
+                    ..StartAttrs::default()
+                },
+            );
+            if !trailing {
+                cell(e, b"caption", StartAttrs::default(), b"Caption");
+            }
+            start(e, b"tr");
+            cell(e, b"td", StartAttrs::default(), b"A");
+            cell(e, b"td", StartAttrs::default(), b"B");
+            e.end(b"tr");
+            if trailing {
+                cell(e, b"caption", StartAttrs::default(), b"Caption");
+            }
+            e.end(b"table");
+            cell(e, b"p", StartAttrs::default(), b"After");
+            assert!(e.finish());
+        });
+        let runs = || capture.pages.iter().flat_map(|page| &page.2);
+        assert!(runs().any(|run| run.4 == RULE_VERTICAL));
+        let caption = runs().find(|run| run.0 == b"CAPTION").unwrap();
+        let after = runs().find(|run| run.0 == b"After").unwrap();
+        assert_eq!(caption.3 * 2, after.3);
+    }
+}
+
+#[test]
 fn interleaved_caption_falls_back_in_source_order() {
     let mut capture = Capture::default();
     fixture(&mut capture, 2048, |e| {
