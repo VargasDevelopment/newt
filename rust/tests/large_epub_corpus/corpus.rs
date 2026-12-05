@@ -299,6 +299,7 @@ struct OpenMetrics {
     menu_fallback: Option<ContentsFallback>,
     menu_rows_valid: Option<bool>,
     pages_seen: u32,
+    pagination_ms: f64,
     anchors_stored: u32,
     sync_6chunk_ok: Option<bool>,
     small_32chunk_ok: Option<bool>,
@@ -352,7 +353,7 @@ fn local_header_ending(path: &Path, suffix: &[u8]) -> u64 {
         .expect("generated EPUB has the member") as u64
 }
 
-fn run_open_phased(path: &Path, mode: &str) -> OpenMetrics {
+fn run_open_phased(path: &Path, name: &str, mode: &str, page_layout: PageLayout) -> OpenMetrics {
     let mut m = OpenMetrics::default();
     let mut source = FileSource::open(path);
     if mode == "styled-io" {
@@ -369,7 +370,7 @@ fn run_open_phased(path: &Path, mode: &str) -> OpenMetrics {
     let mut runs = vec![PlanRun::default(); RUNS];
     let mut text = Box::new(PlanText([0u8; TEXT]));
     let mut plan = Plan::new(runs.as_mut_slice().try_into().unwrap(), &mut text.0);
-    let mut reader = PhasedReader::new(&mut selections, Some(&mut plan), PageLayout::PORTRAIT);
+    let mut reader = PhasedReader::new(&mut selections, Some(&mut plan), page_layout);
     let t0 = Instant::now();
     let status = reader.open_phased(&mut source, &mut storage, &mut loan, &mut backend);
     m.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -377,7 +378,34 @@ fn run_open_phased(path: &Path, mode: &str) -> OpenMetrics {
     if status != Status::Ok || mode == "admit" {
         return m;
     }
-    if mode == "menu" {
+    if mode == "benchmark" {
+        // Page-0 capture lays out the whole chapter so page_count is exact;
+        // the last-page capture verifies the end of the chapter displays.
+        let orient = if page_layout == PageLayout::LANDSCAPE { "landscape" } else { "portrait" };
+        let mut frame: Box<Frame> = vec![0u8; FRAME_BYTES].into_boxed_slice().try_into().unwrap();
+        let mut breaker = linebreak::NativeBreak;
+        let spines = reader.selection().spines;
+        let start = Instant::now();
+        let mut pages = 0;
+        for spine in 0..spines {
+            let mut capture = |reader: &mut PhasedReader<'_, '_>, page| {
+                assert_eq!(reader.capture_phased(&mut source, spine, page, Target::Page,
+                    &mut storage, &mut loan, &mut backend, &mut breaker), Status::Ok, "{name} ({orient}): spine {spine}, page {page}");
+                assert_eq!(reader.publish(&mut source, &mut frame), Status::Ok, "{name} ({orient}): spine {spine}, page {page}");
+                assert_eq!((reader.info().spine, reader.info().page), (spine, page), "{name} ({orient}): spine {spine}, page {page}");
+            };
+            capture(&mut reader, 0);
+            let count = reader.info().page_count;
+            assert!(count > 0, "{name} ({orient}): spine {spine} had no pages");
+            if count > 1 {
+                capture(&mut reader, count - 1);
+            }
+            pages += count;
+        }
+        assert!(pages > spines && spines > 0, "{name} ({orient}): benchmark pagination did not advance");
+        m.pages_seen = pages;
+        m.pagination_ms = start.elapsed().as_secs_f64() * 1000.0;
+    } else if mode == "menu" {
         let mut frame: Box<Frame> = vec![0u8; FRAME_BYTES].into_boxed_slice().try_into().unwrap();
         let mut breaker = linebreak::NativeBreak;
         let t1 = Instant::now();
@@ -537,8 +565,23 @@ fn large_epub_corpus_boundaries() {
         if admit_status == Status::Ok {
             index_agreement::agreement(&mut FileSource::open(path), name);
         }
-        let open = run_open_phased(path, mode);
+        let open = run_open_phased(path, name, mode, PageLayout::PORTRAIT);
         let open_status = open.open_status.unwrap();
+        if mode == "benchmark" && open_status == Status::Ok {
+            let landscape = run_open_phased(path, name, mode, PageLayout::LANDSCAPE);
+            if landscape.open_status != Some(Status::Ok) {
+                failures.push(format!("{name}: landscape open_phased got {:?}, expected Ok", landscape.open_status));
+            } else {
+                if landscape.pages_seen == open.pages_seen {
+                    failures.push(format!(
+                        "{name}: landscape pagination matched portrait ({} pages)",
+                        open.pages_seen
+                    ));
+                }
+                println!("BENCHMARK {name} portrait_pages={} landscape_pages={} portrait_ms={:.2} landscape_ms={:.2}",
+                    open.pages_seen, landscape.pages_seen, open.pagination_ms, landscape.pagination_ms);
+            }
+        }
         let flag = |opt: Option<bool>| opt.map_or("-", |v| if v { "1" } else { "0" });
         println!(
             "CASE {name} admit={} open={} cat_hw={cat_hw} parse_hw={parse_hw} admit_ms={admit_ms:.2} open_ms={:.2} first_ms={:.2} turn_ms={:.2} menu_ms={:.2} menu_valid={} authored={} menu_count={} pages={} anchors_stored={} sync6={} small32={} fibp_bytes={} cache_ms={:.2}",
