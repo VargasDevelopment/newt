@@ -198,6 +198,13 @@ function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLEl
       );
     case 'not-x3':
       return page("This isn't an X3", h('p', {}, "The connected device isn't an Xteink X3, so nothing was written."), again);
+    case 'flash-size-unverified':
+      return page(
+        "Couldn't check your X3",
+        h('p', {}, 'Reconnect the cable, then try again.'),
+        h('p', { class: 'outcome' }, UNCHANGED),
+        buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')),
+      );
     case 'newt-file':
       return page("Newt's file didn't load", h('p', {}, 'Reload this page and try again.'), h('p', { class: 'outcome' }, UNCHANGED), again);
     case 'bad-file': {

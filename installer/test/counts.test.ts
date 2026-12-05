@@ -135,6 +135,7 @@ describe('install counts', () => {
     ['no-connection', (device: FakeX3) => { device.faults.read = () => true; }],
     ['not-x3', (device: FakeX3) => { device.chip = 'ESP32-S3'; }],
     ['refused', (device: FakeX3) => { device.flash.fill(0, 0x8000, 0x9000); }],
+    ['refused', (device: FakeX3) => { device.flashBytes = 0; }],
   ] as const)('counts %s without a survey', async (result, prepare) => {
     const { payloads } = browser();
     const device = await running();

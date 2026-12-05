@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { ESPLoader } from 'esptool-js';
+import { ESP32C3ROM } from 'esptool-js/lib/targets/esp32c3.js';
+import { describe, expect, it, vi } from 'vitest';
 import { fromHex, md5Hex } from '../src/digest.ts';
-import { type FlashReader, readFlash, X3Transport } from '../src/esp.ts';
+import { type FlashReader, openX3, readFlash, X3Transport } from '../src/esp.ts';
 import { PortNotOpened } from '../src/session.ts';
 
 // The flasher stub's READ_FLASH (esptool-legacy-flasher-stub handle_flash_read)
@@ -89,6 +91,30 @@ describe('readFlash over macOS Chrome', () => {
 });
 
 describe('opening the port', () => {
+  it('keeps the identified chip when the flash-size probe fails', async () => {
+    class Port extends EventTarget {
+      readonly readable = null;
+      readonly writable = null;
+      getInfo() { return {}; }
+      async open() {}
+      async close() {}
+    }
+    const chip = new ESP32C3ROM();
+    const detect = vi.spyOn(ESPLoader.prototype, 'detectChip').mockImplementation(async function (this: ESPLoader) {
+      this.chip = chip;
+    });
+    const stub = vi.spyOn(ESPLoader.prototype, 'runStub').mockResolvedValue(chip);
+    const size = vi.spyOn(ESPLoader.prototype, 'detectFlashSize').mockRejectedValue(new Error('Flash ID read failed'));
+    try {
+      await expect(openX3(new Port())).resolves.toMatchObject({ chip: 'ESP32-C3', flashBytes: 0 });
+      expect(size).toHaveBeenCalledOnce();
+    } finally {
+      size.mockRestore();
+      stub.mockRestore();
+      detect.mockRestore();
+    }
+  });
+
   it("marks a port that won't open apart from an X3 that doesn't answer", async () => {
     const failed = new DOMException("Failed to execute 'open' on 'SerialPort': Failed to open serial port.", 'NetworkError');
     class Port extends EventTarget {

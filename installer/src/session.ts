@@ -6,6 +6,7 @@ import { type FileProblem, type Firmware, slotImageIntact } from './image.ts';
 import { knownLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
 import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason, SECTOR } from './slots.ts';
 
+export const X3_CHIP = 'ESP32-C3';
 export const FLASH_BYTES = 16 * 1024 * 1024;
 // Newt confirms its new slot at its first finished screen. Closing the port
 // earlier can reset the X3 before that, and the bootloader then returns to the
@@ -15,7 +16,7 @@ export const CONFIRM_SECONDS = 30;
 // One open connection to an X3 in its ROM download mode (esp.ts).
 export interface Device {
   readonly chip: string; // 'ESP32-C3'
-  readonly flashBytes: number;
+  readonly flashBytes: number; // 0 when the size could not be read
   read(offset: number, length: number): Promise<Uint8Array>;
   write(offset: number, data: Uint8Array, progress: (fraction: number) => void): Promise<void>;
   md5(offset: number, length: number): Promise<string>; // computed by the chip
@@ -54,6 +55,7 @@ export type Problem =
   // `detail` is the browser's own error, shown only on this computer.
   | { readonly code: 'no-connection'; readonly portOpened: boolean; readonly detail?: string | undefined }
   | { readonly code: 'not-x3' }
+  | { readonly code: 'flash-size-unverified' }
   | { readonly code: 'newt-file' } // the page's newt.bin is missing or does not match its manifest
   | { readonly code: 'bad-file'; readonly problem: FileProblem }
   | { readonly code: 'refused'; readonly reason: RefusalReason }
@@ -83,7 +85,8 @@ export type Screen =
 // the bootloader starts the other slot instead, so the "spare" would be the
 // firmware that really runs.
 async function survey(device: Device, firmware: Firmware, checking: () => void): Promise<Survey | Problem> {
-  if (device.chip !== 'ESP32-C3' || device.flashBytes !== FLASH_BYTES) return { code: 'not-x3' };
+  if (device.chip !== X3_CHIP) return { code: 'not-x3' };
+  if (device.flashBytes !== FLASH_BYTES) return { code: 'flash-size-unverified' };
   const layout = knownLayout(await device.read(TABLE_OFFSET, TABLE_BYTES));
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
@@ -339,11 +342,13 @@ export class Session<Port> {
     await device.close().catch(() => {});
   }
 
-  // "Try again" after no X3 was picked or reached: the port list again, for
+  // "Try again" after a failed connection or flash check: the port list again, for
   // the same firmware, while this click still counts.
   async retry(): Promise<void> {
     const screen = this.#screen;
-    if (this.#busy || screen.kind !== 'error' || (screen.problem.code !== 'not-found' && screen.problem.code !== 'no-connection')) return;
+    if (this.#busy || screen.kind !== 'error') return;
+    const { code } = screen.problem;
+    if (code !== 'not-found' && code !== 'no-connection' && code !== 'flash-size-unverified') return;
     await this.#connect(this.deps.requestPort(), this.#firmware);
     await this.#carryOnIfErased();
   }
