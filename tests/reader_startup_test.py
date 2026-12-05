@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Legacy-NVS invariants and actual startup wiring (cold restore, start failures),
+"""Reader settings, resume target and start failures through actual startup wiring,
 using existing sealed host ports."""
 import importlib.util
 import json
@@ -23,30 +23,18 @@ def load(name, path):
     return module
 
 
-def test_binary(run, workspace, target):
-    wire = run.cargo(workspace, target, 'test', '--release', '-p', 'newt-native-storage',
-                     '--test', 'legacy_reclaim', '--target', 'x86_64-unknown-linux-gnu',
-                     '--no-run', '--message-format=json')
-    outputs = [row['executable'] for row in map(json.loads, wire.splitlines())
-               if row.get('reason') == 'compiler-artifact' and row.get('executable')
-               and row['target']['name'] == 'legacy_reclaim']
-    if len(outputs) != 1:
-        raise RuntimeError('one compiled legacy-reclaim test executable required')
-    return outputs[0]
-
-
 def startup_graph(run, workspace, support, target):
-    clock = load('legacy_clock', workspace / 'tests/board/clock/recipe.py')
-    board = load('legacy_board', workspace / 'tests/board/recipe.py')
-    checkpoint = load('legacy_checkpoint', workspace / 'tests/reader_checkpoint/recipe.py')
+    clock = load('startup_clock', workspace / 'tests/board/clock/recipe.py')
+    board = load('startup_board', workspace / 'tests/board/recipe.py')
+    checkpoint = load('startup_checkpoint', workspace / 'tests/reader_checkpoint/recipe.py')
     return checkpoint.graph(run, workspace, run.output / target, clock, board, support.require)
 
 
 def startup_natives(run, workspace, support):
     """(board fake, other link inputs): no control mutates these sources."""
-    clock = load('legacy_clock', workspace / 'tests/board/clock/recipe.py')
-    home = load('legacy_home', workspace / 'tests/home_startup/recipe.py')
-    build = load('legacy_build', workspace / 'tests/phased_reader/physical/build.py')
+    clock = load('startup_clock', workspace / 'tests/board/clock/recipe.py')
+    home = load('startup_home', workspace / 'tests/home_startup/recipe.py')
+    build = load('startup_build', workspace / 'tests/phased_reader/physical/build.py')
     build.storage_host(run, workspace, support, workspace / 'tests/phased_reader/physical')
     fake = run.output / 'startup-board.o'
     run.run([run.tools['clang++'], '--no-default-config', '-x', 'c', '-std=c11', '-Wall',
@@ -68,11 +56,11 @@ def link_flags(build, run, graph, inputs, *, control):
 
 
 def startup(run, workspace, graph, inputs, label, *, control=False):
-    build = load('legacy_build', workspace / 'tests/phased_reader/physical/build.py')
+    build = load('startup_build', workspace / 'tests/phased_reader/physical/build.py')
     executable = run.output / label
     run.run([*link_flags(build, run, graph, inputs, control=control), *([] if control else ['-Copt-level=s']),
-             '-Dwarnings', '--cfg', 'feature="dev-usb"', '--crate-name=legacy_startup',
-             workspace / 'tests/legacy_nvs/startup.rs', '-o', executable], workspace)
+             '-Dwarnings', '--cfg', 'feature="dev-usb"', '--crate-name=reader_startup',
+             workspace / 'tests/reader_startup/startup.rs', '-o', executable], workspace)
     return executable
 
 
@@ -97,15 +85,12 @@ def start_failure(run, workspace, graph, label, *, control=False):
     executable = run.output / label
     run.run([*link_flags(build, run, graph, objects, control=control), *([] if control else ['-Copt-level=s']),
              '-Dwarnings', '--cfg', 'feature="dev-usb"', '--crate-name=start_failure',
-             workspace / 'tests/legacy_nvs/start_failure.rs', '-o', executable], workspace)
+             workspace / 'tests/reader_startup/start_failure.rs', '-o', executable], workspace)
     return executable
 
 
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
-    binary = test_binary(run, workspace, run.output / 'tests-target')
-    observations = run.run([binary, '--nocapture'], workspace)
-    support.require('test result: ok.' in observations, 'complete positive test run')
     graph = startup_graph(run, workspace, support, 'startup-target')
     fake, objects = startup_natives(run, workspace, support)
     run.run([startup(run, workspace, graph, [fake, *objects], 'startup')], workspace)
@@ -116,7 +101,7 @@ def prove(run, workspace, support):
         run.run([failure_program, case], workspace)
     killed = []
     if controls:
-        for control in json.loads((workspace / 'tests/legacy_nvs/controls.json').read_text()):
+        for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']
             mutant = run.output / name / 'rust'
             shutil.copytree(workspace, mutant)
@@ -127,7 +112,6 @@ def prove(run, workspace, support):
             # Compilation must succeed separately; only the asserted runtime
             # witness may kill a mutation, never a compiler or transport error.
             kind = control.get('kind')
-            wiring = kind in ('startup', 'startup-crate', 'start-failure')
             # A startup or start-failure mutation touches only the program's own
             # sources, so it reuses the unmutated crate graph. A startup-crate
             # mutation rebuilds the graph in its own target, so the shared one
@@ -137,19 +121,15 @@ def prove(run, workspace, support):
             elif kind == 'startup-crate':
                 program = startup(run, mutant, startup_graph(run, mutant, support, name + '-target'),
                                   [fake, *objects], 'startup-' + name, control=True)
-            elif kind == 'start-failure':
-                program = start_failure(run, mutant, failures, 'start-failure-' + name, control=True)
             else:
-                program = test_binary(run, mutant, run.output / ('target-' + name))
-            arguments = ([program, control['case']] if kind == 'start-failure' else [program] if wiring
-                         else [program, control['test'], '--exact', '--nocapture'])
+                program = start_failure(run, mutant, failures, 'start-failure-' + name, control=True)
+            arguments = [program, control['case']] if kind == 'start-failure' else [program]
             number = len(run.commands)
             try:
                 run.run(arguments, mutant)
             except RuntimeError:
-                stdout = (run.output / f'{number:03d}.stdout').read_text()
                 stderr = (run.output / f'{number:03d}.stderr').read_text()
-                support.require((wiring or 'test result: FAILED.' in stdout) and 'panicked at ' in stderr
+                support.require('panicked at ' in stderr
                                 and control['witness'] in stderr,
                                 'runtime assertion required for mutation kill')
                 killed.append(name)
@@ -161,7 +141,7 @@ def prove(run, workspace, support):
 def in_sealed_copy(prove, evidence):
     """Run `prove(run, workspace, support)` over a sealed copy of rust/, keeping
     small command logs and a RESULT.json under .build/`evidence`."""
-    support = load('legacy_support', ROOT / 'rust/tests/inflate/run_support.py')
+    support = load('startup_support', ROOT / 'rust/tests/inflate/run_support.py')
     support.install_signal_handlers()
     evidence = ROOT / '.build' / evidence
     evidence.mkdir(parents=True, exist_ok=True)
@@ -200,8 +180,8 @@ def in_sealed_copy(prove, evidence):
 
 
 def main():
-    in_sealed_copy(prove, 'legacy-nvs-evidence')
-    print('PASS legacy NVS: startup, start failures, durable preservation, capacity and selected controls')
+    in_sealed_copy(prove, 'reader-startup-evidence')
+    print('PASS reader startup: durable settings, resume target, start failures and selected controls')
 
 
 if __name__ == '__main__':

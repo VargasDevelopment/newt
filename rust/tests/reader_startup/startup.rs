@@ -14,7 +14,7 @@ use home_startup::HomeRuntime;
 use newt_c3_board::Board;
 use newt_core::{preferences::{Orientation, Preferences, ReadingFont, TextSize, ViewSettings}, wire::{crc32, put32},
     progress::{Progress, Locator}, external_progress_store::ExternalProgressStore,
-    durable::{Backend, Codec, Commit, Load, ReadingFontCodec, StorageOpen}, save_notice::ReadingSaveNotice,
+    durable::{Codec, Commit, Load, ReadingFontCodec}, save_notice::ReadingSaveNotice,
     sleep_intent::{SleepResumeIntent, SleepResumeStore, progress_checkpoint}};
 use std::collections::BTreeMap;
 use transport::Card;
@@ -36,17 +36,6 @@ fn start<'a>(tokens: &'a mut [u8; 2], flash: Flash, card: Card, present: bool)
     drop(pending);
     HomeRuntime::restore_durable(board_clock::BoardBus { board, log: String::new() }, flash, card)
 }
-fn legacy(flash: &mut Flash) -> (String, [u8; 32]) {
-    let digest = [17; 32];
-    let name = ExternalProgressStore::new(&mut nvs::NvsBlobBackend::new(flash), Some(&digest))
-        .storage_namespace().to_owned();
-    let progress = Progress { book: u64::from_le_bytes(digest[..8].try_into().unwrap()), sequence: 7,
-        locator: Locator { spine: 2, character: 21 }, ..Progress::default() };
-    flash.spaces.insert(name.clone(), BTreeMap::from([
-        ("digest".into(), digest.to_vec()), ("slot0".into(), progress.encode().unwrap().to_vec()),
-    ]));
-    (name, digest)
-}
 /// One durable choice across cold resets. Each row starts from durable bytes
 /// alone, as a cold boot does. `older` is the newest version that cannot hold `choice`.
 fn durable_choice(tokens: &mut [u8; 2], choice: ViewSettings, fallback: ViewSettings, older: u32, what: &str) {
@@ -56,14 +45,13 @@ fn durable_choice(tokens: &mut [u8; 2], choice: ViewSettings, fallback: ViewSett
     put32(&mut downgraded, 4, older);
     let checksum = crc32(&downgraded[..20]);
     put32(&mut downgraded, 20, checksum);
-    for case in ["saved", "failed-commit", "older-header"] {
-        // Room for a few 24-byte records; no legacy keys to reclaim here.
-        let mut flash = Flash { free_entries: 16, ..Flash::default() };
+    for case in ["saved", "failed-commit", "older-header", "unavailable"] {
+        let mut flash = Flash { free_entries: 16, unavailable: case == "unavailable", ..Flash::default() };
         let bytes = if case == "older-header" { downgraded } else { durable };
         flash.spaces.insert("newt_prefs".into(), BTreeMap::from([("slot0".into(), bytes.to_vec())]));
         let mut home = start(tokens, flash, Card::new(), true);
-        if case == "older-header" {
-            assert_eq!(home.preferences.settings(), ViewSettings::default(), "{what} under v{older} is corrupt");
+        if matches!(case, "older-header" | "unavailable") {
+            assert_eq!(home.preferences.settings(), ViewSettings::default(), "{what}: {case} must use defaults");
             assert!(!home.preferences.writable());
             continue;
         }
@@ -278,64 +266,5 @@ fn main() {
     let small = ViewSettings { text_size: TextSize::Px22, ..counterclockwise };
     durable_choice(tokens, small, counterclockwise, 3, "text size");
     resume_target(tokens);
-    // One row per startup invariant: no cross-product of unrelated faults.
-    for case in ["first-write", "full", "near-full", "failed-commit", "missing", "corrupt", "sd-absent", "sd-readonly", "sd-sync"] {
-        let mut flash = Flash { free_entries: usize::from(case == "near-full"), ..Flash::default() };
-        let (name, digest) = legacy(&mut flash);
-        let choice = Preferences { sequence: 4, settings: newt_core::preferences::ViewSettings {
-            orientation: Orientation::LandscapeCcw, ..Default::default()
-        }};
-        flash.spaces.insert("newt_prefs".into(), BTreeMap::from([
-            ("slot0".into(), choice.encode().unwrap().to_vec()),
-        ]));
-        if case == "first-write" {
-            flash.spaces.remove("newt_prefs");
-            flash.require_reclaim_before_write = true;
-        }
-        if case == "missing" { flash.spaces.remove(&name); }
-        if case == "corrupt" { flash.unavailable = true; }
-        let card = Card::new();
-        if case == "sd-readonly" || case == "sd-sync" {
-            card.0.borrow_mut().faults.push(model::Fault::new(
-                if case == "sd-sync" { model::Op::Sync } else { model::Op::Open },
-                1, 1000, model::Effect::Errno(if case == "sd-sync" { "EIO" } else { "EACCES" }), 0));
-        }
-        let legacy_before = flash.spaces.get(&name).cloned();
-        let mut tokens = [0; 2];
-        let mut home = start(&mut tokens, flash, card, case != "sd-absent");
-        assert_eq!(home.preferences.settings(), if case == "corrupt" { Default::default() } else { choice.settings });
-        let migrated = matches!(case, "first-write" | "full" | "near-full" | "failed-commit");
-        if migrated {
-            assert!(home.nvs.spaces[&name].is_empty());
-            let mut proposed = choice.settings;
-            proposed.orientation = Orientation::Portrait; // Explicit durable fallback.
-            home.nvs.fail_commit = case == "failed-commit";
-            assert_eq!(home.preferences.save(&mut home.nvs, proposed).confirmed(), case != "failed-commit");
-            assert_eq!(home.preferences.settings(), if case == "failed-commit" { choice.settings } else { proposed });
-        } else {
-            assert_eq!(home.nvs.spaces.get(&name), legacy_before.as_ref());
-            assert_eq!(home.nvs.erased, 0);
-        }
-        if case == "missing" { assert_eq!(home.nvs.scans, 1); }
-        if case == "sd-absent" { assert_eq!((home.nvs.scans, home.nvs.legacy_opens), (0, 0)); }
-        let mut found = Progress::default();
-        home.with_state_store(|_, store| {
-            if migrated { assert_eq!(ExternalProgressStore::new(store, Some(&digest)).load(&mut found), Load::Loaded(())); }
-            else if case == "sd-absent" { assert_eq!(store.begin(&name, true), StorageOpen::Missing); store.end(); }
-        });
-        if migrated { assert_eq!(found.locator.character, 21); }
-        if migrated {
-            let flash = core::mem::take(&mut home.nvs);
-            let card = home.card.clone();
-            drop(home);
-            card.0.borrow_mut().power();
-            let restored = start(&mut tokens, flash, card, true);
-            let mut fallback = choice.settings;
-            fallback.orientation = Orientation::Portrait;
-            if case == "failed-commit" {
-                assert!([choice.settings, fallback].contains(&restored.preferences.settings()));
-            } else { assert_eq!(restored.preferences.settings(), fallback); }
-        }
-    }
     orientation_upgrade_and_fresh_device(tokens);
 }

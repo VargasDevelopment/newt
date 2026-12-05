@@ -13,7 +13,7 @@ use newt_phased_reader::{CacheRequest, OperationPhased, PhasedChapterCache,
 use newt_phased_sink::{FRAME_BYTES, Target};
 use reading_state_medium::MountedStateMedium;
 use std::collections::BTreeMap;
-#[path = "../legacy_nvs/flash.rs"]
+#[path = "../reader_startup/flash.rs"]
 mod flash;
 
 type FixtureState<'s, 'io> = ReadingStateRouter<'s, nvs::NvsBlobBackend<'s, flash::Flash>,

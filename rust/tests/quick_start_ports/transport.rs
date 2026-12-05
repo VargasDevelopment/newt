@@ -74,20 +74,6 @@ impl Native for Port {
     fn next_nonce(&mut self)->u32 {self.0.0.borrow_mut().next_nonce()}
 }
 
-impl nvs::Inventory for Flash {
-    fn visit_entries(&mut self, visitor: &mut dyn FnMut(&[u8], &[u8], bool) -> bool)
-        -> core::result::Result<(), nvs::NativeError> {
-        for (name, values) in &self.spaces {
-            for key in values.keys() {
-                if !visitor(name.as_bytes(), key.as_bytes(), true) {
-                    return nvs::NativeError::from_code(-1);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 impl newt_native_storage::Directory for Port {
     type Listing = u32;
     fn open_dir(&mut self, path: &str) -> Result<u32> { self.0.0.borrow_mut().open_dir(path) }

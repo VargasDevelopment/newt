@@ -165,7 +165,7 @@ pub struct HomeRuntime<'sdk, L, N, P> {
     pub card: P,
 }
 impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
-    pub fn start(bus: BoardBus<'sdk, L>, nvs: N, card: P) -> Self where N: nvs::Inventory {
+    pub fn start(bus: BoardBus<'sdk, L>, nvs: N, card: P) -> Self {
         let mut home = Self::restore_durable(bus, nvs, card);
         home.begin_clock();
         home
@@ -173,7 +173,7 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
 
     /// Restore durable choices before input/task startup. The app begins the
     /// clock after the frozen battery/Wire initialization point.
-    pub fn restore_durable(bus: BoardBus<'sdk, L>, nvs: N, card: P) -> Self where N: nvs::Inventory {
+    pub fn restore_durable(bus: BoardBus<'sdk, L>, nvs: N, card: P) -> Self {
         let mut home = Self {
             bus,
             clock: HomeClockSource::new(),
@@ -182,20 +182,8 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
             nvs,
             card,
         };
-        home.preserve_legacy();
         home.begin();
         home
-    }
-
-    #[inline(never)]
-    fn preserve_legacy(&mut self) where N: nvs::Inventory {
-        // Board acquisition already tried mounting; do not retry per record.
-        if !self.bus.board.sd_mounted() { return; }
-        let mut native = HomePort { board: &mut self.bus.board, card: &mut self.card };
-        let report = nvs::reclaim::run(&mut self.nvs, &mut self.facts, &mut HomeMedium, &mut native);
-        if report.kept != 0 {
-            let _ = writeln!(self.bus.log, "Legacy NVS kept: {}", report.kept);
-        }
     }
 
     fn begin(&mut self) {

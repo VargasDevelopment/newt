@@ -86,9 +86,11 @@ class ControlSelectionTests(unittest.TestCase):
             ('rust/tests/large_epub_corpus/corpus.rs', ('large_epub_corpus_test.py',)),
             ('rust/tests/producer_fill_policy/host.rs', ('producer_fill_policy_test.py',)),
             ('rust/tests/reader_short_turn/host.rs', ('reader_recovery_test.py',)),
+            ('rust/tests/reader_startup/startup.rs', ('reader_startup_test.py',)),
+            ('rust/tests/reader_startup/flash.rs', ('reader_recovery_test.py', 'reader_startup_test.py')),
             ('rust/tests/reader_action_storage/host.rs', ('reader_recovery_test.py',)),
             ('rust/tests/reader_checkpoint/board_fake.c', (
-                'legacy_nvs_test.py', 'producer_fill_policy_test.py', 'reader_recovery_test.py')),
+                'producer_fill_policy_test.py', 'reader_recovery_test.py', 'reader_startup_test.py')),
             ('tools/large_epub_corpus.py', ('large_epub_corpus_test.py',)),
             ('reader-work-baseline.json', ('preview_reader_work_full_test.py',)),
             ('rust/tests/family_dispatch_test.py', tuple(sorted({

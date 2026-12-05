@@ -123,7 +123,7 @@ const _: () = {
     type Medium = reading_state_medium::MountedStateMedium<'static, 'static, 'static, 'static, Port>;
     type Store = newt_native_storage::reading_state::ReadingStateRouter<'static,
         nvs::NvsBlobBackend<'static, sdk::Sdk552>, Port, Medium>;
-    assert!(Store::ACTIVE_BYTES == 112);
+    assert!(Store::ACTIVE_BYTES == 104);
     assert!(Store::ACTIVE_ALIGN == 4);
     assert!(core::mem::size_of::<nvs::TransactionState>() == 8);
 };

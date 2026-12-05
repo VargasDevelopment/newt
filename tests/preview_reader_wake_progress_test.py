@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import struct
 import tempfile
+from zipfile import ZipFile
 
 from preview_reader_wake_support import (
     BACK, CONFIRM, LEFT, PICTURE, POWER, RIGHT, ROOT, SHOWN, WAIT_MINUTE,
@@ -120,6 +121,30 @@ def cold_power_on_at_old_boundary(binary):
     if diag != {'checkpoint_saved': '1', 'character': str(character + 1),
                 'reader_open': '1', 'actual_character': str(character)}:
         return f'cold power-on did not restore the page containing the saved checkpoint ({diag})'
+
+
+def cold_resume_v011_sd_records(binary):
+    """Resume the CC0 fixture from State files written by v0.11.0 (b8400676).
+
+    Capture recipe: the default preview world, then CONFIRM, CONFIRM, RIGHT,
+    POWER. A cold v0.11.0 boot without the resume picture opens spine 0 at 503.
+    """
+    fixture = ROOT / 'tests/fixtures/v0.11.0-reading-state.zip'
+    with tempfile.TemporaryDirectory(prefix='newt-v011-resume-') as scratch:
+        directory = Path(scratch)
+        preview_driver.world(binary, directory, preview_driver.parse([]))
+        state = directory / 'card/Newt/State'
+        with ZipFile(fixture) as archive:
+            saved = {name: archive.read(name) for name in archive.namelist()}
+        for name, data in saved.items():
+            (state / name).write_bytes(data)
+        (directory / 'retained.bin').unlink(missing_ok=True)
+        _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
+        diag = diag_fields(log)
+        if (diag.get('reader_open'), diag.get('actual_spine'), diag.get('actual_character')) != ('1', '0', '503'):
+            return f'cold boot did not reopen the v0.11.0 saved page ({diag})'
+        if any((state / name).read_bytes() != data for name, data in saved.items()):
+            return 'cold boot rewrote v0.11.0 reading state'
 
 
 def reseal_sleep(retained, **changes):
@@ -466,6 +491,12 @@ CASES = [
          '                policy: if durable { newt_reader_ui::RestorePolicy::ExactPage } '
          'else { boot_restore_policy(durable_checkpoint,\n'
          '                    report.restored.then_some(&boot.record), self.settings) },')]),
+    (cold_resume_v011_sd_records, [
+        ('reader_image_boot.rs',
+         '                        let loaded = self.load_progress(store, trace,\n'
+         '                            target.committed_checkpoint().map(|checkpoint| (checkpoint, &mut peer)));',
+         '                        let loaded = if power_on { Load::Empty } else { self.load_progress(store, trace,\n'
+         '                            target.committed_checkpoint().map(|checkpoint| (checkpoint, &mut peer))) };')]),
     (durable_beats_stale_rtc, [
         # Admitted sleep record overwrites newer durable progress without comparing sequence (#111).
         ('retained_runtime/record.rs',

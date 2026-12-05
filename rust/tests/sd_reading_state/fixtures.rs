@@ -34,48 +34,18 @@ pub struct NvsStore {
     pub writes: u32,
 }
 
-pub struct Legacy<'a> {
+pub struct Nvs<'a> {
     pub store: &'a mut NvsStore,
     open: Option<String>,
 }
 
-impl<'a> Legacy<'a> {
+impl<'a> Nvs<'a> {
     pub fn new(store: &'a mut NvsStore) -> Self {
         Self { store, open: None }
     }
 }
 
-impl ScopedTransaction for Legacy<'_> {
-    type State = Option<String>;
-    const CLOSED: Self::State = None;
-
-    fn with_transaction<R>(
-        &mut self,
-        state: &mut Self::State,
-        work: impl FnOnce(&mut dyn newt_core::durable::Backend) -> R,
-    ) -> Option<R> {
-        if self.open.is_some() {
-            return None;
-        }
-        struct Loan<'store, 'state> {
-            backend: Legacy<'store>,
-            state: &'state mut Option<String>,
-        }
-        impl Drop for Loan<'_, '_> {
-            fn drop(&mut self) {
-                *self.state = self.backend.open.take();
-            }
-        }
-        // Keep the same namespace state in the transaction across short loans.
-        let mut loan = Loan {
-            backend: Legacy { store: &mut *self.store, open: state.take() },
-            state,
-        };
-        Some(work(&mut loan.backend))
-    }
-}
-
-impl newt_core::durable::Backend for Legacy<'_> {
+impl newt_core::durable::Backend for Nvs<'_> {
     fn begin(&mut self, namespace: &str, readonly: bool) -> newt_core::durable::StorageOpen {
         use newt_core::durable::StorageOpen;
         self.open = None;
@@ -139,7 +109,7 @@ struct Bench {
     nvs: NvsStore,
 }
 
-type Router<'a> = ReadingStateRouter<'a, Legacy<'a>, Model, Card>;
+type Router<'a> = ReadingStateRouter<'a, Nvs<'a>, Model, Card>;
 
 impl Bench {
     fn new() -> Self {
@@ -157,7 +127,7 @@ impl Bench {
 
     fn router(&mut self) -> Router<'_> {
         ReadingStateRouter::new(
-            Legacy::new(&mut self.nvs),
+            Nvs::new(&mut self.nvs),
             &mut self.facts,
             &mut self.card,
             &mut self.model,
@@ -166,7 +136,7 @@ impl Bench {
 
     fn no_card_router(&mut self) -> Router<'_> {
         ReadingStateRouter::new_unmounted(
-            Legacy::new(&mut self.nvs),
+            Nvs::new(&mut self.nvs),
             &mut self.facts,
             &mut self.card,
         )
@@ -255,51 +225,6 @@ fn fresh_namespace_is_created_and_read_back_without_nvs_writes() {
     // The O_EXCL temp was renamed into place; nothing else was left behind.
     assert_eq!(bench.model.files.len(), 1);
     assert_eq!(bench.nvs.writes, 0);
-}
-
-#[test]
-fn legacy_nvs_is_read_only_until_a_file_exists_and_migrates_in_two_reads() {
-    let mut bench = Bench::new();
-    let mut space = BTreeMap::new();
-    space.insert("digest".to_string(), vec![7; PAYLOAD_BYTES]);
-    space.insert("slot0".to_string(), b"seven b".to_vec());
-    bench.nvs.spaces.insert("newt_resume".to_string(), space);
-    {
-        let mut router = bench.router();
-        assert_eq!(router.begin("newt_resume", true), StorageOpen::Opened);
-        assert_eq!(read(&mut router, "slot0", 7).0, BlobRead::Present(7));
-        assert_eq!(router.begin("newt_resume", false), StorageOpen::Opened);
-        assert_eq!(
-            read(&mut router, "digest", PAYLOAD_BYTES),
-            (BlobRead::Present(PAYLOAD_BYTES), vec![7; PAYLOAD_BYTES])
-        );
-        assert_eq!(
-            read(&mut router, "slot0", 7),
-            (BlobRead::Present(7), b"seven b".to_vec())
-        );
-        assert_eq!(read(&mut router, "slot1", 1).0, BlobRead::Missing);
-    }
-    assert_eq!(bench.nvs.writes, 0);
-}
-
-#[test]
-fn oversize_legacy_blob_fails_creation_and_removes_its_own_temp() {
-    let mut bench = Bench::new();
-    let mut space = BTreeMap::new();
-    space.insert("slot1".to_string(), vec![1; PAYLOAD_BYTES + 1]);
-    bench.nvs.spaces.insert("newt_zone".to_string(), space);
-    assert_eq!(
-        bench.router().begin("newt_zone", false),
-        StorageOpen::Failed
-    );
-    assert!(bench.model.files.is_empty());
-    assert!(
-        bench
-            .model
-            .trace
-            .iter()
-            .any(|line| line.starts_with("unlink ") && line.ends_with(".tmp = 0"))
-    );
 }
 
 #[test]
@@ -469,6 +394,28 @@ fn missing_native_io_is_an_unavailable_medium_even_if_a_mount_is_claimed() {
     }
     assert_eq!(bench.nvs.writes, 0);
     assert!(bench.model.trace.is_empty());
+}
+
+#[test]
+fn damaged_progress_can_be_replaced_but_damaged_acknowledgements_are_preserved() {
+    let mut bench = Bench::new();
+    let progress = "nb0000000000001";
+    let acknowledgement = "na0000000000000000000000000001";
+    let progress_path = alloc::format!("{STATE}/{progress}.nrs");
+    let ack_path = alloc::format!("{STATE}/{acknowledgement}.nrs");
+    let damaged = vec![3; FILE_BYTES];
+    plant(&mut bench.model, &progress_path, damaged.clone());
+    plant(&mut bench.model, &ack_path, damaged.clone());
+    {
+        let mut router = bench.router();
+        assert_eq!(router.begin(progress, true), StorageOpen::Missing);
+        assert_eq!(router.begin(progress, false), StorageOpen::Opened);
+        assert_eq!(commit(&mut router, "slot0", b"place"), Commit::Saved);
+        assert_eq!(router.begin(acknowledgement, false), StorageOpen::Damaged);
+    }
+    let evidence = alloc::format!("{progress_path}.00000002.bad");
+    assert_eq!(bench.durable(&evidence), damaged);
+    assert_eq!(bench.durable(&ack_path), damaged);
 }
 
 #[test]

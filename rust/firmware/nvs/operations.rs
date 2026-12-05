@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! One implementation for ordinary NVS and transaction-owned NVS state.
+//! NVS blob operations over the backend’s open handle.
 use super::*;
 
 pub(super) struct Session<'a, N: Native> {

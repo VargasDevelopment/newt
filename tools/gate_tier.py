@@ -43,12 +43,14 @@ RUST_PACKETS = {'slot_vectors_test.py': ('rust/tests/slot_vectors/',),
                 'dev_usb_live_capture_test.py': ('rust/tests/dev_usb_live_capture/',),
                 'large_epub_corpus_test.py': ('rust/tests/large_epub_corpus/',),
                 'producer_fill_policy_test.py': ('rust/tests/producer_fill_policy/',),
+                'reader_startup_test.py': ('rust/tests/reader_startup/',),
                 'reader_recovery_test.py': ('rust/tests/reader_short_turn/',
                                             'rust/tests/reader_action_storage/')}
 # Extra non-tests/ files owned by a test (not shared by all rust:* families).
 PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
                  # reader_statistics/board_fake.c #includes reader_checkpoint/board_fake.c.
-                 'legacy_nvs_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
+                 'reader_startup_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
+                 'reader_recovery_test.py': ('rust/tests/reader_startup/flash.rs',),
                  'producer_fill_policy_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
                  'record_save_cancel_test.py': ('rust/native-storage/tests/record_save_cancel.rs',),
                  'preview_reader_work_full_test.py': ('reader-work-baseline.json',)}
