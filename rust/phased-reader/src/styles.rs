@@ -1331,9 +1331,9 @@ mod text_case_priority_tests {
         let status = build(&mut empty, &sources, Some(&mut scratch), None, None, &mut slot, 0, None);
         assert_eq!(status, Status::Ok);
         let sheet = slot.sheet();
-        let sc = cascade_for(&sheet, Some(b"span"), Some(b"sc"), None);
+        let sc = cascade_for(&sheet, Some(b"span"), Some(b"sc"), None, None);
         assert_eq!(sc.text_case & SMALL_CAPS_MASK, SMALL_CAPS_ON);
-        let up = cascade_for(&sheet, Some(b"span"), Some(b"up"), None);
+        let up = cascade_for(&sheet, Some(b"span"), Some(b"up"), None, None);
         assert_eq!(
             (up.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
             TEXT_TRANSFORM_UPPERCASE

@@ -7,7 +7,7 @@ use crate::zip_window::source::BookSource;
 
 #[path = "css_table.rs"]
 mod tables;
-pub use tables::{BORDER_BOTTOM, BORDER_LEFT, BORDER_RIGHT, BORDER_TOP, TableRole, TableScope, cascade_table, selector as table_selector};
+pub use tables::{BORDER_BOTTOM, BORDER_LEFT, BORDER_RIGHT, BORDER_TOP, TableRole, TableScope, selector as table_selector};
 
 pub const MAX_RULES: usize = 512;
 pub const MAX_SHEET_BYTES: u32 = 64 * 1024;
@@ -625,49 +625,65 @@ impl<'a> CssStylesheetBuilder<'a> {
         Status::Ok
     }
 }
-pub fn cascade_for(
-    sheet: &CssStylesheet<'_>,
-    element: Option<&[u8]>,
-    classes: Option<&[u8]>,
-    inline: Option<&CssDecl>,
-) -> CssDecl {
-    let elem = element.map_or(0, |e| hash(c_bytes(e)));
-    let mut hashes = [0u32; 8];
+fn class_hashes(classes: Option<&[u8]>, hashes: &mut [u32; 8]) -> usize {
     let mut count = 0;
-    if let Some(c) = classes {
-        for token in c_bytes(c)
+    if let Some(classes) = classes {
+        for token in c_bytes(classes)
             .split(|b| is_space(*b))
             .filter(|p| !p.is_empty())
-            .take(8)
+            .take(hashes.len())
         {
             hashes[count] = hash(token);
             count += 1;
         }
     }
+    count
+}
+
+pub fn cascade_for(
+    sheet: &CssStylesheet<'_>,
+    element: Option<&[u8]>,
+    classes: Option<&[u8]>,
+    inline: Option<&CssDecl>,
+    scope: Option<TableScope<'_>>,
+) -> CssDecl {
+    let elem = element.map_or(0, |e| hash(c_bytes(e)));
+    let mut hashes = [0u32; 8];
+    let count = class_hashes(classes, &mut hashes);
+    let classes = &hashes[..count];
+    let mut table_hashes = [0u32; 8];
+    let table_count = class_hashes(scope.and_then(|s| s.table_classes), &mut table_hashes);
+    let table_classes = &table_hashes[..table_count];
     let mut out = CssDecl::default();
-    for pass in 0..3 {
-        for r in sheet.rules {
-            if r.table_scope != 0 { continue; }
-            let spec = if r.class_hash != 0 {
-                if r.elem_hash != 0 { 2 } else { 1 }
-            } else {
-                0
-            };
-            if spec != pass || (r.elem_hash != 0 && r.elem_hash != elem) {
+    for pass in 0..if scope.is_some() { 5 } else { 3 } {
+        for rule in sheet.rules {
+            if rule.elem_hash != 0 && rule.elem_hash != elem {
                 continue;
             }
-            let matches = if r.class_hash != 0 {
-                hashes[..count].contains(&r.class_hash)
+            let matches = if rule.table_scope != 0 {
+                scope.is_some_and(|scope| {
+                    tables::matches_rule(rule, pass, scope, classes, table_classes)
+                })
+            } else if rule.class_hash != 0 {
+                pass == 1 + u8::from(rule.elem_hash != 0) && classes.contains(&rule.class_hash)
             } else {
-                r.elem_hash != 0
+                pass == 0 && (rule.elem_hash != 0 || scope.is_some())
             };
             if matches {
-                out.apply_over(&r.decl);
+                let mut decl = rule.decl;
+                if scope.is_some() {
+                    decl.resolve_table_initial();
+                }
+                out.apply_over(&decl);
             }
         }
     }
     if let Some(d) = inline {
-        out.apply_over(d);
+        let mut decl = *d;
+        if scope.is_some() {
+            decl.resolve_table_initial();
+        }
+        out.apply_over(&decl);
     }
     out
 }

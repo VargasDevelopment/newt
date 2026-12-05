@@ -237,41 +237,12 @@ impl EngineState<'_> {
             table_classes: table.get(Attribute::Class),
             row_header: attrs.get(Attribute::Scope) == Some(b"row"),
         };
-        let name = tag.name();
-        let mut d = style::defaults(name);
-        if tag == Tag::TH {
-            d.weight_bold = i8::from(!scope.row_header);
-            d.align = if scope.row_header {
-                TextAlign::Left
-            } else {
-                TextAlign::Center
-            };
-            if !scope.row_header {
-                d.table_box = 2;
-            }
-        }
-        if tag == Tag::CAPTION {
-            d.style_italic = 1;
-            d.align = TextAlign::Left;
-        }
-        if let Some(sheet) = self.params.stylesheet {
-            d.apply_over(&css::cascade_table(
-                &sheet,
-                name,
-                attrs.get(Attribute::Class),
-                scope,
-            ));
-        }
-        d.apply_over(&css::cascade_table(
-            &self.chapter_css.finish(),
-            name,
+        self.element_decl(
+            tag.name(),
             attrs.get(Attribute::Class),
-            scope,
-        ));
-        let mut inline = css::parse_inline_style(attrs.get(Attribute::Style));
-        inline.resolve_table_initial();
-        d.apply_over(&inline);
-        d
+            attrs.get(Attribute::Style),
+            Some(scope),
+        )
     }
 
     fn push_row(&mut self, grid: &Grid<'_>, row: Row<'_>) -> CssDecl {

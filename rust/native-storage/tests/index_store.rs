@@ -139,7 +139,7 @@ fn an_index_round_trips_with_one_open_file() {
 }
 
 #[test]
-fn v3_book_indexes_stay_admitted_while_v1_and_v2_are_refused() {
+fn book_indexes_admit_v3_through_current_and_refuse_other_versions() {
     use newt_core::page_envelope::{self, MANIFEST_BYTES};
     let mut card = Card::new();
     with_store(&mut card, |store| write(store, BOOK)).unwrap();
@@ -155,11 +155,11 @@ fn v3_book_indexes_stay_admitted_while_v1_and_v2_are_refused() {
         }
         stamped
     };
-    for rejected in [1u32, 2, 7] {
+    for rejected in [1, 2, page_envelope::VERSION + 1] {
         card.model.files.insert(path.clone(), restamp(rejected));
         assert_eq!(with_store(&mut card, |store| read(store, &BOOK, complete)), None);
     }
-    for admitted in [3u32, 4, 5, 6] {
+    for admitted in 3..=page_envelope::VERSION {
         card.model.files.insert(path.clone(), restamp(admitted));
         assert_eq!(with_store(&mut card, |store| read(store, &BOOK, complete)), Some(true));
     }

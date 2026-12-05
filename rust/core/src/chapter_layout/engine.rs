@@ -452,6 +452,52 @@ impl<'a> EngineState<'a> {
         self.start_tag_linear(backend, n, attrs)
     }
 
+    fn element_decl(
+        &self,
+        name: &[u8],
+        class: Option<&[u8]>,
+        inline: Option<&[u8]>,
+        scope: Option<css::TableScope<'_>>,
+    ) -> CssDecl {
+        let mut decl = style::defaults(name);
+        if let Some(scope) = scope {
+            match name {
+                b"th" if scope.row_header => {
+                    decl.weight_bold = 0;
+                    decl.align = TextAlign::Left;
+                }
+                b"th" => {
+                    decl.weight_bold = 1;
+                    decl.align = TextAlign::Center;
+                    decl.table_box = 2;
+                }
+                b"caption" => {
+                    decl.style_italic = 1;
+                    decl.align = TextAlign::Left;
+                }
+                _ => {}
+            }
+        }
+        if let Some(sheet) = self.params.stylesheet {
+            decl.apply_over(&css::cascade_for(&sheet, Some(name), class, None, scope));
+        }
+        decl.apply_over(&css::cascade_for(
+            &self.chapter_css.finish(),
+            Some(name),
+            class,
+            None,
+            scope,
+        ));
+        if inline.is_some() {
+            let mut inline = css::parse_inline_style(inline);
+            if scope.is_some() {
+                inline.resolve_table_initial();
+            }
+            decl.apply_over(&inline);
+        }
+        decl
+    }
+
     fn start_tag_linear(&mut self, backend: &mut dyn Backend, n: &[u8], attrs: StartAttrs<'_>) {
         let StartAttrs { class, inline, id, href, src, alt, .. } = attrs;
         if self.failed || self.stopped {
@@ -467,14 +513,14 @@ impl<'a> EngineState<'a> {
         if n == b"body" {
             self.in_body = true;
             let chapter_case =
-                css::cascade_for(&self.chapter_css.finish(), Some(n), class, None).text_case;
+                css::cascade_for(&self.chapter_css.finish(), Some(n), class, None, None).text_case;
             let inline_case = inline
                 .map(|v| css::parse_inline_style(Some(v)).text_case)
                 .unwrap_or(0);
             if self.params.stylesheet.is_some() || chapter_case != 0 || inline_case != 0 {
                 let mut d = style::defaults(n);
                 if let Some(sheet) = self.params.stylesheet {
-                    d.apply_over(&css::cascade_for(&sheet, Some(n), class, None));
+                    d.apply_over(&css::cascade_for(&sheet, Some(n), class, None, None));
                 }
                 for tc in [chapter_case, inline_case] {
                     if tc != 0 {
@@ -496,19 +542,7 @@ impl<'a> EngineState<'a> {
         if n == b"table" {
             self.linear_tables = self.linear_tables.saturating_add(1);
         }
-        let mut d = style::defaults(n);
-        if let Some(sheet) = self.params.stylesheet {
-            d.apply_over(&css::cascade_for(&sheet, Some(n), class, None));
-        }
-        d.apply_over(&css::cascade_for(
-            &self.chapter_css.finish(),
-            Some(n),
-            class,
-            None,
-        ));
-        if let Some(v) = inline {
-            d.apply_over(&css::parse_inline_style(Some(v)))
-        }
+        let d = self.element_decl(n, class, inline, None);
         self.push(d);
         if let Some(id) = id.filter(|_| self.overflow == 0 && self.params.table_grids) {
             self.storage.elements[self.top].id = css::hash(id);

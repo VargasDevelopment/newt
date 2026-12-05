@@ -36,7 +36,7 @@ pub fn text(
         ok,
         sheet.content_hash,
         sheet.rules.len(),
-        cascade_for(&sheet, elem, classes, Some(&d)),
+        cascade_for(&sheet, elem, classes, Some(&d), None),
     )
 }
 #[inline(never)]
@@ -58,6 +58,6 @@ pub fn sheet(
         sheet.content_hash,
         sheet.rules.len(),
         b.skipped_sheets(),
-        cascade_for(&sheet, elem, classes, None),
+        cascade_for(&sheet, elem, classes, None, None),
     )
 }

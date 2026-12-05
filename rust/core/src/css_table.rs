@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Small CSS subset used by table boxes. Selector context stays in the rule
 //! so a table selector cannot change the legacy terminal-token cascade.
-use super::{CssDecl, CssStylesheet, TextAlign, hash, is_space, simple_selector, trim};
+use super::{CssDecl, CssRule, TextAlign, hash, is_space, simple_selector, trim};
 
 pub const BORDER_TOP: u8 = 1;
 pub const BORDER_RIGHT: u8 = 2;
@@ -99,62 +99,29 @@ pub(super) fn is_table_box(name: &[u8]) -> bool {
     )
 }
 
-fn classes(bytes: Option<&[u8]>) -> impl Iterator<Item = u32> + '_ {
-    bytes
-        .into_iter()
-        .flat_map(|v| v.split(|b| is_space(*b)))
-        .filter(|v| !v.is_empty())
-        .take(8)
-        .map(hash)
-}
-
-pub fn cascade_table(
-    sheet: &CssStylesheet<'_>,
-    name: &[u8],
-    class: Option<&[u8]>,
+pub(super) fn matches_rule(
+    rule: &CssRule,
+    pass: u8,
     scope: TableScope<'_>,
-) -> CssDecl {
-    let elem = hash(name);
-    let mut out = CssDecl::default();
-    for specificity in 0..5 {
-        for rule in sheet.rules {
-            if rule.elem_hash != 0 && rule.elem_hash != elem {
-                continue;
-            }
-            let key = rule.class_hash;
-            let (spec, applies) = match rule.table_scope {
-                ROW_HEADER => (2, scope.row_header),
-                IN_TABLE => {
-                    if key == 0 {
-                        (1, true)
-                    } else {
-                        (2, classes(scope.table_classes).any(|c| c == key))
-                    }
-                }
-                IN_SECTION_TABLE | SECTION_TABLE => (
-                    3,
-                    classes(scope.table_classes).any(|c| combine(scope.ancestor, c) == key),
-                ),
-                SECTION_TABLE_CLASS => (
-                    4,
-                    classes(scope.table_classes).any(|c| {
-                        classes(class).any(|own| combine(combine(scope.ancestor, c), own) == key)
-                    }),
-                ),
-                _ if key != 0 => (
-                    1 + u8::from(rule.elem_hash != 0),
-                    classes(class).any(|c| c == key),
-                ),
-                _ => (0, true),
-            };
-            if spec == specificity && applies {
-                let mut decl = rule.decl;
-                decl.resolve_table_initial();
-                out.apply_over(&decl);
-            }
+    classes: &[u32],
+    table_classes: &[u32],
+) -> bool {
+    let key = rule.class_hash;
+    match rule.table_scope {
+        ROW_HEADER => pass == 2 && scope.row_header,
+        IN_TABLE if key == 0 => pass == 1,
+        IN_TABLE => pass == 2 && table_classes.contains(&key),
+        IN_SECTION_TABLE | SECTION_TABLE => {
+            pass == 3 && table_classes.iter().any(|&c| combine(scope.ancestor, c) == key)
         }
+        SECTION_TABLE_CLASS => {
+            pass == 4 && table_classes.iter().any(|&c| {
+                let table = combine(scope.ancestor, c);
+                classes.iter().any(|&own| combine(table, own) == key)
+            })
+        }
+        _ => false,
     }
-    out
 }
 
 pub(super) fn apply(d: &mut CssDecl, prop: &[u8], value: &[u8]) {
