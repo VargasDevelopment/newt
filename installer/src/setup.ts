@@ -41,6 +41,12 @@ export function readChoices(hash: string): Choices {
   return found as Choices;
 }
 
+// readnewt.com/choose's "Send to my Newt" adds send=1: the reader's X3
+// already runs Newt, so the page sends the choices and installs nothing.
+export function wantsSend(hash: string): boolean {
+  return new URLSearchParams(hash.replace(/^#/, '')).get('send') === '1';
+}
+
 // The link form of the choices, built from checked ids alone. Every link the
 // page writes uses it, so nothing else from the incoming link travels on.
 export function choicesHash(choices: Choices): string {

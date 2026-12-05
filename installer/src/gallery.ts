@@ -10,7 +10,7 @@ import { type Actions, type Concierge, type NewtOffer, render, type View } from 
 
 const NEWT_NAME = 'Newt 0.1.0-alpha.11';
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, retrySetup: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
 
 // A reader's choices from readnewt.com/choose, as its link carries them.
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
@@ -95,6 +95,11 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
     ['concierge-start', { screen: { kind: 'start' }, concierge }],
     ['concierge-done-not-restarted', { screen: { kind: 'done', survey: fresh, restarted: false }, concierge }],
     ...setupViews({ kind: 'done', survey: fresh, restarted: true }),
+    // Send to my Newt: the same setup, on a Newt that already runs.
+    ['send-start', { screen: { kind: 'start' }, concierge, sending: true }],
+    ['send-ended-not-now', { screen: { kind: 'start' }, setup: { kind: 'ended', why: 'not-now', results: {} }, concierge, sending: true }],
+    ['send-ended-no-answer', { screen: { kind: 'start' }, setup: { kind: 'ended', why: 'no-answer', results: {} }, concierge, sending: true }],
+    ['send-ready', { screen: { kind: 'start' }, setup: { kind: 'ready', books: true, place: true }, concierge, sending: true }],
   ];
 }
 

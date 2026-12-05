@@ -6,7 +6,7 @@ import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
-import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER } from './setup.ts';
+import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
 import { type Concierge, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
 
 const MANIFEST_URL = 'firmware/newt.manifest';
@@ -28,6 +28,8 @@ async function loadNewt(): Promise<Firmware | null> {
 // Choices from readnewt.com/choose, read only while Newt can take them.
 const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash) : {};
 const concierge: Concierge | undefined = hasChoices(choices) ? { choices } : undefined;
+// Send to my Newt: the choices go to the Newt the X3 runs now, and nothing installs.
+let sending = concierge !== undefined && wantsSend(location.hash);
 // The log names the page and the checked choices, never the raw link.
 if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathname}`, choices));
 
@@ -55,8 +57,8 @@ if (!root) throw new Error('The page has no #app element');
 
 let setup: Setup | undefined;
 
-function startSetup(): void {
-  const port = installedPort;
+// After an install, `port` is the one it opened. Sending, it is the one the reader picked.
+function startSetup(port: SerialPort | undefined): void {
   if (!concierge || setup || !port) return;
   const started = new Setup(() => usbLink(port), concierge.choices);
   setup = started;
@@ -67,6 +69,17 @@ function startSetup(): void {
   });
   show();
   void started.start();
+}
+
+// No install and no survey: the port opens straight to the running Newt.
+// An ended setup stays on screen until a port is picked, so a cancelled
+// picker leaves its Send again in place.
+async function sendDirect(): Promise<void> {
+  if (!sending || !serial || (setup && setup.screen.kind !== 'ended')) return;
+  const port = await serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null);
+  if (!port || (setup && setup.screen.kind !== 'ended')) return;
+  setup = undefined;
+  startSetup(port);
 }
 
 const actions = {
@@ -85,10 +98,24 @@ const actions = {
   restart: () => session.restart(),
   retry: () => void session.retry(),
   sendChoices: () => {
-    if (session.screen.kind === 'already') startSetup();
+    if (session.screen.kind === 'already') startSetup(installedPort);
   },
+  showSend: () => {
+    if (!concierge || session.screen.kind !== 'start') return;
+    sending = true;
+    show();
+  },
+  showInstall: () => {
+    if (setup && setup.screen.kind !== 'ended') return;
+    setup = undefined;
+    sending = false;
+    session.restart();
+    show();
+  },
+  sendDirect: () => void sendDirect(),
   retrySetup: () => {
     if (setup?.screen.kind !== 'ended') return;
+    if (sending) return void sendDirect();
     setup = undefined;
     session.restart();
     // Check what is running again, including when the reader selects another X3.
@@ -99,13 +126,13 @@ const actions = {
 };
 
 let optOutHref: string | undefined;
-const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge }, actions, offer, optOutHref);
+const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge, sending }, actions, offer, optOutHref);
 if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
 session.subscribe(show);
 optOutHref = observeCounts(session);
 // Once the new Newt runs, its setup takes over the page. Only Newt takes it.
 session.subscribe((screen) => {
-  if (screen.kind === 'done' && screen.restarted && screen.survey.firmware.identity.kind === 'newt') startSetup();
+  if (screen.kind === 'done' && screen.restarted && screen.survey.firmware.identity.kind === 'newt') startSetup(installedPort);
 });
 void newt.then((firmware) => {
   offer = firmware ? { status: 'ready', name: firmware.name } : { status: 'failed' };
