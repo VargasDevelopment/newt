@@ -298,9 +298,9 @@ describe('refusing before any write', () => {
     expect(found).toEqual({ code: 'not-x3' });
   });
 
-  it.each([['unreadable', 0], ['unexpected', 4 << 20]] as const)('could not check an X3 with %s flash size', async (_name, size) => {
+  it.each([['unreadable', 0], ['unexpected', 4 << 20]] as const)('refuses before reading or writing with %s flash size', async (_name, size) => {
     const { problem: found, device } = await refused((d) => { d.flashBytes = size; });
-    expect(found).toEqual({ code: 'flash-size-unverified' });
+    expect(found).toEqual({ code: 'flash-size-unverified', detectedBytes: size || null });
     expect(device.reads).toBe(0);
     expect(device.events).toEqual(['reset', 'close']);
   });
@@ -314,7 +314,7 @@ describe('refusing before any write', () => {
     h.session.chosen(checked);
     device.flashBytes = 0;
     await h.session.installChosen();
-    expect(problem(h)).toEqual({ code: 'flash-size-unverified' });
+    expect(problem(h)).toEqual({ code: 'flash-size-unverified', detectedBytes: null });
 
     device.flashBytes = FLASH_BYTES;
     await h.session.retry();

@@ -55,7 +55,7 @@ export type Problem =
   // `detail` is the browser's own error, shown only on this computer.
   | { readonly code: 'no-connection'; readonly portOpened: boolean; readonly detail?: string | undefined }
   | { readonly code: 'not-x3' }
-  | { readonly code: 'flash-size-unverified' }
+  | { readonly code: 'flash-size-unverified'; readonly detectedBytes: number | null }
   | { readonly code: 'newt-file' } // the page's newt.bin is missing or does not match its manifest
   | { readonly code: 'bad-file'; readonly problem: FileProblem }
   | { readonly code: 'refused'; readonly reason: RefusalReason }
@@ -86,7 +86,7 @@ export type Screen =
 // firmware that really runs.
 async function survey(device: Device, firmware: Firmware, checking: () => void): Promise<Survey | Problem> {
   if (device.chip !== X3_CHIP) return { code: 'not-x3' };
-  if (device.flashBytes !== FLASH_BYTES) return { code: 'flash-size-unverified' };
+  if (device.flashBytes !== FLASH_BYTES) return { code: 'flash-size-unverified', detectedBytes: device.flashBytes || null };
   const layout = knownLayout(await device.read(TABLE_OFFSET, TABLE_BYTES));
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
