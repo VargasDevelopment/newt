@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use core::fmt::Write;
-use newt_core::{add_books::Outcome, frame::Frame};
+use newt_core::{add_books::{Outcome, SummaryGroup, summary_active, summary_overflow}, frame::Frame};
 use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
 use super::{Attempt, ORIGIN};
 use newt_native_io::add_books_network::Join;
@@ -108,59 +108,75 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
     let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
     let c = page.canvas();
     let mut y = 148;
+    let attempts = &attempts[..attempts.len().min(32)];
+    let mut active = 0u32;
+    let mut counts = [0usize; 4];
+    let mut remaining_groups = 0usize;
+    for (index, attempt) in attempts.iter().enumerate() {
+        if summary_active(attempts, index, Attempt::name, Attempt::outcome) {
+            if let Some(outcome) = attempt.outcome() {
+                active |= 1 << index;
+                let slot = &mut counts[SummaryGroup::of(outcome) as usize];
+                if *slot == 0 { remaining_groups += 1; }
+                *slot += 1;
+            }
+        }
+    }
     if failed {
         c.text(50, y, Some(b"Not started"), 28, true, 428, true);
         c.paragraph(50, y + 55, Some(b"Newt couldn't open its Wi-Fi network. Nothing changed."), 24, 428, 412);
-    } else if attempts.iter().all(|attempt| attempt.result.is_none()) {
+    } else if remaining_groups == 0 {
         c.text(50, y, Some(b"No books were added."), 28, true, 428, true);
         if idle { c.paragraph(50, y + 55, Some(b"Add books closed after 10 minutes with nothing sent."), 24, 428, 412); }
     } else {
-        let mut left = 6;
-        let mut shown = 0;
         let mut bytes = [0; 200];
-        for (group, heading) in [
-            (Outcome::Added, "Added"),
-            (Outcome::AlreadyOnNewt, "Already on your Newt"),
-            (Outcome::NotConfirmed, "Not confirmed"),
-            (Outcome::InvalidEpub, "Not added"),
-        ] {
-            let matches = |attempt: &&Attempt| attempt.outcome().is_some_and(|result|
-                result == group || group == Outcome::InvalidEpub
-                    && !matches!(result, Outcome::Added | Outcome::AlreadyOnNewt | Outcome::NotConfirmed));
-            let count = attempts.iter().filter(matches).count();
-            if count == 0 || left == 0 || y > 560 { continue; }
+        for (slot, &heading) in ["Added", "Already on your Newt", "Not confirmed", "Not added"].iter().enumerate() {
+            let count = counts[slot];
+            if count == 0 { continue; }
+            remaining_groups -= 1;
+            let y_limit = 660 - (remaining_groups as i32) * 110;
             let mut line = crate::serial_console::Row::new(&mut bytes);
             let _ = write!(line, "{heading} {count}");
             c.text(50, y, Some(&line.bytes[..line.length]), 24, true, 428, true);
             y += 35;
-            for attempt in attempts.iter().filter(matches).take(left) {
-                if y > 583 { break; }
+            let mut group_shown = 0;
+            for (index, attempt) in attempts.iter().enumerate() {
+                if group_shown >= 6 { break; }
+                if active & (1 << index) == 0 { continue; }
                 let Some(outcome) = attempt.outcome() else { continue; };
+                if SummaryGroup::of(outcome) as usize != slot { continue; }
+                let reserve_more = if group_shown + 1 < count { 26 } else { 0 };
                 let name = title(attempt);
                 let detail = reason(outcome);
                 if detail.is_empty() {
+                    if y + 30 + reserve_more > y_limit { break; }
                     c.text(50, y, Some(name), 21, false, 428, true);
                     y += 30;
                 } else {
+                    if y + 52 + reserve_more > y_limit { break; }
                     let mut line = crate::serial_console::Row::new(&mut bytes);
                     let _ = write!(line, "{}: {}", core::str::from_utf8(name).unwrap_or(""),
                         core::str::from_utf8(detail).unwrap_or(""));
-                    y = c.fixed_complete_paragraph(50, y, Some(&line.bytes[..line.length]), 18, 428, 613).max(y + 25) + 8;
+                    let next_y = c.fixed_complete_paragraph(
+                        50, y, Some(&line.bytes[..line.length]), 18, 428, y_limit - reserve_more,
+                    );
+                    if next_y < 0 { break; }
+                    y = next_y + 4;
                 }
-                shown += 1;
-                left -= 1;
+                group_shown += 1;
             }
-            y += 14;
-        }
-        let more = attempts.iter().filter(|attempt| attempt.result.is_some()).count() - shown;
-        if more != 0 {
-            let mut line = crate::serial_console::Row::new(&mut bytes);
-            let _ = write!(line, "and {more} more");
-            c.text(50, y.min(630), Some(&line.bytes[..line.length]), 18, false, 428, true);
+            let more = summary_overflow(count, group_shown);
+            if more != 0 {
+                let mut line = crate::serial_console::Row::new(&mut bytes);
+                let _ = write!(line, "and {more} more");
+                c.text(50, y, Some(&line.bytes[..line.length]), 18, false, 428, true);
+                y += 26;
+            }
+            y += 12;
         }
     }
-    let has_failures = attempts.iter().any(|attempt| attempt.outcome().is_some_and(|outcome|
-        !matches!(outcome, Outcome::Added | Outcome::AlreadyOnNewt)));
+    let has_failures = counts[SummaryGroup::NotConfirmed as usize] != 0
+        || counts[SummaryGroup::NotAdded as usize] != 0;
     if !has_failures {
         c.text(50, 675, Some(b"Newt restarts to Books."), 21, false, 428, true);
     }

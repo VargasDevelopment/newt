@@ -22,6 +22,70 @@ pub enum Outcome {
     Interrupted,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SummaryGroup {
+    Added = 0,
+    AlreadyOnNewt = 1,
+    NotConfirmed = 2,
+    NotAdded = 3,
+}
+
+impl SummaryGroup {
+    pub const ALL: [Self; 4] = [
+        Self::Added,
+        Self::AlreadyOnNewt,
+        Self::NotConfirmed,
+        Self::NotAdded,
+    ];
+
+    pub const fn of(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Added => Self::Added,
+            Outcome::AlreadyOnNewt => Self::AlreadyOnNewt,
+            Outcome::NotConfirmed => Self::NotConfirmed,
+            _ => Self::NotAdded,
+        }
+    }
+}
+
+/// Whether completed attempt `index` is the active (non-superseded) summary
+/// entry for its book.
+pub fn summary_active<T>(
+    attempts: &[T],
+    index: usize,
+    name: impl Fn(&T) -> &[u8],
+    outcome: impl Fn(&T) -> Option<Outcome>,
+) -> bool {
+    let Some(target) = attempts.get(index) else { return false; };
+    let Some(current) = outcome(target) else { return false; };
+    let current_name = name(target);
+    if current_name.is_empty() { return true; }
+    let group = SummaryGroup::of(current);
+    for (other_index, other) in attempts.iter().enumerate() {
+        if other_index == index { continue; }
+        let Some(other_outcome) = outcome(other) else { continue; };
+        if !name(other).eq_ignore_ascii_case(current_name) { continue; }
+        let superseded = if current == Outcome::AlreadyOnNewt {
+            other_index < index && matches!(other_outcome, Outcome::Added | Outcome::AlreadyOnNewt)
+        } else if other_index > index {
+            matches!(current, Outcome::Interrupted | Outcome::NotConfirmed)
+                || other_outcome == Outcome::Added
+                || SummaryGroup::of(other_outcome) == group
+        } else {
+            false
+        };
+        if superseded { return false; }
+    }
+    true
+}
+
+/// Unlisted items for one summary group (`shown + overflow == count` whenever
+/// at least one item in that group was listed; `0` when only the heading fit).
+pub const fn summary_overflow(group_count: usize, group_shown: usize) -> usize {
+    if group_shown == 0 { 0 } else { group_count.saturating_sub(group_shown) }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CardError;
 
