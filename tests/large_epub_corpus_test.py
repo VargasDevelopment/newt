@@ -36,6 +36,10 @@ PHASE_STORAGE = "phased-reader/src/phase_storage.rs"
 PHASED = "phased-reader/src/reader_phased.rs"
 READER = "phased-reader/src/reader.rs"
 MEMBER_CHECK = "core/src/member_check.rs"
+BENCHMARK_EDITIONS = {
+    "fc52a21e544df6d1db48544d4da204d691a256a8da297b893453cb26b9bc01be": "compatible",
+    "7a15a74d7079bcaee8139a3e9fe21b709b331e08af4dc057f02d334d83febc3e": "advanced",
+}
 
 SYNC_SIX_CHUNKS = (
     "let mut text_parts = Parts(&mut text[..TEXT_BYTES]);\n"
@@ -557,13 +561,18 @@ def main(argv=None):
     parser.add_argument("--full", action="store_true", help="Run the full corpus (includes 64 MiB and >4,096-page cases)")
     parser.add_argument("--measure", action="store_true", help="Print per-case timings, arena high-water, and cache sizes")
     parser.add_argument("--sweep", action="store_true", help="Also run chapter/entry count sweep against 48 KiB banks")
-    parser.add_argument("--negative-controls", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--benchmark-epub", type=Path, action="append",
+                      help="Run only the supplied, SHA-256-pinned community benchmark EPUB edition(s)")
+    mode.add_argument("--negative-controls", action="store_true",
                         help="Run only the negative controls, instead of the corpus cases")
     args = parser.parse_args(argv)
+    if args.benchmark_epub and (args.full or args.sweep):
+        parser.error("--benchmark-epub cannot be combined with --full or --sweep")
 
     started = time.perf_counter()
     subset = "full" if args.full else "fast"
-    cases = [] if args.negative_controls else corpus.select_cases(subset=subset)
+    cases = [] if args.negative_controls or args.benchmark_epub else corpus.select_cases(subset=subset)
 
     support = load("large_epub_support", ROOT / "rust/tests/inflate/run_support.py")
     support.install_signal_handlers()
@@ -579,6 +588,16 @@ def main(argv=None):
         gen_t0 = time.perf_counter()
         records = corpus.write_corpus(epubs_dir, cases)
         check_determinism(records)
+        for number, path in enumerate(args.benchmark_epub or ()):
+            fixture = epubs_dir / f"benchmark-{number}.epub"
+            shutil.copyfile(path, fixture)
+            with fixture.open("rb") as epub:
+                digest = hashlib.file_digest(epub, "sha256").hexdigest()
+            edition = BENCHMARK_EDITIONS.get(digest)
+            if edition is None:
+                parser.error(f"{path}: benchmark SHA-256 does not match a pinned edition ({digest})")
+            records.append(dict(name=f"benchmark-{edition}", path=str(fixture), expected_admit="Ok",
+                                expected_open="Ok", check_mode="benchmark"))
         gen_s = time.perf_counter() - gen_t0
         manifest = output / "manifest.tsv"
         write_manifest(manifest, records)
@@ -607,6 +626,12 @@ def main(argv=None):
             exec_t0 = time.perf_counter()
             out = run_clean_cases(binary, run, workspace, support, manifest)
             exec_s = time.perf_counter() - exec_t0
+            if args.benchmark_epub:
+                for line in out.splitlines():
+                    if line.startswith(("CASE ", "BENCHMARK ")):
+                        print(line)
+                print(f"PASS community benchmark EPUB ({len(records)} editions; run {exec_s:.2f}s)")
+                return
             if args.measure:
                 for line in out.splitlines():
                     if line.startswith(("SIZES ", "CASE ", "CHAPTER ")):

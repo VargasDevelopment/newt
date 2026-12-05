@@ -280,6 +280,14 @@ to CC0-1.0 in `tests/fixtures/README.md`. Size 6,931 B; SHA-256
 `5e4c9375286ce1cbfcd7e8a0706dce29868420c2203bcbc806e63f77f25e22a5`. They
 contain no third-party book content or credentials.
 
+The opt-in community benchmark EPUB comes from
+[Standard Ebooks](https://standardebooks.org/ebooks/theodore-roosevelt/through-the-brazilian-wilderness).
+The edition's imprint and Uncopyright identify the text and artwork as
+believed to be in the U.S. public domain and dedicate Standard Ebooks'
+contributions under [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+The exact upstream archives are pinned in
+[`tests/fixtures/README.md`](../tests/fixtures/README.md).
+
 Airspace's aircraft silhouettes were original Newt vector drawings in code
 (retired with the C++ firmware in NEWT-90), with no image source or
 third-party art; see `assets/airspace/PROVENANCE.md`.

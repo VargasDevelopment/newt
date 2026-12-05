@@ -57,3 +57,32 @@ wanted subset into a local folder with `--out`, copy the `.epub` files onto
 the bench card's `Newt/Books` folder, and open them on the X3 while recording
 serial telemetry. Host timings and 64-bit struct sizes do not establish X3
 hardware behaviour.
+
+## Community benchmark EPUB (#43)
+
+Download the Compatible EPUB and, optionally, the Advanced EPUB from the
+[Standard Ebooks edition page](https://standardebooks.org/ebooks/theodore-roosevelt/through-the-brazilian-wilderness).
+Keep a verified copy outside Git. The large-EPUB suite already keeps its large
+book bytes out of Git, and the ordinary gate needs no download. The benchmark
+runner checks the complete archive hash before passing it to the reader.
+
+| Edition | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Compatible | 15,871,142 | `fc52a21e544df6d1db48544d4da204d691a256a8da297b893453cb26b9bc01be` |
+| Advanced | 15,489,014 | `7a15a74d7079bcaee8139a3e9fe21b709b331e08af4dc057f02d334d83febc3e` |
+
+Both hashes pin edition revision `edf3b3c4d1ddd1d19bcdcf2fa1793ceeea01ee77`
+built with Standard Ebooks tooling 4.1.1. The download links serve the current
+edition, so keep the verified files for later runs. See
+[source provenance](../../docs/provenance.md#offline-reader-inputs).
+
+```sh
+python3 tests/large_epub_corpus_test.py --benchmark-epub /path/to/compatible.epub
+# Check both editions in one run:
+python3 tests/large_epub_corpus_test.py --benchmark-epub /path/to/compatible.epub --benchmark-epub /path/to/advanced.epub
+```
+
+The host runner checks admission, index readback against the package parser,
+and pagination through the last page of every spine item in both orientations.
+It uses the suite's existing scratch banks and timeout. Its timings are host
+measurements.
