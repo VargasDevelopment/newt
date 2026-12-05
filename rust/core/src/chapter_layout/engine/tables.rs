@@ -198,7 +198,13 @@ impl EngineState<'_> {
         // block. The existing style loan is free between stylesheet callbacks.
         let scratch = core::mem::take(&mut self.storage.style_text);
         let events = &scratch[..core::mem::take(&mut self.table_bytes)];
-        if !complete || self.layout_table(backend, events).is_err() {
+        if complete {
+            self.flush(backend);
+        }
+        if !self.failed
+            && !self.stopped
+            && (!complete || self.layout_table(backend, events).is_err())
+        {
             self.replay(backend, events);
             if complete {
                 self.end_linear(backend, b"table");
@@ -532,10 +538,6 @@ impl EngineState<'_> {
             }
         }
 
-        self.flush(backend);
-        if self.stopped || self.failed {
-            return Ok(());
-        }
         let cursor = Cursor::save(self);
         let base_size = self.params.base_size;
         let mut grid = Grid {
@@ -594,7 +596,16 @@ impl EngineState<'_> {
                 break;
             }
             let before = Cursor::save(self);
-            if self.draw_row(backend, &grid, row, first, last).is_err() {
+            let starts_header = first && row.heading();
+            let mut fits = self.draw_row(backend, &grid, row, first, last).is_ok();
+            if fits && starts_header && (before.runs != 0 || self.image_count != 0) {
+                if let Some(body) = next_row {
+                    let heading = Cursor::save(self);
+                    fits = self.draw_row(backend, &grid, body, false, true).is_ok();
+                    heading.restore(self);
+                }
+            }
+            if !fits {
                 before.restore(self);
                 if self.run_count > 0 || self.image_count > 0 {
                     self.emit_page(backend);
@@ -621,7 +632,7 @@ impl EngineState<'_> {
                     break;
                 }
             }
-            if first && row.heading() && self.chars != before.chars {
+            if starts_header && self.chars != before.chars {
                 header = Some(row);
             }
             first = false;
@@ -640,8 +651,10 @@ impl EngineState<'_> {
         let decl = self.table_decl(Tag::CAPTION, caption.attrs, grid.table);
         self.push(decl);
         self.latch(b"caption", decl, false);
+        self.table_caption = true;
         self.replay(backend, caption.body);
         self.flush(backend);
+        self.table_caption = false;
         self.pop();
     }
 

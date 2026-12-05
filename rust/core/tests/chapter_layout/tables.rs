@@ -134,3 +134,30 @@ fn fallback_replays_the_complete_table_when_a_row_is_tall_or_a_span_is_unsupport
         assert_eq!(grid.pages, legacy.pages);
     }
 }
+
+#[test]
+fn the_first_heading_moves_with_the_first_body_row() {
+    let mut capture = Capture::default();
+    fixture(&mut capture, 2048, |e| {
+        e.params.table_grids = true;
+        start(e, b"body");
+        start(e, b"p");
+        e.text(b"Table follows");
+        e.end(b"p");
+        start(e, b"table");
+        start(e, b"tr");
+        cell(e, b"th", StartAttrs::default(), b"Name");
+        cell(e, b"th", StartAttrs::default(), b"Value");
+        e.end(b"tr");
+        start(e, b"tr");
+        cell(e, b"td", StartAttrs::default(), b"A");
+        cell(e, b"td", StartAttrs::default(), b"1");
+        e.end(b"tr");
+        e.end(b"table");
+        assert!(e.finish());
+    });
+    assert_eq!(capture.pages.len(), 2);
+    assert!(capture.pages[0].2.iter().all(|r| r.0 != b"Name"));
+    assert_eq!(capture.pages[1].1, 13);
+    assert_eq!(capture.pages[1].2.len(), 4);
+}

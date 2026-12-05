@@ -112,6 +112,7 @@ pub struct EngineState<'a> {
     table_bytes: usize,
     linear_tables: u16,
     probing_row: bool,
+    table_caption: bool,
 }
 impl<'a> EngineState<'a> {
     fn size(&self, pct: u16) -> u16 {
@@ -1749,7 +1750,7 @@ impl<'a> EngineState<'a> {
                 if idx == end { break; }
                 let first = idx == 0 && continuation.is_none();
                 let line = continuation.unwrap_or(self.storage.lines[idx]);
-                let placed = if self.probing_row {
+                let placed = if self.probing_row || self.table_caption {
                     self.place_cell_line(backend, line, size, lh, first, has_tall_span)
                 } else {
                     self.place_line(backend, line, size, lh, first, has_tall_span)

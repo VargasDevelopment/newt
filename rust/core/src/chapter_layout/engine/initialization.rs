@@ -57,6 +57,7 @@ impl<'a> EngineState<'a> {
             table_bytes: 0,
             linear_tables: 0,
             probing_row: false,
+            table_caption: false,
         };
         e.storage.elements[0] = Element {
             align: e.params.align,
