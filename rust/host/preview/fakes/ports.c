@@ -975,6 +975,7 @@ int preview_stat_fault(const char *path) {
 
 /* Library folders list in name order, so a preview never depends on the host
  * file system's directory order. A refused "card-list:PATH" fails the open.
+ * "library.entry.ms" advances the clock for each directory entry.
  * Under the "library.scan" freeze point each entry takes a second, as on a
  * slow card, and the run freezes once a scan has refreshed the panel. */
 struct folder { struct dirent **entries; int count, next; char path[4096]; };
@@ -1011,6 +1012,8 @@ uint32_t newt_io_library_next(void *scope, uint32_t depth, struct newt_io_librar
     }
     struct folder *level = &f->levels[depth];
     if (level->next == level->count) return 1;
+    const long entry_ms = preview_conf_long("library.entry.ms", 0);
+    if (entry_ms > 0) preview_advance((uint32_t)entry_ms);
     const char *name = level->entries[level->next++]->d_name;
     preview_io_entry();
     char path[8192];
