@@ -7,10 +7,9 @@
 // Keep each quoted date/change on its own line.
 namespace newt {
 inline constexpr WhatsNewUpdate kWhatsNew[] = {
-    {"Dec 4, 2026",
-     {"Meet Axotl, Newt's new serif typeface. Switch between Axotl and Fen in book settings.",
-      "Newt saves your reading place sooner.",
-      "More reliable reading progress when waking or reopening a book.",
-      "If your exact place can't be restored, Newt finds the closest available spot."}},
+    {"Dec 5, 2026",
+     {"Send EPUBs to Newt over Wi-Fi from a phone or computer. Open Books and choose Add books.",
+      "New readers start in Portrait orientation; your saved choice is kept.",
+      "Short notices while reading now clear on their own after a few seconds."}},
 };
 }  // namespace newt

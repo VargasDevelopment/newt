@@ -15,6 +15,26 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.11.0
+
+### Feat
+- **books**: send EPUBs to Newt over Wi-Fi (#308)
+- **settings**: default new readers to Portrait orientation (#318)
+- **installer**: send setup choices over USB (#304)
+### Fix
+- **books**: note one-device Wi-Fi limit on Add books screen and page (#320)
+- **toolchain**: release shared views before worktree removal (#319)
+- **reader**: dismiss transient page notices after three seconds (#316)
+- **installer**: link the wordmark to readnewt.com (#317)
+- **core**: unify package admission and resolve IDs exactly (#312)
+- **installer**: release USB writer after a failed flash write (#306)
+### Refactor
+- **reader**: centralize checkpoint acknowledgement (#314)
+- **reader**: retire the fixture-only checkpoint loop (#309)
+- **tools**: retire the unused software-proof shadow (#313)
+### Perf
+- **reader**: encode binary frames at publication (#310)
+
 ## v0.10.1
 
 ### Fix
