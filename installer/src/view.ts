@@ -1,7 +1,7 @@
 // Every screen's words and layout. The page (main.ts) and the screenshot
 // gallery (gallery.ts) both render through here, so they cannot drift.
 import { firmwareName, type FileProblem } from './image.ts';
-import type { Problem, Screen, Survey } from './session.ts';
+import { FLASH_BYTES, type Problem, type Screen, type Survey, X3_CHIP } from './session.ts';
 import { settings } from './settings-contract.ts';
 import { changeHref, type Choices, type Ending, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
 import { UNKNOWN_FIRMWARE } from './slots.ts';
@@ -145,7 +145,7 @@ export function desktopLinux(userAgent: string): boolean {
   return /\(X11; Linux\b/.test(userAgent);
 }
 
-// The browser's own error, closed: for a bug report, not for the reader.
+// Keep troubleshooting details collapsed by default.
 function errorDetails(detail: string | undefined): Child {
   return detail !== undefined && h('details', { class: 'details' }, h('summary', {}, 'Details'), h('p', {}, detail));
 }
@@ -198,6 +198,24 @@ function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLEl
       );
     case 'not-x3':
       return page("This isn't an X3", h('p', {}, "The connected device isn't an Xteink X3, so nothing was written."), again);
+    case 'flash-size-unverified': {
+      const { detectedBytes } = problem;
+      const mib = 1024 * 1024;
+      const expected = `${FLASH_BYTES / mib} MiB`;
+      const detected = detectedBytes === null ? 'unavailable' : `${detectedBytes / mib} MiB`;
+      return page(
+        "Couldn't verify device storage.",
+        h('p', {}, detectedBytes === null
+          ? "Newt couldn't determine how much flash storage your X3 has."
+          : "The connected device reported a different flash storage size than this installer expects for an X3."),
+        h('p', { class: 'outcome' }, 'To avoid an unsafe installation, nothing has been written to your device.'),
+        h('p', {}, detectedBytes === null
+          ? 'Reconnect your X3 and try again.'
+          : 'Check that you selected your X3 and try again.'),
+        buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')),
+        errorDetails(`Chip: ${X3_CHIP}. Flash storage: ${detected}. Expected: ${expected}.`),
+      );
+    }
     case 'newt-file':
       return page("Newt's file didn't load", h('p', {}, 'Reload this page and try again.'), h('p', { class: 'outcome' }, UNCHANGED), again);
     case 'bad-file': {

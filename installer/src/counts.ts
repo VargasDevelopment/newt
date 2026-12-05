@@ -133,11 +133,16 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
               case 'no-connection':
               case 'not-x3':
               case 'refused':
+              case 'flash-size-unverified':
               case 'bad-file': {
                 if (connectionReported) break;
                 connectionReported = true;
                 const code = screen.problem.code;
-                const result = code === 'not-found' ? 'not-picked' : code === 'newt-file' ? 'page-file' : code;
+                // A failed safety check stops the install before a write, like a refused layout.
+                const result = code === 'flash-size-unverified' ? 'refused'
+                  : code === 'not-found' ? 'not-picked'
+                  : code === 'newt-file' ? 'page-file'
+                  : code;
                 void post({ event: 'connect_failed', result });
                 break;
               }

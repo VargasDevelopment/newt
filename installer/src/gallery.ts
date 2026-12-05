@@ -82,6 +82,8 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
     ['error-no-connection-linux', { screen: error({ code: 'no-connection', portOpened: false, detail: OPEN_FAILED }), linux: true }],
     ['error-no-connection-linux-talk', { screen: error({ code: 'no-connection', portOpened: true }), linux: true }],
     ['error-not-x3', error({ code: 'not-x3' })],
+    ['error-flash-size-unverified', error({ code: 'flash-size-unverified', detectedBytes: null })],
+    ['error-flash-size-unexpected', error({ code: 'flash-size-unverified', detectedBytes: 4 << 20 })],
     ['error-newt-file', error({ code: 'newt-file' })],
     ['error-bad-file-not-firmware', error({ code: 'bad-file', problem: 'not-firmware' })],
     ['error-bad-file-damaged', error({ code: 'bad-file', problem: 'damaged' })],

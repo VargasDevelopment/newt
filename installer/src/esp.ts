@@ -3,7 +3,7 @@
 // session asks, and the session's guard decides every address.
 import { ESPLoader, ESPRESSIF_VID, Transport, USB_JTAG_SERIAL_PID } from 'esptool-js';
 import { md5Hex, toHex } from './digest.ts';
-import { type Device, PortNotOpened } from './session.ts';
+import { type Device, PortNotOpened, X3_CHIP } from './session.ts';
 
 // The X3's ESP32-C3 talks over its own USB-Serial/JTAG unit, the only port
 // the browser's list offers.
@@ -106,10 +106,17 @@ export async function openX3(port: SerialPort, debug = false): Promise<Device> {
     }
   };
   try {
-    await loader.main('default_reset');
-    const flashSize = await loader.detectFlashSize();
+    // main() also reads the flash ID. Keep chip identification independent
+    // so a failed flash probe cannot hide a chip we already identified.
+    await loader.detectChip('default_reset');
+    const chip = loader.chip.CHIP_NAME;
+    let flashSize: string | undefined;
+    if (chip === X3_CHIP && !loader.secureDownloadMode) {
+      await loader.runStub();
+      flashSize = await step('detect flash size', 0, () => loader.detectFlashSize()).catch(() => undefined);
+    }
     return {
-      chip: loader.chip.CHIP_NAME,
+      chip,
       flashBytes: (flashSize && SIZES[flashSize]) || 0,
       read: (offset, length) => step(`read 0x${offset.toString(16)}+0x${length.toString(16)}`, length, () => readFlash(loader, offset, length)),
       write: (offset, data, progress) =>

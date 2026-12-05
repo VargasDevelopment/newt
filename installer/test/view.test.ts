@@ -27,17 +27,21 @@ function all(element: Element, tag: string): Element[] {
 
 afterEach(() => vi.unstubAllGlobals());
 
+const noop = () => {};
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
+
+function renderError(problem: Problem, linux = false): Element {
+  vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+  const root = new Element('main');
+  render(root as unknown as HTMLElement, { screen: { kind: 'error', problem }, linux }, actions, { status: 'loading' });
+  return root;
+}
+
 describe('a port that would not open', () => {
-  const noop = () => {};
-  const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
   const failed: Problem = { code: 'no-connection', portOpened: false, detail: 'NetworkError: Failed to open serial port.' };
 
   function commands(problem: Problem, linux: boolean): (Element | string)[][] {
-    vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
-    const root = new Element('main');
-    // The recorder stands in for the page's root: render only appends to it.
-    render(root as unknown as HTMLElement, { screen: { kind: 'error', problem }, linux }, actions, { status: 'loading' });
-    return all(root, 'code').map((code) => code.children);
+    return all(renderError(problem, linux), 'code').map((code) => code.children);
   }
 
   it('gives Linux each group command whole, as one line to copy', () =>
@@ -47,4 +51,19 @@ describe('a port that would not open', () => {
     ['another platform', failed, false],
     ['Linux, once the port opened', { code: 'no-connection', portOpened: true }, true],
   ] as const)('gives %s no commands', (_name, problem, linux) => expect(commands(problem, linux)).toEqual([]));
+});
+
+it.each([
+  [null, 'Reconnect your X3 and try again.', 'unavailable'],
+  [4 << 20, 'Check that you selected your X3 and try again.', '4 MiB'],
+] as const)('explains what to try when the storage check reports %s bytes', (detectedBytes, advice, detected) => {
+  const root = renderError({ code: 'flash-size-unverified', detectedBytes });
+  expect(all(root, 'h1').map((heading) => heading.children)).toEqual([["Couldn't verify device storage."]]);
+  const [details] = all(root, 'details');
+  if (!details) throw new Error('Missing storage details');
+  expect(details.attributes.has('open')).toBe(false);
+  expect(all(details, 'p').map((paragraph) => paragraph.children)).toEqual([[
+    `Chip: ESP32-C3. Flash storage: ${detected}. Expected: 16 MiB.`,
+  ]]);
+  expect(all(root, 'p').some((paragraph) => paragraph.children.includes(advice))).toBe(true);
 });
