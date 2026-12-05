@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
-import { desktopLinux } from '../src/view.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Problem } from '../src/session.ts';
+import { type Actions, desktopLinux, render } from '../src/view.ts';
 
 // Chrome's reduced user agents. Only desktop Linux needs a serial group.
 it.each([
@@ -9,3 +10,41 @@ it.each([
   ['Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36', false],
   ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36', false],
 ] as const)('%s', (_name, userAgent, linux) => expect(desktopLinux(userAgent)).toBe(linux));
+
+// The view runs in Node here. Record the elements it creates.
+class Element extends EventTarget {
+  readonly attributes = new Map<string, string>();
+  children: Array<Element | string> = [];
+  constructor(readonly tag: string) { super(); }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  append(child: Element | string) { this.children.push(child); }
+  replaceChildren(...children: Element[]) { this.children = children; }
+}
+
+function all(element: Element, tag: string): Element[] {
+  return element.children.flatMap((child) => (typeof child === 'string' ? [] : [...(child.tag === tag ? [child] : []), ...all(child, tag)]));
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('a port that would not open', () => {
+  const noop = () => {};
+  const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
+  const failed: Problem = { code: 'no-connection', portOpened: false, detail: 'NetworkError: Failed to open serial port.' };
+
+  function commands(problem: Problem, linux: boolean): (Element | string)[][] {
+    vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+    const root = new Element('main');
+    // The recorder stands in for the page's root: render only appends to it.
+    render(root as unknown as HTMLElement, { screen: { kind: 'error', problem }, linux }, actions, { status: 'loading' });
+    return all(root, 'code').map((code) => code.children);
+  }
+
+  it('gives Linux each group command whole, as one line to copy', () =>
+    expect(commands(failed, true)).toEqual([['sudo usermod -aG dialout $USER'], ['sudo usermod -aG uucp $USER']]));
+
+  it.each([
+    ['another platform', failed, false],
+    ['Linux, once the port opened', { code: 'no-connection', portOpened: true }, true],
+  ] as const)('gives %s no commands', (_name, problem, linux) => expect(commands(problem, linux)).toEqual([]));
+});

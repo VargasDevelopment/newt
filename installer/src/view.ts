@@ -150,6 +150,11 @@ function errorDetails(detail: string | undefined): Child {
   return detail !== undefined && h('details', { class: 'details' }, h('summary', {}, 'Details'), h('p', {}, detail));
 }
 
+// A command to copy: its own line, never wrapped.
+function command(label: string, text: string): HTMLElement {
+  return h('div', { class: 'command' }, label, h('code', {}, text));
+}
+
 // The browser can't say why a port would not open, so Linux gets the likely
 // causes, the one only Linux has first.
 function linuxPortHelp(): Child[] {
@@ -158,7 +163,13 @@ function linuxPortHelp(): Child[] {
     h(
       'ol',
       {},
-      h('li', {}, 'Add yourself to the group that can use serial ports: ', h('code', {}, 'dialout'), ' on Debian or Ubuntu, ', h('code', {}, 'uucp'), ' on Arch. Then log out and back in.'),
+      h(
+        'li',
+        {},
+        'Add yourself to the group that can use serial ports, then log out and back in:',
+        command('Debian, Ubuntu, Fedora and similar:', 'sudo usermod -aG dialout $USER'),
+        command('Arch and similar:', 'sudo usermod -aG uucp $USER'),
+      ),
       h('li', {}, 'Close other tabs or apps that use your X3.'),
       h('li', {}, 'Reconnect the cable and wake your X3.'),
     ),
