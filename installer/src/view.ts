@@ -19,6 +19,9 @@ export interface Actions {
   restart(): void;
   retry(): void;
   sendChoices(): void;
+  showSend(): void;
+  showInstall(): void;
+  sendDirect(): void;
   retrySetup(): void;
   join(name: string, password: string): void;
   skipWifi(): void;
@@ -247,12 +250,35 @@ function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer)
       h('li', {}, 'Click Install Newt, then pick your X3 from the list.'),
       h('li', {}, 'Keep the cable connected until your X3 finishes saving.'),
     ),
-    buttons(button('Install Newt', actions.installNewt)),
+    buttons(button('Install Newt', actions.installNewt), button('Send to my Newt', actions.showSend, 'secondary')),
     h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
+    h('p', { class: 'quiet' }, 'Newt already on your X3? Send to my Newt sends only your choices, and installs nothing.'),
+  );
+}
+
+// The returning reader's start: the choices go to the Newt the X3 runs now.
+// Newt takes them only while its Quick start is open (computer_setup.rs).
+function sendStart(concierge: Concierge, actions: Actions): HTMLElement {
+  return page(
+    'Send your choices to your Newt',
+    h('p', { class: 'lead' }, 'Nothing is reinstalled. Your books, your place and your other settings stay as they are.'),
+    resultRows(concierge.choices, undefined),
+    h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices) }, 'Change your choices'), '.'),
+    h(
+      'ol',
+      { class: 'steps' },
+      h('li', {}, 'On your X3, open Settings, then Quick start.'),
+      h('li', {}, 'Connect your X3 to this computer with its cable.'),
+      h('li', {}, 'Click Send choices, then pick your X3 from the list.'),
+      h('li', {}, 'Press Allow on your X3.'),
+    ),
+    buttons(button('Send choices', actions.sendDirect), button('Install Newt instead', actions.showInstall, 'secondary')),
+    h('p', { class: 'quiet' }, QUICK_START_ONLY),
   );
 }
 
 const INSTALLED = 'Newt is installed. You can unplug your X3.';
+const QUICK_START_ONLY = 'Your X3 takes choices only while Quick start is open.';
 const FINISH_QUICK_START = 'Once your X3 shows Saved, follow Next through Quick start.';
 const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   'not-now': 'Setup did not start',
@@ -296,7 +322,8 @@ export function endingWords(why: Ending, results: Results): [title: string, body
   return [title, body.filter((sentence) => sentence !== null).join(' ')];
 }
 
-function setupPage(screen: SetupScreen, choices: Choices, actions: Actions): HTMLElement {
+// `direct`: the choices went to a Newt that already ran, so nothing was installed.
+function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, direct: boolean): HTMLElement {
   switch (screen.kind) {
     case 'allow':
       return page(
@@ -359,18 +386,21 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions): HTM
       const interrupted = screen.why === 'lost' || screen.why === 'no-answer' || screen.why === 'not-now';
       const retry = interrupted || screen.why === 'incomplete' ||
         sent(choices).some((id) => screen.results[id] === 'not-saved' || screen.results[id] === 'not-confirmed');
+      // A Newt outside Quick start answers Not now, and an older one may not answer at all.
+      const unheard = direct && (screen.why === 'not-now' || screen.why === 'no-answer') && !anySent;
       return page(
         title,
-        h('p', { class: 'lead' }, screen.why === 'lost' || screen.why === 'no-answer' ? 'You can unplug your X3.' : INSTALLED),
+        h('p', { class: 'lead' }, direct || screen.why === 'lost' || screen.why === 'no-answer' ? 'You can unplug your X3.' : INSTALLED),
         h('p', {}, body),
+        unheard ? h('p', {}, `${QUICK_START_ONLY} Open Settings, then Quick start, and send again. No Quick start in Settings? Install Newt instead.`) : null,
         anySent ? resultRows(choices, screen.results) : null,
         retry ? h('p', {}, 'To send your choices again, make sure your X3 is connected and pick it in the list.') : null,
-        retry ? buttons(button('Try setup again', actions.retrySetup)) : null,
+        retry ? buttons(button(direct ? 'Send again' : 'Try setup again', actions.retrySetup), unheard ? button('Install Newt instead', actions.showInstall, 'secondary') : null) : null,
       );
     }
     case 'ready':
       // The page moves on to readnewt.com/choose's Ready step at once.
-      return page('Your Newt is ready', h('p', { class: 'lead' }, INSTALLED), h('p', {}, FINISH_QUICK_START));
+      return page('Your Newt is ready', h('p', { class: 'lead' }, direct ? 'Your choices are saved.' : INSTALLED), h('p', {}, FINISH_QUICK_START));
   }
 }
 
@@ -503,10 +533,18 @@ export interface View {
   readonly screen: Screen;
   readonly setup?: SetupScreen | undefined;
   readonly concierge?: Concierge | undefined;
+  // The reader sends choices to the Newt the X3 runs now, with no install.
+  readonly sending?: boolean | undefined;
+}
+
+function body({ screen, setup, concierge, sending = false }: View, actions: Actions, newt: NewtOffer): HTMLElement {
+  if (setup && concierge) return setupPage(setup, concierge.choices, actions, sending);
+  // A browser without Web Serial can't send either; its page says what to do.
+  if (sending && concierge && screen.kind !== 'unsupported') return sendStart(concierge, actions);
+  return screenPage(screen, actions, newt, concierge);
 }
 
 export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
-  const { screen, setup, concierge } = view;
   root.replaceChildren(
     h(
       'header',
@@ -518,7 +556,7 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
       ),
       h('span', { class: 'for' }, 'for Xteink X3'),
     ),
-    setup && concierge ? setupPage(setup, concierge.choices, actions) : screenPage(screen, actions, newt, concierge),
+    body(view, actions, newt),
     h(
       'footer',
       {},

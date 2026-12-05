@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { endingWords } from '../src/view.ts';
-import { changeHref, debugWhere, type MockPlan, mockLink, readChoices, readyHref, Setup, type SetupLink, setupMessage } from '../src/setup.ts';
+import { changeHref, choicesHash, debugWhere, type MockPlan, mockLink, readChoices, readyHref, Setup, type SetupLink, setupMessage, wantsSend } from '../src/setup.ts';
 
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-format=12h&wifi=set-up';
 
@@ -34,6 +34,13 @@ describe('choices in the link', () => {
   it('an unknown switch value leaves the setting as it is; only an empty one is all off', () => {
     expect(readChoices('#sleep-screen=retired')).toEqual({});
     expect(readChoices('#sleep-screen=')).toEqual({ 'sleep-screen': [] });
+  });
+
+  it('reads Send to my Newt only as send=1, and never carries it on as a choice', () => {
+    expect(wantsSend('#orientation=portrait&send=1')).toBe(true);
+    expect(wantsSend('#orientation=portrait&send=yes')).toBe(false);
+    expect(wantsSend('#orientation=portrait')).toBe(false);
+    expect(choicesHash(readChoices('#orientation=portrait&send=1'))).toBe('orientation=portrait');
   });
 
   it('hands the Ready step what Newt said about the card', () => {
