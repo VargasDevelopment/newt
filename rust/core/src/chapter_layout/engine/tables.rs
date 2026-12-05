@@ -132,7 +132,7 @@ fn span(cell: Item<'_>) -> Result<usize, ()> {
 }
 
 #[derive(Clone, Copy)]
-struct Cursor {
+struct PageCursor {
     y: i16,
     runs: usize,
     bytes: usize,
@@ -140,7 +140,7 @@ struct Cursor {
     page_chars: u32,
 }
 
-impl Cursor {
+impl PageCursor {
     fn save(e: &EngineState<'_>) -> Self {
         Self {
             y: e.y,
@@ -302,7 +302,11 @@ impl EngineState<'_> {
         let decl = self.table_decl(cell.tag, cell.attrs, grid.table);
         self.push(decl);
         self.latch(cell.tag.name(), decl, true);
+        // Append can refuse a cell midway through an inline element. Every
+        // caller still owns exactly the cell frame it pushed, even then.
+        let position = (self.top, self.overflow, self.depth);
         self.replay(backend, cell.body);
+        (self.top, self.overflow, self.depth) = position;
         if self.failed || !decl.accepts_table_role(css::TableRole::Cell) {
             return Err(());
         }
@@ -534,11 +538,14 @@ impl EngineState<'_> {
                     }
                 }
             } else {
+                if caption.is_some_and(|(_, trailing)| trailing) {
+                    return Err(());
+                }
                 after_rows = true;
             }
         }
 
-        let cursor = Cursor::save(self);
+        let cursor = PageCursor::save(self);
         let base_size = self.params.base_size;
         let mut grid = Grid {
             table,
@@ -569,16 +576,17 @@ impl EngineState<'_> {
         self.latch(b"", CssDecl::default(), true);
         sized?;
 
-        // Prove that each row fits an empty page before committing any table
-        // content. Trial output appends after the open page and is discarded.
-        // If that page is crowded, temporarily stage rows at its unused tail
-        // after running the same capacity checks below.
-        let mut rows = Rows::new(events);
-        while let Some(row) = rows.next()? {
-            self.y = self.params.top;
-            let result = self.draw_row(backend, &grid, row, true, true);
-            cursor.restore(self);
-            result?;
+        // Trial output writes only into spare slots. If those are occupied
+        // by preceding content, publish that page before retrying the table.
+        if self.rows_fit(backend, &grid, events).is_err() {
+            if self.run_count == 0 && self.image_count == 0 {
+                return Err(());
+            }
+            self.emit_page(backend);
+            if self.stopped {
+                return Ok(());
+            }
+            self.rows_fit(backend, &grid, events)?;
         }
 
         if let Some((caption, false)) = caption {
@@ -595,12 +603,12 @@ impl EngineState<'_> {
             if self.stopped || self.failed {
                 break;
             }
-            let before = Cursor::save(self);
+            let before = PageCursor::save(self);
             let starts_header = first && row.heading();
             let mut fits = self.draw_row(backend, &grid, row, first, last).is_ok();
             if fits && starts_header && (before.runs != 0 || self.image_count != 0) {
                 if let Some(body) = next_row {
-                    let heading = Cursor::save(self);
+                    let heading = PageCursor::save(self);
                     fits = self.draw_row(backend, &grid, body, false, true).is_ok();
                     heading.restore(self);
                 }
@@ -615,7 +623,7 @@ impl EngineState<'_> {
                 if self.stopped {
                     break;
                 }
-                let empty = Cursor::save(self);
+                let empty = PageCursor::save(self);
                 if let Some(heading) = header {
                     let repeated = self.draw_row(backend, &grid, heading, true, false).is_ok();
                     self.chars = empty.chars;
@@ -644,6 +652,24 @@ impl EngineState<'_> {
         }
         self.advance_y(Y_PAD * 2);
         self.latch(b"", CssDecl::default(), true);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn rows_fit(
+        &mut self,
+        backend: &mut dyn Backend,
+        grid: &Grid<'_>,
+        events: &[u8],
+    ) -> Result<(), ()> {
+        let page = PageCursor::save(self);
+        let mut rows = Rows::new(events);
+        while let Some(row) = rows.next()? {
+            self.y = self.params.top;
+            let result = self.draw_row(backend, grid, row, true, true);
+            page.restore(self);
+            result?;
+        }
         Ok(())
     }
 

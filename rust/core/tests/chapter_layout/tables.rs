@@ -161,3 +161,119 @@ fn the_first_heading_moves_with_the_first_body_row() {
     assert_eq!(capture.pages[1].1, 13);
     assert_eq!(capture.pages[1].2.len(), 4);
 }
+
+#[test]
+fn refused_probe_restores_the_element_stack_before_fallback() {
+    let mut capture = Capture::default();
+    fixture(&mut capture, 4096, |e| {
+        e.params.table_grids = true;
+        let spans = core::mem::take(&mut e.storage.spans);
+        e.storage.spans = &mut spans[..96];
+        start(e, b"body");
+        e.start_tag(
+            b"table",
+            StartAttrs {
+                inline: Some(b"font-style:italic"),
+                ..StartAttrs::default()
+            },
+        );
+        start(e, b"tr");
+        e.start_tag(
+            b"td",
+            StartAttrs {
+                inline: Some(b"font-variant:small-caps"),
+                ..StartAttrs::default()
+            },
+        );
+        for _ in 0..48 {
+            start(e, b"b");
+            start(e, b"br");
+            e.end(b"br");
+            e.end(b"b");
+            start(e, b"br");
+            e.end(b"br");
+        }
+        start(e, b"u");
+        e.text(b"x");
+        e.end(b"u");
+        e.end(b"td");
+        cell(e, b"td", StartAttrs::default(), b"Value");
+        e.end(b"tr");
+        e.end(b"table");
+        cell(e, b"p", StartAttrs::default(), b"Plain");
+        assert!(e.finish());
+    });
+    let plain = capture
+        .pages
+        .iter()
+        .flat_map(|p| &p.2)
+        .find(|r| r.0 == b"Plain")
+        .unwrap();
+    assert_eq!(plain.4, 0);
+}
+
+#[test]
+fn a_crowded_page_is_emitted_before_grid_retries() {
+    let mut capture = Capture::default();
+    fixture(&mut capture, 4096, |e| {
+        e.params.table_grids = true;
+        e.params.width = 800;
+        e.params.height = 240;
+        start(e, b"body");
+        start(e, b"p");
+        for i in 0..125 {
+            cell(
+                e,
+                if i % 2 == 0 { b"b" } else { b"i" },
+                StartAttrs::default(),
+                b"a",
+            );
+        }
+        e.end(b"p");
+        start(e, b"table");
+        start(e, b"tr");
+        for n in b"ABCDEFGH" {
+            cell(e, b"td", StartAttrs::default(), &[*n]);
+        }
+        e.end(b"tr");
+        e.end(b"table");
+        assert!(e.finish());
+    });
+    assert_eq!(capture.pages.len(), 2);
+    assert_eq!(capture.pages[0].2.len(), 125);
+    assert_eq!(capture.pages[1].1, 125);
+    let row = &capture.pages[1].2;
+    assert_eq!(row.len(), 8);
+    assert!(
+        row.windows(2)
+            .all(|pair| pair[0].1 < pair[1].1 && pair[0].2 == pair[1].2)
+    );
+}
+
+#[test]
+fn interleaved_caption_falls_back_in_source_order() {
+    let mut capture = Capture::default();
+    fixture(&mut capture, 2048, |e| {
+        e.params.table_grids = true;
+        start(e, b"body");
+        start(e, b"table");
+        start(e, b"tr");
+        cell(e, b"td", StartAttrs::default(), b"A");
+        cell(e, b"td", StartAttrs::default(), b"B");
+        e.end(b"tr");
+        cell(e, b"caption", StartAttrs::default(), b"C");
+        start(e, b"tr");
+        cell(e, b"td", StartAttrs::default(), b"D");
+        cell(e, b"td", StartAttrs::default(), b"E");
+        e.end(b"tr");
+        e.end(b"table");
+        assert!(e.finish());
+    });
+    let text: Vec<_> = capture
+        .pages
+        .iter()
+        .flat_map(|p| &p.2)
+        .flat_map(|r| r.0.iter().copied())
+        .collect();
+    assert_eq!(text, b"ABCDE");
+}
