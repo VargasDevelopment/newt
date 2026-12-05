@@ -7,7 +7,7 @@ import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
 import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
-import { type Concierge, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
+import { type Concierge, desktopLinux, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
 
 const MANIFEST_URL = 'firmware/newt.manifest';
 
@@ -126,8 +126,13 @@ const actions = {
 };
 
 let optOutHref: string | undefined;
-const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge, sending }, actions, offer, optOutHref);
+const linux = desktopLinux(navigator.userAgent);
+const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge, sending, linux }, actions, offer, optOutHref);
 if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
+// The browser's error stays on this computer: the console and the screen's Details, never the counts.
+session.subscribe((screen) => {
+  if (screen.kind === 'error' && screen.problem.code === 'no-connection' && screen.problem.detail) console.debug(`newt: no connection: ${screen.problem.detail}`);
+});
 session.subscribe(show);
 optOutHref = observeCounts(session);
 // Once the new Newt runs, its setup takes over the page. Only Newt takes it.

@@ -601,6 +601,28 @@ label.button:focus-within {
   margin-top: 0.9rem;
 }
 
+/* ---------- Details ---------- */
+
+/* Group names to type, and the browser's own error (view.ts errorDetails). */
+.screen code,
+.details > p {
+  font-family: var(--mono);
+  font-size: 0.875em;
+}
+.details {
+  margin-top: 1.5rem;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+.details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.details > p {
+  margin-top: 0.4rem;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Footer ---------- */
 
 footer {

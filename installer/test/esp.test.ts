@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fromHex, md5Hex } from '../src/digest.ts';
 import { type FlashReader, readFlash, X3Transport } from '../src/esp.ts';
+import { PortNotOpened } from '../src/session.ts';
 
 // The flasher stub's READ_FLASH (esptool-legacy-flasher-stub handle_flash_read)
 // behind macOS's tty input queue as Chrome configures it: 1024 bytes, each
@@ -84,6 +85,22 @@ describe('readFlash over macOS Chrome', () => {
       return frame;
     };
     await expect(readFlash(stub, 0x8000, 0x100)).rejects.toThrow('MD5');
+  });
+});
+
+describe('opening the port', () => {
+  it("marks a port that won't open apart from an X3 that doesn't answer", async () => {
+    const failed = new DOMException("Failed to execute 'open' on 'SerialPort': Failed to open serial port.", 'NetworkError');
+    class Port extends EventTarget {
+      readonly readable = null;
+      readonly writable = null;
+      getInfo() { return {}; }
+      async open() { throw failed; }
+      async close() {}
+    }
+    const opening = new X3Transport(new Port()).connect(115200);
+    await expect(opening).rejects.toBeInstanceOf(PortNotOpened);
+    await expect(opening).rejects.toHaveProperty('cause', failed);
   });
 });
 

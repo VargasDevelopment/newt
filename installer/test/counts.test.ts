@@ -3,7 +3,7 @@ import { observeCounts } from '../src/counts.ts';
 import { sha256Hex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { checkFile, checkNewt } from '../src/image.ts';
-import { type Screen, Session } from '../src/session.ts';
+import { PortNotOpened, type Screen, Session } from '../src/session.ts';
 import { OtaState } from '../src/slots.ts';
 import { FakeX3, type Faults, x3 } from './fake-device.ts';
 
@@ -145,6 +145,25 @@ describe('install counts', () => {
     await session.installNewt();
 
     expect(payloads()).toEqual([VISIT, { event: 'connect_failed', result, traffic: 'public' }]);
+  });
+
+  it("counts a port that won't open as no-connection, without the browser's error", async () => {
+    const { payloads } = browser();
+    const session = new Session(
+      {
+        requestPort: async () => 'port',
+        open: async () => { throw new PortNotOpened(new DOMException('Failed to open serial port.', 'NetworkError')); },
+        newt: pageFile(),
+        wait: async () => {},
+      },
+      true,
+    );
+    observeCounts(session);
+
+    await session.installNewt();
+
+    expect(session.screen).toMatchObject({ kind: 'error', problem: { code: 'no-connection', portOpened: false } });
+    expect(payloads()).toEqual([VISIT, { event: 'connect_failed', result: 'no-connection', traffic: 'public' }]);
   });
 
   it('counts no attempt for a cancelled install, and the second X3 with its own firmware', async () => {
