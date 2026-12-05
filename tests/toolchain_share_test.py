@@ -1,5 +1,4 @@
-"""A shared toolchain store stays pinned and read-only; a checkout's view reads
-the same paths and bytes as its private copy, and nothing is ever deleted."""
+"""A shared toolchain store stays pinned and read-only across view operations."""
 from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
@@ -8,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -83,6 +83,97 @@ class ShareTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             self.assertEqual(share.main(["migrate", "--store", str(self.store)]), 0)
         return output.getvalue()
+
+    def test_release_removes_views_without_changing_stored_modes_or_bytes(self):
+        toolchain = self.root / ".toolchain"
+        self.store = self.store.rename(toolchain / "store")
+        # A directory symlink in the view must leave its target alone too.
+        (self.platformio / "external").symlink_to(self.llvm_target, target_is_directory=True)
+        self.migrate()
+        pins = share.read_record(self.root)
+        platform = pins["platformio"]
+        share.link(self.store, "platformio", platform["digest"])
+
+        build_view = share.build_view
+
+        def interrupt(*args):
+            build_view(*args)
+            raise InterruptedError("link interrupted before publishing the view")
+
+        with patch.object(share, "build_view", side_effect=interrupt), redirect_stderr(io.StringIO()):
+            with self.assertRaises(InterruptedError):
+                share.link(self.store, "platformio", platform["digest"])
+        self.assertEqual(len(list(toolchain.glob(".platformio-view-*"))), 1)
+
+        stored_paths = [self.store, *(self.store / name for name in share.walk(self.store))]
+        before = {path: path.lstat() for path in stored_paths}
+        external = self.llvm_target.stat()
+        self.assertEqual((self.platformio / IDF).stat().st_nlink, 4)
+
+        self.assertEqual(share.main(["release", str(self.root)]), 0)
+        self.assertEqual(share.main(["release"]), 0)  # A repeat is harmless.
+
+        self.assertEqual(list(toolchain.iterdir()), [self.store])
+        self.assertEqual(self.llvm_target.stat(), external)
+        for path, info in before.items():
+            after = path.lstat()
+            self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                             (info.st_ino, info.st_mode, info.st_mtime_ns), path)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                # Unlinking hardlinks updates ctime on the stored inode.
+                self.assertEqual(after.st_nlink, 1, path)
+            else:
+                self.assertEqual(after.st_ctime_ns, info.st_ctime_ns, path)
+        for component, pin in pins.items():
+            share.verify_store(self.store, component, pin["digest"])
+
+    def test_recursive_chmod_control_changes_stored_permissions(self):
+        self.migrate()
+        pin = share.read_record(self.root)["platformio"]
+        tree = share.entry_path(self.store, "platformio", pin["digest"]) / "tree"
+        before = (tree / IDF).stat()
+        for name in share.walk(self.platformio):
+            path = self.platformio / name
+            mode = path.lstat().st_mode
+            if not stat.S_ISLNK(mode):
+                path.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+        after = (tree / IDF).stat()
+        self.assertNotEqual(after.st_mode, before.st_mode)
+        with self.assertRaisesRegex(RuntimeError, "Stored toolchain entry is writable.*release"):
+            share.verify_store(self.store, "platformio", pin["digest"])
+
+    def test_release_refuses_symlinked_toolchain_root(self):
+        toolchain = self.root / ".toolchain"
+        outside = toolchain.rename(self.root.parent / "outside")
+        toolchain.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "symlink"):
+            share.main(["release"])
+        self.assertTrue(toolchain.is_symlink())
+        self.assertTrue((outside / "platformio" / IDF).is_file())
+
+    def test_release_allows_git_to_remove_a_worktree(self):
+        repo = self.root.parent / "repo"
+        worktree = self.root.parent / "worktree"
+        subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+        git = ["git", "-C", str(repo)]
+        subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "--quiet", "--allow-empty", "-m", "initial"], check=True)
+        subprocess.run([*git, "worktree", "add", "--quiet", "--detach", str(worktree)], check=True)
+        digest = share.store(self.store, "platformio", self.platformio)
+        with patch.object(share, "ROOT", worktree):
+            share.link(self.store, "platformio", digest)
+        readonly = worktree / ".toolchain/platformio" / Path(IDF).parent
+        self.assertEqual(stat.S_IMODE(readonly.stat().st_mode), 0o555)
+
+        subprocess.run([sys.executable, "-B", str(ROOT / "tools/toolchain-share.py"),
+                        "release", str(worktree)], check=True)
+        self.assertFalse(readonly.exists())
+        subprocess.run([*git, "worktree", "remove", "--force", str(worktree)], check=True)
+
+        self.assertFalse(worktree.exists())
+        registered = subprocess.check_output([*git, "worktree", "list", "--porcelain"], text=True)
+        self.assertNotIn(f"worktree {worktree}\n", registered)
+        share.verify_store(self.store, "platformio", digest)
 
     def test_store_is_pinned_read_only_and_excludes_private_state(self):
         digest = share.store(self.store, "platformio", self.platformio)

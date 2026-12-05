@@ -73,6 +73,7 @@ For every change:
 - Use only the pinned toolchain ([README](README.md#build-from-source)). Don't
   install, upgrade or add dependencies. All Cargo dependencies are local paths.
   Keep tools and caches inside the checkout.
+- Never chmod files under `.toolchain`. Run `python3 tools/toolchain-share.py release <worktree>` before `git worktree remove --force <worktree>`.
 - Tests are focused: one behaviour and its failure cases. Don't add broad
   smoke tests.
 - Tests of these safeguards also need a negative control: persistence and
