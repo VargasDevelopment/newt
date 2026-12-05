@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4123760,
+      "flash_bytes": 4123728,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "66f28c28678292b14d57731e2a5a40d050a86775",
+      "source_revision": "e599e542df7df64362ce184bf89ac2a5de1f88f3",
       "before": 4107952,
-      "after": 4123760,
-      "reason": "Clean regional DEV USB builds measure 4,100,800 B on b692d242, 4,125,136 B on 93587890, and 4,123,760 B after sharing the CSS cascade, declaration assembly, and class token loop. The cleanup saves 1,376 B. Bounded EPUB grids add 22,960 B over b692d242. Static RAM is 124,096 B, RTC is 300 B, lent Wi-Fi RAM is 22,528 B, and the five selected stack frames measure 0/16/32/48/528 B. The table journal borrows 8,192 B from the existing layout bank.",
+      "after": 4123728,
+      "reason": "The clean regional DEV USB build measures 4,123,728 B after sharing the CSS cascade and compacting transient line offsets. This is 32 B below the previous table candidate and 22,928 B above the measured 4,100,800 B at b692d242. Static RAM is 124,096 B, RTC is 300 B, lent Wi-Fi RAM is 22,528 B, and the five selected stack frames measure 0/16/32/48/528 B. The table journal borrows 8,192 B from the existing layout bank.",
       "reviewer": "GPT-6 Astra reviewed the CSS and cache follow-up. Owner resource approval on 2026-12-05 permits up to 24 KiB additional flash with the existing memory floors and stack margins."
     },
     "ram_bytes": {
