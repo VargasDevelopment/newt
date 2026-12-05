@@ -395,3 +395,43 @@ pub fn paint_rule(frame: &mut Frame, geometry: Geometry, x: i16, y: i16, length:
 }
 
 pub mod probe;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use newt_core::chapter_layout::types::{Bytes, Run as PageRun};
+
+    #[test]
+    fn a_rule_longer_than_the_plan_font_field_survives_capture() {
+        let rule = PageRun {
+            text: Bytes::default(),
+            x: 16,
+            baseline: 16,
+            size: 480,
+            flags: RULE_HORIZONTAL,
+        };
+        let page = || Page {
+            bytes: &[],
+            runs: core::slice::from_ref(&rule),
+            images: &[],
+            links: &[],
+            index: 0,
+            char_start: 0,
+        };
+        for layout in [PageLayout::PORTRAIT, PageLayout::LANDSCAPE] {
+            let mut direct = [0; FRAME_BYTES];
+            let mut captured = [0; FRAME_BYTES];
+            let mut runs = [Run::default(); RUNS];
+            let mut text = [0; TEXT];
+            let mut plan = Plan::new(&mut runs, &mut text);
+
+            assert!(SelectingSink::new(0, Target::Page, layout, Output::Frame(&mut direct), None)
+                .unwrap().page(page()));
+            assert!(SelectingSink::new(0, Target::Page, layout, Output::Plan(&mut plan), None)
+                .unwrap().page(page()));
+            plan.paint(&mut captured, layout);
+            assert_eq!(captured.iter().map(|b| b.count_ones()).sum::<u32>(), 480);
+            assert!(captured == direct);
+        }
+    }
+}

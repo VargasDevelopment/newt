@@ -111,7 +111,7 @@ fn seed_previous_names(card: &card::Card, name: &str) -> BTreeMap<String, Vec<u8
 enum Previous { Envelope(u32), Names(&'static str) }
 
 pub fn resume(bytes: Vec<u8>) {
-    for old_version in [1u32, 2, 3, 4, 5] {
+    for old_version in 1..page_envelope::VERSION {
         resume_from(bytes.clone(), Previous::Envelope(old_version));
     }
     println!("PASS old Pages data misses, saved content resumes, and only Pages rebuilds");

@@ -39,77 +39,96 @@ impl Tag {
     }
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy)]
+pub(super) enum Attribute {
+    Class,
+    Style,
+    Scope,
+    Colspan,
+    Rowspan,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Attrs<'a> {
+    mask: u8,
+    bytes: &'a [u8],
+}
+
+impl<'a> Attrs<'a> {
+    pub(super) fn get(self, field: Attribute) -> Option<&'a [u8]> {
+        let bit = 1 << field as u8;
+        if self.mask & bit == 0 {
+            return None;
+        }
+        let mut bytes = self.bytes;
+        for _ in 0..(self.mask & (bit - 1)).count_ones() {
+            bytes = &bytes[1 + usize::from(bytes[0])..];
+        }
+        Some(&bytes[1..1 + usize::from(bytes[0])])
+    }
+}
+
 pub(super) enum Event<'a> {
-    Start(Tag, StartAttrs<'a>),
+    Start(Tag, Attrs<'a>),
     End(Tag),
     Text(&'a [u8]),
 }
 
-impl Event<'_> {
-    pub(super) fn write(self, dst: &mut [u8]) -> Option<usize> {
-        match self {
-            Self::Start(tag, attrs) => {
-                if attrs.id.is_some()
-                    || attrs.href.is_some()
-                    || attrs.src.is_some()
-                    || attrs.alt.is_some()
-                {
-                    return None;
-                }
-                let fields = [
-                    attrs.class,
-                    attrs.inline,
-                    attrs.scope,
-                    attrs.colspan,
-                    attrs.rowspan,
-                ];
-                let [kind, mask, rest @ ..] = dst else {
-                    return None;
-                };
-                *kind = tag.0;
-                *mask = 0;
-                let mut used = 0;
-                for (index, field) in fields.into_iter().enumerate() {
-                    let Some(field) = field else { continue };
-                    let len = u8::try_from(field.len()).ok()?;
-                    *rest.get_mut(used)? = len;
-                    rest.get_mut(used + 1..used + 1 + field.len())?
-                        .copy_from_slice(field);
-                    used += 1 + field.len();
-                    *mask |= 1 << index;
-                }
-                Some(used + 2)
-            }
-            Self::End(tag) => {
-                *dst.first_mut()? = tag.0 | 0x80;
-                Some(1)
-            }
-            Self::Text(bytes) => {
-                // Any run of ASCII whitespace has the same effect in the
-                // paragraph engine. In particular indentation costs one byte.
-                if bytes
-                    .iter()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                {
-                    *dst.first_mut()? = 0x80;
-                    return Some(1);
-                }
-                let len = u16::try_from(bytes.len()).ok()?;
-                let [kind, lo, hi, rest @ ..] = dst else {
-                    return None;
-                };
-                *kind = 0;
-                [*lo, *hi] = len.to_le_bytes();
-                rest.get_mut(..bytes.len())?.copy_from_slice(bytes);
-                Some(bytes.len() + 3)
-            }
-        }
+pub(super) fn start(dst: &mut [u8], tag: Tag, attrs: StartAttrs<'_>) -> Option<usize> {
+    if attrs.id.is_some() || attrs.href.is_some() || attrs.src.is_some() || attrs.alt.is_some() {
+        return None;
     }
+    let fields = [
+        attrs.class,
+        attrs.inline,
+        attrs.scope,
+        attrs.colspan,
+        attrs.rowspan,
+    ];
+    let [kind, mask, rest @ ..] = dst else {
+        return None;
+    };
+    *kind = tag.0;
+    *mask = 0;
+    let mut used = 0;
+    for (index, field) in fields.into_iter().enumerate() {
+        let Some(field) = field else { continue };
+        let len = u8::try_from(field.len()).ok()?;
+        *rest.get_mut(used)? = len;
+        rest.get_mut(used + 1..used + 1 + field.len())?
+            .copy_from_slice(field);
+        used += 1 + field.len();
+        *mask |= 1 << index;
+    }
+    Some(used + 2)
 }
 
-/// All packets are written atomically by advancing the journal length only
-/// after write succeeds. These slices originate exclusively from that journal.
+pub(super) fn end(dst: &mut [u8], tag: Tag) -> Option<usize> {
+    *dst.first_mut()? = tag.0 | 0x80;
+    Some(1)
+}
+
+pub(super) fn text(dst: &mut [u8], bytes: &[u8]) -> Option<usize> {
+    // The paragraph engine collapses ASCII whitespace. Indentation costs one byte.
+    if bytes
+        .iter()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        *dst.first_mut()? = 0x80;
+        return Some(1);
+    }
+    let len = u16::try_from(bytes.len()).ok()?;
+    let [kind, lo, hi, rest @ ..] = dst else {
+        return None;
+    };
+    *kind = 0;
+    [*lo, *hi] = len.to_le_bytes();
+    rest.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(bytes.len() + 3)
+}
+
+/// Only successfully written packets enter the journal.
 pub(super) fn next<'a>(src: &mut &'a [u8]) -> Option<Event<'a>> {
     let (&kind, rest) = src.split_first()?;
     *src = rest;
@@ -124,24 +143,16 @@ pub(super) fn next<'a>(src: &mut &'a [u8]) -> Option<Event<'a>> {
         0x81.. => Some(Event::End(Tag(kind & 0x7f))),
         _ => {
             let mask = rest[0];
-            *src = &rest[1..];
-            let mut field = |index: u8| {
-                if mask & (1u8 << index) == 0u8 {
-                    return None;
-                }
-                let (head, rest) = src[1..].split_at(usize::from(src[0]));
-                *src = rest;
-                Some(head)
-            };
+            let mut tail = &rest[1..];
+            for _ in 0..mask.count_ones() {
+                tail = &tail[1 + usize::from(tail[0])..];
+            }
+            *src = tail;
             Some(Event::Start(
                 Tag(kind),
-                StartAttrs {
-                    class: field(0),
-                    inline: field(1),
-                    scope: field(2),
-                    colspan: field(3),
-                    rowspan: field(4),
-                    ..StartAttrs::default()
+                Attrs {
+                    mask,
+                    bytes: &rest[1..rest.len() - tail.len()],
                 },
             ))
         }

@@ -441,7 +441,7 @@ impl<'a> EngineState<'a> {
         if capture {
             if let Some(tag) = table_events::Tag::of(n) {
                 if (tag != table_events::Tag::TABLE || self.table_bytes == 0)
-                    && self.capture_table(table_events::Event::Start(tag, attrs))
+                    && self.capture_table(|dst| table_events::start(dst, tag, attrs))
                 {
                     return;
                 }
@@ -559,7 +559,7 @@ impl<'a> EngineState<'a> {
                 return;
             }
             if let Some(tag) = table_events::Tag::of(n) {
-                if self.capture_table(table_events::Event::End(tag)) {
+                if self.capture_table(|dst| table_events::end(dst, tag)) {
                     return;
                 }
             }
@@ -614,7 +614,7 @@ impl<'a> EngineState<'a> {
     }
     pub fn text(&mut self, backend: &mut dyn Backend, t: &[u8]) {
         if self.table_bytes != 0 {
-            if t.is_empty() || self.capture_table(table_events::Event::Text(t)) {
+            if t.is_empty() || self.capture_table(|dst| table_events::text(dst, t)) {
                 return;
             }
             self.finish_table(backend, false);

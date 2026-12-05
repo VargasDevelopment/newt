@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    table_events::{Event, Tag, next},
+    table_events::{Attribute, Attrs, Event, Tag, next},
     *,
 };
 
@@ -13,7 +13,7 @@ const Y_PAD: i16 = 2;
 #[derive(Clone, Copy)]
 struct Item<'a> {
     tag: Tag,
-    attrs: StartAttrs<'a>,
+    attrs: Attrs<'a>,
     body: &'a [u8],
 }
 
@@ -62,7 +62,7 @@ impl Row<'_> {
         let mut body = self.item.body;
         let mut heading = false;
         while let Ok(Some(cell)) = item(&mut body) {
-            if cell.tag != Tag::TH || cell.attrs.scope == Some(b"row") {
+            if cell.tag != Tag::TH || cell.attrs.get(Attribute::Scope) == Some(b"row") {
                 return false;
             }
             heading = true;
@@ -119,10 +119,12 @@ impl<'a> Rows<'a> {
 }
 
 fn span(cell: Item<'_>) -> Result<usize, ()> {
-    if !matches!(cell.tag, Tag::TD | Tag::TH) || !matches!(cell.attrs.rowspan, None | Some(b"1")) {
+    if !matches!(cell.tag, Tag::TD | Tag::TH)
+        || !matches!(cell.attrs.get(Attribute::Rowspan), None | Some(b"1"))
+    {
         return Err(());
     }
-    match cell.attrs.colspan {
+    match cell.attrs.get(Attribute::Colspan) {
         None => Ok(1),
         Some([n @ b'1'..=b'8']) => Ok(usize::from(n - b'0')),
         _ => Err(()),
@@ -159,7 +161,7 @@ impl Cursor {
 }
 
 struct Grid<'a> {
-    table: StartAttrs<'a>,
+    table: Attrs<'a>,
     decl: CssDecl,
     left: i16,
     widths: [i16; COLS],
@@ -178,9 +180,9 @@ struct CellPlacement {
 }
 
 impl EngineState<'_> {
-    pub(super) fn capture_table(&mut self, event: Event<'_>) -> bool {
+    pub(super) fn capture_table(&mut self, write: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
         let capacity = table_events::BYTES.min(self.storage.style_text.len());
-        let Some(n) = event.write(&mut self.storage.style_text[self.table_bytes..capacity]) else {
+        let Some(n) = write(&mut self.storage.style_text[self.table_bytes..capacity]) else {
             return false;
         };
         self.table_bytes += n;
@@ -208,18 +210,26 @@ impl EngineState<'_> {
     fn replay(&mut self, backend: &mut dyn Backend, mut events: &[u8]) {
         while let Some(event) = next(&mut events) {
             match event {
-                Event::Start(tag, attrs) => self.start_tag_linear(backend, tag.name(), attrs),
+                Event::Start(tag, attrs) => self.start_tag_linear(
+                    backend,
+                    tag.name(),
+                    StartAttrs {
+                        class: attrs.get(Attribute::Class),
+                        inline: attrs.get(Attribute::Style),
+                        ..StartAttrs::default()
+                    },
+                ),
                 Event::End(tag) => self.end_linear(backend, tag.name()),
                 Event::Text(t) => self.text_linear(backend, t),
             }
         }
     }
 
-    fn table_decl(&self, tag: Tag, attrs: StartAttrs<'_>, table: StartAttrs<'_>) -> CssDecl {
+    fn table_decl(&self, tag: Tag, attrs: Attrs<'_>, table: Attrs<'_>) -> CssDecl {
         let scope = css::TableScope {
             ancestor: self.state().id,
-            table_classes: table.class,
-            row_header: attrs.scope == Some(b"row"),
+            table_classes: table.get(Attribute::Class),
+            row_header: attrs.get(Attribute::Scope) == Some(b"row"),
         };
         let name = tag.name();
         let mut d = style::defaults(name);
@@ -239,15 +249,20 @@ impl EngineState<'_> {
             d.align = TextAlign::Left;
         }
         if let Some(sheet) = self.params.stylesheet {
-            d.apply_over(&css::cascade_table(&sheet, name, attrs.class, scope));
+            d.apply_over(&css::cascade_table(
+                &sheet,
+                name,
+                attrs.get(Attribute::Class),
+                scope,
+            ));
         }
         d.apply_over(&css::cascade_table(
             &self.chapter_css.finish(),
             name,
-            attrs.class,
+            attrs.get(Attribute::Class),
             scope,
         ));
-        let mut inline = css::parse_inline_style(attrs.inline);
+        let mut inline = css::parse_inline_style(attrs.get(Attribute::Style));
         inline.resolve_table_initial();
         d.apply_over(&inline);
         d
