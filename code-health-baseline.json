@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4107952,
+      "flash_bytes": 4124592,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "bee8e72a9d742163aa0683bb3996fea8362332f8",
-      "before": 4107824,
-      "after": 4107952,
-      "reason": "Prior main record (#308, merged as 84fb1f52): regional-dev-usb stood at 4,107,824 B. Follow-up one-device note (bee8e72a): adds one short line ('One device at a time.') beside the QR code on the Add books Join screen and one short switching line on the local Add books web page ('To switch devices, disconnect this one from Newt's Wi-Fi.'). Clean regional DEV USB image moves from 4,107,824 B on main 84fb1f52 to 4,107,952 B (+128 B: +16 B .text, +120 B .rodata; well under the +300 B Lead check threshold). Static RAM is unchanged (code_health ram_bytes 124,096 B; ESP-IDF DRAM 123,824 B; Wi-Fi loan 22,528 B). Existing stack ceilings and heap floors are retained. The new ceiling equals the measured firmware image.",
-      "reviewer": "Lead requested the one-device note follow-up (2026-12-05) with a <= +300 B flash expectation; Codex and PR review pending."
+      "source_revision": "5e7b191c457b953b3b677832727ce84e9350af70",
+      "before": 4107952,
+      "after": 4124592,
+      "reason": "Clean regional dev USB build for #43 adds bounded EPUB grid layout, colspan, scoped table CSS and cached rule painting. Flash measures 4,100,800 B on b692d242 and 4,124,592 B with the change (+23,792 B). Static RAM 124,096 B, RTC 300 B, lent Wi-Fi 22,528 B and selected stack frames 0/16/32/48/528 B are unchanged. Table layout borrows an 8,192 B SAX journal within the existing shared bank. Virtual X3 landscape measured 5,384 B of reader stack free and 63,848 B of internal heap free, against 5,448 B and 63,848 B on the pre-table image.",
+      "reviewer": "Owner resource approval, 2026-12-05, conditional on no more than 24 KiB additional flash and preserving memory floors and stack margins."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
