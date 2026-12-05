@@ -63,7 +63,7 @@ impl Runtime {
                     ExternalProgressStore::new(&mut store, Some(&digest)).load_peer_locators(&mut peers)
                 };
                 let retry = if loaded != Load::Loaded(()) { stopped() }
-                else if !crate::reader_metadata::invalidate_home_cache(scope.io) { false }
+                else if !crate::reader_metadata::invalidate_home_cache(&mut scope.io.port()) { false }
                 else {
                     crate::reader_book::metadata::publish(pages, &memory.runtime.reader, &digest,
                         &saved, &peers, verified, title_deferred, has_session, true, false, &stopped)
@@ -154,7 +154,7 @@ impl Runtime {
                 Ok(true) => true,
                 Ok(false) | Err(MissingOrInvalid) => {
                     wrote = true;
-                    crate::reader_metadata::invalidate_home_cache(scope.io)
+                    crate::reader_metadata::invalidate_home_cache(&mut scope.io.port())
                         && ReaderSemanticMetadata::save(&mut pages, &digest, 0, Some(&title[..]), None)
                 }
                 Err(Unreadable) => {

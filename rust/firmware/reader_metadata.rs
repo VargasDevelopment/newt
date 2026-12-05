@@ -63,8 +63,8 @@ pub const HOME_CACHE_PATH: &str = "/newt-sd/Newt/Cache/home.nhp";
 /// update (such as v1 -> v2) cannot leave stale cached Home data. Returns true
 /// only once the file is gone; callers skip the optional write on I/O failure.
 #[inline(never)]
-pub fn invalidate_home_cache(io: &newt_native_io::UiIo) -> bool {
-    matches!(io.port().unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))
+pub fn invalidate_home_cache<N: Native>(native: &mut N) -> bool {
+    matches!(native.unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))
 }
 
 pub fn load_identity<S: IdentityStorage>(store: &mut S, digest: &[u8; 32], at: Locator,

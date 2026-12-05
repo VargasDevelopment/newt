@@ -597,10 +597,10 @@ CASES = [
          '    for policy in [PRE_PICTURE_POLICY_VERSION, POLICY_VERSION] {')]),
     (home_cache_v1_policy_and_invalidation, [
         ('reader_metadata.rs',
-         'pub fn invalidate_home_cache(io: &newt_native_io::UiIo) -> bool {\n'
-         '    matches!(io.port().unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))\n'
+         'pub fn invalidate_home_cache<N: Native>(native: &mut N) -> bool {\n'
+         '    matches!(native.unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))\n'
          '}',
-         'pub fn invalidate_home_cache(_io: &newt_native_io::UiIo) -> bool { true }'),
+         'pub fn invalidate_home_cache<N: Native>(_native: &mut N) -> bool { true }'),
         ('reader_image_boot.rs',
          '    title[0] != 0 && !degraded',
          '    title[0] != 0 && !degraded && !needs_percent && identified'),

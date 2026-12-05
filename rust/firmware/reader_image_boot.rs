@@ -253,13 +253,11 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
     use newt_phased_reader::semantic_metadata::{PositionProjection, READ_ATTEMPTS, ReaderSemanticMetadata};
     let mut label = [0; newt_reader_navigation::TITLE_BYTES];
     let mut degraded = false;
-    let identified = if present {
-        match crate::reader_metadata::load_identity(pages, digest, at, &mut label) {
-            IdentityLoad::Found => home.set_chapter(Some(&label)),
-            IdentityLoad::Missing => false,
-            IdentityLoad::Degraded => { degraded = true; false }
-        }
-    } else { false };
+    let identified = match crate::reader_metadata::load_identity(pages, digest, at, &mut label) {
+        IdentityLoad::Found => home.set_chapter(Some(&label)),
+        IdentityLoad::Missing => false,
+        IdentityLoad::Degraded => { degraded = true; false }
+    };
     if !identified && present { home.set_generic_chapter(at.spine); }
     let mut needs_percent = present;
     for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {

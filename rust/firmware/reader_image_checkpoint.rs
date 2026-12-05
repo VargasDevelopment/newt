@@ -175,7 +175,7 @@ impl Runtime {
         if stop() { return; }
         self.projection.clear_save_key();
         let _ = home.with_storage_io(|_, io| {
-            if !crate::reader_metadata::invalidate_home_cache(io) { return; }
+            if !crate::reader_metadata::invalidate_home_cache(&mut io.port()) { return; }
             with_ownerless_pages(io, filename, cancel, |pages| {
                 crate::reader_metadata::save_checkpoint(pages, &capture.digest, capture.locator,
                     capture.section_at(capture.locator), &capture.peers,

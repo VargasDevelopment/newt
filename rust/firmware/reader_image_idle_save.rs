@@ -65,7 +65,7 @@ pub(super) fn checkpoint(
             // metadata. The detached final tail may lend the reader normally.
             if accepted && !duty.pages.producing() {
                 if let Some(reader) = duty.metadata
-                    && crate::reader_metadata::invalidate_home_cache(duty.io)
+                    && crate::reader_metadata::invalidate_home_cache(&mut duty.io.port())
                 {
                     reader_book::metadata::publish(duty.pages, reader, duty.digest, &candidate,
                         &peers, true, false, true, false, false, &|| false);

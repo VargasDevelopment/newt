@@ -100,7 +100,7 @@ fn copy_valid_cstr(src: &[u8], dst: &mut [u8], non_empty: bool) -> bool {
 #[inline(never)]
 fn consistent(present: bool, percent: i32, has_chapter: bool) -> bool {
     if !present {
-        percent < 0 && !has_chapter
+        percent < 0
     } else if percent >= 0 {
         has_chapter
     } else {
@@ -362,7 +362,7 @@ mod tests {
         assert!(!encode_slot(&key, &Value { title: b"Book", chapter: b"", percent: 10 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&key, &Value { title: b"Book", chapter: b"Ch 1", percent: 101 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));
-        assert!(!encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: -1 }, &TEST_SDK, 1, &mut slot));
+        assert!(encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: -1 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&Key { digest: [0; 32], ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));
     }
 }

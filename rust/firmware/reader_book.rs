@@ -373,7 +373,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             );
             if self.checkpoint.result().progress == checkpoint::Outcome::Verified {
                 if let Some(saved) = self.checkpoint.acknowledged_for(digest)
-                    && crate::reader_metadata::invalidate_home_cache(io)
+                    && crate::reader_metadata::invalidate_home_cache(&mut card.port(io))
                 {
                     metadata::publish(resources.pages, reader, digest, &saved, &peers,
                         source_verified, false, session_present, false, false, &|| false);
