@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4124640,
+      "flash_bytes": 4125136,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,10 +28,10 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "6053e545241715111650318804bd9849136928b8",
+      "source_revision": "d1e85cf9a501aaf45703f6e948e7d3b9b98a0d91",
       "before": 4107952,
-      "after": 4124640,
-      "reason": "Clean regional dev USB builds measure 4,100,800 B on b692d242 and 4,124,640 B with #43 bounded EPUB grids (+23,840 B). This adds colspan, scoped table CSS and cached rules. Static RAM 124,096 B, RTC 300 B, lent Wi-Fi 22,528 B and selected stack frames 0/16/32/48/528 B are unchanged. The table journal borrows 8,192 B from the existing layout bank; the sample reserves its mandatory page first.",
+      "after": 4125136,
+      "reason": "Clean regional dev USB builds measure 4,100,800 B on b692d242 and 4,125,136 B with #43 bounded EPUB grids (+24,336 B). This adds colspan, scoped table CSS and cached rules. Static RAM 124,096 B, RTC 300 B, lent Wi-Fi 22,528 B and selected stack frames 0/16/32/48/528 B are unchanged. The table journal borrows 8,192 B from the existing layout bank. Metadata and the sample page keep their existing capacities independently of CSS rule size.",
       "reviewer": "GPT-6 Astra independent review and clean focused follow-up. Owner resource approval on 2026-12-05 permits up to 24 KiB additional flash with the existing memory floors and stack margins."
     },
     "ram_bytes": {
