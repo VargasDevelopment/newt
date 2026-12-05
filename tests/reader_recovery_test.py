@@ -6,7 +6,7 @@ index-loan / ReaderDuty renewal wiring (rust/tests/reader_action_storage), with
 their compiled controls.
 
 It links against the same startup crate graph and native objects as
-legacy_nvs_test.py, and has its own gate phase so neither phase nears its CPU
+reader_startup_test.py, and has its own gate phase so neither phase nears its CPU
 budget.
 """
 from pathlib import Path
@@ -18,17 +18,17 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import gate_tier  # noqa: E402
 
-legacy = None
+startup = None
 
 
 def reader_recovery(run, workspace, graph, board_obj, objects, support, *, controls):
     here = workspace / 'tests/reader_short_turn'
-    checks = legacy.load('reader_short_turn', here / 'check.py')
-    build = legacy.load('recovery_build', workspace / 'tests/phased_reader/physical/build.py')
+    checks = startup.load('reader_short_turn', here / 'check.py')
+    build = startup.load('recovery_build', workspace / 'tests/phased_reader/physical/build.py')
     out = run.output / 'reader-recovery'
     out.mkdir()
     # The startup graph and parser objects already cover this firmware fixture.
-    flags = [arg for arg in legacy.link_flags(build, run, graph, [board_obj, *objects], control=True)
+    flags = [arg for arg in startup.link_flags(build, run, graph, [board_obj, *objects], control=True)
              if arg != '-Dwarnings']
     executable = out / 'positive'
     # Its runs open many pages, so the positive keeps opt 1 (rustc takes the last opt-level).
@@ -54,8 +54,8 @@ def reader_recovery(run, workspace, graph, board_obj, objects, support, *, contr
 
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
-    graph = legacy.startup_graph(run, workspace, support, 'startup-target')
-    _, objects = legacy.startup_natives(run, workspace, support)
+    graph = startup.startup_graph(run, workspace, support, 'startup-target')
+    _, objects = startup.startup_natives(run, workspace, support)
     board_obj = run.output / 'checkpoint-board.o'
     run.run([run.tools['clang++'], '--no-default-config', '-x', 'c', '-std=c11', '-O1', '-g',
              '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -63,7 +63,7 @@ def prove(run, workspace, support):
              '-c', workspace / 'tests/reader_checkpoint/board_fake.c', '-o', board_obj], workspace)
     controls = gate_tier.negative_controls(__file__)
     reader_recovery(run, workspace, graph, board_obj, objects, support, controls=controls)
-    action_storage = legacy.load('reader_action_storage', workspace / 'tests/reader_action_storage/check.py')
+    action_storage = startup.load('reader_action_storage', workspace / 'tests/reader_action_storage/check.py')
     action_storage.check_action_storage(run, workspace, support, run.output / 'reader-action-storage',
                                         target=run.output / 'reader-action-storage/target',
                                         board_obj=board_obj, controls=controls)
@@ -71,12 +71,12 @@ def prove(run, workspace, support):
 
 
 def main():
-    global legacy
+    global startup
     import importlib.util
-    spec = importlib.util.spec_from_file_location('legacy_nvs_test', ROOT / 'tests/legacy_nvs_test.py')
-    legacy = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(legacy)
-    legacy.in_sealed_copy(prove, 'reader-recovery-evidence')
+    spec = importlib.util.spec_from_file_location('reader_startup_test', ROOT / 'tests/reader_startup_test.py')
+    startup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(startup)
+    startup.in_sealed_copy(prove, 'reader-recovery-evidence')
     print('PASS reader recovery: short turns, restore policy, Pages upgrades, boot resume, picture restore and action storage')
 
 

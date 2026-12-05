@@ -619,26 +619,6 @@ int32_t newt_nvs_erase(uint32_t handle, const char *key) {
     settled = 0;
     return unlink(blob_path(handle, key)) == 0 ? 0 : NVS_NOT_FOUND;
 }
-int32_t newt_nvs_visit(uint8_t (*visit)(void *, const char *, const char *, uint8_t), void *context) {
-    DIR *spaces = opendir(preview_path("nvs"));
-    if (!spaces) return 0;
-    struct dirent *space;
-    int32_t result = 0;
-    while (!result && (space = readdir(spaces))) {
-        if (space->d_name[0] == '.') continue;
-        char folder[4096];
-        snprintf(folder, sizeof folder, "%s/%s", preview_path("nvs"), space->d_name);
-        DIR *keys = opendir(folder);
-        struct dirent *key;
-        while (keys && !result && (key = readdir(keys)))
-            if (key->d_name[0] != '.' && !strstr(key->d_name, ".tmp") && !visit(context, space->d_name, key->d_name, 1))
-                result = -1;
-        if (keys) closedir(keys);
-    }
-    closedir(spaces);
-    return result;
-}
-
 /* ---- the card: native_io.c's POSIX calls, relocated, plus these hooks ---- */
 static char descriptors[256][4096];
 static unsigned char cut_write_armed[256];

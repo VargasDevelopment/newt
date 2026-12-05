@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Durable NVS blob backend. Initialization and guards stay in Salamander's
-//! native layer; `reclaim` owns only transient boot migration allocations.
+//! native layer.
 use core::ffi::CStr;
-extern crate alloc;
-#[path = "inventory.rs"]
-mod inventory;
-pub use inventory::Inventory;
-#[path = "reclaim.rs"]
-pub mod reclaim;
 use newt_core::durable::{Backend, BlobRead, DurableWrite, StorageOpen};
 
 /// Native esp_err_t, preserving every nonzero error without reclassification.
@@ -87,10 +81,8 @@ const _: () = assert!(core::mem::align_of::<TransactionState>() == 4);
 #[path = "operations.rs"]
 mod operations;
 use operations::Session;
-use newt_native_storage::reading_state::ScopedTransaction;
 
-/// Explicit begin/end lifecycle; no implicit close on Drop. Ordinary calls and
-/// transaction loans use the same operation bodies and separate owned states.
+/// Explicit begin/end lifecycle; no implicit close on Drop.
 pub struct NvsBlobBackend<'a, N: Native> {
     native: &'a mut N,
     state: TransactionState,
@@ -124,19 +116,6 @@ impl<N: Native> Backend for NvsBlobBackend<'_, N> {
     }
     fn readback_durable(&self) -> bool { self.native.readback_durable() }
 }
-impl<N: Native> ScopedTransaction for NvsBlobBackend<'_, N> {
-    type State = TransactionState;
-    const CLOSED: TransactionState = TransactionState::CLOSED;
-    fn with_transaction<R>(
-        &mut self,
-        state: &mut TransactionState,
-        work: impl FnOnce(&mut dyn Backend) -> R,
-    ) -> Option<R> {
-        if self.state.opened { return None; }
-        Some(work(&mut Session { native: &mut *self.native, state }))
-    }
-}
-
 #[cfg(test)]
 #[path = "../../tests/nvs_backend/fixtures.rs"]
 pub mod fixtures;

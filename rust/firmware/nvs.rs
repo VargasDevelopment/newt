@@ -8,5 +8,5 @@ pub mod nvs;
 #[path = "nvs/sdk.rs"]
 pub mod sdk;
 
-pub use nvs::{Inventory, Native, NativeError, NvsBlobBackend, TransactionState, reclaim};
+pub use nvs::{Native, NativeError, NvsBlobBackend, TransactionState};
 pub use sdk::Sdk552;

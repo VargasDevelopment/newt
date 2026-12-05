@@ -513,10 +513,3 @@ fn spill_reopened_first_open(runtime:&mut image::Runtime,home:&mut app_image::Ho
     assert_eq!(image::drive::PREPARED.with(Cell::get),Some(false),"a pending open that is not prepared stays Selected");
     println!("PASS spill-reopened first open: 600 spine items open Prepared; pending open without prepare stays Selected");
 }
-
-impl nvs::Inventory for Flash {
-    fn visit_entries(&mut self, _: &mut dyn FnMut(&[u8], &[u8], bool) -> bool)
-        -> core::result::Result<(), nvs::NativeError> {
-        panic!("unavailable NVS must not be scanned")
-    }
-}

@@ -9,8 +9,6 @@ pub struct StateFacts {
     pub(super) unavailable: bool,
     // Until an effective modified-handle volume barrier.
     pub(super) sync_failed: bool,
-    // Startup has admissible legacy progress not yet preserved on this card.
-    pub(super) legacy_pending: bool,
     pub(super) nonce: u32,
 }
 const _: () = assert!(core::mem::size_of::<StateFacts>() == 8);
@@ -20,13 +18,8 @@ impl StateFacts {
         Self {
             unavailable: false,
             sync_failed: false,
-            legacy_pending: false,
             nonce: 0,
         }
-    }
-
-    pub fn set_legacy_pending(&mut self, pending: bool) {
-        self.legacy_pending = pending;
     }
 
     pub(super) fn next_nonce(&mut self) -> u32 {

@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <esp_idf_version.h>
 #include <nvs.h>
 #include "../../salamander/nvs_guard/nvs_guard.h"
@@ -32,22 +31,4 @@ std::int32_t newt_nvs_set(std::uint32_t handle, const char* key, const void* byt
 }
 std::int32_t newt_nvs_commit(std::uint32_t handle) { return nvs_commit(handle); }
 std::int32_t newt_nvs_erase(std::uint32_t handle, const char* key) { return nvs_erase_key(handle, key); }
-std::int32_t newt_nvs_visit(std::uint8_t (*visit)(void*, const char*, const char*, std::uint8_t), void* context) {
-  nvs_iterator_t iterator = nullptr;
-  auto result = nvs_entry_find("nvs", nullptr, NVS_TYPE_ANY, &iterator);
-  while (result == ESP_OK) {
-    nvs_entry_info_t entry{};
-    result = nvs_entry_info(iterator, &entry);
-    if (result != ESP_OK) break;
-    if (!std::memchr(entry.namespace_name, 0, sizeof(entry.namespace_name)) ||
-        !std::memchr(entry.key, 0, sizeof(entry.key)) ||
-        !visit(context, entry.namespace_name, entry.key, entry.type == NVS_TYPE_BLOB)) {
-      result = ESP_FAIL;
-      break;
-    }
-    result = nvs_entry_next(&iterator);
-  }
-  nvs_release_iterator(iterator);
-  return result == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : result;
-}
 }

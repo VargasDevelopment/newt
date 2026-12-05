@@ -17,25 +17,8 @@ unsafe extern "C" {
     fn newt_nvs_set(handle: u32, key: *const c_char, bytes: *const c_void, size: usize) -> i32;
     fn newt_nvs_commit(handle: u32) -> i32;
     fn newt_nvs_erase(handle: u32, key: *const c_char) -> i32;
-    fn newt_nvs_visit(visit: extern "C" fn(*mut c_void, *const c_char, *const c_char, u8) -> u8,
-        context: *mut c_void) -> i32;
 }
 
-pub(super) fn visit_entries(_sdk: &Sdk552,
-    visitor: &mut dyn FnMut(&[u8], &[u8], bool) -> bool) -> Result<(), NativeError> {
-    extern "C" fn visit(context: *mut c_void, name: *const c_char, key: *const c_char, blob: u8) -> u8 {
-        // SAFETY: the synchronous shim checks both fixed arrays are terminated;
-        // context points to the exclusive callback reference below, never retained.
-        unsafe {
-            let visitor = &mut *context.cast::<&mut dyn FnMut(&[u8], &[u8], bool) -> bool>();
-            u8::from(visitor(CStr::from_ptr(name).to_bytes(), CStr::from_ptr(key).to_bytes(), blob != 0))
-        }
-    }
-    let mut callback = visitor;
-    // SAFETY: shim visits only during this call, retains nothing, and releases
-    // its iterator even when the callback refuses. No callback reenters NVS.
-    NativeError::from_code(unsafe { newt_nvs_visit(visit, (&mut callback as *mut &mut dyn FnMut(&[u8], &[u8], bool) -> bool).cast()) })
-}
 pub(super) fn storage_ready(_sdk:&Sdk552)->bool {
     // SAFETY: the borrowed lease requires the linked Newt guard and matching ABI.
     unsafe { newt_nvs_ready() != 0 }

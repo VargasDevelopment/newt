@@ -66,10 +66,3 @@ impl Native for Sdk552 {
         leaf::readback_durable(self)
     }
 }
-
-impl crate::nvs::Inventory for Sdk552 {
-    fn visit_entries(&mut self, visitor: &mut dyn FnMut(&[u8], &[u8], bool) -> bool)
-        -> Result<(), NativeError> {
-        leaf::visit_entries(self, visitor)
-    }
-}

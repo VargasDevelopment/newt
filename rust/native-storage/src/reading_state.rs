@@ -16,19 +16,15 @@
 //! write never overwrites the only synced copy of an acknowledged value while
 //! newer bytes are buffered.
 //!
-//! Creation fills a fresh O_EXCL temp, syncs, closes and renames it. Until a
-//! State file exists, legacy NVS stays authoritative and read-only: creation
-//! copies its blobs verbatim. Statistics live in `<Stats>/`, have no legacy
-//! NVS, and a damaged statistics file waits for set_aside or repair_in_place.
+//! Creation fills a fresh O_EXCL temp, syncs, closes and renames it.
+//! Statistics live in `<Stats>/`, and a damaged statistics file waits for
+//! set_aside or repair_in_place.
 use crate::text::Text;
 use crate::{Directory, Error, Kind, Native, Open, Result};
 use newt_sdk_heap::Fixed;
 #[path = "active.rs"]
 mod active;
-use active::{Active, Record};
-#[path = "reading_state/transaction.rs"]
-mod transaction;
-pub use transaction::ScopedTransaction;
+use active::Record;
 use core::fmt::Write as _;
 use newt_core::durable::{Backend, BlobRead, DurableWrite, SLOT_KEYS, StorageOpen};
 #[path = "quick_start_namespace.rs"]
@@ -190,15 +186,12 @@ struct Newest {
     generation: u32,
 }
 
-impl<T> Active<T> {
-    /// Allocate after mount; the legacy handle/open flags belong to this owner.
-    fn allocate<N: Native, M: StateMedium<N>>(device: T, name: &str) -> Option<Fixed<Self>> {
-        let mut slot = Fixed::try_new(Self { record: Record::NEW, device })?;
-        slot.record.path::<N, M>(name).then_some(slot)
-    }
-}
-
 impl Record {
+    fn allocate<N: Native, M: StateMedium<N>>(name: &str) -> Option<Fixed<Self>> {
+        let mut slot = Fixed::try_new(Self::NEW)?;
+        slot.path::<N, M>(name).then_some(slot)
+    }
+
     fn path<N: Native, M: StateMedium<N>>(&mut self, name: &str) -> bool {
         self.stats = stats_namespace(name);
         let mut file = FileName::empty();
@@ -454,16 +447,14 @@ impl Record {
     }
 
     /// A fresh O_EXCL temp gets every record written explicitly (header,
-    /// legacy blobs as generation 1 in the first copy, empty records
-    /// elsewhere), so nothing depends on how the file system fills new
+    /// empty key copies), so nothing depends on how the file system fills new
     /// clusters. It is synced, closed and renamed into place. Taken names are
     /// skipped; stale temps are never truncated or deleted.
-    fn create<N: Native, M: StateMedium<N>, L: Backend + ?Sized>(
+    fn create<N: Native, M: StateMedium<N>>(
         &mut self,
         io: &mut Io<'_, N>,
         facts: &mut StateFacts,
         name: &str,
-        mut seed: Option<&mut L>,
         damaged: bool,
     ) -> bool {
         let mut temp = SideName::empty();
@@ -492,33 +483,10 @@ impl Record {
                 && matches!(io.call(|n| n.fstat(fd)), Ok(info) if info.size == FILE_BYTES as i64)
                 && header(&mut record, name.as_bytes())
                 && self.put(io, 0, &record);
-            for (key, id) in KEYS.into_iter().enumerate() {
-                if !ok {
-                    break;
-                }
-                let mut result = BlobRead::Missing;
-                if let Some(device) = seed.as_deref_mut() {
-                    // The legacy backend copies only on an exact size; ask again at the observed size.
-                    result = device
-                        .read_blob(id, &mut record[HEADER_BYTES..HEADER_BYTES + PAYLOAD_BYTES]);
-                    if let BlobRead::Present(observed) = result
-                        && observed < PAYLOAD_BYTES
-                    {
-                        result = device
-                            .read_blob(id, &mut record[HEADER_BYTES..HEADER_BYTES + observed]);
-                    }
-                }
-                ok = result != BlobRead::Failed
-                    && !matches!(result, BlobRead::Present(n) if n > PAYLOAD_BYTES);
-                match result {
-                    BlobRead::Present(observed) if ok => {
-                        ok = seal(&mut record, b"NRSK", id.as_bytes(), observed, 1)
-                    }
-                    _ => record.fill(0),
-                }
-                ok = ok && self.put(io, copy_offset(key, 0), &record);
-                record.fill(0);
-                ok = ok && self.put(io, copy_offset(key, 1), &record);
+            record.fill(0);
+            for key in 0..KEYS.len() {
+                ok = ok && self.put(io, copy_offset(key, 0), &record)
+                    && self.put(io, copy_offset(key, 1), &record);
             }
             ok = ok && io.call(|n| n.sync(fd)).is_ok();
         }
@@ -680,24 +648,17 @@ enum Entry {
     Failed,
 }
 
-/// The SD transaction owns its legacy state. Only native-call authority is
-/// borrowed from the router while its ordinary NVS transaction is closed.
-struct SdReadingState<'s, N: Native, M: StateMedium<N>, T> {
+struct SdReadingState<'s, N: Native, M: StateMedium<N>> {
     facts: &'s mut StateFacts,
     medium: &'s mut M,
     io: Io<'s, N>,
-    active: Option<Fixed<Active<T>>>,
+    active: Option<Fixed<Record>>,
 }
 
-impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
+impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
     fn parts(&mut self) -> Option<(&mut Record, &mut Io<'s, N>, &mut StateFacts)> {
-        let active = &mut self.active.as_mut()?.record;
+        let active = self.active.as_deref_mut()?;
         Some((active, &mut self.io, &mut *self.facts))
-    }
-
-    fn transaction_parts(&mut self) -> Option<(&mut Record, &mut T, &mut Io<'s, N>, &mut StateFacts)> {
-        let active = &mut **self.active.as_mut()?;
-        Some((&mut active.record, &mut active.device, &mut self.io, &mut *self.facts))
     }
 
     // Withdraw the optional Pages lease before EVERY durable read or write.
@@ -708,13 +669,13 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
         !self.facts.unavailable
     }
 
-    fn fail<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L) {
+    fn fail(&mut self) {
         self.facts.note(self.io.errno);
-        self.end(legacy);
+        self.end();
     }
 
-    fn begin<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, name: &str, readonly: bool) -> StorageOpen {
-        self.end(legacy);
+    fn begin(&mut self, name: &str, readonly: bool) -> StorageOpen {
+        self.end();
         if !reading_state_namespace(name) {
             return StorageOpen::Failed;
         }
@@ -725,8 +686,8 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
                 StorageOpen::Failed
             };
         }
-        self.active = Active::allocate::<N, M>(L::CLOSED, name);
-        let Some((active, device, io, facts)) = self.transaction_parts() else {
+        self.active = Record::allocate::<N, M>(name);
+        let Some((active, io, facts)) = self.parts() else {
             return StorageOpen::Failed;
         };
         let mode = if readonly && !facts.sync_failed {
@@ -737,93 +698,45 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
         let found = active.open(io, mode, name);
         if found == Found::Valid {
             if facts.sync_failed && !active.settle(io) {
-                self.fail(legacy);
+                self.fail();
                 return StorageOpen::Failed;
             }
             facts.sync_failed = false;
             return StorageOpen::Opened;
         }
         if found == Found::Failed {
-            self.fail(legacy);
+            self.fail();
             return StorageOpen::Failed;
         }
-        if active.stats || restoration_ack_namespace(name) {
-            return self.begin_without_legacy(legacy, name, readonly, found);
-        }
-        // Absent, or damaged until the first write sets it aside: legacy NVS is
-        // authoritative until a valid file exists.
-        let previous = legacy.with_transaction(device, |legacy| legacy.begin(name, true))
-            .unwrap_or(StorageOpen::Failed);
-        if previous == StorageOpen::Failed {
-            self.end(legacy);
-            return StorageOpen::Failed;
-        }
-        if readonly {
-            if previous == StorageOpen::Missing {
-                self.end(legacy);
-                return StorageOpen::Missing;
-            }
-            active.legacy = true;
-            return StorageOpen::Opened;
-        }
-        let created = legacy.with_transaction(device, |legacy| {
-            let seed = (previous == StorageOpen::Opened).then_some(legacy);
-            active.create::<N, M, dyn Backend + '_>(io, facts, name, seed, found == Found::Damaged)
-        }).unwrap_or(false);
-        if !created || active.open(io, Open::ReadWrite, name) != Found::Valid
-        {
-            self.fail(legacy);
-            return StorageOpen::Failed;
-        }
-        let _ = legacy.with_transaction(device, |legacy| legacy.end());
-        StorageOpen::Opened
-    }
-
-    // SD-only records never fall back to NVS.
-    #[inline(never)]
-    fn begin_without_legacy<L: ScopedTransaction<State = T>>(
-        &mut self,
-        legacy: &mut L,
-        name: &str,
-        readonly: bool,
-        found: Found,
-    ) -> StorageOpen {
-        if found == Found::Damaged {
-            self.end(legacy);
+        let damaged = found == Found::Damaged;
+        if damaged && (active.stats || restoration_ack_namespace(name)) {
+            self.end();
             return StorageOpen::Damaged;
         }
         if readonly {
-            self.end(legacy);
+            self.end();
             return StorageOpen::Missing;
         }
-        let Some((active, io, facts)) = self.parts() else {
-            return StorageOpen::Failed;
-        };
-        if !active.create::<N, M, L>(io, facts, name, None, false)
+        if !active.create::<N, M>(io, facts, name, damaged)
             || active.open(io, Open::ReadWrite, name) != Found::Valid
         {
-            self.fail(legacy);
+            self.fail();
             return StorageOpen::Failed;
         }
         StorageOpen::Opened
     }
 
-    fn end<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L) {
+    fn end(&mut self) {
         let Some(mut slot) = self.active.take() else {
             return;
         };
-        slot.record.close(&mut self.io);
-        let _ = legacy.with_transaction(&mut slot.device, |legacy| legacy.end());
+        slot.close(&mut self.io);
     }
 
-    fn read_blob<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
-        let Some((active, device, io, facts)) = self.transaction_parts() else {
+    fn read_blob(&mut self, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
+        let Some((active, io, facts)) = self.parts() else {
             return BlobRead::Failed;
         };
-        if active.legacy {
-            return legacy.with_transaction(device, |legacy| legacy.read_blob(key, output))
-                .unwrap_or(BlobRead::Failed);
-        }
         io.errno = None;
         let result = active.read(io, key, output, model);
         if result == BlobRead::Failed {
@@ -836,9 +749,6 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
         let Some((active, io, facts)) = self.parts() else {
             return 0;
         };
-        if active.legacy {
-            return 0;
-        }
         io.errno = None;
         // The write picks its target copy from what it reads: effective barrier first.
         if facts.sync_failed && !active.settle(io) {
@@ -871,53 +781,53 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
     }
 
     fn readback_durable(&self) -> bool {
-        self.active.as_ref().is_none_or(|slot| !slot.record.buffered)
+        self.active.as_ref().is_none_or(|slot| !slot.buffered)
     }
 
     /// Opens a statistics name for a repair, outside any transaction.
-    fn open_stats<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, name: &str) -> bool {
-        self.end(legacy);
+    fn open_stats(&mut self, name: &str) -> bool {
+        self.end();
         if !stats_namespace(name) || !self.mounted() {
             return false;
         }
-        self.active = Active::allocate::<N, M>(L::CLOSED, name);
+        self.active = Record::allocate::<N, M>(name);
         self.active.is_some()
     }
 
-    fn finish<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, ok: bool) -> bool {
+    fn finish(&mut self, ok: bool) -> bool {
         if !ok {
             self.facts.note(self.io.errno);
             self.facts.sync_failed = true;
         }
-        self.end(legacy);
+        self.end();
         ok
     }
 
-    fn set_aside<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, name: &str) -> bool {
-        if !self.open_stats(legacy, name) {
+    fn set_aside(&mut self, name: &str) -> bool {
+        if !self.open_stats(name) {
             return false;
         }
         let ok = self
             .parts()
             .is_some_and(|(active, io, facts)| active.set_aside(io, facts));
-        self.finish(legacy, ok)
+        self.finish(ok)
     }
 
-    fn repair_in_place<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, name: &str, payload: &[u8]) -> bool {
-        if !self.open_stats(legacy, name) {
+    fn repair_in_place(&mut self, name: &str, payload: &[u8]) -> bool {
+        if !self.open_stats(name) {
             return false;
         }
         let ok = self
             .parts()
             .is_some_and(|(active, io, facts)| active.repair(io, facts, name, payload));
-        self.finish(legacy, ok)
+        self.finish(ok)
     }
 
-    fn open_listing<L: ScopedTransaction<State = T>>(&mut self, legacy: &mut L, prefix: &str) -> Listing<N::Listing>
+    fn open_listing(&mut self, prefix: &str) -> Listing<N::Listing>
     where
         N: Directory,
     {
-        self.end(legacy);
+        self.end();
         let stats = prefix == "sb" || prefix == "ci";
         if (!stats && prefix != "nb") || !self.mounted() {
             return Listing::Refused;
@@ -968,31 +878,27 @@ impl<'s, N: Native, M: StateMedium<N>, T> SdReadingState<'s, N, M, T> {
     }
 }
 
-impl<N: Native, M: StateMedium<N>, T> Drop for SdReadingState<'_, N, M, T> {
+impl<N: Native, M: StateMedium<N>> Drop for SdReadingState<'_, N, M> {
     // Backstop only: the router has already ended any transaction.
     fn drop(&mut self) {
-        if let Some(slot) = self.active.as_mut() {
-            slot.record.close(&mut self.io);
-        }
+        self.end();
     }
 }
 
-/// NvsProgressBackend with reading state attached: every reading-state and
-/// statistics namespace goes to SD, nothing falls back to NVS writes, and
-/// every other namespace behaves as the plain NVS backend. One transaction at
-/// a time: begin ends any transaction still open. Build it inside the UI I/O
+/// Reading state and statistics go to SD. Other namespaces use the NVS backend.
+/// Beginning a transaction ends any one still open. Build it inside the UI I/O
 /// scope, or with new_unmounted while Board has no card; `facts` outlives
 /// every scope of the boot and passes from one router to the next.
-pub struct ReadingStateRouter<'s, L: ScopedTransaction, N: Native, M: StateMedium<N>> {
+pub struct ReadingStateRouter<'s, L: Backend, N: Native, M: StateMedium<N>> {
     nvs: L,
-    state: SdReadingState<'s, N, M, L::State>,
+    state: SdReadingState<'s, N, M>,
     routed: bool,
 }
 
-impl<'s, L: ScopedTransaction, N: Native, M: StateMedium<N>> ReadingStateRouter<'s, L, N, M> {
+impl<'s, L: Backend, N: Native, M: StateMedium<N>> ReadingStateRouter<'s, L, N, M> {
     /// Exact physical transaction allocation, for host/target layout witnesses.
-    pub const ACTIVE_BYTES: usize = core::mem::size_of::<Active<L::State>>();
-    pub const ACTIVE_ALIGN: usize = core::mem::align_of::<Active<L::State>>();
+    pub const ACTIVE_BYTES: usize = core::mem::size_of::<Record>();
+    pub const ACTIVE_ALIGN: usize = core::mem::align_of::<Record>();
 
     pub fn new(nvs: L, facts: &'s mut StateFacts, medium: &'s mut M, native: &'s mut N) -> Self {
         Self::with(nvs, facts, medium, Some(native))
@@ -1035,14 +941,14 @@ impl<'s, L: ScopedTransaction, N: Native, M: StateMedium<N>> ReadingStateRouter<
     }
 }
 
-impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Backend for ReadingStateRouter<'_, L, N, M> {
+impl<L: Backend, N: Native, M: StateMedium<N>> Backend for ReadingStateRouter<'_, L, N, M> {
     fn begin(&mut self, namespace: &str, readonly: bool) -> StorageOpen {
         self.end();
         self.routed = reading_state_namespace(namespace);
         if !self.routed {
             return self.nvs.begin(namespace, readonly);
         }
-        self.state.begin(&mut self.nvs, namespace, readonly)
+        self.state.begin(namespace, readonly)
     }
 
     fn end(&mut self) {
@@ -1050,7 +956,7 @@ impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Backend for ReadingStat
             self.nvs.end();
             return;
         }
-        self.state.end(&mut self.nvs);
+        self.state.end();
         self.routed = false;
     }
 
@@ -1058,7 +964,7 @@ impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Backend for ReadingStat
         if !self.routed {
             return self.nvs.read_blob(key, output);
         }
-        self.state.read_blob(&mut self.nvs, key, output, &mut 0)
+        self.state.read_blob(key, output, &mut 0)
     }
 
     fn read_progress(&mut self, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
@@ -1066,7 +972,7 @@ impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Backend for ReadingStat
         if !self.routed {
             return self.nvs.read_blob(key, output);
         }
-        self.state.read_blob(&mut self.nvs, key, output, model)
+        self.state.read_blob(key, output, model)
     }
 
     fn progress_write_model(&self) -> u32 {
@@ -1087,23 +993,23 @@ impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Backend for ReadingStat
     }
 }
 
-impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> StatsBackend for ReadingStateRouter<'_, L, N, M> {
+impl<L: Backend, N: Native, M: StateMedium<N>> StatsBackend for ReadingStateRouter<'_, L, N, M> {
     fn reading_state_unavailable(&self) -> bool {
         self.state.facts.unavailable
     }
 
     fn set_aside(&mut self, name: &str) -> bool {
         self.end();
-        self.state.set_aside(&mut self.nvs, name)
+        self.state.set_aside(name)
     }
 
     fn repair_in_place(&mut self, name: &str, payload: &[u8]) -> bool {
         self.end();
-        self.state.repair_in_place(&mut self.nvs, name, payload)
+        self.state.repair_in_place(name, payload)
     }
 }
 
-impl<L: ScopedTransaction, N: Native + Directory, M: StateMedium<N>> NamespaceBackend
+impl<L: Backend, N: Native + Directory, M: StateMedium<N>> NamespaceBackend
     for ReadingStateRouter<'_, L, N, M>
 {
     fn for_each_namespace(
@@ -1112,10 +1018,7 @@ impl<L: ScopedTransaction, N: Native + Directory, M: StateMedium<N>> NamespaceBa
         visitor: &mut dyn FnMut(&mut Self, &str) -> bool,
     ) -> bool {
         self.end();
-        if prefix == "nb" && self.state.facts.legacy_pending {
-            return false;
-        }
-        let (mut listing, prefix) = match self.state.open_listing(&mut self.nvs, prefix) {
+        let (mut listing, prefix) = match self.state.open_listing(prefix) {
             Listing::Opened(listing, prefix) => (listing, prefix),
             Listing::Empty => return true,
             Listing::Refused => return false,
@@ -1146,10 +1049,7 @@ impl<L: ScopedTransaction, N: Native + Directory, M: StateMedium<N>> NamespaceBa
     }
 }
 
-#[path = "reading_state/legacy.rs"]
-mod legacy;
-
-impl<L: ScopedTransaction, N: Native, M: StateMedium<N>> Drop for ReadingStateRouter<'_, L, N, M> {
+impl<L: Backend, N: Native, M: StateMedium<N>> Drop for ReadingStateRouter<'_, L, N, M> {
     fn drop(&mut self) {
         self.end();
     }
