@@ -505,7 +505,7 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
         'Done',
         h('p', { class: 'lead' }, screen.restarted ? `${firmware.name} is installed. You can unplug your X3.` : `${firmware.name} is installed. Restart your X3 to start it.`),
         isNewt ? h('p', {}, 'If Quick start appears on your X3, follow the steps on its screen.') : null,
-        isNewt ? h('p', {}, 'Copy EPUB books anywhere on the card.') : null,
+        isNewt ? h('p', {}, 'To add books, open Books on your X3 and choose Add books. Or copy EPUB books anywhere on the card.') : null,
         h('p', {}, `${runningName(screen.survey)} stays on your X3 as the spare.`),
         // Newt's Settings names the kept firmware the same way (N4).
         isNewt && kept.kind === 'other' ? h('p', {}, `To switch back, use Restart into ${kept.name} in Newt's Settings.`) : null,
