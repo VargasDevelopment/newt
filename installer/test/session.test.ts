@@ -4,7 +4,7 @@ import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type A
 import { checkFile, type Firmware, firmwareName } from '../src/image.ts';
 import { TABLE_OFFSET, tableBytes, X3_TABLE } from '../src/partitions.ts';
 import { bootSlot, classify, HEAD_BYTES, OtaState, readRecords, SECTOR } from '../src/slots.ts';
-import { CONFIRM_SECONDS, PortNotOpened, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
+import { CONFIRM_SECONDS, FLASH_BYTES, PortNotOpened, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
 import { spareNote } from '../src/view.ts';
 import { FakeX3, x3 } from './fake-device.ts';
 
@@ -144,7 +144,7 @@ describe('installing', () => {
     expect(session.screen).toMatchObject({ kind: 'error', problem: { code: 'not-found' } });
     await session.retry();
     expect(session.screen).toMatchObject({ kind: 'summary', survey: { firmware: { name: 'Newt 0.1.0-alpha.12' } } });
-    await session.retry(); // only from those two errors
+    await session.retry(); // a summary doesn't offer retry
     expect(session.screen.kind).toBe('summary');
   });
 
@@ -290,10 +290,38 @@ describe('refusing before any write', () => {
     expect(h.opened).toBe(0);
   });
 
-  it.each([
-    ['another chip', (d: FakeX3) => void (d.chip = 'ESP32')],
-    ['other flash', (d: FakeX3) => void (d.flashBytes = 4 << 20)],
-  ])('not an X3: %s', async (_name, prepare) => expect((await refused(prepare)).problem).toEqual({ code: 'not-x3' }));
+  it('identifies a different chip even without a flash size', async () => {
+    const { problem: found } = await refused((d) => {
+      d.chip = 'ESP32';
+      d.flashBytes = 0;
+    });
+    expect(found).toEqual({ code: 'not-x3' });
+  });
+
+  it.each([['unreadable', 0], ['unexpected', 4 << 20]] as const)('refuses before reading or writing with %s flash size', async (_name, size) => {
+    const { problem: found, device } = await refused((d) => { d.flashBytes = size; });
+    expect(found).toEqual({ code: 'flash-size-unverified', detectedBytes: size || null });
+    expect(device.reads).toBe(0);
+    expect(device.events).toEqual(['reset', 'close']);
+  });
+
+  it('reopens and checks the X3 for the same chosen firmware on retry', async () => {
+    const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
+    const h = harness(device, Promise.resolve(null));
+    const checked = await checkFile(await appImage(CROSSINK));
+    if (!checked.ok) throw new Error('invalid firmware fixture');
+    h.session.chooseOther();
+    h.session.chosen(checked);
+    device.flashBytes = 0;
+    await h.session.installChosen();
+    expect(problem(h)).toEqual({ code: 'flash-size-unverified', detectedBytes: null });
+
+    device.flashBytes = FLASH_BYTES;
+    await h.session.retry();
+    expect(h.opened).toBe(2);
+    expect(h.session.screen).toMatchObject({ kind: 'summary', survey: { firmware: checked.firmware } });
+    expect(device.writes).toEqual([]);
+  });
 
   it('an unknown partition table', async () => {
     const { problem: found, device } = await refused((d) => {

@@ -46,6 +46,8 @@ CONTROLS = {
          'selection = { offset: layout.otadata, sector: recordSector(1) };'),
     'the write guard allows any write':
         ('src/slots.ts', 'if (!app && !selection) throw', 'if (false && !app && !selection) throw'),
+    'a device with unverified flash size can reach the install survey':
+        ('src/session.ts', 'if (device.flashBytes !== FLASH_BYTES) return', 'if (false && device.flashBytes !== FLASH_BYTES) return'),
     'a selection may take the reserved sequence 0xffffffff':
         ('src/slots.ts', 'if (seq >= 0xffffffff) throw', 'if (false && seq >= 0xffffffff) throw'),
     'the firmware that stays is not checked whole':
