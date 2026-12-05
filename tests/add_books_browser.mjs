@@ -203,6 +203,9 @@ try {
   assert(inkPixels > 50 && irisPixels > 5,
     `Newt wordmark (.mark) did not render under CSP (ink=${inkPixels}, iris=${irisPixels})`);
   assert(await js('document.documentElement.scrollWidth <= innerWidth'));
+  const switchNote = "To switch devices, disconnect this one from Newt's Wi-Fi.";
+  const bodyText = await js('document.body.innerText');
+  assert(bodyText.includes(switchNote), `Missing one-device switch note on page: ${bodyText}`);
   async function click(selector) {
     const {x,y} = await js(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); node.scrollIntoView(); const r = node.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
     if (mode === 'mobile') {

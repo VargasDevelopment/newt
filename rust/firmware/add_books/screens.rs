@@ -42,7 +42,8 @@ pub fn join(frame: &mut Frame, bar: &SystemBar, join: &Join, added: usize) {
             }
         }
     }
-    c.paragraph(265, 296, Some(b"Scan it with your phone's camera to join."), 21, 213, 445);
+    c.paragraph(265, 296, Some(b"Scan it with your phone's camera to join."), 21, 213, 392);
+    c.paragraph(265, 398, Some(b"One device at a time."), 18, 213, 455);
     c.text(50, 467, Some(b"Or type this password:"), 21, false, 428, true);
     c.text(50, 505, Some(&join.password), 32, true, 428, true);
     c.text(50, 545, Some(b"Letters only, no spaces."), 21, false, 428, true);

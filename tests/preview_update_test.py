@@ -426,8 +426,59 @@ def add_books_results_summary(binary):
         return 'Not added group was not drawn below an overflowing Added list'
 
 
+def add_books_one_device_note(binary):
+    # Verify "One device at a time." renders cleanly inside the Join screen's
+    # QR-sideband region (x=265..478, y=398..455) in both initial (join) and
+    # between-transfers (between) states, with clean white margins above and below.
+    def rect_has_ink(frame, left_byte, right_byte, top, bottom):
+        return any(
+            frame[row * 66 + col]
+            for row in range(top, bottom)
+            for col in range(left_byte, right_byte)
+        )
+    frames = {}
+    for scenario in ('join', 'between'):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+            preview_driver.world(binary, directory, options)
+            preview_driver.write_conf(directory, {'add-books.battery': 15})
+            reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+            if reason != 'restart' or keys:
+                return f'Start did not enter Add books for {scenario}'
+            # Remove add-books.battery so `between` receives one book before freezing on Added so far: 1.
+            conf_path = directory / 'fixture.conf'
+            conf_path.write_text(''.join(
+                f'{line}\n' for line in conf_path.read_text().splitlines()
+                if not line.startswith('add-books.battery=')
+            ))
+            previous_env = os.environ.get('NEWT_PREVIEW_ADD_BOOKS')
+            os.environ['NEWT_PREVIEW_ADD_BOOKS'] = scenario
+            try:
+                rust_preview.boot(binary, directory, [], 'software')
+            finally:
+                if previous_env is None:
+                    os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+                else:
+                    os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+            frame = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+            frames[scenario] = frame
+            # x=265..478 -> byte columns 34..59 (272..472 px, strictly right of QR)
+            if not rect_has_ink(frame, 34, 59, 398, 455):
+                return f'{scenario}: one-device note missing in QR-sideband region'
+            if rect_has_ink(frame, 34, 59, 382, 396):
+                return f'{scenario}: one-device note collided with Scan caption above'
+            if rect_has_ink(frame, 34, 59, 456, 465):
+                return f'{scenario}: one-device note collided with Password heading below'
+    # Confirm join (added == 0) and between (added == 1) actually rendered distinct states.
+    if frames['join'][650 * 66:720 * 66] == frames['between'][650 * 66:720 * 66]:
+        return 'between state did not render the Added-so-far footer'
+
+
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (add_books_one_device_note, 'add_books/screens.rs',
+     'c.paragraph(265, 398, Some(b"One device at a time."), 18, 213, 455);', ''),
     (add_books_results_summary, 'add_books/screens.rs',
      'let more = summary_overflow(count, group_shown);',
      'let more = attempts.iter().filter(|attempt| attempt.result.is_some()).count().saturating_sub(group_shown);'),
