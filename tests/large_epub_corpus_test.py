@@ -8,6 +8,8 @@ gate stays quick; pass --full for the complete 64 MiB and multi-thousand-page
 corpus, and --measure to print per-case timings and arena metrics.
 --negative-controls runs only the negative controls: the gate runs them as
 their own phase so neither half outgrows one phase's CPU budget.
+--benchmark-epub runs only the supplied, SHA-256-pinned community benchmark
+EPUB edition(s) outside Git.
 """
 import argparse
 import contextlib

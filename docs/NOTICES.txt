@@ -30,12 +30,6 @@ Contents
  15. Mozilla Public License 2.0
  16. Rust core, alloc and compiler support (MIT, Apache-2.0 with LLVM exception)
 
-Host acceptance input (downloaded separately): the Standard Ebooks community
-benchmark EPUB. Its imprint and Uncopyright describe the source text and
-artwork as believed to be in the U.S. public domain and dedicate the edition's
-contributions under CC0 1.0. See tests/fixtures/README.md for the edition and
-exact archive hashes.
-
 ==============================================================================
 1. FreeInk SDK
 ==============================================================================

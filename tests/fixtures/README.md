@@ -71,9 +71,13 @@ runner checks the complete archive hash before passing it to the reader.
 | Compatible | 15,871,142 | `fc52a21e544df6d1db48544d4da204d691a256a8da297b893453cb26b9bc01be` |
 | Advanced | 15,489,014 | `7a15a74d7079bcaee8139a3e9fe21b709b331e08af4dc057f02d334d83febc3e` |
 
-Both hashes pin edition revision `edf3b3c4d1ddd1d19bcdcf2fa1793ceeea01ee77`
+Both hashes pin edition revision
+[`edf3b3c4d1ddd1d19bcdcf2fa1793ceeea01ee77`](https://github.com/standardebooks/theodore-roosevelt_through-the-brazilian-wilderness/commit/edf3b3c4d1ddd1d19bcdcf2fa1793ceeea01ee77)
 built with Standard Ebooks tooling 4.1.1. The download links serve the current
-edition, so keep the verified files for later runs. See
+edition, so keep the verified files for later runs. To re-pin a newer upstream
+revision, update this table and `BENCHMARK_EDITIONS` in
+`tests/large_epub_corpus_test.py` together after re-checking the edition's
+imprint and Uncopyright pages. See
 [source provenance](../../docs/provenance.md#offline-reader-inputs).
 
 ```sh
