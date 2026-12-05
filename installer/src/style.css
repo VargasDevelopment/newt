@@ -601,6 +601,43 @@ label.button:focus-within {
   margin-top: 0.9rem;
 }
 
+/* ---------- Details ---------- */
+
+/* Commands to copy, and the browser's own error (view.ts errorDetails). */
+.screen code,
+.details > p {
+  font-family: var(--mono);
+  font-size: 0.875em;
+}
+.command {
+  margin-top: 0.7rem;
+}
+/* One unbroken line; a screen too narrow scrolls the command, not the page. */
+.command > code {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 0.3rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--parchment);
+  font-size: 0.8125rem; /* the page's mono size; fits a 360 px screen */
+  white-space: pre;
+  overflow-x: auto;
+}
+.details {
+  margin-top: 1.5rem;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+.details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.details > p {
+  margin-top: 0.4rem;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Footer ---------- */
 
 footer {

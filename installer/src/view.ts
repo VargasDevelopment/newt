@@ -138,7 +138,46 @@ const FILE_PROBLEMS: Record<FileProblem, [title: string, body: string]> = {
   'extra-data': ['That file holds more than one app', 'Pick the firmware file itself, not a full flash image.'],
 };
 
-function problemPage(problem: Problem, actions: Actions): HTMLElement {
+// Desktop Linux, where using a serial port takes membership of a group
+// (docs/INSTALL.md). Browsers freeze this part of the user agent; ChromeOS
+// ("X11; CrOS") and Android ("Linux; Android") name themselves instead.
+export function desktopLinux(userAgent: string): boolean {
+  return /\(X11; Linux\b/.test(userAgent);
+}
+
+// The browser's own error, closed: for a bug report, not for the reader.
+function errorDetails(detail: string | undefined): Child {
+  return detail !== undefined && h('details', { class: 'details' }, h('summary', {}, 'Details'), h('p', {}, detail));
+}
+
+// A command to copy: its own line, never wrapped.
+function command(label: string, text: string): HTMLElement {
+  return h('div', { class: 'command' }, label, h('code', {}, text));
+}
+
+// The browser can't say why a port would not open, so Linux gets the likely
+// causes, the one only Linux has first.
+function linuxPortHelp(): Child[] {
+  return [
+    h('p', {}, "The browser couldn't open your X3's port. On Linux, try these:"),
+    h(
+      'ol',
+      {},
+      h(
+        'li',
+        {},
+        'Add yourself to the group that can use serial ports, then log out and back in:',
+        command('Debian, Ubuntu, Fedora and similar:', 'sudo usermod -aG dialout $USER'),
+        command('Arch and similar:', 'sudo usermod -aG uucp $USER'),
+      ),
+      h('li', {}, 'Close other tabs or apps that use your X3.'),
+      h('li', {}, 'Reconnect the cable and wake your X3.'),
+    ),
+  ];
+}
+
+// `linux`: desktopLinux.
+function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLElement {
   const again = buttons(button('Start over', actions.restart));
   switch (problem.code) {
     case 'not-found':
@@ -150,7 +189,13 @@ function problemPage(problem: Problem, actions: Actions): HTMLElement {
         cardPath(false),
       );
     case 'no-connection':
-      return page("Couldn't talk to your X3", h('p', {}, 'Close other tabs or apps that use it, reconnect the cable, then try again.'), h('p', { class: 'outcome' }, UNCHANGED), buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')));
+      return page(
+        "Couldn't talk to your X3",
+        ...(linux && !problem.portOpened ? linuxPortHelp() : [h('p', {}, 'Close other tabs or apps that use it, reconnect the cable, then try again.')]),
+        h('p', { class: 'outcome' }, UNCHANGED),
+        buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')),
+        errorDetails(problem.detail),
+      );
     case 'not-x3':
       return page("This isn't an X3", h('p', {}, "The connected device isn't an Xteink X3, so nothing was written."), again);
     case 'newt-file':
@@ -406,7 +451,7 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
 
 const STEPS = { write: 'Writing', check: 'Checking what was written', select: 'Setting it to start', restart: 'Restarting your X3' } as const;
 
-function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge?: Concierge): HTMLElement {
+function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: boolean, concierge?: Concierge): HTMLElement {
   switch (screen.kind) {
     case 'start':
       if (concierge) return conciergeStart(concierge, actions, newt);
@@ -524,7 +569,7 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, concierge
         );
       return page(['', screen.survey.firmware.name, ' is already installed'], h('p', { class: 'lead' }, 'Your X3 runs it now, so there is nothing to do.'), buttons(button('Start over', actions.restart, 'secondary')));
     case 'error':
-      return problemPage(screen.problem, actions);
+      return problemPage(screen.problem, actions, linux);
   }
 }
 
@@ -535,13 +580,14 @@ export interface View {
   readonly concierge?: Concierge | undefined;
   // The reader sends choices to the Newt the X3 runs now, with no install.
   readonly sending?: boolean | undefined;
+  readonly linux?: boolean | undefined; // desktopLinux(navigator.userAgent)
 }
 
-function body({ screen, setup, concierge, sending = false }: View, actions: Actions, newt: NewtOffer): HTMLElement {
+function body({ screen, setup, concierge, sending = false, linux = false }: View, actions: Actions, newt: NewtOffer): HTMLElement {
   if (setup && concierge) return setupPage(setup, concierge.choices, actions, sending);
   // A browser without Web Serial can't send either; its page says what to do.
   if (sending && concierge && screen.kind !== 'unsupported') return sendStart(concierge, actions);
-  return screenPage(screen, actions, newt, concierge);
+  return screenPage(screen, actions, newt, linux, concierge);
 }
 
 export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {

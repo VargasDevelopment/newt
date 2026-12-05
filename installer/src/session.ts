@@ -23,6 +23,16 @@ export interface Device {
   close(): Promise<void>;
 }
 
+// Device opening rejects with this when the port itself would not open, before
+// any byte reached the X3. On Linux that includes a user who may not use
+// serial ports, which Chrome reports exactly as it reports a port another app
+// holds: NetworkError, "Failed to open serial port."
+export class PortNotOpened extends Error {
+  constructor(cause: unknown) {
+    super(`The serial port did not open (${String(cause)})`, { cause });
+  }
+}
+
 export interface Dependencies<Port> {
   // Shows the browser's port list; null when the user picked nothing. Must be
   // called before any await in a click handler (Web Serial needs the click).
@@ -40,7 +50,9 @@ export interface Survey {
 
 export type Problem =
   | { readonly code: 'not-found' } // no X3 picked
-  | { readonly code: 'no-connection' }
+  // `portOpened` is false when the port itself would not open (PortNotOpened).
+  // `detail` is the browser's own error, shown only on this computer.
+  | { readonly code: 'no-connection'; readonly portOpened: boolean; readonly detail?: string | undefined }
   | { readonly code: 'not-x3' }
   | { readonly code: 'newt-file' } // the page's newt.bin is missing or does not match its manifest
   | { readonly code: 'bad-file'; readonly problem: FileProblem }
@@ -82,6 +94,14 @@ async function survey(device: Device, firmware: Firmware, checking: () => void):
   if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running])))
     throw new Refused('kept-damaged', `app${found.running}, the slot that boots, fails its whole-image check`);
   return { firmware, plan: found };
+}
+
+// Only a DOMException becomes the detail: the browser's fixed messages name no
+// device, port or address.
+function noConnection(error: unknown): Problem {
+  const notOpened = error instanceof PortNotOpened;
+  const cause = notOpened ? error.cause : error;
+  return { code: 'no-connection', portOpened: !notOpened, detail: cause instanceof DOMException ? `${cause.name}: ${cause.message}` : undefined };
 }
 
 // Newt already runs, exactly this version and build: nothing to install.
@@ -192,14 +212,14 @@ export class Session<Port> {
       if (!firmware) return this.#show({ kind: 'error', problem: { code: 'newt-file' } });
       try {
         this.#device = await this.deps.open(port);
-      } catch {
-        return this.#show({ kind: 'error', problem: { code: 'no-connection' } });
+      } catch (error) {
+        return this.#show({ kind: 'error', problem: noConnection(error) });
       }
       let found: Survey | Problem;
       try {
         found = await survey(this.#device, firmware, () => this.#show({ kind: 'checking' }));
       } catch (error) {
-        found = error instanceof Refused ? { code: 'refused', reason: error.reason } : { code: 'no-connection' };
+        found = error instanceof Refused ? { code: 'refused', reason: error.reason } : noConnection(error);
       }
       if ('code' in found) {
         await this.#release(true);

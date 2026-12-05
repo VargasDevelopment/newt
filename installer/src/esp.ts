@@ -3,7 +3,7 @@
 // session asks, and the session's guard decides every address.
 import { ESPLoader, ESPRESSIF_VID, Transport, USB_JTAG_SERIAL_PID } from 'esptool-js';
 import { md5Hex, toHex } from './digest.ts';
-import type { Device } from './session.ts';
+import { type Device, PortNotOpened } from './session.ts';
 
 // The X3's ESP32-C3 talks over its own USB-Serial/JTAG unit, the only port
 // the browser's list offers.
@@ -29,6 +29,16 @@ export const READ_BLOCK = 256;
 const READ_TIMEOUT_MS = 3000;
 
 export class X3Transport extends Transport {
+  // esptool-js opens the port inside its connect; this marks that failure
+  // apart from an X3 that then doesn't answer.
+  override async connect(...args: Parameters<Transport['connect']>): Promise<void> {
+    try {
+      await super.connect(...args);
+    } catch (error) {
+      throw new PortNotOpened(error);
+    }
+  }
+
   // esptool-js 0.7.1 only releases the writer after a successful write.
   // A rejected write must also unlock the stream so disconnect can finish.
   override async write(data: Uint8Array): Promise<void> {

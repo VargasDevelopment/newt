@@ -9,6 +9,8 @@ import { classify, HEAD_BYTES, OtaState, plan } from './slots.ts';
 import { type Actions, type Concierge, type NewtOffer, render, type View } from './view.ts';
 
 const NEWT_NAME = 'Newt 0.1.0-alpha.11';
+// What Chrome on Linux says when the port would not open, for any reason.
+const OPEN_FAILED = "NetworkError: Failed to execute 'open' on 'SerialPort': Failed to open serial port.";
 const noop = () => {};
 const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
 
@@ -75,7 +77,10 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
     ['done-other-firmware', { kind: 'done', survey: await survey(NEWT, CROSSINK, crossInk), restarted: true }],
     ['already', { kind: 'already', survey: fresh }],
     ['error-not-found', error({ code: 'not-found' })],
-    ['error-no-connection', error({ code: 'no-connection' })],
+    ['error-no-connection', error({ code: 'no-connection', portOpened: true })],
+    ['error-no-connection-port', error({ code: 'no-connection', portOpened: false, detail: OPEN_FAILED })],
+    ['error-no-connection-linux', { screen: error({ code: 'no-connection', portOpened: false, detail: OPEN_FAILED }), linux: true }],
+    ['error-no-connection-linux-talk', { screen: error({ code: 'no-connection', portOpened: true }), linux: true }],
     ['error-not-x3', error({ code: 'not-x3' })],
     ['error-newt-file', error({ code: 'newt-file' })],
     ['error-bad-file-not-firmware', error({ code: 'bad-file', problem: 'not-firmware' })],

@@ -4,7 +4,7 @@ import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type A
 import { checkFile, type Firmware, firmwareName } from '../src/image.ts';
 import { TABLE_OFFSET, tableBytes, X3_TABLE } from '../src/partitions.ts';
 import { bootSlot, classify, HEAD_BYTES, OtaState, readRecords, SECTOR } from '../src/slots.ts';
-import { CONFIRM_SECONDS, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
+import { CONFIRM_SECONDS, PortNotOpened, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
 import { spareNote } from '../src/view.ts';
 import { FakeX3, x3 } from './fake-device.ts';
 
@@ -25,14 +25,14 @@ interface Harness {
   opened: number;
 }
 
-function harness(device: FakeX3, newt: Promise<Firmware | null>, options: { port?: 'port' | null; openFails?: boolean } = {}): Harness {
+function harness(device: FakeX3, newt: Promise<Firmware | null>, options: { port?: 'port' | null; openFails?: Error } = {}): Harness {
   const result: Harness = { session: undefined!, screens: [], waits: [], opened: 0 };
   result.session = new Session<'port'>(
     {
       requestPort: async () => (options.port === undefined ? 'port' : options.port),
       open: async () => {
         result.opened++;
-        if (options.openFails) throw new Error('busy');
+        if (options.openFails) throw options.openFails;
         return device;
       },
       newt,
@@ -272,7 +272,17 @@ describe('refusing before any write', () => {
 
   it('no X3 picked', async () => expect((await refused(() => {}, { port: null })).problem).toEqual({ code: 'not-found' }));
 
-  it("the port won't open", async () => expect((await refused(() => {}, { openFails: true })).problem).toEqual({ code: 'no-connection' }));
+  it("the port won't open: the browser's own error, as Chrome gives it for denied and busy ports alike", async () => {
+    const failed = new DOMException("Failed to execute 'open' on 'SerialPort': Failed to open serial port.", 'NetworkError');
+    expect((await refused(() => {}, { openFails: new PortNotOpened(failed) })).problem).toEqual({
+      code: 'no-connection',
+      portOpened: false,
+      detail: `NetworkError: ${failed.message}`,
+    });
+  });
+
+  it("the port opens but the X3 doesn't answer: no detail outside a browser error", async () =>
+    expect((await refused(() => {}, { openFails: new Error('Failed to connect with the device') })).problem).toEqual({ code: 'no-connection', portOpened: true }));
 
   it("the page's newt.bin failed its manifest: the port is never opened", async () => {
     const { problem: found, h } = await refused(() => {}, {}, Promise.resolve(null));
@@ -306,7 +316,7 @@ describe('refusing before any write', () => {
 
   it('a read that fails', async () => {
     const { problem: found } = await refused((d) => (d.faults.read = () => true));
-    expect(found).toEqual({ code: 'no-connection' });
+    expect(found).toEqual({ code: 'no-connection', portOpened: true });
   });
 
   it('a start sequence with no number left for the spare', async () => {
