@@ -67,7 +67,7 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
         // this starts only the deferred owner, not the input queue or task.
         run_acquired_deferred(board, pending, probe, move |mut board, pending, start, probe| {
             #[cfg(feature = "wifi-update")]
-            if _request != UpdateModeRequest::None {
+            if !matches!(_request, UpdateModeRequest::None | UpdateModeRequest::BooksAfterAddBooks) {
                 return run_update(board, pending, start, probe, log, nvs, logical, _request,
                     &mut crate::update_online_runtime::Online, action);
             }
@@ -96,7 +96,8 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
                 home: &mut *(&raw mut READING_HOME),
                 picture: &mut *(&raw mut READING_PICTURE),
             };
-            crate::app_image::run(board, pending, start, probe, log, logical, boot, nvs, lend, storage, action)
+            crate::app_image::run(board, pending, start, probe, log, logical, boot, nvs, lend, storage, action,
+                _request == newt_core::update_mode_request::UpdateModeRequest::BooksAfterAddBooks)
         })
     }) };
     // Every startup failure above stops with its reason. Only a native owner
@@ -139,6 +140,12 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
                 task: TaskAccess::Running(&mut task) };
             if ui.read_info().is_err() { crate::stop(); }
             let mut state = crate::update_state::State::new(nvs);
+            if request == UpdateModeRequest::AddBooks {
+                #[cfg(not(feature = "dev-add-books-sta"))]
+                crate::add_books::run(&mut ui, logical, &mut events, &mut state);
+                #[cfg(feature = "dev-add-books-sta")]
+                crate::add_books::run(&mut ui, logical, &mut events, &mut state, &mut sdk);
+            }
             let card_ready = state.restore_clock(&mut ui.bus.board, &mut ui.clock);
             ui.begin_clock();
             // Only empty secret fields move into their final pinned slot.

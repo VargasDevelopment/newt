@@ -9,6 +9,9 @@ publish = false
 [lib]
 path = "lib.rs"
 
+[features]
+dev-add-books-sta = []
+
 [dependencies]
 newt-core = { path = "../../core" }
 newt-native-storage = { path = "../../native-storage" }

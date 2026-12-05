@@ -80,6 +80,8 @@ int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     memcpy(shown, pixels, sizeof shown);
     refreshed = 1;
     preview_settle_reset();
+    extern void preview_add_books_refresh(void) __attribute__((weak));
+    if (preview_add_books_refresh) preview_add_books_refresh();
     return NB_OK;
 }
 int32_t nb_panel_sleep(void *d) { return d ? NB_OK : NB_NULL; }
@@ -170,7 +172,19 @@ void nb_restart(void) { preview_finish(75, "restart"); }
 int32_t nb_hw_read_battery(struct nb_hw_battery *out) {
     if (!out) return NB_HW_NULL;
     *out = (struct nb_hw_battery){0};
-    if (preview_conf_is("telemetry", "sample"))
+    if (preview_conf("add-books.battery")) {
+        long percentage = preview_conf_long("add-books.battery", -1);
+        FILE *gauge = fopen(preview_path("add-books-gauge.txt"), "r");
+        if (gauge) {
+            long sample;
+            if (fscanf(gauge, "%ld", &sample) == 1) percentage = sample;
+            fclose(gauge);
+        }
+        *out = (struct nb_hw_battery){(uint16_t)percentage, 0, percentage >= 0, 0, 1,
+            preview_conf_is("add-books.charging", "on")};
+    } else if (getenv("NEWT_PREVIEW_ADD_BOOKS")) {
+        *out = (struct nb_hw_battery){73, 0, 1, 0, 1, 0};
+    } else if (preview_conf_is("telemetry", "sample"))
         *out = (struct nb_hw_battery){73, 3990, 1, 1, 1, 0};
     return NB_HW_OK;
 }

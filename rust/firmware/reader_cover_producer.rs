@@ -102,6 +102,7 @@ impl Runtime{
             home_eligible = view.cover_eligible && view.identity.is_some_and(|i| i.valid());
         }
         let shelf=screen==Screen::Library&&!ui.library.no_card&&!ui.library.loading
+            &&!ui.library.add_books_focused&&ui.library.add_books_page.is_none()
             &&ui.catalog.as_ref().is_some_and(|c|c.status()==newt_library_current::LibraryStatus::Ok&&c.size()!=0);
         let mut shelf_count=0usize;
         let dispatched=if !shelf&&!home_eligible{empty_visit(&mut self.idle,screen,&poll)}else{
@@ -119,9 +120,9 @@ impl Runtime{
                 if shelf{
                     let Some(catalog)=ui.catalog.as_mut()else{return empty_visit(&mut self.idle,screen,&poll);};
                     let selected=ui.library.selected.min(catalog.size()-1);
-                    let first=newt_library_current_ui::shelf_first(selected);
+                    let (first,count)=ui.library.shelf_span();
                     let mut files=newt_native_io::LibraryFiles::new(io);
-                    catalog.with_shelf_names(&mut files,first,|names|{
+                    catalog.with_shelf_names(&mut files,first,count,|names|{
                         let targets=targets(names,selected-first,false);
                         shelf_count=targets.count;
                         dispatch(&mut self.idle,screen,&targets,&poll,|state|

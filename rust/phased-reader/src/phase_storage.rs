@@ -408,12 +408,24 @@ impl Phase<'_> {
         let (_, bytes) = top::<Home>(self.shared)?;
         Ok(initialized::<Home>(bytes).with_slot(operation))
     }
-    pub(crate) fn admit<
+    pub fn admit<
         S: crate::zip_window::source::BookSource + ?Sized,
         B: ParserBackend + ?Sized,
     >(
         &mut self,
-        source: &mut S,
+        mut source: &mut S,
+        backend: &mut B,
+        on_yield: newt_core::admission::Yield<'_>,
+        observer: crate::admission::Observer,
+    ) -> Result<Status, Status> {
+        self.admit_source(&mut source, backend, on_yield, observer)
+    }
+
+    // Avoid specializing the scans and parser for each input adapter.
+    #[inline(never)]
+    fn admit_source<B: ParserBackend + ?Sized>(
+        &mut self,
+        source: &mut dyn crate::zip_window::source::BookSource,
         backend: &mut B,
         on_yield: newt_core::admission::Yield<'_>,
         observer: crate::admission::Observer,

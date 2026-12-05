@@ -533,9 +533,15 @@ def stale_assert(binary, source, target, stale, picture):
     CHECK.assertEqual(u32((target / 'retained.bin').read_bytes(), 32) >> 24, 1,
                       'durable Serif must win over stale Lexend')
 
-def reject_mutation(label, edits, exercise):
+def reject_mutation(label, edits, exercise, built):
+    key = tuple(edits)
+    mutant = built.get(key)
+    if mutant is None:
+        # Setup controls test durable state, wire and UI transitions under the
+        # simulated clock, so unoptimized control builds match the other suites.
+        mutant = built[key] = rust_preview.control(edits, optimize=False)
     try:
-        exercise(rust_preview.build(edits))
+        exercise(mutant)
     except AssertionError:
         print(f'PASS negative control: {label}')
     else:
@@ -590,33 +596,34 @@ def main():
         stale_assert(binary, stale_dir, root / 'stale-wake', rtc, picture)
         print('PASS: setup wire, consent, serial receive ownership, per-item results, Cancel and cold restore')
         if args.negative_controls or negative_controls(__file__):
+            built = {}
             for books in (False, True):
                 reject_mutation(f'step failure trap ({books=})', [LOCK_AFTER_FAILED_STEP],
-                                lambda mutant: failed_step(mutant, root / f'trapped-{books}', books))
+                                lambda mutant: failed_step(mutant, root / f'trapped-{books}', books), built)
             reject_mutation('saving stops on link loss', [STOP_ON_LINK_LOSS],
-                            lambda mutant: finish_after_disconnect(mutant, root / 'stops-saving'))
+                            lambda mutant: finish_after_disconnect(mutant, root / 'stops-saving'), built)
             reject_mutation('refusal swallows next DEV command', [NO_REFUSAL_RECOVERY],
-                            lambda mutant: recover_dev_after_refusal(mutant, root / 'swallowed-dev'))
-            reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'))
+                            lambda mutant: recover_dev_after_refusal(mutant, root / 'swallowed-dev'), built)
+            reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'), built)
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
-                            lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'))
+                            lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'), built)
             reject_mutation('no durable restore on stale RTC wake', [REMOVE_VIEW_RESTORE],
-                            lambda mutant: stale_assert(mutant, stale_dir, root / 'wrong-rtc', rtc, picture))
+                            lambda mutant: stale_assert(mutant, stale_dir, root / 'wrong-rtc', rtc, picture), built)
             reject_mutation('published a rejected write', [PUBLISH_FAILED],
-                            lambda mutant: commit_fault(mutant, root / 'publish-failed'))
+                            lambda mutant: commit_fault(mutant, root / 'publish-failed'), built)
             reject_mutation('no startup card restore', [REMOVE_CARD_RESTORE],
-                            lambda mutant: cold_assert(mutant, world, saved, root / 'no-card'))
+                            lambda mutant: cold_assert(mutant, world, saved, root / 'no-card'), built)
             for directory, expected_defaults in ((missing, missing_defaults), (corrupt, corrupt_defaults)):
                 reject_mutation(f'wrong {directory.name} fallback', [WRONG_DEFAULT],
-                                lambda mutant, d=directory, exp=expected_defaults: cold_assert(mutant, d, exp, root / f'wrong-{d.name}'))
+                                lambda mutant, d=directory, exp=expected_defaults: cold_assert(mutant, d, exp, root / f'wrong-{d.name}'), built)
             reject_mutation('RX mask left active', [NO_SCOPE_RESTORE],
-                            lambda mutant: check_full(mutant, root / 'no-rx-restore'))
+                            lambda mutant: check_full(mutant, root / 'no-rx-restore'), built)
             reject_mutation('oversize accepted', [NO_SIZE_BOUND],
-                            lambda mutant: refused(mutant, root / 'no-bound', oversized))
+                            lambda mutant: refused(mutant, root / 'no-bound', oversized), built)
             reject_mutation('stale PendingRecovery settings after retry', [NO_RECOVERY_SETTINGS_SYNC],
-                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-settings'))
+                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-settings'), built)
             reject_mutation('stale PendingRecovery policy after retry', [NO_RECOVERY_VALIDATED_POLICY],
-                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-policy'))
+                            lambda mutant: pending_recovery_retry(mutant, root / 'keep-orientation', root / 'stale-recovery-policy'), built)
 
 
 if __name__ == '__main__':

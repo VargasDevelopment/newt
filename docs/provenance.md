@@ -73,6 +73,7 @@ time or never referenced.
 | Arduino-ESP32 core 3.3.7 (pioarduino) | LGPL-2.1-or-later; Espressif's files Apache-2.0 | no (locked toolchain download) | yes | no |
 | ESP-IDF 5.5 prebuilt libraries, with FreeRTOS, lwIP, FatFs, TLSF, Mbed TLS, wpa_supplicant and Espressif's Wi-Fi, PHY, Bluetooth and coexistence libraries | Apache-2.0; MIT, BSD, ChaN's license, BSD-3-Clause, Apache-2.0 (Mbed TLS also offers GPL-2.0-or-later), BSD | no (locked toolchain download) | yes | no |
 | FatFs R0.15 `ff_wtoupper`, from [ESP-IDF v5.5 `components/fatfs/src/ffunicode.c`](https://github.com/espressif/esp-idf/blob/v5.5/components/fatfs/src/ffunicode.c) | ChaN's license (§9 of `NOTICES.txt`) | host adaptation and generated pinned-object tables in `tools/fatfs_case.py`; C reference in `tests/dev_usb_put_test.py`; `tools/fatfs_case_generate.py` records the object SHA-256 and regenerates the tables | no (host CLI only) | no |
+| FatFs R0.15 w/patch2 (`FF_DEFINED` 80286), from [ESP-IDF `87912cd291` `components/fatfs/src/`](https://github.com/espressif/esp-idf/tree/87912cd291d68f4319f13695718af6754879a83f/components/fatfs/src) (`ff.c`, `ff.h`, `ffconf.h`, `diskio.h`, `ffunicode.c`, `sbom.yml`) | ChaN's license (§9 of `NOTICES.txt`); Espressif `ffconf.h` / component metadata under Apache-2.0 (§13) | `rust/tests/fat_harness/vendor/fatfs/` (pinned by upstream SHA-256 in `PROVENANCE.json`; compiled RISC-V `.text.*`/`.rodata.*` sections and defined symbols match `libfatfs.a`, while `.debug*` and `.symtab` differ) | no (host sector harness only; `tests/fat_sector_harness_test.py` guards all firmware build inputs against references) | no |
 | Newlib (libc, libm) | various free licenses | no (toolchain) | yes (`libc.a`) | no |
 | GCC runtime (libgcc, libstdc++) | GPL-3.0 with the GCC Runtime Library Exception | no (toolchain) | yes | no |
 | Rust 1.93.1 `core`, `alloc` and `compiler_builtins` 0.1.160 | MIT OR Apache-2.0 (`compiler_builtins`: MIT AND Apache-2.0 WITH LLVM-exception) | no (locked toolchain, `rust/toolchain.json`) | yes (`core`, `alloc` in `libnewt_app_image.a`) | no |
@@ -315,3 +316,11 @@ changes: a Wi-Fi data range, libphy/libesp_ringbuf and selected IRAM functions
 in flash, and deferred Wi-Fi constructors ([UPDATES.md](UPDATES.md#wi-fi-memory)). The
 derived file is generated, never checked in; it keeps Espressif's SPDX notice
 and a header naming Newt's change.
+
+## SoftAP discovery join code
+
+The feature-gated join card uses the unmodified C encoder from Nayuki QR Code
+generator v1.8.0 (MIT), commit
+[`720f62bddb72`](https://github.com/nayuki/QR-Code-generator/tree/720f62bddb7226106071d4728c292cb1df519ceb/c).
+Its two source files, including the full license notice, live under
+`rust/salamander/add-books/vendor/qrcodegen/`.

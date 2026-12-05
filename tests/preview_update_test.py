@@ -11,14 +11,22 @@ generated copy (never in rust/firmware). Each control must fail its case.
 These are host facts only. They say nothing about the X3's radio, TLS,
 flash or panel.
 """
+import http.client
+import json
+import os
 from pathlib import Path
+import re
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
+import preview_driver  # noqa: E402
 import update_fixtures  # noqa: E402
 
 BACK, CONFIRM, UP, DOWN = 0, 1, 4, 5
@@ -230,8 +238,213 @@ def other_firmware_labels(binary):
         return 'a lower-version Other file changed the Install note or footer'
 
 
+def add_books_battery_floor(binary):
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+        preview_driver.world(binary, directory, options)
+        start = [*options['keys'], CONFIRM, CONFIRM]
+        for percentage, charging in ((14, 'off'), (14, 'on'), (-1, 'on')):
+            preview_driver.write_conf(directory, {'add-books.battery': percentage, 'add-books.charging': charging})
+            reason, _ = rust_preview.boot(binary, directory, start, 'power-on')
+            if reason == 'restart':
+                return 'Start accepted a low or unreadable battery'
+        charge = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+        preview_driver.write_conf(directory, {'add-books.battery': 15, 'add-books.charging': 'off'})
+        reason, keys = rust_preview.boot(binary, directory, start, 'power-on')
+        if reason != 'restart' or keys:
+            return 'Start refused battery-only operation at the floor'
+        preview_driver.write_conf(directory, {'add-books.battery': 14, 'add-books.charging': 'on'})
+        reason, keys = rust_preview.boot(binary, directory, [], 'software')
+        if (directory / 'add-books-radio.txt').exists():
+            return 'the radio started below the battery floor'
+        if reason != 'restart' or keys:
+            return 'the Add books boot did not return to Books'
+        actual = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+        if actual[120 * 66:690 * 66] != charge[120 * 66:690 * 66]:
+            return 'the Add books boot did not show the Charge page'
+        rust_preview.boot(binary, directory, [], 'software')
+        shelf = (directory / 'receipt.txt').read_text()
+        if 'screen=6' not in shelf.split():
+            return 'the return boot did not open Books'
+
+
+def add_books_restores_clock(binary):
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+        preview_driver.world(binary, directory, options)
+        rust_preview.boot(binary, directory, [3, 3, CONFIRM, 3, CONFIRM], 'power-on')
+        preview_driver.write_conf(directory, {'add-books.battery': 15})
+        (directory / 'clock.bin').write_bytes(preview_driver.clock_registers(2026, 10, 10, 21, 35))
+        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        if reason != 'restart' or keys:
+            return 'Start did not enter Add books with the saved clock format'
+        log = directory / 'serial.log'
+        log.unlink()
+        rust_preview.boot(binary, directory, [], 'software')
+        if not any(line.startswith('CLOCK reason=boot ') and 'valid=1' in line and 'format=12h' in line
+                   for line in log.read_text().splitlines()):
+            return 'Add books did not start the clock with the saved format'
+
+
+def add_books_queued_confirm(binary):
+    # A Stop-confirmation press queued during sync/read-back/admission must be
+    # honored immediately before rename rather than dropped into the idle wait.
+    for key, expect_added, expect_reply in ((1, False, '"interrupted"'), (0, True, '"added"')):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+            preview_driver.world(binary, directory, options)
+            preview_driver.write_conf(directory, {'add-books.battery': 15, 'add-books.confirm-key': key})
+            previous_env = os.environ.get('NEWT_PREVIEW_ADD_BOOKS')
+            os.environ['NEWT_PREVIEW_ADD_BOOKS'] = 'confirm'
+            try:
+                reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+                if reason != 'restart' or keys:
+                    return f'Start did not enter Add books for confirm-key={key}'
+                reason, keys = rust_preview.boot(binary, directory, [], 'software')
+            finally:
+                if previous_env is None:
+                    os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+                else:
+                    os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+            if reason != 'restart' or keys:
+                return f'Add books did not exit cleanly for confirm-key={key}: {reason}'
+            book = directory / 'card/Newt/Books/The Small Lantern.epub'
+            if book.exists() != expect_added:
+                return f'confirm-key={key} book exists={book.exists()}, expected {expect_added}'
+            http_log = (directory / 'http.txt').read_text() if (directory / 'http.txt').exists() else ''
+            if expect_reply not in http_log:
+                return f'confirm-key={key} expected {expect_reply} in http.txt, got {http_log!r}'
+            ms_file = directory / 'add-books-confirm-ms.txt'
+            elapsed = int(ms_file.read_text().strip()) if ms_file.exists() else 999999
+            if elapsed >= 60000:
+                return f'confirm-key={key} stalled until idle ({elapsed} ms)'
+
+
+def _add_books_visit(binary, plan):
+    epub = (ROOT / 'tests/fixtures/the-small-lantern.epub').read_bytes()
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+        preview_driver.world(binary, directory, options)
+        preview_driver.write_conf(directory, {'add-books.battery': 15})
+        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        if reason != 'restart' or keys:
+            raise RuntimeError('Start did not enter Add books')
+        (directory / 'script.txt').write_text('')
+        (directory / 'boot.txt').write_text('software\n')
+        env = {**os.environ, 'NEWT_PREVIEW_DIR': str(directory), 'NEWT_PREVIEW_ADD_BOOKS': 'http'}
+        with subprocess.Popen([binary], cwd=ROOT, env=env) as firmware:
+            try:
+                port_file = directory / 'add-books-port.txt'
+                for _ in range(300):
+                    if port_file.exists() and port_file.stat().st_size:
+                        break
+                    if firmware.poll() is not None:
+                        raise RuntimeError('Add books preview exited before opening HTTP')
+                    time.sleep(.02)
+                port = int(port_file.read_text().strip())
+
+                def post(path, body, extra=None):
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+                    headers = {
+                        'Host': '192.168.4.1',
+                        'Origin': 'http://192.168.4.1',
+                        'X-Newt-Session': token,
+                        **(extra or {}),
+                    }
+                    conn.request('POST', path, body=body, headers=headers)
+                    resp = conn.getresponse()
+                    data = resp.read()
+                    conn.close()
+                    return resp.status, json.loads(data)
+
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+                conn.request('GET', '/', headers={'Host': '192.168.4.1'})
+                page = conn.getresponse().read().decode('utf-8')
+                conn.close()
+                match = re.search(r'name="newt-session" content="([0-9a-f]{32})"', page)
+                if not match:
+                    raise RuntimeError('missing session token in Add books page')
+                token = match.group(1)
+
+                for kind, name in plan:
+                    body = b'not-a-valid-epub' if kind == 'invalid' else epub
+                    _, pre = post('/books/names', name.encode('utf-8'), {'X-Newt-Size': str(len(body))})
+                    attempt_id = pre.get('id')
+                    if not attempt_id:
+                        continue
+                    if kind == 'interrupt':
+                        raw = (
+                            f'POST /books/{attempt_id} HTTP/1.1\r\n'
+                            f'Host: 192.168.4.1\r\n'
+                            f'Origin: http://192.168.4.1\r\n'
+                            f'X-Newt-Session: {token}\r\n'
+                            f'Content-Length: {len(body)}\r\n\r\n'
+                        ).encode('ascii') + body[:64]
+                        with socket.create_connection(('127.0.0.1', port), timeout=10) as sock:
+                            sock.sendall(raw)
+                    else:
+                        post(f'/books/{attempt_id}', body)
+                (directory / 'add-books-done').touch()
+                if firmware.wait(timeout=10) != 75:
+                    raise RuntimeError('Add books preview did not restart after Done')
+            finally:
+                if firmware.poll() is None:
+                    firmware.terminate()
+                    firmware.wait(timeout=5)
+        return (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+
+
+def add_books_results_summary(binary):
+    seven = [('ok', f'book-{i}.epub') for i in range(1, 8)]
+    frame_added = _add_books_visit(binary, seven)
+    frame_mixed = _add_books_visit(binary, [*seven, ('invalid', 'broken.epub')])
+    frame_retries = _add_books_visit(binary, [
+        *seven[:3],
+        ('interrupt', 'book-4.epub'),
+        ('ok', 'book-4.epub'),
+        ('ok', 'book-1.epub'),  # same-visit duplicate -> AlreadyOnNewt
+        *seven[4:],
+        ('invalid', 'broken.epub'),
+    ])
+    # Retried interrupted sends and same-visit duplicates must not inflate the
+    # Done screen counts or overflow line.
+    if frame_retries != frame_mixed:
+        return 'retried or duplicate attempts changed the Done screen summary'
+    # The Added 7 list and its "and 1 more" line must stay identical whether or
+    # not a later Not added group exists (never counting other groups in "and N more").
+    if frame_mixed[148 * 66:392 * 66] != frame_added[148 * 66:392 * 66]:
+        return 'other groups changed the Added section or its overflow count'
+    # A later Not added group must still be drawn below Added 7 + "and 1 more"
+    # (check interior columns 48..480 so the outer page frame border is excluded).
+    def interior(frame, top, bottom):
+        return b''.join(frame[row * 66 + 6:row * 66 + 60] for row in range(top, bottom))
+    if not any(interior(frame_mixed, 400, 540)) or any(interior(frame_added, 400, 540)):
+        return 'Not added group was not drawn below an overflowing Added list'
+
+
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (add_books_results_summary, 'add_books/screens.rs',
+     'let more = summary_overflow(count, group_shown);',
+     'let more = attempts.iter().filter(|attempt| attempt.result.is_some()).count().saturating_sub(group_shown);'),
+    (add_books_queued_confirm, 'add_books.rs',
+     'if self.idle() { self.exit = true; return false; }\n'
+     '                if self.drain_confirm_buttons(attempt, position, total, added) { return false; }',
+     'if self.idle() { self.exit = true; return false; }\n'
+     '                match self.button() {\n'
+     '                    Some(newt_core::app::Action::Back | newt_core::app::Action::Sleep) => self.confirming = true,\n'
+     '                    _ => {}\n'
+     '                }\n'
+     '                if self.confirming { self.show_receiving(attempt, position, total, added); }'),
+    (add_books_restores_clock, 'add_books.rs',
+     'state.restore_clock(&mut ui.bus.board, &mut ui.clock);', 'let _ = state;'),
+    (add_books_battery_floor, 'add_books.rs',
+     'let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());',
+     'let powered = healthy;'),
     (official_return_refusals, 'update_mode.rs',
      'let channel = ui.clock.test_builds();',
      'let channel = newt_core::update_online::TestBuilds::Off;'),
@@ -287,9 +500,12 @@ def main():
     if not negative_controls(__file__):
         print(f'PASS: {len(flows)} update, Wi-Fi, switch and test-build flows run the firmware (controls not in this tier)')
         return
+    built = {}
     for case, name, old, new in CASES:
-        control = rust_preview.control([(name, old, new)],
-                                       optimize=case not in (official_return, official_return_refusals))
+        key = (name, old, new)
+        control = built.get(key)
+        if control is None:
+            control = built[key] = rust_preview.control([key], optimize=False)
         assert case(control) is not None, f'{case.__name__}: passes with {name} changed'
     print(f'PASS: {len(flows)} update, Wi-Fi, switch and test-build flows run the firmware; each of {len(CASES)} controls fails')
 

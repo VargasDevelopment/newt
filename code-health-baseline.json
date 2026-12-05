@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4051984,
+      "flash_bytes": 4107824,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,12 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "75743ea43333c964182735719eb7688bb2530594",
-      "before": 4051648,
-      "after": 4051984,
-      "reason": "Owner decision 2026-12-04: new readers default to Portrait. Clean regional DEV USB image 4,051,648 B on main 834199fa, 4,051,984 B with the default (+336 B). Saved orientations and cards that ran Newt keep their orientation. Static RAM and the Wi-Fi loan are unchanged. The new ceiling equals the measured firmware image.",
-      "reviewer": "Codex review clean on 75743ea4; Lead resource ruling 2026-12-04."
+      "source_revision": "aaf702afcded6f46373a4b2687a1950024eff43c",
+      "before": 4051984,
+      "after": 4107824,
+      "reason": "Prior main record (#318, 75743ea4, merged as dcb9e371; unchanged at 01c2adb7 #319): Portrait default moved regional-dev-usb from 4,051,648 B on 834199fa to 4,051,984 B (+336 B). Add books (#308, rebased onto main 01c2adb7 through aaf702af): sends EPUBs from a browser over Wi-Fi, with shared diskio bounded retry, per-operation failure guard, retry diagnostics, single-pass bounded startup NEWT*.NXS sweep with fail-closed cluster crosslink and budget guards, unified Stop-confirmation button draining, per-group Done screen summary overflow and retry deduplication, shared CSP allowing the embedded .mark SVG wordmark (+32 B), and dev-only STA switch (0 B in release). Clean regional DEV USB image moves from 4,051,984 B on main 01c2adb7 to 4,107,824 B (+55,840 B over main, 160 B under the +56,000 B Lead stop line; +256 B over 4,107,568 B for the Done screen per-group overflow and retry deduplication fix). Static RAM is unchanged (code_health ram_bytes 124,096 B; ESP-IDF DRAM 123,824 B; Wi-Fi loan 22,528 B). Existing stack ceilings and heap floors are retained. The new ceiling equals the measured firmware image.",
+      "reviewer": "Prior #318: Codex review clean on 75743ea4; Lead resource ruling 2026-12-04. #308: Lead (2026-12-04/05) accepted 4,103,040 B pre-rebase, 4,106,368 B at 852130e7, +56,000 B stop line over main, and 4,107,824 B (+55,840 B) at aaf702af.",
+      "owner_approval": "Owner (2026-12-03): +47,664 B was \"a perfectly reasonable resource investment for wireless book transfer\". No further size work on this feature unless another concrete resource limit appears. Owner (2026-12-03): about +1,470 B approved for the Add books page refinement, recorded at the exact clean measurement. Owner (2026-12-03): the further 16 B from the rebase onto f2652945 approved."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

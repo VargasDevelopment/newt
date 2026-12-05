@@ -5,7 +5,7 @@ pub(crate) fn render_status(catalog: Option<&Catalog>, state: &LibraryUiState<'_
     frame: &mut Frame, bar: &SystemBar,
 ) -> bool {
     let count = catalog.map_or(0, Catalog::size);
-    if !state.loading && !state.no_card && catalog.is_some_and(|c| c.status() == LibraryStatus::Ok) && count != 0 {
+    if !state.loading && !state.no_card && catalog.is_some_and(|c| c.status() == LibraryStatus::Ok) && (count != 0 || state.add_books_available) {
         return false;
     }
     drop(SystemPage::new(Some(frame), bar, buttons(catalog, state), Some(b"Books")));

@@ -62,7 +62,7 @@ pub mod app_image {
     use newt_native_input_owner::{InputStart, StartFailure};
     #[allow(clippy::too_many_arguments)]
     pub fn run(_: Board<'_>, _: PendingInput<'_>, _: InputStart<'_>, _: Probe, _: SerialConsole,
-        _: &mut newt_core::frame::Frame, _: BootSnapshot, _: Sdk552, _: WifiLend, _: ReadingStorage, _: Owner,
+        _: &mut newt_core::frame::Frame, _: BootSnapshot, _: Sdk552, _: WifiLend, _: ReadingStorage, _: Owner, _: bool,
     ) -> StartFailure {
         panic!("a failed start reached the reading application")
     }

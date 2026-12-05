@@ -1,0 +1,40 @@
+{
+  "upstream_repo": "https://github.com/espressif/esp-idf",
+  "commit": "87912cd291d68f4319f13695718af6754879a83f",
+  "short_commit": "87912cd291",
+  "fatfs_version": "R0.15 w/patch2",
+  "ff_defined": 80286,
+  "license": "ChaN's FatFs license (ff.c, ff.h, diskio.h, ffunicode.c); Apache-2.0 (Espressif ffconf.h, sbom.yml)",
+  "files": {
+    "diskio.h": {
+      "upstream_path": "components/fatfs/src/diskio.h",
+      "bytes": 2633,
+      "sha256": "60beaaca712a9d5126f41362fa68ce7f30e26e115b310a20d79e5639b6fcc3b5"
+    },
+    "ff.c": {
+      "upstream_path": "components/fatfs/src/ff.c",
+      "bytes": 251190,
+      "sha256": "b6511bc0102f42b941897cd9f96f75206b6851fedbebc6dcb17c220cb1d4bede"
+    },
+    "ff.h": {
+      "upstream_path": "components/fatfs/src/ff.h",
+      "bytes": 16255,
+      "sha256": "7bae240d9934c35599b1e49431b6bec65a7269d09284aca40191c8c5fd3be475"
+    },
+    "ffconf.h": {
+      "upstream_path": "components/fatfs/src/ffconf.h",
+      "bytes": 14249,
+      "sha256": "9d3a18bd5f23b9bfc6b38668d1da59274c280d22b86d281c58d441da60942fd5"
+    },
+    "ffunicode.c": {
+      "upstream_path": "components/fatfs/src/ffunicode.c",
+      "bytes": 1959402,
+      "sha256": "f2e03e97fccd9d7b0614b48ee02b7e49fb21c5196d3ff77ba5d8e4558a064d5d"
+    },
+    "sbom.yml": {
+      "upstream_path": "components/fatfs/sbom.yml",
+      "bytes": 187,
+      "sha256": "c57080318ba8d12fc81af66c629d4c8a13f3341abb97c75a67911618b8d8db4a"
+    }
+  }
+}

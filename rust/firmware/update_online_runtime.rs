@@ -159,9 +159,10 @@ fn fetch(board: &mut Board<'_>, parts: &mut Parts<'_, '_>, page: &mut Page<'_>, 
             http.close();
             #[cfg(feature = "dev-usb")]
             {
+                let (sd_read_retries, sd_write_retries) = newt_native_io::add_books::disk_retries();
                 *page.card_failure = card.failure;
-                let _ = writeln!(parts.log, "Newt update mode online-card: tries {}, slowest-write-ms {}, step {}, error {}, at {}",
-                    card.failure.tries, card.slowest_write_ms, card.failure.step as u8, card.failure.error, card.failure.at);
+                let _ = writeln!(parts.log, "Newt update mode online-card: tries {}, slowest-write-ms {}, step {}, error {}, at {}, sd-retries {}/{}",
+                    card.failure.tries, card.slowest_write_ms, card.failure.step as u8, card.failure.error, card.failure.at, sd_read_retries, sd_write_retries);
             }
             outcome.frame_kept = http.kept(); outcome.time = http.time();
             let _ = writeln!(parts.log, "Newt update mode online-frame: sessions {}, lowest {}, kept {}",

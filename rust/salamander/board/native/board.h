@@ -29,6 +29,8 @@ int32_t nb_acquire_panel(void *display, struct nb_probe *out);
 /* Idle bus only; pinned shared-SPI setup, no formatting, three VFS slots.
  * A successful mount attempts Update folders; their errors don't change status. */
 int32_t nb_mount_sd(void);
+int32_t nb_mount_add_books_sd(void);
+void nb_unmount_add_books_sd(void);
 int32_t nb_frame(void *display, struct nb_frame *out);
 struct nb_storage { uint8_t *data; size_t len; };
 /* Synchronous exclusive primary-frame loan. NB_OK alone transfers the loan;

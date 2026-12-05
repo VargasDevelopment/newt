@@ -20,6 +20,8 @@ pub mod display;
 pub mod home_cover;
 #[path = "app_runtime/library.rs"]
 mod library;
+#[cfg(feature = "wifi-update")]
+mod add_books_entry;
 #[path = "app_runtime/platform.rs"]
 pub(crate) mod platform;
 #[path = "app_runtime/run_loop.rs"]

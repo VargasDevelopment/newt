@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app_card;
+pub mod add_books;
 pub mod app_store;
 pub mod durable;
 pub mod reader_action_profile;

@@ -131,7 +131,7 @@ def wifi_input(name: str, section: str) -> bool:
                                   for pattern, sections in WIFI_SECTIONS.items())
 
 
-def rust_entries(reading_only=False):
+def rust_entries(reading_only=False, dev_add_books_sta=False):
     """Concrete native SDK leaves used only by the separate Rust update boot.
 
     Keep these names explicit: a new caller or SDK route still needs review.
@@ -156,6 +156,13 @@ def rust_entries(reading_only=False):
     for name in ("newt_wifi_join_register_wifi", "newt_wifi_join_register_ip", "nh_http_init"):
         entries[name]["library"] = True
     for name in ("newt_wifi_gcm_open", "newt_wifi_gcm_seal", "newt_app_image::update_online_runtime::fetch"):
+        entries[name] = {"callers": UPDATE, "range": None, "library": True}
+    add_books = ("newt_add_net_open", "newt_add_net_close",
+                 "newt_add_net_complete", "newt_add_net_next", "newt_add_net_header",
+                 "newt_add_net_read", "newt_add_net_reply")
+    if dev_add_books_sta:
+        add_books += ("newt_add_net_open_sta",)
+    for name in add_books:
         entries[name] = {"callers": UPDATE, "range": None, "library": True}
     entries["newt_app_image::wifi_memory::lend"] = {"callers": {selector}, "range": "start"}
     entries["newt_app_image::wifi_memory::run_constructors"] = {"callers": {run}, "range": None}
@@ -351,16 +358,17 @@ def main() -> None:
                         help="already installed pinned C3 tools (no acquisition)")
     parser.add_argument("--rust-app", action="store_true", help="bind the separate Rust update boot and native SDK leaves")
     parser.add_argument("--reading-only", action="store_true", help="owner-approved Rust bench without Wi-Fi/OTA; require update entries absent")
+    parser.add_argument("--dev-add-books-sta", action="store_true", help="allow dev-only Add books STA entry (never in release builds)")
     args = parser.parse_args()
-    if args.reading_only and not args.rust_app:
-        parser.error("--reading-only requires --rust-app")
+    if (args.reading_only or args.dev_add_books_sta) and not args.rust_app:
+        parser.error("--reading-only and --dev-add-books-sta require --rust-app")
     TOOLS = args.toolchain_bin
     elf, link_map = ROOT / args.elf, ROOT / args.map
     output = owned_file(ROOT, ROOT / args.output, create_parents=True)
     data = elf.read_bytes()
     image = Image(data, tool("nm", str(elf)), tool("objdump", "-d", "-C", str(elf)), link_map.read_text(),
                   relocation_image(ROOT / args.relocations, data))
-    profile = rust_entries(args.reading_only) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
+    profile = rust_entries(args.reading_only, args.dev_add_books_sta) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
     lent = range(image.symbol("_newt_wifi_start"), image.symbol("_newt_wifi_end"))
     chance = chance_words(image, lambda path: tool("readelf", "-rWS", str(ROOT / path)), ROOT, lent=lent)
     result = analyse(image, chance, *profile)
