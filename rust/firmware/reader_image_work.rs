@@ -26,6 +26,7 @@ impl Authority for ExitMetadataIdle<'_, '_> {
 
 /// A replacement must not consume the original pending checkpoint.
 const RECOVERY_PENDING: &[u8] = b"Position kept. Use Read on Home to resume.";
+const CANDIDATE_UNREADABLE: &[u8] = b"This book could not be read.";
 
 impl Runtime {
     pub(super) fn work_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -47,10 +48,13 @@ impl Runtime {
             }
             Work::OpenSelection(index) => {
                 let Events { queue, control, task, action: trace } = events;
-                control.with_open(millis(), |control, _owned| {
+                let result = control.with_open(millis(), |control, _owned| {
                     let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
                     self.open_candidate_image(home, ui, logical, &mut events, index)
-                })
+                });
+                if let Err(reason) = result { ui.library.message = Some(reason); }
+                // Publish either the reader page or the restored Books shelf with its notice.
+                true
             }
             Work::OpenReader => self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Reader),
             Work::ReaderAction(action) => self.reader_action_image(home, ui, logical, events, action),
@@ -83,9 +87,9 @@ impl Runtime {
     #[inline(never)]
     fn open_candidate_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, index: usize,
-    ) -> bool {
+    ) -> Result<(), &'static [u8]> {
         let _action = events.action.scope(crate::reader_action::ActionStage::SourceSelect);
-        if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return false; }
+        if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return Err(CANDIDATE_UNREADABLE); }
         let mut name = [0; newt_core::library_name::FILENAME_BYTES];
         let found = home.with_storage_io(|_, io| {
             let Some(catalog) = ui.catalog.as_mut() else { return false; };
@@ -95,8 +99,8 @@ impl Runtime {
             name[..filename.len()].copy_from_slice(filename);
             true
         }).unwrap_or(false);
-        if !found { ui.library.message = Some(b"This book could not be read."); return false; }
-        let Ok(filename) = CStr::from_bytes_until_nul(&name) else { return false; };
+        if !found { return Err(CANDIDATE_UNREADABLE); }
+        let filename = CStr::from_bytes_until_nul(&name).map_err(|_| CANDIDATE_UNREADABLE)?;
         // Frozen openSdSelection: a damaged wake destination refuses the
         // switch before anything closes.
         let authority = self.with_store(home, |_, store|
@@ -105,8 +109,7 @@ impl Runtime {
         self.saves.set_resume(if ready { ResumeIssue::None } else { ResumeIssue::Unavailable });
         self.publish_notice_image(ui);
         if !ready {
-            ui.library.message = ResumeIssue::Unavailable.text().map(CStr::to_bytes);
-            return false;
+            return Err(ResumeIssue::Unavailable.text().map_or(CANDIDATE_UNREADABLE, CStr::to_bytes));
         }
         // The frozen openBook transaction protects the accepted selection and
         // its Home projection until a real replacement reader publishes a page.
@@ -152,7 +155,7 @@ impl Runtime {
                 let reason: &'static [u8] = if events.control.cancelled() {
                     if events.control.timed_out() { b"Opening timed out. Position kept." }
                     else { b"Opening canceled." }
-                } else if !selected { b"This book could not be read." }
+                } else if !selected { CANDIDATE_UNREADABLE }
                 else if !loaded { b"Saved position needs attention. It is kept." }
                 else { ReaderIssue::text_raw(self.saves.reader())
                     .map_or(b"This book could not be opened.", CStr::to_bytes) };
@@ -186,8 +189,7 @@ impl Runtime {
                         book.owner.settings_committed(&mut book.reader, previous_settings);
                     });
                 }
-                ui.library.message = Some(reason);
-                return false;
+                return Err(reason);
             }
             *self.selection.flags_mut() &= !flag::TITLE_DEFERRED;
             *self.selection.flags_mut() |= flag::COMMIT_OWED | flag::ACCEPTED_OPEN_OWED;
@@ -210,7 +212,7 @@ impl Runtime {
             // Action parsing may borrow the published logical frame; its next
             // use is a full composition in paint_image.
             let _ = logical;
-            true
+            Ok(())
         })
     }
 

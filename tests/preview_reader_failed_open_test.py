@@ -23,9 +23,10 @@ import page_turn_fixtures  # noqa: E402
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
+from preview_cover_status_test import note_strip, parse_pbm  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT_MINUTE = range(8)
-HOME, READER = 0, 4
+HOME, READER, LIBRARY = 0, 4, 6
 STATUS = re.compile(r'STATUS screen=(\d+) ')
 DIAG_FIELD = re.compile(
     r'(reader_status|reader_open|actual_spine|actual_character|current_book|checkpoint_saved)=(\d+)'
@@ -269,6 +270,38 @@ def index_open_timed_out(binary: Path):
         return None
 
 
+def books_open_failure_repaints(binary: Path):
+    """Books shows the failure notice without another press."""
+    with tempfile.TemporaryDirectory(prefix='newt-books-open-failure-') as td:
+        d = Path(td)
+        seed_generated(binary, d)
+        # The scan checks elapsed time every 64 entries.
+        for index in range(64):
+            (d / 'seed-card/Newt/Books' / f'ignored-{index}.txt').touch()
+        frame = d / 'frame.pbm'
+        run(binary, d, (CONFIRM,))
+        normal = note_strip(parse_pbm(frame.read_bytes()))
+        for label, fault in (
+            # A slow rollback scan replaces Opening with Loading.
+            ('open timeout', {'card.slow': '/Cache/Index/', 'library.entry.ms': '10'}),
+            ('wake destination unavailable', {
+                'store.refuse': 'card-read:/newt-sd/Newt/State/newt-resume.nrs',
+                'store.refuse.after': '2',
+            }),
+        ):
+            log = run(binary, d, (CONFIRM, CONFIRM), conf=fault)
+            if label == 'open timeout' and not (
+                'Reader index: outcome=3 status=10 ' in log
+                and any(int(cancel) == 2 for _, cancel in ROUTE.findall(log))
+            ):
+                return f'{label}: did not time out during the index open'
+            if screen_of(log) != LIBRARY or diag_of(log).get('reader_open') != '0':
+                return f'{label}: expected Books with a closed reader (screen={screen_of(log)}, diag={diag_of(log)})'
+            notice = note_strip(parse_pbm(frame.read_bytes()))
+            if not any(notice) or notice == normal:
+                return f'{label}: the final panel did not show a Books failure notice'
+
+
 def operate_image_read_failed(binary: Path):
     """operate_image fails after index_image hits the valid index."""
     with tempfile.TemporaryDirectory(prefix='newt-fail-operate-') as td:
@@ -507,6 +540,7 @@ def sample_admission_refused_closes_existing_owner(binary: Path):
 
 
 CASES = (
+    books_open_failure_repaints,
     index_write_refused,
     index_read_stalled_past_3s_budget,
     index_open_timed_out,
