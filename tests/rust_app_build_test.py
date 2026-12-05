@@ -68,6 +68,12 @@ class AddBooksAssets(unittest.TestCase):
         )
         self.assertLess(len(worst), cap)
 
+    def test_add_books_page_states_one_device_switch_without_paths_or_links(self):
+        html = (ROOT / 'rust/firmware/add_books/page.html').read_text()
+        self.assertIn("To switch devices, disconnect this one from Newt's Wi-Fi.", html)
+        for forbidden in ('http://', 'https://', 'Newt/', '0:/'):
+            self.assertNotIn(forbidden, html)
+
 
 class CheckoutSources(unittest.TestCase):
     def _relocated(self, arguments, payload=b'unit-test certificate bundle'):
