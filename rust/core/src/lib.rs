@@ -144,6 +144,7 @@ pub mod update_confirm;
 pub mod reader_source_hints;
 
 pub mod save_notice;
+pub mod home_projection_cache;
 pub mod reader_work_profile;
 pub mod selection_authority;
 pub mod cover;

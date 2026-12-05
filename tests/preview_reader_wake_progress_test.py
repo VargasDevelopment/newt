@@ -464,6 +464,118 @@ def home_from_pre_picture_metadata(binary):
             return 'Home rewrote a durable reading record while loading display metadata'
 
 
+def home_cache_v1_policy_and_invalidation(binary):
+    """Upgraded policy-1 Home metadata is cached in home.nhp (0 Meta/ walks on wake),
+    and writing a policy-2 record (same locator or after a page turn) invalidates it."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-v1-cache-') as scratch:
+        d = Path(scratch)
+        preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'healthy']))
+        rust_preview.run(binary, d, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK))
+        meta = d / 'card/Newt/Cache/Meta'
+        (current,) = meta.glob('*-00000002.ntsm')
+        (estimate,) = meta.glob('*.ntpe')
+        legacy = current.with_name(current.name.replace('-00000002.ntsm', '-00000001.ntsm'))
+        v1_title = bytearray(current.read_bytes()[:328])
+        v1_est = bytearray(estimate.read_bytes()[:-12])
+        chapter_chars = u32(v1_est, 16)
+        struct.pack_into('<I', v1_title, 12, 0)
+        # Distinct policy-1 total weights so v1 and v2 Home frames differ at the same locator.
+        struct.pack_into('<QQQ', v1_est, 56, 0, chapter_chars, 5 * chapter_chars)
+
+        def write_rec(path, payload, policy):
+            buf = bytearray(payload)
+            struct.pack_into('<I', buf, 8, policy)
+            path.write_bytes(buf + struct.pack('<II4s', binascii.crc32(buf), len(buf), b'NTCC'))
+
+        write_rec(legacy, v1_title, 1)
+        current.unlink()
+        write_rec(estimate, v1_est, 1)
+        cache_file = d / 'card/Newt/Cache/home.nhp'
+        cache_file.unlink(missing_ok=True)
+
+        # 1) Capture reference policy-1 Home frame, then sleep from Home to cache home.nhp.
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        v1_frame = rust_preview.run(binary, d, (), boot_kind='power-on')[0][-1]
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        rust_preview.run(binary, d, (POWER,), boot_kind='power-on')
+        if not cache_file.is_file() or cache_file.stat().st_size != 1024:
+            return 'policy-1 book did not write a 1,024-byte home.nhp on Home sleep'
+        v1_raw = cache_file.read_bytes()
+
+        # 2) Next cold wake hits home.nhp with zero Meta/ touches and matches v1_frame.
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(d, {'card.trace': '/newt-sd/Newt'})
+        hit_frames, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        if hit_frames[-1] != v1_frame or '/newt-sd/Newt/Cache/Meta/' in (d / 'card-trace.txt').read_text():
+            return 'policy-1 home.nhp did not hit cleanly with zero Meta/ touches'
+
+        # 3a) Reopen book, turn forward and back to the SAME locator, and exit:
+        # writes v2 .ntsm/.ntpe at the exact cached locator and invalidates home.nhp.
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(d, {'card.trace': ''})
+        rust_preview.run(binary, d, (CONFIRM, CONFIRM, RIGHT, LEFT, BACK), boot_kind='power-on')
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        v2_same, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        if v2_same[-1] == v1_frame:
+            return 'same-locator v2 metadata update still served stale policy-1 home.nhp'
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        cache_file.unlink(missing_ok=True)
+        v2_ref, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        if v2_same[-1] != v2_ref[-1]:
+            return 'cold wake after v1->v2 invalidation did not match fresh v2 Meta/'
+
+        # 3b) Page turn from a v1-cached home.nhp writes a new locator + v2 record and never serves v1.
+        cache_file.write_bytes(v1_raw)
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        rust_preview.run(binary, d, (CONFIRM, CONFIRM, RIGHT, POWER), boot_kind='power-on')
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        (d / 'card/Newt/State/newt-resume.nrs').unlink(missing_ok=True)
+        v2_turned, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        cache_file.unlink(missing_ok=True)
+        v2_turned_ref, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        if v2_turned[-1] == v1_frame or v2_turned[-1] != v2_turned_ref[-1]:
+            return 'page turn from v1-cached book served stale policy-1 home.nhp'
+
+        # 4) Title-only book (missing .ntci and missing percent) on a warm Home wake
+        # (which carries a restored page-save notice) still writes home.nhp and hits.
+        for extra in list(meta.glob('*.ntci')) + list(meta.glob('*.ntpe')):
+            extra.unlink()
+        for sm in list(meta.glob('*-00000002.ntsm')):
+            title_only = bytearray(sm.read_bytes()[:328])
+            struct.pack_into('<I', title_only, 12, 0)
+            write_rec(sm.with_name(sm.name.replace('-00000002.ntsm', '-00000001.ntsm')), title_only, 1)
+            sm.unlink()
+        cache_file.unlink(missing_ok=True)
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        title_only_ref = rust_preview.run(binary, d, (), boot_kind='power-on')[0][-1]
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        rust_preview.run(binary, d, (POWER,), boot_kind='power-on')
+        cache_file.unlink(missing_ok=True)
+        # Warm Home wake carries retained.bin (no checkpoint_saved), then sleeps from Home.
+        preview_driver.fresh(d)
+        rust_preview.run(binary, d, (POWER,), boot_kind='deep-sleep')
+        if not cache_file.is_file() or cache_file.stat().st_size != 1024:
+            return 'title-only book on warm Home wake did not write home.nhp'
+        preview_driver.fresh(d)
+        (d / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(d, {'card.trace': '/newt-sd/Newt'})
+        hit_title_only, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        if hit_title_only[-1] != title_only_ref or '/newt-sd/Newt/Cache/Meta/' in (d / 'card-trace.txt').read_text():
+            return 'title-only home.nhp did not hit cleanly with zero Meta/ touches'
+
+
 
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
@@ -483,6 +595,18 @@ CASES = [
         ('reader_image_boot.rs',
          '    for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {',
          '    for policy in [PRE_PICTURE_POLICY_VERSION, POLICY_VERSION] {')]),
+    (home_cache_v1_policy_and_invalidation, [
+        ('reader_metadata.rs',
+         'pub fn invalidate_home_cache<N: Native>(native: &mut N) -> bool {\n'
+         '    matches!(native.unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))\n'
+         '}',
+         'pub fn invalidate_home_cache<N: Native>(_native: &mut N) -> bool { true }'),
+        ('reader_image_boot.rs',
+         '    title[0] != 0 && !degraded',
+         '    title[0] != 0 && !degraded && !needs_percent && identified'),
+        ('reader_image_home.rs',
+         '        if !self.progress_ready || self.recovery.is_some() { return; }',
+         '        if !self.progress_ready || self.saves.page_unconfirmed() || self.recovery.is_some() { return; }')]),
     (cold_power_on_at_old_boundary, [
         # Boot asks a durable reopen for its exact page.
         ('reader_image_boot.rs',

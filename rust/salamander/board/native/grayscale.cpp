@@ -61,9 +61,4 @@ int32_t nb_gray_cleanup_frame(void* pointer) {
     display.cleanupGrayscaleBuffers(display.getFrameBuffer());
     return NB_OK;
 }
-int32_t nb_gray_resync(void* pointer) {
-    if (!pointer) return NB_NULL;
-    static_cast<Display*>(pointer)->requestResync();
-    return NB_OK;
-}
 }

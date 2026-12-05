@@ -14,17 +14,31 @@ pub mod estimate;
 /// Identity publication must distinguish a confirmed miss from uncertain IO.
 pub trait IdentityStorage: CacheStorage {
     fn inspect_identity(&mut self, name: &[u8], out: &mut [u8], uncertain: &mut bool) -> bool;
+    fn begin_metadata_read(&mut self, attempts: u32) -> bool;
+    fn finish_metadata_read(&mut self) -> bool;
     fn close_checkpoint_storage(&mut self);
 }
 impl<N: Native> IdentityStorage for ReaderPages<'_, N> {
     fn inspect_identity(&mut self, name: &[u8], out: &mut [u8], uncertain: &mut bool) -> bool {
         self.0.access().inspect_identity(name, out, uncertain)
     }
+    fn begin_metadata_read(&mut self, attempts: u32) -> bool {
+        self.0.access().begin_cache_read(false, attempts)
+    }
+    fn finish_metadata_read(&mut self) -> bool {
+        self.0.access().finish_cache_read()
+    }
     fn close_checkpoint_storage(&mut self) { self.0.access().close(); }
 }
 impl<N: Native> IdentityStorage for newt_native_storage::chapter_cache::ChapterCacheAccess<'_, '_, N> {
     fn inspect_identity(&mut self, name: &[u8], out: &mut [u8], uncertain: &mut bool) -> bool {
         self.inspect_identity(name, out, uncertain)
+    }
+    fn begin_metadata_read(&mut self, attempts: u32) -> bool {
+        self.begin_cache_read(false, attempts)
+    }
+    fn finish_metadata_read(&mut self) -> bool {
+        self.finish_cache_read()
     }
     fn close_checkpoint_storage(&mut self) { self.close(); }
 }
@@ -43,11 +57,25 @@ pub fn save_checkpoint<'label, S: IdentityStorage>(store: &mut S, digest: &[u8; 
     saved
 }
 
+pub const HOME_CACHE_PATH: &str = "/newt-sd/Newt/Cache/home.nhp";
+
+/// Remove `home.nhp` before writing derived `Meta/` records so a same-locator
+/// update (such as v1 -> v2) cannot leave stale cached Home data. Returns true
+/// only once the file is gone; callers skip the optional write on I/O failure.
+#[inline(never)]
+pub fn invalidate_home_cache<N: Native>(native: &mut N) -> bool {
+    matches!(native.unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))
+}
+
 pub fn load_identity<S: IdentityStorage>(store: &mut S, digest: &[u8; 32], at: Locator,
     label: &mut [u8; newt_reader_navigation::TITLE_BYTES],
-) -> bool {
+) -> identity::IdentityLoad {
     let mut scratch = [0; identity::LOAD_SCRATCH_BYTES];
-    let found = identity::Record::new(store, &mut scratch).is_some_and(|mut record| record.load_for(digest, at, label));
+    // Each inspect_identity slot already runs its own checked cache-read scope
+    // and marks LOAD_STATUS on any non-fresh or uncertain I/O; do not nest a
+    // second scope around it.
+    let result = identity::Record::new(store, &mut scratch)
+        .map_or(identity::IdentityLoad::Degraded, |mut record| record.load_for(digest, at, label));
     store.close_checkpoint_storage();
-    found
+    result
 }

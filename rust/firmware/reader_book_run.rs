@@ -204,7 +204,9 @@ where
                         );
                         if admission.deferred { continue; }
                         if publish_metadata && checkpoint.checkpoint.result().progress == checkpoint::Outcome::Verified {
-                            if let Some(saved) = checkpoint.checkpoint.acknowledged_for(&opened_digest) {
+                            if let Some(saved) = checkpoint.checkpoint.acknowledged_for(&opened_digest)
+                                && crate::reader_metadata::invalidate_home_cache(&mut card.port(io))
+                            {
                                 super::metadata::publish(resources.pages, reader, &opened_digest,
                                     &saved, &peers, revision.source_verified(), title_deferred,
                                     revision.with_producer_source(|source| source.is_some()),

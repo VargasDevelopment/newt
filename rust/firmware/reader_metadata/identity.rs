@@ -16,6 +16,9 @@ const STOP_STATE: usize = NEXT_GENERATION + 4;
 pub const CHECKPOINT_SCRATCH_BYTES: usize = STOP_STATE + core::mem::size_of::<Option<&'static dyn Fn() -> bool>>();
 const POLICY: u32 = 1;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IdentityLoad { Found, Missing, Degraded }
+
 pub struct Record<'a, S: IdentityStorage> {
     store: &'a mut S,
     scratch: &'a mut [u8],
@@ -26,23 +29,28 @@ impl<'a, S: IdentityStorage> Record<'a, S> {
         scratch[LOAD_STATUS] = 0;
         Some(Self { store, scratch })
     }
-    pub fn load_for(&mut self, digest: &[u8; 32], at: Locator, label: &mut [u8; TITLE_BYTES]) -> bool {
+    pub fn load_for(&mut self, digest: &[u8; 32], at: Locator, label: &mut [u8; TITLE_BYTES]) -> IdentityLoad {
         self.scratch[LOAD_STATUS] = 0;
-        let mut chosen = None;
+        let mut chosen = false;
         let mut generation = 0;
         for slot in 0..3 {
             if self.read_record(digest, slot) && valid(self.cold(), digest, at)
                 && get32(self.cold(), 56) >= generation {
-                chosen = Some(slot); generation = get32(self.cold(), 56);
+                chosen = true;
+                generation = get32(self.cold(), 56);
+                let length = get32(self.cold(), 20) as usize;
+                label[..length + 1].copy_from_slice(&self.cold()[60..60 + length + 1]);
             }
         }
-        if self.scratch[LOAD_STATUS] != 0 { return false; }
-        let Some(slot) = chosen else { return false; };
-        if !self.read_record(digest, slot) || self.scratch[LOAD_STATUS] != 0
-            || !valid(self.cold(), digest, at) || get32(self.cold(), 56) != generation { return false; }
-        let length = get32(self.cold(), 20) as usize;
-        label[..length + 1].copy_from_slice(&self.cold()[60..60 + length + 1]);
-        true
+        if self.scratch[LOAD_STATUS] != 0 {
+            label.fill(0);
+            return IdentityLoad::Degraded;
+        }
+        if !chosen {
+            label.fill(0);
+            return IdentityLoad::Missing;
+        }
+        IdentityLoad::Found
     }
     fn cold(&self) -> &[u8] { &self.scratch[KEY_BYTES..KEY_BYTES + BYTES] }
     fn key(&mut self, digest: &[u8; 32], slot: usize) {

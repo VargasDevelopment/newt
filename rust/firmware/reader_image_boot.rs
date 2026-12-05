@@ -246,26 +246,54 @@ impl Runtime {
 /// chapter weights), then falls back to pre-picture policy records as estimates.
 pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &mut S, digest: &[u8; 32],
     at: Locator, present: bool, title: &mut [u8; 256], home: &mut HomeData<'_>,
-) {
-    use newt_core::book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION};
-    use newt_phased_reader::semantic_metadata::{PositionProjection, ReaderSemanticMetadata};
+) -> bool {
+    use crate::reader_metadata::identity::IdentityLoad;
+    use newt_core::{book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION},
+        durable::RecordReadError};
+    use newt_phased_reader::semantic_metadata::{PositionProjection, READ_ATTEMPTS, ReaderSemanticMetadata};
     let mut label = [0; newt_reader_navigation::TITLE_BYTES];
-    let identified = crate::reader_metadata::load_identity(pages, digest, at, &mut label)
-        && home.set_chapter(Some(&label));
+    let mut degraded = false;
+    let identified = match crate::reader_metadata::load_identity(pages, digest, at, &mut label) {
+        IdentityLoad::Found => home.set_chapter(Some(&label)),
+        IdentityLoad::Missing => false,
+        IdentityLoad::Degraded => { degraded = true; false }
+    };
     if !identified && present { home.set_generic_chapter(at.spine); }
     let mut needs_percent = present;
     for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {
+        let had_title = title[0] != 0;
         let mut position = PositionProjection::default();
-        let counted = ReaderSemanticMetadata::load_display_position(
-            pages, digest, 0, at.spine, title, &mut position, policy);
+        let counted = if pages.begin_metadata_read(READ_ATTEMPTS) {
+            let loaded = ReaderSemanticMetadata::load_display_position(
+                pages, digest, 0, at.spine, title, &mut position, policy);
+            let fresh = pages.finish_metadata_read();
+            if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {
+                degraded = true;
+                if !had_title && !fresh { title.fill(0); }
+                false
+            } else { loaded.is_ok() }
+        } else {
+            degraded = true;
+            false
+        };
         pages.close_checkpoint_storage();
         if needs_percent {
             let percent = if counted && position.total != 0 && at.character <= position.chapter_chars {
                 let percent = 100 * (position.prefix + u64::from(at.character)) / position.total;
                 Some((percent as i32, policy != POLICY_VERSION))
             } else {
-                let estimate = crate::reader_metadata::estimate::load_for_home(
-                    pages, digest, at.spine, at.character, policy);
+                let estimate = if pages.begin_metadata_read(newt_native_storage::chapter_cache::CACHE_READ_ATTEMPTS) {
+                    let loaded = crate::reader_metadata::estimate::load_for_home(
+                        pages, digest, at.spine, at.character, policy);
+                    let fresh = pages.finish_metadata_read();
+                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {
+                        degraded = true;
+                        None
+                    } else { loaded.ok() }
+                } else {
+                    degraded = true;
+                    None
+                };
                 pages.close_checkpoint_storage();
                 estimate.and_then(|estimate| estimate.percent(at.character)).map(|p| (i32::from(p), true))
             };
@@ -275,4 +303,5 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
         }
         if title[0] != 0 && !needs_percent { break; }
     }
+    title[0] != 0 && !degraded
 }

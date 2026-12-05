@@ -153,6 +153,7 @@ EMBEDDED_DATA = {"x509_crt_bundle": "mbedTLS's DER certificate bundle; its text 
 PINNED_GLYPHS = {
     "newt_device_ui::assets::kThanksgivingPumpkinRuns": (721, "184610c6e7d2c03bc2cea8383fb1807b3854c14dc9338475b23f28a723040203"),
     "newt_device_ui::assets::kSunsetRuns": (368, "5e708a9c9c2bdcc26e4c472acb387ad8c5c8242478b4fae2253341216f3dae56"),
+    "newt_device_ui::assets::kMoonRuns": (253, "764fb1470ab069051b566bca63c24d5dc2964289117c1599bebe8f6ef5f783f3"),
     # The serif atlas's packed glyph metrics can spell a panic printer address.
     "newt_reader_atlas::curated::newt_reading_serif::data::BoldItalicGlyphs": (
         5480, "ad2a9b1dc0e9455c95674bf6a475a4ffb20eee7a8dc378b499a6fc7d7d28ceed"),

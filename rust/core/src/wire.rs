@@ -20,6 +20,7 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
     crc(bytes, 0x82f6_3b78)
 }
 
+#[inline(never)]
 fn crc(bytes: &[u8], polynomial: u32) -> u32 {
     let mut value = u32::MAX;
     for &byte in bytes {

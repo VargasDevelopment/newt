@@ -311,6 +311,254 @@ def late_failed_open_keeps_home(binary):
             return 'a late failed open changes Home'
 
 
+def home_sleep_seed(binary, directory):
+    preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
+    rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, BACK, POWER))
+    preview_driver.fresh(directory)
+    (directory / 'retained.bin').unlink(missing_ok=True)
+    # First Home wake resolves from Meta/ (single cold publisher); sleeping from Home writes home.nhp.
+    rust_preview.run(binary, directory, (POWER,), boot_kind='power-on')
+    preview_driver.fresh(directory)
+
+
+def home_wake_uses_cache_and_bounds_meta_reads(binary):
+    """Cold power-on and USB deep-sleep wakes into Home hit the 1,024-byte in-place
+    A/B home.nhp with zero Meta/ walks and paint the exact same frame as a cache-miss
+    lookup (within 24 Meta/ stats). Covers unread books even with a stale (0, 0) .ntci."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-cache-') as scratch:
+        root = Path(scratch)
+        seed = root / 'seed'
+        seed.mkdir()
+        home_sleep_seed(binary, seed)
+        cache_file = seed / 'card/Newt/Cache/home.nhp'
+        if not cache_file.is_file() or cache_file.stat().st_size != 1024:
+            return 'sleep from Home did not write a 1,024-byte A/B home.nhp cache'
+        for name, delete_progress in (('progress', False), ('unread', True)):
+            base = root / f'base-{name}'
+            if delete_progress:
+                # Open at (0, 0) and go Back to leave a (0, 0) .ntci record, then remove progress.
+                base.mkdir()
+                preview_driver.world(binary, base, preview_driver.parse(['--library-fixture', 'healthy']))
+                rust_preview.run(binary, base, (CONFIRM, CONFIRM, BACK, POWER))
+                preview_driver.fresh(base)
+                (base / 'card/Newt/Cache/home.nhp').unlink(missing_ok=True)
+                next((base / 'card/Newt/State').glob('nb*.nrs')).unlink()
+                (base / 'retained.bin').unlink(missing_ok=True)
+                rust_preview.run(binary, base, (POWER,), boot_kind='power-on')
+                preview_driver.fresh(base)
+                if not (base / 'card/Newt/Cache/home.nhp').is_file():
+                    return 'sleep from unread Home (with stale (0,0) .ntci) did not write home.nhp'
+            else:
+                shutil.copytree(seed, base)
+            hit_dir, miss_dir = root / f'hit-{name}', root / f'miss-{name}'
+            shutil.copytree(base, hit_dir)
+            shutil.copytree(base, miss_dir)
+            for directory in (hit_dir, miss_dir):
+                (directory / 'retained.bin').unlink(missing_ok=True)
+                preview_driver.write_conf(directory, {'card.trace': '/newt-sd/Newt', 'card.trace.stats': '1'})
+            (miss_dir / 'card/Newt/Cache/home.nhp').unlink()
+            hit_frames, _ = rust_preview.run(binary, hit_dir, (), boot_kind='power-on')
+            miss_frames, _ = rust_preview.run(binary, miss_dir, (), boot_kind='power-on')
+            if hit_frames[-1] != miss_frames[-1]:
+                return f'{name} cold Home wake from home.nhp differs from Meta/ fallback'
+            hit_trace = (hit_dir / 'card-trace.txt').read_text().splitlines()
+            if 'open /newt-sd/Newt/Cache/home.nhp' not in hit_trace or sum('/newt-sd/Newt/Cache/Meta/' in l for l in hit_trace) != 0:
+                return f'{name} home.nhp hit did not avoid Meta/'
+            if not delete_progress:
+                miss_trace = (miss_dir / 'card-trace.txt').read_text().splitlines()
+                meta_stats = sum(l.startswith('stat /newt-sd/Newt/Cache/Meta/') for l in miss_trace)
+                if meta_stats > 24:
+                    return f'cache-miss Home lookup ran {meta_stats} Meta/ stats (expected <= 24)'
+                warm_dir, warm_miss = root / 'hit-warm', root / 'miss-warm'
+                shutil.copytree(base, warm_dir)
+                shutil.copytree(base, warm_miss)
+                (warm_miss / 'card/Newt/Cache/home.nhp').unlink()
+                preview_driver.write_conf(warm_dir, {'card.trace': '/newt-sd/Newt', 'card.trace.stats': '1'})
+                warm_frames, _ = rust_preview.run(binary, warm_dir, (), boot_kind='deep-sleep')
+                warm_ref, _ = rust_preview.run(binary, warm_miss, (), boot_kind='deep-sleep')
+                if warm_frames[-1] != warm_ref[-1]:
+                    return 'USB deep-sleep Home wake from home.nhp differs from Meta/ fallback'
+                warm_trace = (warm_dir / 'card-trace.txt').read_text().splitlines()
+                if 'open /newt-sd/Newt/Cache/home.nhp' not in warm_trace or sum('/newt-sd/Newt/Cache/Meta/' in l for l in warm_trace) != 0:
+                    return 'USB deep-sleep home.nhp hit still touched Meta/'
+
+
+def _repack_slot(slot_raw, *, generation=None, policy_xor=0, sdk_xor=0, digest_xor=0, name_xor=0,
+                 char_delta=0, zero_locator=False, title=None):
+    data = bytearray(slot_raw)
+    if policy_xor:
+        data[8] ^= policy_xor
+    if generation is not None:
+        struct.pack_into('<I', data, 12, generation)
+    if sdk_xor:
+        data[16] ^= sdk_xor
+    if digest_xor:
+        data[36] ^= digest_xor
+    if name_xor:
+        data[68] ^= name_xor
+    if zero_locator:
+        struct.pack_into('<II', data, 76, 0, 0)
+    elif char_delta:
+        struct.pack_into('<I', data, 80, u32(data, 80) + char_delta)
+    if title is not None:
+        data[88:344] = title.ljust(256, b'\x00')
+    struct.pack_into('<I', data, 508, binascii.crc32(data[:508]) & 0xffffffff)
+    return bytes(data)
+
+
+def _repack_home_cache(raw, **kwargs):
+    return _repack_slot(raw[:512], **kwargs) + bytes(512)
+
+
+def home_cache_refuses_stale_or_corrupt_records(binary):
+    """Corrupt, truncated, unreadable, wrong-key, wrong-presence, or degraded-lookup
+    home.nhp records are never trusted; in-place A/B slots recover from a torn
+    second slot and never fall back to an older slot when a newer slot mismatches."""
+    with tempfile.TemporaryDirectory(prefix='newt-home-refuse-') as scratch:
+        root = Path(scratch)
+        seed = root / 'seed'
+        seed.mkdir()
+        home_sleep_seed(binary, seed)
+        raw = (seed / 'card/Newt/Cache/home.nhp').read_bytes()
+        if len(raw) != 1024:
+            return f'expected 1,024-byte home.nhp, got {len(raw)}'
+
+        # Reference authoritative cold Home frames (with progress and unread).
+        ref_dir, unread_ref_dir = root / 'ref', root / 'ref-unread'
+        shutil.copytree(seed, ref_dir)
+        (ref_dir / 'retained.bin').unlink(missing_ok=True)
+        (ref_dir / 'card/Newt/Cache/home.nhp').unlink()
+        ref_frame, _ = rust_preview.run(binary, ref_dir, (), boot_kind='power-on')
+
+        shutil.copytree(ref_dir, unread_ref_dir)
+        progress, = (unread_ref_dir / 'card/Newt/State').glob('nb*.nrs')
+        progress.unlink()
+        unread_frame, _ = rust_preview.run(binary, unread_ref_dir, (), boot_kind='power-on')
+        if ref_frame[-1] == unread_frame[-1]:
+            return 'fixture progress and unread frames did not differ'
+
+        cases = [
+            ('corrupt-crc', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                raw[:92] + bytes([raw[92] ^ 1]) + raw[93:]), lambda d: {}, ref_frame[-1]),
+            ('truncated', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(raw[:128]),
+             lambda d: {}, ref_frame[-1]),
+            ('read-eio', lambda d: None,
+             lambda d: {'card.bad.inode': str((d / 'card/Newt/Cache/home.nhp').stat().st_ino)}, ref_frame[-1]),
+            ('wrong-policy', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                _repack_home_cache(raw, policy_xor=1, title=b'Old Policy')), lambda d: {}, ref_frame[-1]),
+            ('wrong-sdk', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                _repack_home_cache(raw, sdk_xor=1, title=b'Old SDK')), lambda d: {}, ref_frame[-1]),
+            ('wrong-digest', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                _repack_home_cache(raw, digest_xor=1, title=b'Wrong Book')), lambda d: {}, ref_frame[-1]),
+            ('wrong-filename', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                _repack_home_cache(raw, name_xor=1, title=b'Renamed Book')), lambda d: {}, ref_frame[-1]),
+            ('wrong-locator', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                _repack_home_cache(raw, char_delta=1, title=b'Stale Page')), lambda d: {}, ref_frame[-1]),
+            ('newer-slot-overrides-older', lambda d: (d / 'card/Newt/Cache/home.nhp').write_bytes(
+                raw[:512] + _repack_slot(raw[:512], generation=2, digest_xor=1, title=b'Newer Book')),
+             lambda d: {}, ref_frame[-1]),
+            ('presence-mismatch', lambda d: (
+                next((d / 'card/Newt/State').glob('nb*.nrs')).unlink(),
+                (d / 'card/Newt/Cache/home.nhp').write_bytes(_repack_home_cache(raw, zero_locator=True)),
+            ), lambda d: {}, unread_frame[-1]),
+        ]
+        for label, mutate, extra_conf, expected in cases:
+            directory = root / label
+            shutil.copytree(seed, directory)
+            (directory / 'retained.bin').unlink(missing_ok=True)
+            mutate(directory)
+            preview_driver.write_conf(directory, {'card.trace': '/newt-sd/Newt', **extra_conf(directory)})
+            frames, _ = rust_preview.run(binary, directory, (), boot_kind='power-on')
+            if frames[-1] != expected:
+                return f'{label}: cold Home wake showed wrong/stale projection'
+            trace = (directory / 'card-trace.txt').read_text()
+            if 'open /newt-sd/Newt/Cache/Meta/' not in trace:
+                return f'{label}: refused home.nhp did not fall back to Meta/'
+
+        # Torn second A/B slot: valid slot 0 still hits with zero Meta/ walks.
+        torn_dir = root / 'ab-torn-slot'
+        shutil.copytree(seed, torn_dir)
+        (torn_dir / 'retained.bin').unlink(missing_ok=True)
+        (torn_dir / 'card/Newt/Cache/home.nhp').write_bytes(raw[:512] + b'\xa5' * 512)
+        preview_driver.write_conf(torn_dir, {'card.trace': '/newt-sd/Newt'})
+        torn_frames, _ = rust_preview.run(binary, torn_dir, (), boot_kind='power-on')
+        if torn_frames[-1] != ref_frame[-1] or '/newt-sd/Newt/Cache/Meta/' in (torn_dir / 'card-trace.txt').read_text():
+            return 'ab-torn-slot: torn inactive slot did not recover active slot 0'
+
+        # In-place A/B update (no home.tmp, no rename) repairs a truncated file and alternates slots.
+        repair_dir = root / 'ab-repair'
+        shutil.copytree(seed, repair_dir)
+        (repair_dir / 'retained.bin').unlink(missing_ok=True)
+        (repair_dir / 'card/Newt/Cache/home.nhp').write_bytes(raw[:128])
+        preview_driver.write_conf(repair_dir, {'card.rename.fat': '1'})
+        rust_preview.run(binary, repair_dir, (POWER,), boot_kind='power-on')
+        if (repair_dir / 'card/Newt/Cache/home.nhp').read_bytes() != raw:
+            return 'ab-repair: in-place A/B write did not repair truncated home.nhp'
+
+        # A transient read error on an intact 1,024-byte home.nhp during Home sleep
+        # must leave both slots untouched instead of truncating the file.
+        eio_sleep = root / 'ab-eio-no-truncate'
+        shutil.copytree(seed, eio_sleep)
+        (eio_sleep / 'retained.bin').unlink(missing_ok=True)
+        preserved = _repack_home_cache(raw, generation=7)
+        (eio_sleep / 'card/Newt/Cache/home.nhp').write_bytes(preserved)
+        eio_ino = str((eio_sleep / 'card/Newt/Cache/home.nhp').stat().st_ino)
+        preview_driver.write_conf(eio_sleep, {'card.bad.inode': eio_ino})
+        rust_preview.run(binary, eio_sleep, (POWER,), boot_kind='power-on')
+        if (eio_sleep / 'card/Newt/Cache/home.nhp').read_bytes() != preserved:
+            return 'ab-eio-no-truncate: read failure mutated or truncated intact 1,024-byte home.nhp'
+
+        # Degraded lookup (failed chapter identity or progress estimate read) must NEVER be cached.
+        for label, pattern in (('degraded-identity', '*.ntci'), ('degraded-estimate', '*.ntpe')):
+            degraded_dir = root / label
+            shutil.copytree(seed, degraded_dir)
+            (degraded_dir / 'retained.bin').unlink(missing_ok=True)
+            (degraded_dir / 'card/Newt/Cache/home.nhp').unlink()
+            bad_inodes = ','.join(str(p.stat().st_ino) for p in (degraded_dir / 'card/Newt/Cache/Meta').glob(pattern))
+            assert bad_inodes, f'fixture missing {pattern}'
+            preview_driver.write_conf(degraded_dir, {'card.bad.inode': bad_inodes})
+            degraded_frames, _ = rust_preview.run(binary, degraded_dir, (POWER,), boot_kind='power-on')
+            if degraded_frames[0] == ref_frame[-1]:
+                return f'{label}: fixture fault on {pattern} did not degrade Home'
+            if (degraded_dir / 'card/Newt/Cache/home.nhp').exists():
+                return f'{label}: transient {pattern} failure wrote home.nhp'
+            preview_driver.fresh(degraded_dir)
+            (degraded_dir / 'retained.bin').unlink(missing_ok=True)
+            preview_driver.write_conf(degraded_dir, {'card.bad.inode': ''})
+            recovered_frames, _ = rust_preview.run(binary, degraded_dir, (), boot_kind='power-on')
+            if recovered_frames[-1] != ref_frame[-1]:
+                return f'{label}: transient {pattern} failure was persisted into home.nhp'
+
+        # Read on, sleep from the book (no cache write), then wake back to Home:
+        # stale home.nhp from the earlier page misses and falls back to Meta/.
+        book_sleep = root / 'book-sleep'
+        shutil.copytree(seed, book_sleep)
+        (book_sleep / 'retained.bin').unlink(missing_ok=True)
+        def saved_char(directory):
+            data, slot = durable_slot(next((directory / 'card/Newt/State').glob('nb*.nrs')), b'NWTR')
+            return u32(data, slot + 44)
+        before_char = saved_char(book_sleep)
+        rust_preview.run(binary, book_sleep, (CONFIRM, CONFIRM, RIGHT, POWER), boot_kind='power-on')
+        preview_driver.fresh(book_sleep)
+        if saved_char(book_sleep) == before_char:
+            return 'fixture did not advance durable progress'
+        if (book_sleep / 'card/Newt/Cache/home.nhp').exists():
+            return 'read-on-book-sleep: exit metadata publish did not invalidate old home.nhp'
+        (book_sleep / 'retained.bin').unlink(missing_ok=True)
+        (book_sleep / 'card/Newt/State/newt-resume.nrs').unlink(missing_ok=True)
+        book_sleep_nocache = root / 'book-sleep-nocache'
+        shutil.copytree(book_sleep, book_sleep_nocache)
+        # Re-plant page-1 home.nhp to also prove key mismatch if power cut before invalidation.
+        (book_sleep / 'card/Newt/Cache/home.nhp').write_bytes(raw)
+        preview_driver.write_conf(book_sleep, {'card.trace': '/newt-sd/Newt'})
+        f_with, _ = rust_preview.run(binary, book_sleep, (), boot_kind='power-on')
+        f_ref, _ = rust_preview.run(binary, book_sleep_nocache, (), boot_kind='power-on')
+        if f_with[-1] != f_ref[-1]:
+            return 'read-on-book-sleep: stale page-1 home.nhp changed page-2 Home'
+        if 'open /newt-sd/Newt/Cache/Meta/' not in (book_sleep / 'card-trace.txt').read_text():
+            return 'read-on-book-sleep: stale page-1 home.nhp did not miss to Meta/'
+
+
 RELEASE = ('reader_image_session.rs',
            '        if self.close_runtime(home).is_err() { crate::app_power::stop(); }\n'
            '        self.memory = ReaderBacking::Interrupted;',
@@ -378,6 +626,49 @@ CASES = [
          '            let _ = (session, home);\n'),
         ('reader_image_open.rs',
          '        if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }\n', '')]),
+    (home_wake_uses_cache_and_bounds_meta_reads, [
+        ('reader_image_home.rs',
+         '            let hit = load_cache(&mut io.port(), &key, title, data);',
+         '            let hit = false;'),
+        ('reader_image_checkpoint.rs',
+         '        if !book_open {\n            self.save_home_cache(home);\n        }',
+         '        let _ = book_open;'),
+        ('reader_metadata.rs',
+         '    fn begin_metadata_read(&mut self, attempts: u32) -> bool {\n'
+         '        self.0.access().begin_cache_read(false, attempts)\n'
+         '    }\n'
+         '    fn finish_metadata_read(&mut self) -> bool {\n'
+         '        self.0.access().finish_cache_read()\n'
+         '    }',
+         '    fn begin_metadata_read(&mut self, _attempts: u32) -> bool { true }\n'
+         '    fn finish_metadata_read(&mut self) -> bool { true }')]),
+    (home_cache_refuses_stale_or_corrupt_records, [
+        ('reader_image_home.rs',
+         '            let key = Key::new(*selection.digest(), filename.as_bytes(), at.spine, at.character, present);',
+         '            let key = Key::new(*selection.digest(), filename.as_bytes(), at.spine, at.character, true);'),
+        ('reader_image_home.rs',
+         '    let Some(percent) = cache::decode_pair(\n'
+         '        &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,\n'
+         '    ) else { return false; };',
+         '    title.copy_from_slice(&pair[88..344]);\n'
+         '    let percent = pair[85] as i32;'),
+        ('reader_image_home.rs',
+         '                if !read_exact(native, fd, &mut pair) {\n'
+         '                    let _ = native.close(fd);\n'
+         '                    return false;\n'
+         '                }\n'
+         '                Mode::Update(fd)',
+         '                if read_exact(native, fd, &mut pair) { Mode::Update(fd) } else { pair.fill(0); Mode::Repair(fd) }'),
+        ('reader_image_boot.rs',
+         '                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {\n'
+         '                        degraded = true;\n'
+         '                        None',
+         '                    if !fresh {\n'
+         '                        degraded = true;\n'
+         '                        None'),
+        ('reader_image_boot.rs',
+         '    title[0] != 0 && !degraded',
+         '    true')]),
 ]
 
 

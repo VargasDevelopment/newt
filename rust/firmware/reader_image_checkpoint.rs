@@ -120,6 +120,9 @@ impl Runtime {
             let _ = writeln!(home.bus.log, "Newt reader close error: {:?}", error);
             crate::app_power::stop();
         }
+        if !book_open {
+            self.save_home_cache(home);
+        }
         retained
     }
 
@@ -170,7 +173,9 @@ impl Runtime {
         let Ok(filename) = filename.to_str() else { return; };
         let stop = || cancel.cancelled();
         if stop() { return; }
+        self.projection.clear_save_key();
         let _ = home.with_storage_io(|_, io| {
+            if !crate::reader_metadata::invalidate_home_cache(&mut io.port()) { return; }
             with_ownerless_pages(io, filename, cancel, |pages| {
                 crate::reader_metadata::save_checkpoint(pages, &capture.digest, capture.locator,
                     capture.section_at(capture.locator), &capture.peers,
