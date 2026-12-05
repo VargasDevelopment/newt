@@ -81,6 +81,11 @@ fn draw_page(page: &Page<'_>, frame: &mut Frame, layout: PageLayout) {
     let mut font = ReaderAtlas::new(layout.font);
     for run in page.runs {
         let text = run.text.get(page.bytes);
+        if text.is_empty()
+            && newt_phased_sink::paint_rule(frame, geometry, run.x, run.baseline, run.size, run.flags)
+        {
+            continue;
+        }
         let mut x = i32::from(run.x);
         let mut offset = 0;
         // Layout measures each emitted run with fresh kerning state.

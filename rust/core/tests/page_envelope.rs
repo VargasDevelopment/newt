@@ -51,8 +51,8 @@ fn older_envelope_versions_are_rejected() {
         old[60..].copy_from_slice(&checksum.to_le_bytes());
         old
     };
-    // Pages (.fibp) and unnamed manifests reject v1..=v5 and future versions.
-    for other in [1u32, 2, 3, 4, 5, 7] {
+    // Pages (.fibp) and unnamed manifests reject v1..=v6 and future versions.
+    for other in [1u32, 2, 3, 4, 5, 6, VERSION + 1] {
         let old = stamped(other);
         let mut out = 765;
         assert!(!inspect(&old, 69, &[0; 32], &mut out), "accepted v{other}");
@@ -64,12 +64,12 @@ fn older_envelope_versions_are_rejected() {
         assert_eq!(out, 765);
     }
     // Book indexes (.IDX and legacy .fibx) reject v1, v2 and future versions,
-    // while admitting v3 through v6.
+    // while admitting v3 through the current version.
     for (label, index_name) in [
         (".IDX", short_index.as_bytes().as_slice()),
         (".fibx", legacy_index.as_slice()),
     ] {
-        for rejected in [1u32, 2, 7] {
+        for rejected in [1u32, 2, VERSION + 1] {
             let old = stamped(rejected);
             let mut out = 765;
             assert!(
@@ -78,7 +78,7 @@ fn older_envelope_versions_are_rejected() {
             );
             assert_eq!(out, 765);
         }
-        for admitted in [3u32, 4, 5, 6] {
+        for admitted in 3..=VERSION {
             let mut out = 765;
             assert!(
                 inspect_for(Some(index_name), &stamped(admitted), 69, &[0; 32], &mut out),

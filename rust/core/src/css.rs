@@ -5,6 +5,10 @@ use crate::member_check::Checked;
 use crate::zip_container::{InflateScratch, Reader, Status};
 use crate::zip_window::source::BookSource;
 
+#[path = "css_table.rs"]
+mod tables;
+pub use tables::{BORDER_BOTTOM, BORDER_LEFT, BORDER_RIGHT, BORDER_TOP, TableRole, TableScope, cascade_table, selector as table_selector};
+
 pub const MAX_RULES: usize = 512;
 pub const MAX_SHEET_BYTES: u32 = 64 * 1024;
 pub const HASH_SEED: u32 = 2166136261;
@@ -46,8 +50,11 @@ pub struct CssDecl {
     /// Packed `font-variant` small-caps (`SMALL_CAPS_MASK`) and `text-transform`
     /// (`TEXT_TRANSFORM_MASK`). Fills the trailing alignment byte of `CssDecl`.
     pub text_case: u8,
+    pub table_width: u16,
+    pub table_borders: u8,
+    pub table_box: u8,
 }
-const _: () = assert!(core::mem::size_of::<CssDecl>() == 18);
+const _: () = assert!(core::mem::size_of::<CssDecl>() == 22);
 impl Default for CssDecl {
     fn default() -> Self {
         Self {
@@ -64,11 +71,15 @@ impl Default for CssDecl {
             underline: -1,
             vert_align: -1,
             text_case: 0,
+            table_width: 0,
+            table_borders: 0,
+            table_box: 0,
         }
     }
 }
 impl CssDecl {
     pub fn apply_over(&mut self, over: &Self) {
+        self.apply_table_over(over);
         if over.size_pct != 0 {
             self.size_pct = over.size_pct;
             self.size_root_relative = over.size_root_relative;
@@ -102,8 +113,9 @@ pub struct CssRule {
     pub elem_hash: u32,
     pub class_hash: u32,
     pub decl: CssDecl,
+    pub table_scope: u8,
 }
-const _: () = assert!(core::mem::size_of::<CssRule>() == 28);
+const _: () = assert!(core::mem::size_of::<CssRule>() == 32);
 #[derive(Clone, Copy, Debug)]
 pub struct CssStylesheet<'a> {
     pub rules: &'a [CssRule],
@@ -264,6 +276,7 @@ fn apply_declaration(d: &mut CssDecl, prop: &[u8], value: &[u8]) {
     if v.is_empty() {
         return;
     }
+    tables::apply(d, prop, v);
     match prop {
         b"font-size" => {
             let keyword = match v {
@@ -364,6 +377,9 @@ fn apply_declaration(d: &mut CssDecl, prop: &[u8], value: &[u8]) {
             b"super" => d.vert_align = 1,
             b"sub" => d.vert_align = 2,
             b"baseline" => d.vert_align = 0,
+            b"top" => d.table_box = (d.table_box & !3) | 1,
+            b"middle" => d.table_box = (d.table_box & !3) | 2,
+            b"bottom" => d.table_box = (d.table_box & !3) | 3,
             _ => {}
         },
         _ => apply_text_case(d, prop, v),
@@ -545,17 +561,28 @@ impl<'a> CssStylesheetBuilder<'a> {
                 {
                     ts -= 1;
                 }
-                if te > ts {
-                    if let Some((elem_hash, class_hash)) = simple_selector(&selector[ts..te]) {
-                        if self.count < MAX_RULES {
-                            rules[self.count] = CssRule {
-                                elem_hash,
-                                class_hash,
-                                decl,
-                            };
-                            self.count += 1;
-                        }
+                if te <= ts || self.count == MAX_RULES {
+                    continue;
+                }
+                let terminal = &selector[ts..te];
+                let scoped = tables::selector(selector);
+                let parsed = scoped.or_else(|| {
+                    let name = terminal.split(|b| matches!(b, b'.' | b':' | b'[')).next()?;
+                    if !trim(&selector[..ts]).is_empty() && tables::is_table_box(name) {
+                        return None;
                     }
+                    simple_selector(terminal).map(|(elem, class)| (elem, class, 0))
+                });
+                if let Some((elem_hash, class_hash, table_scope)) = parsed {
+                    let mut decl = decl;
+                    let name = terminal.split(|b| matches!(b, b'.' | b':' | b'[')).next().unwrap_or(&[]);
+                    if elem_hash != 0 && table_scope == 0 && !tables::is_table_box(name) {
+                        decl.table_borders = 0;
+                        decl.table_width = 0;
+                        decl.table_box = 0;
+                    }
+                    rules[self.count] = CssRule { elem_hash, class_hash, decl, table_scope };
+                    self.count += 1;
                 }
             }
         }
@@ -620,6 +647,7 @@ pub fn cascade_for(
     let mut out = CssDecl::default();
     for pass in 0..3 {
         for r in sheet.rules {
+            if r.table_scope != 0 { continue; }
             let spec = if r.class_hash != 0 {
                 if r.elem_hash != 0 { 2 } else { 1 }
             } else {

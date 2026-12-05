@@ -401,6 +401,19 @@ pub fn render_text<P: PageView + ?Sized>(
     let mut missing = 0u32;
     for index in 0..page.run_count() {
         let run = page.run(index)?;
+        use crate::chapter_layout::types::{RULE_HORIZONTAL, RULE_VERTICAL};
+        if matches!(run.style_flags, RULE_HORIZONTAL | RULE_VERTICAL) && run.text.is_empty() {
+            let vertical = run.style_flags == RULE_VERTICAL;
+            let (x, y) = (i32::from(run.x), i32::from(run.baseline_y));
+            let start = if vertical { y } else { x };
+            let end = (start + i32::from(run.size_px))
+                .min(i32::from(target.width.max(target.height)));
+            for at in start.max(0)..end {
+                let (x, y) = if vertical { (x, at) } else { (at, y) };
+                target.ink(x, y, 255);
+            }
+            continue;
+        }
         let mut pen = i32::from(run.x);
         let mut i = 0;
         let mut prev = 0;

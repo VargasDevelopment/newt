@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use newt_core::{
-    chapter_layout::types::{Font, Page, Sink},
+    chapter_layout::types::{Font, Page, RULE_HORIZONTAL, RULE_VERTICAL, Sink},
     utf8,
 };
 use newt_core::preferences::PageLayout;
@@ -120,15 +120,21 @@ impl<'a> Plan<'a> {
         frame.fill(0);
         for (i, run) in self.runs().iter().enumerate() {
             let start = usize::from(run.offset);
+            let text = &self.text[start..start + usize::from(self.run_length(i as u16))];
+            let (size, flags) = if text.is_empty() && run.flags & RULE_FLAGS != 0 {
+                (u16::from_le_bytes([run.size, run.flags & 0x1f]), run.flags & RULE_FLAGS)
+            } else {
+                (u16::from(run.size), run.flags)
+            };
             draw_run(
                 atlas,
                 frame,
                 geometry,
-                &self.text[start..start + usize::from(self.run_length(i as u16))],
+                text,
                 run.x,
                 run.baseline,
-                u16::from(run.size),
-                run.flags,
+                size,
+                flags,
             );
         }
     }
@@ -297,12 +303,20 @@ impl Sink for SelectingSink<'_, '_> {
                         self.state.overflow = true;
                         return false;
                     }
+                    let (size, flags) = if text.is_empty() && matches!(run.flags, RULE_HORIZONTAL | RULE_VERTICAL) {
+                        // X3 rules are shorter than 8192 px. Use the text-style
+                        // bits for the high length byte in the retained plan.
+                        let [lo, hi] = run.size.min(0x1fff).to_le_bytes();
+                        (lo, run.flags | hi)
+                    } else {
+                        (effective_size(run.size) as u8, run.flags)
+                    };
                     plan.runs[i] = Run {
                         offset: plan.bytes,
                         x: run.x,
                         baseline: run.baseline,
-                        size: effective_size(run.size) as u8,
-                        flags: run.flags,
+                        size,
+                        flags,
                     };
                     let start = usize::from(plan.bytes);
                     plan.text[start..start + text.len()].copy_from_slice(text);
@@ -340,6 +354,9 @@ fn draw_run(
     px: u16,
     flags: u8,
 ) {
+    if text.is_empty() && paint_rule(frame, geometry, x, baseline, px, flags) {
+        return;
+    }
     let (mut at, mut cp, mut previous, mut x) = (0, 0, 0, i32::from(x));
     while at < text.len() {
         if !utf8::next(Some(text), &mut at, &mut cp) {
@@ -356,4 +373,25 @@ fn draw_run(
         previous = cp;
     }
 }
+const RULE_FLAGS: u8 = RULE_HORIZONTAL | RULE_VERTICAL;
+
+pub fn paint_rule(frame: &mut Frame, geometry: Geometry, x: i16, y: i16, length: u16, flags: u8) -> bool {
+    let (x, y) = (i32::from(x), i32::from(y));
+    let (start, fixed, along, across, vertical) = match flags {
+        RULE_HORIZONTAL => (x, y, geometry.width, geometry.content_bottom, false),
+        RULE_VERTICAL => (y, x, geometry.content_bottom, geometry.width, true),
+        _ => return false,
+    };
+    if (0..across).contains(&fixed) {
+        for at in start.max(0)..(start + i32::from(length)).min(along) {
+            let (x, y) = if vertical { (fixed, at) } else { (at, fixed) };
+            let bit = (y * geometry.width + x) as usize;
+            if let Some(byte) = frame.get_mut(bit / 8) {
+                *byte |= 0x80 >> (bit % 8);
+            }
+        }
+    }
+    true
+}
+
 pub mod probe;

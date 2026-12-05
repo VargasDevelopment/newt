@@ -176,9 +176,9 @@ struct Home {
 const _: () = assert!(
     size_of::<Home>()
         == if cfg!(target_pointer_width = "64") {
-            1824
+            2080
         } else {
-            1812
+            2068
         }
 );
 impl Home {
@@ -220,6 +220,7 @@ fn seal(home: &Home) -> u32 {
     for rule in home.rules.iter().take(home.state.count) {
         mix(rule.elem_hash);
         mix(rule.class_hash);
+        mix(u32::from(rule.table_scope));
         let d = rule.decl;
         mix(u32::from(d.size_pct));
         mix(u32::from(d.size_root_relative));
@@ -234,6 +235,9 @@ fn seal(home: &Home) -> u32 {
         mix(d.underline as u32);
         mix(d.vert_align as u32);
         mix(u32::from(d.text_case));
+        mix(u32::from(d.table_width));
+        mix(u32::from(d.table_box));
+        mix(u32::from(d.table_borders));
     }
     h
 }
@@ -712,7 +716,7 @@ impl Phase<'_> {
             images: shared.array::<layout::Image>(8)?,
             links: shared.array::<layout::Link>(16)?,
             page: shared.fixed::<7168>()?,
-            style_text: shared.fixed::<3072>()?,
+            style_text: shared.fixed::<{newt_core::chapter_layout::engine::TABLE_SCRATCH_BYTES}>()?,
             paragraph_links: shared.array::<layout::ParLink>(6)?,
         };
         let path_scratch = shared.bytes(1024, 1)?;
@@ -1001,6 +1005,7 @@ mod join_state_tests {
         let home = init_home(bytes);
         home.with_slot(|slot| {
             slot.rules[0] = CssRule {
+                table_scope: 0,
                 elem_hash: 1,
                 class_hash: 2,
                 decl: newt_core::css::CssDecl {

@@ -4,6 +4,9 @@ use super::{arabic, case, style, text::*, types::*};
 mod links;
 mod initialization;
 mod segments;
+mod table_events;
+mod tables;
+pub use table_events::BYTES as TABLE_SCRATCH_BYTES;
 use segments::{
     LineSegments, MAX_SEGMENTS, SEG_COMPRESS, SEG_GAP, SEG_SCRIPT, SEG_SMALL_CAP, SEG_SPACE,
     Segment,
@@ -21,6 +24,9 @@ pub struct StartAttrs<'x> {
     pub href: Option<&'x [u8]>,
     pub src: Option<&'x [u8]>,
     pub alt: Option<&'x [u8]>,
+    pub scope: Option<&'x [u8]>,
+    pub colspan: Option<&'x [u8]>,
+    pub rowspan: Option<&'x [u8]>,
 }
 /// Existing callers retain their backend; all layout policy lives in EngineState.
 pub struct Engine<'a> {
@@ -103,6 +109,9 @@ pub struct EngineState<'a> {
     /// Exact resolved pixel advance of unplaced inline margins carried across
     /// a continuing text-buffer cut (avoids re-aggregating fractional percents).
     carried_margin_px: i16,
+    table_bytes: usize,
+    linear_tables: u16,
+    probing_row: bool,
 }
 impl<'a> EngineState<'a> {
     fn size(&self, pct: u16) -> u16 {
@@ -310,6 +319,10 @@ impl<'a> EngineState<'a> {
             self.pending_margin = 0;
         }
         if text_full || span_flush {
+            if self.probing_row {
+                self.failed = true;
+                return 0;
+            }
             if span_flush || (text_full && self.state().flags & !STYLE_MASK != 0) {
                 self.par_case = true;
             }
@@ -418,14 +431,31 @@ impl<'a> EngineState<'a> {
         href: Option<&[u8]>,
         src: Option<&[u8]>,
     ) {
-        self.start_tag(backend, name, StartAttrs { class, inline, id, href, src, alt: None })
+        self.start_tag(backend, name, StartAttrs { class, inline, id, href, src, ..StartAttrs::default() })
     }
     pub fn start_tag(&mut self, backend: &mut dyn Backend, name: &[u8], attrs: StartAttrs<'_>) {
-        let StartAttrs { class, inline, id, href, src, alt } = attrs;
+        let n = local(name);
+        let capture = self.table_bytes != 0 || (n == b"table" && self.params.table_grids
+            && self.in_body && self.suppress == 0 && !self.state().hidden
+            && self.style_len == 0 && self.linear_tables == 0 && !self.failed && !self.stopped);
+        if capture {
+            if let Some(tag) = table_events::Tag::of(n) {
+                if (tag != table_events::Tag::TABLE || self.table_bytes == 0)
+                    && self.capture_table(table_events::Event::Start(tag, attrs))
+                {
+                    return;
+                }
+            }
+            self.finish_table(backend, false);
+        }
+        self.start_tag_linear(backend, n, attrs)
+    }
+
+    fn start_tag_linear(&mut self, backend: &mut dyn Backend, n: &[u8], attrs: StartAttrs<'_>) {
+        let StartAttrs { class, inline, id, href, src, alt, .. } = attrs;
         if self.failed || self.stopped {
             return;
         }
-        let n = local(name);
         if style::suppressed(n) {
             self.suppress += 1;
             if n == b"style" {
@@ -462,6 +492,9 @@ impl<'a> EngineState<'a> {
         if !self.in_body || self.suppress > 0 {
             return;
         }
+        if n == b"table" {
+            self.linear_tables = self.linear_tables.saturating_add(1);
+        }
         let mut d = style::defaults(n);
         if let Some(sheet) = self.params.stylesheet {
             d.apply_over(&css::cascade_for(&sheet, Some(n), class, None));
@@ -476,6 +509,9 @@ impl<'a> EngineState<'a> {
             d.apply_over(&css::parse_inline_style(Some(v)))
         }
         self.push(d);
+        if let Some(id) = id.filter(|_| self.overflow == 0 && self.params.table_grids) {
+            self.storage.elements[self.top].id = css::hash(id);
+        }
         if d.margin_left_pct >= 0 {
             self.pending_margin += u32::from(self.state().size) * d.margin_left_pct as u32 / 100;
             self.note()
@@ -516,10 +552,26 @@ impl<'a> EngineState<'a> {
         }
     }
     pub fn end(&mut self, backend: &mut dyn Backend, name: &[u8]) {
+        let n = local(name);
+        if self.table_bytes != 0 {
+            if n == b"table" {
+                self.finish_table(backend, true);
+                return;
+            }
+            if let Some(tag) = table_events::Tag::of(n) {
+                if self.capture_table(table_events::Event::End(tag)) {
+                    return;
+                }
+            }
+            self.finish_table(backend, false);
+        }
+        self.end_linear(backend, n)
+    }
+
+    fn end_linear(&mut self, backend: &mut dyn Backend, n: &[u8]) {
         if self.failed || self.stopped {
             return;
         }
-        let n = local(name);
         if style::suppressed(n) {
             if self.suppress > 0 {
                 self.suppress -= 1
@@ -545,6 +597,9 @@ impl<'a> EngineState<'a> {
         if !self.in_body || self.suppress > 0 {
             return;
         }
+        if n == b"table" {
+            self.linear_tables = self.linear_tables.saturating_sub(1);
+        }
         self.pop();
         if n == b"a" && self.current_link != 0 {
             self.current_link = 0;
@@ -558,6 +613,16 @@ impl<'a> EngineState<'a> {
         }
     }
     pub fn text(&mut self, backend: &mut dyn Backend, t: &[u8]) {
+        if self.table_bytes != 0 {
+            if t.is_empty() || self.capture_table(table_events::Event::Text(t)) {
+                return;
+            }
+            self.finish_table(backend, false);
+        }
+        self.text_linear(backend, t)
+    }
+
+    fn text_linear(&mut self, backend: &mut dyn Backend, t: &[u8]) {
         if self.in_style > 0 && self.style_ok && self.params.embedded_styles {
             for b in t {
                 if self.style_len + 1 < self.storage.style_text.len() {
@@ -611,6 +676,7 @@ impl<'a> EngineState<'a> {
         if self.failed {
             return false;
         }
+        self.finish_table(backend, false);
         self.flush(backend);
         if !self.failed && (self.run_count > 0 || self.image_count > 0) {
             self.emit_page(backend)
@@ -1651,6 +1717,7 @@ impl<'a> EngineState<'a> {
                     break;
                 }
                 self.emit_page(backend);
+                if self.failed { break; }
                 continue;
             }
             let mut take = avail.min(remain);
@@ -1664,6 +1731,7 @@ impl<'a> EngineState<'a> {
                     break;
                 }
                 self.emit_page(backend);
+                if self.failed { break; }
                 continue;
             }
             let end = idx + take;
@@ -2182,6 +2250,10 @@ impl<'a> EngineState<'a> {
         self.chars = at.wrapping_add(1);
     }
     fn emit_page(&mut self, backend: &mut dyn Backend) {
+        if self.probing_row {
+            self.failed = true;
+            return;
+        }
         let page = Page {
             bytes: &self.storage.page[..self.pool_len],
             runs: &self.storage.runs[..self.run_count],

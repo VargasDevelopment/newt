@@ -26,6 +26,7 @@ fn independent_every_field_and_stale_root_flag() {
             underline: 1,
             vert_align: 2,
             text_case: 0,
+            ..CssDecl::default()
         }
     );
     let mut over = got;
@@ -46,6 +47,7 @@ fn independent_every_field_and_stale_root_flag() {
             underline: 0,
             vert_align: 0,
             text_case: 0,
+            ..inline(b"display:block")
         }
     );
 }
@@ -190,8 +192,8 @@ fn sheet_status_precedence_and_no_partial_commit() {
 
 #[test]
 fn small_caps_and_text_transform_parse_and_cascade_independently() {
-    assert_eq!(core::mem::size_of::<CssDecl>(), 18);
-    assert_eq!(core::mem::size_of::<CssRule>(), 28);
+    assert_eq!(core::mem::size_of::<CssDecl>(), 22);
+    assert_eq!(core::mem::size_of::<CssRule>(), 32);
 
     // font-variant tokens and font-variant-caps single values.
     for decl in [
@@ -297,4 +299,32 @@ fn small_caps_and_text_transform_parse_and_cascade_independently() {
         (d_mc.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
         TEXT_TRANSFORM_CAPITALIZE
     );
+}
+
+#[test]
+fn table_selectors_keep_scope_and_cascade_each_border_side() {
+    let mut slots = [CssRule::default(); MAX_RULES];
+    let mut builder = CssStylesheetBuilder::default();
+    assert!(builder.begin(&mut slots));
+    builder.add_text(b"
+        td { border: 1px solid; border-left: none; text-align: right; width: 25%; }
+        th[scope='row'] { border-bottom: solid; text-align: initial; vertical-align: middle; }
+        #appendix table.lenses td { border: none; text-align: left; }
+    ");
+    let sheet = builder.finish();
+    let scope = TableScope { ancestor: hash(b"appendix"), table_classes: Some(b"wide lenses"), row_header: false };
+    let lenses = cascade_table(&sheet, b"td", None, scope);
+    assert_eq!(lenses.align, TextAlign::Left);
+    assert_eq!(lenses.table_border(), 0);
+    assert_eq!(lenses.table_width_px(480), 120);
+    let elsewhere = cascade_table(&sheet, b"td", None, TableScope { ancestor: hash(b"other"), ..scope });
+    assert_eq!(elsewhere.align, TextAlign::Right);
+    assert_eq!(elsewhere.table_border(), BORDER_TOP | BORDER_RIGHT | BORDER_BOTTOM);
+    let row = cascade_table(&sheet, b"th", None, TableScope { row_header: true, ..scope });
+    assert_eq!(row.align, TextAlign::Left);
+    assert_eq!(row.table_vertical(), 2);
+    assert!(inline(b"display:table-cell").accepts_table_role(TableRole::Cell));
+    assert!(!inline(b"display:block").accepts_table_role(TableRole::Cell));
+    assert_eq!(row.table_border(), BORDER_BOTTOM);
+    assert_eq!(cascade_for(&sheet, Some(b"th"), None, None), CssDecl::default());
 }

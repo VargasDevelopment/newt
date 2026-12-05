@@ -1,0 +1,136 @@
+use super::*;
+use newt_core::chapter_layout::engine::StartAttrs;
+
+fn start(e: &mut Engine<'_>, tag: &[u8]) {
+    e.start_tag(tag, StartAttrs::default());
+}
+
+fn cell(e: &mut Engine<'_>, tag: &[u8], attrs: StartAttrs<'_>, text: &[u8]) {
+    e.start_tag(tag, attrs);
+    e.text(text);
+    e.end(tag);
+}
+
+#[test]
+fn eight_columns_and_spanning_row_keep_their_source_order() {
+    let mut capture = Capture::default();
+    fixture(&mut capture, 2048, |e| {
+        e.params.table_grids = true;
+        start(e, b"body");
+        e.start_tag(
+            b"table",
+            StartAttrs {
+                inline: Some(b"border: 1px solid"),
+                ..StartAttrs::default()
+            },
+        );
+        start(e, b"tr");
+        for n in b"ABCDEFGH" {
+            cell(e, b"th", StartAttrs::default(), &[*n]);
+        }
+        e.end(b"tr");
+        start(e, b"tr");
+        cell(
+            e,
+            b"td",
+            StartAttrs {
+                colspan: Some(b"8"),
+                ..StartAttrs::default()
+            },
+            b"Totals",
+        );
+        e.end(b"tr");
+        e.end(b"table");
+        assert!(e.finish());
+        assert_eq!(e.chars, 14);
+    });
+    assert_eq!(capture.pages.len(), 1);
+    let runs = &capture.pages[0].2;
+    let headings: Vec<_> = runs.iter().filter(|r| r.0.len() == 1).collect();
+    assert_eq!(headings.len(), 8);
+    for pair in headings.windows(2) {
+        assert!(pair[0].1 < pair[1].1);
+        assert_eq!(pair[0].2, pair[1].2);
+    }
+    assert!(runs.iter().any(|r| r.0 == b"Totals" && r.2 > headings[0].2));
+    assert!(runs.iter().any(|r| r.4 == RULE_HORIZONTAL));
+    assert!(runs.iter().any(|r| r.4 == RULE_VERTICAL));
+}
+
+#[test]
+fn repeating_heading_does_not_advance_positions_or_duplicate_body_rows() {
+    let mut capture = Capture::default();
+    fixture(&mut capture, 2048, |e| {
+        e.params.table_grids = true;
+        start(e, b"body");
+        start(e, b"table");
+        start(e, b"thead");
+        start(e, b"tr");
+        cell(e, b"th", StartAttrs::default(), b"Name");
+        cell(e, b"th", StartAttrs::default(), b"Value");
+        e.end(b"tr");
+        e.end(b"thead");
+        for name in [b"A", b"B", b"C"] {
+            start(e, b"tr");
+            cell(
+                e,
+                b"th",
+                StartAttrs {
+                    scope: Some(b"row"),
+                    ..StartAttrs::default()
+                },
+                name,
+            );
+            cell(
+                e,
+                b"td",
+                StartAttrs {
+                    inline: Some(b"text-align:right"),
+                    ..StartAttrs::default()
+                },
+                b"9",
+            );
+            e.end(b"tr");
+        }
+        e.end(b"table");
+        assert!(e.finish());
+        assert_eq!(e.chars, 15);
+    });
+    assert_eq!(
+        capture.pages.iter().map(|p| p.1).collect::<Vec<_>>(),
+        [0, 11, 13]
+    );
+    for (p, name) in capture.pages.iter().zip([b"A", b"B", b"C"]) {
+        let text: Vec<_> = p.2.iter().map(|r| r.0.as_slice()).collect();
+        assert_eq!(text, [b"Name".as_slice(), b"Value", name, b"9"]);
+    }
+}
+
+#[test]
+fn fallback_replays_the_complete_table_when_a_row_is_tall_or_a_span_is_unsupported() {
+    for rowspan in [None, Some(b"2".as_slice())] {
+        let mut legacy = Capture::default();
+        let mut grid = Capture::default();
+        for (capture, tables) in [(&mut legacy, false), (&mut grid, true)] {
+            fixture(capture, 2048, |e| {
+                e.params.table_grids = tables;
+                e.params.height = 28;
+                e.params.width = 60;
+                start(e, b"body");
+                start(e, b"table");
+                start(e, b"tr");
+                cell(e, b"td", StartAttrs::default(), b"Before");
+                cell(e, b"td", StartAttrs::default(), b"42");
+                e.end(b"tr");
+                start(e, b"tr");
+                cell(e, b"td", StartAttrs { rowspan, ..StartAttrs::default() },
+                    b"One two three four five six seven eight nine ten eleven twelve thirteen fourteen");
+                cell(e, b"td", StartAttrs::default(), b"After");
+                e.end(b"tr");
+                e.end(b"table");
+                assert!(e.finish());
+            });
+        }
+        assert_eq!(grid.pages, legacy.pages);
+    }
+}

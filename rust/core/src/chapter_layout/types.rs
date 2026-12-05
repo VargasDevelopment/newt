@@ -7,6 +7,8 @@ pub const UNDERLINE: u8 = 4;
 pub const SUP: u8 = 8;
 pub const SUB: u8 = 16;
 /// Style bits forwarded to `Font` callbacks and emitted `Run.flags`.
+pub const RULE_HORIZONTAL: u8 = 32;
+pub const RULE_VERTICAL: u8 = 64;
 pub const STYLE_MASK: u8 = BOLD | ITALIC | UNDERLINE | SUP | SUB;
 /// Layout-internal case bits carried in `Element.flags` and `Span.flags`;
 /// always stripped via `STYLE_MASK` before `Font` calls and `Run` emission.
@@ -39,6 +41,7 @@ pub struct Params<'a> {
     /// placed, and give every non-decorative picture one chapter position.
     /// Off keeps FreeInk's silent skip for the parity traces.
     pub picture_notes: bool,
+    pub table_grids: bool,
     pub stylesheet: Option<CssStylesheet<'a>>,
 }
 impl Default for Params<'_> {
@@ -61,6 +64,7 @@ impl Default for Params<'_> {
             focus: false,
             inline_ascent: false,
             picture_notes: false,
+            table_grids: false,
             stylesheet: None,
         }
     }
@@ -191,16 +195,18 @@ pub struct Line {
 }
 #[derive(Clone, Copy)]
 pub struct Element {
+    pub id: u32,
     pub size: u16,
     pub flags: u8,
     pub align: TextAlign,
     pub indent: i16,
     pub hidden: bool,
 }
-const _: () = assert!(core::mem::size_of::<Element>() == 8);
+const _: () = assert!(core::mem::size_of::<Element>() == 12);
 impl Default for Element {
     fn default() -> Self {
         Self {
+            id: 0,
             size: 100,
             flags: 0,
             align: TextAlign::Left,

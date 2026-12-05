@@ -1577,6 +1577,7 @@ pub(crate) fn reader_parameters<'s>(page_layout: PageLayout, slot: Option<&'s Sl
         embedded_styles: false,
         inline_ascent: true,
         picture_notes: true,
+        table_grids: true,
         language: Some(language.tag()),
         stylesheet: slot.filter(|slot| slot.count != 0).map(Slot::sheet),
         ..Params::default()

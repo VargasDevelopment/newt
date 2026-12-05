@@ -54,6 +54,9 @@ impl<'a> EngineState<'a> {
             par_case: false,
             par_dir: DIR_NONE,
             carried_margin_px: 0,
+            table_bytes: 0,
+            linear_tables: 0,
+            probing_row: false,
         };
         e.storage.elements[0] = Element {
             align: e.params.align,

@@ -144,6 +144,9 @@ fn priority(d: &CssDecl) -> u8 {
         || d.underline >= 0
         || d.vert_align >= 0
         || d.text_case != 0
+        || d.table_width != 0
+        || d.table_box != 0
+        || d.table_borders != 0
     {
         1
     } else {
@@ -554,8 +557,10 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
         if !self.legacy && self.seen && !self.oversized && !self.matches(self.first, self.used) {
             self.rejected = true;
         }
-        let kept = self.seen && !self.rejected;
-        if self.rejected {
+        let table_scope = !self.legacy && self.seen && !self.oversized
+            && crate::css::table_selector(&self.scratch.text[self.first..self.used]).is_some();
+        let kept = self.seen && (!self.rejected || table_scope);
+        if self.rejected && !table_scope {
             self.projection = true;
             if !self.legacy {
                 self.slot.issues |= SELECTOR;
