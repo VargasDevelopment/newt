@@ -508,24 +508,26 @@ def home_cache_refuses_stale_or_corrupt_records(binary):
         if (eio_sleep / 'card/Newt/Cache/home.nhp').read_bytes() != preserved:
             return 'ab-eio-no-truncate: read failure mutated or truncated intact 1,024-byte home.nhp'
 
-        # Degraded lookup (failed chapter identity read -> "Section 1") must NEVER be cached.
-        degraded_dir = root / 'degraded-identity'
-        shutil.copytree(seed, degraded_dir)
-        (degraded_dir / 'retained.bin').unlink(missing_ok=True)
-        (degraded_dir / 'card/Newt/Cache/home.nhp').unlink()
-        bad_ntci = ','.join(str(p.stat().st_ino) for p in (degraded_dir / 'card/Newt/Cache/Meta').glob('*.ntci'))
-        preview_driver.write_conf(degraded_dir, {'card.bad.inode': bad_ntci})
-        degraded_frames, _ = rust_preview.run(binary, degraded_dir, (POWER,), boot_kind='power-on')
-        if degraded_frames[0] == ref_frame[-1]:
-            return 'fixture identity fault did not degrade Home'
-        if (degraded_dir / 'card/Newt/Cache/home.nhp').exists():
-            return 'degraded-identity: transient .ntci failure wrote home.nhp'
-        preview_driver.fresh(degraded_dir)
-        (degraded_dir / 'retained.bin').unlink(missing_ok=True)
-        preview_driver.write_conf(degraded_dir, {'card.bad.inode': ''})
-        recovered_frames, _ = rust_preview.run(binary, degraded_dir, (), boot_kind='power-on')
-        if recovered_frames[-1] != ref_frame[-1]:
-            return 'degraded-identity: transient .ntci failure was persisted into home.nhp'
+        # Degraded lookup (failed chapter identity or progress estimate read) must NEVER be cached.
+        for label, pattern in (('degraded-identity', '*.ntci'), ('degraded-estimate', '*.ntpe')):
+            degraded_dir = root / label
+            shutil.copytree(seed, degraded_dir)
+            (degraded_dir / 'retained.bin').unlink(missing_ok=True)
+            (degraded_dir / 'card/Newt/Cache/home.nhp').unlink()
+            bad_inodes = ','.join(str(p.stat().st_ino) for p in (degraded_dir / 'card/Newt/Cache/Meta').glob(pattern))
+            assert bad_inodes, f'fixture missing {pattern}'
+            preview_driver.write_conf(degraded_dir, {'card.bad.inode': bad_inodes})
+            degraded_frames, _ = rust_preview.run(binary, degraded_dir, (POWER,), boot_kind='power-on')
+            if degraded_frames[0] == ref_frame[-1]:
+                return f'{label}: fixture fault on {pattern} did not degrade Home'
+            if (degraded_dir / 'card/Newt/Cache/home.nhp').exists():
+                return f'{label}: transient {pattern} failure wrote home.nhp'
+            preview_driver.fresh(degraded_dir)
+            (degraded_dir / 'retained.bin').unlink(missing_ok=True)
+            preview_driver.write_conf(degraded_dir, {'card.bad.inode': ''})
+            recovered_frames, _ = rust_preview.run(binary, degraded_dir, (), boot_kind='power-on')
+            if recovered_frames[-1] != ref_frame[-1]:
+                return f'{label}: transient {pattern} failure was persisted into home.nhp'
 
         # Read on, sleep from the book (no cache write), then wake back to Home:
         # stale home.nhp from the earlier page misses and falls back to Meta/.
@@ -657,6 +659,13 @@ CASES = [
          '                }\n'
          '                Mode::Update(fd)',
          '                if read_exact(native, fd, &mut pair) { Mode::Update(fd) } else { pair.fill(0); Mode::Repair(fd) }'),
+        ('reader_image_boot.rs',
+         '                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {\n'
+         '                        degraded = true;\n'
+         '                        None',
+         '                    if !fresh {\n'
+         '                        degraded = true;\n'
+         '                        None'),
         ('reader_image_boot.rs',
          '    title[0] != 0 && !degraded',
          '    true')]),

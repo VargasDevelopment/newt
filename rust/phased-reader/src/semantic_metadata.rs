@@ -311,17 +311,17 @@ impl ReaderSemanticMetadata {
         t: &mut Title,
         p: &mut PositionProjection,
         policy: u32,
-    ) -> bool {
+    ) -> Result<(), RecordReadError> {
         let had_title = t[0] != 0;
         *p = PositionProjection::default();
-        if Self::projection_record(s, d, canonical, selected, t, p, had_title, policy).is_err() {
+        let res = Self::projection_record(s, d, canonical, selected, t, p, had_title, policy);
+        if res.is_err() {
             if !had_title {
                 t.fill(0);
             }
             *p = PositionProjection::default();
-            return false;
         }
-        true
+        res
     }
     fn projection_record(
         s: &mut impl CacheStorage,

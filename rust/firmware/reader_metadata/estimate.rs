@@ -28,8 +28,12 @@ fn load<S: CacheStorage>(store: &mut S, digest: &[u8; 32], policy: u32) -> Resul
 }
 pub fn load_for_home<S: CacheStorage>(store: &mut S, digest: &[u8; 32], spine: u32,
     character: u32, policy: u32,
-) -> Option<Estimate> {
-    load(store, digest, policy).ok().filter(|estimate| estimate.spine == spine && character <= estimate.chapter_chars)
+) -> Result<Estimate, RecordReadError> {
+    load(store, digest, policy).and_then(|estimate| {
+        (estimate.spine == spine && character <= estimate.chapter_chars)
+            .then_some(estimate)
+            .ok_or(MissingOrInvalid)
+    })
 }
 pub fn save<S: CacheStorage>(store: &mut S, digest: &[u8; 32], estimate: Estimate,
     stop: &dyn Fn() -> bool,

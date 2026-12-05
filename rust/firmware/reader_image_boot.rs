@@ -248,7 +248,8 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
     at: Locator, present: bool, title: &mut [u8; 256], home: &mut HomeData<'_>,
 ) -> bool {
     use crate::reader_metadata::identity::IdentityLoad;
-    use newt_core::book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION};
+    use newt_core::{book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION},
+        durable::RecordReadError};
     use newt_phased_reader::semantic_metadata::{PositionProjection, READ_ATTEMPTS, ReaderSemanticMetadata};
     let mut label = [0; newt_reader_navigation::TITLE_BYTES];
     let mut degraded = false;
@@ -268,11 +269,11 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
             let loaded = ReaderSemanticMetadata::load_display_position(
                 pages, digest, 0, at.spine, title, &mut position, policy);
             let fresh = pages.finish_metadata_read();
-            if !fresh {
+            if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {
                 degraded = true;
-                if !had_title { title.fill(0); }
+                if !had_title && !fresh { title.fill(0); }
                 false
-            } else { loaded }
+            } else { loaded.is_ok() }
         } else {
             degraded = true;
             false
@@ -286,7 +287,11 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
                 let estimate = if pages.begin_metadata_read(newt_native_storage::chapter_cache::CACHE_READ_ATTEMPTS) {
                     let loaded = crate::reader_metadata::estimate::load_for_home(
                         pages, digest, at.spine, at.character, policy);
-                    if pages.finish_metadata_read() { loaded } else { degraded = true; None }
+                    let fresh = pages.finish_metadata_read();
+                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {
+                        degraded = true;
+                        None
+                    } else { loaded.ok() }
                 } else {
                     degraded = true;
                     None
