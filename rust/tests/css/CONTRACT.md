@@ -129,7 +129,7 @@ A caption stays before or after its rows according to its source position.
 The first header row repeats when it and at least one body row fit together
 on a new page. Repetition does not consume a reading position. The fixed
 limits are eight logical columns, 64 rows, 8,192 journal bytes and 512
-journal bytes per cell. A grid that exceeds these limits, cannot fit, or
+journal bytes per cell, and 16 styled segments per cell line. A grid that exceeds these limits, cannot fit, or
 contains unsupported structure (such as rowspan, nested tables or links)
 uses source-order layout. Colspans fit within the same eight columns.
 

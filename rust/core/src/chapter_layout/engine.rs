@@ -1749,7 +1749,12 @@ impl<'a> EngineState<'a> {
                 if idx == end { break; }
                 let first = idx == 0 && continuation.is_none();
                 let line = continuation.unwrap_or(self.storage.lines[idx]);
-                match self.place_line(backend, line, size, lh, first, has_tall_span) {
+                let placed = if self.probing_row {
+                    self.place_cell_line(backend, line, size, lh, first, has_tall_span)
+                } else {
+                    self.place_line(backend, line, size, lh, first, has_tall_span)
+                };
+                match placed {
                     LinePlacement::Placed(rest) => {
                         continuation = rest;
                         if rest.is_none() { idx += 1; }
@@ -1811,11 +1816,42 @@ impl<'a> EngineState<'a> {
     fn place_line(
         &mut self,
         backend: &mut dyn Backend,
+        r: Line,
+        size: u16,
+        lh: i16,
+        first: bool,
+        has_tall_span: bool,
+    ) -> LinePlacement {
+        let mut segs = [Segment::default(); MAX_SEGMENTS];
+        self.place_line_with(backend, r, size, lh, first, has_tall_span, &mut segs)
+    }
+
+    #[inline(never)]
+    fn place_cell_line(
+        &mut self,
+        backend: &mut dyn Backend,
+        r: Line,
+        size: u16,
+        lh: i16,
+        first: bool,
+        has_tall_span: bool,
+    ) -> LinePlacement {
+        // Table layout is already on the parser's call stack. A compact
+        // segment bank keeps that extra nesting inside the reader's margin.
+        let mut segs = [Segment::default(); 16];
+        self.place_line_with(backend, r, size, lh, first, has_tall_span, &mut segs)
+    }
+
+    #[inline(never)]
+    fn place_line_with(
+        &mut self,
+        backend: &mut dyn Backend,
         mut r: Line,
         size: u16,
         lh: i16,
         first: bool,
         has_tall_span: bool,
+        segs: &mut [Segment],
     ) -> LinePlacement {
         if r.end == r.start {
             if has_tall_span && self.overflows_page_bottom(lh) {
@@ -1844,9 +1880,11 @@ impl<'a> EngineState<'a> {
         let justify =
             self.paragraph.align == TextAlign::Justify && r.flags & 1 == 0 && gaps > 0 && left > 0;
         let baseline = self.y.wrapping_add(backend.ascent(size));
-        let mut segs = [Segment::default(); MAX_SEGMENTS];
         let LineSegments { count: n, next_start, trailing } =
-            self.segment_line(backend, r, justify, justify_hangul, &mut segs);
+            self.segment_line(backend, r, justify, justify_hangul, segs);
+        if self.probing_row && next_start.is_some() {
+            return LinePlacement::TooLarge;
+        }
         if n == 0 {
             if has_tall_span && self.overflows_page_bottom(lh) {
                 return LinePlacement::NextPage;

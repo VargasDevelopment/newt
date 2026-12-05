@@ -74,7 +74,7 @@ impl EngineState<'_> {
         line: Line,
         justify: bool,
         justify_hangul: bool,
-        segments: &mut [Segment; MAX_SEGMENTS],
+        segments: &mut [Segment],
     ) -> LineSegments {
         if self.par_case {
             return self.segment_line_case(backend, line, justify, justify_hangul, segments);
@@ -180,7 +180,7 @@ impl EngineState<'_> {
         line: Line,
         justify: bool,
         justify_hangul: bool,
-        segments: &mut [Segment; MAX_SEGMENTS],
+        segments: &mut [Segment],
     ) -> LineSegments {
         let mut used = 0;
         let first_span = self.span_index(line.start);
@@ -479,7 +479,7 @@ impl EngineState<'_> {
     }
 }
 
-fn close_segment(segments: &mut [Segment; MAX_SEGMENTS], used: &mut usize, mut segment: Segment, end: usize) {
+fn close_segment(segments: &mut [Segment], used: &mut usize, mut segment: Segment, end: usize) {
     if end > segment.start {
         debug_assert!(*used < segments.len());
         segment.end = end;
