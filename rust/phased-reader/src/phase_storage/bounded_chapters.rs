@@ -5,8 +5,8 @@ use super::{Parts, ParseResources};
 use crate::{bounded::{self, Chapters, LaidOut, LAYOUT_BYTES, PARSE_BYTES},
     reader::{reader_parameters, validate_exact_anchor_stream}, BookLanguage, xml_input::{self, EntityFilter},
     xml_session::{self, ParserBackend, XmlStream}, zip_container::{Reader, Status}, bounded::source::Source};
-use newt_core::{chapter_layout::{images::{self, BookImages, Catalog, Collector, Probed},
-    types::{self, LineBreak, Sink}}, css::{CssRule, CssStylesheetBuilder, MAX_RULES},
+use newt_core::{chapter_layout::{engine::TABLE_SCRATCH_BYTES, images::{self, BookImages, Catalog, Collector, Probed},
+    types::{self, LineBreak, Sink}}, css::CssStylesheetBuilder,
     preferences::{ReadingFont, ViewSettings}};
 use newt_core::{canonical::CatalogView, member_check::Checked, zip_window::source::BookSource};
 use newt_reader_navigation::{BookView, metadata::Metadata};
@@ -165,8 +165,7 @@ fn prescan<B: ParserBackend + ?Sized>(epub: &[u8], entry: &Checked,
     } else { 0 }
 }
 
-struct Layout<'a> { storage: types::Storage<'a>, chapter_css: CssStylesheetBuilder<'a> }
-fn storage<'a>(parts: &mut Parts<'a>) -> Result<Layout<'a>, Status> {
+fn storage<'a>(parts: &mut Parts<'a>) -> Result<types::Storage<'a>, Status> {
     // These are inline members of the SDK LayoutEngine. Rust lends the actual
     // typed arrays from the same bank before init's remaining allocations.
     let elements = parts.array::<types::Element>(16)?;
@@ -179,17 +178,12 @@ fn storage<'a>(parts: &mut Parts<'a>) -> Result<Layout<'a>, Status> {
     let images = parts.array::<types::Image>(8)?;
     let links = parts.array::<types::Link>(16)?;
     let lines = parts.array::<types::Line>(176)?;
-    let style_text = parts.bytes(3072, 1).unwrap_or(&mut []);
-    let mut chapter_css = CssStylesheetBuilder::default();
-    // SDK init attempts its optional stylesheet even when embeddedStyles=false.
-    // A denied table leaves the cursor unchanged and does not deny the page.
-    if !style_text.is_empty() {
-        if let Ok(rules) = parts.array::<CssRule>(MAX_RULES) { chapter_css.begin(rules); }
-    }
-    // The SDK's page arena is max_align_t-aligned on both supported targets.
+    // The sample has no embedded stylesheet. Its optional table journal
+    // can use what's left after the mandatory page arena and image prescan.
     let page = parts.bytes(7168, 16)?;
-    Ok(Layout { storage: types::Storage { text, breaks, levels, spans, lines,
-        elements, runs, images, links, page, style_text, paragraph_links }, chapter_css })
+    let style_text = parts.bytes(TABLE_SCRATCH_BYTES, 1).unwrap_or(&mut []);
+    Ok(types::Storage { text, breaks, levels, spans, lines,
+        elements, runs, images, links, page, style_text, paragraph_links })
 }
 fn run<B: ParserBackend + ?Sized>(epub: &[u8], entry: &Checked,
     directory: &[u8], catalog: &dyn Catalog, params: types::Params<'_>,
@@ -197,7 +191,8 @@ fn run<B: ParserBackend + ?Sized>(epub: &[u8], entry: &Checked,
     backend: &mut B, breaker: &mut dyn LineBreak, font: ReadingFont, sink: &mut dyn Sink,
 ) -> Result<LaidOut, Status> {
     let mut parts = Parts(bank);
-    let Layout { storage, chapter_css } = storage(&mut parts)?;
+    let storage = storage(&mut parts)?;
+    let chapter_css = CssStylesheetBuilder::default();
     let io = parse(parse_bank)?;
     let mut source = Source(epub);
     let mut book_source = Source(epub);
