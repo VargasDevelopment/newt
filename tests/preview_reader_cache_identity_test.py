@@ -57,8 +57,8 @@ FINISH = re.compile(r'^PC finish: at=\d+ status=(\d+) interrupted=(\d+)$')
 ROWS = {'Reader action: ': ('turn', ACTION), 'PC start: ': ('build', START), 'PC finish: ': ('sealed', FINISH)}
 CHARACTER = re.compile(r'\bactual_character=(\d+)')
 
-# Revision 5 filenames pinned from a v0.8.0 build of this world. Seed
-# them with current-format bytes so the old envelope alone cannot cause a miss.
+# Revision 5 filenames pinned from a v0.8.0 build of this world. The rename
+# exercises the retired namespace. The v0.8.1 card below has legacy envelopes.
 V080_NAMES = (
     '234dd21bc87c6a76db0ce88283284c41562343e90b7fa87271dc24ec65280f5d',
     '8f245c8b851af27665821c9e411dc4c8f350448cf3fc0f827913b83c8b7d3ead',
