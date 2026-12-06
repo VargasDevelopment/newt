@@ -68,6 +68,30 @@ describe('readFlash over macOS Chrome', () => {
     expect(await readFlash(stub, 0x7f00, 0xc00)).toEqual(flash.slice(0x7f00, 0x8b00));
   });
 
+  it('requests 384 bytes in flight and acknowledges complete and partial blocks', async () => {
+    const stub = new StubBehindMacTty(flash);
+    const command = vi.spyOn(stub, 'checkCommand');
+    const acks: number[] = [];
+    const send = stub.transport.write;
+    vi.spyOn(stub.transport, 'write').mockImplementation((ack) => {
+      acks.push(new DataView(ack.buffer).getUint32(0, true));
+      return send(ack);
+    });
+    const length = 384 * 2 + 7;
+    expect(await readFlash(stub, 0x8000, length)).toEqual(flash.slice(0x8000, 0x8000 + length));
+    const words = new DataView(command.mock.calls[0]![2]!.buffer);
+    expect([words.getUint32(8, true), words.getUint32(12, true)]).toEqual([384, 384]);
+    expect(acks).toEqual([384, 768, length]);
+  });
+
+  it('rejects a short data packet before acknowledging it', async () => {
+    const stub = new StubBehindMacTty(flash);
+    vi.spyOn(stub.transport, 'read').mockResolvedValueOnce(new Uint8Array(383));
+    const write = vi.spyOn(stub.transport, 'write');
+    await expect(readFlash(stub, 0x8000, 384)).rejects.toThrow('got 383 bytes, expected 384');
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("loses esptool-js's 4 KiB packets of erased flash (the model's control)", async () => {
     const stub = new StubBehindMacTty(flash);
     const args = new DataView(new ArrayBuffer(16));
