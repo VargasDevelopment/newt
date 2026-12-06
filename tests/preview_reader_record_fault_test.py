@@ -220,8 +220,9 @@ def main():
         return
 
     controls = (
-        ('reader_image_metadata.rs', 'Err(MissingOrInvalid) => ReaderSemanticMetadata::save',
-         'Err(MissingOrInvalid | Unreadable) => ReaderSemanticMetadata::save',
+        # Allow the title publisher to treat a failed read as permission to replace the record.
+        ('reader_image_metadata.rs', 'let published = match inspected {',
+         'let published = match inspected.or(Ok(false)) {',
          lambda broken: title_record(broken, baseline=binary)),
         ('reader_metadata/estimate.rs', 'Err(Unreadable) => return false,\n        Ok(_) | Err(MissingOrInvalid)',
          'Ok(_) | Err(MissingOrInvalid | Unreadable)',
@@ -231,14 +232,7 @@ def main():
          lambda broken: neighbouring_record(broken, '*.source-hints', baseline=binary)),
     )
     for file, original, changed, case in controls:
-        edits = [(file, original, changed)]
-        if file == 'reader_image_metadata.rs':
-            edits.append((file, '''                Err(Unreadable) => {
-                    pages.0.access().release_for_admission();
-                    return Some(false);
-                }
-''', ''))
-        result = case(rust_preview.control(edits, optimize=False))
+        result = case(rust_preview.control([(file, original, changed)], optimize=False))
         assert result and 'was replaced' in result, (file, result)
         print(f'PASS control {file}: {result}')
 
