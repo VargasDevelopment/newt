@@ -40,6 +40,14 @@ python3 -B tools/reading-ready.py hardware-validated --variant regional-dev-usb 
   --latency-baseline .build/private/approved-baseline.json
 ```
 
+When the installed image was built in another worktree, pass
+`--native-build-root /path/to/clean/build-worktree` to both commands and to
+`owner-accepted` when applicable. The default is the runner checkout. Keep
+the native worktree at the exact build commit with its original configuration,
+toolchain, outputs and receipts, and use the pinned Python recorded by the
+resource receipt. Use the same runner checkout for both measurements. Its host
+gate, procedure fingerprint, latency evaluator, policy and renderer apply to both.
+
 The fixed journey holds **one** existing `SerialClient` connection. Its existing
 two HELLO handshakes verify the selected build and a stable boot; each press
 requires ACCEPTED, CONSUMED and a terminal result. No discover/reset/retry or
