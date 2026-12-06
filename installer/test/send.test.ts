@@ -55,8 +55,11 @@ async function mountPage(requestPort: () => Promise<unknown>, direct: boolean) {
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
   vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#orientation=portrait&text-size=24${direct ? '&send=1' : ''}`));
-  vi.stubGlobal('fetch', async (url: string) => new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
+  vi.stubGlobal('fetch', async (url: string) => direct
+    ? new Response(null, { status: 404 })
+    : new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
   await import('../src/main.ts');
+  await nextTurn();
 }
 
 function labelled(tag: string, label: string) {
