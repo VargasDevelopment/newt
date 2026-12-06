@@ -16,7 +16,7 @@ newt-c3-board = { path = "../board" }
 
 [features]
 default = ["native-input-task", "rust-app", "dev-usb"]
-native-input-task = []
+native-input-task = ["native-atomics"]
 rust-app = ["newt-c3-board/rust-app"]
 dev-usb = []
 native-atomics = ["newt-input-policy/native-atomics"]

@@ -2,13 +2,10 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-mod counter;
 mod facing;
 pub use facing::facing;
 use core::{cell::Cell, marker::PhantomData, sync::atomic::Ordering::SeqCst};
-use counter::Counter;
-#[cfg(any(target_arch = "riscv32", feature = "native-atomics"))]
-pub use counter::NativeAtomicU32;
+use backend::Counter;
 
 pub mod native;
 const OPENING: u32 = 0x8000_0000;
@@ -109,46 +106,63 @@ pub struct Shared {
     state: Counter,
     dropped: Counter,
 }
-#[cfg(not(any(target_arch = "riscv32", feature = "native-atomics")))]
-impl Default for Shared {
-    fn default() -> Self {
-        Self::new()
+#[cfg(all(target_has_atomic = "32", not(feature = "native-atomics")))]
+mod backend {
+    use super::Shared;
+    pub(crate) use core::sync::atomic::AtomicU32 as Counter;
+
+    impl Default for Shared {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+    impl Shared {
+        pub const fn new() -> Self {
+            Self {
+                state: Counter::new(0),
+                dropped: Counter::new(0),
+            }
+        }
+    }
+}
+#[cfg(any(not(target_has_atomic = "32"), feature = "native-atomics"))]
+mod counter;
+#[cfg(any(not(target_has_atomic = "32"), feature = "native-atomics"))]
+pub use counter::NativeAtomicU32;
+#[cfg(any(not(target_has_atomic = "32"), feature = "native-atomics"))]
+mod backend {
+    use super::{NativeAtomicU32, Shared};
+    pub(crate) use super::counter::Counter;
+
+    impl Shared {
+        /// # Safety
+        /// For distinct non-null pointers: two native-owned, initialized, zero-valued
+        /// np_atomic_u32 objects
+        /// have fixed addresses and outlive this capability and every loan. A lexical
+        /// owner may return only before task start and after all loans end; once
+        /// a task starts, its owner scope never returns until whole-program abort/reset.
+        /// This is their sole acquisition:
+        /// no other Shared/counter owner, reset, destruction, or plain-memory alias
+        /// may exist while this capability or its loans exist, including forgotten
+        /// ownership. Foreign atomic calls must satisfy counter.rs's ABI contract.
+        /// Null/equal addresses are rejected; other validity cannot be checked here.
+        /// This does not establish cross-task Send/Sync or a task stop handshake.
+        pub unsafe fn from_native(
+            state: *mut NativeAtomicU32,
+            dropped: *mut NativeAtomicU32,
+        ) -> Option<Self> {
+            if state == dropped {
+                return None;
+            }
+            // SAFETY: the caller establishes both native objects' complete contract.
+            Some(Self {
+                state: unsafe { Counter::from_raw(state)? },
+                dropped: unsafe { Counter::from_raw(dropped)? },
+            })
+        }
     }
 }
 impl Shared {
-    #[cfg(not(any(target_arch = "riscv32", feature = "native-atomics")))]
-    pub const fn new() -> Self {
-        Self {
-            state: Counter::new(0),
-            dropped: Counter::new(0),
-        }
-    }
-    /// # Safety
-    /// For distinct non-null pointers: two native-owned, initialized, zero-valued
-    /// np_atomic_u32 objects
-    /// have fixed addresses and outlive this capability and every loan. A lexical
-    /// owner may return only before task start and after all loans end; once
-    /// a task starts, its owner scope never returns until whole-program abort/reset.
-    /// This is their sole acquisition:
-    /// no other Shared/counter owner, reset, destruction, or plain-memory alias
-    /// may exist while this capability or its loans exist, including forgotten
-    /// ownership. Foreign atomic calls must satisfy counter.rs's ABI contract.
-    /// Null/equal addresses are rejected; other validity cannot be checked here.
-    /// This does not establish cross-task Send/Sync or a task stop handshake.
-    #[cfg(any(target_arch = "riscv32", feature = "native-atomics"))]
-    pub unsafe fn from_native(
-        state: *mut NativeAtomicU32,
-        dropped: *mut NativeAtomicU32,
-    ) -> Option<Self> {
-        if state == dropped {
-            return None;
-        }
-        // SAFETY: the caller establishes both native objects' complete contract.
-        Some(Self {
-            state: unsafe { Counter::from_raw(state)? },
-            dropped: unsafe { Counter::from_raw(dropped)? },
-        })
-    }
     /// Single producer and single UI endpoint for the duration of the borrow.
     pub fn split(&mut self) -> (Producer<'_>, UiControl<'_>) {
         let shared: &Self = self;

@@ -70,9 +70,37 @@ def start_failure_graph(run, workspace, support):
     target = run.output / 'start-failure-target'
     run.cargo(workspace, target, 'build', '--release', '--lib', '-p', 'newt-native-input-owner',
               '-p', 'newt-device-ui', '-p', 'newt-tiny-app', '-p', 'newt-stage-home',
-              '--features', 'newt-native-input-owner/native-atomics,newt-device-ui/dev-usb',
+              '--features', 'newt-device-ui/dev-usb',
               '--target', 'x86_64-unknown-linux-gnu')
-    return clock.rlibs(target / 'x86_64-unknown-linux-gnu/release/deps', support.require)
+    return target, clock.rlibs(target / 'x86_64-unknown-linux-gnu/release/deps', support.require)
+
+
+def check_native_atomic_guard(run, workspace, support, target, libraries):
+    """Prove task_owner compiles with native-atomics and hits only its guard without it."""
+    deps = target / 'x86_64-unknown-linux-gnu/release/deps'
+    direct = [
+        run.tools['rustc'], '--edition=2024', '--crate-type=lib', '--emit=metadata',
+        '--crate-name=newt_native_input_owner', '--target=x86_64-unknown-linux-gnu',
+        '-Cpanic=abort', '-Dwarnings',
+        '--cfg', 'feature="native-input-task"',
+        '--cfg', 'feature="rust-app"', '--cfg', 'feature="dev-usb"',
+        '-L', 'dependency=' + str(deps),
+        '--extern', 'newt_c3_board=' + str(libraries['newt_c3_board']),
+        '--extern', 'newt_input_policy=' + str(libraries['newt_input_policy']),
+        workspace / 'salamander/input/task_owner.rs',
+    ]
+    run.run([*direct, '--cfg', 'feature="native-atomics"',
+             '-o', target / 'with-native-atomics.rmeta'], workspace)
+    number = len(run.commands)
+    try:
+        run.run([*direct, '-o', target / 'missing-native-atomics.rmeta'], workspace)
+    except RuntimeError:
+        stderr = (run.output / f'{number:03d}.stderr').read_text()
+        support.require('native input owner requires the native atomic backend' in stderr
+                        and 'aborting due to 1 previous error' in stderr,
+                        'direct task_owner build without native-atomics must hit only the compile guard')
+    else:
+        raise RuntimeError('direct task_owner build without native-atomics unexpectedly compiled')
 
 
 def start_failure(run, workspace, graph, label, *, control=False):
@@ -95,7 +123,8 @@ def prove(run, workspace, support):
     fake, objects = startup_natives(run, workspace, support)
     run.run([startup(run, workspace, graph, [fake, *objects], 'startup')], workspace)
     controls = gate_tier.negative_controls(__file__)
-    failures = start_failure_graph(run, workspace, support)
+    failure_target, failures = start_failure_graph(run, workspace, support)
+    check_native_atomic_guard(run, workspace, support, failure_target, failures)
     failure_program = start_failure(run, workspace, failures, 'start-failure')
     for case in ('panel', 'no-panel'):
         run.run([failure_program, case], workspace)
