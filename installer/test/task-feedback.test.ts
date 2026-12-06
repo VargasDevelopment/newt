@@ -60,7 +60,7 @@ it('reduced motion shows a single delayed line without cycling', () => {
   const feedback = new TaskFeedback();
   const node = feedback.update('Checking.') as unknown as Element;
   vi.advanceTimersByTime(12000);
-  expect(node.querySelector('.task-aside')?.textContent).not.toBe('');
+  expect(node.querySelector('.task-aside')?.textContent).toMatch(/\S/);
   expect(vi.getTimerCount()).toBe(0);
 });
 
