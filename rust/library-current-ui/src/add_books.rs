@@ -26,8 +26,8 @@ pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) 
             c.paragraph(50, 449, Some(b"Check the SD card and try again."), 21, 428, 640);
         }
         AddBooksPage::Charge => {
-            c.paragraph(50, 148, Some(b"Charge your X3 to at least 15% and try again."), 24, 428, 325);
-            c.paragraph(50, 315, Some(b"If the battery level is blank, restart your X3 and try again."), 21, 428, 490);
+            c.paragraph(50, 148, Some(b"Charge your Newt to at least 15% and try again."), 24, 428, 325);
+            c.paragraph(50, 315, Some(b"If the battery level is blank, restart your Newt and try again."), 21, 428, 490);
         }
     }
 }
