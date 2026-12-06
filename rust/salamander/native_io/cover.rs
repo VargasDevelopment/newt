@@ -84,7 +84,8 @@ pub fn largest() -> usize {
 }
 /// # Safety
 /// Call only in initialized UI-task SDK context; own a nonnull result until
-/// exactly one release. The pinned allocator returns max_align_t alignment.
+/// exactly one release. The native allocator returns 16-byte alignment, including on C ABIs
+/// with a smaller max_align_t.
 pub unsafe fn allocate(bytes: usize) -> *mut u8 {
     // SAFETY: caller supplies the SDK lifetime; null transfers no ownership.
     unsafe { newt_cover_heap_allocate(bytes) }
