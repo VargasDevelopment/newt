@@ -124,13 +124,12 @@ The read takes only the image's own bytes, following its segment headers,
 plus one small read per segment header. That can be several MB, so the
 screen says "This can take a minute."
 
-Every read goes in 256-byte packets with one in flight (`readFlash`,
-`src/esp.ts`), not esptool-js's 4 KiB. On macOS, Chrome opens the port with
-PARMRK, so the kernel queues each 0xFF byte twice and silently drops whatever
-overflows its 1024-byte input queue. A 4 KiB packet of erased flash (the
-partition table, otadata) then loses its end, and the stub waits forever for
-an ack. Each packet's length and the stub's closing MD5 are checked. Small
-packets are slower, but reliable.
+Flash reads use blocks of up to 384 bytes with one in flight (`readFlash`,
+`src/esp.ts`). On macOS, Chrome opens the port with PARMRK, so the kernel
+queues each 0xFF byte twice and drops bytes that overflow its 1024-byte input
+queue. With SLIP framing, a 384-byte block takes at most 770 bytes in that
+queue. The stream reader wakes the packet decoder as bytes arrive. Each
+packet's length and the stub's closing MD5 are checked.
 
 The page restarts the X3 with esptool's hard reset (RTS pulsed while DTR is
 released), after a failed connect too. esptool-js 0.7.1's

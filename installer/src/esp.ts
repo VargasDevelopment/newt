@@ -1,7 +1,7 @@
 // The Device the session drives, on esptool-js over Web Serial. Opening the
 // port resets the X3 into its ROM download mode; nothing here writes until the
 // session asks, and the session's guard decides every address.
-import { ESPLoader, ESPRESSIF_VID, Transport, USB_JTAG_SERIAL_PID } from 'esptool-js';
+import { ESPError, ESPLoader, ESPRESSIF_VID, Transport, USB_JTAG_SERIAL_PID } from 'esptool-js';
 import { md5Hex, toHex } from './digest.ts';
 import { type Device, PortNotOpened, X3_CHIP } from './session.ts';
 
@@ -17,23 +17,36 @@ const SIZES: Record<string, number> = { '4MB': 4 << 20, '8MB': 8 << 20, '16MB': 
 // IO9 high (DTR released), then released, so the X3 starts its firmware.
 const HARD_RESET = 'D0|R1|W200|R0|W200';
 
-// On macOS, Chrome reads the port with PARMRK set, so the kernel queues each
-// 0xFF byte twice, and its 1024-byte input queue silently drops the rest of a
-// burst. esptool-js streams 4 KiB packets; erased flash (the partition table,
-// otadata) is mostly 0xFF, so bytes vanish and the stub then waits forever for
-// an ack. The stub sends no more than one unacked block, so a 256-byte block
-// fills at most half that queue, even when every byte is 0xFF.
-export const READ_BLOCK = 256;
-// Transport.read restarts this on every byte, so it bounds silence, not a whole
-// packet: a stream that keeps trickling bytes can run longer. esptool-js waits 100 s.
-const READ_TIMEOUT_MS = 3000;
+// The stub sends one unacknowledged block. macOS PARMRK doubles 0xFF
+// and SLIP doubles 0xC0 and 0xDB, so a framed block costs at most
+// 384 * 2 + 2 = 770 bytes of the 1024-byte macOS input queue.
+export const READ_BLOCK = 384;
+const READ_TIMEOUT_MS = 3000; // Bounds silence between chunks.
+const SLIP_END = 0xc0;
+const SLIP_ESC = 0xdb;
+const RECOVERABLE_SERIAL_ERRORS = new Set(['BufferOverrunError', 'FramingError', 'BreakError', 'ParityError']);
 
 export class X3Transport extends Transport {
+  // The loader uses these overrides for all input. Signals, tracing and baud
+  // changes still use Transport (whose reopen calls dispatch to our methods).
+  #chunks: Uint8Array[] = [];
+  #head = 0;
+  #queued = 0;
+  #reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  #pump: Promise<void> | undefined;
+  #writeDone: Promise<void> | undefined;
+  #closing: Promise<void> | undefined;
+  #inputError: ESPError | undefined;
+  #deviceLost: (() => void) | null = null;
+  #inputWaiters = new Set<() => void>();
+
   // esptool-js opens the port inside its connect; this marks that failure
   // apart from an X3 that then doesn't answer.
   override async connect(...args: Parameters<Transport['connect']>): Promise<void> {
     try {
       await super.connect(...args);
+      this.#inputError = undefined;
+      this.flushInput();
     } catch (error) {
       throw new PortNotOpened(error);
     }
@@ -42,16 +55,215 @@ export class X3Transport extends Transport {
   // esptool-js 0.7.1 only releases the writer after a successful write.
   // A rejected write must also unlock the stream so disconnect can finish.
   override async write(data: Uint8Array): Promise<void> {
+    if (this.#closing) throw new ESPError('Serial port disconnected.');
     const stream = this.device.writable;
     if (!stream) throw new Error('The serial port cannot write');
     const packet = this.slipWriter(data);
     if (this.tracing) this.trace(`Write ${packet.length} bytes: ${this.hexConvert(packet)}`);
     const writer = stream.getWriter();
-    try {
-      await writer.write(packet);
-    } finally {
+    const write = writer.write(packet).finally(() => {
       writer.releaseLock();
+      this.#writeDone = undefined;
+    });
+    this.#writeDone = write.catch(() => {});
+    await write;
+  }
+
+  override setDeviceLostCallback(callback: (() => void) | null): void {
+    this.#deviceLost = callback;
+  }
+
+  override readLoop(): Promise<void> {
+    return this.#startPump((chunk) => {
+      this.#chunks.push(chunk);
+      this.#queued += chunk.length;
+      this.#wakeInput();
+    });
+  }
+
+  override rawRead(onData: (data: Uint8Array) => void, isClosed: () => boolean): Promise<void> {
+    return this.#startPump(onData, isClosed);
+  }
+
+  #startPump(onData: (chunk: Uint8Array) => void, isClosed = () => false): Promise<void> {
+    if (this.#pump) return this.#pump;
+    if (this.#closing) return this.#closing;
+    this.#inputError = undefined;
+    this.#pump = this.#receive(onData, isClosed).finally(() => {
+      this.#pump = undefined;
+    });
+    return this.#pump;
+  }
+
+  async #receive(onData: (chunk: Uint8Array) => void, isClosed: () => boolean): Promise<void> {
+    let failure: unknown;
+    let stream = this.device.readable;
+    try {
+      while (stream && !this.#inputError && !isClosed()) {
+        const reader = stream.getReader();
+        this.#reader = reader;
+        try {
+          while (!this.#inputError && !isClosed()) {
+            const { value, done } = await reader.read();
+            if (done) return;
+            if (value?.length && !this.#inputError) {
+              if (this.tracing) this.trace(`Read ${value.length} bytes: ${this.hexConvert(value)}`);
+              onData(value);
+            }
+          }
+        } catch (error) {
+          const replacement = this.device.readable;
+          if (!(error instanceof Error) || !RECOVERABLE_SERIAL_ERRORS.has(error.name) || replacement === stream) throw error;
+          if (this.tracing) this.trace(`Recoverable serial port error: ${error.message}`);
+          stream = replacement;
+        } finally {
+          reader.releaseLock();
+          this.#reader = undefined;
+        }
+      }
+    } catch (error) {
+      failure = error;
+    } finally {
+      this.#inputError ??= new ESPError(failure === undefined ? 'Serial input closed.' : `Serial input failed: ${String(failure)}`);
+      this.#wakeInput();
     }
+    if (failure !== undefined) {
+      if (this.tracing) this.trace(String(this.#inputError));
+      if (failure instanceof DOMException) this.#deviceLost?.();
+    }
+  }
+
+  #wakeInput(): void {
+    for (const wake of this.#inputWaiters) wake();
+  }
+
+  #waitForInput(timeout: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.#inputWaiters.delete(wake);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        this.#inputWaiters.delete(wake);
+        resolve(false);
+      }, timeout);
+      this.#inputWaiters.add(wake);
+    });
+  }
+
+  override flushInput(): void {
+    this.#chunks = [];
+    this.#head = 0;
+    this.#queued = 0;
+  }
+
+  override inWaiting(): number {
+    return this.#queued;
+  }
+
+  override peek(): Uint8Array {
+    const bytes = new Uint8Array(this.#queued);
+    let offset = 0;
+    for (const chunk of this.#chunks.slice(this.#head)) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
+  }
+
+  override async drainInput(quietMs = 100, maxMs = 400): Promise<void> {
+    const deadline = performance.now() + maxMs;
+    let drained = this.#queued;
+    this.flushInput();
+    while (!this.#inputError && performance.now() < deadline) {
+      if (!await this.#waitForInput(Math.min(quietMs, deadline - performance.now()))) break;
+      drained += this.#queued;
+      this.flushInput();
+    }
+    if (this.tracing) this.trace(`Drained ${drained} bytes from serial buffer`);
+  }
+
+  #consume(count: number): void {
+    this.#queued -= count;
+    const chunk = this.#chunks[this.#head]!;
+    if (count < chunk.length) {
+      this.#chunks[this.#head] = chunk.subarray(count);
+    } else if (++this.#head === this.#chunks.length) {
+      this.flushInput();
+    } else if (this.#head * 2 >= this.#chunks.length) {
+      this.#chunks = this.#chunks.slice(this.#head);
+      this.#head = 0;
+    }
+  }
+
+  #invalidPacket(chunk: Uint8Array, message: string): never {
+    this.#consume(chunk.length);
+    const input = new TextDecoder().decode(this.appendArray(chunk, this.peek()));
+    const match = input.match(/G?uru Meditation Error: (?:Core \d panic'ed \(([a-zA-Z ]*)\))?/)
+      ?? input.match(/F?atal exception \(\d+\): (?:([a-zA-Z ]*)?.*epc)?/);
+    if (match) throw new Error(`Guru Meditation Error detected${match[1] ? ` (${match[1]})` : ''}`);
+    throw new ESPError(message);
+  }
+
+  override async read(timeout: number): Promise<Uint8Array> {
+    const packet: number[] = [];
+    let started = false;
+    let escaping = false;
+    while (true) {
+      const chunk = this.#chunks[this.#head];
+      if (!chunk) {
+        if (this.#inputError) throw this.#inputError;
+        if (!await this.#waitForInput(timeout)) {
+          throw new ESPError(started ? 'No serial data received.' : 'Serial data stream stopped: Possible serial noise or corruption.');
+        }
+        continue;
+      }
+      for (const [index, byte] of chunk.entries()) {
+        if (!started) {
+          if (byte !== SLIP_END) {
+            this.#invalidPacket(chunk, `Invalid head of packet (0x${byte.toString(16)}): Possible serial noise or corruption.`);
+          }
+          started = true;
+        } else if (escaping) {
+          if (byte === 0xdc) packet.push(SLIP_END);
+          else if (byte === 0xdd) packet.push(SLIP_ESC);
+          else this.#invalidPacket(chunk, `Invalid SLIP escape (0xdb, 0x${byte.toString(16)})`);
+          escaping = false;
+        } else if (byte === SLIP_ESC) {
+          escaping = true;
+        } else if (byte === SLIP_END) {
+          this.#consume(index + 1);
+          const result = Uint8Array.from(packet);
+          if (this.tracing) this.trace(`Received full packet: ${this.hexConvert(result)}`);
+          return result;
+        } else {
+          packet.push(byte);
+        }
+      }
+      this.#consume(chunk.length);
+    }
+  }
+
+  override async disconnect(): Promise<void> {
+    if (this.#closing) return this.#closing;
+    this.#inputError = new ESPError('Serial port disconnected.');
+    this.flushInput();
+    this.#wakeInput();
+    this.#closing = this.#closePort();
+    try {
+      await this.#closing;
+    } finally {
+      this.#closing = undefined;
+    }
+  }
+
+  async #closePort(): Promise<void> {
+    // An errored reader can reject cancellation. Its pump still releases the lock.
+    await this.#reader?.cancel().catch(() => {});
+    await this.#pump;
+    await this.#writeDone;
+    await this.device.close();
   }
 }
 
