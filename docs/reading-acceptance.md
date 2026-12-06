@@ -176,21 +176,25 @@ turn must return the exact expected book/spine/character with a fresh render and
 valid STATUS/DIAG before continuing. The sampler returns to the original forward
 anchor, then executes all remaining fixed stages. It uses the existing single
 connection, 600-second session bound and 2048-record audit cap, with no retry or
-forced refresh mode. Independent PANEL version 1 snapshots bracket each batch
-of at most eight turns (including a shorter final batch). The exact ordered
+forced refresh mode. Independent PANEL version 1 snapshots bracket each
+individual turn. A batch total cannot exclude a missing refresh on one turn
+offset by an extra refresh on another. The exact ordered
 PRESS/STATUS/DIAG operations and snapshots must belong to the same boot/session.
-The ring must advance by exactly the batch size, preserve retained history and
+The ring must advance by exactly one entry, preserve retained history and
 contain one contiguous accepted, unsaturated `reader` entry per turn. Only `fast`
 and `full` are supported, classified as `mono_fast_api_mode` and
 `mono_full_api_mode`; no duration or screen heuristic supplies a missing mode.
 Extra, dropped, unsupported, malformed or ambiguous evidence fails closed.
-Independent snapshots between batches must agree, so refreshes outside the
+Independent snapshots between turns must agree, so refreshes outside the
 sampled turns cannot silently enter the classification. Before connection, the wire forecast also reserves the
 plan's worst-case Library positioning; large catalogs can exhaust that bound
 even without sampling, so available cycles depend on the complete plan.
 Unknown, no-visual-change or insufficiently sampled refresh
 classes cannot satisfy release latency admission; rarer modes may remain blocked
-even at the 100-cycle cap.
+even at the largest cycle count that fits the audit cap. Per-turn snapshots
+add eight wire records per cycle; a 100-cycle plan exceeds the unchanged audit
+cap and is rejected before connection. Choose a smaller explicit count that
+fits the complete-plan forecast; the sample floor remains unchanged.
 
 `hardware-validated` and `owner-accepted` both require the independent latency
 ratchet after correctness validation. The current source revision and image size
@@ -327,7 +331,7 @@ python3 -B tools/reading-ready.py journey --variant regional-dev-usb \
   --native-build-root "$NATIVE_ROOT" \
   --install .build/private/install.json --plan .build/private/plan.json \
   --target owner-x3 --port /dev/EXPLICIT-OWNER-PORT \
-  --output .build/private/qualified-journey.json --latency-cycles 100
+  --output .build/private/qualified-journey.json --latency-cycles 20
 python3 -B tools/reading-ready.py hardware-validated --variant regional-dev-usb \
   --native-build-root "$NATIVE_ROOT" \
   --install .build/private/install.json --plan .build/private/plan.json \

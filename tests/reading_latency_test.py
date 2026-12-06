@@ -349,6 +349,18 @@ class ReadingLatencyTest(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 self.evaluate(candidate)
 
+    def test_missing_refresh_plus_extra_later_cannot_preserve_attribution(self):
+        receipt = self.current['journey']
+        snapshots = [op for op in receipt['operations'] if op['command'] == 'PANEL']
+        # First turn has zero refreshes, second has two: unchanged pair total.
+        for op in snapshots[1:3]:
+            body = snapshots[0]['responses'][0]
+            op['responses'] = [body]
+            next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+                 and r['direction'] == 'response')['body'] = body
+        with self.assertRaisesRegex(ValueError, 'Dropped or added PANEL refreshes'):
+            self.evaluate()
+
     def test_contiguous_panel_sequences_wrap_at_u32(self):
         receipt = self.current['journey']
         for op in receipt['operations']:

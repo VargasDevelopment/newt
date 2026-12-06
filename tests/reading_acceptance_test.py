@@ -249,8 +249,8 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(receipt['sampling']['cycles'], 20)
         samples = receipt['sampling']['observations']
         self.assertEqual([sample['action'] for sample in samples], ['previous', 'next'] * 20)
-        self.assertEqual(len(receipt['operations']), len(self.receipt['operations']) + 130)
-        self.assertEqual(len(receipt['protocol']['records']), len(self.receipt['protocol']['records']) + 340)
+        self.assertEqual(len(receipt['operations']), len(self.receipt['operations']) + 200)
+        self.assertEqual(len(receipt['protocol']['records']), len(self.receipt['protocol']['records']) + 480)
         original = next(stage for stage in receipt['stages'] if stage['name'] == 'primary_next')
         self.assertEqual(receipt['sampling']['initial'], {key: original[key] for key in ('status', 'diagnostics', 'request_id')})
         self.assertEqual(gate.anchor(gate.observation(samples[-1]['status'], samples[-1]['diagnostics'])[1]),
@@ -289,11 +289,11 @@ class AcceptanceTests(unittest.TestCase):
         next(operation for operation in malformed['operations'] if operation['request_id'] == sample['request_id'])['responses'] = [sample['diagnostics']]
         next(record for record in malformed['protocol']['records'] if record['request_id'] == sample['request_id'] and record['direction'] == 'response')['body'] = sample['diagnostics']
         with self.assertRaisesRegex(ValueError, 'known anchor'): self.validate(malformed)
-    def test_bad_panel_batch_stops_before_more_navigation(self):
+    def test_bad_panel_turn_stops_before_more_navigation(self):
         class BadPanel(SamplingClient):
             def request(self, command, capture_deadline=None):
                 replies = super().request(command, capture_deadline)
-                if command == 'PANEL' and self.sample_remaining == 32:
+                if command == 'PANEL' and self.sample_remaining == 39:
                     replies[0] = replies[0].replace('version=1', 'version=2')
                     self.protocol['records'][-1]['body'] = replies[0]
                 return replies
@@ -301,21 +301,21 @@ class AcceptanceTests(unittest.TestCase):
         receipt = gate.run_journey(client, INSTALL, PLAN, PROCEDURE,
                                    clock=lambda: 1100, monotonic=lambda: 100, sampling_cycles=20)
         self.assertEqual(receipt['terminal'], 'failed')
-        self.assertEqual(len(receipt['sampling']['observations']), 8)
-        self.assertEqual(client.sample_remaining, 32)
+        self.assertEqual(len(receipt['sampling']['observations']), 1)
+        self.assertEqual(client.sample_remaining, 39)
         self.assertTrue(receipt['connection']['closed'])
 
     def test_sampler_cap_and_configuration_reject_before_connecting(self):
-        self.assertLessEqual(gate.journey_audit_bound(PLAN, 100), gate.MAX_AUDIT_RECORDS)
-        for cycles in (21, 100):
+        self.assertGreater(gate.journey_audit_bound(PLAN, 100), gate.MAX_AUDIT_RECORDS)
+        for cycles in (21, 60):
             receipt = self.sampled_receipt(cycles=cycles)
             self.assertEqual(receipt['terminal'], 'complete')
             self.validate(receipt)
             self.assertEqual(sum(op['command'] == 'PANEL' for op in receipt['operations']),
-                             2 * ((2 * cycles + 7) // 8))
+                             4 * cycles)
         oversized = copy.deepcopy(PLAN)
         oversized['library_count'] = 100
-        for cycles, plan in ((19, PLAN), (101, PLAN), (True, PLAN), (100, oversized)):
+        for cycles, plan in ((19, PLAN), (101, PLAN), (True, PLAN), (100, PLAN), (100, oversized)):
             with tempfile.TemporaryDirectory() as directory:
                 with self.assertRaises(ValueError):
                     gate.write_journey(Path(directory) / 'receipt.json', lambda: self.fail('Must not connect'),

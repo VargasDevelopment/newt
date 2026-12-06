@@ -192,7 +192,7 @@
     "unknown": "no unique classification, including missing or mixed tags; do not infer from screen, duration or refresh_ms",
     "waveform_measured": false,
     "window": "telemetry received during matching PRESS request; existing raw driver/API tags",
-    "sampled_navigation": "Schema 2 sampling requires independent PANEL version=1 capacity=31 snapshots before and after each batch of at most eight exact ordered PRESS/STATUS/DIAG operations in one validated boot/session. Exactly one contiguous unique accepted unsaturated reader refresh per rendered turn; only fast and full map to mono_fast_api_mode and mono_full_api_mode. Any missing, extra, unsupported or ambiguous witness fails closed. PANEL is a software API mode witness, never optical evidence. Legacy tags apply only to provisional unsampled actions."
+    "sampled_navigation": "Schema 2 sampling requires independent PANEL version=1 capacity=31 snapshots before and after each individual exact ordered PRESS/STATUS/DIAG operation triple in one validated boot/session. Exactly one contiguous unique accepted unsaturated reader refresh per rendered turn; only fast and full map to mono_fast_api_mode and mono_full_api_mode. Any missing, extra, unsupported or ambiguous witness fails closed. PANEL is a software API mode witness, never optical evidence. Legacy tags apply only to provisional unsampled actions."
   },
   "sample_contract": {
     "eligibility": "completed, validated correctness actions from declared baseline run only; do not mix host fixture, build, reset, battery state or endpoints",

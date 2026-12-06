@@ -15,7 +15,7 @@ from code_health_resources import APP_PARTITION_CAPACITY
 from reading_acceptance import (digest, exact, integer, number, require,
                                 validate_journey, observation, anchor, fields, STATUS_KEYS)
 
-CONTRACT_SHA256 = '3cd4e20fc915fc23deb3c506eeb44aae8f0c74352ec2bb145ef6fa8e4807255d'
+CONTRACT_SHA256 = 'b01979e14500bf5e9db64418800434746e3da14b924b7c8ba3a34937776f57b1'
 ENDPOINTS = ('wrapper_completion_ms', 'protocol_request_to_terminal_ms')
 REFRESH_CLASSES = ('gray_full_direct_driver_tag', 'gray_island_driver_tag',
                    'mono_fast_api_mode', 'mono_full_api_mode', 'mono_half_api_mode')
