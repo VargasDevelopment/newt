@@ -1,11 +1,15 @@
 """Authored synthetic wire receipts only; no device, media or optical evidence."""
+import base64
+import struct
 import copy
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -18,11 +22,11 @@ spec.loader.exec_module(fixtures)
 CONTRACT = (ROOT / 'docs/reading-latency-contract.json').read_bytes()
 
 
-def bundle(sampled=True, factor=1, *, install=fixtures.INSTALL, source_revision='b' * 40, image_bytes=1234567):
-    client = fixtures.SamplingClient() if sampled else fixtures.FakeClient()
+def bundle(sampled=True, factor=1, *, install=fixtures.INSTALL, source_revision='b' * 40, image_bytes=1234567, cycles=20):
+    client = fixtures.SamplingClient(cycles=cycles) if sampled else fixtures.FakeClient()
     receipt = journey.run_journey(client, install, fixtures.PLAN, fixtures.PROCEDURE,
                                   clock=lambda: 1100, monotonic=lambda: 100,
-                                  sampling_cycles=20 if sampled else 0)
+                                  sampling_cycles=cycles if sampled else 0)
     # Assign authored monotonic points to each already validated wire event.
     records = receipt['protocol']['records']
     for index, record in enumerate(records):
@@ -297,18 +301,103 @@ class ReadingLatencyTest(unittest.TestCase):
         self.assertEqual(latency.classify_refresh([{'tag': '8279_ISLAND_POF'}] * 2, 'RENDER_RETURN'), 'gray_island_driver_tag')
         self.assertEqual(latency.classify_refresh([{'tag': '8279_ISLAND_POF'}, {'tag': '8279_DIRECT_GRAY_DRF'}], 'RENDER_RETURN'), 'unknown')
 
-    def test_unknown_missing_mixed_required_mode_cannot_admit(self):
-        required_ids = {o['request_id'] - 2 for o in self.current['journey']['sampling']['observations']}
-        for mutation in ('missing', 'mixed', 'unexpected'):
+    def test_sampled_panel_modes_do_not_depend_on_legacy_logs(self):
+        for action in self.current['journey']['latency']['actions']:
+            action['telemetry'] = []
+        self.assertEqual(self.evaluate()['state'], 'pass')
+
+    def mutate_panel(self, candidate, transform):
+        receipt = candidate['journey']
+        op = [op for op in receipt['operations'] if op['command'] == 'PANEL'][-1]
+        body = transform(op['responses'][0])
+        op['responses'] = [body]
+        next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+             and r['direction'] == 'response')['body'] = body
+
+    def test_panel_fail_closed_controls(self):
+        def entry_change(body, mode=0, reason=12, duration=10):
+            prefix, encoded = body.split(' data=')
+            raw = bytearray(base64.b64decode(encoded))
+            struct.pack_into('<HBB', raw, len(raw) - 4, duration, mode, reason)
+            return prefix + ' data=' + base64.b64encode(raw).decode()
+        for transform in (
+                lambda b: b.replace('version=1', 'version=2'),
+                lambda b: b + ' trailing',
+                lambda b: b.replace('data=', 'data=!'),
+                lambda b: re.sub(r'next=([0-9]+)', lambda m: 'next=' + str(int(m[1]) + 1), b),
+                lambda b: re.sub(r'next=([0-9]+)', lambda m: 'next=' + str(int(m[1]) - 1), b),
+                lambda b: entry_change(b, mode=2),
+                lambda b: entry_change(b, mode=128, duration=65535),
+                lambda b: entry_change(b, reason=13),
+                lambda b: entry_change(b, reason=12 + 64),
+                lambda b: entry_change(b, reason=12 + 128),
+                lambda b: entry_change(b, reason=12 + 192)):
             candidate = copy.deepcopy(self.current)
-            for action in candidate['journey']['latency']['actions']:
-                if action['request_id'] in required_ids:
-                    if mutation == 'missing': action['telemetry'] = []
-                    elif mutation == 'mixed': action['telemetry'] += copy.deepcopy(action['telemetry']); action['telemetry'][1]['tag'] = '8279_DIRECT_GRAY_DRF'
-                    else: action['telemetry'][0]['tag'] = 'unrecognized'
-            result = self.evaluate(candidate)
-            self.assertEqual(result['state'], 'blocked')
-            self.assertTrue(any('classification' in reason for reason in result['reasons']))
+            self.mutate_panel(candidate, transform)
+            with self.subTest(transform=transform), self.assertRaises(ValueError):
+                self.evaluate(candidate)
+        for mutation in ('session', 'boot', 'removed', 'order', 'schema'):
+            candidate = copy.deepcopy(self.current)
+            receipt = candidate['journey']
+            if mutation == 'schema': receipt['sampling']['schema'] = 1
+            elif mutation == 'removed':
+                receipt['operations'] = [o for o in receipt['operations'] if o['command'] != 'PANEL']
+                receipt['protocol']['records'] = [r for r in receipt['protocol']['records'] if r['kind'] != 'PANEL']
+            elif mutation == 'order': receipt['operations'].reverse()
+            else:
+                next(r for r in receipt['protocol']['records'] if r['kind'] == 'PANEL')[mutation] += 1
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.evaluate(candidate)
+
+    def test_missing_refresh_plus_extra_later_cannot_preserve_attribution(self):
+        receipt = self.current['journey']
+        snapshots = [op for op in receipt['operations'] if op['command'] == 'PANEL']
+        # First turn has zero refreshes, second has two: unchanged pair total.
+        for op in snapshots[1:3]:
+            body = snapshots[0]['responses'][0]
+            op['responses'] = [body]
+            next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+                 and r['direction'] == 'response')['body'] = body
+        with self.assertRaisesRegex(ValueError, 'Dropped or added PANEL refreshes'):
+            self.evaluate()
+
+    def test_contiguous_panel_sequences_wrap_at_u32(self):
+        receipt = self.current['journey']
+        for op in receipt['operations']:
+            if op['command'] != 'PANEL': continue
+            body = re.sub(r'next=([0-9]+)',
+                          lambda m: 'next=' + str((int(m[1]) + 0xfffffff0) & 0xffffffff),
+                          op['responses'][0])
+            op['responses'] = [body]
+            next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+                 and r['direction'] == 'response')['body'] = body
+        self.assertEqual(self.evaluate()['state'], 'pass')
+
+    def test_rejected_panel_reader_refresh_cannot_admit(self):
+        candidate = copy.deepcopy(self.current)
+        def rejected(body):
+            prefix, encoded = body.split(' data=')
+            raw = bytearray(base64.b64decode(encoded))
+            raw[-1] = 12 + 64
+            return prefix + ' data=' + base64.b64encode(raw).decode()
+        self.mutate_panel(candidate, rejected)
+        with self.assertRaisesRegex(ValueError, 'Unsupported PANEL reader refresh'):
+            self.evaluate(candidate)
+
+    def test_panel_guard_removal_is_detected(self):
+        original = journey.sampling.panel_bindings
+        def unchecked(sampling, operations, require):
+            def removed_guard(condition, message):
+                if message != 'Unsupported PANEL reader refresh':
+                    require(condition, message)
+            return original(sampling, operations, removed_guard)
+        control = ReadingLatencyTest('test_rejected_panel_reader_refresh_cannot_admit')
+        result = unittest.TestResult()
+        with patch.object(journey.sampling, 'panel_bindings', unchecked), \
+                patch.object(latency, 'panel_bindings', unchecked):
+            control.run(result)
+        self.assertTrue(result.failures, 'PANEL guard removal escaped its focused controls')
+        self.assertFalse(result.errors)
 
     def test_driver_telemetry_outside_press_or_unbounded_fails(self):
         for mutation in ('before', 'after', 'order', 'bound'):
@@ -343,8 +432,21 @@ class ReadingLatencyTest(unittest.TestCase):
 
     def test_one_new_mode_sample_cannot_be_promoted_to_p95(self):
         candidate = copy.deepcopy(self.current)
-        identifier = candidate['journey']['sampling']['observations'][0]['request_id'] - 2
-        next(a for a in candidate['journey']['latency']['actions'] if a['request_id'] == identifier)['telemetry'][0]['tag'] = '8279_DIRECT_GRAY_DRF'
+        receipt = candidate['journey']
+        first = next(o for o in receipt['operations'] if o['command'] == 'PANEL')
+        from dev_usb_panel_telemetry import decode_panel_ring
+        sequence = decode_panel_ring(first['responses'][0])['next_sequence']
+        for op in receipt['operations']:
+            if op['command'] != 'PANEL': continue
+            prefix, encoded = op['responses'][0].split(' data=')
+            raw = bytearray(base64.b64decode(encoded))
+            entries = decode_panel_ring(op['responses'][0])['entries']
+            for i, entry in enumerate(entries):
+                if entry['sequence'] == sequence: raw[i * 8 + 6] = 1
+            body = prefix + ' data=' + base64.b64encode(raw).decode()
+            op['responses'] = [body]
+            next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+                 and r['direction'] == 'response')['body'] = body
         policy, raw = approved(candidate)
         result = self.evaluate(candidate, policy, raw)
         self.assertEqual(result['state'], 'blocked')

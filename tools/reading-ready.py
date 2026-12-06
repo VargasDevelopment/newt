@@ -45,13 +45,13 @@ def private_json(destination, value):
     destination.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, 'w') as output:
-        json.dump(value, output, indent=2, sort_keys=True)
+        json.dump(value, output, separators=(',', ':'), sort_keys=True)
         output.write('\n')
 
 
 def latency_admission(receipt, install, plan, build, procedure, args):
     """Separate mandatory serial timing evaluation; physical goals stay separate."""
-    from reading_latency import evaluate_latency
+    from reading_latency import evaluate_latency, encode_bundle
     if not args.latency_conditions:
         raise ValueError('Device latency requires explicit owner-observed --latency-conditions')
     current = {'journey': receipt, 'install': install, 'plan': plan, 'expected': build.expected,
@@ -59,6 +59,7 @@ def latency_admission(receipt, install, plan, build, procedure, args):
                'image_bytes': build.image_bytes, 'mode': 'physical-usb-serial',
                'conditions': load(args.latency_conditions)}
     if args.latency_bundle:
+        encode_bundle(current)  # Reject oversized raw evidence before creating an output.
         private_json(args.latency_bundle, current)
     baseline = None
     if args.latency_baseline:

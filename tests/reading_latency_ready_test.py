@@ -319,6 +319,30 @@ class ReadingLatencyReadyTest(unittest.TestCase):
                         self.current['plan']['media_sha256']):
             self.assertNotIn(private, json.dumps(result))
 
+    def test_near_audit_limit_export_is_a_loadable_baseline(self):
+        candidate = fixtures.bundle(cycles=73)
+        self.assertLessEqual(fixtures.journey.journey_audit_bound(candidate['plan'], 73),
+                             fixtures.journey.MAX_AUDIT_RECORDS)
+        path = self.root / '.build/private/large-baseline.json'
+        ready.private_json(path, candidate)
+        raw = path.read_bytes()
+        self.assertEqual(raw, reading_latency.encode_bundle(candidate))
+        self.assertLessEqual(len(raw), 1024 * 1024)
+        baseline = reading_latency.decode_bundle(raw)
+        reading_latency.validate_bundle(baseline, 1200)
+        policy, _ = fixtures.approved(candidate)
+        policy['approved_baseline_sha256'] = hashlib.sha256(raw).hexdigest()
+        result = reading_latency.evaluate_latency(candidate, policy, fixtures.CONTRACT, 1200, raw)
+        self.assertEqual(result['state'], 'pass')
+
+    def test_oversized_generated_bundle_stops_before_creating_output(self):
+        self.current['conditions']['oversized'] = 'x' * (1024 * 1024 - 10000)
+        self.write('.build/conditions.json', self.current['conditions'])
+        path = self.root / '.build/private/oversized-export.json'
+        with self.assertRaisesRegex(ValueError, 'Invalid bounded latency baseline'):
+            self.invoke('hardware-validated', ['--latency-bundle', str(path)])
+        self.assertFalse(path.exists())
+
     def test_oversized_baseline_is_bounded_before_evaluator(self):
         baseline = self.root / '.build/oversized.json'
         reads = []
