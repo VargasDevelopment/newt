@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Problem } from '../src/session.ts';
 import { type Actions, desktopLinux, render } from '../src/view.ts';
+import { Element } from './fake-dom.ts';
 
 // Chrome's reduced user agents. Only desktop Linux needs a serial group.
 it.each([
@@ -11,25 +12,14 @@ it.each([
   ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36', false],
 ] as const)('%s', (_name, userAgent, linux) => expect(desktopLinux(userAgent)).toBe(linux));
 
-// The view runs in Node here. Record the elements it creates.
-class Element extends EventTarget {
-  readonly attributes = new Map<string, string>();
-  children: Array<Element | string> = [];
-  textContent = '';
-  constructor(readonly tag: string) { super(); }
-  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  append(child: Element | string) { this.children.push(child); }
-  replaceChildren(...children: Element[]) { this.children = children; }
-}
-
 function all(element: Element, tag: string): Element[] {
-  return element.children.flatMap((child) => (typeof child === 'string' ? [] : [...(child.tag === tag ? [child] : []), ...all(child, tag)]));
+  return [...element.descendants()].filter((child) => child.tag === tag);
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, join: noop, skipWifi: noop };
 
 function renderError(problem: Problem, linux = false): Element {
   vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });

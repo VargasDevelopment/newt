@@ -34,13 +34,14 @@ let sending = concierge !== undefined && wantsSend(location.hash);
 if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathname}`, choices));
 
 const serial = navigator.serial;
+const requestPort = () => serial?.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null) ?? Promise.resolve(null);
 const newt = loadNewt();
 let offer: NewtOffer = { status: 'loading' };
 let installedPort: SerialPort | undefined;
 
 const session = new Session<SerialPort>(
   {
-    requestPort: () => (serial ? serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null) : Promise.resolve(null)),
+    requestPort,
     open: async (port) => {
       const device = await openX3(port, debugEnabled);
       installedPort = port;
@@ -56,6 +57,7 @@ const root = document.getElementById('app');
 if (!root) throw new Error('The page has no #app element');
 
 let setup: Setup | undefined;
+let setupPicker: { cancelled: boolean } | undefined;
 
 // After an install, `port` is the one it opened. Sending, it is the one the reader picked.
 function startSetup(port: SerialPort | undefined): void {
@@ -71,15 +73,21 @@ function startSetup(port: SerialPort | undefined): void {
   void started.start();
 }
 
-// No install and no survey: the port opens straight to the running Newt.
-// An ended setup stays on screen until a port is picked, so a cancelled
-// picker leaves its Send again in place.
-async function sendDirect(): Promise<void> {
-  if (!sending || !serial || (setup && setup.screen.kind !== 'ended')) return;
-  const port = await serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null);
-  if (!port || (setup && setup.screen.kind !== 'ended')) return;
-  setup = undefined;
-  startSetup(port);
+// Both Send choices and setup retries open straight to the running Newt.
+// Keep the current page until a port is picked.
+async function sendSetup(): Promise<void> {
+  const previous = setup;
+  if (!serial || setupPicker || (previous ? previous.screen.kind !== 'ended' : !sending)) return;
+  const picker = { cancelled: false };
+  setupPicker = picker;
+  try {
+    const port = await requestPort();
+    if (!port || picker.cancelled || setup !== previous) return;
+    setup = undefined;
+    startSetup(port);
+  } finally {
+    setupPicker = undefined;
+  }
 }
 
 const actions = {
@@ -107,20 +115,13 @@ const actions = {
   },
   showInstall: () => {
     if (setup && setup.screen.kind !== 'ended') return;
+    if (setupPicker) setupPicker.cancelled = true;
     setup = undefined;
     sending = false;
     session.restart();
     show();
   },
-  sendDirect: () => void sendDirect(),
-  retrySetup: () => {
-    if (setup?.screen.kind !== 'ended') return;
-    if (sending) return void sendDirect();
-    setup = undefined;
-    session.restart();
-    // Check what is running again, including when the reader selects another X3.
-    void session.installNewt();
-  },
+  sendSetup: () => void sendSetup(),
   join: (name: string, password: string) => void setup?.join(name, password),
   skipWifi: () => void setup?.skipWifi(),
 };

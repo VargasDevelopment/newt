@@ -14,6 +14,10 @@ constexpr freeink::BinaryGrayRegion regions[] = {
     {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth},
     {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-newt::kStageFocusStep-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth},
     {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-2*newt::kStageFocusStep-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth}};
+// UC8279d BwDu LUTWW (0x21) carries an active white drive pulse, so a spanning
+// PTL bleaches the 4-level grayscale background between Home section tiles.
+// Keep base binding and focus refreshes on the same separate-region plan.
+constexpr bool kStageFocusNeutralGaps = false;
 }
 extern "C" {
 int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out) {
@@ -28,8 +32,8 @@ int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t ref
     auto& display = *static_cast<Display*>(pointer);
     const auto selected = static_cast<freeink::GrayscaleMode>(mode);
     const auto fallback = static_cast<Display::RefreshMode>(refresh);
-    *accepted = binary ? display.displayGrayscaleBaseWithBinaryRegions<regions,3,true>(selected, fallback, off)
-                       : display.displayGrayscaleBase(selected, fallback, off);
+    *accepted = binary ? display.displayGrayscaleBaseWithBinaryRegions<regions,3,kStageFocusNeutralGaps>(selected, fallback, off != 0)
+                       : display.displayGrayscaleBase(selected, fallback, off != 0);
     return NB_OK;
 }
 int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t length) {
@@ -52,7 +56,7 @@ int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_
     if (!pointer || !accepted) return NB_NULL;
     if (off > 1) return NB_MODE;
     auto& display = *static_cast<Display*>(pointer);
-    *accepted = display.displayBinaryGrayRegions<regions,3,true>(display.getFrameBuffer(), mask, off != 0);
+    *accepted = display.displayBinaryGrayRegions<regions,3,kStageFocusNeutralGaps>(display.getFrameBuffer(), mask, off != 0);
     return NB_OK;
 }
 int32_t nb_gray_cleanup_frame(void* pointer) {

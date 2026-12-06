@@ -3,6 +3,7 @@ import { appImage, CROSSPOINT, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.
 import type { Screen, Survey } from '../src/session.ts';
 import type { SetupScreen } from '../src/setup.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from '../src/slots.ts';
+import { Element } from './fake-dom.ts';
 
 const page = vi.hoisted(() => {
   const observers: Array<(screen: Screen) => void> = [];
@@ -41,16 +42,6 @@ vi.mock('../src/setup.ts', async (importOriginal) => ({
     start() {}
   },
 }));
-
-// The page runs in Node here. Record the elements the real view creates.
-class Element extends EventTarget {
-  readonly attributes = new Map<string, string>();
-  children: Array<Element | string> = [];
-  constructor(readonly tag: string) { super(); }
-  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  append(child: Element | string) { this.children.push(child); }
-  replaceChildren(...children: Element[]) { this.children = children; }
-}
 
 afterEach(() => vi.unstubAllGlobals());
 

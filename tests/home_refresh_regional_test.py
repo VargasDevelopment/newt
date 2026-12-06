@@ -17,8 +17,10 @@ SDK = LIB = BUILD = None
 
 def run_suite():
     BUILD.mkdir(exist_ok=True)
-    for folder in ('src/driver', 'src/lut', 'src/bus', 'include'):
+    for folder in ('src/driver', 'src/lut', 'src/bus', 'include', 'salamander'):
         (BUILD / folder).mkdir(parents=True, exist_ok=True)
+    for name in ('board.h', 'grayscale.cpp'):
+        shutil.copy2(ROOT / 'rust/salamander/board/native' / name, BUILD / 'salamander' / name)
     for name in ('FreeInkDisplay.h', 'GrayscaleCapabilities.h'):
         shutil.copy2(LIB / 'include' / name, BUILD / 'include' / name)
     shutil.copy2(LIB / 'src/FreeInkDisplay.cpp', BUILD / 'src/FreeInkDisplay.cpp')
@@ -137,6 +139,7 @@ void use(FreeInkDisplay& display) {
                 if single:
                     command += ['-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1']
                 command += [str(ROOT / 'tests/home_refresh_regional_test.cpp'),
+                            str(BUILD / 'salamander/grayscale.cpp'),
                             str(BUILD / 'src/FreeInkDisplay.cpp'), str(BUILD / 'src/driver/Uc8253X3Driver.cpp'),
                             str(BUILD / 'src/driver/Uc8279Driver.cpp'),
                             '-o', str(binary)]
@@ -157,6 +160,23 @@ void use(FreeInkDisplay& display) {
                         print('PASS: reset control rejects UC8279 begin skipping reset without a probe', flush=True)
                     finally:
                         driver.write_text(original)
+                    bridge = BUILD / 'salamander/grayscale.cpp'
+                    bridge_original = bridge.read_text()
+                    neutral_gaps = 'constexpr bool kStageFocusNeutralGaps = false;'
+                    assert bridge_original.count(neutral_gaps) == 1
+                    try:
+                        bridge.write_text(bridge_original.replace(
+                            neutral_gaps, 'constexpr bool kStageFocusNeutralGaps = true;'))
+                        subprocess.run(command, check=True, cwd=ROOT)
+                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
+                        assert result.returncode == 1 and (
+                            'FAIL: Salamander Stage focus PTL must target one exact focus bar '
+                            'without spanning the grayscale gap' in result.stderr
+                        ), result.stderr
+                        print('PASS: neutralGaps control rejects Salamander Stage focus spanning the grayscale gap',
+                              flush=True)
+                    finally:
+                        bridge.write_text(bridge_original)
 
     # Existing upstream real-driver tests exercise the unchanged default-off
     # behavior. Keep their temporary compilation directories project-local.

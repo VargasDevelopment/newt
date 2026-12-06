@@ -2,11 +2,21 @@
 #include "driver/Uc8253X3Driver.h"
 #include "driver/Uc8279Driver.h"
 #include "lut/Uc8279X3Luts.h"
+#include "salamander/board.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
+
+extern "C" {
+int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t refresh, uint32_t off, uint32_t* accepted);
+int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t length);
+int32_t nb_gray_display(void* pointer, uint32_t off);
+int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_t* accepted);
+int32_t nb_gray_cleanup_frame(void* pointer);
+}
 
 using freeink::FreeInkDisplay;
 using freeink::GrayscaleMode;
@@ -71,6 +81,7 @@ void activation(const freeink::EpdBus& bus, std::array<unsigned, 4> expected) {
   }
   require(count == 1, "one combined activation, with no monochrome intermediate");
 }
+void salamanderStageFocusBridge();
 int main() {
 #if defined(TEST_UC8279) && TEST_UC8279
   BoardConfig::ACTIVE.displayController = BoardConfig::DisplayController::UC8279;
@@ -606,6 +617,257 @@ int main() {
   full();
   std::printf("PASS: %s default-off regional API rejects without writes; full Direct behavior retained\n", controller);
 #endif
+  display.deepSleep();
   display.releaseBuffers();
   require(!display.framebufferReady(), "host fixture releases its explicit framebuffer ownership");
+  salamanderStageFocusBridge();
+}
+
+void salamanderStageFocusBridge() {
+  FreeInkDisplay display(0, 0, 0, 0, 0, 0);
+  display.setDisplayX3();
+  display.begin();
+  auto& bus = *freeink::EpdBus::recording;
+  const std::size_t frameBytes = display.getBufferSize();
+  require(frameBytes == 52272, "X3 native framebuffer size matches Salamander ABI");
+
+#if !defined(FREEINK_EXPERIMENTAL_REGIONAL_GRAY) || !FREEINK_EXPERIMENTAL_REGIONAL_GRAY || !defined(TEST_UC8279) || !TEST_UC8279
+  for (uint32_t mode : {0u, 2u}) {
+    bus.clear();
+    uint32_t accepted = 99;
+    require(nb_gray_base(&display, mode, 1, 1, 0, &accepted) == NB_OK,
+            "Salamander gray_base returns NB_OK");
+    require(accepted == 0 && bus.writes.empty(),
+            "non-UC8279 or default-off Salamander binary plan rejects without bus writes");
+  }
+  {
+    bus.clear();
+    uint32_t accepted = 99;
+    require(nb_gray_binary_focus(&display, 0b011u, 1, &accepted) == NB_OK,
+            "Salamander gray_binary_focus returns NB_OK");
+    require(accepted == 0 && bus.writes.empty(),
+            "non-UC8279 or default-off Salamander focus rejects without bus writes");
+  }
+  display.releaseBuffers();
+  return;
+#else
+  const std::vector<std::uint8_t> fullWindow = {0, 0, 3, 23, 0, 0, 2, 15, 1};
+  const std::vector<std::uint8_t> duVcom(
+      freeink::kUc8279X3_BwDu[0] + 1, freeink::kUc8279X3_BwDu[0] + 43);
+  auto regionWindow = [](unsigned index) {
+    const auto& r = kStageRegions[index];
+    const unsigned xEnd = r.x + r.width - 1;
+    const unsigned gateStart = 528 - (r.y + r.height);
+    const unsigned gateEnd = 527 - r.y;
+    return std::vector<std::uint8_t>{
+        std::uint8_t(r.x >> 8), std::uint8_t(r.x),
+        std::uint8_t(xEnd >> 8), std::uint8_t(xEnd),
+        std::uint8_t(gateStart >> 8), std::uint8_t(gateStart),
+        std::uint8_t(gateEnd >> 8), std::uint8_t(gateEnd), 1};
+  };
+  auto fillRegion = [](std::uint8_t* plane, unsigned index, std::uint8_t value) {
+    const auto& r = kStageRegions[index];
+    for (unsigned y = r.y; y < r.y + r.height; ++y)
+      plane[y * 99 + r.x / 8] = value;
+  };
+  auto matchesFlipped = [&](const std::vector<std::uint8_t>& actual,
+                            const std::vector<std::uint8_t>& logical) {
+    if (actual.size() != frameBytes) return false;
+    for (unsigned row = 0; row < 528; ++row)
+      if (std::memcmp(actual.data() + row * 99, logical.data() + (527 - row) * 99, 99) != 0)
+        return false;
+    return true;
+  };
+
+  for (const uint32_t mode : {2u /* Direct */, 0u /* Overlay */}) {
+    const bool direct = (mode == 2u);
+    std::array<std::uint8_t, 3> shownBar = {0x00, 0xff, 0xff};
+    bus.clear();
+    uint32_t accepted = 0;
+    if (direct) {
+      std::vector<std::uint8_t> lsb(frameBytes), msb(frameBytes);
+      for (unsigned y = 0; y < 528; ++y)
+        for (unsigned x = 0; x < 99; ++x) {
+          lsb[y * 99 + x] = static_cast<std::uint8_t>((y + x) & 1 ? 0x00 : 0xff);
+          msb[y * 99 + x] = static_cast<std::uint8_t>((y + x) & 1 ? 0xff : 0x00);
+        }
+      for (unsigned i = 0; i < 3; ++i) {
+        fillRegion(lsb.data(), i, shownBar[i]);
+        fillRegion(msb.data(), i, shownBar[i]);
+      }
+      require(nb_gray_base(&display, 2, 1, 1, 0, &accepted) == NB_OK && accepted == 1,
+              "Salamander Direct base binds separate Stage focus regions");
+      require(nb_gray_copy(&display, 0, lsb.data(), lsb.size()) == NB_OK &&
+              nb_gray_copy(&display, 1, msb.data(), msb.size()) == NB_OK &&
+              nb_gray_display(&display, 1) == NB_OK,
+              "Salamander Direct paint stages both planes and displays");
+      bool seededOld = false;
+      for (const auto& write : bus.writes)
+        if (write.command == 0x10) seededOld = matchesFlipped(write.bytes, lsb);
+      require(seededOld, "Direct paint seeds controller DTM1 with the initial binary focus bars");
+    } else {
+      auto* fb = display.getFrameBuffer();
+      for (unsigned i = 0; i < frameBytes; ++i) fb[i] = static_cast<std::uint8_t>(i * 7 + 3);
+      for (unsigned i = 0; i < 3; ++i) fillRegion(fb, i, shownBar[i]);
+      require(nb_gray_base(&display, 0, 1, 1, 0, &accepted) == NB_OK && accepted == 1,
+              "Salamander Overlay base binds separate Stage focus regions");
+      std::vector<std::uint8_t> lsbMask(frameBytes, 0x55), msbMask(frameBytes, 0xaa);
+      for (unsigned i = 0; i < 3; ++i) {
+        fillRegion(lsbMask.data(), i, 0x00);
+        fillRegion(msbMask.data(), i, 0x00);
+      }
+      require(nb_gray_copy(&display, 0, lsbMask.data(), lsbMask.size()) == NB_OK &&
+              nb_gray_copy(&display, 1, msbMask.data(), msbMask.size()) == NB_OK &&
+              nb_gray_display(&display, 1) == NB_OK,
+              "Salamander Overlay paint stages empty-focus masks and displays");
+    }
+
+    // Navigate Books (0) -> Apps (1) -> Settings (2) -> Books (0) -> Apps (1).
+    const std::array<std::pair<unsigned, unsigned>, 4> moves = {{{0, 1}, {1, 2}, {2, 0}, {0, 1}}};
+    std::vector<std::uint8_t> lastWindow;
+    for (const auto& [from, to] : moves) {
+      const uint32_t mask = (1u << from) | (1u << to);
+      std::array<std::uint8_t, 3> targetBar = {0xff, 0xff, 0xff};
+      targetBar[to] = 0x00;
+      auto* fb = display.getFrameBuffer();
+      // Sentinel outside the focus bars proves the driver never reads the gap.
+      std::memset(fb, 0xa5, frameBytes);
+      for (unsigned i = 0; i < 3; ++i) fillRegion(fb, i, targetBar[i]);
+
+      bus.clear();
+      accepted = 0;
+      require(nb_gray_binary_focus(&display, mask, 1, &accepted) == NB_OK && accepted == 1,
+              "Salamander focus move accepts on UC8279");
+
+      bool partialMode = false, powered = false;
+      unsigned ponCount = 0, pofCount = 0;
+      uint32_t updatedMask = 0;
+      int bar = -1;
+      bool duLoaded = false, activated = false;
+      unsigned oldBefore = 0, newBefore = 0, oldAfter = 0;
+
+      for (const auto& write : bus.writes) {
+        if (write.command == 0x91) {
+          require(!partialMode, "PTIN starts a fresh bar transaction");
+          partialMode = true;
+          bar = -1;
+          duLoaded = activated = false;
+          oldBefore = newBefore = oldAfter = 0;
+        } else if (write.command == 0x90) {
+          require(partialMode && bar < 0, "one PTL per bar transaction inside partial mode");
+          for (unsigned i = 0; i < 3; ++i)
+            if ((mask & (1u << i)) && write.bytes == regionWindow(i)) bar = static_cast<int>(i);
+          require(bar >= 0,
+                  "Salamander Stage focus PTL must target one exact focus bar without spanning the grayscale gap");
+          require((updatedMask & (1u << bar)) == 0, "each selected focus bar refreshes once");
+          lastWindow = write.bytes;
+        } else if (write.command == 0x20) {
+          duLoaded = (write.bytes == duVcom);
+        } else if (write.command == 0x04) {
+          require(!powered, "focus move powers the panel on once");
+          powered = true;
+          ++ponCount;
+        } else if (write.command == 0x02) {
+          require(powered && !partialMode && updatedMask == mask,
+                  "focus move powers off once after all selected bars exit partial mode");
+          powered = false;
+          ++pofCount;
+        } else if (write.command == 0x10) {
+          require(partialMode && bar >= 0 && write.bytes.size() == 108,
+                  "regional DTM1 write targets the active 108-byte focus bar");
+          const std::uint8_t expected = activated ? targetBar[bar] : shownBar[bar];
+          require(write.bytes == std::vector<std::uint8_t>(108, expected),
+                  "DTM1 matches previous bar before activation and target bar on post-DRF sync");
+          if (activated) ++oldAfter; else ++oldBefore;
+        } else if (write.command == 0x13) {
+          require(partialMode && bar >= 0 && !activated &&
+                  write.bytes == std::vector<std::uint8_t>(108, targetBar[bar]),
+                  "regional DTM2 write stages the exact 108-byte target bar before activation");
+          ++newBefore;
+        } else if (write.command == 0x12) {
+          require(partialMode && powered && bar >= 0 && !activated && duLoaded &&
+                  newBefore == 1 && oldBefore == (direct ? 0u : 1u),
+                  "each focus bar activates powered with BwDu after staging its planes");
+          activated = true;
+        } else if (write.command == 0x92) {
+          require(partialMode && bar >= 0 && activated && oldAfter == 1,
+                  "each focus bar completes activation and post-DRF OLD sync before PTOUT");
+          partialMode = false;
+          updatedMask |= (1u << bar);
+        }
+      }
+      require(updatedMask == mask && ponCount == 1 && pofCount == 1 && !partialMode && !powered,
+              "both selected focus bars update in separate PTLs with one power cycle");
+      shownBar = targetBar;
+    }
+
+    // Leaving Home to a binary screen must restore the full 792x528 PTL window,
+    // drive from the inverse destination plane, and sync OLD to the destination.
+    std::vector<std::uint8_t> dest(frameBytes), invDest(frameBytes);
+    for (unsigned i = 0; i < frameBytes; ++i) {
+      dest[i] = static_cast<std::uint8_t>(i * 19 + (direct ? 5 : 11));
+      invDest[i] = static_cast<std::uint8_t>(~dest[i]);
+    }
+    std::vector<std::uint8_t> activeWindow = lastWindow;
+    bool partialMode = false, powered = false;
+    if (!direct) {
+      std::memcpy(display.getFrameBuffer(), invDest.data(), frameBytes);
+      bus.clear();
+      require(nb_gray_cleanup_frame(&display) == NB_OK, "Overlay exit cleans up grayscale planes");
+      bool oldCleaned = false, newCleaned = false;
+      for (const auto& write : bus.writes) {
+        if (write.command == 0x91) partialMode = true;
+        else if (write.command == 0x92) { require(partialMode, "cleanup PTOUT matches PTIN"); partialMode = false; }
+        else if (write.command == 0x90) { require(partialMode, "cleanup PTL inside partial mode"); activeWindow = write.bytes; }
+        else if (write.command == 0x10) {
+          require(partialMode && activeWindow == fullWindow && matchesFlipped(write.bytes, invDest),
+                  "Overlay cleanup writes full inverted destination to DTM1");
+          oldCleaned = true;
+        } else if (write.command == 0x13) {
+          require(partialMode && activeWindow == fullWindow && matchesFlipped(write.bytes, invDest),
+                  "Overlay cleanup writes full inverted destination to DTM2");
+          newCleaned = true;
+        }
+      }
+      require(oldCleaned && newCleaned && !partialMode, "Overlay cleanup restores both full planes");
+    }
+    std::memcpy(display.getFrameBuffer(), dest.data(), frameBytes);
+    bus.clear();
+    display.displayBuffer(direct ? FreeInkDisplay::FULL_REFRESH : FreeInkDisplay::FAST_REFRESH);
+    unsigned destDrfs = 0;
+    bool invOldStaged = !direct, destNewStaged = false, finalOldSynced = false;
+    for (const auto& write : bus.writes) {
+      if (write.command == 0x91) partialMode = true;
+      else if (write.command == 0x92) { require(partialMode, "exit PTOUT matches PTIN"); partialMode = false; }
+      else if (write.command == 0x90) { require(partialMode, "exit PTL inside partial mode"); activeWindow = write.bytes; }
+      else if (write.command == 0x04) powered = true;
+      else if (write.command == 0x02) powered = false;
+      else if (write.command == 0x10) {
+        require(partialMode && activeWindow == fullWindow, "exit DTM1 runs in full 792x528 PTL");
+        if (destDrfs == 0) {
+          require(direct && matchesFlipped(write.bytes, invDest),
+                  "only Direct exit stages inverted destination to DTM1 before DRF");
+          invOldStaged = true;
+        } else {
+          finalOldSynced = matchesFlipped(write.bytes, dest);
+        }
+      } else if (write.command == 0x13) {
+        require(partialMode && activeWindow == fullWindow && matchesFlipped(write.bytes, dest),
+                "exit DTM2 stages full destination frame");
+        destNewStaged = true;
+      } else if (write.command == 0x12) {
+        require(partialMode && powered && activeWindow == fullWindow && destNewStaged &&
+                (destDrfs > 0 || invOldStaged),
+                "exit activates powered full-panel refresh against inverse destination baseline");
+        ++destDrfs;
+        destNewStaged = false;
+        finalOldSynced = false;
+      }
+    }
+    require(destDrfs == (direct ? 2u : 1u) && finalOldSynced && !partialMode,
+            "leaving Home completes destination refresh, syncs OLD to destination, and exits partial mode");
+  }
+  display.releaseBuffers();
+  std::puts("PASS: Salamander grayscale.cpp Direct and Overlay Home focus moves keep separate 8x108 PTLs, valid DTM1 baselines, and untouched grayscale gaps");
+#endif
 }

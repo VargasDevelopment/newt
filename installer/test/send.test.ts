@@ -1,105 +1,166 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { SetupLink, SetupScreen } from '../src/setup.ts';
+import { sha256Hex } from '../src/digest.ts';
+import { appImage, NEWT, STOCK } from '../src/fixtures.ts';
+import type { Dependencies } from '../src/session.ts';
+import type { SetupLink } from '../src/setup.ts';
+import { x3 } from './fake-device.ts';
+import { Element } from './fake-dom.ts';
 
-// Send to my Newt must reach the running Newt without the flasher: no
-// install, no survey, only the setup message on the port the reader picked.
-const page = vi.hoisted(() => ({
-  installNewt: vi.fn(),
+const { openX3, usbLink } = vi.hoisted(() => ({
   openX3: vi.fn(),
-  usbLink: vi.fn(async (): Promise<SetupLink> => ({ send: async () => ({ kind: 'not-now' }), close: async () => {} })),
-  setups: [] as Array<{ open: () => Promise<SetupLink>; started: boolean }>,
-  setupScreen: { kind: 'allow', wifi: false } as SetupScreen,
-  listeners: [] as Array<(screen: SetupScreen) => void>,
-}));
-
-vi.mock('../src/session.ts', () => ({
-  Session: class {
-    get screen() { return { kind: 'start' }; }
-    subscribe() {}
-    installNewt = page.installNewt;
-    restart() {}
-  },
+  usbLink: vi.fn<() => Promise<SetupLink>>(),
 }));
 
 vi.mock('../src/esp.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/esp.ts')>(),
-  openX3: page.openX3,
+  openX3,
 }));
 
-vi.mock('../src/setup-usb.ts', () => ({ usbLink: page.usbLink }));
+vi.mock('../src/setup-usb.ts', () => ({ usbLink }));
 
 vi.mock('../src/setup.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/setup.ts')>(),
   SETUP_FROM_COMPUTER: true,
-  Setup: class {
-    readonly run: { open: () => Promise<SetupLink>; started: boolean };
-    constructor(open: () => Promise<SetupLink>) {
-      this.run = { open, started: false };
-      page.setups.push(this.run);
-    }
-    get screen() { return page.setupScreen; }
-    subscribe(listener: (screen: SetupScreen) => void) { page.listeners.push(listener); }
-    start() { this.run.started = true; }
-  },
 }));
 
-// The page runs in Node here. Record the elements the real view creates.
-class Element extends EventTarget {
-  readonly attributes = new Map<string, string>();
-  children: Array<Element | string> = [];
-  constructor(readonly tag: string) { super(); }
-  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  append(child: Element | string) { this.children.push(child); }
-  replaceChildren(...children: Element[]) { this.children = children; }
-}
+// Keep the real install state machine and skip only the device's boot wait.
+vi.mock('../src/session.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/session.ts')>();
+  return {
+    ...real,
+    Session: class extends real.Session<SerialPort> {
+      constructor(deps: Dependencies<SerialPort>, serialSupported: boolean) {
+        super({ ...deps, wait: async () => {} }, serialSupported);
+      }
+    },
+  };
+});
 
-function text(node: Element | string): string {
-  return typeof node === 'string' ? node : node.children.map(text).join('');
-}
+const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+let root: Element;
 
-function find(node: Element | string, tag: string, label: string): Element | undefined {
-  if (typeof node === 'string') return;
-  if (node.tag === tag && text(node) === label) return node;
-  for (const child of node.children) {
-    const found = find(child, tag, label);
-    if (found) return found;
-  }
-}
+afterEach(() => {
+  globalThis.window?.dispatchEvent(new Event('pagehide'));
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+  vi.resetModules();
+});
 
-afterEach(() => vi.unstubAllGlobals());
-
-it('sends the choices to the picked X3, installs nothing, and survives a cancelled retry', async () => {
-  const root = new Element('main');
-  const port = {};
-  const requestPort = vi.fn(async (): Promise<object | null> => port);
+async function mountPage(requestPort: () => Promise<unknown>, direct: boolean) {
+  root = new Element('main');
+  const image = await appImage(NEWT);
+  const { version, build } = NEWT.newt!;
+  const manifest = `format=newt-update-1\nkind=newt\nversion=${version}\nbuild=${build}\nsize=${image.length}\nsha256=${await sha256Hex(image)}\n`;
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  vi.stubGlobal('location', new URL('http://127.0.0.1/install/#orientation=portrait&send=1'));
-  vi.stubGlobal('fetch', async () => ({ ok: false }));
+  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#orientation=portrait&text-size=24${direct ? '&send=1' : ''}`));
+  vi.stubGlobal('fetch', async (url: string) => direct
+    ? new Response(null, { status: 404 })
+    : new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
   await import('../src/main.ts');
+  await nextTurn();
+}
 
-  expect(find(root, 'h1', 'Send your choices to your Newt')).toBeDefined();
-  find(root, 'button', 'Send choices')?.dispatchEvent(new Event('click'));
-  await vi.waitFor(() => expect(page.setups).toHaveLength(1));
+function labelled(tag: string, label: string) {
+  return [...root.descendants()].find((node) => node.tag === tag && node.textContent === label);
+}
 
+function click(label: string) {
+  const node = labelled('button', label);
+  if (!node) throw new Error(`No button labelled ${label}`);
+  node.dispatchEvent(new Event('click'));
+}
+
+function announcement() {
+  return [...root.descendants()].find((node) => node.attributes.get('role') === 'status')?.textContent;
+}
+
+it('drops a pending send picker after switching modes and ignores duplicate clicks', async () => {
+  let selectPort!: (port: object) => void;
+  const pending = new Promise<object>((resolve) => { selectPort = resolve; });
+  const requestPort = vi.fn(() => pending);
+  await mountPage(requestPort, true);
+
+  click('Send choices');
+  click('Install Newt instead');
+  click('Send to my Newt');
+  click('Send choices');
   expect(requestPort).toHaveBeenCalledOnce();
-  expect(page.setups[0]?.started).toBe(true);
-  await page.setups[0]?.open();
-  expect(page.usbLink).toHaveBeenCalledWith(port);
-  expect(page.installNewt).not.toHaveBeenCalled();
-  expect(page.openX3).not.toHaveBeenCalled();
 
-  // Not now, then a cancelled picker: the ending and its Send again stay.
-  page.setupScreen = { kind: 'ended', why: 'not-now', results: {} };
-  for (const listener of page.listeners) listener(page.setupScreen);
-  requestPort.mockResolvedValueOnce(null);
-  find(root, 'button', 'Send again')?.dispatchEvent(new Event('click'));
-  await vi.waitFor(() => expect(requestPort).toHaveBeenCalledTimes(2));
-  await Promise.resolve();
-  expect(find(root, 'h1', 'Setup did not start')).toBeDefined();
-  find(root, 'button', 'Send again')?.dispatchEvent(new Event('click'));
-  await vi.waitFor(() => expect(page.setups).toHaveLength(2));
-  expect(page.installNewt).not.toHaveBeenCalled();
-  expect(page.openX3).not.toHaveBeenCalled();
+  selectPort({ name: 'abandoned picker' });
+  await nextTurn();
+  expect(usbLink).not.toHaveBeenCalled();
+  expect(labelled('h1', 'Send your choices to your Newt')).toBeDefined();
+});
+
+it.each([
+  { source: 'Send to my Newt', direct: true, first: 'Send choices', retry: 'Send again' },
+  { source: 'a successful install', direct: false, first: 'Install Newt', retry: 'Try setup again' },
+])('retries setup from $source without opening the flasher', async ({ direct, first, retry }) => {
+  const device = await x3([STOCK, null], [null, null]);
+  let duringOpen: string | undefined;
+  let statusDuringOpen: string | undefined;
+  openX3.mockImplementation(async () => {
+    duringOpen = root.querySelector('.task-feedback')?.textContent;
+    await nextTurn();
+    statusDuringOpen = announcement();
+    return device;
+  });
+  usbLink
+    .mockResolvedValueOnce({
+      send: async (_message, on) => {
+        on({ kind: 'allowed' });
+        on({ kind: 'result', setting: 'orientation', result: 'saved' });
+        return { kind: 'lost' };
+      },
+      close: async () => {},
+    })
+    .mockResolvedValueOnce({ send: async () => ({ kind: 'not-now' }), close: async () => {} });
+  const initialPort = { name: 'first' };
+  const retryPort = { name: 'picked on retry' };
+  const requestPort = vi.fn()
+    .mockResolvedValueOnce(initialPort)
+    .mockRejectedValueOnce(new DOMException('Picker cancelled', 'NotFoundError'))
+    .mockResolvedValueOnce(retryPort);
+  await mountPage(requestPort, direct);
+
+  click(first);
+  await vi.waitFor(() => expect(labelled('h1', 'Your X3 stopped answering')).toBeDefined());
+  expect(usbLink).toHaveBeenCalledExactlyOnceWith(initialPort);
+  expect(openX3).toHaveBeenCalledTimes(direct ? 0 : 1);
+  expect(device.writes).toHaveLength(direct ? 0 : 2);
+  if (!direct) {
+    expect(duringOpen).toBe('Connecting to your X3.');
+    expect(statusDuringOpen).toBe(duringOpen);
+  }
+  expect(root.querySelector('.task-feedback')).toBeNull();
+  expect(announcement()).toBe('');
+  expect(labelled('span', 'Saved')).toBeDefined();
+  expect(labelled('span', 'Not confirmed')).toBeDefined();
+  expect(root.textContent).toContain('keep Quick start open on your X3');
+  const { reads } = device;
+  const writes = device.writes.length;
+  const ending = root.textContent;
+
+  click(retry);
+  click(retry);
+  await nextTurn();
+  expect(requestPort).toHaveBeenCalledTimes(2);
+  expect(root.textContent).toBe(ending);
+  expect(usbLink).toHaveBeenCalledOnce();
+
+  click(retry);
+  expect(root.textContent).toBe(ending);
+  await vi.waitFor(() => expect(labelled('h1', 'Setup did not start')).toBeDefined());
+  expect(requestPort).toHaveBeenCalledTimes(3);
+  expect(usbLink).toHaveBeenCalledTimes(2);
+  expect(usbLink).toHaveBeenLastCalledWith(retryPort);
+  expect(root.querySelector('.task-feedback')).toBeNull();
+  expect(announcement()).toBe('');
+  expect(labelled('span', 'Saved')).toBeUndefined();
+  expect(root.textContent.includes('Newt is installed.')).toBe(!direct);
+  expect(openX3).toHaveBeenCalledTimes(direct ? 0 : 1);
+  expect(device.reads).toBe(reads);
+  expect(device.writes).toHaveLength(writes);
 });
