@@ -32,7 +32,9 @@ struct CoverFacts {
   std::uint64_t links; std::uint32_t mode;
 };
 static_assert(sizeof(CoverFacts)==48);
-static_assert(alignof(std::max_align_t)==16,"Rust cover allocation header requires pinned max alignment");
+// Rust CoverMemory::Header is explicitly align(16), independent of the C ABI.
+static constexpr std::size_t coverAlignment = 16;
+static_assert(alignof(std::max_align_t) <= coverAlignment);
 extern "C" bool newt_cover_complete_handle_metadata() {
 #if defined(ESP_PLATFORM) || defined(ARDUINO_ARCH_ESP32)
   return false;
@@ -79,7 +81,7 @@ extern "C" bool newt_cover_heap_supported() {
     defined(CONFIG_HEAP_POISONING_LIGHT) && CONFIG_HEAP_POISONING_LIGHT && \
     defined(CONFIG_HEAP_TRACING_OFF) && CONFIG_HEAP_TRACING_OFF && \
     !defined(CONFIG_HEAP_TASK_TRACKING) && !defined(CONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS)
-  return sizeof(void*)==4 && alignof(std::max_align_t)<=16;
+  return sizeof(void*)==4 && alignof(std::max_align_t)<=coverAlignment;
 #else
   return false;
 #endif
@@ -103,11 +105,11 @@ extern "C" void* newt_cover_heap_allocate(std::size_t bytes) {
       bytes>std::numeric_limits<std::size_t>::max()-allowance-reserve) return nullptr;
   const auto ceiling=bytes+allowance;
   if (newt_cover_heap_free_bytes()<ceiling+reserve || newt_cover_heap_largest()<ceiling) return nullptr;
-  void* block=heap_caps_aligned_alloc(alignof(std::max_align_t),bytes,caps);
+  void* block=heap_caps_aligned_alloc(coverAlignment,bytes,caps);
   if (!block) return nullptr;
   const auto actual=newt_cover_heap_charged(block);
   if (actual<bytes || actual>ceiling || newt_cover_heap_free_bytes()<reserve ||
-      reinterpret_cast<std::uintptr_t>(block)%alignof(std::max_align_t)) {
+      reinterpret_cast<std::uintptr_t>(block)%coverAlignment) {
     newt_cover_heap_release(block);return nullptr;
   }
   return block;
