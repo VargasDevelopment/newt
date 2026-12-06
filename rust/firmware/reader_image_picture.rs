@@ -102,11 +102,10 @@ impl Runtime {
         home.with_storage_io(|home, io| {
             let route = session.route.lend(&super::boot::NoCancel, super::millis);
             let mut native = home.card.port(io);
+            if !route.index_present(&mut native, &binding.book) { return false; }
             let Ok(storage) = ChapterCacheStorage::lend(&mut session.pages, &mut native, &route)
                 else { return false; };
             let mut pages = ReaderPages(storage);
-            let index = newt_core::book_index::FileName::new(&binding.book, newt_core::book_index::FileKind::Index);
-            if !pages.present(index.as_bytes(), true) { return false; }
             let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
             newt_phased_reader::cached(binding.settings, &binding.book, binding.anchor.spine,
                 &mut hash, &mut |name| pages.present(name, true))

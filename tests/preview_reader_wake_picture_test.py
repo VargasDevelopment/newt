@@ -395,7 +395,7 @@ CASES = [
          'match self.show_picture_image(home, ui, logical, events) {',
          'match Ok::<bool, newt_c3_board::Error>(false) {'),
         ('reader_image_picture.rs',
-         'if !pages.present(index.as_bytes(), true) { return false; }',
+         'if !route.index_present(&mut native, &binding.book) { return false; }',
          'if false { return false; }'),
     ]),
     (back_during_picture_read, [
