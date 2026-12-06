@@ -21,8 +21,7 @@ export interface Actions {
   sendChoices(): void;
   showSend(): void;
   showInstall(): void;
-  sendDirect(): void;
-  retrySetup(): void;
+  sendSetup(): void;
   join(name: string, password: string): void;
   skipWifi(): void;
 }
@@ -335,7 +334,7 @@ function sendStart(concierge: Concierge, actions: Actions): HTMLElement {
       h('li', {}, 'Click Send choices, then pick your X3 from the list.'),
       h('li', {}, 'Press Allow on your X3.'),
     ),
-    buttons(button('Send choices', actions.sendDirect), button('Install Newt instead', actions.showInstall, 'secondary')),
+    buttons(button('Send choices', actions.sendSetup), button('Install Newt instead', actions.showInstall, 'secondary')),
     h('p', { class: 'quiet' }, QUICK_START_ONLY),
   );
 }
@@ -455,10 +454,10 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
         title,
         h('p', { class: 'lead' }, direct || screen.why === 'lost' || screen.why === 'no-answer' ? 'You can unplug your X3.' : INSTALLED),
         h('p', {}, body),
-        unheard ? h('p', {}, `${QUICK_START_ONLY} Open Settings, then Quick start, and send again. No Quick start in Settings? Install Newt instead.`) : null,
         anySent ? resultRows(choices, screen.results) : null,
-        retry ? h('p', {}, 'To send your choices again, make sure your X3 is connected and pick it in the list.') : null,
-        retry ? buttons(button(direct ? 'Send again' : 'Try setup again', actions.retrySetup), unheard ? button('Install Newt instead', actions.showInstall, 'secondary') : null) : null,
+        retry ? h('p', {}, 'If your X3 shows setup results, follow Next to finish. For another send, keep Quick start open on your X3. You can reopen it from Settings. Then pick your connected X3 from the list.') : null,
+        unheard ? h('p', {}, 'No Quick start in Settings? Install Newt instead.') : null,
+        retry ? buttons(button(direct ? 'Send again' : 'Try setup again', actions.sendSetup), unheard ? button('Install Newt instead', actions.showInstall, 'secondary') : null) : null,
       );
     }
     case 'ready':

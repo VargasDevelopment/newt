@@ -28,7 +28,7 @@ function all(element: Element, tag: string): Element[] {
 afterEach(() => vi.unstubAllGlobals());
 
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendDirect: noop, retrySetup: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, join: noop, skipWifi: noop };
 
 function renderError(problem: Problem, linux = false): Element {
   vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
