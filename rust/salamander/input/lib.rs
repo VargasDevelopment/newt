@@ -3,6 +3,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod counter;
+mod facing;
+pub use facing::facing;
 use core::{cell::Cell, marker::PhantomData, sync::atomic::Ordering::SeqCst};
 use counter::Counter;
 #[cfg(any(target_arch = "riscv32", feature = "native-atomics"))]

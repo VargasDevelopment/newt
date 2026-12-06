@@ -232,13 +232,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 }
             };
             let Some(action) = action else { continue; };
-            // Book screens follow the frame on the panel, so a clockwise book's
-            // four front buttons (Back..=Right, 0..=3) mirror counterclockwise
-            // while side page buttons keep their half-turn swap and CancelBack
-            // (0x80) stays Back. Other screens never remap, even before their
-            // first repaint after leaving the book.
-            let front = button <= input::Button::Right as u8;
-            let action = app::facing(core_action(action), front, ui.app.screen, ui.displayed.orientation());
+            let action = newt_input_policy::facing(core_action(action), button, ui.app.screen, ui.displayed.orientation());
             #[cfg(feature = "dev-usb")]
             let before = (ui.app.screen, reader.facts().opened, home.bus.board.millis());
             events.action.begin();
