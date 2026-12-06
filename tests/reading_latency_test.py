@@ -18,9 +18,9 @@ spec.loader.exec_module(fixtures)
 CONTRACT = (ROOT / 'docs/reading-latency-contract.json').read_bytes()
 
 
-def bundle(sampled=True, factor=1):
+def bundle(sampled=True, factor=1, *, install=fixtures.INSTALL, source_revision='b' * 40, image_bytes=1234567):
     client = fixtures.SamplingClient() if sampled else fixtures.FakeClient()
-    receipt = journey.run_journey(client, fixtures.INSTALL, fixtures.PLAN, fixtures.PROCEDURE,
+    receipt = journey.run_journey(client, install, fixtures.PLAN, fixtures.PROCEDURE,
                                   clock=lambda: 1100, monotonic=lambda: 100,
                                   sampling_cycles=20 if sampled else 0)
     # Assign authored monotonic points to each already validated wire event.
@@ -34,10 +34,10 @@ def bundle(sampled=True, factor=1):
         start, finish = matches[0]['monotonic'], matches[-1]['monotonic']
         action.update(started=start - .001 * factor, finished=finish + .001 * factor,
                       telemetry=[{'tag': '8279_ISLAND_POF', 'monotonic': (start + finish) / 2}])
-    return {'journey': receipt, 'install': copy.deepcopy(fixtures.INSTALL),
-            'plan': copy.deepcopy(fixtures.PLAN), 'expected': copy.deepcopy(fixtures.EXPECTED),
+    return {'journey': receipt, 'install': copy.deepcopy(install),
+            'plan': copy.deepcopy(fixtures.PLAN), 'expected': {key: install[key] for key in fixtures.EXPECTED},
             'target': 'test-x3', 'procedure_sha256': fixtures.PROCEDURE,
-            'source_revision': 'b' * 40, 'image_bytes': 1234567,
+            'source_revision': source_revision, 'image_bytes': image_bytes,
             'mode': 'physical-usb-serial',
             'conditions': {'power': 'authored synthetic fixture', 'environment': 'authored synthetic fixture'}}
 

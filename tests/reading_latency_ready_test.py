@@ -1,5 +1,4 @@
 """Synthetic readiness CLI controls; no software build, USB or private evidence."""
-import copy
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
@@ -20,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REAL_SUBPROCESS_RUN = subprocess.run
 sys.path.insert(0, str(ROOT / 'tools'))
 import reading_latency
-import release_tools
+from update_publish_test import newt_image
 
 
 def imported(name, path):
@@ -32,6 +31,11 @@ def imported(name, path):
 
 ready = imported('authored_reading_ready', ROOT / 'tools/reading-ready.py')
 fixtures = imported('authored_latency_ready_fixtures', ROOT / 'tests/reading_latency_test.py')
+VARIANT = 'regional-dev-usb'
+RESOURCE = f'artifacts/code-health-{VARIANT}.json'
+NATIVE = f'artifacts/firmware-identity-{VARIANT}.json'
+BINARY = f'.pio/{VARIANT}/build/newt_x3/firmware.bin'
+CONFIG = f'.build/{VARIANT}/platformio.ini'
 
 
 class ReadingLatencyReadyTest(unittest.TestCase):
@@ -41,18 +45,13 @@ class ReadingLatencyReadyTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.current = fixtures.bundle()
-        self.source = {'firmware_version': '0.1.0', 'git_revision': self.current['source_revision'], 'dirty': False}
-        self.expected = self.current['expected']
-        self.resource = {'identity': {'inputs_sha256': self.expected['inputs_sha256']},
-                         'flash_bytes': self.current['image_bytes'],
-                         'artifacts': {'.pio/regional-dev-usb/build/newt_x3/firmware.bin': self.expected['binary_sha256']}}
-        self.native = {**self.source, 'variant': 'regional-dev-usb',
-                       'binary_sha256': self.expected['binary_sha256'],
-                       'resource_identity': copy.deepcopy(self.resource['identity'])}
+        self.sources = {}
+        self.current = self.native_fixture(self.root, 'b' * 40)
         self.stack.enter_context(patch.object(ready, 'ROOT', self.root))
-        self.stack.enter_context(patch.object(ready, 'procedure_identity', return_value=self.current['procedure_sha256']))
-        self.stack.enter_context(patch.object(release_tools, 'source_identity', return_value=self.source))
+        self.procedure = self.stack.enter_context(patch.object(ready, 'procedure_identity',
+                                                               return_value=self.current['procedure_sha256']))
+        self.stack.enter_context(patch.object(ready, 'source_identity', side_effect=self.sources.__getitem__))
+        self.stack.enter_context(patch.object(ready, 'git_output', side_effect=lambda root, *_: str(root)))
         self.stack.enter_context(patch.object(ready.time, 'time', return_value=1200))
         self.software = self.stack.enter_context(patch.object(ready.subprocess, 'run'))
         self.resources = self.stack.enter_context(patch.object(ready, 'check_resources', return_value=[]))
@@ -62,11 +61,6 @@ class ReadingLatencyReadyTest(unittest.TestCase):
         self.compile = preview.build
         self.stack.enter_context(patch.object(ready, 'render_frames', return_value=['authored-frame']))
         self.ui = self.stack.enter_context(patch.object(ready, 'verify_reviewed'))
-        self.write('artifacts/code-health-regional-dev-usb.json', self.resource)
-        self.write('artifacts/firmware-identity-regional-dev-usb.json', self.native)
-        config = self.root / '.build/regional-dev-usb/platformio.ini'
-        config.parent.mkdir(parents=True)
-        config.write_text('build_flags = -DNEWT_DEV_BUILD_ID="' + self.expected['build'] + '"\n')
         self.write('docs/reading-latency-policy.json', json.loads((ROOT / 'docs/reading-latency-policy.json').read_text()))
         (self.root / 'docs/reading-latency-contract.json').write_bytes(fixtures.CONTRACT)
         self.install_candidate(self.current)
@@ -77,6 +71,32 @@ class ReadingLatencyReadyTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value, sort_keys=True))
         return path
+
+    def native_fixture(self, root, revision):
+        version, build_id = '0.1.0', revision[:12]
+        image = newt_image(version, build_id)
+        sha = hashlib.sha256(image).hexdigest()
+        config = f'build_flags = -DNEWT_DEV_BUILD_ID="{build_id}"\n'.encode()
+        identity = {'inputs_sha256': revision + '0' * 24, 'config_sha256': hashlib.sha256(config).hexdigest()}
+        source = {'firmware_version': version, 'git_revision': revision, 'dirty': False}
+        self.sources[root] = source
+        for name, data in (
+                (CONFIG, config), (BINARY, image),
+                (RESOURCE, json.dumps({'identity': identity, 'flash_bytes': len(image), 'artifacts': {BINARY: sha}}).encode()),
+                (NATIVE, json.dumps({**source, 'variant': VARIANT, 'build_id': build_id, 'image': ready.IMAGE,
+                                    'features': list(ready.FEATURES), 'binary_sha256': sha,
+                                    'resource_identity': identity}).encode())):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return fixtures.bundle(install={**fixtures.fixtures.INSTALL, 'build': build_id,
+                                        'binary_sha256': sha, 'readback_sha256': sha,
+                                        'inputs_sha256': identity['inputs_sha256']},
+                               source_revision=revision, image_bytes=len(image))
+
+    def bundle(self, **kwargs):
+        return fixtures.bundle(install=self.current['install'], source_revision=self.current['source_revision'],
+                               image_bytes=self.current['image_bytes'], **kwargs)
 
     def install_candidate(self, candidate):
         self.current = candidate
@@ -115,23 +135,70 @@ class ReadingLatencyReadyTest(unittest.TestCase):
                                          check=True, cwd=self.root)
         return code, json.loads(output.getvalue())
 
-    def test_current_source_and_native_image_authority_cannot_come_from_journey(self):
-        for mutation in ('dirty', 'source', 'version', 'image', 'variant', 'resource', 'inputs', 'extra-field'):
-            source, native, resource = copy.deepcopy(self.source), copy.deepcopy(self.native), copy.deepcopy(self.resource)
-            if mutation == 'dirty': source['dirty'] = True
-            elif mutation == 'source': source['git_revision'] = 'a' * 40
-            elif mutation == 'version': native['firmware_version'] = '0.0.0'
-            elif mutation == 'image': native['binary_sha256'] = 'f' * 64
-            elif mutation == 'variant': native['variant'] = 'dev-usb'
-            elif mutation == 'resource': native['resource_identity']['inputs_sha256'] = 'f' * 64
-            elif mutation == 'inputs': resource['identity']['inputs_sha256'] = 'f' * 64
-            else: native['self_approved'] = True
-            self.write('artifacts/firmware-identity-regional-dev-usb.json', native)
-            self.write('artifacts/code-health-regional-dev-usb.json', resource)
-            with self.subTest(mutation=mutation), patch.object(release_tools, 'source_identity', return_value=source):
-                with self.assertRaisesRegex(ValueError, 'current clean native source/image'):
-                    ready.latency_bundle(self.current['journey'], self.current['install'], self.current['plan'],
-                                         self.expected, self.current['target'], 'regional-dev-usb', self.current['conditions'])
+    def test_swapped_or_dirty_native_evidence_blocks_before_serial_or_admission(self):
+        native_root = self.root / 'archived-native'
+        self.install_candidate(self.native_fixture(native_root, 'a' * 40))
+        options = ['--native-build-root', str(native_root)]
+        for name, message in ((NATIVE, 'matching native source/image/resource'),
+                              (RESOURCE, 'configuration differs'), (BINARY, 'image differs from its identity receipt')):
+            original = (native_root / name).read_bytes()
+            (native_root / name).write_bytes((self.root / name).read_bytes())
+            with self.subTest(swapped=name):
+                self.assert_blocked_before_serial_or_admission(options, message)
+            (native_root / name).write_bytes(original)
+        for field, value, message in (('dirty', True, 'clean native source'),
+                                      ('git_revision', 'a' * 39 + 'b', 'matching native source/image/resource')):
+            with self.subTest(source=field), patch.dict(self.sources[native_root], {field: value}):
+                self.assert_blocked_before_serial_or_admission(options, message)
+
+    def assert_blocked_before_serial_or_admission(self, options, message):
+        with patch.object(ready.importlib.util, 'spec_from_file_location') as usb, \
+                patch.object(reading_latency, 'evaluate_latency') as evaluate:
+            for state in ('journey', 'hardware-validated', 'owner-accepted'):
+                extra = self.journey_options() if state == 'journey' else []
+                with self.subTest(state=state), self.assertRaisesRegex(ValueError, message):
+                    self.invoke(state, options + extra)
+            usb.assert_not_called()
+            evaluate.assert_not_called()
+        self.compile.assert_not_called()
+
+    def test_swapped_install_and_procedure_are_rejected(self):
+        native_root = self.root / 'archived-native'
+        archived = self.native_fixture(native_root, 'a' * 40)
+        options = ['--native-build-root', str(native_root)]
+        self.assert_blocked_before_serial_or_admission(options, 'Wrong installed build/source identity')
+        archived['journey']['procedure_sha256'] = '1' * 64
+        self.install_candidate(archived)
+        with patch.object(reading_latency, 'evaluate_latency') as evaluate:
+            for state in ('hardware-validated', 'owner-accepted'):
+                with self.subTest(state=state), self.assertRaisesRegex(ValueError, 'Stale journey build/procedure'):
+                    self.invoke(state, options)
+            evaluate.assert_not_called()
+        self.compile.assert_not_called()
+
+    def test_two_verified_images_share_the_runner_procedure(self):
+        native_root = self.root / 'archived-native'
+        candidate = self.current
+        archived = self.native_fixture(native_root, 'a' * 40)
+        archived_bundle = self.root / '.build/private/archived.json'
+        self.install_candidate(archived)
+        code, result = self.invoke('hardware-validated', ['--native-build-root', str(native_root),
+                                   '--latency-bundle', str(archived_bundle)])
+        self.assertEqual((code, result['latency']['state']), (1, 'blocked'))
+        self.assertEqual(json.loads(archived_bundle.read_text()), archived)
+        self.resources.assert_called_once_with(native_root, {}, VARIANT)
+        self.procedure.assert_called_once_with(self.root)
+        policy, _ = fixtures.approved(candidate, archived)
+        policy['approved_baseline_sha256'] = hashlib.sha256(archived_bundle.read_bytes()).hexdigest()
+        self.write('docs/reading-latency-policy.json', policy)
+        self.install_candidate(candidate)
+        code, result = self.invoke('owner-accepted', ['--latency-baseline', str(archived_bundle)])
+        self.assertEqual((code, result['latency']['state'], result['ready_to_use']), (0, 'pass', True))
+        self.resources.assert_called_with(self.root, {}, VARIANT)
+        self.assertEqual(self.procedure.call_count, 2)
+        self.procedure.assert_called_with(self.root)
+        self.assertEqual(self.software.call_count, 2)
+        self.ui.assert_called_once()
 
     def test_native_resource_rejection_stops_cli_before_latency_or_ui(self):
         with patch.object(ready, 'check_resources', return_value=['authored resource mismatch']), \
@@ -146,9 +213,9 @@ class ReadingLatencyReadyTest(unittest.TestCase):
             for condition in ('no-baseline', 'regression', 'missing-samples'):
                 with self.subTest(state=state, condition=condition):
                     self.compile.reset_mock(); self.ui.reset_mock()
-                    candidate = fixtures.bundle(sampled=condition != 'missing-samples', factor=2 if condition == 'regression' else 1)
+                    candidate = self.bundle(sampled=condition != 'missing-samples', factor=2 if condition == 'regression' else 1)
                     self.install_candidate(candidate)
-                    extras = self.approve(candidate, fixtures.bundle()) if condition == 'regression' else self.approve(candidate)
+                    extras = self.approve(candidate, self.bundle()) if condition == 'regression' else self.approve(candidate)
                     if condition == 'no-baseline':
                         policy = json.loads((self.root / 'docs/reading-latency-policy.json').read_text())
                         policy['approved_baseline_sha256'] = None
@@ -163,7 +230,7 @@ class ReadingLatencyReadyTest(unittest.TestCase):
                     self.compile.assert_not_called(); self.ui.assert_not_called()
 
     def test_stable_above_goal_pass_preserves_ui_and_manual_owner_checks(self):
-        self.install_candidate(fixtures.bundle(factor=200))
+        self.install_candidate(self.bundle(factor=200))
         extras = self.approve(self.current)
         report = reading_latency.evaluate_latency(self.current,
                     json.loads((self.root / 'docs/reading-latency-policy.json').read_text()),
@@ -201,22 +268,30 @@ class ReadingLatencyReadyTest(unittest.TestCase):
             usb = SimpleNamespace(approved_serial=Mock(return_value=serial), SerialClient=Mock(return_value=object()),
                                   lease_port=Mock(side_effect=lease))
             spec = SimpleNamespace(loader=SimpleNamespace(exec_module=Mock()))
-            def recorded(destination, factory, *args, **kwargs):
+            def recorded(destination, factory, install, plan, procedure, **kwargs):
                 self.assertTrue(held)
+                self.assertEqual(procedure, self.current['procedure_sha256'])
                 factory()  # Exercise only the explicitly mocked connection boundary.
                 self.assertTrue(held)
                 return {'terminal': 'complete'}
             with patch.object(ready.importlib.util, 'spec_from_file_location', return_value=spec), \
                     patch.object(ready.importlib.util, 'module_from_spec', return_value=usb), \
                     patch.object(ready, 'write_journey', side_effect=recorded):
-                code, result = self.invoke('journey', ['--port', '/dev/authored-only', '--output',
-                                                     str(self.root / '.build/authored-journey.json')])
+                native_root = self.root / 'archived-native'
+                self.install_candidate(self.native_fixture(native_root, 'a' * 40))
+                code, result = self.invoke('journey', self.journey_options() +
+                                           ['--native-build-root', str(native_root)])
+                self.resources.assert_called_with(native_root, {}, VARIANT)
+                self.procedure.assert_called_once_with(self.root)
             self.assertEqual((code, result['state'], result['readiness']), (0, 'journey-recorded', 'not-evaluated'))
             self.assertFalse(result['ready_to_use'])
             usb.SerialClient.assert_called_once_with(serial, '/dev/authored-only', 30)
             usb.lease_port.assert_called_once_with('/dev/authored-only')
             self.assertFalse(held)
             evaluate.assert_not_called()
+
+    def journey_options(self):
+        return ['--port', '/dev/authored-only', '--output', str(self.root / '.build/authored-journey.json')]
 
     def test_private_latency_outputs_are_exclusive_0600_and_cannot_escape_build(self):
         bundle = self.root / '.build/private/candidate.json'
@@ -225,7 +300,7 @@ class ReadingLatencyReadyTest(unittest.TestCase):
                                   ['--latency-bundle', str(bundle), '--latency-report', str(report)])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(report.read_text())['state'], 'pass')
-        self.assertEqual(json.loads(bundle.read_text())['source_revision'], self.source['git_revision'])
+        self.assertEqual(json.loads(bundle.read_text())['source_revision'], self.current['source_revision'])
         for path in (bundle, report):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             before = path.read_bytes()

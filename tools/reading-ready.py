@@ -8,6 +8,7 @@ sys.pycache_prefix = None
 os.environ.pop("PYTHONPYCACHEPREFIX", None)
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import importlib.util
 import json
@@ -17,31 +18,23 @@ import subprocess
 import time
 
 from code_health import read_baseline
-from code_health_resources import build_directory, check_resources
+from code_health_resources import build_directory, check_resources, configuration
+from daily_firmware import FEATURES, IMAGE
 from freeink_sdk_routes import FIRMWARE_BUILD
 from host_common import ROOT
+from native_output import owned_file
 import rust_preview
 from reading_acceptance import load, procedure_identity, validate_install, validate_plan, validate_journey, write_journey
+from release_tools import git_output, source_identity
 from system_ui_contract import render_frames, verify_reviewed
+from update_publish import newt_manifest
 
 
-def latency_bundle(receipt, install, plan, expected, target, variant, conditions):
-    """Current authority comes from verified native outputs, never a journey claim."""
-    from release_tools import source_identity
-    resource = load(ROOT / f'artifacts/code-health-{variant}.json')
-    native = load(ROOT / f'artifacts/firmware-identity-{variant}.json')
-    source = source_identity(ROOT)
-    if (set(native) != {'firmware_version', 'git_revision', 'dirty', 'variant',
-                       'binary_sha256', 'resource_identity'} or source['dirty'] or
-            {key: native[key] for key in source} != source or
-            native['variant'] != variant or native['binary_sha256'] != expected['binary_sha256'] or
-            native['resource_identity'] != resource['identity'] or
-            resource['identity']['inputs_sha256'] != expected['inputs_sha256']):
-        raise ValueError('Latency requires current clean native source/image identity')
-    return {'journey': receipt, 'install': install, 'plan': plan, 'expected': expected,
-            'target': target, 'procedure_sha256': procedure_identity(ROOT),
-            'source_revision': source['git_revision'], 'image_bytes': resource['flash_bytes'],
-            'mode': 'physical-usb-serial', 'conditions': conditions}
+@dataclass(frozen=True)
+class NativeBuild:
+    expected: dict[str, str]
+    source_revision: str
+    image_bytes: int
 
 
 def private_json(destination, value):
@@ -56,13 +49,15 @@ def private_json(destination, value):
         output.write('\n')
 
 
-def latency_admission(receipt, install, plan, expected, args):
+def latency_admission(receipt, install, plan, build, procedure, args):
     """Separate mandatory serial timing evaluation; physical goals stay separate."""
     from reading_latency import evaluate_latency
     if not args.latency_conditions:
         raise ValueError('Device latency requires explicit owner-observed --latency-conditions')
-    current = latency_bundle(receipt, install, plan, expected, args.target,
-                             args.variant, load(args.latency_conditions))
+    current = {'journey': receipt, 'install': install, 'plan': plan, 'expected': build.expected,
+               'target': args.target, 'procedure_sha256': procedure, 'source_revision': build.source_revision,
+               'image_bytes': build.image_bytes, 'mode': 'physical-usb-serial',
+               'conditions': load(args.latency_conditions)}
     if args.latency_bundle:
         private_json(args.latency_bundle, current)
     baseline = None
@@ -88,24 +83,58 @@ def latency_summary(report):
             'provisional_groups': sum(not group['required'] for group in report['groups'])}
 
 
-def current_build(variant):
-    failures = check_resources(ROOT, read_baseline(ROOT), variant)
+def checked_resources(root, variant):
+    receipt = owned_file(root, root / f'artifacts/code-health-{variant}.json')
+    report = load(receipt)
+    failures = check_resources(root, read_baseline(root), variant)
     if failures:
         raise ValueError('\n'.join(failures))
-    report = load(ROOT / f'artifacts/code-health-{variant}.json')
-    binary = build_directory(ROOT, variant) / 'firmware.bin'
-    config = (ROOT / '.build' / variant / 'platformio.ini').read_text()
-    matches = re.findall(r'NEWT_DEV_BUILD_ID=\\?"([^"\s\\]+)\\?"', config)
+    if load(receipt) != report:
+        raise ValueError('Native resource receipt changed during verification')
+    return report
+
+
+def configured_build_id(root, variant, report):
+    config = owned_file(root, configuration(root, variant)).read_bytes()
+    if hashlib.sha256(config).hexdigest() != report['identity']['config_sha256']:
+        raise ValueError('Native configuration differs from the verified resource receipt')
+    matches = re.findall(r'NEWT_DEV_BUILD_ID=\\?"([^"\s\\]+)\\?"', config.decode())
     if len(matches) != 1:
         raise ValueError('Missing exact installed HELLO identity in verified native configuration')
-    return {'build': matches[0], 'binary_sha256': report['artifacts'][binary.relative_to(ROOT).as_posix()],
-            'inputs_sha256': report['identity']['inputs_sha256']}
+    return matches[0]
+
+
+def verified_native_build(root, variant):
+    """Bind the measured image to its own clean source, configuration and outputs."""
+    if Path(git_output(root, 'rev-parse', '--show-toplevel')).resolve() != root:
+        raise ValueError('Native build root must be the Git worktree root')
+    source = source_identity(root)
+    if source['dirty']:
+        raise ValueError('Reading requires clean native source')
+    report = checked_resources(root, variant)
+    build_id = configured_build_id(root, variant, report)
+    binary = owned_file(root, build_directory(root, variant) / 'firmware.bin')
+    binary_sha256 = report['artifacts'][binary.relative_to(root).as_posix()]
+    native = load(owned_file(root, root / f'artifacts/firmware-identity-{variant}.json'))
+    if (native != {**source, 'variant': variant, 'build_id': build_id, 'image': IMAGE,
+                   'features': list(FEATURES), 'binary_sha256': binary_sha256,
+                   'resource_identity': report['identity']} or source_identity(root) != source):
+        raise ValueError('Reading requires matching native source/image/resource identity')
+    image = binary.read_bytes()
+    if len(image) != report['flash_bytes']:
+        raise ValueError('Native image size differs from the verified resource receipt')
+    newt_manifest(image, native)  # Verify the image, hash and embedded build ID as for the update pair.
+    expected = {'build': build_id, 'binary_sha256': binary_sha256,
+                'inputs_sha256': report['identity']['inputs_sha256']}
+    return NativeBuild(expected, source['git_revision'], len(image))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('state', choices=['software-verified', 'installable', 'journey', 'hardware-validated', 'owner-accepted'])
     parser.add_argument('--variant', choices=[FIRMWARE_BUILD])
+    parser.add_argument('--native-build-root', type=Path,
+                        help='worktree holding the clean native build and receipts (default: runner worktree)')
     parser.add_argument('--install', type=Path)
     parser.add_argument('--journey', type=Path)
     parser.add_argument('--plan', type=Path, help='Private admission plan; never commit private book identities')
@@ -121,6 +150,8 @@ def main():
     parser.add_argument('--latency-bundle', type=Path, help='exclusive private candidate bundle under .build; never approves it')
     parser.add_argument('--latency-report', type=Path, help='exclusive private timing analysis under .build')
     args = parser.parse_args()
+    if args.native_build_root is not None and args.state in ('software-verified', 'installable'):
+        parser.error('--native-build-root requires journey, hardware-validated or owner-accepted')
     if args.latency_cycles != 0 and (args.state != 'journey' or not 20 <= args.latency_cycles <= 100):
         parser.error('--latency-cycles requires journey and 20..100 explicit cycles')
     if (any((args.latency_conditions, args.latency_baseline, args.latency_bundle, args.latency_report)) and
@@ -134,8 +165,13 @@ def main():
     if args.state != 'software-verified':
         if not args.variant:
             parser.error('installable and later states require --variant')
-        expected = current_build(args.variant)
         result['state'] = 'installable'
+        if args.state == 'installable':
+            configured_build_id(ROOT, args.variant, checked_resources(ROOT, args.variant))
+        else:
+            native_root = ROOT if args.native_build_root is None else args.native_build_root.resolve(strict=True)
+            build = verified_native_build(native_root, args.variant)
+            procedure = procedure_identity(ROOT)
         if args.state == 'journey':
             if not all((args.install, args.plan, args.target, args.port, args.output)):
                 parser.error('journey requires install, private plan, target, explicit port and private output')
@@ -146,14 +182,14 @@ def main():
                 parser.error('Raw private journey receipt must stay below ignored .build')
             install, plan = load(args.install), load(args.plan)
             validate_plan(plan)
-            validate_install(install, expected, args.target, time.time())
+            validate_install(install, build.expected, args.target, time.time())
             spec = importlib.util.spec_from_file_location('dev_usb_client', ROOT / 'tools/dev-usb.py')
             usb = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(usb)
             with usb.lease_port(args.port):
                 serial = usb.approved_serial()
                 receipt = write_journey(destination, lambda: usb.SerialClient(serial, args.port, 30),
-                                        install, plan, procedure_identity(ROOT), sampling_cycles=args.latency_cycles)
+                                        install, plan, procedure, sampling_cycles=args.latency_cycles)
             print(json.dumps({'state': 'journey-recorded', 'terminal': receipt['terminal'], 'readiness': 'not-evaluated', 'ready_to_use': False}))
             return 0 if receipt['terminal'] == 'complete' else 1
 
@@ -162,9 +198,9 @@ def main():
                 parser.error('hardware/owner admission requires install, journey, private plan, target and UI review')
             receipt = load(args.journey)
             install, plan = load(args.install), load(args.plan)
-            result = validate_journey(receipt, install, plan, expected,
-                                      args.target, procedure_identity(ROOT), time.time())
-            latency = latency_admission(receipt, install, plan, expected, args)
+            result = validate_journey(receipt, install, plan, build.expected,
+                                      args.target, procedure, time.time())
+            latency = latency_admission(receipt, install, plan, build, procedure, args)
             result['latency'] = latency_summary(latency)
             if latency['state'] != 'pass':
                 result.update(state='correctness-validated', ready_to_use=False)
@@ -188,6 +224,6 @@ def main():
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except (ValueError, OSError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, TypeError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
         print('Reading readiness blocked: ' + str(error), file=sys.stderr)
         raise SystemExit(1)
