@@ -41,6 +41,9 @@ BIN = INSTALLER / 'node_modules/.bin'
 SOURCES = ('src', 'test', 'package.json', 'tsconfig.json', 'vite.config.ts')
 # Each control breaks one safety rule in the page's source; vitest must then fail.
 CONTROLS = {
+    'incoming serial bytes do not wake a waiting read':
+        ('src/esp.ts', 'this.#queued += chunk.length;\n      this.#wakeInput();',
+         'this.#queued += chunk.length;'),
     'blank otadata selects app1 with sequence 1':
         ('src/slots.ts', 'selection = { offset: layout.otadata, sector: recordSector(2) };',
          'selection = { offset: layout.otadata, sector: recordSector(1) };'),
