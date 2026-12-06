@@ -7,7 +7,7 @@ import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
 import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
-import { type Concierge, desktopLinux, NEWT_BIN_URL, type NewtOffer, render } from './view.ts';
+import { type Concierge, desktopLinux, NEWT_BIN_URL, type NewtOffer, render, stopFeedback } from './view.ts';
 
 const MANIFEST_URL = 'firmware/newt.manifest';
 
@@ -150,3 +150,8 @@ window.addEventListener('beforeunload', (event) => {
   if (kind === 'writing' || kind === 'starting' || step === 'allow' || step === 'saving' || step === 'joining') event.preventDefault();
 });
 show();
+
+window.addEventListener('pagehide', () => stopFeedback(root));
+serial?.addEventListener('disconnect', (event) => {
+  if (event.target === installedPort) stopFeedback(root);
+});
