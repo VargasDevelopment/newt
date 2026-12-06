@@ -1,47 +1,39 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { SetupLink, SetupScreen } from '../src/setup.ts';
+import { sha256Hex } from '../src/digest.ts';
+import { appImage, NEWT, STOCK } from '../src/fixtures.ts';
+import type { Dependencies } from '../src/session.ts';
+import type { SetupLink } from '../src/setup.ts';
+import { x3 } from './fake-device.ts';
 
-// Send to my Newt must reach the running Newt without the flasher: no
-// install, no survey, only the setup message on the port the reader picked.
-const page = vi.hoisted(() => ({
-  installNewt: vi.fn(),
+const { openX3, usbLink } = vi.hoisted(() => ({
   openX3: vi.fn(),
   usbLink: vi.fn(async (): Promise<SetupLink> => ({ send: async () => ({ kind: 'not-now' }), close: async () => {} })),
-  setups: [] as Array<{ open: () => Promise<SetupLink>; started: boolean }>,
-  setupScreen: { kind: 'allow', wifi: false } as SetupScreen,
-  listeners: [] as Array<(screen: SetupScreen) => void>,
-}));
-
-vi.mock('../src/session.ts', () => ({
-  Session: class {
-    get screen() { return { kind: 'start' }; }
-    subscribe() {}
-    installNewt = page.installNewt;
-    restart() {}
-  },
 }));
 
 vi.mock('../src/esp.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/esp.ts')>(),
-  openX3: page.openX3,
+  openX3,
 }));
 
-vi.mock('../src/setup-usb.ts', () => ({ usbLink: page.usbLink }));
+vi.mock('../src/setup-usb.ts', () => ({ usbLink }));
 
 vi.mock('../src/setup.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/setup.ts')>(),
   SETUP_FROM_COMPUTER: true,
-  Setup: class {
-    readonly run: { open: () => Promise<SetupLink>; started: boolean };
-    constructor(open: () => Promise<SetupLink>) {
-      this.run = { open, started: false };
-      page.setups.push(this.run);
-    }
-    get screen() { return page.setupScreen; }
-    subscribe(listener: (screen: SetupScreen) => void) { page.listeners.push(listener); }
-    start() { this.run.started = true; }
-  },
 }));
+
+// Keep the real install state machine and skip only the device's boot wait.
+vi.mock('../src/session.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/session.ts')>();
+  return {
+    ...real,
+    Session: class extends real.Session<SerialPort> {
+      constructor(deps: Dependencies<SerialPort>, serialSupported: boolean) {
+        super({ ...deps, wait: async () => {} }, serialSupported);
+      }
+    },
+  };
+});
 
 // The page runs in Node here. Record the elements the real view creates.
 class Element extends EventTarget {
@@ -66,40 +58,64 @@ function find(node: Element | string, tag: string, label: string): Element | und
   }
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  vi.resetModules();
+});
 
-it('sends the choices to the picked X3, installs nothing, and survives a cancelled retry', async () => {
+it.each([
+  { source: 'Send to my Newt', hash: '&send=1', first: 'Send choices', retry: 'Send again', romOpens: 0 },
+  { source: 'a successful install', hash: '', first: 'Install Newt', retry: 'Try setup again', romOpens: 1 },
+])('retries setup from $source without opening the flasher', async ({ hash, first, retry, romOpens }) => {
   const root = new Element('main');
-  const port = {};
-  const requestPort = vi.fn(async (): Promise<object | null> => port);
+  const click = (label: string) => {
+    const node = find(root, 'button', label);
+    if (!node) throw new Error(`No button labelled ${label}`);
+    node.dispatchEvent(new Event('click'));
+  };
+  const device = await x3([STOCK, null], [null, null]);
+  openX3.mockResolvedValue(device);
+  const image = await appImage(NEWT);
+  const { version, build } = NEWT.newt!;
+  const manifest = `format=newt-update-1\nkind=newt\nversion=${version}\nbuild=${build}\nsize=${image.length}\nsha256=${await sha256Hex(image)}\n`;
+  const initialPort = { name: 'first' };
+  const retryPort = { name: 'picked on retry' };
+  const requestPort = vi.fn()
+    .mockResolvedValueOnce(initialPort)
+    .mockRejectedValueOnce(new DOMException('Picker cancelled', 'NotFoundError'))
+    .mockResolvedValueOnce(retryPort);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  vi.stubGlobal('location', new URL('http://127.0.0.1/install/#orientation=portrait&send=1'));
-  vi.stubGlobal('fetch', async () => ({ ok: false }));
+  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#orientation=portrait${hash}`));
+  vi.stubGlobal('fetch', async (url: string) => new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
   await import('../src/main.ts');
 
-  expect(find(root, 'h1', 'Send your choices to your Newt')).toBeDefined();
-  find(root, 'button', 'Send choices')?.dispatchEvent(new Event('click'));
-  await vi.waitFor(() => expect(page.setups).toHaveLength(1));
-
+  click(first);
+  const ended = () => expect(find(root, 'h1', 'Setup did not start')).toBeDefined();
+  await vi.waitFor(ended);
   expect(requestPort).toHaveBeenCalledOnce();
-  expect(page.setups[0]?.started).toBe(true);
-  await page.setups[0]?.open();
-  expect(page.usbLink).toHaveBeenCalledWith(port);
-  expect(page.installNewt).not.toHaveBeenCalled();
-  expect(page.openX3).not.toHaveBeenCalled();
+  expect(usbLink).toHaveBeenCalledExactlyOnceWith(initialPort);
+  expect(openX3).toHaveBeenCalledTimes(romOpens);
+  expect(device.writes).toHaveLength(romOpens * 2);
+  expect(text(root).includes('Newt is installed.')).toBe(romOpens === 1);
+  expect(text(root)).toContain('keep Quick start open on your X3');
+  const reads = device.reads;
 
-  // Not now, then a cancelled picker: the ending and its Send again stay.
-  page.setupScreen = { kind: 'ended', why: 'not-now', results: {} };
-  for (const listener of page.listeners) listener(page.setupScreen);
-  requestPort.mockResolvedValueOnce(null);
-  find(root, 'button', 'Send again')?.dispatchEvent(new Event('click'));
-  await vi.waitFor(() => expect(requestPort).toHaveBeenCalledTimes(2));
+  click(retry);
+  expect(requestPort).toHaveBeenCalledTimes(2);
   await Promise.resolve();
-  expect(find(root, 'h1', 'Setup did not start')).toBeDefined();
-  find(root, 'button', 'Send again')?.dispatchEvent(new Event('click'));
-  await vi.waitFor(() => expect(page.setups).toHaveLength(2));
-  expect(page.installNewt).not.toHaveBeenCalled();
-  expect(page.openX3).not.toHaveBeenCalled();
+  ended();
+  expect(usbLink).toHaveBeenCalledOnce();
+
+  click(retry);
+  await vi.waitFor(() => expect(usbLink).toHaveBeenCalledTimes(2));
+  expect(requestPort).toHaveBeenCalledTimes(3);
+  expect(usbLink).toHaveBeenLastCalledWith(retryPort);
+  await vi.waitFor(ended);
+  expect(text(root).includes('Newt is installed.')).toBe(romOpens === 1);
+  expect(openX3).toHaveBeenCalledTimes(romOpens);
+  expect(device.reads).toBe(reads);
+  expect(device.writes).toHaveLength(romOpens * 2);
 });

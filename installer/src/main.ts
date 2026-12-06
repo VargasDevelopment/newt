@@ -71,13 +71,13 @@ function startSetup(port: SerialPort | undefined): void {
   void started.start();
 }
 
-// No install and no survey: the port opens straight to the running Newt.
-// An ended setup stays on screen until a port is picked, so a cancelled
-// picker leaves its Send again in place.
-async function sendDirect(): Promise<void> {
-  if (!sending || !serial || (setup && setup.screen.kind !== 'ended')) return;
+// Both Send choices and setup retries open straight to the running Newt.
+// Keep the current page until a port is picked.
+async function sendSetup(): Promise<void> {
+  const previous = setup;
+  if (!serial || (previous ? previous.screen.kind !== 'ended' : !sending)) return;
   const port = await serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null);
-  if (!port || (setup && setup.screen.kind !== 'ended')) return;
+  if (!port || setup !== previous || (!previous && !sending)) return;
   setup = undefined;
   startSetup(port);
 }
@@ -112,15 +112,7 @@ const actions = {
     session.restart();
     show();
   },
-  sendDirect: () => void sendDirect(),
-  retrySetup: () => {
-    if (setup?.screen.kind !== 'ended') return;
-    if (sending) return void sendDirect();
-    setup = undefined;
-    session.restart();
-    // Check what is running again, including when the reader selects another X3.
-    void session.installNewt();
-  },
+  sendSetup: () => void sendSetup(),
   join: (name: string, password: string) => void setup?.join(name, password),
   skipWifi: () => void setup?.skipWifi(),
 };
