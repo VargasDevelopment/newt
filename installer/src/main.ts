@@ -34,13 +34,14 @@ let sending = concierge !== undefined && wantsSend(location.hash);
 if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathname}`, choices));
 
 const serial = navigator.serial;
+const requestPort = () => serial?.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null) ?? Promise.resolve(null);
 const newt = loadNewt();
 let offer: NewtOffer = { status: 'loading' };
 let installedPort: SerialPort | undefined;
 
 const session = new Session<SerialPort>(
   {
-    requestPort: () => (serial ? serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null) : Promise.resolve(null)),
+    requestPort,
     open: async (port) => {
       const device = await openX3(port, debugEnabled);
       installedPort = port;
@@ -80,7 +81,7 @@ async function sendSetup(): Promise<void> {
   const picker = { cancelled: false };
   setupPicker = picker;
   try {
-    const port = await serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null);
+    const port = await requestPort();
     if (!port || picker.cancelled || setup !== previous) return;
     setup = undefined;
     startSetup(port);

@@ -1,19 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TaskFeedback, taskStage } from '../src/task-feedback.ts';
 import type { Screen } from '../src/session.ts';
-
-class Element {
-  className = '';
-  textContent = '';
-  readonly attributes = new Map<string, string>();
-  readonly children: Element[] = [];
-  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  append(...children: Element[]) { this.children.push(...children); }
-}
+import { Element } from './fake-dom.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.stubGlobal('document', { createElement: () => new Element() });
+  vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -23,17 +15,19 @@ it('keeps the real task stable and rotates only secondary copy after a meaningfu
   const node = feedback.update(taskStage({ kind: 'checking' })) as unknown as Element;
   const [status, aside] = node.children;
   expect((feedback.announcement as unknown as Element).attributes.get('role')).toBe('status');
-  expect(aside!.attributes.get('aria-live')).toBe('off');
-  const accurate = status!.textContent;
+  expect(aside).toBeInstanceOf(Element);
+  if (!(status instanceof Element) || !(aside instanceof Element)) throw new Error('Missing feedback paragraphs');
+  expect(aside.attributes.get('aria-live')).toBe('off');
+  const accurate = status.textContent;
   vi.advanceTimersByTime(11999);
-  expect(aside!.textContent).toBe('');
+  expect(aside.textContent).toBe('');
   expect(feedback.update(taskStage({ kind: 'checking' }))).toBe(node);
   vi.advanceTimersByTime(1);
-  const first = aside!.textContent;
+  const first = aside.textContent;
   expect(first).not.toBe('');
   vi.advanceTimersByTime(12000);
-  expect(aside!.textContent).not.toBe(first);
-  expect(status!.textContent).toBe(accurate);
+  expect(aside.textContent).not.toBe(first);
+  expect(status.textContent).toBe(accurate);
   expect(accurate).not.toMatch(/%|\d+ s/);
 });
 
@@ -43,11 +37,11 @@ it('leaves normal short operations quiet and discards old phase timers', () => {
   vi.advanceTimersByTime(5000);
   feedback.update('Checking the firmware.');
   vi.advanceTimersByTime(7000);
-  expect(node.children[1]!.textContent).toBe('');
+  expect(node.querySelector('.task-aside')?.textContent).toBe('');
   feedback.update(null);
   vi.advanceTimersByTime(60000);
   expect(vi.getTimerCount()).toBe(0);
-  expect(node.children[1]!.textContent).toBe('');
+  expect(node.querySelector('.task-aside')?.textContent).toBe('');
 });
 
 it('disconnect/page exit stops copy even if the same task renders again', () => {
@@ -57,7 +51,7 @@ it('disconnect/page exit stops copy even if the same task renders again', () => 
   feedback.stop();
   feedback.update('Checking.');
   vi.advanceTimersByTime(60000);
-  expect(node.children[1]!.textContent).toBe('');
+  expect(node.querySelector('.task-aside')?.textContent).toBe('');
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -66,7 +60,7 @@ it('reduced motion shows a single delayed line without cycling', () => {
   const feedback = new TaskFeedback();
   const node = feedback.update('Checking.') as unknown as Element;
   vi.advanceTimersByTime(12000);
-  expect(node.children[1]!.textContent).not.toBe('');
+  expect(node.querySelector('.task-aside')?.textContent).not.toBe('');
   expect(vi.getTimerCount()).toBe(0);
 });
 
