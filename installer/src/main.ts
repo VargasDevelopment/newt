@@ -56,6 +56,7 @@ const root = document.getElementById('app');
 if (!root) throw new Error('The page has no #app element');
 
 let setup: Setup | undefined;
+let setupPicker: { cancelled: boolean } | undefined;
 
 // After an install, `port` is the one it opened. Sending, it is the one the reader picked.
 function startSetup(port: SerialPort | undefined): void {
@@ -75,11 +76,17 @@ function startSetup(port: SerialPort | undefined): void {
 // Keep the current page until a port is picked.
 async function sendSetup(): Promise<void> {
   const previous = setup;
-  if (!serial || (previous ? previous.screen.kind !== 'ended' : !sending)) return;
-  const port = await serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null);
-  if (!port || setup !== previous || (!previous && !sending)) return;
-  setup = undefined;
-  startSetup(port);
+  if (!serial || setupPicker || (previous ? previous.screen.kind !== 'ended' : !sending)) return;
+  const picker = { cancelled: false };
+  setupPicker = picker;
+  try {
+    const port = await serial.requestPort({ filters: X3_PORT_FILTERS }).catch(() => null);
+    if (!port || picker.cancelled || setup !== previous) return;
+    setup = undefined;
+    startSetup(port);
+  } finally {
+    setupPicker = undefined;
+  }
 }
 
 const actions = {
@@ -107,6 +114,7 @@ const actions = {
   },
   showInstall: () => {
     if (setup && setup.screen.kind !== 'ended') return;
+    if (setupPicker) setupPicker.cancelled = true;
     setup = undefined;
     sending = false;
     session.restart();
