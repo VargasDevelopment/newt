@@ -19,6 +19,7 @@ CONTRACT_SHA256 = 'b01979e14500bf5e9db64418800434746e3da14b924b7c8ba3a34937776f5
 ENDPOINTS = ('wrapper_completion_ms', 'protocol_request_to_terminal_ms')
 REFRESH_CLASSES = ('gray_full_direct_driver_tag', 'gray_island_driver_tag',
                    'mono_fast_api_mode', 'mono_full_api_mode', 'mono_half_api_mode')
+COLLECTION_LIMIT = 2 * 1024 * 1024 + 4096
 BUNDLE_FIELDS = ('journey', 'install', 'plan', 'expected', 'target',
                  'procedure_sha256', 'source_revision', 'image_bytes', 'mode', 'conditions')
 
@@ -26,6 +27,10 @@ BUNDLE_FIELDS = ('journey', 'install', 'plan', 'expected', 'target',
 def decode_bundle(data):
     """Parse the approved bounded raw baseline without ambiguous JSON values."""
     require(type(data) is bytes and len(data) <= 1024 * 1024, 'Invalid bounded latency baseline')
+    return decode_bundle_unbounded(data)
+
+
+def decode_bundle_unbounded(data):
     def pairs(items):
         result = {}
         for key, value in items:
@@ -41,6 +46,90 @@ def encode_bundle(bundle):
     data = (json.dumps(bundle, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
     require(len(data) <= 1024 * 1024, 'Invalid bounded latency baseline')
     return data
+
+
+def evidence_runs(evidence):
+    """Exactly two full runs, or the original single-bundle format."""
+    if type(evidence) is dict and 'runs' in evidence:
+        exact(evidence, ('schema', 'runs'))
+        require(type(evidence['schema']) is int and evidence['schema'] == 1,
+                'Unsupported latency collection')
+        require(type(evidence['runs']) is list and len(evidence['runs']) == 2,
+                'Latency collection requires exactly two runs')
+        return evidence['runs']
+    return [evidence]
+
+
+def decode_evidence(data):
+    require(type(data) is bytes and len(data) <= COLLECTION_LIMIT, 'Latency baseline exceeds evidence limit')
+    # Reuse the strict JSON parser, preserving the single-bundle byte limit.
+    evidence = decode_bundle(data) if len(data) <= 1024 * 1024 else decode_bundle_unbounded(data)
+    runs = evidence_runs(evidence)
+    require(len(runs) == 2 or len(data) <= 1024 * 1024, 'Invalid bounded latency baseline')
+    for run in runs:
+        encode_bundle(run)
+    return evidence
+
+
+def encode_evidence(evidence):
+    for run in evidence_runs(evidence):
+        encode_bundle(run)
+    data = (json.dumps(evidence, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    require(len(data) <= COLLECTION_LIMIT, 'Latency collection exceeds evidence limit')
+    return data
+
+
+def sampled_pair(receipt):
+    stages = {stage['name']: stage for stage in receipt['stages']}
+    pair = []
+    for stage in (stages['primary_open'], stages['primary_next']):
+        _, diagnostics = observation(stage['status'], stage['diagnostics'])
+        pair.append((diagnostics['current_book'], *anchor(diagnostics)))
+    return pair
+
+
+def comparable(first, second):
+    require(all(first[name] == second[name] for name in
+                ('target', 'plan', 'procedure_sha256', 'mode', 'conditions')) and
+            first['install']['device'] == second['install']['device'],
+            'Latency device/media/plan/procedure/mode/conditions mismatch')
+    require(sampled_pair(first['journey']) == sampled_pair(second['journey']),
+            'Latency baseline/current sampled book/spine/character anchors differ')
+
+
+def validate_evidence(evidence, now):
+    runs = evidence_runs(evidence)
+    samples = []
+    for index, run in enumerate(runs):
+        encode_bundle(run)
+        validate_bundle(run, now)
+        comparable(runs[0], run)
+        require(all(run[name] == runs[0][name] for name in
+                    ('expected', 'source_revision', 'image_bytes', 'install')),
+                'Mixed latency builds/installations')
+        derived = derive_samples(run['journey'])
+        if len(runs) == 2:
+            require(any(sample['required'] for sample in derived), 'Collection run lacks sampling')
+            require(run['journey']['sampling']['cycles'] == runs[0]['journey']['sampling']['cycles'],
+                    'Latency collection sampling cycles mismatch')
+        for sample in derived:
+            if len(runs) == 2:
+                sample['run_index'] = index
+        samples.extend(derived)
+    validate_disjoint(runs)
+    return runs, samples
+
+
+def validate_disjoint(runs):
+    for index, run in enumerate(runs):
+        receipt = run['journey']
+        for prior in runs[:index]:
+            previous = prior['journey']
+            require(receipt['finished_at'] < previous['started_at'] or
+                    previous['finished_at'] < receipt['started_at'], 'Overlapping/reused latency runs')
+            require((receipt['protocol']['boot'], receipt['protocol']['session']) !=
+                    (previous['protocol']['boot'], previous['protocol']['session']),
+                    'Reused latency wire session')
 
 
 def text(value):
@@ -237,8 +326,7 @@ def evaluate_latency(current, policy, contract_bytes, now, baseline_bytes=None):
     validate_policy(policy)
     require(type(contract_bytes) is bytes and hashlib.sha256(contract_bytes).hexdigest() == CONTRACT_SHA256,
             'Frozen latency contract bytes changed')
-    validate_bundle(current, now)
-    samples = derive_samples(current['journey'])
+    current_runs, samples = validate_evidence(current, now)
     groups = summarize(samples, policy['goals_ms'])
     reasons = []
     required = {group_key(g): g for g in groups if g['required']}
@@ -255,26 +343,20 @@ def evaluate_latency(current, policy, contract_bytes, now, baseline_bytes=None):
         reasons.append('No approved raw baseline SHA-256')
     baseline_groups = None
     if baseline_bytes is not None:
-        require(type(baseline_bytes) is bytes and len(baseline_bytes) <= 1024 * 1024,
+        require(type(baseline_bytes) is bytes and len(baseline_bytes) <= COLLECTION_LIMIT,
                 'Invalid bounded latency baseline')
         require(policy['approved_baseline_sha256'] is not None and
                 hashlib.sha256(baseline_bytes).hexdigest() == policy['approved_baseline_sha256'],
                 'Unapproved latency baseline bytes')
-        baseline = decode_bundle(baseline_bytes)
-        validate_bundle(baseline, now)
-        require(all(current[name] == baseline[name] for name in ('target', 'plan', 'procedure_sha256', 'mode', 'conditions')) and
-                current['install']['device'] == baseline['install']['device'],
-                'Latency baseline device/media/plan/procedure/mode/conditions mismatch')
-        def sampled_pair(receipt):
-            stages = {stage['name']: stage for stage in receipt['stages']}
-            pair = []
-            for stage in (stages['primary_open'], stages['primary_next']):
-                _, diagnostics = observation(stage['status'], stage['diagnostics'])
-                pair.append((diagnostics['current_book'], *anchor(diagnostics)))
-            return pair
-        require(sampled_pair(current['journey']) == sampled_pair(baseline['journey']),
-                'Latency baseline/current sampled book/spine/character anchors differ')
-        baseline_groups = summarize(derive_samples(baseline['journey']), policy['goals_ms'])
+        baseline = decode_evidence(baseline_bytes)
+        baseline_runs, baseline_samples = validate_evidence(baseline, now)
+        require(len(current_runs) == len(baseline_runs), 'Latency run count mismatch')
+        comparable(current_runs[0], baseline_runs[0])
+        if len(current_runs) == 2:
+            require(current_runs[0]['journey']['sampling']['cycles'] ==
+                    baseline_runs[0]['journey']['sampling']['cycles'], 'Latency comparison sampling cycles mismatch')
+            validate_disjoint(current_runs + baseline_runs)
+        baseline_groups = summarize(baseline_samples, policy['goals_ms'])
     elif policy['approved_baseline_sha256'] is not None:
         reasons.append('Approved baseline evidence was not supplied')
     comparisons = []

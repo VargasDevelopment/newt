@@ -59,6 +59,21 @@ def approved(candidate, baseline=None, noise=0):
     return policy, raw
 
 
+def distinct_run(original, ordinal):
+    result = copy.deepcopy(original)
+    receipt = result['journey']
+    receipt.update(started_at=1100 + ordinal * 10, finished_at=1101 + ordinal * 10)
+    receipt['protocol']['boot'] = 5 + ordinal
+    for record in receipt['protocol']['records']:
+        if record['boot'] is not None:
+            record['boot'] = 5 + ordinal
+    return result
+
+
+def collection(original, start=0):
+    return {'schema': 1, 'runs': [distinct_run(original, start), distinct_run(original, start + 1)]}
+
+
 class ReadingLatencyTest(unittest.TestCase):
     def setUp(self):
         self.current = bundle()
@@ -67,6 +82,115 @@ class ReadingLatencyTest(unittest.TestCase):
     def evaluate(self, current=None, policy=None, raw=None):
         return latency.evaluate_latency(current or self.current, policy or self.policy,
                                         CONTRACT, 1200, self.raw if raw is None else raw)
+
+    def collection_evaluate(self, current=None, baseline=None):
+        current = collection(self.current, 2) if current is None else current
+        baseline = collection(self.current) if baseline is None else baseline
+        policy, _ = approved(self.current)
+        raw = latency.encode_evidence(baseline)
+        policy['approved_baseline_sha256'] = hashlib.sha256(raw).hexdigest()
+        return latency.evaluate_latency(current, policy, CONTRACT, 1200, raw)
+
+    def test_two_full_runs_pool_every_sample_and_pin_all_baseline_bytes(self):
+        result = self.collection_evaluate()
+        self.assertEqual(result['state'], 'pass')
+        self.assertTrue(all(g['n'] == 40 for g in result['groups'] if g['required']))
+        self.assertEqual({a['run_index'] for a in result['actions']}, {0, 1})
+        baseline = collection(self.current)
+        raw = latency.encode_evidence(baseline)
+        self.assertEqual(latency.decode_evidence(raw), baseline)
+        policy, _ = approved(self.current)
+        policy['approved_baseline_sha256'] = hashlib.sha256(raw).hexdigest()
+        for run in (0, 1):
+            changed = copy.deepcopy(baseline)
+            changed['runs'][run]['conditions']['power'] = 'different'
+            with self.subTest(run=run), self.assertRaisesRegex(ValueError, 'Unapproved'):
+                latency.evaluate_latency(collection(self.current, 2), policy, CONTRACT, 1200,
+                                         latency.encode_evidence(changed))
+
+    def test_two_runs_supply_rare_modes_without_changing_group_floor(self):
+        mixed = copy.deepcopy(self.current)
+        receipt = mixed['journey']
+        for op in receipt['operations']:
+            if op['command'] != 'PANEL': continue
+            prefix, encoded = op['responses'][0].split(' data=')
+            raw = bytearray(base64.b64decode(encoded))
+            for offset in range(0, len(raw), 8):
+                sequence = struct.unpack_from('<I', raw, offset)[0]
+                raw[offset + 6] = 1 if sequence % 4 >= 2 else 0
+            body = prefix + ' data=' + base64.b64encode(raw).decode()
+            op['responses'] = [body]
+            next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+                 and r['direction'] == 'response')['body'] = body
+        policy, raw = approved(mixed)
+        single = latency.evaluate_latency(mixed, policy, CONTRACT, 1200, raw)
+        self.assertEqual(single['state'], 'blocked')
+        self.assertTrue(all(g['n'] == 10 for g in single['groups'] if g['required']))
+        current, baseline = collection(mixed, 2), collection(mixed)
+        raw = latency.encode_evidence(baseline)
+        policy['approved_baseline_sha256'] = hashlib.sha256(raw).hexdigest()
+        result = latency.evaluate_latency(current, policy, CONTRACT, 1200, raw)
+        self.assertEqual(result['state'], 'pass')
+        self.assertEqual(len([g for g in result['groups'] if g['required']]), 8)
+        self.assertTrue(all(g['n'] == 20 for g in result['groups'] if g['required']))
+
+    def test_collection_reuse_guard_removal_is_detected(self):
+        control = ReadingLatencyTest('test_collection_count_duplicates_overlap_reuse_and_malformed_runs_fail')
+        result = unittest.TestResult()
+        with patch.object(latency, 'validate_disjoint', return_value=None):
+            control.run(result)
+        self.assertTrue(result.failures, 'Run reuse guard removal escaped focused controls')
+        self.assertFalse(result.errors)
+
+    def test_collection_count_duplicates_overlap_reuse_and_malformed_runs_fail(self):
+        for kind in ('empty', 'one', 'three', 'duplicate', 'overlap', 'session',
+                     'cycles', 'incomplete', 'wire', 'procedure', 'conditions', 'build', 'stale', 'oversized', 'audit'):
+            current = collection(self.current, 2)
+            runs = current['runs']
+            second = runs[1]
+            if kind == 'empty': current['runs'] = []
+            elif kind == 'one': current['runs'] = runs[:1]
+            elif kind == 'three': runs.append(distinct_run(self.current, 4))
+            elif kind == 'duplicate': runs[1] = copy.deepcopy(runs[0])
+            elif kind == 'overlap': second['journey'].update(started_at=1120, finished_at=1121)
+            elif kind == 'session':
+                second['journey']['protocol']['boot'] = runs[0]['journey']['protocol']['boot']
+                for r in second['journey']['protocol']['records']:
+                    if r['boot'] is not None: r['boot'] = runs[0]['journey']['protocol']['boot']
+            elif kind == 'cycles': runs[1] = distinct_run(bundle(cycles=21), 3)
+            elif kind == 'incomplete': second['journey']['terminal'] = 'failed'
+            elif kind == 'wire': second['journey']['protocol']['records'].pop()
+            elif kind == 'procedure': second['procedure_sha256'] = 'f' * 64
+            elif kind == 'conditions': second['conditions']['power'] = 'different'
+            elif kind == 'build': second['expected']['binary_sha256'] = 'f' * 64
+            elif kind == 'stale': second['journey']['finished_at'] = 1201
+            elif kind == 'oversized': second['conditions']['huge'] = 'x' * 1048576
+            elif kind == 'audit': second['journey']['protocol']['records'] *= 3
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.collection_evaluate(current)
+        with self.assertRaisesRegex(ValueError, 'count mismatch'):
+            self.collection_evaluate(baseline=self.current)
+        with self.assertRaisesRegex(ValueError, 'Overlapping/reused'):
+            self.collection_evaluate(current=collection(self.current))
+
+    def test_collection_never_hides_a_group_or_its_sample_floor(self):
+        current = collection(self.current, 2)
+        # Removing one direction from a full run invalidates its sampling proof.
+        current['runs'][1]['journey']['sampling']['observations'].pop()
+        with self.assertRaises(ValueError):
+            self.collection_evaluate(current)
+        original = latency.derive_samples
+        def underfloor(receipt):
+            samples = original(receipt)
+            for sample in samples:
+                if sample['required'] and sample['action'] == 'previous':
+                    sample['refresh_class'] = 'mono_full_api_mode'
+                    break
+            return samples
+        with patch.object(latency, 'derive_samples', side_effect=underfloor):
+            result = self.collection_evaluate()
+        self.assertEqual(result['state'], 'blocked')
+        self.assertTrue(any('Insufficient individual samples' in reason for reason in result['reasons']))
 
     def test_nearest_rank_retains_individual_samples(self):
         result = latency.statistics(list(range(1, 21)))

@@ -319,6 +319,27 @@ class ReadingLatencyReadyTest(unittest.TestCase):
                         self.current['plan']['media_sha256']):
             self.assertNotIn(private, json.dumps(result))
 
+    def test_collection_cli_exports_two_independently_validated_journeys(self):
+        self.install_candidate(fixtures.distinct_run(self.current, 2))
+        second = self.write('.build/second.json', fixtures.distinct_run(self.current, 3)['journey'])
+        baseline = fixtures.collection(self.current)
+        raw = reading_latency.encode_evidence(baseline)
+        policy, _ = fixtures.approved(self.current)
+        policy['approved_baseline_sha256'] = hashlib.sha256(raw).hexdigest()
+        self.write('docs/reading-latency-policy.json', policy)
+        baseline_path = self.root / '.build/baseline.json'
+        baseline_path.write_bytes(raw)
+        exported = self.root / '.build/private/collection.json'
+        code, result = self.invoke('owner-accepted', ['--latency-additional-journey', str(second),
+                '--latency-baseline', str(baseline_path), '--latency-bundle', str(exported)])
+        self.assertEqual((code, result['latency']['state'], result['ready_to_use']), (0, 'pass', True))
+        self.assertEqual(len(reading_latency.decode_evidence(exported.read_bytes())['runs']), 2)
+        invalid = fixtures.distinct_run(self.current, 3)['journey']
+        invalid['terminal'] = 'failed'
+        self.write('.build/second.json', invalid)
+        with self.assertRaises(ValueError):
+            self.invoke('hardware-validated', ['--latency-additional-journey', str(second)])
+
     def test_near_audit_limit_export_is_a_loadable_baseline(self):
         candidate = fixtures.bundle(cycles=73)
         self.assertLessEqual(fixtures.journey.journey_audit_bound(candidate['plan'], 73),
@@ -353,13 +374,13 @@ class ReadingLatencyReadyTest(unittest.TestCase):
         original_open = Path.open
         def opened(path, *args, **kwargs):
             if path == baseline:
-                return BoundedFixture(b' ' * (2 * 1024 * 1024))
+                return BoundedFixture(b' ' * (reading_latency.COLLECTION_LIMIT + 1))
             return original_open(path, *args, **kwargs)
         with patch.object(Path, 'open', opened), patch.object(reading_latency, 'evaluate_latency') as evaluate:
             with self.assertRaisesRegex(ValueError, 'baseline exceeds evidence limit'):
                 self.invoke('hardware-validated', ['--latency-baseline', str(baseline)])
             evaluate.assert_not_called()
-        self.assertEqual(reads, [1024 * 1024 + 1])
+        self.assertEqual(reads, [reading_latency.COLLECTION_LIMIT + 1])
         self.compile.assert_not_called()
 
     def test_latency_arguments_are_rejected_for_non_admission_states_before_operations(self):
