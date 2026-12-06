@@ -10,11 +10,12 @@ import json
 import math
 import re
 
+from reading_sampling import panel_bindings
 from code_health_resources import APP_PARTITION_CAPACITY
 from reading_acceptance import (digest, exact, integer, number, require,
                                 validate_journey, observation, anchor, fields, STATUS_KEYS)
 
-CONTRACT_SHA256 = 'c4024b4dd02a557958158285a4502f9530bd10c95d8b9c1bbcddbf5aafaee416'
+CONTRACT_SHA256 = '3cd4e20fc915fc23deb3c506eeb44aae8f0c74352ec2bb145ef6fa8e4807255d'
 ENDPOINTS = ('wrapper_completion_ms', 'protocol_request_to_terminal_ms')
 REFRESH_CLASSES = ('gray_full_direct_driver_tag', 'gray_island_driver_tag',
                    'mono_fast_api_mode', 'mono_full_api_mode', 'mono_half_api_mode')
@@ -130,6 +131,7 @@ def derive_samples(receipt):
             identifier = observation['request_id'] - 2
             require(identifier not in sampled, 'Duplicate sampled PRESS')
             sampled[identifier] = observation['action']
+    panel = panel_bindings(receipt['sampling'], receipt['operations'], require) if 'sampling' in receipt else {}
     stages = receipt['stages']
     previous_id = 0
     original_stage = {}
@@ -184,7 +186,7 @@ def derive_samples(receipt):
                        'required': identifier in sampled,
                        'action_class': 'ordinary_navigation/' + action['action'] if identifier in sampled else
                                        action['stage'] + '/' + action['action'],
-                       'refresh_class': classify_refresh(telemetry, terminal), 'terminal': terminal,
+                       'refresh_class': panel[identifier] if identifier in sampled else classify_refresh(telemetry, terminal), 'terminal': terminal,
                        'last_completed_refresh_ms': refresh_ms,
                        'wrapper_completion_ms': 1000 * (finish - start),
                        'protocol_request_to_terminal_ms': 1000 * (times[3] - times[0]),

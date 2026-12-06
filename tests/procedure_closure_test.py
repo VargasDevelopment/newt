@@ -219,7 +219,7 @@ class ProcedureClosureTests(unittest.TestCase):
                         "\nexec('import reading_' + 'sampling')\n"):
             text, _ = appended('tools/native_output.py', snippet)
             with self.subTest(snippet=snippet), overlaid({'tools/native_output.py': text}):
-                self.assertEqual(unbound('host_objects procedure', host_objects), ['tools/reading_sampling.py'])
+                self.assertEqual(unbound('host_objects procedure', host_objects), ['tools/dev_usb_panel_telemetry.py', 'tools/reading_sampling.py'])
         # The r6 review's case: a computed import of a project helper the
         # fingerprint did not digest, so a change to it escaped.
         text, _ = appended('tools/native_output.py', "\nimport importlib\nreview_dependency = "
@@ -338,7 +338,7 @@ class ProcedureClosureTests(unittest.TestCase):
                         "'python3 tools/reading_sampling.py', shell=True"):
             text, _ = appended('tools/code_health.py', f'\nsubprocess.run({command})\n')
             with self.subTest(command=command), overlaid({'tools/code_health.py': text}):
-                self.assertEqual(unbound(key, code_health_resources), ['tools/reading_sampling.py'])
+                self.assertEqual(unbound(key, code_health_resources), ['tools/dev_usb_panel_telemetry.py', 'tools/reading_sampling.py'])
 
     def test_a_module_dropped_from_a_fingerprint_list_fails_the_check(self):
         for key, old, new, dropped in CONTROLS:

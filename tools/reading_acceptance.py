@@ -214,7 +214,7 @@ def validate_journey(receipt, install, plan, expected, target, procedure, now):
     while cursor < len(records):
         request = records[cursor]
         identifier = integer(request.get('request_id'), 0x80000000)
-        require(request.get('direction') == 'request' and request.get('kind') in {'PRESS', 'STATUS', 'DIAG'},
+        require(request.get('direction') == 'request' and request.get('kind') in {'PRESS', 'STATUS', 'DIAG', 'PANEL'},
                 'Unknown or orphan protocol operation')
         responses = records[cursor + 1:cursor + (4 if request['kind'] == 'PRESS' else 2)]
         require(len(responses) == (3 if request['kind'] == 'PRESS' else 1), 'Nonterminal protocol operation')
@@ -240,7 +240,7 @@ def validate_journey(receipt, install, plan, expected, target, procedure, now):
     for operation, request in zip(operations, requests[1:]):
         exact(operation, ('request_id', 'command', 'responses'))
         command, replies = operation['command'], operation['responses']
-        require(type(command) is str and (command in ('STATUS', 'DIAG') or
+        require(type(command) is str and (command in ('STATUS', 'DIAG', 'PANEL') or
                 re.fullmatch('PRESS (previous|next|activate|back)', command)), 'Unknown journey command')
         require(operation['request_id'] == request['request_id'] and command.split()[0] == request['kind'] and
                 command == request['body'] and replies == audited_replies[request['request_id']],
@@ -278,7 +278,7 @@ def validate_journey(receipt, install, plan, expected, target, procedure, now):
         expected_commands.extend('PRESS ' + action for action in stage_actions(name, seen, plan))
         expected_commands.extend(('STATUS', 'DIAG'))
         if name == 'primary_next':
-            expected_commands.extend(('PRESS previous', 'STATUS', 'DIAG', 'PRESS next', 'STATUS', 'DIAG') * cycles)
+            expected_commands.extend(sampling.commands(cycles))
     require([op['command'] for op in operations] == expected_commands,
             'Missing or wrong fixed reading journey operations')
     for name, (s, d) in seen.items():
@@ -412,7 +412,7 @@ def run_journey(client, install, plan, procedure, clock=time.time, monotonic=tim
               'hello': '', 'operations': [], 'stages': [],
               'latency': {'schema': 1, 'actions': []}}
     if sampling_cycles:
-        report['sampling'] = {'schema': 1, 'stage': 'primary_next', 'cycles': sampling_cycles,
+        report['sampling'] = {'schema': 2, 'stage': 'primary_next', 'cycles': sampling_cycles,
                               'initial': None, 'observations': []}
     deadline = report['started_monotonic'] + MAX_RUN
     seen = {}

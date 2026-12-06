@@ -154,14 +154,16 @@ keeps that flag false even after automated reading succeeds.
 
 ## Independent serial latency admission
 
-`docs/reading-latency-contract.json` preserves the exact contract committed at
-`6911ddb16b50d657dd779036fc3eefd96756be86`. Its historical Home/Library aggregates
+`docs/reading-latency-contract.json` preserves the historical contract from
+`6911ddb16b50d657dd779036fc3eefd96756be86`, with an explicit schema 2 PANEL
+amendment for sampled navigation. Its historical Home/Library aggregates
 are context with small samples, not approved current baseline evidence. The
 evaluator uses individual PRESS records from this journey. It separately measures
 the monotonic wrapper interval and matching protocol request-to-terminal interval,
 retaining ordered ACCEPTED/CONSUMED/terminal timings. STATUS's last completed
-refresh duration stays separate. Existing driver/API tags classify the matching
-PRESS window; missing or mixed tags are unknown. These are software/USB/serial
+refresh duration stays separate. For provisional unsampled actions, existing
+driver/API tags classify the matching PRESS window; missing or mixed tags are
+unknown. Sampled navigation instead requires PANEL witnesses. These are software/USB/serial
 measurements; optical latency, waveform, ghosting and battery behavior remain
 unmeasured. The p50 ≤ 500 ms, p95 ≤ 750 ms and maximum ≤ 1000 ms goals are
 reported separately from the baseline
@@ -174,7 +176,16 @@ turn must return the exact expected book/spine/character with a fresh render and
 valid STATUS/DIAG before continuing. The sampler returns to the original forward
 anchor, then executes all remaining fixed stages. It uses the existing single
 connection, 600-second session bound and 2048-record audit cap, with no retry or
-forced refresh mode. Before connection, the wire forecast also reserves the
+forced refresh mode. Independent PANEL version 1 snapshots bracket each batch
+of at most eight turns (including a shorter final batch). The exact ordered
+PRESS/STATUS/DIAG operations and snapshots must belong to the same boot/session.
+The ring must advance by exactly the batch size, preserve retained history and
+contain one contiguous accepted, unsaturated `reader` entry per turn. Only `fast`
+and `full` are supported, classified as `mono_fast_api_mode` and
+`mono_full_api_mode`; no duration or screen heuristic supplies a missing mode.
+Extra, dropped, unsupported, malformed or ambiguous evidence fails closed.
+Independent snapshots between batches must agree, so refreshes outside the
+sampled turns cannot silently enter the classification. Before connection, the wire forecast also reserves the
 plan's worst-case Library positioning; large catalogs can exhaust that bound
 even without sampling, so available cycles depend on the complete plan.
 Unknown, no-visual-change or insufficiently sampled refresh
@@ -305,3 +316,33 @@ facts. Owner verification remains pending for USB-powered sleep/wake, unplugged
 battery sleep/wake, and cold power-on. Record power condition and reset evidence
 for each; USB success cannot satisfy battery acceptance. No candidate is ready
 for owner acceptance solely from these software checks.
+
+
+For qualification of archived images, run the updated runner from its clean
+checkout, keeping the exact archived native checkout and receipts intact:
+
+```sh
+NATIVE_ROOT=/absolute/path/to/exact-archived-native-checkout
+python3 -B tools/reading-ready.py journey --variant regional-dev-usb \
+  --native-build-root "$NATIVE_ROOT" \
+  --install .build/private/install.json --plan .build/private/plan.json \
+  --target owner-x3 --port /dev/EXPLICIT-OWNER-PORT \
+  --output .build/private/qualified-journey.json --latency-cycles 100
+python3 -B tools/reading-ready.py hardware-validated --variant regional-dev-usb \
+  --native-build-root "$NATIVE_ROOT" \
+  --install .build/private/install.json --plan .build/private/plan.json \
+  --target owner-x3 --journey .build/private/qualified-journey.json \
+  --ui-review artifacts/library-ui-review.json \
+  --latency-conditions .build/private/conditions.json \
+  --latency-bundle .build/private/candidate-baseline.json \
+  --latency-report .build/private/qualification-analysis.json
+```
+
+Use fresh private output names and the matching installation receipt for each
+image. The same updated runner procedure must capture and evaluate both images;
+old journeys cannot acquire PANEL witnesses after capture. The command still
+requires independent review of the baseline, full policy coverage, matching
+saved places/fixtures, verified native source/resources and renderer evidence.
+The initial analysis remains blocked until the policy independently approves
+the raw baseline and groups. A PANEL API mode is neither a waveform measurement
+nor optical evidence.

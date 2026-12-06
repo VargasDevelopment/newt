@@ -4,6 +4,71 @@ No producer/evaluator imports, independent connections, discovery, or retries.
 """
 import re
 
+from dev_usb_panel_telemetry import decode_panel_ring
+
+BATCH_TURNS = 8
+PANEL_CLASSES = {'fast': 'mono_fast_api_mode', 'full': 'mono_full_api_mode'}
+
+
+def commands(cycles):
+    result = []
+    for offset in range(2 * cycles):
+        if offset % BATCH_TURNS == 0:
+            result.append('PANEL')
+        result.extend(('PRESS ' + ('previous', 'next')[offset % 2], 'STATUS', 'DIAG'))
+        if (offset + 1) % BATCH_TURNS == 0 or offset + 1 == 2 * cycles:
+            result.append('PANEL')
+    return result
+
+
+def panel_bindings(sampling, operations, require):
+    """One contiguous, accepted reader refresh per exact ordered sampled PRESS.
+
+    The caller validates every operation against its same-boot/session wire audit.
+    No timing, screen, or duration heuristic can assign a mode.
+    """
+    require(type(sampling['schema']) is int and sampling['schema'] == 2,
+            'Sampling requires bounded PANEL witnesses')
+    samples = sampling['observations']
+    index = next(i for i, op in enumerate(operations)
+                 if op['request_id'] == sampling['initial']['request_id']) + 1
+    count = len(commands(sampling['cycles']))
+    batch_ops = operations[index:index + count]
+    require([op['command'] for op in batch_ops] == commands(sampling['cycles']),
+            'Sampling PANEL operations differ from exact bounded order')
+    bindings, cursor, previous = {}, 0, None
+    for offset in range(0, len(samples), BATCH_TURNS):
+        batch = samples[offset:offset + BATCH_TURNS]
+        before_op = batch_ops[cursor]
+        after_op = batch_ops[cursor + 1 + 3 * len(batch)]
+        before, after = (decode_panel_ring(op['responses'][0]) for op in (before_op, after_op))
+        require(previous is None or before == previous, 'Unaccounted PANEL refresh between batches')
+        previous = after
+        first = before['next_sequence']
+        require((after['next_sequence'] - first) & 0xffffffff == len(batch),
+                'Dropped or added PANEL refreshes')
+        entries = after['entries'][-len(batch):]
+        require(len(entries) == len(batch) and
+                [e['sequence'] for e in entries] == [(first + i) & 0xffffffff for i in range(len(batch))],
+                'Missing contiguous PANEL sequence')
+        require(after['entries'] == (before['entries'] + entries)[-31:],
+                'PANEL history changed or dropped')
+        for i, (sample, entry) in enumerate(zip(batch, entries)):
+            triple = batch_ops[cursor + 1 + 3 * i:cursor + 4 + 3 * i]
+            require(triple[-1]['request_id'] == sample['request_id'] and
+                    triple[0]['request_id'] == sample['request_id'] - 2 and
+                    triple[1]['responses'] == [sample['status']] and
+                    triple[2]['responses'] == [sample['diagnostics']],
+                    'PANEL sample differs from ordered PRESS/STATUS/DIAG')
+            require(entry['reason'] == 'reader' and entry['outcome'] == 'accepted' and
+                    not entry['duration_saturated'] and entry['mode'] in PANEL_CLASSES,
+                    'Unsupported PANEL reader refresh')
+            identifier = triple[0]['request_id']
+            require(identifier not in bindings, 'Ambiguous PANEL PRESS')
+            bindings[identifier] = PANEL_CLASSES[entry['mode']]
+        cursor += 2 + 3 * len(batch)
+    return bindings
+
 
 def validate_cycles(value, require):
     require(type(value) is int and (value == 0 or 20 <= value <= 100), 'Latency cycles must be 0 or 20..100')
@@ -21,7 +86,7 @@ def audit_bound(plan, cycles, stages, stage_actions, validate_plan, require):
     presses = sum(max(len(stage_actions(name, {stage: (None, {'library_selected': index})
                        for stage in stages}, plan)) for index in (0, plan['library_count'] - 1))
                   for name in stages)
-    return 6 + 4 * len(stages) + 4 * presses + 16 * cycles
+    return 6 + 4 * len(stages) + 4 * presses + 16 * cycles + 4 * ((2 * cycles + BATCH_TURNS - 1) // BATCH_TURNS)
 
 
 def check_sample(action, result, terminal, before_generation, seen, plan, install,
@@ -42,7 +107,7 @@ def check_sample(action, result, terminal, before_generation, seen, plan, instal
 def validate(sampling, seen, stages, operations, plan, install,
              *, require, exact, observation, anchor, check_stage):
     exact(sampling, ('schema', 'stage', 'cycles', 'initial', 'observations'))
-    require(type(sampling['schema']) is int and sampling['schema'] == 1 and sampling['stage'] == 'primary_next',
+    require(type(sampling['schema']) is int and sampling['schema'] == 2 and sampling['stage'] == 'primary_next',
             'Unknown sampling schema/stage')
     cycles = validate_cycles(sampling['cycles'], require)
     require(cycles > 0, 'Empty sampling declaration')
@@ -54,6 +119,8 @@ def validate(sampling, seen, stages, operations, plan, install,
             'Warm sampling needs an already observed same-spine pair')
     observations = sampling['observations']
     require(type(observations) is list and len(observations) == 2 * cycles, 'Missing bounded sampling observations')
+    panel_bindings(sampling, operations, require)
+    operations = [op for op in operations if op['command'] != 'PANEL']
     index = next(i for i, operation in enumerate(operations) if operation['request_id'] == initial['request_id']) + 1
     generation = seen['primary_next'][0]['gen']
     for offset, sample in enumerate(observations):
@@ -86,7 +153,10 @@ def run(report, context, seen, plan, install, press, request, request_id,
     report['sampling']['initial'] = {key: report['stages'][-1][key]
                                     for key in ('status', 'diagnostics', 'request_id')}
     generation = seen['primary_next'][0]['gen']
-    for action in ('previous', 'next') * report['sampling']['cycles']:
+    actions = ('previous', 'next') * report['sampling']['cycles']
+    for offset, action in enumerate(actions):
+        if offset % BATCH_TURNS == 0:
+            request('PANEL')
         press(action)
         terminal = report['operations'][-1]['responses'][-1]
         status, diagnostics = request('STATUS')[0], request('DIAG')[0]
@@ -98,6 +168,9 @@ def run(report, context, seen, plan, install, press, request, request_id,
         check_sample(action, result, terminal, generation, seen, plan, install,
                      require=require, anchor=anchor, check_stage=check_stage)
         generation = result[0]['gen']
+        if (offset + 1) % BATCH_TURNS == 0 or offset + 1 == len(actions):
+            request('PANEL')
+    panel_bindings(report['sampling'], report['operations'], require)
 
 
 def request_with_latency(client, command, stage, actions, deadline, monotonic, require):

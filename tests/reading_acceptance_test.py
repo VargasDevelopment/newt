@@ -1,4 +1,6 @@
 """Synthetic receipts and fake transport only; never opens USB or private books."""
+import base64
+import struct
 import copy
 import importlib.util
 import json
@@ -93,6 +95,13 @@ class FakeClient:
             terminal = f'RENDER_RETURN gen={self.generation}'
             trace('response', 'RENDER_RETURN', terminal)
             return ['ACCEPTED', 'CONSUMED', terminal]
+        if kind == 'PANEL':
+            count = min(len(self.presses), 31)
+            raw = b''.join(struct.pack('<IHBB', i, 10, 0, 12)
+                           for i in range(len(self.presses) - count, len(self.presses)))
+            body = f'PANEL version=1 capacity=31 next={len(self.presses)} count={count} data=' + (base64.b64encode(raw).decode() if raw else '-')
+            trace('response', 'PANEL', body)
+            return [body]
         status, diag = responses(gate.STAGES[self.stage])
         diag = changed_fields(diag, self.overrides.get(gate.STAGES[self.stage], {}))
         status = status.replace('gen=1 ', f'gen={self.generation} ')
@@ -120,7 +129,7 @@ class SamplingClient(FakeClient):
         self.sample_action = None
         self.no_visual = no_visual
     def request(self, command, capture_deadline=None):
-        if self.stage != gate.STAGES.index('primary_next2') or not self.sample_remaining:
+        if command == 'PANEL' or self.stage != gate.STAGES.index('primary_next2') or not self.sample_remaining:
             return super().request(command, capture_deadline)
         if command.startswith('PRESS '):
             self.sample_action = command.split()[1]
@@ -240,8 +249,8 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(receipt['sampling']['cycles'], 20)
         samples = receipt['sampling']['observations']
         self.assertEqual([sample['action'] for sample in samples], ['previous', 'next'] * 20)
-        self.assertEqual(len(receipt['operations']), len(self.receipt['operations']) + 120)
-        self.assertEqual(len(receipt['protocol']['records']), len(self.receipt['protocol']['records']) + 320)
+        self.assertEqual(len(receipt['operations']), len(self.receipt['operations']) + 130)
+        self.assertEqual(len(receipt['protocol']['records']), len(self.receipt['protocol']['records']) + 340)
         original = next(stage for stage in receipt['stages'] if stage['name'] == 'primary_next')
         self.assertEqual(receipt['sampling']['initial'], {key: original[key] for key in ('status', 'diagnostics', 'request_id')})
         self.assertEqual(gate.anchor(gate.observation(samples[-1]['status'], samples[-1]['diagnostics'])[1]),
