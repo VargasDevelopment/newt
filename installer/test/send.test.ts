@@ -39,21 +39,25 @@ vi.mock('../src/session.ts', async (importOriginal) => {
 class Element extends EventTarget {
   readonly attributes = new Map<string, string>();
   children: Array<Element | string> = [];
+  textContent = '';
   constructor(readonly tag: string) { super(); }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
   append(child: Element | string) { this.children.push(child); }
   replaceChildren(...children: Element[]) { this.children = children; }
+  querySelector(selector: string): Element | undefined {
+    return find(this, (node) => selector === node.tag || selector === `.${node.attributes.get('class')}`);
+  }
 }
 
 function text(node: Element | string): string {
-  return typeof node === 'string' ? node : node.children.map(text).join('');
+  return typeof node === 'string' ? node : node.textContent + node.children.map(text).join('');
 }
 
-function find(node: Element | string, tag: string, label: string): Element | undefined {
+function find(node: Element | string, match: (node: Element) => boolean): Element | undefined {
   if (typeof node === 'string') return;
-  if (node.tag === tag && text(node) === label) return node;
+  if (match(node)) return node;
   for (const child of node.children) {
-    const found = find(child, tag, label);
+    const found = find(child, match);
     if (found) return found;
   }
 }
@@ -69,8 +73,9 @@ it.each([
   { source: 'a successful install', hash: '', first: 'Install Newt', retry: 'Try setup again', romOpens: 1 },
 ])('retries setup from $source without opening the flasher', async ({ hash, first, retry, romOpens }) => {
   const root = new Element('main');
+  const labelled = (tag: string, label: string) => find(root, (node) => node.tag === tag && text(node) === label);
   const click = (label: string) => {
-    const node = find(root, 'button', label);
+    const node = labelled('button', label);
     if (!node) throw new Error(`No button labelled ${label}`);
     node.dispatchEvent(new Event('click'));
   };
@@ -93,7 +98,11 @@ it.each([
   await import('../src/main.ts');
 
   click(first);
-  const ended = () => expect(find(root, 'h1', 'Setup did not start')).toBeDefined();
+  const ended = () => {
+    expect(labelled('h1', 'Setup did not start')).toBeDefined();
+    expect(root.querySelector('.task-feedback')).toBeUndefined();
+    expect(find(root, (node) => node.attributes.get('role') === 'status')?.textContent).toBe('');
+  };
   await vi.waitFor(ended);
   expect(requestPort).toHaveBeenCalledOnce();
   expect(usbLink).toHaveBeenCalledExactlyOnceWith(initialPort);
