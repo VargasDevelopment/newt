@@ -25,7 +25,7 @@ FIRMWARE = ROOT / 'rust/firmware'
 SALAMANDER = ROOT / 'rust/salamander'
 HOST = 'x86_64-unknown-linux-gnu'
 # The firmware's own features, as the owner's daily image enables them.
-BASE_FEATURES = ('newt-reader-ui/native-host', 'newt-native-input-owner/native-atomics', 'newt-core/dev-usb',
+BASE_FEATURES = ('newt-reader-ui/native-host', 'newt-core/dev-usb',
                  'newt-device-ui/dev-usb', 'newt-native-storage/dev-usb', 'newt-phased-reader/dev-usb')
 NATIVE = ('expat_xmlparse', 'expat_xmltok', 'expat_xmlrole', 'unibreak_impl')
 

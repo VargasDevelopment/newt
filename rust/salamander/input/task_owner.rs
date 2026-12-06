@@ -5,7 +5,7 @@
 #![cfg(feature = "native-input-task")]
 #[cfg(not(panic = "abort"))]
 compile_error!("native input owner requires panic=abort for every Rust frame");
-#[cfg(not(any(target_arch = "riscv32", feature = "native-atomics")))]
+#[cfg(all(target_has_atomic = "32", not(feature = "native-atomics")))]
 compile_error!("native input owner requires the native atomic backend");
 
 use core::{ffi::c_void, marker::PhantomData};

@@ -128,7 +128,7 @@ pub unsafe fn split_initialized<'a>(
 // no target Send/Sync until native ABI and task lifetime/exclusion proof exists.
 // SAFETY: split_initialized requires exclusive task ownership; only the synchronized
 // queue and gate cross tasks. InputManager moves as authority, never as object.
-#[cfg(not(any(target_arch = "riscv32", feature = "native-atomics")))]
+#[cfg(all(not(target_os = "none"), target_has_atomic = "32", not(feature = "native-atomics")))]
 unsafe impl Send for TaskPorts<'_> {}
 struct PollIo {
     input: NonNull<c_void>,
