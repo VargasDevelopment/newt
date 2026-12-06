@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -82,6 +83,42 @@ def copy_problems(compiled: dict[str, str], expected: dict[str, str]) -> list[st
             if compiled.get(name) != expected.get(name)]
 
 
+def generation_replaces_retired_modules() -> None:
+    """A reused output follows the checkout without discarding unknown files."""
+    with tempfile.TemporaryDirectory(prefix="newt-preview-generation-") as scratch:
+        out = Path(scratch) / "out"
+        firmware = Path(scratch) / "firmware"
+        out.mkdir()
+        firmware.mkdir()
+        (firmware / "lib.rs").write_text("mod current;")
+        (firmware / "current.rs").write_text("pub fn current() {}")
+        retired = firmware / "retired.rs"
+        retired.write_text("pub fn retired() {}")
+        with mock.patch.object(host_build, "FIRMWARE", firmware):
+            build = host_build.Build(out, ROOT, None)
+            build.generate_sources()
+            build.wire_sources()
+            old = (out / "source/retired.rs").read_bytes()
+            retired.unlink()
+            (firmware / "current.rs").write_text("pub fn current() { /* new */ }")
+            (out / "source/notes.txt").write_text("keep notes")
+            (out / "source/user.rs").write_text("keep unknown Rust")
+            build.generate_sources()
+            build.wire_sources()
+            expected = {"source/current.rs": (firmware / "current.rs").read_text()}
+            actual = {f"source/{path.name}": path.read_text()
+                      for path in (out / "source").glob("*.rs")}
+            assert not copy_problems(actual, expected), copy_problems(actual, expected)
+            assert set(build.replacements) == {firmware / "current.rs"}
+            assert (out / "source/notes.txt").read_text() == "keep notes"
+            preserved = list(out.glob("source-retired-*"))
+            assert len(preserved) == 1
+            assert (preserved[0] / "retired.rs").read_bytes() == old
+            assert (preserved[0] / "user.rs").read_text() == "keep unknown Rust"
+            build.generate_sources()
+            assert list(out.glob("source-retired-*")) == preserved
+
+
 def compiled_copy() -> dict[str, str]:
     files = {"host.rs": (rust_preview.WORK / "host.rs").read_text()}
     return files | {f"source/{path.name}": path.read_text() for path in (rust_preview.WORK / "source").glob("*.rs")}
@@ -130,6 +167,7 @@ def control_flags() -> None:
 
 def main():
     control_flags()
+    generation_replaces_retired_modules()
     files = {str(path.relative_to(PREVIEW)) for path in PREVIEW.rglob("*") if path.is_file()
              and "__pycache__" not in path.parts}
     entry = (PREVIEW / "fakes/entry.c").read_text()
