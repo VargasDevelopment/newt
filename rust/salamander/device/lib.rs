@@ -30,3 +30,57 @@ pub const ORIENTATION_NOTES: [(&str, &str); 2] = [
     ("landscape-ccw", "buttons right"),
     ("landscape-cw", "buttons left"),
 ];
+
+/// A half-open virtual address window (`start..end`) mapped directly from flash.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AddressRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl AddressRange {
+    #[inline]
+    pub const fn contains(self, address: u32) -> bool {
+        address >= self.start && address < self.end
+    }
+}
+
+/// What an installable ESP app image looks like for this device's SoC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AppImage {
+    /// ESP image header chip ID (`esp_chip_id_t`, bytes 12..14).
+    pub chip_id: u16,
+    /// Flash-mapped DROM and IROM virtual address windows whose segments must
+    /// align with their file offset modulo `page_bytes`.
+    pub mapped_ranges: [AddressRange; 2],
+    /// MMU page alignment in bytes for flash-mapped segments (power of two).
+    pub page_bytes: u32,
+}
+
+impl AppImage {
+    #[inline]
+    pub const fn is_valid(self) -> bool {
+        self.page_bytes.is_power_of_two()
+            && self.mapped_ranges[0].start < self.mapped_ranges[0].end
+            && self.mapped_ranges[1].start < self.mapped_ranges[1].end
+    }
+
+    #[inline]
+    pub const fn is_mapped(self, load_address: u32) -> bool {
+        self.mapped_ranges[0].contains(load_address)
+            || self.mapped_ranges[1].contains(load_address)
+    }
+}
+
+/// The Xteink X3's ESP32-C3 app image facts: chip ID 5, 8 MiB DROM/IROM
+/// flash-mapped windows, and 64 KiB MMU pages.
+pub const APP_IMAGE: AppImage = AppImage {
+    chip_id: 5,
+    mapped_ranges: [
+        AddressRange { start: 0x3c00_0000, end: 0x3c80_0000 },
+        AddressRange { start: 0x4200_0000, end: 0x4280_0000 },
+    ],
+    page_bytes: 65_536,
+};
+
+const _: () = assert!(APP_IMAGE.is_valid());

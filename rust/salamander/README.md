@@ -13,8 +13,10 @@ hardware. Newt above it should not know which device it runs on (#292).
 | `sdk-heap` | `newt-sdk-heap` | Rust allocator over the SDK heap |
 | `device` | `salamander-device` | What the device is, as plain data (no natives) |
 
-`device` holds the panel's geometry. `newt_core::frame` derives Newt's portrait
-frame from it, so every screen reads its size from one device-owned source.
+`device` holds the device's plain facts: panel geometry (which
+`newt_core::frame` derives Newt's portrait frame from), orientation notes, and
+the SoC's app-image layout (chip ID and flash-mapped segment windows for
+`newt_core::update_card::slot_installer`).
 
 ## Natives stay here
 
