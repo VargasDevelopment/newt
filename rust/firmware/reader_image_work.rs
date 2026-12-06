@@ -48,7 +48,7 @@ impl Runtime {
             }
             Work::OpenSelection(index) => {
                 let Events { queue, control, task, action: trace } = events;
-                let result = control.with_open(millis(), |control, _owned| {
+                let result = control.with_book_open(millis(), |control, _owned| {
                     let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
                     self.open_candidate_image(home, ui, logical, &mut events, index)
                 });

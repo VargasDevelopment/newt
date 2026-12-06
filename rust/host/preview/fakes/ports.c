@@ -174,7 +174,7 @@ static ucontext_t ui_context, task_context;
 static int task_started, task_suspended, in_task, held = -1;
 static uint32_t settled;
 
-static unsigned refreshes, open_back_refreshes, physical_received;
+static unsigned refreshes, first_refresh_after_open_back, physical_received;
 uint8_t np_send_ticket(void *queue, uint32_t ticket, uint8_t button);
 static uint32_t final_press_paint_at;
 static uint32_t step_paint_at;
@@ -199,7 +199,7 @@ void preview_settle_reset(void) {
         np_send_ticket(NULL, 1, 1);
     if (refreshes == (unsigned)preview_conf_long("refresh.freeze", 0)) preview_freeze();
     /* "freeze=open.back": the first refresh after open.back's press. */
-    if (open_back_refreshes && refreshes > open_back_refreshes) preview_freeze_at("open.back");
+    if (first_refresh_after_open_back && refreshes >= first_refresh_after_open_back) preview_freeze_at("open.back");
 }
 
 uint32_t np_owner_with_deferred(uint32_t (*body)(void *, void *), void *argument) { return body(&owner, argument); }
@@ -745,7 +745,7 @@ static int open_fault(const char *path) {
     if (slow && *slow && strstr(path, slow)) { open_fault_used = 1; preview_advance(20001); return 0; }
     if (!back || !*back || !strstr(path, back) || !task_started || task_suspended) return 0;
     open_fault_used = 1;
-    open_back_refreshes = refreshes;
+    first_refresh_after_open_back = refreshes + 1;
     if (confirm && strcmp(confirm, "1") == 0) press(1);
     press(button && *button ? atoi(button) : 0);
     return 0;
