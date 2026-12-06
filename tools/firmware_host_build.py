@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,12 +132,21 @@ class Build:
 
     def generate_sources(self):
         """Copy every firmware module (not lib.rs) under OUTPUT/source; returns
-        {original: copy}. Edit copies, then call `wire_sources`."""
+        {original: copy}. Preserve retired entries outside the active source set.
+        Edit copies, then call `wire_sources`."""
         generated = self.out / 'source'
         generated.mkdir(exist_ok=True)
-        for source in FIRMWARE.glob('*.rs'):
-            if source.name == 'lib.rs':
-                continue
+        sources = [source for source in FIRMWARE.glob('*.rs') if source.name != 'lib.rs']
+        names = {source.name for source in sources}
+        retired = [path for path in generated.glob('*.rs') if path.name not in names]
+        if retired:
+            # Legacy copies have no ownership marker; preserve unknown Rust too,
+            # but keep it out of the active firmware copy checked by the preview.
+            saved = Path(tempfile.mkdtemp(prefix='source-retired-', dir=self.out))
+            for path in retired:
+                path.rename(saved / path.name)
+        self.replacements.clear()
+        for source in sources:
             dest = generated / source.relative_to(FIRMWARE)
             if dest.exists():
                 dest.unlink()
