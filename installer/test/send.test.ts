@@ -73,7 +73,7 @@ it('sends the choices to the picked X3, installs nothing, and survives a cancell
   const port = {};
   const requestPort = vi.fn(async (): Promise<object | null> => port);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
-  vi.stubGlobal('navigator', { serial: { requestPort } });
+  vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
   vi.stubGlobal('location', new URL('http://127.0.0.1/install/#orientation=portrait&send=1'));
   vi.stubGlobal('fetch', async () => ({ ok: false }));

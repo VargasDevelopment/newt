@@ -524,3 +524,28 @@ describe('without Web Serial', () => {
     expect(session.screen.kind).toBe('unsupported');
   });
 });
+
+it('reports survey milestones without a guessed total, then settles before a failed read closes', async () => {
+  const device = await x3([CROSSPOINT, null], [[7, Valid], [6, Valid]]);
+  const read = device.read.bind(device);
+  let interrupt!: () => void;
+  const paused = new Promise<void>((_resolve, reject) => { interrupt = () => reject(new Error('cable removed')); });
+  vi.spyOn(device, 'read').mockImplementation((offset, length) =>
+    offset === X3_LAYOUT.slots[0].offset + HEAD_BYTES ? paused.then(() => new Uint8Array()) : read(offset, length));
+  let finishClose!: () => void;
+  vi.spyOn(device, 'close').mockImplementation(() => new Promise<void>((resolve) => { finishClose = resolve; }));
+  const h = harness(device, newtFirmware());
+  const connecting = h.session.installNewt();
+  await vi.waitFor(() => expect(h.session.screen.kind).toBe('checking'));
+  expect(h.screens.filter((s) => s.kind === 'connecting').map((s) => s.kind === 'connecting' && s.stage)).toEqual([
+    undefined, 'opening', 'layout', 'records',
+  ]);
+  expect(h.session.screen).toEqual({ kind: 'checking' });
+  expect(device.writes).toEqual([]);
+  interrupt();
+  await vi.waitFor(() => expect(h.session.screen).toEqual({ kind: 'checking', settling: true }));
+  finishClose();
+  await connecting;
+  expect(h.session.screen).toMatchObject({ kind: 'error', problem: { code: 'no-connection' } });
+  expect(device.writes).toEqual([]);
+});

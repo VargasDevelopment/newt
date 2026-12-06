@@ -703,3 +703,23 @@ footer > p {
     width: auto;
   }
 }
+
+/* Leave room for delayed copy; it never moves the task or its controls. */
+.task-feedback {
+  margin-top: 1.25rem;
+  max-width: 44rem;
+}
+.task-aside {
+  min-height: 3.2em;
+  margin-top: 0.5rem;
+}
+
+.page-host { display: contents; }
+.task-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

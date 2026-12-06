@@ -2,6 +2,7 @@
 // gallery (gallery.ts) both render through here, so they cannot drift.
 import { firmwareName, type FileProblem } from './image.ts';
 import { FLASH_BYTES, type Problem, type Screen, type Survey, X3_CHIP } from './session.ts';
+import { TaskFeedback, taskStage } from './task-feedback.ts';
 import { settings } from './settings-contract.ts';
 import { changeHref, type Choices, type Ending, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
 import { UNKNOWN_FIRMWARE } from './slots.ts';
@@ -513,9 +514,9 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: bo
       );
     }
     case 'connecting':
-      return page('Connecting…', h('p', { class: 'lead' }, 'Pick your X3 in the list. It shows as “USB JTAG/serial debug unit”.'), h('div', { class: 'spinner', role: 'status' }));
+      return page('Connecting…', h('p', { class: 'lead' }, screen.stage ? 'Keep your X3 connected by USB while we check it.' : 'Pick your X3 in the list. It shows as “USB JTAG/serial debug unit”.'), h('div', { class: 'spinner', 'aria-label': 'Working' }));
     case 'checking':
-      return page('Checking your X3…', h('p', { class: 'lead' }, 'Reading the firmware it runs now, to make sure it stays whole. This can take a minute.'), h('div', { class: 'spinner', role: 'status' }));
+      return page('Checking your X3…', h('p', { class: 'lead' }, 'Reading the firmware it runs now, to make sure it stays whole. The check may take several minutes. Keep the cable connected.'), h('div', { class: 'spinner', 'aria-label': 'Working' }));
     case 'summary':
       return page(
         'Found your X3',
@@ -543,12 +544,13 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: bo
     case 'writing': {
       const bar = h('progress', { class: 'progress' });
       bar.max = 1;
-      bar.value = screen.step === 'write' ? screen.fraction : 1;
+      if (screen.step === 'write') bar.value = screen.fraction;
+      bar.setAttribute('aria-label', screen.step === 'write' ? 'Writing the spare' : STEPS[screen.step]);
       const percent = screen.step === 'write' ? ` ${Math.round(screen.fraction * 100)}%` : '';
       return page(
         ['Installing ', screen.survey.firmware.name, '…'],
         bar,
-        h('p', { class: 'status', 'aria-live': 'polite' }, `${STEPS[screen.step]}…${percent}`),
+        h('p', { class: 'status' }, `${STEPS[screen.step]}…${percent}`),
         h('p', { class: 'warn' }, 'Keep the cable on and this page open.'),
       );
     }
@@ -608,8 +610,40 @@ function body({ screen, setup, concierge, sending = false, linux = false }: View
   return screenPage(screen, actions, newt, linux, concierge);
 }
 
+const feedback = new WeakMap<HTMLElement, { task: TaskFeedback; host: HTMLElement }>();
+const activeStage = new WeakMap<HTMLElement, string>();
+
+export function stopFeedback(root: HTMLElement): void {
+  feedback.get(root)?.task.stop();
+}
+
 export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
-  root.replaceChildren(
+  const stage = view.setup || view.sending ? null : taskStage(view.screen);
+  // Keep the live status in place during transfer callbacks and unrelated
+  // firmware-fetch renders. Update only the bounded write phase's readout.
+  if (stage && activeStage.get(root) === stage) {
+    if (view.screen.kind === 'writing' && view.screen.step === 'write') {
+      const bar = root.querySelector('progress');
+      const status = root.querySelector('.status');
+      if (bar) bar.value = view.screen.fraction;
+      if (status) status.textContent = `${STEPS.write}… ${Math.round(view.screen.fraction * 100)}%`;
+    }
+    return;
+  }
+  if (stage) activeStage.set(root, stage);
+  else activeStage.delete(root);
+  let parts = feedback.get(root);
+  if (!parts) {
+    parts = { task: new TaskFeedback(), host: h('div', { class: 'page-host' }) };
+    feedback.set(root, parts);
+    // This empty live region stays connected for the page's entire lifecycle.
+    root.replaceChildren(parts.host, parts.task.announcement);
+  }
+  const { task, host } = parts;
+  const content = body(view, actions, newt);
+  const status = task.update(stage);
+  if (status) content.append(status);
+  host.replaceChildren(
     h(
       'header',
       { class: 'brand' },
@@ -620,7 +654,7 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
       ),
       h('span', { class: 'for' }, 'for Xteink X3'),
     ),
-    body(view, actions, newt),
+    content,
     h(
       'footer',
       {},

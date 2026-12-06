@@ -66,11 +66,11 @@ export type Problem =
 
 export type Step = 'write' | 'check' | 'select' | 'restart';
 
-export type Screen =
+export type Screen = (
   | { readonly kind: 'start' }
   | { readonly kind: 'unsupported' }
   | { readonly kind: 'choose'; readonly firmware?: Firmware } // "Install another firmware"
-  | { readonly kind: 'connecting' }
+  | { readonly kind: 'connecting'; readonly stage?: 'opening' | 'layout' | 'records' }
   | { readonly kind: 'checking' } // reading the firmware that stays
   | { readonly kind: 'summary'; readonly survey: Survey }
   | { readonly kind: 'consent'; readonly survey: Survey }
@@ -78,21 +78,24 @@ export type Screen =
   | { readonly kind: 'writing'; readonly survey: Survey; readonly step: Step; readonly fraction: number }
   | { readonly kind: 'starting'; readonly survey: Survey; readonly secondsLeft: number }
   | { readonly kind: 'done'; readonly survey: Survey; readonly restarted: boolean }
-  | { readonly kind: 'error'; readonly problem: Problem };
+  | { readonly kind: 'error'; readonly problem: Problem }
+) & { readonly settling?: true };
 
 // Everything the page must know before it offers a write. The firmware that
 // stays is read whole and checked as the bootloader checks it: when it fails,
 // the bootloader starts the other slot instead, so the "spare" would be the
 // firmware that really runs.
-async function survey(device: Device, firmware: Firmware, checking: () => void): Promise<Survey | Problem> {
+async function survey(device: Device, firmware: Firmware, status: (screen: Screen) => void): Promise<Survey | Problem> {
   if (device.chip !== X3_CHIP) return { code: 'not-x3' };
   if (device.flashBytes !== FLASH_BYTES) return { code: 'flash-size-unverified', detectedBytes: device.flashBytes || null };
+  status({ kind: 'connecting', stage: 'layout' });
   const layout = knownLayout(await device.read(TABLE_OFFSET, TABLE_BYTES));
+  status({ kind: 'connecting', stage: 'records' });
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
   const found = plan(layout, ota, heads);
   if (firmware.image.length > layout.slots[found.target].size) return { code: 'bad-file', problem: 'too-large' };
-  checking();
+  status({ kind: 'checking' });
   const kept = layout.slots[found.running];
   if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running])))
     throw new Refused('kept-damaged', `app${found.running}, the slot that boots, fails its whole-image check`);
@@ -213,6 +216,7 @@ export class Session<Port> {
       if (port === null) return this.#show({ kind: 'error', problem: { code: 'not-found' } });
       const firmware = await firmwareRequest;
       if (!firmware) return this.#show({ kind: 'error', problem: { code: 'newt-file' } });
+      this.#show({ kind: 'connecting', stage: 'opening' });
       try {
         this.#device = await this.deps.open(port);
       } catch (error) {
@@ -220,7 +224,7 @@ export class Session<Port> {
       }
       let found: Survey | Problem;
       try {
-        found = await survey(this.#device, firmware, () => this.#show({ kind: 'checking' }));
+        found = await survey(this.#device, firmware, (screen) => this.#show(screen));
       } catch (error) {
         found = error instanceof Refused ? { code: 'refused', reason: error.reason } : noConnection(error);
       }
@@ -326,6 +330,7 @@ export class Session<Port> {
   // The X3 restarts at once. After an unconfirmed selection the new firmware
   // may be starting, so the port stays open through its confirmation window.
   async #fail(problem: Problem): Promise<void> {
+    this.#show({ ...this.#screen, settling: true });
     const hold = problem.code === 'unconfirmed';
     const device = this.#device;
     if (hold && device) await device.reset().catch(() => {});
@@ -338,6 +343,8 @@ export class Session<Port> {
     const device = this.#device;
     this.#device = null;
     if (!device) return;
+    if (this.#screen.kind === 'connecting' || this.#screen.kind === 'checking' || this.#screen.kind === 'writing')
+      this.#show({ ...this.#screen, settling: true });
     if (reset) await device.reset().catch(() => {});
     await device.close().catch(() => {});
   }

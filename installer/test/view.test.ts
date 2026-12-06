@@ -15,6 +15,7 @@ it.each([
 class Element extends EventTarget {
   readonly attributes = new Map<string, string>();
   children: Array<Element | string> = [];
+  textContent = '';
   constructor(readonly tag: string) { super(); }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
   append(child: Element | string) { this.children.push(child); }
@@ -66,4 +67,44 @@ it.each([
     `Chip: ESP32-C3. Flash storage: ${detected}. Expected: 16 MiB.`,
   ]]);
   expect(all(root, 'p').some((paragraph) => paragraph.children.includes(advice))).toBe(true);
+});
+
+it('keeps the task status and page in place during unrelated renders', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+  const root = new Element('main');
+  const view = { screen: { kind: 'checking' } } as const;
+  render(root as unknown as HTMLElement, view, actions, { status: 'loading' });
+  const content = all(root, 'section')[0];
+  const announcement = all(root, 'p').find((node) => node.attributes.get('role') === 'status');
+  vi.advanceTimersByTime(6000);
+  render(root as unknown as HTMLElement, view, actions, { status: 'failed' });
+  expect(all(root, 'section')[0]).toBe(content);
+  expect(all(root, 'p').find((node) => node.attributes.get('role') === 'status')).toBe(announcement);
+  render(root as unknown as HTMLElement, { screen: { kind: 'start' } }, actions, { status: 'failed' });
+  vi.runAllTimers();
+  expect(vi.getTimerCount()).toBe(0);
+  vi.useRealTimers();
+});
+
+
+it('attaches an empty announcement host before updating it, and keeps it across screens', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+  const root = new Element('main');
+  const show = (screen: import('../src/session.ts').Screen) =>
+    render(root as unknown as HTMLElement, { screen }, actions, { status: 'loading' });
+  show({ kind: 'connecting', stage: 'opening' });
+  const announcement = all(root, 'p').find((node) => node.attributes.get('role') === 'status')!;
+  expect(announcement.textContent).toBe('');
+  vi.advanceTimersByTime(0);
+  expect(announcement.textContent).toBe('Connecting to your X3.');
+  show({ kind: 'checking' });
+  expect(all(root, 'p').find((node) => node.attributes.get('role') === 'status')).toBe(announcement);
+  vi.advanceTimersByTime(0);
+  expect(announcement.textContent).toContain('Nothing has been written.');
+  show({ kind: 'error', problem: { code: 'not-found' } });
+  expect(vi.getTimerCount()).toBe(0);
+  expect(announcement.textContent).toBe('');
+  vi.useRealTimers();
 });

@@ -63,7 +63,8 @@ it('links home in the same tab and guards leaving only during install or setup w
   vi.stubGlobal('fetch', async () => ({ ok: false }));
   await import('../src/main.ts');
 
-  const header = root.children[0];
+  const host = root.children[0];
+  const header = host instanceof Element && host.children[0];
   expect(header).toBeInstanceOf(Element);
   const home = header instanceof Element && header.children[0];
   expect(home).toMatchObject({ tag: 'a' });
