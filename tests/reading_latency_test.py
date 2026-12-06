@@ -220,7 +220,9 @@ class ReadingLatencyTest(unittest.TestCase):
             self.assertNotIn(value, public)
 
     def test_null_reviewed_baseline_blocks_but_retains_measurements(self):
-        policy = json.loads((ROOT / 'docs/reading-latency-policy.json').read_text())
+        # Exercise a missing approval even after the live policy pins a baseline.
+        policy = copy.deepcopy(self.policy)
+        policy['approved_baseline_sha256'] = None
         result = latency.evaluate_latency(self.current, policy, CONTRACT, 1200)
         self.assertEqual(result['state'], 'blocked')
         self.assertTrue(result['groups'])
