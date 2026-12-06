@@ -61,10 +61,20 @@ STOP_ON_LINK_LOSS = (
     '        Phase::Saving if !usb::link_present() => { ui.setup = Setup::default(); true }\n'
     '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
 )
-NO_REFUSAL_RECOVERY = (
+NO_TIMEOUT_REFUSAL = (
     'computer_setup.rs',
-    '        if now.wrapping_sub(self.last_byte) >= 1_000 { self.in_line = false; }',
-    '',
+    '        if self.framing.expire(now) { self.tx = RefusalTx::Reply(now); }',
+    '        self.framing.expire(now);',
+)
+NO_REFUSAL_RETRY = (
+    'computer_setup.rs',
+    '                let _ = usb::flush_tx_tail();\n                self',
+    '                Self::Idle',
+)
+NO_REFUSAL_TAIL = (
+    'computer_setup.rs',
+    '                if send_row(NOT_NOW) { return Self::Tail(now); }',
+    '                if send_row(NOT_NOW) { return Self::Idle; }',
 )
 NO_SCOPE_RESTORE = (
     'app_runtime/run_loop.rs',
@@ -183,8 +193,34 @@ def books_back(binary, directory):
 def recover_dev_after_refusal(binary, directory):
     seed(directory)
     boot(binary, directory, (RIGHT, CONFIRM))
-    _, events = boot(binary, directory, choices='{' + 'x' * 322)
+    _, events = boot(binary, directory, choices=wire(ALL)[:256])
+    CHECK.assertEqual(events, [{'kind': 'not-now'}])
+    home_visible(directory)
+
+
+def refuse_at_home(binary, directory, *, truncated=False, cdc_miss=False, hold_tail=False):
+    seed(directory)
+    boot(binary, directory, (RIGHT, CONFIRM))
+    request = wire(ALL)
+    CHECK.assertGreater(len(request), 256)
+    _, events = boot(binary, directory, choices=request[:256] if truncated else request,
+                     conf={'usb.cdc-miss-after-request': int(cdc_miss),
+                           'usb.hold-refusal-tail': int(hold_tail),
+                           'usb.trace-refusal': 1})
+    CHECK.assertEqual(events, [{'kind': 'not-now'}])
+    elapsed = int((directory / 'usb-refusal-ms.txt').read_text())
+    expected = 1_000 if truncated else 0
+    CHECK.assertGreaterEqual(elapsed, expected)
+    CHECK.assertLessEqual(elapsed, expected + 20)
+    CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+
+
+def ordinary_dev_at_home(binary, directory):
+    seed(directory)
+    boot(binary, directory, (RIGHT, CONFIRM))
+    _, events = boot(binary, directory, choices='N1 {\n')
     CHECK.assertEqual(events, [])
+    CHECK.assertIn('ERROR syntax', (directory / 'serial.log').read_text())
     home_visible(directory)
 
 
@@ -212,10 +248,8 @@ def check_installer_wire(binary, root):
         CHECK.assertEqual([row for row in rows if row.startswith('{"kind":')], expected)
 
 
-def refused(binary, directory, message, keys=(), *, outside=False):
+def refused(binary, directory, message, keys=()):
     seed(directory)
-    if outside:
-        boot(binary, directory, (RIGHT, CONFIRM))
     _, events = boot(binary, directory, keys, choices=message)
     CHECK.assertEqual(events, [{'kind': 'not-now'}])
     CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
@@ -569,7 +603,13 @@ def main():
         power_during_save(binary, root / 'power-saving')
         books_back(binary, root / 'books-back')
         recover_dev_after_refusal(binary, root / 'refusal-recovery')
-        refused(binary, root / 'outside', {'time-format': '12h'}, outside=True)
+        ordinary_dev_at_home(binary, root / 'ordinary-dev')
+        without_dev = rust_preview.build(dev_usb=False)
+        for name, image in [('dev-usb', binary), ('without-dev-usb', without_dev)]:
+            refuse_at_home(image, root / f'{name}-complete')
+            refuse_at_home(image, root / f'{name}-truncated', truncated=True)
+            refuse_at_home(image, root / f'{name}-cdc-miss', cdc_miss=True)
+            refuse_at_home(image, root / f'{name}-full-packet', hold_tail=True)
         refused(binary, root / 'invalid', '{"newt":"setup","version":1,"choices":{"time-format":"12h",}}\n')
         refused(binary, root / 'oversize', oversized)
         timeout(binary, root / 'timeout')
@@ -602,8 +642,15 @@ def main():
                                 lambda mutant: failed_step(mutant, root / f'trapped-{books}', books), built)
             reject_mutation('saving stops on link loss', [STOP_ON_LINK_LOSS],
                             lambda mutant: finish_after_disconnect(mutant, root / 'stops-saving'), built)
-            reject_mutation('refusal swallows next DEV command', [NO_REFUSAL_RECOVERY],
-                            lambda mutant: recover_dev_after_refusal(mutant, root / 'swallowed-dev'), built)
+            reject_mutation('missing newline still receives a refusal', [NO_TIMEOUT_REFUSAL],
+                            lambda mutant: refuse_at_home(mutant, root / 'missing-timeout-reply',
+                                                         truncated=True), built)
+            reject_mutation('refusal survives one missed CDC sample', [NO_REFUSAL_RETRY],
+                            lambda mutant: refuse_at_home(mutant, root / 'missing-tx-retry',
+                                                         cdc_miss=True), built)
+            reject_mutation('refusal flushes a full USB packet', [NO_REFUSAL_TAIL],
+                            lambda mutant: refuse_at_home(mutant, root / 'missing-tx-tail',
+                                                         hold_tail=True), built)
             reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'), built)
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'), built)

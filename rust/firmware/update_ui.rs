@@ -140,7 +140,7 @@ impl<'sdk> ModeUi<'sdk> {
                         button
                     }
                     #[cfg(not(feature = "dev-usb"))]
-                    { let _ = (ticket, button, synthetic); continue; }
+                    { let _ = (ticket, button, &*synthetic); continue; }
                 }
             };
             let key = match button { 0 => input::Button::Back, 1 => input::Button::Confirm,
