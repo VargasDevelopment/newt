@@ -128,7 +128,7 @@ fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
             paragraph(c, 84 + BRAND_HEIGHT + 12,
                 if state.notice != Notice::None { SAVE_NOTE }
                 else if state.focus == 1 { b"You can run it any time from Settings, Quick start." }
-                else { b"Let's set up your X3 for reading. Every step can be skipped." }) + 16
+                else { b"Let's set up your Newt for reading. Every step can be skipped." }) + 16
         }
         Step::Reading => {
             let next = paragraph(c, SYSTEM_BODY_TOP, b"Books rotate; Home stays in portrait.") + 16;
