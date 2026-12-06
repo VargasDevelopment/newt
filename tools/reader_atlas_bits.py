@@ -51,6 +51,9 @@ def font_identity(provenance):
     digest.update(bytes.fromhex(native['native_rs_sha256']))
     for px in native['sizes']:
         digest.update(bytes.fromhex(native['bitmaps'][f'{px}px.bin']['sha256']))
+    if initials := provenance.get('initials'):
+        digest.update(bytes.fromhex(initials['rust_sha256']))
+        digest.update(bytes.fromhex(initials['bitmap_sha256']))
     return digest.digest()
 
 

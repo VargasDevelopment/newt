@@ -27,6 +27,14 @@ pub struct GlyphBitmap<'a> {
     pub yoff: i16,
     pub advance: i16,
 }
+/// Ink geometry of a native reading-font initial at the resolved run size.
+pub struct DropCap {
+    pub size: u16,
+    pub width: i16,
+    pub left: i16,
+    pub above: i16,
+    pub below: i16,
+}
 pub trait Font {
     fn advance(&mut self, cp: u32, size: u16, style: u8) -> i16;
     fn line_height(&mut self, size: u16) -> i16;
@@ -43,6 +51,9 @@ pub trait Font {
     /// `Some((0, 0))` means the renderer draws no ink for this glyph; `None` falls back to
     /// font-level `ascent` / `line_height`.
     fn ink_extents(&mut self, _cp: u32, _size: u16, _style: u8) -> Option<(i16, i16)> {
+        None
+    }
+    fn drop_cap(&mut self, _letter: u8, _ink_height: i16) -> Option<DropCap> {
         None
     }
 }

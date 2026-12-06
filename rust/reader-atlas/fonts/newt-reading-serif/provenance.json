@@ -22,7 +22,7 @@
   },
   "fallback": {
     "atlas": "rust/reader-atlas/src/data.rs",
-    "identity_sha256": "172e5ccaf56b6c276037e5bf96f69c485ee3288f14aef2b29dd07082b781bad2",
+    "identity_sha256": "84ec8468833941b045230de968d37bdaf36b11f6a7e877e7308ae479562377bd",
     "native_rs_sha256": "558de8e7a87ae9f08ff1e21d96a97d8aaceddcec3acda09158cee7e572c98214"
   },
   "coverage": {
@@ -75,8 +75,8 @@
       ]
     }
   },
-  "font_sha256": "0a771e8dd8c6eec7244ff1f60bca0041c1b19e4d7b1283262ddb6f62c3b5b7bf",
-  "identity": "0x0a771e8d",
+  "font_sha256": "46c3af461629ef5b7ababa660cc1e58643c454182c03584396f70dc46a726983",
+  "identity": "0x46c3af46",
   "outputs": {
     "Bold22Bitmap.bin": {
       "bytes": 5705,
@@ -179,8 +179,8 @@
       "sha256": "128721b56caf40290cb03307ed6a51f4bf8b52a3c476d561be653e0a04e095dd"
     },
     "font.rs": {
-      "bytes": 1563,
-      "sha256": "31e6dceea2d9e5e7ce1f602526d435af38d961c08a4dce93aeda8ce62d63905c"
+      "bytes": 1561,
+      "sha256": "905ca3a0e00821756d994f66aa1eb3ff52946d8be512a5bb2cd756cb20d92eaa"
     },
     "native.rs": {
       "bytes": 113539,

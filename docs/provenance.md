@@ -198,6 +198,14 @@ only a Lexend Deca copy of CrossInk's generated header, as the owner chose.
   Newt neither runs nor copies it; `assets/fonts/sources.json` pins it by
   SHA-256 as a reference only.
 
+**Authored initials.** `tools/make-native-reader-sizes.py --initial-sources LEXEND SERIF`
+renders A–Z from the same pinned regular Lexend Deca and Libron sources into
+`rust/reader-atlas/native/initials.bin` and `src/initial_data.rs`. The generator
+uses the native Latin-core packing format and records the source and output
+hashes in `rust/reader-atlas/provenance.json`. The OFL-1.1 notices for both
+fonts cover these glyphs. Reimport the curated font below after regenerating
+the initials so its layout identity includes the updated fallback atlas.
+
 **Curated reading fonts.** `tools/import-reader-font.py` renders a curated
 font into NewtReadingAtlas's table format, with the same pinned FreeType
 profile, from four TTFs a profile in `assets/fonts/profiles/` pins by SHA-256.

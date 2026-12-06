@@ -13,6 +13,7 @@ impl<'a> EngineState<'a> {
     ) -> Result<Self, Capacity> {
         storage.validate()?;
         let y = params.top;
+        let has_initials = params.stylesheet.as_ref().is_some_and(css::CssStylesheet::has_initials);
         let mut e = Self {
             params,
             storage,
@@ -33,6 +34,7 @@ impl<'a> EngineState<'a> {
             suppress: 0,
             in_body: false,
             in_style: 0,
+            has_initials,
             style_len: 0,
             style_ok: true,
             pending_margin: 0,
