@@ -7,6 +7,7 @@ import re
 import shutil
 import struct
 import tempfile
+import zipfile
 
 from preview_reader_wake_support import (
     BACK, BACK_AT_OPEN, CONFIRM, LEFT, PICTURE, POWER, RIGHT, SHOWN, SLEEP_IN_BOOK, WAKE_IN_BOOK,
@@ -14,11 +15,17 @@ from preview_reader_wake_support import (
     rust_preview, u32,
 )
 from gate_tier import negative_controls  # noqa: E402
+from preview_reader_reimport_test import mutate_epub_block1, pad_epub
 
 
 MISS = 'Reader picture miss'
 SAVES = re.compile(r'Reader picture save: result=(\d)')
 WRITTEN = '0'
+
+
+def drop_pages(directory):
+    for path in (directory / 'card/Newt/Cache/Pages').glob('*.fibp'):
+        path.unlink()
 
 
 def redraw(path):
@@ -33,21 +40,21 @@ def redraw(path):
 
 
 @functools.cache
-def picture_play(binary, keys, boot='deep-sleep', stale=True):
+def picture_play(binary, keys, boot='deep-sleep', stale=True, **faults):
     """(final frame, serial log, picture file) of `keys` from a `boot` after a
     sleep in the book; stale redraws the saved picture first. A power-on has
     no retained words, as after an update."""
     with tempfile.TemporaryDirectory(prefix='newt-picture-') as scratch:
         directory = Path(scratch)
         preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
-        # A known battery lets the reader store its pages; a picture shows only over them.
-        preview_driver.write_conf(directory, {'telemetry': 'sample'})
         rust_preview.run(binary, directory, SLEEP_IN_BOOK)
+        drop_pages(directory)
         picture = directory / PICTURE
         if stale:
             redraw(picture)
         if boot == 'power-on':
             (directory / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(directory, faults)
         frames, log = rust_preview.run(binary, directory, keys, boot)
         return frames[-1], log, picture.read_bytes()
 
@@ -83,6 +90,15 @@ def cold_picture_is_checked(binary):
         return 'power-on does not replace a stale picture with the real page'
 
 
+def back_during_picture_read(binary):
+    # Skip both header reads and press Back during the pixel read.
+    _, log, _ = picture_play(binary, (), stale=False, **{
+        'open.back': '/resume.pic', 'open.after_refresh': '0', 'open.skip': '2',
+    })
+    if SHOWN in log or 'STATUS screen=0 ' not in log:
+        return 'the picture refreshed after Back interrupted its SD read'
+
+
 def cold_picture_round_trip(binary, change, shown=False):
     """Sleep on page 2, wake from card only, sleep, then cold boot again."""
     with tempfile.TemporaryDirectory(prefix='newt-picture-cold-') as scratch:
@@ -90,6 +106,8 @@ def cold_picture_round_trip(binary, change, shown=False):
         preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
         preview_driver.write_conf(directory, {'telemetry': 'sample'})
         rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
+        drop_pages(directory)
+        preview_driver.write_conf(directory, {'telemetry': ''})
         picture = directory / PICTURE
         data = bytearray(picture.read_bytes())
         saved = str(u32(data, 76))
@@ -144,6 +162,7 @@ def switch_atlas(base, changed):
         preview_driver.world(base, directory, preview_driver.parse(['--library-fixture', 'healthy']))
         preview_driver.write_conf(directory, {'telemetry': 'sample'})
         rust_preview.run(base, directory, (CONFIRM, CONFIRM, RIGHT, POWER))
+        drop_pages(directory)
         saved = str(u32((directory / PICTURE).read_bytes(), 76))
         assert int(saved) > 0, 'fixture must save a position past the first page'
 
@@ -174,6 +193,82 @@ def mismatch_keeps_wake_destination(binary):
     return cold_picture_round_trip(binary, lambda data: None, shown=True)
 
 
+def reopen_with_one_fast_path(binary):
+    """A durable book can reopen directly with just a picture or just Pages."""
+    with tempfile.TemporaryDirectory(prefix='newt-open-one-cache-') as scratch:
+        root = Path(scratch)
+        for route, exit_key, keys, refreshes in (
+            ('home', BACK, (BACK,), 2), ('wake', POWER, (), 1),
+        ):
+            for keep in ('picture', 'pages', 'both', 'no-index'):
+                world = root / f'{route}-{keep}'
+                preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+                preview_driver.write_conf(world, {'telemetry': 'sample'})
+                rust_preview.run(binary, world, (CONFIRM, CONFIRM, RIGHT, exit_key), 'power-on')
+                picture = world / PICTURE
+                want = str(u32(picture.read_bytes(), 76))
+                pages = list((world / 'card/Newt/Cache/Pages').glob('*.fibp'))
+                assert pages and int(want) > 0
+                if keep == 'picture':
+                    drop_pages(world)
+                elif keep == 'pages':
+                    picture.unlink()
+                elif keep == 'no-index':
+                    index, = (world / 'card/Newt/Cache/Index').glob('*.IDX')
+                    index.unlink()
+                (world / 'retained.bin').unlink(missing_ok=True)
+                preview_driver.fresh(world)
+                preview_driver.write_conf(world, {'card.trace': '/newt-sd', 'card.trace.panel': '1'})
+                _, log = rust_preview.run(binary, world, keys, 'power-on')
+                got = diag_fields(log)
+                if got.get('reader_open') != '1' or got.get('actual_character') != want:
+                    return f'{route} via {keep} did not open at the saved place ({got})'
+                if (SHOWN in log) != (keep in ('picture', 'no-index')):
+                    return f'{route} via {keep} did not use its available fast path'
+                trace = (world / 'card-trace.txt').read_text().splitlines()
+                if trace.count('refresh /newt-sd/ panel') != refreshes:
+                    return f'{route} via {keep} refreshed a working card'
+
+
+def picture_needs_digest_without_pages(binary):
+    """Size, mtime and ZIP CRC still match after bytes in another chapter change."""
+    with tempfile.TemporaryDirectory(prefix='newt-picture-changed-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+        book = sorted((world / 'card/Newt/Books').glob('*.epub'))[0]
+        pad_epub(book)
+        preview_driver.write_conf(world, {'telemetry': 'sample'})
+        rust_preview.run(binary, world, (CONFIRM, CONFIRM, RIGHT, POWER), 'power-on')
+        picture = world / PICTURE
+        assert picture.is_file()
+        drop_pages(world)
+        mutate_epub_block1(book)
+        (world / 'retained.bin').unlink()
+        preview_driver.fresh(world)
+        _, log = rust_preview.run(binary, world, (), 'power-on')
+        if SHOWN in log:
+            return 'reopen published the old picture after a same-stat EPUB edit'
+
+
+def large_picture_reopen_acknowledges_hash(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-picture-large-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+        book = sorted((world / 'card/Newt/Books').glob('*.epub'))[0]
+        with zipfile.ZipFile(book, 'a') as archive:
+            archive.writestr('padding.txt', b'a' * (256 * 1024), compress_type=zipfile.ZIP_STORED)
+        rust_preview.run(binary, world, SLEEP_IN_BOOK, 'power-on')
+        assert (world / PICTURE).is_file()
+        drop_pages(world)
+        (world / 'retained.bin').unlink()
+        preview_driver.fresh(world)
+        preview_driver.write_conf(world, {'card.trace': '/newt-sd', 'card.trace.panel': '1'})
+        _, log = rust_preview.run(binary, world, (), 'power-on')
+        trace = (world / 'card-trace.txt').read_text().splitlines()
+        if SHOWN in log or diag_fields(log).get('reader_open') != '1' or trace.count('refresh /newt-sd/ panel') != 2:
+            return 'a large picture-only reopen did not acknowledge its source verification'
+
+
 def wake_composes_its_page_once(binary):
     """The boot's open composes the page that its picture is checked against.
     Nothing composes it again unless the open also changed the save notice
@@ -183,6 +278,7 @@ def wake_composes_its_page_once(binary):
         preview_driver.world(binary, directory, preview_driver.parse(['--library-fixture', 'healthy']))
         preview_driver.write_conf(directory, {'telemetry': 'sample'})
         rust_preview.run(binary, directory, SLEEP_IN_BOOK)
+        drop_pages(directory)
         refused = directory / 'refused'
         shutil.copytree(directory, refused)
         preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.trace': '/newt-sd',
@@ -190,12 +286,10 @@ def wake_composes_its_page_once(binary):
         frames, log = rust_preview.run(binary, directory, (), 'deep-sleep')
         assert SHOWN in log and MISS not in log, log
         trace = (directory / 'card-trace.txt').read_text().splitlines()
-        loans = 0
         opened = trace[trace.index('refresh /newt-sd/ panel'):]
-        for line in opened[opened.index('close /newt-sd/Newt/Stats/newt-stats.nrs') + 1:]:
-            if line != 'frame /newt-sd/ panel':
-                break
-            loans += 1
+        stats_close = 'close /newt-sd/Newt/Stats/newt-stats.nrs'
+        after_open = opened[opened.index(stats_close) + 1:]
+        loans = after_open[:after_open.index(stats_close)].count('frame /newt-sd/ panel')
         # Compose, read it back, rotate it. A second compose adds two.
         if loans > 4:
             return f'the wake composes its page again ({loans} frame loans after the open)'
@@ -245,7 +339,7 @@ def clockwise_wake_open_buttons(binary):
 
 @functools.cache
 def reopen_cw_from_home(binary, keys, **conf):
-    """Open a clockwise book once to populate warm pages and resume.pic, leave
+    """Open a clockwise book once to save resume.pic, leave
     to portrait Home via front 4 (Right), then boot onto Home and run `keys`."""
     with tempfile.TemporaryDirectory(prefix='newt-home-cw-') as scratch:
         directory = Path(scratch)
@@ -254,6 +348,7 @@ def reopen_cw_from_home(binary, keys, **conf):
         preview_driver.write_conf(directory, {'telemetry': 'sample'})
         rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT), 'power-on')
         assert (directory / PICTURE).is_file(), 'clockwise exit to Home did not save resume.pic'
+        drop_pages(directory)
         preview_driver.write_conf(directory, {'telemetry': 'sample', **conf})
         frames, log = rust_preview.run(binary, directory, keys, 'power-on')
         return frames[-1], log
@@ -272,11 +367,11 @@ def clockwise_reopen_from_home_picture_buttons(binary):
     if page2 == page1:
         return 'clockwise front 1 does not advance after reopen from Home'
     after_front1, log = reopen_cw_from_home(
-        binary, (BACK,), **{'card.back': '/Pages/', 'card.after_refresh': '2', 'card.button': str(BACK)})
+        binary, (BACK,), **{'card.back': '/Books/', 'card.after_refresh': '2', 'card.button': str(BACK)})
     if SHOWN not in log or after_front1 != page2:
         return 'clockwise front 1 after resume picture publish during Home reopen did not advance to page 2'
     cancelled_home, log = reopen_cw_from_home(
-        binary, (BACK,), **{'card.back': '/Pages/', 'card.after_refresh': '2', 'card.button': str(RIGHT)})
+        binary, (BACK,), **{'card.back': '/Books/', 'card.after_refresh': '2', 'card.button': str(RIGHT)})
     if SHOWN not in log or cancelled_home != home or eligible(log) is not True:
         return 'clockwise front 4 after resume picture publish did not cancel cleanly to Home'
     if not re.search(r'Reader route: [^\n]*ready=0 [^\n]*cancel=1 active=1', log):
@@ -292,6 +387,30 @@ PUBLISH_BACK_SYNC = ('app_runtime/display.rs',
                      '        let _ = control;')
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
+    (reopen_with_one_fast_path, [
+        ('reader_image_picture_work.rs',
+         'if events.control.cancelled() || self.saved_chapter_cached_image(home) { return; }',
+         'if events.control.cancelled() { return; }'),
+        ('reader_image_picture_work.rs',
+         'match self.show_picture_image(home, ui, logical, events) {',
+         'match Ok::<bool, newt_c3_board::Error>(false) {'),
+        ('reader_image_picture.rs',
+         'if !route.index_present(&mut native, &binding.book) { return false; }',
+         'if false { return false; }'),
+    ]),
+    (back_during_picture_read, [
+        ('reader_image_picture.rs', '        if control.cancelled() { return Ok(false); }\n', ''),
+    ]),
+    (picture_needs_digest_without_pages, [
+        ('reader_image_picture.rs',
+         '!self.verify_picture_source_image(home, logical, events) || control.cancelled()',
+         'control.cancelled()'),
+    ]),
+    (large_picture_reopen_acknowledges_hash, [
+        ('reader_verification.rs',
+         'u64::from(pending.bytes - pending.offset) <= newt_phased_reader::QUICK_VERIFY_BYTES',
+         'pending.bytes >= pending.offset'),
+    ]),
     (stale_picture_repaints_once, [
         UNCHECKED,
         # A save skips the picture whose binding and footer match.

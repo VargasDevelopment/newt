@@ -315,6 +315,9 @@ def operate_image_read_failed(binary: Path):
 
         def setup(directory: Path) -> None:
             delete_pages(directory)
+            # Force layout through the index hit. The picture path verifies the
+            # EPUB before its first refresh, outside this fault's trigger window.
+            (directory / 'card/Newt/Cache/resume.pic').unlink()
             (directory / 'retained.bin').write_bytes(saved_rtc)
 
         problem = verify_failed_open_exits_and_recovers(

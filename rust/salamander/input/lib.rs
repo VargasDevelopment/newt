@@ -10,10 +10,13 @@ use backend::Counter;
 pub mod native;
 const OPENING: u32 = 0x8000_0000;
 const TIMED_OUT: u32 = 0x4000_0000;
-// Bit 28 (not bit 29) so !(OPENING | CLOCKWISE) is 0x6fff_ffff rather than
-// 0x5fff_ffff (which RISC-V materializes via lui 0x60000, the UART0 base).
 const CLOCKWISE: u32 = 0x1000_0000;
-const FLAGS: u32 = OPENING | TIMED_OUT | CLOCKWISE;
+// Keep bit 29 free so combined flags never resemble the UART0 base.
+const DEFER_POWER: u32 = 0x0800_0000;
+// The bounded queue cannot fill either 13-bit count.
+const POWER: u32 = 1 << 13;
+const BACK_COUNT: u32 = POWER - 1;
+const POWER_COUNT: u32 = BACK_COUNT << 13;
 const CANCEL_BACK: u8 = 0x80;
 pub const OPEN_BUDGET_MS: u32 = 20_000;
 pub const POLL_MS: u32 = 15;
@@ -227,7 +230,7 @@ impl Producer<'_> {
     }
     fn queue_input(&self, button: Button) -> (PhysicalEvent, bool) {
         if button == Button::Power {
-            self.shared.state.fetch_add(1, SeqCst);
+            self.shared.state.fetch_add(POWER, SeqCst);
             return (PhysicalEvent { code: button as u8 }, true);
         }
         let mut state = self.shared.state.load(SeqCst);
@@ -272,15 +275,24 @@ impl Drop for FinishOpen<'_, '_> {
             self.ui
                 .shared
                 .state
-                .fetch_and(!(OPENING | TIMED_OUT), SeqCst);
+                .fetch_and(!(OPENING | TIMED_OUT | DEFER_POWER), SeqCst);
         }
     }
 }
 impl UiControl<'_> {
     /// Nested scopes borrow the outer open without resetting or finishing it.
     pub fn with_open<R>(&mut self, now: u32, body: impl FnOnce(&mut Self, bool) -> R) -> R {
+        self.with_open_flags(now, 0, body)
+    }
+    /// Settle a foreground book open before dispatching the queued sleep.
+    /// Back and the open deadline can still stop the operation.
+    pub fn with_book_open<R>(&mut self, now: u32, body: impl FnOnce(&mut Self, bool) -> R) -> R {
+        self.with_open_flags(now, DEFER_POWER, body)
+    }
+    fn with_open_flags<R>(&mut self, now: u32, flags: u32, body: impl FnOnce(&mut Self, bool) -> R) -> R {
         let owns = self.shared.state.fetch_or(OPENING, SeqCst) & OPENING == 0;
         if owns {
+            self.shared.state.fetch_or(flags, SeqCst);
             self.started.set(now);
         }
         let guard = FinishOpen { ui: self, owns };
@@ -294,7 +306,9 @@ impl UiControl<'_> {
         state & OPENING != 0 && state & TIMED_OUT != 0
     }
     pub fn restart(&self, now: u32) {
-        if self.active() && !self.cancelled() {
+        let state = self.shared.state.load(SeqCst);
+        // A queued sleep gets the remainder of the current budget.
+        if state & OPENING != 0 && state & (TIMED_OUT | POWER_COUNT) == 0 && !Self::input_cancelled(state) {
             if self.elapsed(now) >= OPEN_BUDGET_MS {
                 self.shared.state.fetch_or(TIMED_OUT, SeqCst);
             } else {
@@ -326,7 +340,10 @@ impl UiControl<'_> {
     }
     pub fn cancelled(&self) -> bool {
         let state = self.shared.state.load(SeqCst);
-        state & OPENING != 0 && state & !(OPENING | CLOCKWISE) != 0
+        state & OPENING != 0 && (state & TIMED_OUT != 0 || Self::input_cancelled(state))
+    }
+    fn input_cancelled(state: u32) -> bool {
+        state & BACK_COUNT != 0 || (state & DEFER_POWER == 0 && state & POWER_COUNT != 0)
     }
     pub fn cancelled_at(&self, now: u32) -> bool {
         if self.active() && !self.cancelled() && self.elapsed(now) >= OPEN_BUDGET_MS {
@@ -344,7 +361,7 @@ impl UiControl<'_> {
         Snapshot {
             elapsed,
             active: true,
-            reason: u8::from(state & !FLAGS != 0)
+            reason: u8::from(Self::input_cancelled(state))
                 | (u8::from(state & TIMED_OUT != 0 || elapsed >= OPEN_BUDGET_MS) << 1),
         }
     }
@@ -352,8 +369,10 @@ impl UiControl<'_> {
     /// Sleep's suspended-task drain uses this same retirement operation.
     pub fn consume_physical(&mut self, event: PhysicalEvent, screen: Screen) -> Consumption {
         let back = event.code == CANCEL_BACK;
-        if back || event.code == Button::Power as u8 {
+        if back {
             self.shared.state.fetch_sub(1, SeqCst);
+        } else if event.code == Button::Power as u8 {
+            self.shared.state.fetch_sub(POWER, SeqCst);
         }
         if back {
             return Consumption::CancelBack {
@@ -453,6 +472,35 @@ mod clockwise_back_tests {
             true
         }
         fn delay_ms(&mut self, _ms: u32) {}
+    }
+
+    #[test]
+    fn book_open_defers_power_within_the_current_budget() {
+        let mut shared = Shared::new();
+        let (producer, mut control) = shared.split();
+        let (power, back) = control.with_book_open(100, |control, _| {
+            let (power, _) = producer.queue_input(Button::Power);
+            assert!(!control.cancelled());
+            control.restart(200);
+            assert_eq!(control.elapsed(200), 100);
+            control.with_open(200, |control, owned| {
+                assert!(!owned);
+                assert!(!control.cancelled());
+            });
+            let (back, _) = producer.queue_input(Button::Back);
+            assert!(control.cancelled());
+            (power, back)
+        });
+        assert_eq!(control.consume_physical(back, Screen::EpubReading),
+            Consumption::CancelBack { dispatch_back: true });
+        control.with_open(300, |control, _| {
+            control.with_book_open(300, |control, owned| {
+                assert!(!owned);
+                assert!(control.cancelled());
+            });
+        });
+        assert_eq!(control.consume_physical(power, Screen::EpubReading), Consumption::Action(Action::Sleep));
+        control.with_book_open(400, |control, _| assert!(!control.cancelled()));
     }
 
     #[test]

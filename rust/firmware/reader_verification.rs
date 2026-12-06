@@ -48,6 +48,17 @@ impl<H: RevisionHasher> ReaderVerification<H> {
         }
     }
 
+    pub fn can_finish_quickly(&self) -> bool {
+        match self.state() {
+            Verification::Pending => {
+                // SAFETY: Pending identifies the initialized union member.
+                let pending = unsafe { &*self.region.pending };
+                u64::from(pending.bytes - pending.offset) <= newt_phased_reader::QUICK_VERIFY_BYTES
+            }
+            state => state == Verification::Verified,
+        }
+    }
+
     /// Called only after the existing hint/receipt admission. The required
     /// factory creates the actual SDK hasher at this lifecycle point. Its init
     /// precedes source.size(), then begin(), as in DeferredDigest's constructor.

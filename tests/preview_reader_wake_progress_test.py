@@ -16,7 +16,7 @@ from gate_tier import negative_controls  # noqa: E402
 from page_turn_fixtures import _build_epub, _chapter_xhtml  # noqa: E402
 
 
-def counted_picture_seed(binary, directory, chapters):
+def counted_resume_seed(binary, directory, chapters):
     options = preview_driver.parse(['--library-fixture', 'healthy', '--telemetry', 'sample'])
     preview_driver.world(binary, directory, options)
     books = directory / 'card/Newt/Books'
@@ -41,26 +41,29 @@ def cold_resume_has_one_progress_scan(binary):
     for chapters in (2, 64):
         with tempfile.TemporaryDirectory(prefix='newt-wake-count-', dir=ROOT / '.build') as scratch:
             directory = Path(scratch)
-            counted_picture_seed(binary, directory, chapters)
+            counted_resume_seed(binary, directory, chapters)
             (directory / 'retained.bin').unlink(missing_ok=True)
             preview_driver.write_conf(directory, {'card.trace': '/newt-sd/Newt',
                                                    'card.trace.reads': '1', 'card.trace.paint': '1'})
             _, log = rust_preview.run(binary, directory, (), boot_kind='power-on')
             trace = (directory / 'card-trace.txt').read_text().splitlines()
-        if SHOWN not in log or diag_fields(log).get('reader_open') != '1':
-            return f'{chapters}-chapter fixture did not resume a picture and open the reader'
-        before_picture = trace[:trace.index('paint /newt-sd/Newt')]
-        reads = [line for line in before_picture if line.startswith('read ')]
+        if diag_fields(log).get('reader_open') != '1':
+            return f'{chapters}-chapter fixture did not reopen the reader'
+        before_page = trace[:trace.index('paint /newt-sd/Newt')]
+        reads = [line for line in before_page if line.startswith('read ')]
         progress = [line for line in reads if line.startswith('read /newt-sd/Newt/State/nb')]
         # Exact cold resume already has the linked record from the peer scan.
-        scans = sum(line.startswith('open /newt-sd/Newt/State/nb') for line in before_picture)
+        scans = sum(line.startswith('open /newt-sd/Newt/State/nb') for line in before_page)
         if scans != 1:
-            return f'{chapters}-chapter wake scanned progress {scans} times before its picture'
+            return f'{chapters}-chapter wake scanned progress {scans} times before its page'
         if len(progress) > 18 or len(reads) > 63:
-            return f'{chapters}-chapter wake read {len(progress)} progress chunks and {len(reads)} total before its picture'
-        observed.append(len(reads))
+            return f'{chapters}-chapter wake read {len(progress)} progress chunks and {len(reads)} total before its page'
+        # The direct Pages route verifies chapter data before painting.
+        # Its EPUB and receipt reads depend on the content, unlike Home lookups.
+        observed.append(sum(not line.startswith(('read /newt-sd/Newt/Books/',
+                                                  'read /newt-sd/Newt/Cache/Imported/')) for line in reads))
     if observed[1] > observed[0]:
-        return f'before-picture host reads grew with chapter count ({observed})'
+        return f'before-page non-source reads grew with chapter count ({observed})'
 
 
 def cold_resume_refuses_unknown_peer_schema(binary):

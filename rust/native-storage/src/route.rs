@@ -4,7 +4,7 @@ use crate::{
 };
 use newt_sdk_heap::Fixed;
 use core::{cell::Cell, fmt::Write};
-use newt_core::cache_names::namespace::hex;
+use newt_core::{book_index::{FileKind, FileName}, cache_names::namespace::hex};
 #[derive(Clone, Copy)]
 struct Budget {
     started: u32,
@@ -49,6 +49,13 @@ pub struct Route<'a> {
 impl Route<'_> {
     pub fn allowed(&self) -> bool {
         self.state.valid && !self.cancel.cancelled()
+    }
+    /// A reopen hint. Only the index reader validates the file under its read budget.
+    pub fn index_present(&self, native: &mut impl crate::Native, digest: &[u8; 32]) -> bool {
+        if !self.allowed() { return false; }
+        let index = FileName::new(digest, FileKind::Index);
+        let Some(path) = self.name("Index", index.as_str(), false) else { return false; };
+        matches!(native.stat(&path, true), Ok(crate::Stat { kind: crate::Kind::Regular, size, .. }) if size > 0)
     }
     /// Remove both names through the same bounded route codec. A failed
     /// canonical removal must not prevent the backup cleanup attempt. The
@@ -135,13 +142,13 @@ impl Route<'_> {
         directory.ends_with('/') && matches!(tail.as_bytes().get(key_end), Some(b'.' | b'-'))
     }
     pub(crate) fn name(&self, directory: &str, suffix: &str, receipt: bool) -> Option<Path> {
-        if !self.state.valid || directory.contains('\0') || suffix.contains('\0') {
-            return None;
-        }
+        if !self.state.valid { return None; }
         let mut path = Path::empty();
-        if directory=="Index" {
-            let name=newt_core::book_index::FileName::parse(suffix.as_bytes())?;
-            write!(path,"{}/Index/{}",&*self.state.root,name.as_str()).ok()?;
+        if directory == "Index" {
+            FileName::parse(suffix.as_bytes())?;
+            path.write_str(&self.state.root).ok()?;
+            path.write_str("/Index/").ok()?;
+            path.write_str(suffix).ok()?;
             return Some(path);
         }
         write!(

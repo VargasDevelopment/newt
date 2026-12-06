@@ -3,12 +3,11 @@
 #![forbid(unsafe_code)]
 use super::{Runtime, picture_native::PictureIo, picture_slot::Slot};
 use crate::{app_image::{Application, Events, Home, PressState}, app_runtime::display,
-    home_startup::CardPort, reader_action::{ActionStage, Trace}, reader_pages::ReaderPages,
-    reader_verification::Verification};
+    home_startup::CardPort, reader_action::{ActionStage, Trace}, reader_pages::ReaderPages};
 use newt_c3_board::{Error as BoardError, Refresh};
 use newt_core::{app::Screen, frame::{self, Frame}, resume_picture::{Binding, Footer,
     FooterView, Load, Record, Save, FILE_BYTES}, zip_container::Status};
-use newt_native_storage::{RouteState, chapter_cache::ChapterCacheStorage};
+use newt_native_storage::chapter_cache::ChapterCacheStorage;
 use newt_phased_reader::CachePresence;
 
 impl Runtime {
@@ -25,54 +24,29 @@ impl Runtime {
     }
 
     #[inline(never)]
-    pub(super) fn picture_candidate_image(&mut self, home: &mut Home<'_>,
-        ui: &mut Application<'_>, owned: bool, session_checkpoint: bool,
-    ) -> bool {
-        if ui.press == PressState::Deferred { ui.press = PressState::Accepted; }
-        if !owned || !home.bus.board.display_ready() || ui.press != PressState::Accepted
-            || session_checkpoint || ui.app.screen != Screen::EpubReading { return false; }
-        let Some(binding) = self.picture_binding_image() else { return false; };
+    pub(super) fn show_picture_image(&mut self, home: &mut Home<'_>,
+        ui: &mut Application<'_>, logical: &mut Frame, events: &Events<'_, '_>,
+    ) -> Result<bool, BoardError> {
+        if ui.press != PressState::Accepted || ui.app.screen != Screen::EpubReading
+            || !home.bus.board.display_ready() { return Ok(false); }
+        let Some(binding) = self.picture_binding_image() else { return Ok(false); };
+        let (control, trace) = (&*events.control, events.action);
         let mut record = Record::default();
         let matches = home.with_storage_io(|_, io| {
             let mut native = PictureIo::new(io);
             Slot::new(&mut native, newt_native_io::cover::rename_replaces_destination())
                 .header(&mut record) == Load::Shown && record.binding == binding
         }).unwrap_or(false);
-        if !matches || !self.picture_source_hints_match(home) { return false; }
-        ui.press = PressState::Deferred;
-        true
-    }
-
-    // Keep pathname and hint-record scratch out of the header/open stack frame.
-    #[inline(never)]
-    fn picture_source_hints_match(&self, home: &mut Home<'_>) -> bool {
-        let filename = &self.selection.identity().filename;
-        let Some(name) = newt_core::library_name::name_bytes(filename)
-            .and_then(|name| core::str::from_utf8(name).ok()) else { return false; };
-        let mut path = [0; b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES];
-        if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"),
-            Some(filename), Some(&mut path)) { return false; }
-        let Some(end) = path.iter().position(|&byte| byte == 0) else { return false; };
-        let Ok(path) = core::str::from_utf8(&path[..end]) else { return false; };
-        home.with_storage_io(|home, io| {
-            let mut native = home.card.port(io);
-            let current = super::hints::current(&mut native, path);
-            let mut key = [0; 64];
-            let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
-            let Some(key) = crate::reader_book::route_key(name, &mut hash, &mut key) else { return false; };
-            let route = RouteState::new(crate::reader_book::CACHE_ROOT, key);
-            let route = route.lend(&super::boot::NoCancel, super::millis);
-            super::hints::matching(&mut native, &route, self.selection.digest(), current)
-        }).unwrap_or(false)
-    }
-
-    #[inline(never)]
-    pub(super) fn show_picture_image(&mut self, home: &mut Home<'_>,
-        ui: &mut Application<'_>, logical: &mut Frame, control: &newt_input_policy::UiControl<'_>, trace: Trace<'_>,
-    ) -> Result<bool, BoardError> {
-        if ui.press != PressState::Accepted || ui.app.screen != Screen::EpubReading { return Ok(false); }
-        let Some(binding) = self.picture_binding_image() else { return Ok(false); };
+        if !matches { return Ok(false); }
+        // Pages cannot certify picture pixels. A cache miss needs the full
+        // digest before layout anyway. Large hashes keep the working card.
+        if !self.verify_picture_source_image(home, logical, events) || control.cancelled() {
+            trace_picture(home, trace, "unverified", false, 0);
+            return Ok(false);
+        }
         let started = display::refresh_start(&mut home.bus.board);
+        // The slot overwrites the frame Home uses for partial paints and capture.
+        ui.home_refresh.invalidate();
         let mut footer = Footer::default();
         let loaded = home.with_storage_io(|_, io| {
             let mut native = PictureIo::new(io);
@@ -83,18 +57,12 @@ impl Runtime {
             trace_picture(home, trace, loaded.name(), false, 0);
             return Ok(false);
         }
-        // The slot closes before the actual session's Pages presence loan;
-        // that owner's descriptor/lease survives for the ordinary open.
-        if !self.picture_publishes_before_verification(home, &binding) {
-            trace_picture(home, trace, "unverified", false, 0);
-            return Ok(false);
-        }
+        if control.cancelled() { return Ok(false); }
         newt_reader_ui::render_reader_chrome(&newt_reader_ui::ReaderFooter {
             spine: footer.spine, page: footer.page, pages: footer.pages,
             overall_known: footer.overall_known, overall_percent: footer.overall_percent,
             section_label: Some(&footer.label),
         }, &ui.info, binding.settings, true, Some(logical));
-        ui.home_refresh.invalidate();
         ui.home_cover.release();
         let orientation = binding.settings.orientation;
         let inverse = ui.displayed.valid && ui.displayed.overlay;
@@ -127,17 +95,14 @@ impl Runtime {
     }
 
     #[inline(never)]
-    fn picture_publishes_before_verification(&mut self, home: &mut Home<'_>, binding: &Binding) -> bool {
+    pub(super) fn saved_chapter_cached_image(&mut self, home: &mut Home<'_>) -> bool {
+        let Some(binding) = self.picture_binding_image() else { return false; };
         let Some(session) = self.session.as_mut() else { return false; };
         let session = &mut **session;
-        match session.verification.state() {
-            Verification::Verified => return true,
-            Verification::Pending => {},
-            Verification::Changed | Verification::Failed => return false,
-        }
         home.with_storage_io(|home, io| {
             let route = session.route.lend(&super::boot::NoCancel, super::millis);
             let mut native = home.card.port(io);
+            if !route.index_present(&mut native, &binding.book) { return false; }
             let Ok(storage) = ChapterCacheStorage::lend(&mut session.pages, &mut native, &route)
                 else { return false; };
             let mut pages = ReaderPages(storage);

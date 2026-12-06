@@ -91,7 +91,8 @@ impl<N: Native + PageEntries, L: BuildLoan> Operation<N, Indexed> for IndexPass<
                 let mode = match mode {
                     SourceVerification::Pending => Verification::Pending(&mut finish),
                     SourceVerification::Verified => Verification::Verified,
-                    _ => return Err(BookFailure::Open(Status::Stale)),
+                    SourceVerification::Failed => return Err(BookFailure::Open(Status::IoError)),
+                    SourceVerification::Changed => return Err(BookFailure::Open(Status::Stale)),
                 };
                 let result=index_build::open_releasing(raw, digest, storage, lender, &mut parser, pages, hook, mode);
                 reopen::complete(result, pages, raw, digest, Some(verification), yielded)

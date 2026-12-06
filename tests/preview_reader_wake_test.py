@@ -38,6 +38,8 @@ def play(binary, keys, no_hints=False, **conf):
                 path.unlink()
             keys, boot = keys[len(WAKE_IN_BOOK):], 'deep-sleep'
         frames, log = rust_preview.run(binary, directory, keys, boot)
+        if conf.get('freeze') == 'open.back':
+            assert (directory / 'exit.txt').read_text().strip() == 'freeze', 'wake did not freeze after Back'
         return frames[-1], log
 
 
@@ -49,10 +51,12 @@ def page(binary):
 def back_goes_home(binary):
     """Back during the wake's open: the first frame painted after it is Home,
     and Home shows the book's cover."""
-    home, log = play(binary, WAKE_IN_BOOK, **BACK_AT_OPEN)
+    # Interrupt the warm Pages route while full-book verification is pending.
+    during_open = {'telemetry': 'sample', 'open.back': '/Pages/', 'open.after_refresh': '0'}
+    home, log = play(binary, WAKE_IN_BOOK, **during_open)
     if eligible(log) is not True:
         return 'Home hides the cover after Back stops the wake open'
-    flashed, _ = play(binary, WAKE_IN_BOOK, **BACK_AT_OPEN, freeze='open.back')
+    flashed, _ = play(binary, WAKE_IN_BOOK, **during_open, freeze='open.back')
     if flashed != home:
         return 'the stopped open paints a frame before Home'
 
@@ -75,9 +79,13 @@ def back_while_hashing(binary):
 
 def read_failure(binary):
     """A failed read after the wake paints the read-failure frame."""
-    failed, _ = play(binary, WAKE_IN_BOOK, **{'open.eio': '/Books/'})
+    failed, log = play(binary, WAKE_IN_BOOK, **{'open.eio': '/Books/', 'open.after_refresh': '0'})
     if failed in (page(binary), play(binary, WAKE_IN_BOOK, **BACK_AT_OPEN)[0]):
         return 'a failed read after the wake paints no read-failure frame'
+    if 'reader_status=1 ' not in log.split(' DIAG ')[-1]:
+        return 'a picture verification read error was not reported as an I/O failure'
+    if 'STATUS screen=4 gen=1 ' not in log:
+        return 'a terminal picture verification error refreshed a working card'
 
 
 def timeout(binary):
@@ -127,7 +135,7 @@ def deferred_home_records_on_fallback(binary):
         projection_seed(binary, seed)
         expected = {}
         for records in ('valid', 'missing', 'corrupt'):
-            for route in ('home', 'failed-open', 'back-home', 'sleep', 'interrupted-by-power'):
+            for route in ('home', 'failed-open', 'back-home', 'sleep', 'back-then-power', 'power-during-open'):
                 directory = root / f'{records}-{route}'
                 shutil.copytree(seed, directory)
                 meta = directory / 'card/Newt/Cache/Meta'
@@ -148,7 +156,7 @@ def deferred_home_records_on_fallback(binary):
                     expected[records, route] = frames[-1]
                     continue
                 if route == 'failed-open':
-                    preview_driver.write_conf(directory, {'open.eio': '/Books/'})
+                    preview_driver.write_conf(directory, {'open.eio': '/Books/', 'open.after_refresh': '0'})
                     frames, log = rust_preview.run(binary, directory, (BACK,), boot_kind='deep-sleep')
                     diag = diag_fields(log)
                     if diag.get('restored') != '1' or diag.get('reader_open') != '0':
@@ -158,12 +166,22 @@ def deferred_home_records_on_fallback(binary):
                     preview_driver.write_conf(directory, BACK_AT_OPEN)
                     frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
                     reference = expected[records, 'home']
+                elif route == 'back-then-power':
+                    preview_driver.write_conf(directory, {'card.back': '/Books/', 'card.button': f'{BACK},{POWER}'})
+                    frames, log = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
+                    if 'Newt sleep request: resume=0, record=valid' not in log:
+                        return 'Back followed by Power during open did not sleep at Home'
+                    reference = expected[records, 'sleep']
                 else:
                     preview_driver.write_conf(directory, {'open.back': '/Books/', 'open.button': str(POWER)})
-                    frames, _ = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
-                    reference = expected[records, 'sleep']
+                    frames, log = rust_preview.run(binary, directory, (), boot_kind='deep-sleep')
                     if (directory / 'exit.txt').read_text().strip() != 'sleep':
                         return 'Power did not reach sleep during the restored open'
+                    if 'Newt sleep request: resume=4, record=valid' not in log:
+                        return 'Power during a restored open did not keep the reading wake destination'
+                    if frames[-1] == expected[records, 'sleep']:
+                        return 'Power during a restored open painted the Home backdrop'
+                    continue
                 if frames[-1] != reference:
                     return f'{route} lost the saved Home projection with {records} metadata'
         if expected['valid', 'home'] == expected['missing', 'home']:
@@ -559,12 +577,62 @@ def home_cache_refuses_stale_or_corrupt_records(binary):
             return 'read-on-book-sleep: stale page-1 home.nhp did not miss to Meta/'
 
 
+def rapid_open_sleep_cold_restore(binary):
+    """A pending open or a freshly painted page can sleep before idle runs."""
+    with tempfile.TemporaryDirectory(prefix='newt-rapid-sleep-') as scratch:
+        root = Path(scratch)
+        first = root / 'first'
+        preview_driver.world(binary, first, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(first, {'telemetry': 'sample', 'card.back': '/Books/',
+                                          'card.after_refresh': '3', 'card.button': str(POWER)})
+        _, log = rust_preview.run(binary, first, (CONFIRM, CONFIRM), 'power-on')
+        if 'Newt sleep request: resume=4, record=valid' not in log:
+            return 'Power during the first Library open did not sleep in the book'
+        (first / 'retained.bin').unlink()
+        preview_driver.fresh(first)
+        preview_driver.write_conf(first, {'card.back': ''})
+        _, log = rust_preview.run(binary, first, (), 'power-on')
+        if diag_fields(log).get('restored') != '1' or diag_fields(log).get('reader_open') != '1':
+            return 'rapid first open did not cold-restore the book'
+
+        seed = root / 'seed'
+        preview_driver.world(binary, seed, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(seed, {'telemetry': 'sample'})
+        rust_preview.run(binary, seed, (CONFIRM, CONFIRM, RIGHT, BACK))
+        _, log = rust_preview.run(binary, seed, (BACK,), 'power-on')
+        want = diag_fields(log)['actual_character']
+        assert int(want) > 0
+
+        # Home is refresh 1. The cold reopen reads Pages before its second
+        # refresh; inject Power there or as the reader frame lands.
+        for injection in ({'card.back': '/Pages/', 'card.after_refresh': '1'}, {'refresh.press': '2'}):
+            world = root / next(iter(injection))
+            shutil.copytree(seed, world)
+            preview_driver.fresh(world)
+            preview_driver.write_conf(world, {'telemetry': 'sample', 'card.button': str(POWER), **injection})
+            _, log = rust_preview.run(binary, world, (BACK,), 'power-on')
+            if 'Newt sleep request: resume=4, record=valid' not in log:
+                return 'rapid Power did not sleep at the reading destination'
+            (world / 'retained.bin').unlink()
+            preview_driver.fresh(world)
+            preview_driver.write_conf(world, {'card.back': '', 'refresh.press': ''})
+            _, log = rust_preview.run(binary, world, (), 'power-on')
+            got = diag_fields(log)
+            if (got.get('restored'), got.get('reader_open'), got.get('actual_character')) != ('1', '1', want):
+                return f'rapid sleep did not cold-restore the saved page ({got})'
+
+
 RELEASE = ('reader_image_session.rs',
            '        if self.close_runtime(home).is_err() { crate::app_power::stop(); }\n'
            '        self.memory = ReaderBacking::Interrupted;',
            '        self.memory = ReaderBacking::Interrupted;')
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
+    (rapid_open_sleep_cold_restore, [
+        ('reader_image_work.rs', 'control.with_book_open(millis(),', 'control.with_open(millis(),'),
+        ('reader_image_open.rs', 'control.with_book_open(at,', 'control.with_open(at,'),
+        ('reader_image_boot.rs', '        if durable && !report.restored {',
+         '        if false && durable && !report.restored {')]),
     (back_goes_home, [
         # The stopped open keeps its session, so Home keeps the cover hidden.
         RELEASE,
@@ -582,7 +650,12 @@ CASES = [
          '            && self.session.as_ref().is_some_and(|session| session.verification.state()\n'
          '                == crate::reader_verification::Verification::Changed) {')]),
     (back_while_hashing, [RELEASE]),
-    (read_failure, []),
+    (read_failure, [
+        ('reader_image_index.rs',
+         'SourceVerification::Failed => return Err(BookFailure::Open(Status::IoError)),',
+         'SourceVerification::Failed => return Err(BookFailure::Open(Status::Stale)),'),
+        ('reader_image_picture_work.rs', 'if !events.control.cancelled() && !failed {',
+         'if !events.control.cancelled() {')]),
     (timeout, [
         # A timeout counts as a press.
         ('reader_image_session.rs',

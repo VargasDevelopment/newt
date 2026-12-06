@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The held press borrows the same clock/panel between source operations.
-use crate::{app_image::{Application, Home, PressState}, app_runtime::display,
+use crate::{app_image::{Application, Events, Home, PressState}, app_runtime::display,
     home_startup::{ReaderScope, FirmwareCard}, reader_action::Trace, sdk::Sdk552,
     serial_console::SerialConsole};
 use newt_core::frame::Frame;
@@ -12,7 +12,7 @@ pub(super) fn answer_slow(scope: &mut ReaderScope<'_, '_, '_, '_, SerialConsole,
     control: &newt_input_policy::UiControl<'_>, trace: Trace<'_>,
     idle: &mut super::cover_idle::CoverIdleState, wake: &mut newt_wake_evidence::Evidence,
 ) {
-    if ui.press != PressState::Deferred { return; }
+    if ui.press != PressState::Deferred || control.cancelled() { return; }
     ui.press = PressState::Accepted;
     let work = if super::hints::receipt_present_on(scope.io, key) { SlowWork::Opening } else { SlowWork::FirstOpen };
     let started = scope.bus.panel.millis();
@@ -42,23 +42,27 @@ pub(super) fn answer_slow(scope: &mut ReaderScope<'_, '_, '_, '_, SerialConsole,
 }
 
 impl super::Runtime {
-    pub(super) fn answer_picture_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, control: &newt_input_policy::UiControl<'_>, trace: Trace<'_>,
+    #[inline(never)]
+    pub(super) fn answer_prepared_open_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &Events<'_, '_>,
     ) {
         if ui.press != PressState::Deferred { return; }
         ui.press = PressState::Accepted;
-        let shown = match self.show_picture_image(home, ui, logical, control, trace) {
-            Ok(shown) => shown, Err(_) => crate::app_power::stop(),
-        };
-        let painted = shown || {
-            let name = self.selection.identity().filename;
-            let present = core::ffi::CStr::from_bytes_until_nul(&name).ok()
-                .is_some_and(|name| self.receipt_present_image(home, name));
-            self.acknowledge_work_image(home, ui, logical,
-                if self.selection.active() && !present { SlowWork::FirstOpen } else { SlowWork::Opening }, control, trace)
-        };
-        if painted {
-            control.restart(home.bus.board.millis());
+        // The actual open can authenticate and compose cached chapter text
+        // without waiting for the whole digest needed by a saved picture.
+        if events.control.cancelled() || self.saved_chapter_cached_image(home) { return; }
+        match self.show_picture_image(home, ui, logical, events) {
+            Ok(true) => {
+                events.control.restart(home.bus.board.millis());
+                return;
+            }
+            Ok(false) => {}
+            Err(_) => crate::app_power::stop(),
+        }
+        let failed = self.session.as_ref().is_some_and(|session|
+            session.verification.state() == crate::reader_verification::Verification::Failed);
+        if !events.control.cancelled() && !failed {
+            self.acknowledge_and_restart_image(home, ui, logical, SlowWork::Opening, events.control, events.action);
         }
     }
 }

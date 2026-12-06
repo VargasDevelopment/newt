@@ -93,8 +93,20 @@ impl Runtime {
         }
     }
 
+    pub(super) fn verify_picture_source_image(&mut self, home: &mut Home<'_>, logical: &Frame,
+        events: &Events<'_, '_>,
+    ) -> bool {
+        if !self.session.as_ref().is_some_and(|s| s.verification.can_finish_quickly()) {
+            return false;
+        }
+        // The foreground open owns cancellation. Power stays queued while
+        // Back and the open deadline can still stop the digest.
+        self.verify_source_pass(home, logical, events, false, false, true);
+        self.session.as_ref().is_some_and(|s| s.verification.state() == Verification::Verified)
+    }
+
     fn verify_source_pass(&mut self, home: &mut Home<'_>, logical: &Frame,
-        events: &Events<'_, '_>, idle: bool, queue_turns: bool, sleeping: bool,
+        events: &Events<'_, '_>, idle: bool, queue_turns: bool, ignore_queue: bool,
     ) {
         let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut()) else { return; };
         if session.verification.state() != Verification::Pending { return; }
@@ -105,15 +117,15 @@ impl Runtime {
         let result = home.with_reader_io(|scope| {
             let allowed = || {
                 if duty.cancelled() { return false; }
-                if !sleeping && queue_turns {
+                if !ignore_queue && queue_turns {
                     let back = events.control.back_button() as u8;
                     let stop = events.queue.peek_button().is_some_and(|button|
                         button == back
                         || button == newt_input_policy::Button::Power as u8 || button == 0x80);
                     if stop { return false; }
-                } else if !sleeping && events.queue.pending() { return false; }
+                } else if !ignore_queue && events.queue.pending() { return false; }
                 #[cfg(feature = "dev-usb")]
-                if !sleeping && !queue_turns && scope.bus.log.available() > 0 { return false; }
+                if !ignore_queue && !queue_turns && scope.bus.log.available() > 0 { return false; }
                 true
             };
             let cancel = Cancel(&allowed);
