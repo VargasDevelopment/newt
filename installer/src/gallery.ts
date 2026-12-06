@@ -12,7 +12,7 @@ const NEWT_NAME = 'Newt 0.1.0-alpha.11';
 // What Chrome on Linux says when the port would not open, for any reason.
 const OPEN_FAILED = "NetworkError: Failed to execute 'open' on 'SerialPort': Failed to open serial port.";
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, cancelSetup: noop, join: noop, skipWifi: noop };
 
 // A reader's choices from readnewt.com/choose, as its link carries them.
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
@@ -41,10 +41,12 @@ function setupViews(done: Screen): [name: string, view: View][] {
     ['setup-networks-wrong-password', { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'], results: reading, failed: 'Pond 5G' }],
     ['setup-joining', { kind: 'joining', name: 'HomeNet', results: reading }],
     ['setup-ended-not-now', { kind: 'ended', why: 'not-now', results: {} }],
+    ['setup-ended-cancelled', { kind: 'ended', why: 'cancelled', results: {} }],
     ['setup-ended-no-answer', { kind: 'ended', why: 'no-answer', results: {} }],
     ['setup-ended-lost', { kind: 'ended', why: 'lost', results: { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'not-confirmed', 'time-zone': 'not-confirmed', 'time-format': 'not-confirmed', wifi: 'not-saved' } }],
     ['setup-ended-wifi-not-now', { kind: 'ended', why: 'wifi-not-now', results: { ...reading, wifi: 'skipped' } }],
     ['setup-ended-wifi-skipped', { kind: 'ended', why: 'wifi-skipped', results: { ...reading, wifi: 'skipped' } }],
+    ['setup-ended-wifi-cancelled', { kind: 'ended', why: 'wifi-cancelled', results: { ...reading, wifi: 'skipped' } }],
     ['setup-ended-wifi-unavailable', { kind: 'ended', why: 'wifi-unavailable', results: { ...reading, wifi: 'not-saved' } }],
     ['setup-ended-incomplete', { kind: 'ended', why: 'incomplete', results: { ...reading, 'sleep-screen': 'not-saved', wifi: 'saved' } }],
   ];
@@ -103,10 +105,13 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
     ['error-not-selected', error({ code: 'not-selected', survey: replacing })],
     ['error-unconfirmed', error({ code: 'unconfirmed', survey: fresh })],
     ['concierge-start', { screen: { kind: 'start' }, concierge }],
+    ['concierge-already', { screen: { kind: 'already', survey: fresh }, concierge }],
+    ['concierge-already-cancelled', { screen: { kind: 'already', survey: fresh }, concierge, setupCancelled: true }],
     ['concierge-done-not-restarted', { screen: { kind: 'done', survey: fresh, restarted: false }, concierge }],
     ...setupViews({ kind: 'done', survey: fresh, restarted: true }),
     // Send to my Newt: the same setup, on a Newt that already runs.
     ['send-start', { screen: { kind: 'start' }, concierge, sending: true }],
+    ['send-start-cancelled', { screen: { kind: 'start' }, concierge, sending: true, setupCancelled: true }],
     ['send-ended-not-now', { screen: { kind: 'start' }, setup: { kind: 'ended', why: 'not-now', results: {} }, concierge, sending: true }],
     ['send-ended-no-answer', { screen: { kind: 'start' }, setup: { kind: 'ended', why: 'no-answer', results: {} }, concierge, sending: true }],
     ['send-ready', { screen: { kind: 'start' }, setup: { kind: 'ready', books: true, place: true }, concierge, sending: true }],

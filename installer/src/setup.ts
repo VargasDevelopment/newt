@@ -99,22 +99,28 @@ export type SetupEvent = { readonly kind: 'allowed' } | { readonly kind: 'result
 // How the message ended. `done` carries what the Ready page says.
 export type SetupEnd =
   | { readonly kind: 'not-now' }
+  | { readonly kind: 'cancelled' } // reader cancelled while waiting for Allow
   | { readonly kind: 'no-answer' } // no consent reply before the deadline
   | { readonly kind: 'lost' } // connection, write or save reply failed
   | { readonly kind: 'done'; readonly books: boolean; readonly place: boolean };
 
-export type WifiAsk = { readonly kind: 'networks'; readonly names: readonly string[] } | { readonly kind: 'not-now' } | { readonly kind: 'no-answer' } | { readonly kind: 'lost' };
+export type WifiAsk =
+  | { readonly kind: 'networks'; readonly names: readonly string[] }
+  | { readonly kind: 'not-now' }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'no-answer' }
+  | { readonly kind: 'lost' };
 export type WifiJoin = { readonly kind: Saved } | { readonly kind: 'wrong-password' } | { readonly kind: 'lost' };
 
 interface WifiLink {
   // After the restart into update mode: a second Allow, then the networks Newt sees.
-  ask(): Promise<WifiAsk>;
+  ask(signal?: AbortSignal): Promise<WifiAsk>;
   // The password goes to the X3 over the cable and nowhere else.
   join(name: string, password: string): Promise<WifiJoin>;
 }
 
 export interface SetupLink {
-  send(message: SetupMessage, on: (event: SetupEvent) => void): Promise<SetupEnd>;
+  send(message: SetupMessage, on: (event: SetupEvent) => void, signal?: AbortSignal): Promise<SetupEnd>;
   readonly wifi?: WifiLink;
   close(): Promise<void>;
 }
@@ -122,10 +128,10 @@ export interface SetupLink {
 export type Results = Readonly<Partial<Record<Sent | 'wifi', Saved | 'skipped'>>>;
 
 // Why setup ended quietly. `incomplete`: Newt answered, but not everything saved.
-export type Ending = 'not-now' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'wifi-unavailable' | 'incomplete';
+export type Ending = 'not-now' | 'cancelled' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'wifi-cancelled' | 'wifi-unavailable' | 'incomplete';
 
 export type SetupScreen =
-  | { readonly kind: 'allow'; readonly wifi: boolean } // waiting for a press on the X3
+  | { readonly kind: 'allow'; readonly wifi: boolean; readonly cancelling?: true } // waiting for a press on the X3
   | { readonly kind: 'saving'; readonly results: Results }
   | { readonly kind: 'networks'; readonly names: readonly string[]; readonly results: Results; readonly failed?: string }
   | { readonly kind: 'joining'; readonly name: string; readonly results: Results }
@@ -140,6 +146,8 @@ export class Setup {
   #results: Partial<Record<Sent | 'wifi', Saved | 'skipped'>> = {};
   #summary = { books: false, place: false };
   #busy = false;
+  #started = false;
+  #allowAbort: AbortController | null = new AbortController();
   readonly #listeners = new Set<(screen: SetupScreen) => void>();
 
   // `open` reaches the new Newt over USB; a throw means it couldn't.
@@ -168,6 +176,7 @@ export class Setup {
     // The next action may reopen this port or leave the page.
     const link = this.#link;
     this.#link = null;
+    this.#allowAbort = null;
     await link?.close().catch(() => {});
     this.#show(screen);
   }
@@ -179,25 +188,50 @@ export class Setup {
     return this.#complete({ kind: 'ended', why, results: { ...this.#results } });
   }
 
+  // Stop waiting for Allow before saving starts. Ignored once saving begins.
+  cancel(): void {
+    if (this.#screen.kind !== 'allow' || !this.#allowAbort || this.#allowAbort.signal.aborted) return;
+    this.#allowAbort.abort();
+    this.#show({ ...this.#screen, cancelling: true });
+  }
+
   // The choices: Allow on the X3, then each one saved and read back.
   async start(): Promise<void> {
+    if (this.#started) return;
+    this.#started = true;
+    const abort = this.#allowAbort;
+    if (!abort || abort.signal.aborted) return this.#end('cancelled');
     const ids = sent(this.choices);
     try {
       this.#link = await this.open();
     } catch {
-      return this.#end('lost');
+      return this.#end(abort.signal.aborted ? 'cancelled' : 'lost');
     }
+    if (abort.signal.aborted) return this.#end('cancelled');
     if (this.choices.wifi && ids.length === 0 && !this.#link.wifi) return this.#wifiUnavailable();
+    let saving = false;
     // A link that throws (the port went away mid-call) is a lost X3, never a stuck page.
     const end = await this.#link
-      .send(setupMessage(this.choices), (event) => {
-        if (event.kind === 'result') this.#results[event.setting] = event.result;
-        this.#show({ kind: 'saving', results: { ...this.#results } });
-      })
-      .catch((): SetupEnd => ({ kind: 'lost' }));
+      .send(
+        setupMessage(this.choices),
+        (event) => {
+          if (abort.signal.aborted) return;
+          saving = true;
+          this.#allowAbort = null;
+          if (event.kind === 'result') this.#results[event.setting] = event.result;
+          this.#show({ kind: 'saving', results: { ...this.#results } });
+        },
+        abort.signal,
+      )
+      .catch((): SetupEnd => ({ kind: abort.signal.aborted && !saving ? 'cancelled' : 'lost' }));
+    this.#allowAbort = null;
     if (end.kind !== 'done') {
       // After an Allow, anything without a word from Newt may still have saved.
-      if (this.#screen.kind === 'saving') for (const id of ids) this.#results[id] ??= 'not-confirmed';
+      if (saving) {
+        for (const id of ids) this.#results[id] ??= 'not-confirmed';
+        return this.#end(end.kind === 'cancelled' ? 'lost' : end.kind);
+      }
+      if (abort.signal.aborted && end.kind !== 'not-now') return this.#end('cancelled');
       return this.#end(end.kind);
     }
     this.#summary = { books: end.books, place: end.place };
@@ -214,9 +248,23 @@ export class Setup {
   async #askWifi(): Promise<void> {
     const wifi = this.#link?.wifi;
     if (!wifi) return this.#wifiUnavailable();
+    const abort = new AbortController();
+    this.#allowAbort = abort;
     this.#show({ kind: 'allow', wifi: true });
-    const asked = await wifi.ask().catch((): WifiAsk => ({ kind: 'lost' }));
-    if (asked.kind === 'networks') return this.#show({ kind: 'networks', names: asked.names, results: { ...this.#results } });
+    if (abort.signal.aborted) {
+      this.#results.wifi = 'skipped';
+      return this.#end('wifi-cancelled');
+    }
+    const asked = await wifi
+      .ask(abort.signal)
+      .catch((): WifiAsk => ({ kind: abort.signal.aborted ? 'cancelled' : 'lost' }));
+    this.#allowAbort = null;
+    if (abort.signal.aborted || asked.kind === 'cancelled') {
+      this.#results.wifi = 'skipped';
+      return this.#end('wifi-cancelled');
+    }
+    if (asked.kind === 'networks')
+      return this.#show({ kind: 'networks', names: asked.names, results: { ...this.#results } });
     // No password was sent, so Wi-Fi can't have changed.
     this.#results.wifi = asked.kind === 'not-now' ? 'skipped' : 'not-saved';
     await this.#end(asked.kind === 'not-now' ? 'wifi-not-now' : asked.kind);
@@ -279,8 +327,9 @@ export function mockLink(plan: MockPlan = {}): SetupLink & { readonly wifi: Wifi
   const received: SetupMessage[] = [];
   return {
     received,
-    async send(message, on) {
+    async send(message, on, signal) {
       received.push(message);
+      if (signal?.aborted) return { kind: 'cancelled' };
       if (plan.answer && plan.answer !== 'allow') return { kind: plan.answer };
       on({ kind: 'allowed' });
       let count = 0;
@@ -291,7 +340,8 @@ export function mockLink(plan: MockPlan = {}): SetupLink & { readonly wifi: Wifi
       return { kind: 'done', books: plan.books ?? false, place: plan.place ?? false };
     },
     wifi: {
-      async ask() {
+      async ask(signal) {
+        if (signal?.aborted) return { kind: 'cancelled' };
         return plan.wifi === 'not-now' ? { kind: 'not-now' } : { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'] };
       },
       async join(_name, password) {

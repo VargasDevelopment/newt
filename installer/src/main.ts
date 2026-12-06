@@ -57,15 +57,21 @@ const root = document.getElementById('app');
 if (!root) throw new Error('The page has no #app element');
 
 let setup: Setup | undefined;
+let setupCancelled = false;
 let setupPicker: { cancelled: boolean } | undefined;
 
 // After an install, `port` is the one it opened. Sending, it is the one the reader picked.
 function startSetup(port: SerialPort | undefined): void {
   if (!concierge || setup || !port) return;
+  setupCancelled = false;
   const started = new Setup(() => usbLink(port), concierge.choices);
   setup = started;
   started.subscribe((step) => {
     if (debugEnabled) console.log('newt: setup', JSON.stringify(step));
+    if (step.kind === 'ended' && step.why === 'cancelled' && setup === started && (session.screen.kind === 'already' || sending)) {
+      setup = undefined;
+      setupCancelled = true;
+    }
     if (step.kind === 'ready') location.assign(readyHref(concierge.choices, step.books, step.place));
     show();
   });
@@ -83,6 +89,7 @@ async function sendSetup(): Promise<void> {
   try {
     const port = await requestPort();
     if (!port || picker.cancelled || setup !== previous) return;
+    if (session.screen.kind === 'already') installedPort = port;
     setup = undefined;
     startSetup(port);
   } finally {
@@ -110,6 +117,7 @@ const actions = {
   },
   showSend: () => {
     if (!concierge || session.screen.kind !== 'start') return;
+    setupCancelled = false;
     sending = true;
     show();
   },
@@ -117,21 +125,24 @@ const actions = {
     if (setup && setup.screen.kind !== 'ended') return;
     if (setupPicker) setupPicker.cancelled = true;
     setup = undefined;
+    setupCancelled = false;
     sending = false;
     session.restart();
     show();
   },
   sendSetup: () => void sendSetup(),
+  cancelSetup: () => setup?.cancel(),
   join: (name: string, password: string) => void setup?.join(name, password),
   skipWifi: () => void setup?.skipWifi(),
 };
 
 let optOutHref: string | undefined;
 const linux = desktopLinux(navigator.userAgent);
-const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge, sending, linux }, actions, offer, optOutHref);
+const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge, sending, setupCancelled, linux }, actions, offer, optOutHref);
 if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
 // The browser's error stays on this computer: the console and the screen's Details, never the counts.
 session.subscribe((screen) => {
+  setupCancelled = false;
   if (screen.kind === 'error' && screen.problem.code === 'no-connection' && screen.problem.detail) console.debug(`newt: no connection: ${screen.problem.detail}`);
 });
 session.subscribe(show);
