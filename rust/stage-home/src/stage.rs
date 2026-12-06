@@ -189,16 +189,17 @@ fn dock(c: &mut StageCanvas<'_>, focused: HomeSection, focus: HomeFocusStyle) {
     }
 }
 fn rail(c: &mut StageCanvas<'_>, read: bool) {
+    let top = newt_core::frame::HEIGHT as i32 - 43;
     for (i, cx) in [95, 201, 331, 437].into_iter().enumerate() {
         if i == 0 && !read {
             continue;
         }
-        c.rrect(cx - 47, 749, 94, 42, 7, 3);
-        c.frame(cx - 47, 749, 94, 42, 7, 2, 0);
+        c.rrect(cx - 47, top, 94, 42, 7, 3);
+        c.frame(cx - 47, top, 94, 42, 7, 2, 0);
         if i == 2 {
-            c.triangle(cx + 8, 760, cx + 8, 780, cx - 9, 770, 0);
+            c.triangle(cx + 8, top + 11, cx + 8, top + 31, cx - 9, top + 21, 0);
         } else if i == 3 {
-            c.triangle(cx - 8, 760, cx - 8, 780, cx + 9, 770, 0);
+            c.triangle(cx - 8, top + 11, cx - 8, top + 31, cx + 9, top + 21, 0);
         } else {
             let label: &[u8] = if i == 0 { b"Read" } else { b"Select" };
             let face = if ceil(label, R28) <= 86 {
@@ -208,7 +209,7 @@ fn rail(c: &mut StageCanvas<'_>, read: bool) {
             } else {
                 R21
             };
-            white_text(c, cx, 779, label, face, 90, Middle, 0);
+            white_text(c, cx, top + 30, label, face, 90, Middle, 0);
         }
     }
 }

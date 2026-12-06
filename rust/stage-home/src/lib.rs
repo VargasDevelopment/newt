@@ -11,7 +11,11 @@ pub use newt_core::app::AppState;
 pub use newt_core::frame::{FRAME_BYTES, Frame};
 pub use stage::*;
 pub use words::*;
-pub type StageBackdrop = [u8; 2 * FRAME_BYTES];
+// The approved raster has its own dimensions, independent of the panel.
+pub(crate) const BACKDROP_WIDTH: usize = 528;
+pub(crate) const BACKDROP_HEIGHT: usize = 792;
+pub(crate) const BACKDROP_PLANE_BYTES: usize = BACKDROP_WIDTH * BACKDROP_HEIGHT / 8;
+pub type StageBackdrop = [u8; 2 * BACKDROP_PLANE_BYTES];
 pub const APPROVED_BACKDROP: &StageBackdrop =
     include_bytes!("../assets/frosted-home/stage-backdrop.bin");
 pub use newt_ui_canvas::HomePlane;

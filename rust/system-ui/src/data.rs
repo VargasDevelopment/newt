@@ -1,5 +1,8 @@
 // Literal pinned Home backdrop/labels. Brand art is outside MIT (README "Name and logo"); code MIT; Inter OFL-1.1.
 use newt_ui_canvas::atlas::Stamp;
+pub(crate) const BASE_WIDTH: usize = 528;
+pub(crate) const BASE_HEIGHT: usize = 792;
+const _: () = assert!(BASE_MAP.len() == BASE_WIDTH / 8 * (BASE_HEIGHT / 8));
 pub struct Label {
     pub text: &'static [u8],
     pub face: u8,
