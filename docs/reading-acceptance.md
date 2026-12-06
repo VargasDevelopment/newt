@@ -235,7 +235,7 @@ using nearest-rank p50/p95/max; it makes no confidence claim. Each of those thre
 statistics must stay within the reviewed baseline plus an explicitly reviewed
 noise allowance. No automatic allowance or baseline growth is applied.
 
-The checked-in `docs/reading-latency-policy.json` deliberately has no approved
+When `docs/reading-latency-policy.json` is initially unpinned, it has no approved
 baseline or sampling/noise review. Installable and journey states remain usable
 for an already authorized physical trial. To prepare a reviewable baseline,
 the owner can request `--latency-bundle .build/private/candidate-baseline.json`

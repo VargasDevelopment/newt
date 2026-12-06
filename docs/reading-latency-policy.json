@@ -1,9 +1,77 @@
 {
   "schema": 1,
   "contract_sha256": "b01979e14500bf5e9db64418800434746e3da14b924b7c8ba3a34937776f57b1",
-  "approved_baseline_sha256": null,
-  "review": null,
-  "groups": [],
-  "goals_ms": [500, 750, 1000],
-  "comparison_statistics": ["p50", "p95", "max"]
+  "approved_baseline_sha256": "52fd0b3df686be09d8a98823d6fb172ff072ff1a653bc4d755ca07951c3de213",
+  "review": {
+    "reviewer": "Codex independent baseline reviewer",
+    "reason": "Two disjoint official v0.11.0 USB runs matched the verified native image, readback, procedure and staged anchors. Each bound is the largest absolute replicate difference across p50, p95 and max, rounded up to 0.001 ms."
+  },
+  "groups": [
+    {
+      "action_class": "ordinary_navigation/next",
+      "refresh_class": "mono_fast_api_mode",
+      "endpoint_name": "protocol_request_to_terminal_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.369
+    },
+    {
+      "action_class": "ordinary_navigation/next",
+      "refresh_class": "mono_fast_api_mode",
+      "endpoint_name": "wrapper_completion_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.351
+    },
+    {
+      "action_class": "ordinary_navigation/next",
+      "refresh_class": "mono_full_api_mode",
+      "endpoint_name": "protocol_request_to_terminal_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.303
+    },
+    {
+      "action_class": "ordinary_navigation/next",
+      "refresh_class": "mono_full_api_mode",
+      "endpoint_name": "wrapper_completion_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.306
+    },
+    {
+      "action_class": "ordinary_navigation/previous",
+      "refresh_class": "mono_fast_api_mode",
+      "endpoint_name": "protocol_request_to_terminal_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.186
+    },
+    {
+      "action_class": "ordinary_navigation/previous",
+      "refresh_class": "mono_fast_api_mode",
+      "endpoint_name": "wrapper_completion_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.203
+    },
+    {
+      "action_class": "ordinary_navigation/previous",
+      "refresh_class": "mono_full_api_mode",
+      "endpoint_name": "protocol_request_to_terminal_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.743
+    },
+    {
+      "action_class": "ordinary_navigation/previous",
+      "refresh_class": "mono_full_api_mode",
+      "endpoint_name": "wrapper_completion_ms",
+      "min_samples": 20,
+      "noise_bound_ms": 0.728
+    }
+  ],
+  "goals_ms": [
+    500,
+    750,
+    1000
+  ],
+  "comparison_statistics": [
+    "p50",
+    "p95",
+    "max"
+  ]
 }
