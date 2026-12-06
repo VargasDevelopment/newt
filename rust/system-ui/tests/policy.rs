@@ -1,5 +1,15 @@
 use newt_system_ui::*;
 #[test]
+fn x3_system_page_geometry_matches_reviewed_frames() {
+    assert_eq!((WIDTH, HEIGHT), (528, 792));
+    assert_eq!(SYSTEM_CARD, Card { x: 28, y: 64, width: 472, height: 654 });
+    assert_eq!(SYSTEM_CONTENT_LEFT, 50);
+    assert_eq!(SYSTEM_CONTENT_WIDTH, 428);
+    assert_eq!(SYSTEM_TITLE_TOP, 84);
+    assert_eq!(SYSTEM_BODY_TOP, 146);
+}
+
+#[test]
 fn status_policy_and_shell_draws() {
     let mut out = [0; 48];
     assert_eq!(
