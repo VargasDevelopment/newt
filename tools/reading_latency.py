@@ -36,6 +36,13 @@ def decode_bundle(data):
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Nonfinite latency baseline')))
 
 
+def encode_bundle(bundle):
+    """The exported compact bundle must fit the unchanged baseline input bound."""
+    data = (json.dumps(bundle, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    require(len(data) <= 1024 * 1024, 'Invalid bounded latency baseline')
+    return data
+
+
 def text(value):
     require(type(value) is str and 0 < len(value.strip()) <= 256, 'Missing explicit latency policy/condition declaration')
     return value

@@ -22,11 +22,11 @@ spec.loader.exec_module(fixtures)
 CONTRACT = (ROOT / 'docs/reading-latency-contract.json').read_bytes()
 
 
-def bundle(sampled=True, factor=1, *, install=fixtures.INSTALL, source_revision='b' * 40, image_bytes=1234567):
-    client = fixtures.SamplingClient() if sampled else fixtures.FakeClient()
+def bundle(sampled=True, factor=1, *, install=fixtures.INSTALL, source_revision='b' * 40, image_bytes=1234567, cycles=20):
+    client = fixtures.SamplingClient(cycles=cycles) if sampled else fixtures.FakeClient()
     receipt = journey.run_journey(client, install, fixtures.PLAN, fixtures.PROCEDURE,
                                   clock=lambda: 1100, monotonic=lambda: 100,
-                                  sampling_cycles=20 if sampled else 0)
+                                  sampling_cycles=cycles if sampled else 0)
     # Assign authored monotonic points to each already validated wire event.
     records = receipt['protocol']['records']
     for index, record in enumerate(records):
