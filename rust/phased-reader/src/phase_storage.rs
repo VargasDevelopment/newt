@@ -221,6 +221,7 @@ fn seal(home: &Home) -> u32 {
         mix(rule.elem_hash);
         mix(rule.class_hash);
         mix(u32::from(rule.table_scope));
+        mix(rule.first_letter as u32);
         let d = rule.decl;
         mix(u32::from(d.size_pct));
         mix(u32::from(d.size_root_relative));
@@ -1016,6 +1017,7 @@ mod join_state_tests {
         home.with_slot(|slot| {
             slot.rules[0] = CssRule {
                 table_scope: 0,
+                first_letter: Default::default(),
                 elem_hash: 1,
                 class_hash: 2,
                 decl: newt_core::css::CssDecl {

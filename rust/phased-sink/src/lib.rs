@@ -212,6 +212,9 @@ impl<'a, 'b> SelectingSink<'a, 'b> {
     }
 }
 impl Font for SelectingSink<'_, '_> {
+    fn drop_cap(&mut self, letter: u8, ink_height: i16) -> Option<newt_core::page_renderer::DropCap> {
+        self.atlas.drop_cap(letter, ink_height)
+    }
     fn advance(&mut self, cp: u32, px: u16, flags: u8) -> i16 {
         self.atlas.advance(cp, px, flags)
     }
@@ -308,6 +311,8 @@ impl Sink for SelectingSink<'_, '_> {
                         // bits for the high length byte in the retained plan.
                         let [lo, hi] = run.size.min(0x1fff).to_le_bytes();
                         (lo, run.flags | hi)
+                    } else if run.flags == newt_core::chapter_layout::types::DROP_CAP {
+                        (run.size.min(u16::from(u8::MAX)) as u8, run.flags)
                     } else {
                         (effective_size(run.size) as u8, run.flags)
                     };
@@ -400,6 +405,40 @@ pub mod probe;
 mod tests {
     use super::*;
     use newt_core::chapter_layout::types::{Bytes, Run as PageRun};
+
+    #[test]
+    fn native_initial_keeps_its_size_when_the_plan_is_repainted() {
+        let initial = PageRun {
+            text: Bytes { start: 0, len: 1 },
+            x: 21,
+            baseline: 98,
+            size: 94,
+            flags: newt_core::chapter_layout::types::DROP_CAP,
+        };
+        let page = || Page {
+            bytes: b"W",
+            runs: core::slice::from_ref(&initial),
+            images: &[],
+            links: &[],
+            index: 0,
+            char_start: 0,
+        };
+        for font in newt_core::preferences::ReadingFont::ALL {
+            let layout = PageLayout { font, ..PageLayout::PORTRAIT };
+            let mut direct = [0; FRAME_BYTES];
+            let mut captured = [0; FRAME_BYTES];
+            let mut runs = [Run::default(); RUNS];
+            let mut text = [0; TEXT];
+            let mut plan = Plan::new(&mut runs, &mut text);
+            assert!(SelectingSink::new(0, Target::Page, layout, Output::Frame(&mut direct), None)
+                .unwrap().page(page()));
+            assert!(SelectingSink::new(0, Target::Page, layout, Output::Plan(&mut plan), None)
+                .unwrap().page(page()));
+            plan.paint(&mut captured, layout);
+            assert!(captured.iter().any(|&byte| byte != 0));
+            assert_eq!(captured[..], direct[..]);
+        }
+    }
 
     #[test]
     fn a_rule_longer_than_the_plan_font_field_survives_capture() {

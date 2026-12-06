@@ -1,6 +1,6 @@
 // MIT. Phased reader stylesheet collection; reuses Core's CSS parser.
 use crate::{
-    css::{CssDecl, CssRule, CssStylesheet, CssStylesheetBuilder, TextAlign},
+    css::{CssRule, CssStylesheet, CssStylesheetBuilder, FirstLetter, TextAlign},
     scan::{Scanner, Sink, Token},
     zip_container::{InflateScratch, Status},
     zip_window::{arena::Arena, source::BookSource},
@@ -131,7 +131,8 @@ pub struct BuildScratch<'a> {
     pub pending: &'a mut [CssRule; MAX_RULES],
     pub chunk: &'a mut [u8; 256],
 }
-fn priority(d: &CssDecl) -> u8 {
+fn priority(rule: &CssRule) -> u8 {
+    let d = &rule.decl;
     if d.text_indent_pct >= 0 {
         2
     } else if d.size_pct != 0
@@ -147,6 +148,7 @@ fn priority(d: &CssDecl) -> u8 {
         || d.table_width != 0
         || d.table_box != 0
         || d.table_borders != 0
+        || rule.first_letter != FirstLetter::None
     {
         1
     } else {
@@ -214,6 +216,7 @@ struct Admission<'a, 'b, 'c> {
     at: bool,
     in_list: bool,
     decl_drop: bool,
+    decl_omitted: bool,
     seen: bool,
     gap: bool,
     rejected: bool,
@@ -244,6 +247,7 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
             at: false,
             in_list: false,
             decl_drop: false,
+            decl_omitted: false,
             seen: false,
             gap: false,
             rejected: false,
@@ -271,7 +275,7 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
                 } else {
                     self.scratch.pending[i - count]
                 };
-                match priority(&r.decl) {
+                match priority(&r) {
                     1 => ones += 1,
                     2 => twos += 1,
                     _ => {}
@@ -291,7 +295,7 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
                 } else {
                     self.scratch.pending[i - count]
                 };
-                let p = priority(&r.decl);
+                let p = priority(&r);
                 if p == 0 {
                     continue;
                 }
@@ -320,7 +324,7 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
             self.slot
                 .rules
                 .iter()
-                .map(|r| priority(&r.decl))
+                .map(priority)
                 .min()
                 .unwrap_or(0)
         } else {
@@ -331,7 +335,7 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
         if r.decl.display_none >= 0 {
             self.slot.issues |= VISIBILITY;
         }
-        let p = priority(&r.decl);
+        let p = priority(&r);
         if p == 0 && (self.compacted || self.slot.count == 64) {
             if !self.compacted {
                 self.compacted = true;
@@ -364,7 +368,11 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
             return false;
         }
         for i in 0..count {
-            self.accept(self.scratch.sdk[i]);
+            let mut rule = self.scratch.sdk[i];
+            if self.decl_omitted && rule.first_letter == FirstLetter::TwoLines {
+                rule.first_letter = FirstLetter::InFlow;
+            }
+            self.accept(rule);
         }
         true
     }
@@ -480,6 +488,7 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
         self.first = 0;
         self.decl_start = 0;
         self.decl_drop = false;
+        self.decl_omitted = false;
         self.mark.last = 0;
         self.oversized = false;
         self.nested = false;
@@ -554,13 +563,16 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
         check.equal && check.at == last
     }
     fn member(&mut self) -> bool {
-        if !self.legacy && self.seen && !self.oversized && !self.matches(self.first, self.used) {
-            self.rejected = true;
-        }
-        let table_scope = !self.legacy && self.seen && !self.oversized
-            && crate::css::table_selector(&self.scratch.text[self.first..self.used]).is_some();
-        let kept = self.seen && (!self.rejected || table_scope);
-        if self.rejected && !table_scope {
+        let projected = !self.legacy && self.seen && !self.oversized;
+        let faithful = projected && self.matches(self.first, self.used);
+        self.rejected |= projected && !faithful;
+        let recognized_scope = projected && {
+            let selector = &self.scratch.text[self.first..self.used];
+            crate::css::table_selector(selector).is_some()
+                || (faithful && crate::css::first_letter_selector(selector).is_some())
+        };
+        let kept = self.seen && (!self.rejected || recognized_scope);
+        if self.rejected && !recognized_scope {
             self.projection = true;
             if !self.legacy {
                 self.slot.issues |= SELECTOR;
@@ -582,6 +594,9 @@ impl<'a, 'b, 'c> Admission<'a, 'b, 'c> {
         let kept = !self.decl_drop && self.matches(self.decl_start, self.used);
         if !kept {
             self.used = self.decl_start;
+            // Removing a declaration cannot turn an unsupported initial into
+            // a supported one, even when its initial-letter value survived.
+            self.decl_omitted = true;
             self.truncate(SYNTAX);
         }
         self.decl_drop = false;
@@ -1272,7 +1287,7 @@ mod text_case_priority_tests {
     }
 
     #[test]
-    fn small_caps_and_text_transform_rules_survive_rule_compaction() {
+    fn authored_typography_rules_survive_rule_compaction() {
         let mut css = [0u8; EMBEDDED];
         let mut len = 0usize;
         // 70 priority-0 filler rules force compaction past MAX_RULES = 64.
@@ -1288,7 +1303,10 @@ mod text_case_priority_tests {
             css[len..len + bytes.len()].copy_from_slice(&bytes);
             len += bytes.len();
         }
-        let tail = b".sc{font-variant:small-caps}\n.up{text-transform:uppercase}\n";
+        let tail = b".sc{font-variant:small-caps}\n.up{text-transform:uppercase}\n
+                    p.initial::first-letter{initial-letter:2}\n
+                    p.com/**/ment::first-letter{initial-letter:2}\n
+                    p.quoted::first-letter{initial-letter:2;content:\";\"}\n";
         css[len..len + tail.len()].copy_from_slice(tail);
         len += tail.len();
 
@@ -1338,5 +1356,9 @@ mod text_case_priority_tests {
             (up.text_case & TEXT_TRANSFORM_MASK) >> TEXT_TRANSFORM_SHIFT,
             TEXT_TRANSFORM_UPPERCASE
         );
+        let initials = sheet.rules.iter()
+            .filter(|rule| rule.first_letter == FirstLetter::TwoLines)
+            .map(|rule| rule.class_hash);
+        assert!(initials.eq([crate::css::hash(b"initial")]));
     }
 }

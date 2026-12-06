@@ -7,6 +7,10 @@ use crate::zip_window::source::BookSource;
 
 #[path = "css_table.rs"]
 mod tables;
+#[path = "css_initial.rs"]
+mod initials;
+pub(crate) use initials::drop_cap_for;
+pub use initials::first_letter_selector;
 pub use tables::{BORDER_BOTTOM, BORDER_LEFT, BORDER_RIGHT, BORDER_TOP, TableRole, TableScope, selector as table_selector};
 
 pub const MAX_RULES: usize = 512;
@@ -114,6 +118,15 @@ pub struct CssRule {
     pub class_hash: u32,
     pub decl: CssDecl,
     pub table_scope: u8,
+    pub first_letter: FirstLetter,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FirstLetter {
+    #[default]
+    None,
+    InFlow,
+    TwoLines,
 }
 const _: () = assert!(core::mem::size_of::<CssRule>() == 32);
 #[derive(Clone, Copy, Debug)]
@@ -132,6 +145,9 @@ impl Default for CssStylesheet<'_> {
 impl CssStylesheet<'_> {
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+    pub(crate) fn has_initials(&self) -> bool {
+        self.rules.iter().any(|rule| rule.first_letter != FirstLetter::None)
     }
 }
 pub fn is_space(b: u8) -> bool {
@@ -545,11 +561,23 @@ impl<'a> CssStylesheetBuilder<'a> {
             while i < css.len() && css[i] != b'}' {
                 i += 1;
             }
-            let decl = parse_declarations(&css[ds..i]);
-            if i < css.len() {
+            let declarations = &css[ds..i];
+            let decl = parse_declarations(declarations);
+            let closed = i < css.len();
+            if closed {
                 i += 1;
             }
             for selector in css[start..end].split(|b| *b == b',') {
+                if self.count >= rules.len().min(MAX_RULES) {
+                    break;
+                }
+                if closed && trim(selector).ends_with(b"::first-letter") {
+                    if let Some(rule) = initials::rule(selector, declarations) {
+                        rules[self.count] = rule;
+                        self.count += 1;
+                    }
+                    continue;
+                }
                 let mut te = selector.len();
                 while te > 0 && is_space(selector[te - 1]) {
                     te -= 1;
@@ -561,7 +589,7 @@ impl<'a> CssStylesheetBuilder<'a> {
                 {
                     ts -= 1;
                 }
-                if te <= ts || self.count == MAX_RULES {
+                if te <= ts {
                     continue;
                 }
                 let terminal = &selector[ts..te];
@@ -581,7 +609,7 @@ impl<'a> CssStylesheetBuilder<'a> {
                         decl.table_width = 0;
                         decl.table_box = 0;
                     }
-                    rules[self.count] = CssRule { elem_hash, class_hash, decl, table_scope };
+                    rules[self.count] = CssRule { elem_hash, class_hash, decl, table_scope, first_letter: FirstLetter::None };
                     self.count += 1;
                 }
             }
@@ -657,6 +685,9 @@ pub fn cascade_for(
     let mut out = CssDecl::default();
     for pass in 0..if scope.is_some() { 5 } else { 3 } {
         for rule in sheet.rules {
+            if rule.first_letter != FirstLetter::None {
+                continue;
+            }
             if rule.elem_hash != 0 && rule.elem_hash != elem {
                 continue;
             }

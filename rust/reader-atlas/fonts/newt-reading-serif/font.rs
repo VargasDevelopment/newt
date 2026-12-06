@@ -5,7 +5,7 @@ mod data { use crate::{AtlasGlyph, AtlasKernClasses}; include!(concat!(env!("CAR
 mod native { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/newt-reading-serif/native.rs")); }
 use data::*;
 pub(super) static FONT: Typeface = Typeface {
-    id: "newt-reading-serif", layout_digest: [10, 119, 30, 141, 216, 198, 238, 199, 36, 79, 241, 246, 11, 202, 0, 65, 193, 177, 158, 77, 123, 18, 131, 38, 45, 219, 111, 98, 195, 181, 183, 191],
+    id: "newt-reading-serif", layout_digest: [70, 195, 175, 70, 22, 41, 239, 91, 122, 186, 186, 102, 12, 193, 229, 134, 67, 196, 84, 24, 44, 3, 88, 67, 150, 247, 13, 196, 106, 114, 105, 131],
     faces: [
         Face { masks: &RegularMasks, ranks: &RegularRanks, glyphs: &RegularGlyphs, bitmap: &RegularBitmap, classes: &RegularClasses, rows: &RegularRows, cols: &RegularCols, values: &RegularValues },
         Face { masks: &BoldMasks, ranks: &BoldRanks, glyphs: &BoldGlyphs, bitmap: &BoldBitmap, classes: &BoldClasses, rows: &BoldRows, cols: &BoldCols, values: &BoldValues },

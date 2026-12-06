@@ -241,6 +241,8 @@ fn link_pool_limit_moves_the_whole_line_with_its_link() {
 mod links;
 #[path = "chapter_layout/inline_ascent.rs"]
 mod inline_ascent;
+#[path = "chapter_layout/initials.rs"]
+mod initials;
 #[path = "chapter_layout/small_caps.rs"]
 mod small_caps;
 #[path = "chapter_layout/picture_notes.rs"]

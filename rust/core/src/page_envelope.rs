@@ -7,9 +7,9 @@
 // oversized inline runs over the previous line or past the top margin; v4
 // predates CSS small-caps and text-transform layout; v5 skips pictures with no
 // note; v6 predates grids and rule runs; v7 may linearize grids that fit at
-// the minimum table size. Book indexes (.IDX and legacy .fibx) carry no
-// rendered page layout and stay valid from v3 onward.
-pub const VERSION: u32 = 8;
+// the minimum table size; v8 predates authored two-line initials. Book indexes
+// (.IDX and legacy .fibx) carry no rendered layout and stay valid from v3 onward.
+pub const VERSION: u32 = 9;
 const INDEX_MIN_VERSION: u32 = 3;
 
 pub fn is_index_name(name: Option<&[u8]>) -> bool {

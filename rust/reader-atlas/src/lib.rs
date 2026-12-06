@@ -35,6 +35,7 @@ const COUNT: usize = LEGACY + kReaderAddedCodepoints.len();
 mod faces;
 use faces::{Face, AddedFace, face, added};
 mod native;
+mod initials;
 mod curated;
 
 pub use curated::{layout_digest, picture_digest};
@@ -138,6 +139,9 @@ impl ReaderAtlas {
 }
 
 impl Font for ReaderAtlas {
+    fn drop_cap(&mut self, letter: u8, ink_height: i16) -> Option<newt_core::page_renderer::DropCap> {
+        initials::metrics(self.font, letter, ink_height)
+    }
     fn advance(&mut self, cp: u32, px: u16, style: u8) -> i16 {
         let f = face(style); let a = added(style); let size = effective_size(px);
         if (32..=126).contains(&cp) { return rounded(advance16(self.font, f, a, (cp-32) as usize, style), size) as i16; }
@@ -217,8 +221,18 @@ impl ReaderAtlas {
         let f = face(style); let a = added(style);
         if semantic(self.font,f,a,cp,style) >= 0 { return Ok(()); }
         let found = glyph_index(cp); let index = if found < COUNT { found } else { (b'?' - 32) as usize };
-        let size = effective_size(px);
-        let g = shape(self.font,f,a,style,index,size);
+        let initial = if style == newt_core::chapter_layout::types::DROP_CAP {
+            initials::shape(self.font, cp)
+        } else {
+            None
+        };
+        let (size, g) = match initial {
+            Some(g) => (i32::from(px.clamp(8, 128)), g),
+            None => {
+                let size = effective_size(px);
+                (size, shape(self.font,f,a,style,index,size))
+            }
+        };
         if g.width == 0 || g.height == 0 { return Ok(()); }
         let Some((&trim, pixels)) = g.pixels.split_first() else { return Ok(()); };
         if trim == 0xff { return Ok(()); }

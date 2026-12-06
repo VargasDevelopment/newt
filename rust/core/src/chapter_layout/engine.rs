@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use super::{arabic, case, style, text::*, types::*};
 mod links;
+mod initials;
 mod initialization;
 mod segments;
 mod table_events;
@@ -81,6 +82,7 @@ pub struct EngineState<'a> {
     suppress: i32,
     in_body: bool,
     in_style: i32,
+    has_initials: bool,
     style_len: usize,
     style_ok: bool,
     pending_margin: u32,
@@ -188,7 +190,8 @@ impl<'a> EngineState<'a> {
         self.len = 0;
         self.span_count = 0;
         self.pending_margin = 0;
-        self.pending_space = false
+        self.pending_space = false;
+        self.paragraph.drop_cap = false;
     }
     fn latch(&mut self, n: &[u8], d: CssDecl, parent: bool) {
         let s = self.state();
@@ -196,6 +199,7 @@ impl<'a> EngineState<'a> {
             size: s.size,
             flags: s.flags,
             align: s.align,
+            drop_cap: false,
             indent: if parent {
                 0
             } else if n == b"blockquote" {
@@ -565,7 +569,10 @@ impl<'a> EngineState<'a> {
         }
         if style::block(n) {
             self.flush(backend);
-            self.latch(n, d, false)
+            self.latch(n, d, false);
+            if self.has_initials && n == b"p" {
+                self.latch_initial(class);
+            }
         } else if n == b"br" {
             self.append(backend, b"\n");
         } else if n == b"hr" {
@@ -616,6 +623,7 @@ impl<'a> EngineState<'a> {
                 if self.style_ok && self.style_len > 0 {
                     self.chapter_css
                         .add_text(&self.storage.style_text[..self.style_len]);
+                    self.has_initials |= self.chapter_css.finish().has_initials();
                     self.style_len = 0
                 }
             }
@@ -1291,9 +1299,7 @@ impl<'a> EngineState<'a> {
         if prefix_visible { cand } else { at }
     }
     #[inline(never)]
-    fn measure_lines(&mut self, backend: &mut dyn Backend, continuing: bool) -> usize {
-        self.line_count = 0;
-        let mut carry_from = self.len;
+    fn prepare_lines(&mut self, backend: &mut dyn Backend, continuing: bool) {
         let (mut has_case, mut has_capitalize) = (false, false);
         for s in &self.storage.spans[..self.span_count] {
             if s.flags & !STYLE_MASK != 0 {
@@ -1359,6 +1365,14 @@ impl<'a> EngineState<'a> {
                 end = i
             }
         }
+    }
+
+    #[inline(never)]
+    fn wrap_lines(
+        &mut self, backend: &mut dyn Backend, continuing: bool, initial: Option<initials::Initial>,
+    ) -> usize {
+        self.line_count = 0;
+        let mut carry_from = self.len;
         let base = i32::from(self.params.width)
             - i32::from(self.params.left)
             - i32::from(self.params.right)
@@ -1366,7 +1380,8 @@ impl<'a> EngineState<'a> {
         let indent = i32::from(self.size(self.paragraph.size))
             * i32::from(self.paragraph.text_indent.max(0))
             / 100;
-        let (mut start, mut i, mut width, mut last, mut word) = (0, 0, 0, 0, 0);
+        let first = initial.map_or(0, |cap| cap.body_start);
+        let (mut start, mut i, mut width, mut last, mut word) = (first, first, 0, 0, first);
         let mut line_visible = false;
         let mut has_space = false;
         let mut resume_after_space = 0;
@@ -1374,12 +1389,12 @@ impl<'a> EngineState<'a> {
         let (mut si, mut span_start, mut span_end, mut span_size) = (0, 0, 0, 0);
         let mut s = Span::default();
         while i < self.len && self.line_count + 1 < self.storage.lines.len() {
-            let max = base
-                - if self.line_count == 0 && !self.continued {
-                    indent
-                } else {
-                    0
-                };
+            let inset = match initial {
+                Some(cap) if self.line_count < initials::ROWS => i32::from(cap.inset),
+                None if self.line_count == 0 && !self.continued => indent,
+                _ => 0,
+            };
+            let max = base - inset;
             let at = i;
             // A line rewind can cross a span boundary; refresh only on exit.
             if at < span_start || at >= span_end {
@@ -1679,6 +1694,7 @@ impl<'a> EngineState<'a> {
     fn flush_inner(&mut self, backend: &mut dyn Backend, continuing: bool) -> usize {
         if self.len == 0 {
             if !continuing {
+                self.paragraph.drop_cap = false;
                 if self.par_case && self.continued {
                     let size = self.size(self.paragraph.size);
                     self.advance_y(
@@ -1708,16 +1724,21 @@ impl<'a> EngineState<'a> {
                 * i32::from(self.params.paragraph_spacing)
                 / 10000) as i16,
         );
-        let carry_from = self.measure_lines(backend, continuing);
+        self.prepare_lines(backend, continuing);
         let has_tall_span = self.params.inline_ascent
             && self.storage.spans[..self.span_count]
                 .iter()
                 .any(|s| self.size(s.size) > size || s.flags & (SUP | SUB) != 0);
-        let mut idx = 0;
+        let (mut idx, carry_from) = if self.paragraph.drop_cap && !continuing && !has_tall_span
+            && self.try_place_initial(backend, size, lh)
+        {
+            (initials::ROWS, self.len)
+        } else {
+            (0, self.wrap_lines(backend, continuing, None))
+        };
         let mut continuation = None;
         while idx < self.line_count && !self.failed && !self.stopped {
-            let px =
-                i32::from(self.params.height) - i32::from(self.params.bottom) - i32::from(self.y);
+            let px = self.page_space();
             let content = self.run_count > 0 || self.y > self.params.top;
             let avail = if px <= 0 {
                 0
@@ -1755,10 +1776,7 @@ impl<'a> EngineState<'a> {
                 if self.failed { break; }
                 continue;
             }
-            let mut take = avail.min(remain);
-            while take < remain && remain - take < usize::from(self.params.widow) && take > 1 {
-                take -= 1
-            }
+            let take = self.lines_to_take(avail, remain);
             if idx == 0 && continuation.is_none() && take < remain
                 && take < usize::from(self.params.orphan) && content
             {
@@ -1829,6 +1847,18 @@ impl<'a> EngineState<'a> {
         }
         carry_from
     }
+    fn page_space(&self) -> i32 {
+        i32::from(self.params.height) - i32::from(self.params.bottom) - i32::from(self.y)
+    }
+
+    fn lines_to_take(&self, available: usize, remaining: usize) -> usize {
+        if available >= remaining {
+            remaining
+        } else {
+            available.min(remaining.saturating_sub(usize::from(self.params.widow)).max(1))
+        }
+    }
+
     /// Newt (#179): the open page starts at the note being laid out, so
     /// another page would share its start and one of the two could never be
     /// reopened. The note stops here; its remaining lines are dropped.

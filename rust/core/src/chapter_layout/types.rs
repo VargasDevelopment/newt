@@ -9,6 +9,8 @@ pub const SUB: u8 = 16;
 /// Style bits forwarded to `Font` callbacks and emitted `Run.flags`.
 pub const RULE_HORIZONTAL: u8 = 32;
 pub const RULE_VERTICAL: u8 = 64;
+/// A two-line initial drawn from the reading font's native capitals.
+pub const DROP_CAP: u8 = 128;
 pub const STYLE_MASK: u8 = BOLD | ITALIC | UNDERLINE | SUP | SUB;
 /// Layout-internal case bits carried in `Element.flags` and `Span.flags`;
 /// always stripped via `STYLE_MASK` before `Font` calls and `Run` emission.
@@ -147,6 +149,9 @@ impl Font for SplitBackend<'_> {
     fn ink_extents(&mut self, c: u32, s: u16, f: u8) -> Option<(i16, i16)> {
         self.font.ink_extents(c, s, f)
     }
+    fn drop_cap(&mut self, letter: u8, ink_height: i16) -> Option<crate::page_renderer::DropCap> {
+        self.font.drop_cap(letter, ink_height)
+    }
 }
 impl Sink for SplitBackend<'_> {
     fn anchor(&mut self, h: u32, c: u32) {
@@ -220,6 +225,7 @@ pub struct Paragraph {
     pub size: u16,
     pub flags: u8,
     pub align: TextAlign,
+    pub drop_cap: bool,
     pub indent: i16,
     pub text_indent: i16,
     pub before: u16,
