@@ -156,7 +156,7 @@ def run(report, context, seen, plan, install, press, request, request_id,
     actions = ('previous', 'next') * report['sampling']['cycles']
     for offset, action in enumerate(actions):
         if offset % BATCH_TURNS == 0:
-            request('PANEL')
+            decode_panel_ring(request('PANEL')[0])
         press(action)
         terminal = report['operations'][-1]['responses'][-1]
         status, diagnostics = request('STATUS')[0], request('DIAG')[0]
@@ -170,7 +170,9 @@ def run(report, context, seen, plan, install, press, request, request_id,
         generation = result[0]['gen']
         if (offset + 1) % BATCH_TURNS == 0 or offset + 1 == len(actions):
             request('PANEL')
-    panel_bindings(report['sampling'], report['operations'], require)
+            # Validate the completed prefix before sending any more device input.
+            panel_bindings({**report['sampling'], 'cycles': (offset + 1) // 2},
+                           report['operations'], require)
 
 
 def request_with_latency(client, command, stage, actions, deadline, monotonic, require):

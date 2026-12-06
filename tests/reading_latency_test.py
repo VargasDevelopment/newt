@@ -5,6 +5,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -323,7 +324,8 @@ class ReadingLatencyTest(unittest.TestCase):
                 lambda b: b.replace('version=1', 'version=2'),
                 lambda b: b + ' trailing',
                 lambda b: b.replace('data=', 'data=!'),
-                lambda b: b.replace(' next=', ' next=0'),
+                lambda b: re.sub(r'next=([0-9]+)', lambda m: 'next=' + str(int(m[1]) + 1), b),
+                lambda b: re.sub(r'next=([0-9]+)', lambda m: 'next=' + str(int(m[1]) - 1), b),
                 lambda b: entry_change(b, mode=2),
                 lambda b: entry_change(b, mode=128, duration=65535),
                 lambda b: entry_change(b, reason=13),
@@ -346,6 +348,18 @@ class ReadingLatencyTest(unittest.TestCase):
                 next(r for r in receipt['protocol']['records'] if r['kind'] == 'PANEL')[mutation] += 1
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 self.evaluate(candidate)
+
+    def test_contiguous_panel_sequences_wrap_at_u32(self):
+        receipt = self.current['journey']
+        for op in receipt['operations']:
+            if op['command'] != 'PANEL': continue
+            body = re.sub(r'next=([0-9]+)',
+                          lambda m: 'next=' + str((int(m[1]) + 0xfffffff0) & 0xffffffff),
+                          op['responses'][0])
+            op['responses'] = [body]
+            next(r for r in receipt['protocol']['records'] if r['request_id'] == op['request_id']
+                 and r['direction'] == 'response')['body'] = body
+        self.assertEqual(self.evaluate()['state'], 'pass')
 
     def test_rejected_panel_reader_refresh_cannot_admit(self):
         candidate = copy.deepcopy(self.current)
