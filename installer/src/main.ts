@@ -66,6 +66,9 @@ function startSetup(port: SerialPort | undefined): void {
   setup = started;
   started.subscribe((step) => {
     if (debugEnabled) console.log('newt: setup', JSON.stringify(step));
+    if (step.kind === 'ended' && step.why === 'cancelled' && setup === started && (session.screen.kind === 'already' || sending)) {
+      setup = undefined;
+    }
     if (step.kind === 'ready') location.assign(readyHref(concierge.choices, step.books, step.place));
     show();
   });
@@ -83,6 +86,7 @@ async function sendSetup(): Promise<void> {
   try {
     const port = await requestPort();
     if (!port || picker.cancelled || setup !== previous) return;
+    if (session.screen.kind === 'already') installedPort = port;
     setup = undefined;
     startSetup(port);
   } finally {
@@ -122,6 +126,7 @@ const actions = {
     show();
   },
   sendSetup: () => void sendSetup(),
+  cancelSetup: () => setup?.cancel(),
   join: (name: string, password: string) => void setup?.join(name, password),
   skipWifi: () => void setup?.skipWifi(),
 };

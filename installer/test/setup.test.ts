@@ -153,6 +153,64 @@ describe('setup after the install', () => {
     const { setup } = await run(HASH, { wifi: 'not-now' });
     expect(setup.screen).toMatchObject({ kind: 'ended', why: 'wifi-not-now', results: { wifi: 'skipped' } });
   });
+
+  it('cancelling while open() is still pending closes the link without sending', async () => {
+    let resolveOpen!: (link: SetupLink) => void;
+    let closed = 0;
+    const mock = mockLink({});
+    const setup = new Setup(() => new Promise((resolve) => { resolveOpen = resolve; }), readChoices(NO_WIFI));
+    const started = setup.start();
+    setup.cancel();
+    expect(setup.screen).toEqual({ kind: 'allow', wifi: false, cancelling: true });
+    resolveOpen({ ...mock, close: async () => { ++closed; } });
+    await started;
+    expect(mock.received).toEqual([]);
+    expect(closed).toBe(1);
+    expect(setup.screen).toEqual({ kind: 'ended', why: 'cancelled', results: {} });
+  });
+
+  it('cancelling during the Wi-Fi Allow keeps saved choices and marks Wi-Fi skipped', async () => {
+    const mock = mockLink({});
+    let closed = 0;
+    let wifiSignal: AbortSignal | undefined;
+    const link: SetupLink = {
+      ...mock,
+      wifi: {
+        ask: (signal) => {
+          wifiSignal = signal;
+          return new Promise((resolve) => {
+            signal?.addEventListener('abort', () => resolve({ kind: 'cancelled' }), { once: true });
+          });
+        },
+        join: mock.wifi.join,
+      },
+      close: async () => { ++closed; },
+    };
+    const setup = new Setup(async () => link, readChoices(HASH));
+    const waitingWifi = new Promise<void>((resolve) => {
+      setup.subscribe((screen) => {
+        if (screen.kind === 'allow' && screen.wifi) resolve();
+      });
+    });
+    const started = setup.start();
+    await waitingWifi;
+    setup.cancel();
+    setup.cancel();
+    await started;
+    expect(wifiSignal?.aborted).toBe(true);
+    expect(closed).toBe(1);
+    expect(setup.screen).toEqual({
+      kind: 'ended',
+      why: 'wifi-skipped',
+      results: {
+        orientation: 'saved',
+        'text-size': 'saved',
+        'sleep-screen': 'saved',
+        'time-format': 'saved',
+        wifi: 'skipped',
+      },
+    });
+  });
 });
 
 describe('ending words', () => {
@@ -177,6 +235,7 @@ describe('ending words', () => {
 
   it('say nothing was saved only when Newt saved nothing', () => {
     expect(endingWords('not-now', {})).toEqual(['Setup did not start', expect.stringContaining('Nothing was saved')]);
+    expect(endingWords('cancelled', {})).toEqual(['Setup cancelled', expect.stringContaining('Newt did not confirm your choices')]);
     expect(endingWords('lost', {})[1]).toContain('Newt did not confirm your choices');
     expect(endingWords('no-answer', {})[1]).toContain('Newt did not confirm your choices');
   });

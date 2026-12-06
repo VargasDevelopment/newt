@@ -134,4 +134,107 @@ describe('Web Serial setup link', () => {
     expect(port.readable.locked).toBe(false);
     expect(port.close).toHaveBeenCalledTimes(1);
   });
+
+  it('cancels a waiting consent read immediately, clears timers, closes the port, and allows an immediate retry', async () => {
+    vi.useFakeTimers();
+    let open = false;
+    let currentInput!: ReadableStreamDefaultController<Uint8Array>;
+    const writes: string[] = [];
+    const port = {
+      readable: null as ReadableStream<Uint8Array> | null,
+      writable: null as WritableStream<Uint8Array> | null,
+      open: vi.fn(async (_options: { baudRate: number }) => {
+        if (open) throw new DOMException('The port is already open.', 'InvalidStateError');
+        open = true;
+        port.readable = new ReadableStream<Uint8Array>({ start: (controller) => { currentInput = controller; } });
+        port.writable = new WritableStream<Uint8Array>({ write: (chunk) => { writes.push(new TextDecoder().decode(chunk)); } });
+      }),
+      close: vi.fn(async () => {
+        if (!open) throw new DOMException('The port is already closed.', 'InvalidStateError');
+        if (port.readable?.locked || port.writable?.locked) throw new TypeError('Cannot close a port with locked streams');
+        open = false;
+      }),
+    };
+
+    const first = new Setup(() => usbLink(port), choices);
+    const ended = first.start();
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(vi.getTimerCount()).toBe(1);
+
+    let closedBeforeEnded = false;
+    first.subscribe((screen) => {
+      if (screen.kind === 'ended') closedBeforeEnded = !open;
+    });
+    first.cancel();
+    await ended;
+
+    expect(first.screen).toEqual({ kind: 'ended', why: 'cancelled', results: {} });
+    expect(closedBeforeEnded).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(port.readable?.locked).toBe(false);
+    expect(port.writable?.locked).toBe(false);
+    expect(port.close).toHaveBeenCalledTimes(1);
+
+    // An immediate retry reopens the exact same port cleanly.
+    const retry = new Setup(() => usbLink(port), choices);
+    const retried = retry.start();
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    currentInput.enqueue(encoder.encode(fixture.allowed.join('\n') + '\n'));
+    await retried;
+    expect(retry.screen).toEqual({ kind: 'ready', books: true, place: false });
+    expect(port.open).toHaveBeenCalledTimes(2);
+    expect(port.close).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a stalled write immediately without waiting for the write timeout', async () => {
+    vi.useFakeTimers();
+    let sinkSignal: AbortSignal | undefined;
+    let writeStarted!: () => void;
+    const writing = new Promise<void>((resolve) => { writeStarted = resolve; });
+    const { port } = serial({
+      start: (controller) => { sinkSignal = controller.signal; },
+      write: () => {
+        writeStarted();
+        return new Promise(() => {});
+      },
+    });
+    const setup = new Setup(() => usbLink(port), choices);
+    const ended = setup.start();
+    await writing;
+    expect(vi.getTimerCount()).toBe(1);
+
+    setup.cancel();
+    await ended;
+
+    expect(setup.screen).toEqual({ kind: 'ended', why: 'cancelled', results: {} });
+    expect(sinkSignal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(port.writable.locked).toBe(false);
+    expect(port.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores cancel once the X3 has answered allowed and saving has begun', async () => {
+    vi.useFakeTimers();
+    const { port, receive } = serial();
+    const setup = new Setup(() => usbLink(port), choices);
+    const saving = new Promise<void>((resolve) => {
+      setup.subscribe((screen) => {
+        if (screen.kind === 'saving') resolve();
+      });
+    });
+    const ended = setup.start();
+    receive(fixture.allowed[0] + '\n');
+    await saving;
+
+    setup.cancel();
+    expect(setup.screen.kind).toBe('saving');
+    expect(port.close).not.toHaveBeenCalled();
+
+    receive(fixture.allowed.slice(1).join('\n') + '\n');
+    await ended;
+    expect(setup.screen).toEqual({ kind: 'ready', books: true, place: false });
+    expect(port.close).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

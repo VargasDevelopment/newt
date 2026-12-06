@@ -39,19 +39,37 @@ function reply(line: string, choices: ReadonlyMap<string, Sent>): Reply | undefi
   }
 }
 
-async function writeRequest(stream: WritableStream<Uint8Array>, request: Uint8Array): Promise<boolean> {
+async function writeRequest(
+  stream: WritableStream<Uint8Array>,
+  request: Uint8Array,
+  signal?: AbortSignal,
+): Promise<'ok' | 'lost' | 'cancelled'> {
+  if (signal?.aborted) return 'cancelled';
   const writer = stream.getWriter();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<false>((resolve) => {
-    timer = setTimeout(() => {
-      resolve(false);
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<'lost' | 'cancelled'>((resolve) => {
+    let aborting = false;
+    const stop = (reason: 'lost' | 'cancelled') => {
+      if (aborting) return;
+      aborting = true;
+      clearTimeout(timer);
+      resolve(reason);
       void writer.abort().catch(() => {});
-    }, WRITE_MS);
+    };
+    timer = setTimeout(() => stop('lost'), WRITE_MS);
+    if (signal) {
+      onAbort = () => stop('cancelled');
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
+  const written = writer.write(request).then(() => 'ok' as const, () => 'lost' as const);
   try {
-    return await Promise.race([writer.write(request).then(() => true), expired]);
+    const outcome = await Promise.race([written, stopped]);
+    return signal?.aborted ? 'cancelled' : outcome;
   } finally {
     clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     writer.releaseLock();
   }
 }
@@ -74,37 +92,69 @@ async function* rows(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncGene
   }
 }
 
-async function sendSetup(port: SetupPort, message: SetupMessage, on: (event: SetupEvent) => void): Promise<SetupEnd> {
+async function sendSetup(
+  port: SetupPort,
+  message: SetupMessage,
+  on: (event: SetupEvent) => void,
+  signal?: AbortSignal,
+): Promise<SetupEnd> {
+  if (signal?.aborted) return { kind: 'cancelled' };
   const request = new TextEncoder().encode(JSON.stringify(message) + '\n');
   if (request.length > REQUEST_BYTES + 1 || !port.writable || !port.readable) return { kind: 'lost' };
-  if (!(await writeRequest(port.writable, request))) return { kind: 'lost' };
+  const wrote = await writeRequest(port.writable, request, signal);
+  if (wrote !== 'ok') return { kind: wrote };
+  if (signal?.aborted) return { kind: 'cancelled' };
 
   const reader = port.readable.getReader();
   const pending = new Map<string, Sent>(sent(message.choices).map((id) => [id, id]));
   let saving = false;
   let expired = false;
+  let cancelled = false;
+  let cancelDone: Promise<void> | undefined;
+  const cancelRead = () => {
+    cancelDone ??= reader.cancel().catch(() => {});
+  };
   const expire = () => {
     expired = true;
-    void reader.cancel().catch(() => {});
+    cancelRead();
+  };
+  const onAbort = () => {
+    if (saving) return;
+    cancelled = true;
+    clearTimeout(timer);
+    cancelRead();
   };
   let timer = setTimeout(expire, CONSENT_REPLY_MS);
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     for await (const line of rows(reader)) {
-      if (expired) break;
+      if (expired || cancelled) break;
       const event = reply(line, pending);
       if (!event) continue;
       if (event.kind === 'done' || event.kind === 'not-now') return event;
       // A result proves the request was allowed even if that row dropped.
-      saving = true;
+      if (!saving) {
+        saving = true;
+        signal?.removeEventListener('abort', onAbort);
+      }
       clearTimeout(timer);
       timer = setTimeout(expire, SAVE_REPLY_MS);
       if (event.kind === 'result') pending.delete(event.setting);
       on(event);
     }
+    if (cancelled && !saving) return { kind: 'cancelled' };
     return { kind: expired && !saving ? 'no-answer' : 'lost' };
+  } catch (error) {
+    if (cancelled && !saving) return { kind: 'cancelled' };
+    throw error;
   } finally {
     clearTimeout(timer);
-    reader.releaseLock();
+    signal?.removeEventListener('abort', onAbort);
+    try {
+      if (cancelDone) await cancelDone;
+    } finally {
+      reader.releaseLock();
+    }
   }
 }
 
@@ -112,7 +162,7 @@ async function sendSetup(port: SetupPort, message: SetupMessage, on: (event: Set
 export async function usbLink(port: SetupPort): Promise<SetupLink> {
   await port.open({ baudRate: 115200 });
   return {
-    send: (message, on) => sendSetup(port, message, on),
+    send: (message, on, signal) => sendSetup(port, message, on, signal),
     close: () => port.close(),
   };
 }

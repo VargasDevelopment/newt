@@ -23,6 +23,7 @@ export interface Actions {
   showSend(): void;
   showInstall(): void;
   sendSetup(): void;
+  cancelSetup(): void;
   join(name: string, password: string): void;
   skipWifi(): void;
 }
@@ -345,6 +346,7 @@ const QUICK_START_ONLY = 'Your X3 takes choices only while Quick start is open.'
 const FINISH_QUICK_START = 'Once your X3 shows Saved, follow Next through Quick start.';
 const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   'not-now': 'Setup did not start',
+  cancelled: 'Setup cancelled',
   'no-answer': "Your X3 didn't answer",
   lost: 'Your X3 stopped answering',
   'wifi-not-now': 'Wi-Fi not set up',
@@ -388,7 +390,9 @@ export function endingWords(why: Ending, results: Results): [title: string, body
 // `direct`: the choices went to a Newt that already ran, so nothing was installed.
 function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, direct: boolean): HTMLElement {
   switch (screen.kind) {
-    case 'allow':
+    case 'allow': {
+      const cancel = button('Cancel', actions.cancelSetup, 'secondary');
+      cancel.disabled = Boolean(screen.cancelling);
       return page(
         screen.wifi ? 'Press Allow on your X3 once more' : 'Press Allow on your X3',
         h(
@@ -398,10 +402,12 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
             ? 'Your X3 restarted to look for Wi-Fi. It asks “Set up Wi-Fi from your computer?” Each Allow covers one request.'
             : 'When your X3 asks “Set up from your computer?”, press the second button along the bottom to Allow, or choose Not now to skip.',
         ),
-        h('p', { class: 'status', 'aria-live': 'polite' }, 'Waiting for your X3…'),
+        h('p', { class: 'status', 'aria-live': 'polite' }, screen.cancelling ? 'Cancelling…' : 'Waiting for your X3…'),
         h('p', { class: 'warn' }, 'Keep the cable on and this page open.'),
         screen.wifi ? null : h('p', {}, FINISH_QUICK_START),
+        buttons(cancel),
       );
+    }
     case 'saving':
       return page(
         'Saving your choices…',
@@ -446,7 +452,7 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
     case 'ended': {
       const anySent = Object.keys(screen.results).length > 0;
       const [title, body] = endingWords(screen.why, screen.results);
-      const interrupted = screen.why === 'lost' || screen.why === 'no-answer' || screen.why === 'not-now';
+      const interrupted = screen.why === 'lost' || screen.why === 'no-answer' || screen.why === 'not-now' || screen.why === 'cancelled';
       const retry = interrupted || screen.why === 'incomplete' ||
         sent(choices).some((id) => screen.results[id] === 'not-saved' || screen.results[id] === 'not-confirmed');
       // A Newt outside Quick start answers Not now, and an older one may not answer at all.
@@ -583,8 +589,15 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: bo
         return page(
           ['', screen.survey.firmware.name, ' is already installed'],
           h('p', { class: 'lead' }, 'You can send your choices now.'),
-          h('p', {}, 'If your X3 is at Home, open Settings → Quick start. Then send your choices and press Allow on your X3.'),
+          h(
+            'ol',
+            { class: 'steps' },
+            h('li', {}, 'On your X3, open Settings, then Quick start.'),
+            h('li', {}, 'Click Send choices.'),
+            h('li', {}, 'Press Allow on your X3.'),
+          ),
           buttons(button('Send choices', actions.sendChoices), button('Start over', actions.restart, 'secondary')),
+          h('p', { class: 'quiet' }, QUICK_START_ONLY),
         );
       return page(['', screen.survey.firmware.name, ' is already installed'], h('p', { class: 'lead' }, 'Your X3 runs it now, so there is nothing to do.'), buttons(button('Start over', actions.restart, 'secondary')));
     case 'error':

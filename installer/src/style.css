@@ -504,8 +504,9 @@ label.button:focus-within {
 .screen > .warn {
   margin-top: 1.75rem;
 }
-/* While the new firmware starts, the sentence about the cable is the lead. */
-.screen:has(> .lead + .status) > .lead {
+/* While the new firmware starts, the sentence about the cable is the lead.
+   Screens that carry their own .warn block keep .lead on Paper. */
+.screen:has(> .lead + .status):not(:has(> .warn)) > .lead {
   max-width: none;
   padding: 1rem 1.25rem 1.05rem;
   border: 2px solid var(--ink);
@@ -681,7 +682,7 @@ footer > p {
   }
   /* Solid blocks lose their fill here, so a thick border stands in. */
   .warn,
-  .screen:has(> .lead + .status) > .lead {
+  .screen:has(> .lead + .status):not(:has(> .warn)) > .lead {
     border-width: 6px;
   }
   .button.primary {
