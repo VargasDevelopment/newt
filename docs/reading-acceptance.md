@@ -196,6 +196,33 @@ add eight wire records per cycle; a 100-cycle plan exceeds the unchanged audit
 cap and is rejected before connection. Choose a smaller explicit count that
 fits the complete-plan forecast; the sample floor remains unchanged.
 
+When one full journey cannot supply 20 observations of a rare mode within the
+audit cap, admission can combine exactly two full journeys per build. Supply
+`--journey .build/private/first.json` and
+`--latency-additional-journey .build/private/second.json`. Both receipts retain
+the 1 MiB input limit, 2048-record audit cap and every fixed acceptance stage;
+neither is a partial supplement. Each must independently pass the complete
+journey and per-turn timing/PANEL checks before pooling. The runs must have the
+same installation/build, primary anchors, plan, sampling cycle count, procedure
+and observed conditions,
+with disjoint wall-clock intervals and distinct boot/session identities. This
+rejects duplicate samples and reused or overlapping captures. All sampled modes
+and both directions enter the same groups; the floor is still 20 per group.
+Two explicit 50-cycle journeys per build are a bounded starting point, not a
+promise that the observed groups will reach that floor.
+
+A two-run export is a schema-1 object with exactly two `runs`, each an ordinary
+full bundle. Its compact encoding is bounded to two 1 MiB bundles plus 4096 bytes
+of envelope space. The reviewed baseline SHA pins the entire raw collection,
+including both full audits; a baseline must have the same run count as the
+candidate. Both builds' runs must also be disjoint with distinct wire sessions.
+The original single-bundle path remains supported. An exported collection is
+comparison evidence; it does not replace the primary journey's UI or physical
+owner acceptance. The procedure fingerprint still covers capture, comparison
+and their controls. Changing those files requires fresh captures under the new
+procedure; historical capture hashes are never relabeled or accepted by an
+exception. This keeps the proof of execution and comparison bound together.
+
 `hardware-validated` and `owner-accepted` both require the independent latency
 ratchet after correctness validation. The current source revision and image size
 come from the verified native sidecar/resource artifacts, not the journey itself.

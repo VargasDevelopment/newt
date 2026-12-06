@@ -51,22 +51,26 @@ def private_json(destination, value):
 
 def latency_admission(receipt, install, plan, build, procedure, args):
     """Separate mandatory serial timing evaluation; physical goals stay separate."""
-    from reading_latency import evaluate_latency, encode_bundle
+    from reading_latency import evaluate_latency, encode_evidence, decode_evidence, COLLECTION_LIMIT
     if not args.latency_conditions:
         raise ValueError('Device latency requires explicit owner-observed --latency-conditions')
     current = {'journey': receipt, 'install': install, 'plan': plan, 'expected': build.expected,
                'target': args.target, 'procedure_sha256': procedure, 'source_revision': build.source_revision,
                'image_bytes': build.image_bytes, 'mode': 'physical-usb-serial',
                'conditions': load(args.latency_conditions)}
+    if args.latency_additional_journey:
+        additional = {**current, 'journey': load(args.latency_additional_journey)}
+        current = {'schema': 1, 'runs': [current, additional]}
     if args.latency_bundle:
-        encode_bundle(current)  # Reject oversized raw evidence before creating an output.
+        encode_evidence(current)  # Reject oversized raw evidence before creating an output.
         private_json(args.latency_bundle, current)
     baseline = None
     if args.latency_baseline:
         with args.latency_baseline.open('rb') as stream:
-            baseline = stream.read(1024 * 1024 + 1)
-        if len(baseline) > 1024 * 1024:
+            baseline = stream.read(COLLECTION_LIMIT + 1)
+        if len(baseline) > COLLECTION_LIMIT:
             raise ValueError('Latency baseline exceeds evidence limit')
+        decode_evidence(baseline)
     report = evaluate_latency(current, load(ROOT / 'docs/reading-latency-policy.json'),
                               (ROOT / 'docs/reading-latency-contract.json').read_bytes(),
                               time.time(), baseline)
@@ -147,6 +151,8 @@ def main():
     parser.add_argument('--latency-cycles', type=int, default=0,
                         help='journey only: explicitly sample the observed adjacent same-spine pair 20..100 times; 0 records provisional timing')
     parser.add_argument('--latency-conditions', type=Path, help='private explicit owner-observed comparison conditions')
+    parser.add_argument('--latency-additional-journey', type=Path,
+                        help='second complete bounded journey of the same installed build; validated independently')
     parser.add_argument('--latency-baseline', type=Path, help='exact independently validated baseline bundle approved by checked-in policy')
     parser.add_argument('--latency-bundle', type=Path, help='exclusive private candidate bundle under .build; never approves it')
     parser.add_argument('--latency-report', type=Path, help='exclusive private timing analysis under .build')
@@ -155,7 +161,7 @@ def main():
         parser.error('--native-build-root requires journey, hardware-validated or owner-accepted')
     if args.latency_cycles != 0 and (args.state != 'journey' or not 20 <= args.latency_cycles <= 100):
         parser.error('--latency-cycles requires journey and 20..100 explicit cycles')
-    if (any((args.latency_conditions, args.latency_baseline, args.latency_bundle, args.latency_report)) and
+    if (any((args.latency_additional_journey, args.latency_conditions, args.latency_baseline, args.latency_bundle, args.latency_report)) and
             args.state not in ('hardware-validated', 'owner-accepted')):
         parser.error('Latency comparison/output arguments require hardware-validated or owner-accepted')
     # This single software gate already includes focused acceptance negative tests.
