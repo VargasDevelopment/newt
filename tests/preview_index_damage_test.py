@@ -258,6 +258,8 @@ def opening_frame(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-opening-frame-') as tmp:
         directory = Path(tmp)
         index, _ = seed_styles(binary, directory, 12, extra_members=550)
+        # Capture a genuine slow open. A bound picture can answer first.
+        (directory / 'seed-card/Newt/Cache/resume.pic').unlink(missing_ok=True)
         snapshot = {'card.freeze': '.epub', 'freeze': 'card.read'}
         traced(binary, directory, (BACK,), **snapshot, **{'card.after_press': '1'})
         opening = (directory / 'panel.bin').read_bytes()

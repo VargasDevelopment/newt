@@ -247,7 +247,7 @@ impl Runtime {
         let _action = events.action.scope(crate::reader_action::ActionStage::SessionSetup);
         let Events { queue, control, task, action: trace } = events;
         let at = millis();
-        control.with_open(at, |control, owned| {
+        control.with_book_open(at, |control, owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
             let opened = self.open_selected_armed(home, ui, logical, &mut events, profile, prepared, session_checkpoint,
                 origin, at, owned);
@@ -272,14 +272,13 @@ impl Runtime {
         self.reading_refresh.reset();
         if self.idle.screen != Screen::EpubReading as u8 { self.idle.resume = None; }
         let was_active = self.selection.active();
-        if !self.picture_candidate_image(home, ui, owned, session_checkpoint) && owned {
-            let work = if was_active {
-                let name = self.selection.identity().filename;
-                let Ok(name) = CStr::from_bytes_until_nul(&name) else { return false; };
-                if self.receipt_present_image(home, name) { newt_reader_ui::SlowWork::Opening }
-                else { newt_reader_ui::SlowWork::FirstOpen }
-            } else { newt_reader_ui::SlowWork::Opening };
-            self.acknowledge_and_restart_image(home, ui, logical, work, events.control, events.action);
+        if owned && ui.press == crate::app_image::PressState::Accepted {
+            if was_active && !session_checkpoint {
+                ui.press = crate::app_image::PressState::Deferred;
+            } else {
+                self.acknowledge_and_restart_image(home, ui, logical, newt_reader_ui::SlowWork::Opening,
+                    events.control, events.action);
+            }
         }
         if !was_active {
             if self.selection.flags() & flag::CARD_MISSING != 0 && !recovery_open {
@@ -386,7 +385,7 @@ impl Runtime {
                 return true;
             }
         }
-        self.answer_picture_image(home, ui, logical, events.control, events.action);
+        self.answer_prepared_open_image(home, ui, logical, events);
         // The source is prepared first. Reader backing is admitted here, not
         // at boot, and every explicit open can retry a previous allocation failure.
         self.memory = ReaderBacking::Closed;
