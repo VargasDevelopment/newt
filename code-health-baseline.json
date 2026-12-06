@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4145984,
+      "flash_bytes": 4146144,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,12 +28,12 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "c7a24dad5202399ecc978b2327aceabdfd77a36a",
-      "before": 4123776,
-      "after": 4145984,
-      "reason": "The clean regional DEV USB build adds 22,208 B over 47f2b256. The 80 px native Fen and Axotl A\u2013Z initials use 17,841 B of linked ink and glyph records. The remaining growth covers CSS admission, bounded two-row placement and painting. Resident SRAM stays at 124,096 B, RTC at 300 B and lent Wi-Fi RAM at 22,528 B. The selected stack frames stay at 0/16/32/48/528 B, and the common chapter layout flush frame falls from 208 B to 192 B.",
-      "reviewer": "GPT-6 Astra local adversarial, thermonuclear and pagination reviews.",
-      "owner_approval": "2026-12-06: approved flash growth above 8 KiB for the sharper native initials in both reading fonts."
+      "source_revision": "8754de1543d1b7f512e1b4190a49a34d3ee535f3",
+      "before": 4145984,
+      "after": 4146144,
+      "reason": "The clean v0.12.0 image measures 4,146,144 B, 288 B above the clean 0d3a5bbc image and 160 B above the prior ceiling. The approved What's new entry adds 248 B of linked read-only data and 48 B of rendering code. Image padding shrinks by 8 B. Resident RAM remains 124,096 B, RTC 300 B, lent Wi-Fi RAM 22,528 B, and the selected stack frames 0/16/32/48/528 B.",
+      "reviewer": "Independent Codex correctness and maintainability review.",
+      "owner_approval": "2026-12-06: approved the measured flash-only ceiling increase for the v0.12.0 notes if there is no obvious maintainable reduction."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
