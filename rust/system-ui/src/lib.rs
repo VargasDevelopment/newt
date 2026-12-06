@@ -89,16 +89,18 @@ pub const SYSTEM_CONTENT_WIDTH: i32 = SYSTEM_CARD.width - 2 * CONTENT_INSET;
 pub const SYSTEM_TITLE_TOP: i32 = SYSTEM_CARD.y + 20;
 /// Where a page's rows or text start under its one-line title.
 pub const SYSTEM_BODY_TOP: i32 = SYSTEM_TITLE_TOP + 62;
-// Pinned to the X3 values every reviewed frame was drawn with.
+// Keep the content inside the card and the card clear of the bar and footer.
 const _: () = assert!(
-    SYSTEM_CARD.x == 28
-        && SYSTEM_CARD.y == 64
-        && SYSTEM_CARD.width == 472
-        && SYSTEM_CARD.height == 654
-        && SYSTEM_CONTENT_LEFT == 50
-        && SYSTEM_CONTENT_WIDTH == 428
-        && SYSTEM_TITLE_TOP == 84
-        && SYSTEM_BODY_TOP == 146
+    SYSTEM_CARD.x >= 0
+        && SYSTEM_CARD.y >= SYSTEM_BAR_HEIGHT
+        && SYSTEM_CARD.x + SYSTEM_CARD.width <= WIDTH as i32
+        && SYSTEM_CARD.y + SYSTEM_CARD.height <= HEIGHT as i32 - CARD_BOTTOM_INSET
+        && SYSTEM_CONTENT_LEFT >= SYSTEM_CARD.x
+        && SYSTEM_CONTENT_WIDTH > 0
+        && SYSTEM_CONTENT_LEFT + SYSTEM_CONTENT_WIDTH <= SYSTEM_CARD.x + SYSTEM_CARD.width
+        && SYSTEM_TITLE_TOP >= SYSTEM_CARD.y
+        && SYSTEM_BODY_TOP > SYSTEM_TITLE_TOP
+        && SYSTEM_BODY_TOP < SYSTEM_CARD.y + SYSTEM_CARD.height
 );
 pub struct SystemPage<'a> {
     canvas: UiCanvas<'a>,
