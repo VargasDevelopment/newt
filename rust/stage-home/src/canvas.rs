@@ -1,5 +1,6 @@
 use crate::{
-    FRAME_BYTES, Frame, HomePlane, StageBackdrop, cstr,
+    Frame, HomePlane, StageBackdrop, cstr,
+    BACKDROP_WIDTH, BACKDROP_HEIGHT, BACKDROP_PLANE_BYTES,
     span::{Span, fit},
 };
 use newt_ui_canvas::atlas::{self, Face};
@@ -48,12 +49,27 @@ impl<'a> StageCanvas<'a> {
         let offset = if plane == HomePlane::Lsb {
             0
         } else {
-            FRAME_BYTES
+            BACKDROP_PLANE_BYTES
         };
-        frame.copy_from_slice(&backdrop[offset..offset + FRAME_BYTES]);
-        if plane == HomePlane::Monochrome {
-            for b in frame.iter_mut() {
-                *b = !*b;
+        if WIDTH as usize == BACKDROP_WIDTH && HEIGHT as usize == BACKDROP_HEIGHT {
+            frame.copy_from_slice(&backdrop[offset..offset + BACKDROP_PLANE_BYTES]);
+            if plane == HomePlane::Monochrome {
+                for b in frame.iter_mut() { *b = !*b; }
+            }
+        } else {
+            // Preserve source pixels and header placement; pad the paper with white.
+            frame.fill(0);
+            for y in 0..HEIGHT as usize {
+                for x in 0..WIDTH as usize {
+                    let bit = if x < BACKDROP_WIDTH && y < BACKDROP_HEIGHT {
+                        let source = y * BACKDROP_WIDTH + x;
+                        backdrop[offset + source / 8] & (0x80 >> (source % 8)) != 0
+                    } else { true }; // neutral white in both selector planes
+                    if bit != (plane == HomePlane::Monochrome) {
+                        let target = y * WIDTH as usize + x;
+                        frame[target / 8] |= 0x80 >> (target % 8);
+                    }
+                }
             }
         }
         Self {
@@ -63,10 +79,13 @@ impl<'a> StageCanvas<'a> {
         }
     }
     fn backdrop_tone(&self, x: i32, y: i32) -> u32 {
-        let at = (y * WIDTH + x) as usize;
+        if x < 0 || y < 0 || x as usize >= BACKDROP_WIDTH || y as usize >= BACKDROP_HEIGHT {
+            return 3;
+        }
+        let at = y as usize * BACKDROP_WIDTH + x as usize;
         let mask = 0x80 >> (at % 8);
         u32::from(self.backdrop[at / 8] & mask != 0)
-            | (u32::from(self.backdrop[FRAME_BYTES + at / 8] & mask != 0) << 1)
+            | (u32::from(self.backdrop[BACKDROP_PLANE_BYTES + at / 8] & mask != 0) << 1)
     }
     pub fn pixel(&mut self, x: i32, y: i32, tone: u32) {
         if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {

@@ -10,7 +10,21 @@ fn cstr(t: Option<&[u8]>) -> &[u8] {
     &t[..t.iter().position(|&b| b == 0).unwrap_or(t.len())]
 }
 fn base_tone(x: i32, y: i32) -> u32 {
-    let tile = (y / 8 * (WIDTH as i32 / 8) + x / 8) as usize;
+    if x < 0 || y < 0 || x as usize >= data::BASE_WIDTH || y as usize >= HEIGHT {
+        return 3;
+    }
+    // Body pixels stay fixed; the source's footer is one bottom-anchored cutout.
+    // The same mapping serves both the raster and glyph background blending.
+    let y = if HEIGHT == data::BASE_HEIGHT {
+        y
+    } else {
+        let footer = HEIGHT as i32 - 44;
+        let source_footer = data::BASE_HEIGHT as i32 - 44;
+        if y >= footer { source_footer + y - footer }
+        else if y < source_footer { y }
+        else { return 3; }
+    };
+    let tile = (y / 8 * (data::BASE_WIDTH as i32 / 8) + x / 8) as usize;
     let byte = data::BASE_MAP[tile] as usize * 16 + (y % 8) as usize * 2 + (x % 8) as usize / 4;
     u32::from((data::BASE_TILES[byte] >> (6 - 2 * (x % 4))) & 3)
 }
@@ -32,13 +46,22 @@ fn pixel(frame: &mut Frame, plane: HomePlane, x: i32, y: i32, tone: u32) {
     }
 }
 fn base_rows(frame: &mut Frame, plane: HomePlane, first: i32, end: i32, left: usize, right: usize) {
+    if WIDTH != data::BASE_WIDTH || HEIGHT != data::BASE_HEIGHT {
+        // Preserve frozen source pixels; pad the paper with white.
+        for y in first..end {
+            for x in left * 8..right * 8 {
+                pixel(frame, plane, x as i32, y, base_tone(x as i32, y));
+            }
+        }
+        return;
+    }
     // Packed selector gather; writes each requested byte exactly once.
     let shift = if plane == HomePlane::Lsb { 0 } else { 1 };
     let gather = |v: u8| ((v >> 3) & 8) | ((v >> 2) & 4) | ((v >> 1) & 2) | (v & 1);
     for y in first..end {
         for x in left..right {
             let source =
-                data::BASE_MAP[y as usize / 8 * (WIDTH / 8) + x] as usize * 16 + y as usize % 8 * 2;
+                data::BASE_MAP[y as usize / 8 * (data::BASE_WIDTH / 8) + x] as usize * 16 + y as usize % 8 * 2;
             let mut selectors = (gather(data::BASE_TILES[source] >> shift) << 4)
                 | gather(data::BASE_TILES[source + 1] >> shift);
             if plane == HomePlane::Monochrome {
@@ -243,7 +266,8 @@ pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>,
     let Some(frame) = frame else {
         return;
     };
-    frame[748 * (WIDTH / 8)..].fill(if plane == HomePlane::Monochrome {
+    let top = HEIGHT - 44;
+    frame[top * (WIDTH / 8)..].fill(if plane == HomePlane::Monochrome {
         0
     } else {
         255
@@ -257,24 +281,19 @@ pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>,
         if cstr(label).is_empty() {
             continue;
         }
-        base_rows(
-            frame,
-            plane,
-            748,
-            HEIGHT as i32,
-            (x - 49) as usize / 8,
-            (x + 49) as usize / 8 + 1,
-        );
+        let left = (x - 49) as usize / 8;
+        let right = (x + 49) as usize / 8 + 1;
+        base_rows(frame, plane, top as i32, HEIGHT as i32, left, right);
         // Keep the setup prompt's full action in the standard button cell.
         let face = if label == Some(b"Choose") { Face::R24 } else { Face::R28 };
-        home_text(frame, plane, x, 779, label, face, 94, 1);
+        home_text(frame, plane, x, HEIGHT as i32 - 13, label, face, 94, 1);
     }
 }
 pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
     let (Some(frame), Some(&x)) = (frame, [95usize, 201, 331, 437].get(slot)) else {
         return false;
     };
-    (748..HEIGHT)
+    (HEIGHT - 44..HEIGHT)
         .any(|y| ((x - 49) / 8..=(x + 49) / 8).any(|byte| frame[y * (WIDTH / 8) + byte] != 0))
 }
 /// Disjoint borrows forbid aliasing `source` and `frame`. Absent source/dest

@@ -93,6 +93,8 @@ def focused(suite):
             command.append('--portable-only' if script == 'library_cover_prepare_test.py' else str(binary))
             phase_run(command, check=True, cwd=ROOT,
                       cpu_budgets=gate_runner.cpu_budgets())
+        phase_run([sys.executable, '-B', str(ROOT / 'tests/frozen_raster_test.py')],
+                  check=True, cwd=ROOT, cpu_budgets=gate_runner.cpu_budgets())
     print(f"PASS development suite {suite}; complete host/native gates and physical proof remain required", flush=True)
 
 
