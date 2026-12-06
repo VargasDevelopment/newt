@@ -3,6 +3,7 @@
 use core::fmt::Write;
 use newt_c3_board::dev_usb as usb;
 use newt_core::{app::Action, durable::Commit, quick_start::{self, Record, Step}};
+use newt_core::setup_refusal::{Framing, Route};
 use newt_device_ui::{HolidayOutfits, SleepScreenChoices};
 use crate::{app_image::{Application, Home, Reader}, home_startup::HomeChoice,
     home_startup::preferences::SaveResult as ResultWord, serial_console::Row};
@@ -16,6 +17,8 @@ use wire::{SETTINGS, Target};
 
 const CONSENT_MS: u32 = 120_000;
 const ITEM_INTERVAL_MS: u32 = 150;
+const REFUSAL_TX_MS: u32 = 1_000;
+const NOT_NOW: &[u8] = b"{\"kind\":\"not-now\"}\n";
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum Phase {
@@ -68,24 +71,47 @@ pub trait Receive {
 }
 
 #[derive(Default)]
-pub struct Refuse { last_byte: u32, in_line: bool, discard: bool }
+pub struct Refuse { framing: Framing, tx: RefusalTx }
+
+#[derive(Clone, Copy, Default)]
+enum RefusalTx {
+    #[default]
+    Idle,
+    Reply(u32),
+    Tail(u32),
+}
+
+impl RefusalTx {
+    fn poll(self, now: u32) -> Self {
+        match self {
+            Self::Reply(since) if now.wrapping_sub(since) < REFUSAL_TX_MS => {
+                if send_row(NOT_NOW) { return Self::Tail(now); }
+                // A stale HWCDC flag can re-arm, and a full ring can drain.
+                let _ = usb::flush_tx_tail();
+                self
+            }
+            // The refusal can complete a full USB packet with already queued bytes.
+            Self::Tail(since) if now.wrapping_sub(since) < REFUSAL_TX_MS && !usb::flush_tx_tail() => self,
+            _ => Self::Idle,
+        }
+    }
+}
 
 impl Receive for Refuse {
     fn read(&mut self, _: bool, now: u32) -> i32 {
-        if now.wrapping_sub(self.last_byte) >= 1_000 { self.in_line = false; }
+        if self.framing.expire(now) { self.tx = RefusalTx::Reply(now); }
+        let mut console_byte = -1;
         for _ in 0..64 {
             let byte = usb::read_byte();
             if byte < 0 { break; }
-            self.last_byte = now;
-            if !self.in_line { self.discard = byte == i32::from(b'{'); }
-            self.in_line = byte != i32::from(b'\n');
-            if !self.discard { return byte; }
-            if !self.in_line {
-                end_word("not-now");
-                break;
+            match self.framing.push(byte as u8, now) {
+                Route::Console => { console_byte = byte; break; }
+                Route::Refuse => { self.tx = RefusalTx::Reply(now); break; }
+                Route::Discard => {}
             }
         }
-        -1
+        self.tx = self.tx.poll(now);
+        console_byte
     }
 }
 
@@ -132,11 +158,13 @@ fn send(args: core::fmt::Arguments<'_>) {
     let mut bytes = [0; 96];
     let mut row = Row::new(&mut bytes);
     if row.write_fmt(args).is_ok() {
-        // A whole row or a drop. The SDK ring has one writer on this task.
-        if usb::available_for_write() >= row.length as i32 {
-            let _ = usb::write(&row.bytes[..row.length]);
-        }
+        let _ = send_row(&row.bytes[..row.length]);
     }
+}
+
+fn send_row(bytes: &[u8]) -> bool {
+    // The SDK ring has one writer on this task, and the ISR only frees room.
+    usb::available_for_write() >= bytes.len() as i32 && usb::write(bytes) == bytes.len()
 }
 
 fn end_word(kind: &str) {

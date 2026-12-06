@@ -175,34 +175,39 @@ def posix_directory(text: str) -> str:
                         '    *name=entry ? entry->d_name : NULL;')
 
 
-def build(edits=None) -> Path:
+def build(edits=None, *, dev_usb=True) -> Path:
     """The firmware host binary. With `edits` ([(firmware file under
     rust/firmware, exact old text, new text)]), a control relinked from the
     last build's generated copy; each old text must occur exactly once."""
     if edits:
         return control(edits)
-    WORK.mkdir(parents=True, exist_ok=True)
+    work = WORK if dev_usb else WORK / 'without-dev-usb'
+    work.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    run = host_build.logged_runner(WORK, env, timeout=900)
-    build = host_build.Build(WORK, ROOT, run)
+    run = host_build.logged_runner(work, env, timeout=900)
+    build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    build.dependencies(DEPENDENCY_FEATURES)
-    (WORK / 'expat_bridge.c').write_text(
+    build.dependencies(DEPENDENCY_FEATURES, dev_usb=dev_usb)
+    (work / 'expat_bridge.c').write_text(
         expat_bridge((ROOT / 'rust/target-expat/native/expat_bridge.c').read_text()))
-    build.parser_objects(PREVIEW / 'fakes/board.c', bridge=WORK / 'expat_bridge.c')
+    build.parser_objects(PREVIEW / 'fakes/board.c', bridge=work / 'expat_bridge.c')
     build.generate_sources()
     build.wire_sources()
-    (WORK / 'download.c').write_text(download((host_build.SALAMANDER / 'native_io/native/download.c').read_text()))
+    (work / 'download.c').write_text(download((host_build.SALAMANDER / 'native_io/native/download.c').read_text()))
     # The entry, fixture, radio, HTTPS and partition fakes sit beside board.c and ports.c.
     others = [(path.stem, path) for path in sorted((PREVIEW / 'fakes').glob('*.c'))
               if path.name not in ('board.c', 'ports.c')]
-    directory = WORK / 'posix_directory.c'
+    directory = work / 'posix_directory.c'
     directory.write_text(posix_directory(
         (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
     build.posix_objects(build.native_io(native_io), PREVIEW / 'fakes/ports.c',
-                        extra=[('download', WORK / 'download.c'), *others], directory=directory)
-    build.root(None, features=FEATURES)
-    build.link(FIRMWARE)
+                        extra=[('download', work / 'download.c'), *others], directory=directory)
+    features = FEATURES if dev_usb else tuple(f for f in FEATURES if f != 'dev-usb')
+    firmware = work / 'firmware'
+    build.root(None, features=features)
+    build.link(firmware)
+    if not dev_usb:
+        return firmware
     # Controls in later processes relink with this exact command and root.
     LINK.write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')

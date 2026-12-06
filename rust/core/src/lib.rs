@@ -14,6 +14,7 @@ pub mod progress_store;
 pub mod reading_state_namespace;
 pub mod refresh;
 pub mod settings_contract;
+pub mod setup_refusal;
 pub mod resume_picture;
 pub mod sd_record;
 pub mod wire;

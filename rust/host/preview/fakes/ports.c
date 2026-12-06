@@ -352,7 +352,23 @@ void nsc_begin(void) {
 }
 void nsc_set_tx_timeout_ms(uint32_t ms) { (void)ms; }
 void nsc_flush(void) { if (serial_log) fflush(serial_log); }
-uint8_t nsc_wake_transmitter(void) { return 1; }
+static const char refusal_row[] = "{\"kind\":\"not-now\"}\n";
+static uint32_t last_fixture_byte_ms, tail_queued_ms;
+static int refusal_tail_held;
+static void trace_refusal(void) {
+    if (!preview_conf_is("usb.trace-refusal", "1")) return;
+    FILE *trace = fopen(preview_path("usb-refusal-ms.txt"), "a");
+    if (trace) { fprintf(trace, "%lu\n", (unsigned long)(nb_millis() - last_fixture_byte_ms)); fclose(trace); }
+}
+uint8_t nsc_wake_transmitter(void) {
+    if (refusal_tail_held) {
+        if (nb_millis() == tail_queued_ms) return 0;
+        if (serial_log) fputs(refusal_row, serial_log);
+        trace_refusal();
+        refusal_tail_held = 0;
+    }
+    return 1;
+}
 static uint32_t cover_usb_resume;
 static int cover_usb_work, cover_monitor_active;
 static size_t cover_usb_used;
@@ -380,7 +396,15 @@ uint8_t nsc_link_present(void) {
     if (usb_fixture && nb_millis() >= (uint32_t)preview_conf_long("usb.disconnect-ms", UINT32_MAX)) return 0;
     return (uint8_t)(connected || usb_fixture);
 }
-uint8_t nsc_connected(void) { return nsc_link_present(); }
+uint8_t nsc_connected(void) {
+    static int missed_cdc_sample;
+    if (!missed_cdc_sample && first_input.length && first_input.next == first_input.length
+        && preview_conf_is("usb.cdc-miss-after-request", "1")) {
+        missed_cdc_sample = 1;
+        return 0;
+    }
+    return nsc_link_present();
+}
 int32_t nsc_available(void) {
     if (cover_input_pending()) { cover_trace("cover-input.txt"); return 1; }
     /* Input arriving inside prepare, before any cover handle opens. */
@@ -391,7 +415,10 @@ int32_t nsc_available(void) {
 }
 int32_t nsc_read_byte(void) {
     struct usb_input *input = usb_masked ? NULL : wire_input();
-    if (input) return input->bytes[input->next++];
+    if (input) {
+        last_fixture_byte_ms = nb_millis();
+        return input->bytes[input->next++];
+    }
     return request_next < request_length ? (uint8_t)request[request_next++] : -1;
 }
 uint32_t nsc_put_rx_begin(void) {
@@ -438,6 +465,16 @@ size_t nsc_write(const uint8_t *data, size_t length) {
     }
     if (usb_fixture && length >= 16 && memcmp(data, "{\"kind\":\"result\"", 16) == 0)
         usb_result_sent = 1;
+    if (length == sizeof refusal_row - 1 && memcmp(data, refusal_row, length) == 0) {
+        // At a full packet boundary the IN FIFO only has room for a tail
+        // wake on a later poll.
+        if (preview_conf_is("usb.hold-refusal-tail", "1")) {
+            refusal_tail_held = 1;
+            tail_queued_ms = nb_millis();
+            return length;
+        }
+        trace_refusal();
+    }
     if (serial_log) fwrite(data, 1, length, serial_log);
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n') {
