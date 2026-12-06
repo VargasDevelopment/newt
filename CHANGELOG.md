@@ -15,6 +15,28 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.12.0
+
+### Feat
+- **reader**: render authored two-line EPUB initials (#334)
+- **reader**: render EPUB tables as grids (#331)
+- **installer**: name Add books on the Done screen (#323)
+- **installer**: send choices to a Newt that already runs (#322)
+### Fix
+- **bench**: verify a separate native build for reading acceptance (#340)
+- **onboarding**: welcome readers to Newt (#337)
+- **ui**: separate frozen rasters from display geometry (#336)
+- **native**: guarantee cover allocation alignment across C ABIs (#335)
+- **installer**: report unverified X3 flash size (#330)
+- **installer**: help Linux readers when the X3's port won't open (#327)
+- **books**: repaint after a failed open (#326)
+### Refactor
+- **ui**: keep X3 geometry expectations in regression coverage (#333)
+- **input**: keep physical button facing in Salamander (NEWT-335) (#332)
+- **storage**: remove unused NVS book-progress migration (#324)
+### Perf
+- **home**: speed up Home wake with Direct paint and A/B cache (#325)
+
 ## v0.11.0
 
 ### Feat
