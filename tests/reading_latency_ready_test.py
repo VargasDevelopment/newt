@@ -336,7 +336,7 @@ class ReadingLatencyReadyTest(unittest.TestCase):
         self.assertEqual(result['state'], 'pass')
 
     def test_oversized_generated_bundle_stops_before_creating_output(self):
-        self.current['conditions']['oversized'] = 'x' * (1024 * 1024)
+        self.current['conditions']['oversized'] = 'x' * (1024 * 1024 - 10000)
         self.write('.build/conditions.json', self.current['conditions'])
         path = self.root / '.build/private/oversized-export.json'
         with self.assertRaisesRegex(ValueError, 'Invalid bounded latency baseline'):
