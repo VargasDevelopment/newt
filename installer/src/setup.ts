@@ -128,7 +128,7 @@ export interface SetupLink {
 export type Results = Readonly<Partial<Record<Sent | 'wifi', Saved | 'skipped'>>>;
 
 // Why setup ended quietly. `incomplete`: Newt answered, but not everything saved.
-export type Ending = 'not-now' | 'cancelled' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'wifi-unavailable' | 'incomplete';
+export type Ending = 'not-now' | 'cancelled' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'wifi-cancelled' | 'wifi-unavailable' | 'incomplete';
 
 export type SetupScreen =
   | { readonly kind: 'allow'; readonly wifi: boolean; readonly cancelling?: true } // waiting for a press on the X3
@@ -253,7 +253,7 @@ export class Setup {
     this.#show({ kind: 'allow', wifi: true });
     if (abort.signal.aborted) {
       this.#results.wifi = 'skipped';
-      return this.#end('wifi-skipped');
+      return this.#end('wifi-cancelled');
     }
     const asked = await wifi
       .ask(abort.signal)
@@ -261,7 +261,7 @@ export class Setup {
     this.#allowAbort = null;
     if (abort.signal.aborted || asked.kind === 'cancelled') {
       this.#results.wifi = 'skipped';
-      return this.#end('wifi-skipped');
+      return this.#end('wifi-cancelled');
     }
     if (asked.kind === 'networks')
       return this.#show({ kind: 'networks', names: asked.names, results: { ...this.#results } });

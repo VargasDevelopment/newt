@@ -322,10 +322,11 @@ function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer)
 
 // The returning reader's start: the choices go to the Newt the X3 runs now.
 // Newt takes them only while its Quick start is open (computer_setup.rs).
-function sendStart(concierge: Concierge, actions: Actions): HTMLElement {
+function sendStart(concierge: Concierge, actions: Actions, setupCancelled: boolean): HTMLElement {
   return page(
     'Send your choices to your Newt',
     h('p', { class: 'lead' }, 'Nothing is reinstalled. Your books, your place and your other settings stay as they are.'),
+    setupCancelled ? h('p', { class: 'outcome' }, DISMISS_SETUP_PROMPT) : null,
     resultRows(concierge.choices, undefined),
     h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices) }, 'Change your choices'), '.'),
     h(
@@ -344,6 +345,9 @@ function sendStart(concierge: Concierge, actions: Actions): HTMLElement {
 const INSTALLED = 'Newt is installed. You can unplug your X3.';
 const QUICK_START_ONLY = 'Your X3 takes choices only while Quick start is open.';
 const FINISH_QUICK_START = 'Once your X3 shows Saved, follow Next through Quick start.';
+// HWCDC cannot detect port close, so a cancelled wait can leave a prompt open on the X3.
+const DISMISS_SETUP_PROMPT = 'If your X3 already shows “Set up from your computer?”, choose Not now on your X3 before trying again.';
+const DISMISS_WIFI_PROMPT = 'If your X3 already shows “Set up Wi-Fi from your computer?”, choose Not now on your X3 before trying again.';
 const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   'not-now': 'Setup did not start',
   cancelled: 'Setup cancelled',
@@ -351,6 +355,7 @@ const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   lost: 'Your X3 stopped answering',
   'wifi-not-now': 'Wi-Fi not set up',
   'wifi-skipped': 'Wi-Fi not set up',
+  'wifi-cancelled': 'Wi-Fi not set up',
   'wifi-unavailable': 'Wi-Fi setup is unavailable from this page',
 };
 
@@ -457,10 +462,12 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
         sent(choices).some((id) => screen.results[id] === 'not-saved' || screen.results[id] === 'not-confirmed');
       // A Newt outside Quick start answers Not now, and an older one may not answer at all.
       const unheard = direct && (screen.why === 'not-now' || screen.why === 'no-answer') && !anySent;
+      const dismissPrompt = screen.why === 'cancelled' ? DISMISS_SETUP_PROMPT : screen.why === 'wifi-cancelled' ? DISMISS_WIFI_PROMPT : null;
       return page(
         title,
         h('p', { class: 'lead' }, direct || screen.why === 'lost' || screen.why === 'no-answer' ? 'You can unplug your X3.' : INSTALLED),
         h('p', {}, body),
+        dismissPrompt ? h('p', { class: 'outcome' }, dismissPrompt) : null,
         anySent ? resultRows(choices, screen.results) : null,
         retry ? h('p', {}, 'If your X3 shows setup results, follow Next to finish. For another send, keep Quick start open on your X3. You can reopen it from Settings. Then pick your connected X3 from the list.') : null,
         unheard ? h('p', {}, 'No Quick start in Settings? Install Newt instead.') : null,
@@ -475,7 +482,7 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
 
 const STEPS = { write: 'Writing', check: 'Checking what was written', select: 'Setting it to start', restart: 'Restarting your X3' } as const;
 
-function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: boolean, concierge?: Concierge): HTMLElement {
+function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: boolean, concierge?: Concierge, setupCancelled = false): HTMLElement {
   switch (screen.kind) {
     case 'start':
       if (concierge) return conciergeStart(concierge, actions, newt);
@@ -589,6 +596,7 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: bo
         return page(
           ['', screen.survey.firmware.name, ' is already installed'],
           h('p', { class: 'lead' }, 'You can send your choices now.'),
+          setupCancelled ? h('p', { class: 'outcome' }, DISMISS_SETUP_PROMPT) : null,
           h(
             'ol',
             { class: 'steps' },
@@ -612,14 +620,16 @@ export interface View {
   readonly concierge?: Concierge | undefined;
   // The reader sends choices to the Newt the X3 runs now, with no install.
   readonly sending?: boolean | undefined;
+  // Returned from a cancelled Allow wait: the X3 may still show its consent prompt.
+  readonly setupCancelled?: boolean | undefined;
   readonly linux?: boolean | undefined; // desktopLinux(navigator.userAgent)
 }
 
-function body({ screen, setup, concierge, sending = false, linux = false }: View, actions: Actions, newt: NewtOffer): HTMLElement {
+function body({ screen, setup, concierge, sending = false, setupCancelled = false, linux = false }: View, actions: Actions, newt: NewtOffer): HTMLElement {
   if (setup && concierge) return setupPage(setup, concierge.choices, actions, sending);
   // A browser without Web Serial can't send either; its page says what to do.
-  if (sending && concierge && screen.kind !== 'unsupported') return sendStart(concierge, actions);
-  return screenPage(screen, actions, newt, linux, concierge);
+  if (sending && concierge && screen.kind !== 'unsupported') return sendStart(concierge, actions, setupCancelled);
+  return screenPage(screen, actions, newt, linux, concierge, setupCancelled);
 }
 
 const feedback = new WeakMap<HTMLElement, { task: TaskFeedback; host: HTMLElement }>();

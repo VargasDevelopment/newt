@@ -118,6 +118,8 @@ async function sendSetup(
     expired = true;
     cancelRead();
   };
+  // Closing the port stops the browser read; HWCDC cannot detect port close,
+  // so the UI also tells the reader to choose Not now on any prompt on the X3.
   const onAbort = () => {
     if (saving) return;
     cancelled = true;

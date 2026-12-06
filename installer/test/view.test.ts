@@ -168,3 +168,48 @@ describe('setup Allow and Saving screens', () => {
     expect(all(saving, 'button')).toEqual([]);
   });
 });
+
+describe('pending consent dismissal guidance after cancel', () => {
+  const concierge = { choices: readChoices('#orientation=portrait&wifi=set-up') };
+  const SETUP_NOTICE = 'If your X3 already shows “Set up from your computer?”, choose Not now on your X3 before trying again.';
+  const WIFI_NOTICE = 'If your X3 already shows “Set up Wi-Fi from your computer?”, choose Not now on your X3 before trying again.';
+
+  it('shows the notice on already and sendStart only when returning from a cancelled wait', async () => {
+    const survey = await newtSurvey();
+    const alreadyNormal = renderView({ screen: { kind: 'already', survey }, concierge });
+    expect(alreadyNormal.textContent).not.toContain(SETUP_NOTICE);
+    expect(alreadyNormal.querySelector('.outcome')).toBeNull();
+
+    const alreadyCancelled = renderView({ screen: { kind: 'already', survey }, concierge, setupCancelled: true });
+    expect(alreadyCancelled.querySelector('.outcome')?.textContent).toBe(SETUP_NOTICE);
+
+    const sendNormal = renderView({ screen: { kind: 'start' }, concierge, sending: true });
+    expect(sendNormal.textContent).not.toContain(SETUP_NOTICE);
+    expect(sendNormal.querySelector('.outcome')).toBeNull();
+
+    const sendCancelled = renderView({ screen: { kind: 'start' }, concierge, sending: true, setupCancelled: true });
+    expect(sendCancelled.querySelector('.outcome')?.textContent).toBe(SETUP_NOTICE);
+  });
+
+  it('shows the notice on cancelled ended screens and omits it on non-cancelled endings', () => {
+    const postInstallCancelled = renderView({ screen: { kind: 'start' }, setup: { kind: 'ended', why: 'cancelled', results: {} }, concierge });
+    expect(postInstallCancelled.querySelector('.outcome')?.textContent).toBe(SETUP_NOTICE);
+
+    const wifiCancelled = renderView({
+      screen: { kind: 'start' },
+      setup: { kind: 'ended', why: 'wifi-cancelled', results: { orientation: 'saved', wifi: 'skipped' } },
+      concierge,
+    });
+    expect(wifiCancelled.querySelector('.outcome')?.textContent).toBe(WIFI_NOTICE);
+
+    for (const why of ['not-now', 'no-answer', 'lost', 'wifi-skipped', 'wifi-not-now'] as const) {
+      const other = renderView({
+        screen: { kind: 'start' },
+        setup: { kind: 'ended', why, results: why.startsWith('wifi') ? { orientation: 'saved', wifi: 'skipped' } : {} },
+        concierge,
+      });
+      expect(other.querySelector('.outcome')).toBeNull();
+      expect(other.textContent).not.toContain('choose Not now on your X3 before trying again');
+    }
+  });
+});

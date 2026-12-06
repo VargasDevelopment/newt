@@ -201,7 +201,7 @@ describe('setup after the install', () => {
     expect(closed).toBe(1);
     expect(setup.screen).toEqual({
       kind: 'ended',
-      why: 'wifi-skipped',
+      why: 'wifi-cancelled',
       results: {
         orientation: 'saved',
         'text-size': 'saved',

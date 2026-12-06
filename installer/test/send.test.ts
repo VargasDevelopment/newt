@@ -46,7 +46,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function mountPage(requestPort: () => Promise<unknown>, direct: boolean) {
+async function mountPage(requestPort: () => Promise<unknown>, direct: boolean, extraHash = '') {
   root = new Element('main');
   const image = await appImage(NEWT);
   const { version, build } = NEWT.newt!;
@@ -54,7 +54,7 @@ async function mountPage(requestPort: () => Promise<unknown>, direct: boolean) {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#orientation=portrait&text-size=24${direct ? '&send=1' : ''}`));
+  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#orientation=portrait&text-size=24${extraHash}${direct ? '&send=1' : ''}`));
   vi.stubGlobal('fetch', async (url: string) => direct
     ? new Response(null, { status: 404 })
     : new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
@@ -196,6 +196,7 @@ it('cancels setup wait from already-installed and lets the reader retry immediat
   click('Install Newt');
   await vi.waitFor(() => expect(labelled('button', 'Send choices')).toBeDefined());
   expect(root.textContent).toContain('On your X3, open Settings, then Quick start.');
+  expect(root.textContent).not.toContain('choose Not now on your X3 before trying again');
 
   click('Send choices');
   await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3')).toBeDefined());
@@ -206,6 +207,7 @@ it('cancels setup wait from already-installed and lets the reader retry immediat
   expect(first.getSignal()?.aborted).toBe(true);
   expect(closed).toHaveBeenCalledOnce();
   expect(usbLink).toHaveBeenCalledExactlyOnceWith(port);
+  expect(root.querySelector('.outcome')?.textContent).toContain('choose Not now on your X3 before trying again');
 
   // Immediately retrying reopens the same port cleanly.
   click('Send choices');
@@ -213,6 +215,7 @@ it('cancels setup wait from already-installed and lets the reader retry immediat
   expect(usbLink).toHaveBeenCalledTimes(2);
   expect(usbLink).toHaveBeenLastCalledWith(port);
   expect(openX3).toHaveBeenCalledOnce();
+  expect(root.querySelector('.outcome')).toBeNull();
 });
 
 it('cancels setup wait from Send to my Newt and returns to the Send start screen', async () => {
@@ -224,6 +227,7 @@ it('cancels setup wait from Send to my Newt and returns to the Send start screen
   const port = { name: 'direct-x3' };
   const requestPort = vi.fn().mockResolvedValue(port);
   await mountPage(requestPort, true);
+  expect(root.textContent).not.toContain('choose Not now on your X3 before trying again');
 
   click('Send choices');
   await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3')).toBeDefined());
@@ -232,6 +236,12 @@ it('cancels setup wait from Send to my Newt and returns to the Send start screen
   await vi.waitFor(() => expect(labelled('h1', 'Send your choices to your Newt')).toBeDefined());
   expect(first.getSignal()?.aborted).toBe(true);
   expect(closed).toHaveBeenCalledOnce();
+  expect(root.querySelector('.outcome')?.textContent).toContain('choose Not now on your X3 before trying again');
+
+  // Switching back to Install and returning to Send clears the stale cancel notice.
+  click('Install Newt instead');
+  click('Send to my Newt');
+  expect(root.querySelector('.outcome')).toBeNull();
 
   click('Send choices');
   await vi.waitFor(() => expect(labelled('h1', 'Setup did not start')).toBeDefined());
@@ -262,6 +272,7 @@ it('cancels post-install setup wait to a retryable screen without re-opening the
   expect(first.getSignal()?.aborted).toBe(true);
   expect(closed).toHaveBeenCalledOnce();
   expect(root.textContent).toContain('Newt is installed. You can unplug your X3.');
+  expect(root.querySelector('.outcome')?.textContent).toContain('choose Not now on your X3 before trying again');
   expect(labelled('button', 'Try setup again')).toBeDefined();
 
   click('Try setup again');
@@ -269,4 +280,43 @@ it('cancels post-install setup wait to a retryable screen without re-opening the
   expect(usbLink).toHaveBeenCalledTimes(2);
   expect(usbLink).toHaveBeenLastCalledWith(retryPort);
   expect(openX3).toHaveBeenCalledOnce();
+  expect(root.querySelector('.outcome')).toBeNull();
+});
+
+it('cancels Wi-Fi Allow wait and guides the reader to dismiss the Wi-Fi prompt on the X3', async () => {
+  const closed = vi.fn();
+  let wifiSignal: AbortSignal | undefined;
+  usbLink.mockResolvedValueOnce({
+    send: async (_message, on) => {
+      on({ kind: 'allowed' });
+      on({ kind: 'result', setting: 'orientation', result: 'saved' });
+      on({ kind: 'result', setting: 'text-size', result: 'saved' });
+      return { kind: 'done', books: false, place: false };
+    },
+    wifi: {
+      ask: (signal) => {
+        wifiSignal = signal;
+        return new Promise((resolve) => {
+          signal?.addEventListener('abort', () => resolve({ kind: 'cancelled' }), { once: true });
+        });
+      },
+      join: async () => ({ kind: 'saved' }),
+    },
+    close: async () => { closed(); },
+  });
+  const requestPort = vi.fn().mockResolvedValue({ name: 'wifi-x3' });
+  await mountPage(requestPort, true, '&wifi=set-up');
+
+  click('Send choices');
+  await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3 once more')).toBeDefined());
+
+  click('Cancel');
+  await vi.waitFor(() => expect(labelled('h1', 'Wi-Fi not set up')).toBeDefined());
+  expect(wifiSignal?.aborted).toBe(true);
+  expect(closed).toHaveBeenCalledOnce();
+  expect(root.querySelector('.outcome')?.textContent).toBe(
+    'If your X3 already shows “Set up Wi-Fi from your computer?”, choose Not now on your X3 before trying again.',
+  );
+  expect(labelled('span', 'Saved')).toBeDefined();
+  expect(labelled('span', 'Skipped')).toBeDefined();
 });
