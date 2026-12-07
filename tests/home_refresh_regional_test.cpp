@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -737,10 +739,18 @@ void salamanderStageFocusBridge() {
         std::uint8_t(gateStart >> 8), std::uint8_t(gateStart),
         std::uint8_t(gateEnd >> 8), std::uint8_t(gateEnd), 1};
   };
-  auto fillRegion = [](std::uint8_t* plane, unsigned index, std::uint8_t value) {
-    const auto& r = kStageRegions[index];
-    for (unsigned y = r.y; y < r.y + r.height; ++y)
-      plane[y * 99 + r.x / 8] = value;
+  using Bars = std::array<std::array<std::uint8_t, kStageRegions[0].height>, 3>;
+  auto solidBars = [](std::array<std::uint8_t, 3> colors) {
+    Bars bars;
+    for (unsigned i = 0; i < bars.size(); ++i) bars[i].fill(colors[i]);
+    return bars;
+  };
+  auto paintBars = [](std::uint8_t* plane, const Bars& bars) {
+    for (unsigned i = 0; i < bars.size(); ++i) {
+      const auto& r = kStageRegions[i];
+      for (unsigned row = 0; row < r.height; ++row)
+        plane[(r.y + row) * 99 + r.x / 8] = bars[i][row];
+    }
   };
   auto matchesFlipped = [&](const std::vector<std::uint8_t>& actual,
                             const std::vector<std::uint8_t>& logical) {
@@ -753,7 +763,7 @@ void salamanderStageFocusBridge() {
 
   for (const uint32_t mode : {2u /* Direct */, 0u /* Overlay */}) {
     const bool direct = (mode == 2u);
-    std::array<std::uint8_t, 3> shownBar = {0x00, 0xff, 0xff};
+    auto shownBars = solidBars({0x00, 0xff, 0xff});
     bus.clear();
     uint32_t accepted = 0;
     if (direct) {
@@ -763,10 +773,8 @@ void salamanderStageFocusBridge() {
           lsb[y * 99 + x] = static_cast<std::uint8_t>((y + x) & 1 ? 0x00 : 0xff);
           msb[y * 99 + x] = static_cast<std::uint8_t>((y + x) & 1 ? 0xff : 0x00);
         }
-      for (unsigned i = 0; i < 3; ++i) {
-        fillRegion(lsb.data(), i, shownBar[i]);
-        fillRegion(msb.data(), i, shownBar[i]);
-      }
+      paintBars(lsb.data(), shownBars);
+      paintBars(msb.data(), shownBars);
       require(nb_gray_base(&display, 2, 1, 1, 0, &accepted) == NB_OK && accepted == 1,
               "Salamander Direct base binds separate Stage focus regions");
       require(nb_gray_copy(&display, 0, lsb.data(), lsb.size()) == NB_OK &&
@@ -780,31 +788,29 @@ void salamanderStageFocusBridge() {
     } else {
       auto* fb = display.getFrameBuffer();
       for (unsigned i = 0; i < frameBytes; ++i) fb[i] = static_cast<std::uint8_t>(i * 7 + 3);
-      for (unsigned i = 0; i < 3; ++i) fillRegion(fb, i, shownBar[i]);
+      paintBars(fb, shownBars);
       require(nb_gray_base(&display, 0, 1, 1, 0, &accepted) == NB_OK && accepted == 1,
               "Salamander Overlay base binds separate Stage focus regions");
       std::vector<std::uint8_t> lsbMask(frameBytes, 0x55), msbMask(frameBytes, 0xaa);
-      for (unsigned i = 0; i < 3; ++i) {
-        fillRegion(lsbMask.data(), i, 0x00);
-        fillRegion(msbMask.data(), i, 0x00);
-      }
+      const auto emptyBars = solidBars({0, 0, 0});
+      paintBars(lsbMask.data(), emptyBars);
+      paintBars(msbMask.data(), emptyBars);
       require(nb_gray_copy(&display, 0, lsbMask.data(), lsbMask.size()) == NB_OK &&
               nb_gray_copy(&display, 1, msbMask.data(), msbMask.size()) == NB_OK &&
               nb_gray_display(&display, 1) == NB_OK,
               "Salamander Overlay paint stages empty-focus masks and displays");
     }
 
-    // Navigate Books (0) -> Apps (1) -> Settings (2) -> Books (0) -> Apps (1).
-    const std::array<std::pair<unsigned, unsigned>, 4> moves = {{{0, 1}, {1, 2}, {2, 0}, {0, 1}}};
     std::vector<std::uint8_t> lastWindow;
-    for (const auto& [from, to] : moves) {
-      const uint32_t mask = (1u << from) | (1u << to);
-      std::array<std::uint8_t, 3> targetBar = {0xff, 0xff, 0xff};
-      targetBar[to] = 0x00;
+    auto updateBars = [&](const Bars& targetBars,
+                          std::initializer_list<unsigned> expectedOrder) {
+      uint32_t mask = 0;
+      for (unsigned index : expectedOrder) mask |= 1u << index;
+      auto nextBar = expectedOrder.begin();
       auto* fb = display.getFrameBuffer();
       // Sentinel outside the focus bars proves the driver never reads the gap.
       std::memset(fb, 0xa5, frameBytes);
-      for (unsigned i = 0; i < 3; ++i) fillRegion(fb, i, targetBar[i]);
+      paintBars(fb, targetBars);
 
       bus.clear();
       accepted = 0;
@@ -832,6 +838,9 @@ void salamanderStageFocusBridge() {
           require(bar >= 0,
                   "Salamander Stage focus PTL must target one exact focus bar without spanning the grayscale gap");
           require((updatedMask & (1u << bar)) == 0, "each selected focus bar refreshes once");
+          require(nextBar != expectedOrder.end() && static_cast<unsigned>(bar) == *nextBar,
+                  "Salamander Stage focus must clear the old bar before drawing the new bar");
+          ++nextBar;
           lastWindow = write.bytes;
         } else if (write.command == 0x20) {
           duLoaded = (write.bytes == duVcom);
@@ -847,13 +856,14 @@ void salamanderStageFocusBridge() {
         } else if (write.command == 0x10) {
           require(partialMode && bar >= 0 && write.bytes.size() == 108,
                   "regional DTM1 write targets the active 108-byte focus bar");
-          const std::uint8_t expected = activated ? targetBar[bar] : shownBar[bar];
-          require(write.bytes == std::vector<std::uint8_t>(108, expected),
+          const auto& expected = (activated ? targetBars : shownBars)[bar];
+          require(std::equal(write.bytes.begin(), write.bytes.end(), expected.rbegin(), expected.rend()),
                   "DTM1 matches previous bar before activation and target bar on post-DRF sync");
           if (activated) ++oldAfter; else ++oldBefore;
         } else if (write.command == 0x13) {
           require(partialMode && bar >= 0 && !activated &&
-                  write.bytes == std::vector<std::uint8_t>(108, targetBar[bar]),
+                  std::equal(write.bytes.begin(), write.bytes.end(),
+                             targetBars[bar].rbegin(), targetBars[bar].rend()),
                   "regional DTM2 write stages the exact 108-byte target bar before activation");
           ++newBefore;
         } else if (write.command == 0x12) {
@@ -868,10 +878,25 @@ void salamanderStageFocusBridge() {
           updatedMask |= (1u << bar);
         }
       }
-      require(updatedMask == mask && ponCount == 1 && pofCount == 1 && !partialMode && !powered,
-              "both selected focus bars update in separate PTLs with one power cycle");
-      shownBar = targetBar;
+      require(nextBar == expectedOrder.end() && updatedMask == mask &&
+              ponCount == 1 && pofCount == 1 && !partialMode && !powered,
+              "selected focus bars update in separate PTLs with one power cycle");
+      shownBars = targetBars;
+    };
+
+    // Exercise both directions and both wraps without rebuilding the base.
+    for (const auto& [from, to] : {std::pair{0u, 1u}, {1u, 2u}, {2u, 1u},
+                                   {1u, 0u}, {0u, 2u}, {2u, 0u}}) {
+      std::array<std::uint8_t, 3> targetBar = {0xff, 0xff, 0xff};
+      targetBar[to] = 0x00;
+      updateBars(solidBars(targetBar), {from, to});
     }
+    updateBars(solidBars({0xf0, 0xff, 0xff}), {0});
+    updateBars(solidBars({0xf0, 0xff, 0x00}), {2});
+    // Books clears except on the last row, which draws. Settings clears first.
+    auto mixedBars = solidBars({0xff, 0xff, 0xff});
+    mixedBars[0].back() = 0x00;
+    updateBars(mixedBars, {2, 0});
 
     // Leaving Home to a binary screen must restore the full 792x528 PTL window,
     // drive from the inverse destination plane, and sync OLD to the destination.
