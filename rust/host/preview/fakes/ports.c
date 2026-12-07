@@ -198,6 +198,8 @@ void preview_settle_reset(void) {
     if (refreshes == (unsigned)preview_conf_long("refresh.synthetic", 0))
         np_send_ticket(NULL, 1, 1);
     if (refreshes == (unsigned)preview_conf_long("refresh.freeze", 0)) preview_freeze();
+    if (refreshes == (unsigned)preview_conf_long("refresh.delay-at", 0))
+        preview_advance((uint32_t)preview_conf_long("refresh.delay-ms", 0));
     /* "freeze=open.back": the first refresh after open.back's press. */
     if (first_refresh_after_open_back && refreshes >= first_refresh_after_open_back) preview_freeze_at("open.back");
 }
@@ -356,19 +358,20 @@ void nsc_begin(void) {
 void nsc_set_tx_timeout_ms(uint32_t ms) { (void)ms; }
 void nsc_flush(void) { if (serial_log) fflush(serial_log); }
 static const char refusal_row[] = "{\"kind\":\"not-now\"}\n";
+static const char asking_row[] = "{\"kind\":\"asking\"}\n";
 static uint32_t tail_queued_ms;
-static int refusal_tail_held;
+static const char *held_setup_tail;
 static void trace_refusal(void) {
     if (!preview_conf_is("usb.trace-refusal", "1")) return;
     FILE *trace = fopen(preview_path("usb-refusal-ms.txt"), "a");
     if (trace) { fprintf(trace, "%lu\n", (unsigned long)(nb_millis() - last_fixture_byte_ms)); fclose(trace); }
 }
 uint8_t nsc_wake_transmitter(void) {
-    if (refusal_tail_held) {
+    if (held_setup_tail) {
         if (nb_millis() == tail_queued_ms) return 0;
-        if (serial_log) fputs(refusal_row, serial_log);
-        trace_refusal();
-        refusal_tail_held = 0;
+        if (serial_log) fputs(held_setup_tail, serial_log);
+        if (held_setup_tail == refusal_row) trace_refusal();
+        held_setup_tail = NULL;
     }
     return 1;
 }
@@ -469,14 +472,17 @@ size_t nsc_write(const uint8_t *data, size_t length) {
     }
     if (usb_fixture && length >= 16 && memcmp(data, "{\"kind\":\"result\"", 16) == 0)
         usb_result_sent = 1;
-    if (length == sizeof refusal_row - 1 && memcmp(data, refusal_row, length) == 0) {
-        // At a full packet boundary the IN FIFO only has room for a tail
-        // wake on a later poll.
-        if (preview_conf_is("usb.hold-refusal-tail", "1")) {
-            refusal_tail_held = 1;
-            tail_queued_ms = nb_millis();
-            return length;
-        }
+    const int is_refusal = length == sizeof refusal_row - 1 && memcmp(data, refusal_row, length) == 0;
+    const int is_asking = length == sizeof asking_row - 1 && memcmp(data, asking_row, length) == 0;
+    // At a full packet boundary the IN FIFO only has room for a tail wake
+    // on a later poll.
+    if ((is_refusal && preview_conf_is("usb.hold-refusal-tail", "1"))
+        || (is_asking && preview_conf_is("usb.hold-asking-tail", "1"))) {
+        held_setup_tail = is_refusal ? refusal_row : asking_row;
+        tail_queued_ms = nb_millis();
+        return length;
+    }
+    if (is_refusal) {
         trace_refusal();
     }
     if (serial_log) fwrite(data, 1, length, serial_log);

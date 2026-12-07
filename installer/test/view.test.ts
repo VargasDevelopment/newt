@@ -167,6 +167,29 @@ describe('setup Allow and Saving screens', () => {
     const saving = renderView({ screen: { kind: 'start' }, setup: { kind: 'saving', results: { orientation: 'saved' } }, concierge });
     expect(all(saving, 'button')).toEqual([]);
   });
+
+  it.each([
+    ['cancel-setup', 'silent', 'cancel-setup'],
+    ['retry-setup', 'silent', 'retry-setup'],
+    ['retry-setup', 'asking', 'cancel-setup'],
+  ] as const)('preserves focus from %s when the reply state becomes %s', (focused, reply, expected) => {
+    class Focusable extends Element {
+      focus() { documentStub.activeElement = this; }
+    }
+    const documentStub = { createElement: (tag: string) => new Focusable(tag), activeElement: null as Focusable | null };
+    vi.stubGlobal('document', documentStub);
+    const root = new Element('main');
+    const paint = (reply: 'silent' | 'asking' | undefined) => render(
+      root as unknown as HTMLElement,
+      { screen: { kind: 'start' }, setup: { kind: 'allow', wifi: false, ...(reply ? { reply } : {}) }, concierge },
+      actions,
+      { status: 'loading' },
+    );
+    paint(focused === 'retry-setup' ? 'silent' : undefined);
+    (root.querySelector(`#${focused}`) as Focusable).focus();
+    paint(reply);
+    expect(documentStub.activeElement).toBe(root.querySelector(`#${expected}`));
+  });
 });
 
 describe('pending consent dismissal guidance after cancel', () => {
