@@ -614,6 +614,7 @@ def main() -> None:
     if "--production" in cli:
         production, transfer = build_production_harness(objects, env)
         subprocess.run([str(production), "--production-fault-close-checks"], check=True, cwd=ROOT, env=env)
+        subprocess.run([str(production), "--production-moved-book-sweep"], check=True, cwd=ROOT, env=env)
         subprocess.run([str(production), "--matrix"], check=True, cwd=ROOT, env=env)
         if run_controls:
             stat = "    FRESULT result = ADD_BOOKS_FAT_CALL(stat)(path, &info);"
@@ -628,14 +629,15 @@ def main() -> None:
                                "        if (result != RES_OK) op_disk_failed = true;\n    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
                                "    }\n    return result;\n}\n\nDRESULT __wrap_ff_disk_ioctl",
                                "--production-read-checks", "FAIL production self-healing")
-            production_core_control(objects, env, transfer, "ignore-oversized-book",
-                                    "if name.is_empty() || name.len() >= crate::library_name::FILENAME_BYTES {\n            unsafe_to_unlink = true;",
-                                    "if false {\n            unsafe_to_unlink = true;",
-                                    "--production-read-checks", "step=sweep_oversized_book_fail_closed")
-            production_core_control(objects, env, transfer, "ignore-sweep-budget",
-                                    "if books_visited > SWEEP_BOOKS_BUDGET {\n            unsafe_to_unlink = true;",
-                                    "if false {\n            unsafe_to_unlink = true;",
-                                    "--production-read-checks", "step=sweep_books_budget_fail_closed")
+            production_core_control(objects, env, transfer, "unlink-shared-stage",
+                                    "if chainless_empty {",
+                                    "if chainless_empty || opened.first_cluster.is_some() {",
+                                    "--production-moved-book-sweep",
+                                    "FAT chain or payload changed (reused head=1)")
+            production_core_control(objects, env, transfer, "unlink-allocated-empty",
+                                    "opened.bytes == 0 && opened.first_cluster.is_none()",
+                                    "opened.bytes == 0",
+                                    "--production-read-checks", "step=sweep_empty_chainless_only")
         return
 
     args = [str(binary)]

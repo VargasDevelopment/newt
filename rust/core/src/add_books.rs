@@ -114,7 +114,7 @@ pub enum Entry {
 pub struct Opened<F> {
     pub file: F,
     pub bytes: u64,
-    /// First cluster of this mounted FAT file, if the port exposes it.
+    /// Mounted FAT file's first cluster. On FatFs, None means no cluster chain.
     pub first_cluster: Option<NonZeroU32>,
 }
 
@@ -133,13 +133,11 @@ pub trait Card {
 
     fn space(&mut self) -> Result<Space, CardError>;
     /// Missing folders return Ok(false). Visiting stops early if `visit` returns
-    /// false. When `with_cluster` is true, ports supply each file's first FAT
-    /// cluster if available.
+    /// false. The visitor receives the name and whether it is a directory.
     fn visit_dir(
         &mut self,
         path: &CStr,
-        with_cluster: bool,
-        visit: &mut dyn FnMut(&[u8], Option<NonZeroU32>) -> bool,
+        visit: &mut dyn FnMut(&[u8], bool) -> bool,
     ) -> Result<bool, CardError>;
     fn stat(&mut self, path: &CStr) -> Result<Entry, CardError>;
     fn mkdir(&mut self, path: &CStr) -> Result<(), CardError>;
@@ -173,12 +171,12 @@ fn stage_name(name: &[u8]) -> bool {
 }
 
 pub fn check_card(card: &mut impl Card) -> Result<u32, CardError> {
-    card.visit_dir(BOOKS, false, &mut |_, _| true)?;
+    card.visit_dir(BOOKS, &mut |_, _| true)?;
     let space = card.space()?;
     if space.cluster_bytes == 0 { return Err(CardError); }
     let mut stages = 0u32;
-    let _ = card.visit_dir(INCOMING, false, &mut |name, _| {
-        if stage_name(name) { stages = stages.saturating_add(1); }
+    let _ = card.visit_dir(INCOMING, &mut |name, is_dir| {
+        if !is_dir && stage_name(name) { stages = stages.saturating_add(1); }
         true
     })?;
     Ok(stages)
@@ -186,95 +184,36 @@ pub fn check_card(card: &mut impl Card) -> Result<u32, CardError> {
 
 const SWEEP_STAGE_LIMIT: usize = 32;
 const SWEEP_INCOMING_BUDGET: usize = 256;
-const SWEEP_BOOKS_BUDGET: usize = 256;
 
-#[derive(Clone, Copy)]
-struct SweepStage {
-    name: [u8; 12],
-    cluster: Option<NonZeroU32>,
-}
-
-fn stage_path<'a>(buf: &'a mut [u8; 30], name: &[u8; 12]) -> Result<&'a CStr, CardError> {
-    buf[17..29].copy_from_slice(name);
-    CStr::from_bytes_with_nul(buf).map_err(|_| CardError)
-}
-
-/// Remove Newt-owned `0:/Newt/Incoming/NEWTxxxx.NXS` leftovers while preserving
-/// every other file on the card and never unlinking a stage file whose cluster
-/// chain is shared with a book in `0:/Newt/Books/` (e.g. after a torn rename).
-/// Runs in at most one bounded pass over `Incoming` and one bounded pass over
-/// `Books`; if the `Books` budget or filename buffer is exceeded, fails closed
-/// and retains all non-empty stage files.
+/// Remove only empty stage files with no FAT cluster chain. A torn rename
+/// can leave a stage sharing clusters with a book now anywhere on the card.
 pub fn sweep_incoming(card: &mut impl Card) -> Result<u32, CardError> {
-    let mut stages = [SweepStage { name: [0; 12], cluster: None }; SWEEP_STAGE_LIMIT];
+    let mut stages = [[0; 12]; SWEEP_STAGE_LIMIT];
     let mut stage_count = 0usize;
     let mut incoming_visited = 0usize;
-    if !card.visit_dir(INCOMING, false, &mut |name, _| {
+    if !card.visit_dir(INCOMING, &mut |name, is_dir| {
         incoming_visited += 1;
-        if stage_name(name) && stage_count < SWEEP_STAGE_LIMIT {
-            stages[stage_count].name.copy_from_slice(name);
+        if !is_dir && stage_name(name) {
+            stages[stage_count].copy_from_slice(name);
             stage_count += 1;
         }
         stage_count < SWEEP_STAGE_LIMIT && incoming_visited < SWEEP_INCOMING_BUDGET
     })? {
         return Ok(0);
     }
-    if stage_count == 0 { return Ok(0); }
 
-    let mut removed = 0u32;
-    let mut nonempty_count = 0usize;
+    let mut removed = 0;
     let mut path = *b"0:/Newt/Incoming/NEWT0000.NXS\0";
-    for index in 0..stage_count {
-        let name = stages[index].name;
-        let stage = stage_path(&mut path, &name)?;
+    for name in &stages[..stage_count] {
+        path[17..29].copy_from_slice(name);
+        let stage = CStr::from_bytes_with_nul(&path).map_err(|_| CardError)?;
         let opened = card.open_read(stage)?;
-        let cluster = opened.first_cluster;
+        let chainless_empty = opened.bytes == 0 && opened.first_cluster.is_none();
         card.close(opened.file)?;
-        if cluster.is_some() {
-            stages[nonempty_count] = SweepStage { name, cluster };
-            nonempty_count += 1;
-        } else {
+        if chainless_empty {
             card.remove_stage(stage)?;
-            removed = removed.saturating_add(1);
+            removed += 1;
         }
-    }
-    if nonempty_count == 0 { return Ok(removed); }
-
-    let candidates = &mut stages[..nonempty_count];
-    let mut remaining = nonempty_count;
-    let mut books_visited = 0usize;
-    let mut unsafe_to_unlink = false;
-    let books_present = card.visit_dir(BOOKS, true, &mut |name, cluster| {
-        books_visited += 1;
-        // Fail closed when the Books directory exceeds the startup scan budget
-        // or holds a filename longer than our buffer: we cannot prove every
-        // book's cluster chain is disjoint from these stage files.
-        if books_visited > SWEEP_BOOKS_BUDGET {
-            unsafe_to_unlink = true;
-            return false;
-        }
-        if name.is_empty() || name.len() >= crate::library_name::FILENAME_BYTES {
-            unsafe_to_unlink = true;
-            return false;
-        }
-        if cluster.is_some() {
-            for candidate in candidates.iter_mut() {
-                if candidate.cluster == cluster {
-                    candidate.cluster = None;
-                    remaining -= 1;
-                }
-            }
-            if remaining == 0 { return false; }
-        }
-        true
-    })?;
-    if books_present && unsafe_to_unlink { return Ok(removed); }
-
-    for candidate in candidates.iter() {
-        if candidate.cluster.is_none() { continue; }
-        let stage = stage_path(&mut path, &candidate.name)?;
-        card.remove_stage(stage)?;
-        removed = removed.saturating_add(1);
     }
     Ok(removed)
 }
@@ -428,7 +367,7 @@ fn add<C: Card>(
     }
     if let Err(CardError) = card.rename_new(stage, destination) {
         // Only remove the stage file if destination did not appear during a
-        // torn rename (otherwise sweep_incoming's cluster guard handles it).
+        // torn rename. Startup retains stages that hold clusters.
         if matches!(card.stat(destination), Ok(Entry::Missing)) {
             let _ = card.remove_stage(stage);
         }
