@@ -7,7 +7,7 @@ use core::{
     ptr::{self, NonNull},
     slice,
 };
-use newt_core::add_books::{Card, CardError, Entry, Opened, Sha256, Space};
+use newt_core::add_books::{Admission, Card, CardError, Entry, Opened, Sha256, Space};
 
 const OK: i32 = 0;
 const MISSING: i32 = 1;
@@ -83,7 +83,7 @@ impl<H, V> FatCard<H, V> {
     }
 }
 
-impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCard<H, V> {
+impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<Admission, CardError>> Card for FatCard<H, V> {
     type File = File;
     type Hash = H;
 
@@ -178,19 +178,19 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
         status(unsafe { newt_add_close(file.0.as_ptr()) })
     }
 
-    fn validate_epub(&mut self, path: &CStr, bytes: u32) -> Result<bool, CardError> {
+    fn validate_epub(&mut self, path: &CStr, bytes: u32) -> Result<Admission, CardError> {
         (self.validate)(path, bytes)
     }
 }
 
 /// A positioned source records I/O failures separately from rejected EPUBs.
-pub struct Source<'a> {
+pub struct Source<'a, Clock> {
     handle: &'a File,
     size: u64,
     fault: bool,
-    cancelled: &'a dyn Fn() -> bool,
+    cancelled: &'a Clock,
 }
-impl newt_core::zip_window::source::BookSource for Source<'_> {
+impl<Clock: Fn() -> bool> newt_core::zip_window::source::BookSource for Source<'_, Clock> {
     fn size(&self) -> u64 { self.size }
     fn read_at(&mut self, at: u64, out: &mut [u8]) -> i32 {
         if self.fault || (self.cancelled)() { return -1; }
@@ -212,18 +212,22 @@ impl newt_core::zip_window::source::BookSource for Source<'_> {
 }
 
 impl<H, V> FatCard<H, V> {
-    pub fn with_source<R>(
+    pub fn check_epub<Clock: Fn() -> bool>(
         &mut self,
         path: &CStr,
-        cancelled: &dyn Fn() -> bool,
-        check: impl FnOnce(&mut Source<'_>) -> R,
-    ) -> Result<R, CardError> {
+        cancelled: &Clock,
+        check: impl FnOnce(&mut Source<'_, Clock>) -> bool,
+    ) -> Result<Admission, CardError> {
         let Opened { file, bytes: size, .. } = self.open(path, false)?.ok_or(CardError)?;
         let mut source = Source { handle: &file, size, fault: false, cancelled };
-        let result = check(&mut source);
+        let accepted = check(&mut source);
+        let timed_out = cancelled();
         let fault = source.fault;
         // SAFETY: the source borrow has ended and file still owns the handle.
         status(unsafe { newt_add_close(file.0.as_ptr()) })?;
-        if fault { Err(CardError) } else { Ok(result) }
+        if fault { return Err(CardError); }
+        Ok(if timed_out { Admission::TimedOut }
+            else if accepted { Admission::Accepted }
+            else { Admission::Rejected })
     }
 }

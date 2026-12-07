@@ -104,6 +104,15 @@ int32_t newt_add_open(const char *path, bool create, void **out, uint64_t *bytes
 }
 static int32_t descriptor(void *file) { return (int32_t)(uintptr_t)file - 1; }
 int32_t newt_add_seek(void *file, uint32_t at) {
+    // Admission uses positioned reads. Staging and digest read-back are sequential.
+    FILE *injection = fopen(preview_path("add-books-admission.txt"), "r");
+    if (injection) {
+        const int fault = fgetc(injection);
+        fclose(injection);
+        remove(preview_path("add-books-admission.txt"));
+        if (fault == 'f') return -1;
+        if (fault == 't') preview_advance(30000);
+    }
     uint64_t result;
     return newt_io_seek(descriptor(file), at, &result) == N_OK && result == at ? 0 : -1;
 }

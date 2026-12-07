@@ -22,6 +22,12 @@ pub enum Outcome {
     Interrupted,
 }
 
+pub enum Admission {
+    Accepted,
+    Rejected,
+    TimedOut,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum SummaryGroup {
@@ -151,7 +157,7 @@ pub trait Card {
     fn write(&mut self, file: &mut Self::File, bytes: &[u8]) -> Result<usize, CardError>;
     fn sync(&mut self, file: &mut Self::File) -> Result<(), CardError>;
     fn close(&mut self, file: Self::File) -> Result<(), CardError>;
-    fn validate_epub(&mut self, path: &CStr, bytes: u32) -> Result<bool, CardError>;
+    fn validate_epub(&mut self, path: &CStr, bytes: u32) -> Result<Admission, CardError>;
 }
 
 pub fn valid_name(name: &[u8]) -> bool {
@@ -350,16 +356,15 @@ fn add<C: Card>(
         let _ = card.remove_stage(stage);
         return Err(CardError);
     }
-    match card.validate_epub(stage, bytes) {
-        Ok(true) => {}
-        Ok(false) => {
-            let _ = card.remove_stage(stage);
-            return Ok(Outcome::InvalidEpub);
-        }
-        Err(CardError) => {
-            let _ = card.remove_stage(stage);
-            return Err(CardError);
-        }
+    let failed = match card.validate_epub(stage, bytes) {
+        Ok(Admission::Accepted) => None,
+        Ok(Admission::Rejected) => Some(Ok(Outcome::InvalidEpub)),
+        Ok(Admission::TimedOut) => Some(Ok(Outcome::Interrupted)),
+        Err(error) => Some(Err(error)),
+    };
+    if let Some(outcome) = failed {
+        card.remove_stage(stage)?;
+        return outcome;
     }
     if !commit(CommitStep::BeforeRename) {
         let _ = card.remove_stage(stage);

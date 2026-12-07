@@ -638,6 +638,10 @@ def main() -> None:
                                     "opened.bytes == 0 && opened.first_cluster.is_none()",
                                     "opened.bytes == 0",
                                     "--production-read-checks", "step=sweep_empty_chainless_only")
+            production_core_control(objects, env, transfer, "ignore-admission-cleanup-fault",
+                                    "        card.remove_stage(stage)?;\n        return outcome;",
+                                    "        let _ = card.remove_stage(stage);\n        return outcome;",
+                                    "--production-read-checks", "step=admission_cleanup_fault")
         return
 
     args = [str(binary)]

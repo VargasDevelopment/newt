@@ -3,7 +3,7 @@
 use core::fmt::Write;
 use newt_c3_board::dev_usb as usb;
 use newt_core::{app::Action, durable::Commit, quick_start::{self, Record, Step}};
-use newt_core::setup_refusal::{Framing, Route};
+use newt_core::setup_refusal::{Framing, Route, line_expired};
 use newt_device_ui::{HolidayOutfits, SleepScreenChoices};
 use crate::{app_image::{Application, Home, Reader}, home_startup::HomeChoice,
     home_startup::preferences::SaveResult as ResultWord, serial_console::Row};
@@ -119,31 +119,29 @@ pub struct Listener<'a> {
     port: usb::PutReceive<'a>,
     bytes: [u8; wire::LIMIT],
     len: usize,
+    last_byte: u32,
     in_dev_line: bool,
     request: Option<[u8; wire::COUNT]>,
 }
 impl<'a> Listener<'a> {
     pub fn new(port: usb::PutReceive<'a>) -> Self {
-        Self { port, bytes: [0; wire::LIMIT], len: 0, in_dev_line: false, request: None }
+        Self { port, bytes: [0; wire::LIMIT], len: 0, last_byte: 0, in_dev_line: false, request: None }
     }
 
-    fn route(&mut self, byte: u8, ready: bool) -> i32 {
+    fn route(&mut self, byte: u8, ready: bool, now: u32) -> i32 {
         if self.len == 0 && (self.in_dev_line || byte != b'{') {
             self.in_dev_line = byte != b'\n';
             return i32::from(byte);
         }
         if byte == b'\n' {
             let len = core::mem::take(&mut self.len);
-            if len <= self.bytes.len() {
-                if let Some(request) = wire::decode(&self.bytes[..len]) {
-                    if ready { self.request = Some(request); }
-                    else { end_word("not-now"); }
-                    return -1;
-                }
+            if ready {
+                self.request = self.bytes.get(..len).and_then(wire::decode);
             }
-            end_word("not-now");
+            if self.request.is_none() { let _ = send_row(NOT_NOW); }
             return -1;
         }
+        self.last_byte = now;
         if let Some(slot) = self.bytes.get_mut(self.len) {
             *slot = byte;
             self.len += 1;
@@ -199,7 +197,7 @@ pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader
             if now.wrapping_sub(setup.when) >= CONSENT_MS {
                 *setup = Setup::default();
             } else if action == Action::Back || setup.not_now {
-                end_word("not-now");
+                let _ = send_row(NOT_NOW);
                 *setup = Setup::default();
             } else {
                 end_word("allowed");
@@ -314,11 +312,12 @@ fn facts(home: &mut Home<'_>, reader: &impl Reader) -> (bool, bool) {
 }
 
 impl Receive for Listener<'_> {
-    fn read(&mut self, ready: bool, _: u32) -> i32 {
+    fn read(&mut self, ready: bool, now: u32) -> i32 {
+        if self.len != 0 && line_expired(now, self.last_byte) { self.len = 0; }
         for _ in 0..64 {
             let mut byte = [0];
             if self.request.is_some() || self.port.read_now(&mut byte) == 0 { break; }
-            let next = self.route(byte[0], ready);
+            let next = self.route(byte[0], ready, now);
             if next >= 0 { return next; }
         }
         -1

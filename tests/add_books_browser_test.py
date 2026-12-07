@@ -33,7 +33,7 @@ def reading_place(directory):
 
 def make_files(directory):
     for folder, names in [('one', ('1', 'invalid', 'large')),
-                          ('two', ('2', '3', '4', '5', '6', 'drop', 'retry', 'receipt', 'reload', 'after', 'battery'))]:
+                          ('two', ('2', '3', '6', 'drop', 'retry', 'receipt', 'reload', 'after', 'battery'))]:
         target = directory / 'samples' / folder
         target.mkdir(parents=True)
         for name in names:
