@@ -23,6 +23,13 @@ extern "C" {
 int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out) {
     if (!pointer || !out) return NB_NULL;
     if (mode > 2) return NB_MODE;
+    // UC8279d Home can wash out after differential Overlay. Use the same
+    // absolute path as Full Refresh when returning from a B/W screen.
+    if (mode == static_cast<uint32_t>(freeink::GrayscaleMode::Overlay) &&
+        BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) {
+        *out = static_cast<uint32_t>(freeink::GrayscaleEncoding::Unsupported);
+        return NB_OK;
+    }
     *out = static_cast<uint32_t>(static_cast<Display*>(pointer)->grayscaleCapabilities(static_cast<freeink::GrayscaleMode>(mode)).encoding);
     return NB_OK;
 }

@@ -238,7 +238,7 @@ pub fn home(
     let board = &mut home.bus.board;
     // Cold wakes and scheduled clears already require a full bipolar panel clear;
     // Direct paints 4-level Stage Home in one pass instead of Overlay's three
-    // (BwGc + pre-condition + AA nudge). Warm non-cleanup returns keep Overlay.
+    // (BwGc + pre-condition + AA nudge). Warm returns try Overlay where supported.
     let overlay = if quiet && shown.valid && !cleanup && (!shown.grayscale || shown.overlay) {
         overlay(runtime, board, info, &data, logical, style, cover, identity,
             shown.overlay, &mut panels)?
@@ -301,11 +301,15 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
     read_cover(board, cover, identity);
     let cover = cover.held();
     if caps == GrayEncoding::AbsolutePlanes {
-        let mut base = false;
-        if style.focus == HomeFocusStyle::BinaryCursor {
-            base = panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Direct, true, Refresh::Half), "home-stage")?;
-        }
-        if base || panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Direct, false, Refresh::Half), "home-stage")? {
+        let region_attempts: &[bool] = if style.focus == HomeFocusStyle::BinaryCursor {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &with_regions in region_attempts {
+            if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Direct, with_regions, Refresh::Half), "home-stage")? {
+                continue;
+            }
             for (plane, sdk) in [(HomePlane::Lsb, GrayPlane::Lsb), (HomePlane::Msb, GrayPlane::Msb)] {
                 runtime.paint_home(info, data, plane, Some(logical), style, cover.as_ref());
                 native(board, logical, true)?;

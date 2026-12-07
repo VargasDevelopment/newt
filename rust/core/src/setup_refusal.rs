@@ -3,6 +3,11 @@
 
 const SILENCE_MS: u32 = 1_000;
 
+/// The HWCDC queue can lose the newline when it fills.
+pub fn line_expired(now: u32, last_byte: u32) -> bool {
+    now.wrapping_sub(last_byte) >= SILENCE_MS
+}
+
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 enum Line {
     #[default]
@@ -25,9 +30,8 @@ pub enum Route {
 }
 
 impl Framing {
-    /// The HWCDC queue can lose the newline when it fills.
     pub fn expire(&mut self, now: u32) -> bool {
-        now.wrapping_sub(self.last_byte) >= SILENCE_MS
+        line_expired(now, self.last_byte)
             && core::mem::take(&mut self.line) == Line::Setup
     }
 
