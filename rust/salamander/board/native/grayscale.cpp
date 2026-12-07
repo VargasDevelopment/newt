@@ -37,8 +37,10 @@ int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t ref
     auto& display = *static_cast<Display*>(pointer);
     const auto selected = static_cast<freeink::GrayscaleMode>(mode);
     const auto fallback = static_cast<Display::RefreshMode>(refresh);
-    *accepted = binary ? display.displayGrayscaleBaseWithBinaryRegions<regions,3,kStageFocusNeutralGaps>(selected, fallback, off != 0)
-                       : display.displayGrayscaleBase(selected, fallback, off != 0);
+    // A failed controller transaction needs the caller's B/W repaint path.
+    *accepted = display.displayCommitted() &&
+        (binary ? display.displayGrayscaleBaseWithBinaryRegions<regions,3,kStageFocusNeutralGaps>(selected, fallback, off != 0)
+                : display.displayGrayscaleBase(selected, fallback, off != 0));
     return NB_OK;
 }
 int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t length) {
@@ -49,13 +51,12 @@ int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t
     if (!bytes || length != 52272) return NB_LENGTH;
     if (plane == 0) display.copyGrayscaleLsbBuffers(bytes);
     else display.copyGrayscaleMsbBuffers(bytes);
-    return NB_OK;
+    return display.displayCommitted() ? NB_OK : NB_IO;
 }
 int32_t nb_gray_display(void* pointer, uint32_t off) {
     if (!pointer) return NB_NULL;
     if (off > 1) return NB_MODE;
-    static_cast<Display*>(pointer)->displayGrayBuffer(off != 0);
-    return NB_OK;
+    return static_cast<Display*>(pointer)->displayGrayBuffer(off != 0) ? NB_OK : NB_IO;
 }
 int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_t* accepted) {
     if (!pointer || !accepted) return NB_NULL;
@@ -68,6 +69,6 @@ int32_t nb_gray_cleanup_frame(void* pointer) {
     if (!pointer) return NB_NULL;
     auto& display = *static_cast<Display*>(pointer);
     display.cleanupGrayscaleBuffers(display.getFrameBuffer());
-    return NB_OK;
+    return display.displayCommitted() ? NB_OK : NB_IO;
 }
 }

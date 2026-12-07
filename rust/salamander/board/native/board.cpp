@@ -118,13 +118,15 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     if (status != NB_OK) return status;
     const Display::RefreshMode modes[]{Display::FULL_REFRESH,
         Display::HALF_REFRESH, Display::FAST_REFRESH};
-    static_cast<Display*>(display)->displayBuffer(modes[mode], turn_off != 0);
-    return NB_OK;
+    auto& panel = *static_cast<Display*>(display);
+    panel.displayBuffer(modes[mode], turn_off != 0);
+    return panel.displayCommitted() ? NB_OK : NB_IO;
 }
 int32_t nb_panel_sleep(void *display) {
     if (!display) return NB_NULL;
-    static_cast<Display*>(display)->deepSleep();
-    return NB_OK;
+    auto& panel = *static_cast<Display*>(display);
+    panel.deepSleep();
+    return panel.displayCommitted() ? NB_OK : NB_IO;
 }
 int32_t nb_input_begin(void *input) {
     if (!input) return NB_NULL;
