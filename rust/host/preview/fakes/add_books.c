@@ -55,6 +55,13 @@ int32_t newt_add_stat(const char *path, uint64_t *bytes) {
     *bytes = (uint64_t)info.size;
     return info.kind == 2 ? 3 : info.kind == 1 ? 4 : -1;
 }
+int32_t newt_add_check_dir(const char *path) {
+    void *dir;
+    int32_t status = newt_io_opendir(path_on_card(path), &dir);
+    if (status == N_MISSING) return 0;
+    if (status != N_OK) return -1;
+    return newt_io_closedir(dir) == N_OK ? 0 : -1;
+}
 int32_t newt_add_list(const char *path,
                       bool (*visit_entry)(const uint8_t *, size_t, bool, void *),
                       void *context) {

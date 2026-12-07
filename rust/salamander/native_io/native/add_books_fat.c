@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ff.h"
+#include "diskio.h"
 
 #ifndef ADD_BOOKS_FAT_CALL
 #define ADD_BOOKS_FAT_CALL(op) f_##op
@@ -23,7 +24,6 @@ typedef FF_DIR AddDir;
 // second-FAT write error, so track per-operation disk failure without a
 // permanent session latch.
 #if defined(ESP_PLATFORM) || defined(ADD_BOOKS_HOST_DISK)
-#include "diskio.h"
 enum { NEWT_SD_DISK_RETRIES = 3 };
 static uint16_t sd_write_retries;
 static uint8_t sd_read_retries;
@@ -120,6 +120,29 @@ int32_t newt_add_stat(const char *path, uint64_t *bytes) {
     if (info.fattrib & AM_DIR) return CARD_DIRECTORY;
     *bytes = info.fsize;
     return CARD_FILE;
+}
+
+int32_t newt_add_check_dir(const char *path) {
+    FF_DIR directory;
+    ADD_BOOKS_RESET_DISK_ERR();
+    FRESULT opened = f_opendir(&directory, path);
+    bool disk_failed = ADD_BOOKS_TAKE_DISK_ERR();
+    if (opened != FR_OK) {
+        // FatFs returns FR_NO_PATH for a regular file as well as a missing path.
+        uint64_t bytes;
+        return !disk_failed && opened == FR_NO_PATH && newt_add_stat(path, &bytes) == CARD_MISSING
+            ? CARD_OK : CARD_ERROR;
+    }
+
+    // Opening resolves the path and positions FatFs at the first sector. A
+    // readdir here could scan arbitrarily many deleted entries to find a name.
+    uint8_t sector[FF_SS_SDCARD];
+    bool readable = !disk_failed && directory.obj.sclust != 0
+        && disk_read(directory.obj.fs->pdrv, sector, directory.sect, 1) == RES_OK;
+
+    ADD_BOOKS_RESET_DISK_ERR();
+    int32_t closed = status(f_closedir(&directory));
+    return readable ? closed : CARD_ERROR;
 }
 
 int32_t newt_add_list(const char *path,

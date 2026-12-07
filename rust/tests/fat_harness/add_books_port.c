@@ -22,9 +22,16 @@ static FRESULT transfer_stat(const char *path, FILINFO *info) {
     return fh_stat(path, info);
 }
 
-static bool fail_space;
+static bool fail_space, zero_cluster_bytes;
 static FRESULT transfer_space(const char *path, DWORD *clusters, FATFS **fs) {
-    return fail_space ? FR_DISK_ERR : f_getfree(path, clusters, fs);
+    static FATFS no_geometry;
+    if (fail_space) return FR_DISK_ERR;
+    if (zero_cluster_bytes) {
+        *clusters = 0;
+        *fs = &no_geometry;
+        return FR_OK;
+    }
+    return f_getfree(path, clusters, fs);
 }
 
 #define ADD_BOOKS_GET_FREE transfer_space
@@ -57,12 +64,19 @@ static FRESULT host_lseek(FHFile *file, FSIZE_t at) { return f_lseek(&file->fil,
 static uint32_t fail_lba_start = UINT32_MAX;
 static uint32_t fail_lba_end = 0;
 static uint32_t fail_lba_remaining = 0;
+static LBA_t fail_read_lba;
+static unsigned disk_sectors_read, failed_sector_reads;
 
 DRESULT __real_ff_disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count);
 DRESULT __real_ff_disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count);
 DRESULT __real_ff_disk_ioctl(BYTE drive, BYTE cmd, void *data);
 
 static DRESULT measured_disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count) {
+    disk_sectors_read += count;
+    if (drive == 0 && fail_read_lba && sector == fail_read_lba) {
+        ++failed_sector_reads;
+        return RES_ERROR;
+    }
     return __real_ff_disk_read(drive, data, sector, count);
 }
 
@@ -141,6 +155,61 @@ bool production_integrity_fault(void);
 bool production_recover_transfers(void);
 bool production_admission_cleanup_fault(void);
 
+static bool card_readiness_checks(void) {
+    const char *dirs[] = {"0:/Newt/Books", "0:/Newt/Incoming"};
+    const char *backups[] = {"0:/Newt/OldBooks", "0:/Newt/OldIncoming"};
+    for (unsigned d = 0; d < 2; ++d) {
+        if (f_rename(dirs[d], backups[d]) != FR_OK || !production_card_ready()) return false;
+        FIL file;
+        if (f_open(&file, dirs[d], FA_CREATE_NEW | FA_WRITE) != FR_OK || f_close(&file) != FR_OK
+            || production_card_ready() || f_unlink(dirs[d]) != FR_OK
+            || f_mkdir(dirs[d]) != FR_OK) return false;
+        FF_DIR dir;
+        if (f_opendir(&dir, dirs[d]) != FR_OK) return false;
+        LBA_t first_sector = dir.sect;
+        if (f_closedir(&dir) != FR_OK) return false;
+        fail_read_lba = first_sector;
+        failed_sector_reads = 0;
+        bool rejected = !production_card_ready();
+        fail_read_lba = 0;
+        if (!rejected || failed_sector_reads == 0) return false;
+    }
+
+    fail_space = true;
+    bool space_error_rejected = !production_card_ready();
+    fail_space = false;
+    zero_cluster_bytes = true;
+    bool zero_geometry_rejected = !production_card_ready();
+    zero_cluster_bytes = false;
+    if (!space_error_rejected || !zero_geometry_rejected) return false;
+
+    // The last case leaves 500 deleted entries in each empty directory. Even
+    // one f_readdir can scan those entries before returning.
+    const struct { unsigned start, end; bool deleting; } cases[] = {
+        {0, 0, false}, {0, 1, false}, {1, 500, false}, {0, 500, true},
+    };
+    for (unsigned c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+        for (unsigned d = 0; d < 2; ++d) {
+            for (unsigned i = cases[c].start; i < cases[c].end; ++i) {
+                char path[40];
+                snprintf(path, sizeof(path), "%s/B%03u.EPB", dirs[d], i);
+                if (cases[c].deleting) {
+                    if (f_unlink(path) != FR_OK) return false;
+                } else {
+                    FIL file;
+                    if (f_open(&file, path, FA_CREATE_NEW | FA_WRITE) != FR_OK
+                        || f_close(&file) != FR_OK) return false;
+                }
+            }
+        }
+        books_readdir_calls = incoming_readdir_calls = 0;
+        unsigned before = disk_sectors_read;
+        if (!production_card_ready() || disk_sectors_read - before > 6
+            || books_readdir_calls || incoming_readdir_calls) return false;
+    }
+    return true;
+}
+
 bool production_fault_close_checks(void) {
     SeedBundle seed;
     SectorDisk disk;
@@ -206,19 +275,6 @@ bool production_read_and_sweep_checks(void) {
     bool good = f_mount(&fs, "0:", 1) == FR_OK;
     const uint64_t before = disk.sector_writes_attempted;
     const char *step = "mount";
-    if (good) { step = "card_ready"; good = production_card_ready(); }
-    if (good) {
-        step = "card_ready_readdir_fault";
-        fh_fault_set(&ctx, FH_OP_READDIR, 0, FH_INJECT_ERROR, FR_INT_ERR);
-        good = !production_card_ready() && ctx.fault.triggered;
-        fh_ctx_reset(&ctx);
-    }
-    if (good) {
-        step = "card_ready_space_fault";
-        fail_space = true;
-        good = !production_card_ready();
-        fail_space = false;
-    }
     if (good) {
         step = "integrity_fault";
         fh_ctx_reset(&ctx);
@@ -321,6 +377,7 @@ bool production_read_and_sweep_checks(void) {
         good = good && production_sweep_incoming(&swept) && swept == 0
             && incoming_readdir_calls == 256;
     }
+    if (good) { step = "card_readiness"; good = card_readiness_checks(); }
 
     f_mount(NULL, "0:", 0);
     fh_ctx_free(&ctx);
