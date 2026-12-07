@@ -388,8 +388,9 @@ impl Runtime {
         // Source preparation is done with the filename copy. Reuse its space
         // for the cache name so the open frame stays within its stack budget.
         const { assert!(newt_core::library_name::FILENAME_BYTES >= 69) };
-        let chapter_name = name_buffer.first_chunk_mut().unwrap();
-        let opening_presence = self.answer_prepared_open_image(home, ui, logical, events, chapter_name)
+        let opening_presence = name_buffer
+            .first_chunk_mut()
+            .and_then(|chapter_name| self.answer_prepared_open_image(home, ui, logical, events, chapter_name))
             .map(|name| (name, home.bus.board.sd_mount_generation()));
         // The source is prepared first. Reader backing is admitted here, not
         // at boot, and every explicit open can retry a previous allocation failure.
