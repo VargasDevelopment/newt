@@ -953,6 +953,13 @@ int preview_io_fault(const char *operation, int32_t fd) {
     }
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256) {
         if (preview_conf_is("card.trace.reads", "1")) trace_card("read", descriptors[fd]);
+        /* "card.unlink.on_read=PATH": unlink this exact name while its open
+         * descriptor can still return bytes. */
+        const char *unlink_on_read = preview_conf("card.unlink.on_read");
+        if (unlink_on_read && strcmp(descriptors[fd], unlink_on_read) == 0
+            && unlink(fixture_path(descriptors[fd])) == 0) {
+            trace_card("unlinked", descriptors[fd]);
+        }
         if (preview_conf_long("card.edit.after_press", 0) > 0) edit_file(descriptors[fd]);
         const int had_stall = card_slow_used;
         card_back(operation, fd, descriptors[fd]);

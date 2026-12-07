@@ -14,6 +14,13 @@ mod state;
 pub use state::{FilePortState, LoanError, CloseOutcome};
 use state::IndexRead;
 
+// Zero identity fields are unavailable, as on the FAT descriptor.
+fn path_matches_descriptor(descriptor: &Stat, path: &Stat) -> bool {
+    path.kind == Kind::Regular && path.size == descriptor.size
+        && (descriptor.inode == 0 || path.inode == descriptor.inode)
+        && (descriptor.device == 0 || path.device == descriptor.device)
+}
+
 /// Short exclusive loan. It owns no descriptor/name allocation and has no Drop.
 /// The backend must be the same native source domain that owns the live fd.
 pub struct FilePort<'a, S: Native> {
@@ -295,7 +302,7 @@ impl<S: Native> Operation<'_, '_, S> {
         let Ok(p) = self.io(|s| s.stat(path, false)) else {
             return self.settle(false);
         };
-        if p.kind != Kind::Regular || p.size != d.size || !self.allowed() {
+        if !path_matches_descriptor(&d, &p) || !self.allowed() {
             return self.settle(false);
         }
         self.port.state.stamp = (p.seconds, p.nanos);
@@ -354,6 +361,13 @@ impl<S: Native> Operation<'_, '_, S> {
     pub fn open_record(&mut self, maximum: u32) -> core::result::Result<u32, newt_core::durable::RecordReadError> {
         use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
         if self.open_read(maximum) {
+            // The open snapshot already checked the canonical descriptor and
+            // path. Reuse it up to the checked exit of this read scope.
+            // A backup opened a different name. Keep the canonical absence
+            // check before reading that descriptor.
+            if self.checks_deferred() && self.port.state.names.is_none() {
+                self.port.state.deferred_fresh = true;
+            }
             Ok(self.bytes())
         } else if self.released_cleanly(self.generation()) && (self.absent() || self.invalid()) {
             Err(MissingOrInvalid)
@@ -507,8 +521,7 @@ impl<S: Native> Operation<'_, '_, S> {
             } else { &state.path };
             s.stat(path, false)
         });
-        let fresh = matches!(p,Ok(p) if p.kind==Kind::Regular && p.size==i64::from(self.port.state.bytes)
-            && (d.inode==0 || p.inode==d.inode) && (d.device==0 || p.device==d.device) && (p.seconds,p.nanos)==self.port.state.stamp);
+        let fresh = matches!(p,Ok(p) if path_matches_descriptor(&d, &p) && (p.seconds,p.nanos)==self.port.state.stamp);
         if !fresh {
             self.settle(false);
             return Freshness::PathFailed;
