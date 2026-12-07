@@ -8,6 +8,7 @@ const COLS: usize = 8;
 const ROWS: usize = 64;
 const CELL_BYTES: usize = 512;
 const X_PAD: i16 = 3;
+const MIN_GRID_FONT_SIZE: u16 = 20;
 const Y_PAD: i16 = 2;
 
 #[derive(Clone, Copy)]
@@ -528,13 +529,14 @@ impl EngineState<'_> {
         };
         self.probing_row = true;
         let mut sized = self.size_grid(backend, &mut grid, events, available);
-        // Round each reduction up to the 20 px floor so a table that fits
-        // at the floor still gets a chance when the ratio falls below it.
+        // The ratios can both land above the floor (for example, at 34 px).
+        // Stop once we reach a size we already tried.
         for size in [
             base_size.saturating_mul(4) / 5,
             base_size.saturating_mul(2) / 3,
+            MIN_GRID_FONT_SIZE,
         ] {
-            let size = size.max(20);
+            let size = size.max(MIN_GRID_FONT_SIZE);
             if sized.is_ok() || self.failed || size >= grid.font_size {
                 break;
             }
