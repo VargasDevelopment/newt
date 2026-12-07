@@ -85,6 +85,7 @@ void activation(const freeink::EpdBus& bus, std::array<unsigned, 4> expected) {
 }
 void salamanderStageFocusBridge();
 void salamanderWarmHome(bool uc8279);
+void salamanderDirectConditioning(bool uc8279);
 int main() {
 #if defined(TEST_UC8279) && TEST_UC8279
   BoardConfig::ACTIVE.displayController = BoardConfig::DisplayController::UC8279;
@@ -96,6 +97,7 @@ int main() {
   constexpr bool uc8279 = false;
 #endif
   startupReset();
+  salamanderDirectConditioning(uc8279);
   FreeInkDisplay display(0, 0, 0, 0, 0, 0);
   display.setDisplayX3(); display.begin();
   auto& bus = *freeink::EpdBus::recording;
@@ -669,15 +671,21 @@ void salamanderWarmHome(bool uc8279) {
     });
   };
   paintDirect();
-  for (unsigned visits = 0; visits < 2; ++visits) {
+  for (unsigned visits = 0; visits < 3; ++visits) {
     std::memset(display.getFrameBuffer(), visits == 0 ? 0xa5 : 0x5a, size);
     display.displayBuffer(FreeInkDisplay::FULL_REFRESH);
-    if (uc8279 && visits == 1) {
+    if (uc8279 && visits != 0) {
       bus.clear();
       std::memset(display.getFrameBuffer(), 0xa5, size);
       display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
       require(loadedVcom(freeink::kUc8279X3_BwDu[0] + 1, 42),
               "second UC8279d return follows a differential B/W refresh");
+    }
+    if (visits == 2) {
+      // The caller may show an ordinary Saving DU before returning to Home.
+      std::memset(display.getFrameBuffer(), 0xff, size);
+      display.getFrameBuffer()[17] = 0;
+      display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
     }
     bus.clear();
     uint32_t encoding = 99;
@@ -695,7 +703,10 @@ void salamanderWarmHome(bool uc8279) {
               "UC8253 still declines the Stage focus plan before falling back to Direct");
     }
     paintDirect();
-    activation(bus, {0, 791, 0, 527});
+    if (uc8279 && visits != 0)
+      require(refreshes(bus) == 2, "Home after Fast, with or without Saving, conditions exactly once");
+    else
+      activation(bus, {0, 791, 0, 527});
     if (uc8279) {
       for (const auto& write : bus.writes)
         require(write.command != 0xE0 && write.command != 0xE5,

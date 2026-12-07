@@ -26,18 +26,65 @@ def run_suite():
     shutil.copy2(LIB / 'src/FreeInkDisplay.cpp', BUILD / 'src/FreeInkDisplay.cpp')
     for name in ('PanelDriver.h', 'Uc8253X3Driver.h', 'Uc8253X3Driver.cpp', 'Uc8279Driver.h', 'Uc8279Driver.cpp'):
         shutil.copy2(LIB / 'src/driver' / name, BUILD / 'src/driver' / name)
+    # Read the hardware receipts alongside the bus trace in the conditioning test.
+    driver_header = BUILD / 'src/driver/Uc8279Driver.h'
+    driver_header.write_text(driver_header.read_text().replace(' private:', ' public:'))
     for name in ('Uc8253X3Luts.h', 'UltraChipDirectGrayLuts.h', 'Uc8279X3Luts.h'):
         shutil.copy2(LIB / 'src/lut' / name, BUILD / 'src/lut' / name)
     for name in ('Arduino.h', 'SPI.h'):
         shutil.copy2(STUBS / name, BUILD / name)
+    arduino = BUILD / 'Arduino.h'
+    arduino.write_text(arduino.read_text().split('inline unsigned long millis()')[0] + """
+#define LOW 0
+inline unsigned long clockTicks, busyStart, busyEnd;
+inline unsigned long millis() { return clockTicks++; }
+inline void delay(unsigned long ms) { clockTicks += ms; }
+inline int digitalRead(int) { return clockTicks >= busyStart && clockTicks < busyEnd ? LOW : HIGH; }
+struct SerialRecorder {
+  explicit operator bool() const { return true; }
+  const char* lastWait = "";
+  void printf(const char*, unsigned long, const char* tag, unsigned long) { lastWait = tag; }
+};
+inline SerialRecorder Serial;
+""")
     board = (STUBS / 'BoardConfig.h').read_text()
     board = board.replace('displayWidth=800, displayHeight=480', 'displayWidth=792, displayHeight=528')
     board = board.replace('MAX_FRAMEBUFFER_BYTES=48000', 'MAX_FRAMEBUFFER_BYTES=52272')
     board += '\n#define FREEINK_DRIVER_UC8253_X3 1\n#define FREEINK_DRIVER_UC8279 1\n#define FREEINK_FB_PSRAM 0\n'
     (BUILD / 'BoardConfig.h').write_text(board)
-    bus = (STUBS / 'EpdBus.h').read_text()
+    bus = (LIB / 'test/host/pro_stubs/EpdBus.h').read_text()
+    bus = bus.replace('namespace freeink {', '#include "Arduino.h"\nnamespace freeink {')
+    bus = bus.replace('  bool waitX3Complete(const char*, bool = false) { ++waits; return true; }', """
+  enum Pulse { Normal, MissingLow, StuckLow };
+  Pulse nextRefresh = Normal;
+  EpdPins _pins{};
+  static constexpr unsigned long BUSY_WAIT_HOOK_THRESHOLD_MS = 20;
+  void (*_busyWaitBeginHook)() = nullptr;
+  void (*_busyWaitEndHook)() = nullptr;
+  void busyIdle(bool, uint8_t, uint8_t ms) { delay(ms); }
+  bool waitBusyImpl(BusyPolarity, const char*, bool, bool);
+  bool waitX3Complete(const char*, bool = false);
+""")
+    bus = bus.replace('void cmd(uint8_t c) { assert(!transaction); writes.push_back({c,{}}); }', """
+  void cmd(uint8_t c) {
+    assert(!transaction);
+#if defined(TEST_UC8279) && TEST_UC8279
+    assert(!isBusy());
+    if (c == 0x12 || c == 0x04 || c == 0x02) {
+      const auto pulse = c == 0x12 ? std::exchange(nextRefresh, Normal) : Normal;
+      busyStart = clockTicks + 2;
+      busyEnd = pulse == MissingLow ? busyStart :
+                pulse == StuckLow ? clockTicks + 100000 : clockTicks + 16;
+    }
+#endif
+    writes.push_back({c,{}});
+  }
+""")
+    bus = bus.replace('#include <vector>', '#include <vector>\n#include <utility>')
+    bus = bus.replace('bool isBusy() const { return false; }',
+                      'bool isBusy() const { return digitalRead(_pins.busy) == LOW; }')
     bus = bus.replace('void reset(uint16_t=0) {}',
-                      'std::vector<uint16_t> resets;\n  void reset(uint16_t ms=0) { resets.push_back(ms); }')
+                      'std::vector<uint16_t> resets;\n  void reset(uint16_t ms=0) { busyStart = busyEnd = 0; resets.push_back(ms); }')
     bus = bus.replace('class EpdBus {\n public:', '''class EpdBus {
  public:
   inline static EpdBus* recording = nullptr;
@@ -56,6 +103,13 @@ def run_suite():
     endTxn();
   }''')
     (BUILD / 'src/bus/EpdBus.h').write_text(bus)
+    # Exercise the production BUSY algorithm with GPIO and clock fakes.
+    bus_source = (LIB / 'src/bus/EpdBus.cpp').read_text()
+    busy_code = bus_source.split('bool EpdBus::waitX3Complete', 1)[1].split(
+        'void EpdBus::waitRefreshComplete', 1)[0]
+    busy = BUILD / 'src/bus/checked_busy.cpp'
+    busy.write_text('#include "EpdBus.h"\nnamespace freeink {\nbool EpdBus::waitX3Complete'
+                    + busy_code + '}\n')
     api_flags = [COMPILER, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pedantic',
                  '-fsyntax-only', '-DARDUINO=1', '-I' + str(BUILD),
                  '-I' + str(BUILD / 'include'), '-I' + str(BUILD / 'src'), '-x', 'c++', '-']
@@ -130,7 +184,7 @@ void use(FreeInkDisplay& display) {
                 binary = BUILD / f'regional-uc8279-{int(uc8279)}-{int(enabled)}-single-{int(single)}'
                 command = [COMPILER, '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                            '-Wno-unused-parameter', '-Wno-unused-function', '-pedantic',
-                           '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-DARDUINO=1',
+                           '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-DARDUINO=1', '-DNEWT_DEV_USB=1',
                            '-I' + str(BUILD), '-I' + str(BUILD / 'include'), '-I' + str(BUILD / 'src')]
                 if enabled:
                     command += ['-DFREEINK_EXPERIMENTAL_REGIONAL_GRAY=1']
@@ -139,7 +193,8 @@ void use(FreeInkDisplay& display) {
                 if single:
                     command += ['-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1']
                 command += [str(ROOT / 'tests/home_refresh_regional_test.cpp'),
-                            str(BUILD / 'salamander/grayscale.cpp'),
+                            str(ROOT / 'tests/home_refresh_regional_conditioning.cpp'),
+                            str(BUILD / 'salamander/grayscale.cpp'), str(busy),
                             str(BUILD / 'src/FreeInkDisplay.cpp'), str(BUILD / 'src/driver/Uc8253X3Driver.cpp'),
                             str(BUILD / 'src/driver/Uc8279Driver.cpp'),
                             '-o', str(binary)]
@@ -147,68 +202,72 @@ void use(FreeInkDisplay& display) {
                 subprocess.run([str(binary)], check=True, cwd=ROOT)
                 if uc8279 and enabled and single and negative_controls(__file__):
                     driver = BUILD / 'src/driver/Uc8279Driver.cpp'
-                    original = driver.read_text()
-                    reset = 'if (!reuseProbeReset) bus.reset(50);'
-                    assert original.count(reset) == 1
-                    try:
-                        driver.write_text(original.replace(reset, '(void)reuseProbeReset;'))
-                        subprocess.run(command, check=True, cwd=ROOT)
-                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
-                        assert result.returncode == 1 and (
-                            'FAIL: begin without a probe resets the panel' in result.stderr
-                        ), result.stderr
-                        print('PASS: reset control rejects UC8279 begin skipping reset without a probe', flush=True)
-                    finally:
-                        driver.write_text(original)
-                    bridge = BUILD / 'salamander/grayscale.cpp'
-                    bridge_original = bridge.read_text()
-                    neutral_gaps = 'constexpr bool kStageFocusNeutralGaps = true;'
-                    assert bridge_original.count(neutral_gaps) == 1
-                    try:
-                        bridge.write_text(bridge_original.replace(
-                            neutral_gaps, 'constexpr bool kStageFocusNeutralGaps = false;'))
-                        subprocess.run(command, check=True, cwd=ROOT)
-                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
-                        assert result.returncode == 1 and (
-                            'FAIL: Salamander focus must stage both bars and use exactly one PTL and DRF'
-                            in result.stderr
-                        ), result.stderr
-                        print('PASS: focus control rejects splitting one move into two activations', flush=True)
-                    finally:
-                        bridge.write_text(bridge_original)
-
-                    neutral_ww = 'loadBank(bus, kUc8279X3_BwDu, &kUc8279X3_BwDu[4][1]);'
-                    assert original.count(neutral_ww) == 1
-                    try:
-                        driver.write_text(original.replace(neutral_ww, 'loadBank(bus, kUc8279X3_BwDu);'))
-                        subprocess.run(command, check=True, cwd=ROOT)
-                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
-                        assert result.returncode == 1 and (
-                            'FAIL: spanning DU uses the unchanged-pixel waveform for WW' in result.stderr
-                        ), result.stderr
-                        print('PASS: WW control rejects the stock drive pulse in the spanning window', flush=True)
-                    finally:
-                        driver.write_text(original)
-
-                    clear_passes = 'for (int clearPass = 1; clearPass >= 0; --clearPass)'
-                    assert original.count(clear_passes) == 1
-                    try:
-                        driver.write_text(original.replace(clear_passes, 'for (int clearPass = 0; clearPass >= 0; --clearPass)'))
-                        subprocess.run(command, check=True, cwd=ROOT)
-                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
-                        assert result.returncode == 1 and (
-                            'FAIL: separate regions clear first and keep each pass in its proven rectangle'
-                            in result.stderr
-                        ), result.stderr
-                        print('PASS: focus order control rejects drawing before clearing', flush=True)
-                    finally:
-                        driver.write_text(original)
+                    driver_controls = [
+                        ('if (!reuseProbeReset) bus.reset(50);', '(void)reuseProbeReset;',
+                         'begin without a probe resets the panel'),
+                        ('if (!refreshFocus(bus, &kUc8279X3_BwDu[4][1])) return false;',
+                         'if (!refreshFocus(bus)) return false;',
+                         'spanning DU uses the unchanged-pixel waveform for WW'),
+                        ('for (int clearPass = 1; clearPass >= 0; --clearPass)',
+                         'for (int clearPass = 0; clearPass >= 0; --clearPass)',
+                         'separate regions clear first and keep each pass in its proven rectangle'),
+                        ('if (!_conditionDirect) return true;', 'if (_conditionDirect) return true;',
+                         'white GC runs before gray upload'),
+                        ('if (!lsb || !prepareGrayUpload(bus)) { invalidateBinaryIsland(); return; }',
+                         'if (lsb && _conditionDirect) writePlane(bus, CMD_DTM1, lsb);\n'
+                         '  if (!lsb || !prepareGrayUpload(bus)) { invalidateBinaryIsland(); return; }',
+                         'white GC preserves OLD and precedes every LSB write'),
+                        ('stageMono(bus, nullptr, kUc8279X3_BwGc);',
+                         'stageMono(bus, nullptr, kUc8279X3_BwDu);', 'conditioner loads stock GC'),
+                        ('stageMono(bus, nullptr, kUc8279X3_BwGc);',
+                         'bus.fillPlane(CMD_DTM1, 0xff, _h, _wb);\n'
+                         '  stageMono(bus, nullptr, kUc8279X3_BwGc);',
+                         'white GC preserves OLD and precedes every LSB write'),
+                        ('_oldPlaneValid = false;\n  if (!_conditionDirect) return true;',
+                         'if (!_conditionDirect) return true;',
+                         'legacy gray LSB invalidates binary OLD across resync'),
+                        ('_oldPlaneValid = _oldPlaneSynthetic = true;',
+                         '_opticalState = OpticalState::MonoGC;\n  _oldPlaneValid = _oldPlaneSynthetic = true;',
+                         'RAM cleanup cannot certify optical GC'),
+                        ('_oldPlaneSynthetic = true;\n  _oldPlaneValid = true;',
+                         '_opticalState = OpticalState::MonoGC;\n  _oldPlaneSynthetic = true;\n  _oldPlaneValid = true;',
+                         'no-paint resume cannot certify optical GC'),
+                        ('_regionalGrayBaseline = false;\n    return !turnOff || setPower(bus, false);',
+                         '_regionalGrayBaseline = _binaryIslandBaseline = false;\n'
+                         '    return !turnOff || setPower(bus, false);',
+                         'valid neutral-gap subset accepts one bounded DU'),
+                    ]
+                    for before, after, failure in driver_controls:
+                        reject_mutation(driver, before, after, failure, command, binary)
+                    reject_mutation(
+                        BUILD / 'salamander/grayscale.cpp',
+                        'constexpr bool kStageFocusNeutralGaps = true;',
+                        'constexpr bool kStageFocusNeutralGaps = false;',
+                        'Salamander focus must stage both bars and use exactly one PTL and DRF',
+                        command, binary)
+                    reject_mutation(
+                        busy, 'if (p == BusyPolarity::X3TwoPhase && !x3SawLow) return false;',
+                        'if (p == BusyPolarity::X3TwoPhase && !x3SawLow && !checked) return false;',
+                        'ambiguous BUSY must reject conditioned LSB', command, binary)
 
     # Existing upstream real-driver tests exercise the unchanged default-off
     # behavior. Keep their temporary compilation directories project-local.
     environment = dict(os.environ, TMPDIR=str(BUILD.parent))
     for runner in ('run_uc8253_power.py', 'run_uc8279.py', 'run_pro.py'):
         subprocess.run(['python3', str(LIB / 'test/host' / runner)], check=True, cwd=ROOT, env=environment)
+
+
+def reject_mutation(path, before, after, failure, command, binary):
+    original = path.read_text()
+    assert original.count(before) == 1, before
+    try:
+        path.write_text(original.replace(before, after))
+        subprocess.run(command, check=True, cwd=ROOT)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
+        assert result.returncode == 1 and f'FAIL: {failure}' in result.stderr, result.stderr
+        print(f'PASS: negative control caught by "{failure}"', flush=True)
+    finally:
+        path.write_text(original)
 
 
 def main():
