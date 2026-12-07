@@ -8,6 +8,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from host_common import COMPILER
 from gate_tier import negative_controls
+import preview_driver
+import rust_preview
 
 ROOT = Path(__file__).resolve().parents[1]
 STUBS = ROOT / 'vendor/freeink-sdk/libs/display/FreeInkDisplay/test/host/pro_stubs'
@@ -270,6 +272,55 @@ def reject_mutation(path, before, after, failure, command, binary):
         path.write_text(original)
 
 
+def run_caller_recovery_case(binary, scratch, fail_mode, expected_home, expected_sleep):
+    expected_op = {'copy-lsb': 'gray-copy-lsb', 'copy-msb': 'gray-copy-msb', 'display': 'gray-display'}[fail_mode]
+    for route, keys, expected in (('home', (), expected_home), ('sleep', (6,), expected_sleep)):
+        directory = scratch / f'direct-fail-{fail_mode}-{route}'
+        (directory / 'card/Newt/State').mkdir(parents=True, exist_ok=True)
+        preview_driver.write_conf(directory, {
+            'gray.direct.fail': fail_mode,
+            'card.trace': 'panel',
+            'card.trace.panel': '1',
+        })
+        frames, log = rust_preview.run(binary, directory, keys)
+        if not frames:
+            raise AssertionError(f'{fail_mode}/{route}: firmware aborted without fallback frame\n{log}')
+        if frames[-1] != expected:
+            raise AssertionError(f'{fail_mode}/{route}: fallback frame differs from monochrome baseline')
+        trace = [line.split()[0] for line in (directory / 'card-trace.txt').read_text().splitlines() if line.strip()]
+        need = 2 if route == 'sleep' else 1
+        if trace.count('gray-base') < need or trace.count(expected_op) < need or trace.count('refresh') < need:
+            raise AssertionError(f'{fail_mode}/{route}: expected {need} Direct attempt(s) and B/W refresh ({trace})')
+
+
+def check_caller_recovery():
+    binary = rust_preview.build()
+    with tempfile.TemporaryDirectory(prefix='newt-gray-io-recovery-') as temporary:
+        scratch = Path(temporary)
+        home_dir, sleep_dir = scratch / 'baseline-home', scratch / 'baseline-sleep'
+        (home_dir / 'card/Newt/State').mkdir(parents=True)
+        (sleep_dir / 'card/Newt/State').mkdir(parents=True)
+        home_frames, _ = rust_preview.run(binary, home_dir, ())
+        sleep_frames, _ = rust_preview.run(binary, sleep_dir, (6,))
+        assert home_frames and sleep_frames, 'baseline preview must produce Home and Sleep frames'
+        expected_home, expected_sleep = home_frames[-1], sleep_frames[-1]
+        for fail_mode in ('copy-lsb', 'copy-msb', 'display'):
+            run_caller_recovery_case(binary, scratch, fail_mode, expected_home, expected_sleep)
+            print(f'PASS: caller recovers to B/W fallback on Direct {fail_mode} NB_IO', flush=True)
+        if negative_controls(__file__):
+            control = rust_preview.control(
+                [('app_runtime/display.rs', 'Err(Error::Io) => Ok(false),', 'Err(Error::Io) => Err(Error::Io),')],
+                optimize=False,
+            )
+            failed = False
+            try:
+                run_caller_recovery_case(control, scratch / 'neg', 'copy-lsb', expected_home, expected_sleep)
+            except (AssertionError, RuntimeError, subprocess.CalledProcessError):
+                failed = True
+            assert failed, 'negative control must fail when allow_gray_io propagates Error::Io'
+            print('PASS: negative control caught by caller NB_IO fallback check', flush=True)
+
+
 def main():
     global SDK, LIB, BUILD
     BUILD_ROOT.mkdir(exist_ok=True)
@@ -287,6 +338,7 @@ def main():
         LIB = SDK / 'libs/display/FreeInkDisplay'
         BUILD = work / 'build'
         run_suite()
+    check_caller_recovery()
 
 
 if __name__ == '__main__':

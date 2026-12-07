@@ -108,13 +108,15 @@ impl Runtime {
             self.sleep_plane(home, ui, logical, events, &extras, HomePlane::Lsb)?;
             let orientation = self.sleep_orientation(ui);
             frame::to_native_selectors(logical, home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?, orientation);
-            home.bus.board.gray_copy_frame(GrayPlane::Lsb)?;
-            self.sleep_plane(home, ui, logical, events, &extras, HomePlane::Msb)?;
-            if !book_painted || self.opened() {
-                frame::to_native_selectors(logical, home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?, orientation);
-                home.bus.board.gray_copy_frame(GrayPlane::Msb)?;
-                home.bus.board.gray_display()?;
-                gray = true;
+            if display::allow_gray_io(home.bus.board.gray_copy_frame(GrayPlane::Lsb))? {
+                self.sleep_plane(home, ui, logical, events, &extras, HomePlane::Msb)?;
+                if !book_painted || self.opened() {
+                    frame::to_native_selectors(logical, home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?, orientation);
+                    if display::allow_gray_io(home.bus.board.gray_copy_frame(GrayPlane::Msb))?
+                        && display::allow_gray_io(home.bus.board.gray_display())? {
+                        gray = true;
+                    }
+                }
             }
         }
         if !gray {

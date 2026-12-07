@@ -23,7 +23,7 @@ void preview_finish(int code, const char *reason);
 
 static uint8_t pixels[99 * 528]; /* The panel's native frame buffer. */
 static uint8_t shown[99 * 528];  /* What the last refresh put on glass. */
-static int lent, refreshed;
+static int lent, refreshed, gray_failed;
 static uint32_t millis_value = 1000;
 
 /* Every refresh is a capture point: the preview shows the last one. */
@@ -79,18 +79,59 @@ int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
         preview_advance((uint32_t)preview_conf_long("cover.paint_ms", 400));
     memcpy(shown, pixels, sizeof shown);
     refreshed = 1;
+    gray_failed = 0;
     preview_settle_reset();
     extern void preview_add_books_refresh(void) __attribute__((weak));
     if (preview_add_books_refresh) preview_add_books_refresh();
     return NB_OK;
 }
 int32_t nb_panel_sleep(void *d) { return d ? NB_OK : NB_NULL; }
-/* This host panel is binary-only, so grayscale takes its real fallback. */
+/* This host panel is binary-only by default, so grayscale takes its real
+ * fallback. Tests can set gray.direct.fail=copy-lsb|copy-msb|display to inject
+ * an unconfirmed Direct transaction and exercise caller B/W recovery. */
 int32_t nb_gray_encoding(void *display, uint32_t mode, uint32_t *out) {
     if (!display || !out || mode > 2) return NB_NULL;
-    *out = 0;
+    *out = (mode == 2 && preview_conf("gray.direct.fail")) ? 2u : 0u;
     return NB_OK;
 }
+int32_t nb_gray_base(void *display, uint32_t mode, uint32_t binary, uint32_t refresh, uint32_t off, uint32_t *accepted) {
+    if (!display || !accepted) return NB_NULL;
+    if (mode > 2 || binary > 1 || refresh > 2 || off > 1) return NB_MODE;
+    preview_trace_panel("gray-base");
+    *accepted = (mode == 2 && preview_conf("gray.direct.fail") && !gray_failed) ? 1u : 0u;
+    return NB_OK;
+}
+int32_t nb_gray_copy(void *display, uint32_t plane, const uint8_t *bytes, size_t length) {
+    if (!display) return NB_NULL;
+    if (plane > 1) return NB_MODE;
+    if (bytes && length != sizeof pixels) return NB_LENGTH;
+    preview_trace_panel(plane == 0 ? "gray-copy-lsb" : "gray-copy-msb");
+    if (gray_failed
+        || (plane == 0 && preview_conf_is("gray.direct.fail", "copy-lsb"))
+        || (plane == 1 && preview_conf_is("gray.direct.fail", "copy-msb"))) {
+        gray_failed = 1;
+        return NB_IO;
+    }
+    return NB_OK;
+}
+int32_t nb_gray_display(void *display, uint32_t off) {
+    if (!display) return NB_NULL;
+    if (off > 1) return NB_MODE;
+    preview_trace_panel("gray-display");
+    if (gray_failed || preview_conf_is("gray.direct.fail", "display")) {
+        gray_failed = 1;
+        return NB_IO;
+    }
+    return NB_OK;
+}
+int32_t nb_gray_binary_focus(void *display, uint32_t mask, uint32_t off, uint32_t *accepted) {
+    (void)mask;
+    if (!display || !accepted) return NB_NULL;
+    if (off > 1) return NB_MODE;
+    *accepted = 0;
+    return NB_OK;
+}
+int32_t nb_gray_cleanup_frame(void *display) { return display ? NB_OK : NB_NULL; }
 
 uint32_t nb_millis(void) { return millis_value; }
 uint32_t nb_micros(void) { return millis_value * 1000u; }

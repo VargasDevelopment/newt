@@ -275,7 +275,7 @@ fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInf
     runtime.paint_home(info, data, HomePlane::Msb, Some(logical), style, cover.as_ref());
     native(board, logical, true)?;
     masks.copy_from_slice(frame(board)?);
-    if rebase { drive_from_inverse(board)?; }
+    if rebase && !allow_gray_io(drive_from_inverse(board))? { return Ok(false); }
     if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Overlay, true, Refresh::Half),
         if rebase { "home-inverse-rebase" } else { "home-overlay-base" })? {
         return Ok(false);
@@ -287,9 +287,11 @@ fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInf
         *lsb &= !*msb;
         *msb ^= original;
     }
-    board.gray_copy_frame(GrayPlane::Lsb)?;
-    board.gray_copy_selectors(GrayPlane::Msb, masks)?;
-    panel(board, panels.as_deref_mut(), PanelCall::Display, "home")?;
+    if !allow_gray_io(board.gray_copy_frame(GrayPlane::Lsb))?
+        || !allow_gray_io(board.gray_copy_selectors(GrayPlane::Msb, masks))?
+        || !allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home").map(|_| ()))? {
+        return Ok(false);
+    }
     Ok(true)
 }
 
@@ -306,23 +308,37 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
         } else {
             &[false]
         };
-        for &with_regions in region_attempts {
+        'direct: for &with_regions in region_attempts {
             if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Direct, with_regions, Refresh::Half), "home-stage")? {
                 continue;
             }
             for (plane, sdk) in [(HomePlane::Lsb, GrayPlane::Lsb), (HomePlane::Msb, GrayPlane::Msb)] {
                 runtime.paint_home(info, data, plane, Some(logical), style, cover.as_ref());
                 native(board, logical, true)?;
-                board.gray_copy_frame(sdk)?;
+                if !allow_gray_io(board.gray_copy_frame(sdk))? {
+                    break 'direct;
+                }
             }
-            panel(board, panels.as_deref_mut(), PanelCall::Display, "home-stage")?;
-            return Ok(true);
+            if allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home-stage").map(|_| ()))? {
+                return Ok(true);
+            }
+            break;
         }
     }
     runtime.paint_home(info, data, HomePlane::Monochrome, Some(logical), style, cover.as_ref());
     native(board, logical, false)?;
     binary_panel(board, panels.as_deref_mut(), Refresh::Full, "home-fallback")?;
     Ok(false)
+}
+
+/// An unconfirmed grayscale panel transaction falls through to B/W recovery;
+/// contract errors still propagate.
+pub(crate) fn allow_gray_io(result: Result<(), Error>) -> Result<bool, Error> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(Error::Io) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn read_cover(board: &mut Board<'_>, cover: &mut HomeCover, identity: Option<&SdResumeRecord>) {
