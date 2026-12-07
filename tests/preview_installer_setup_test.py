@@ -21,6 +21,7 @@ OPEN_BOOK = (CONFIRM, CONFIRM)
 SAVE_PLACE = (*OPEN_BOOK, RIGHT, WAIT, POWER)
 FINISH = (CONFIRM, CONFIRM, CONFIRM)
 CARD = 'card/Newt/State'
+ASKING = {'kind': 'asking'}
 ALL = {
     'orientation': 'landscape-cw', 'text-size': '34', 'font': 'serif',
     'slim-progress-bar': 'off', 'full-refresh': '10', 'time-zone': 'australia-eastern',
@@ -63,7 +64,7 @@ STOP_ON_LINK_LOSS = (
 )
 NO_TIMEOUT_REFUSAL = (
     'computer_setup.rs',
-    '        if self.framing.expire(now) { self.tx = RefusalTx::Reply(now); }',
+    '        if self.framing.expire(now) { self.tx = ReplyTx::Reply(now); }',
     '        self.framing.expire(now);',
 )
 NO_SETUP_LINE_EXPIRY = (
@@ -76,11 +77,22 @@ NO_REFUSAL_RETRY = (
     '                let _ = usb::flush_tx_tail();\n                self',
     '                Self::Idle',
 )
-NO_REFUSAL_TAIL = (
+NO_REPLY_TAIL = (
     'computer_setup.rs',
-    '                if send_row(NOT_NOW) { return Self::Tail(now); }',
-    '                if send_row(NOT_NOW) { return Self::Idle; }',
+    '                if send_row(row) { return Self::Tail(now); }',
+    '                if send_row(row) { return Self::Idle; }',
 )
+NO_ASKING = (
+    'computer_setup.rs',
+    '            prompt_tx: ReplyTx::Reply(now), ..Self::default() };',
+    '            ..Self::default() };',
+)
+SHORT_ASKING_WINDOW = (
+    'computer_setup.rs',
+    'ui.setup.prompt_tx.poll(now, ASKING, CONSENT_MS)',
+    'ui.setup.prompt_tx.poll(now, ASKING, REPLY_TX_MS)',
+)
+SLOW_CONSENT_PAINT = {'refresh.delay-at': 2, 'refresh.delay-ms': 1_200}
 NO_SCOPE_RESTORE = (
     'app_runtime/run_loop.rs',
     '        loop_body(home, ui, reader, logical, events, &mut listener, true, initial,\n'
@@ -131,7 +143,7 @@ def boot(binary, directory, keys=(), *, choices=None, later=None, conf=None, kin
 
 
 def result(case, events, expected, *, books=True, place=False):
-    CHECK.assertEqual(events, [{'kind': 'allowed'}, *[
+    CHECK.assertEqual(events, [ASKING, {'kind': 'allowed'}, *[
         {'kind': 'result', 'setting': setting, 'result': status}
         for setting, status in expected.items()
     ], {'kind': 'done', 'books': books, 'place': place}], case)
@@ -264,13 +276,20 @@ def check_installer_wire(binary, root):
         seed(directory)
         boot(binary, directory, keys, choices=fixture['request'])
         rows = (directory / 'serial.log').read_text().splitlines()
-        CHECK.assertEqual([row for row in rows if row.startswith('{"kind":')], expected)
+        CHECK.assertEqual([row for row in rows if row.startswith('{"kind":')], [fixture['asking'], *expected])
 
 
-def refused(binary, directory, message, keys=()):
+def awaiting_consent(binary, directory, **fault):
+    seed(directory)
+    _, events = boot(binary, directory, choices={'time-format': '12h'}, conf=fault)
+    CHECK.assertEqual(events, [ASKING])
+    CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
+
+
+def refused(binary, directory, message, keys=(), *, reached_consent=False):
     seed(directory)
     _, events = boot(binary, directory, keys, choices=message)
-    CHECK.assertEqual(events, [{'kind': 'not-now'}])
+    CHECK.assertEqual(events, [ASKING, {'kind': 'not-now'}] if reached_consent else [{'kind': 'not-now'}])
     CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
 
 
@@ -278,7 +297,7 @@ def timeout(binary, directory):
     seed(directory)
     _, events = boot(binary, directory, (WAIT, WAIT, RIGHT, CONFIRM),
                      choices={'time-format': '12h'})
-    CHECK.assertEqual(events, [])
+    CHECK.assertEqual(events, [ASKING])
     CHECK.assertFalse((directory / CARD / 'newt-clock.nrs').exists())
     rx_restored(directory)
 
@@ -297,7 +316,7 @@ def finish_after_disconnect(binary, directory):
     seed(directory)
     summary, events = boot(binary, directory, (CONFIRM,), choices=choices,
                            conf={'usb.disconnect-on-result': 1})
-    CHECK.assertEqual(events, [{'kind': 'allowed'},
+    CHECK.assertEqual(events, [ASKING, {'kind': 'allowed'},
                                    {'kind': 'result', 'setting': 'time-zone', 'result': 'saved'}])
     CHECK.assertEqual(scalar(directory, 'clock'), 1)
     CHECK.assertEqual(scalar(directory, 'sleep'), 2)
@@ -370,9 +389,9 @@ def cancel(binary, directory):
     seed(directory)
     _, events = boot(binary, directory, (CONFIRM, BACK, CONFIRM, CONFIRM), choices=ALL,
                      conf={'script.press-after-paint-ms': 240})
-    CHECK.assertEqual(events[0], {'kind': 'allowed'})
+    CHECK.assertEqual(events[:2], [ASKING, {'kind': 'allowed'}])
     CHECK.assertEqual(events[-1], {'kind': 'done', 'books': True, 'place': False})
-    saved = events[1:-1]
+    saved = events[2:-1]
     CHECK.assertGreater(len(saved), 0)
     CHECK.assertLess(len(saved), len(ALL))
     CHECK.assertEqual([item['setting'] for item in saved], list(ALL)[:len(saved)])
@@ -401,7 +420,7 @@ def locked_message(binary, directory, *, late=False, stalled=False):
 def reset(binary, directory):
     seed(directory)
     first, events = boot(binary, directory, choices={'time-format': '12h'}, conf={'refresh.freeze': 2})
-    CHECK.assertEqual(events, [])
+    CHECK.assertEqual(events, [ASKING])
     second, events = boot(binary, directory, (CONFIRM,))
     CHECK.assertNotEqual(first, second)
     CHECK.assertEqual(events, [])
@@ -564,7 +583,7 @@ def stale_world(binary, directory):
     pending = directory.with_name(directory.name + '-pending')
     shutil.copytree(directory, pending)
     _, events = boot(binary, pending, opening, later=choices, conf=conf)
-    CHECK.assertEqual(events, [])
+    CHECK.assertEqual(events, [ASKING])
     kept_place = (pending / progress.relative_to(directory)).read_bytes()
     _, events = boot(binary, directory, (*opening, *FINISH), later=choices, conf=conf)
     result('setup from Quick start in Settings, with a saved place',
@@ -614,7 +633,8 @@ def main():
         check_full(binary, root / 'full')
         setup_line_gaps(binary, root)
         check_installer_wire(binary, root / 'installer-wire')
-        refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM, RIGHT, CONFIRM))
+        refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM, RIGHT, CONFIRM),
+                reached_consent=True)
         rx_restored(root / 'not-now')
         for books in (False, True):
             failed_step(binary, root / f'failed-step-{books}', books)
@@ -630,6 +650,11 @@ def main():
             refuse_at_home(image, root / f'{name}-truncated', truncated=True)
             refuse_at_home(image, root / f'{name}-cdc-miss', cdc_miss=True)
             refuse_at_home(image, root / f'{name}-full-packet', hold_tail=True)
+            awaiting_consent(image, root / f'{name}-asking')
+            awaiting_consent(image, root / f'{name}-asking-cdc-miss', **{
+                **SLOW_CONSENT_PAINT, 'usb.cdc-miss-after-request': 1})
+            awaiting_consent(image, root / f'{name}-asking-full-packet', **{
+                **SLOW_CONSENT_PAINT, 'usb.hold-asking-tail': 1})
         refused(binary, root / 'invalid', '{"newt":"setup","version":1,"choices":{"time-format":"12h",}}\n')
         refused(binary, root / 'oversize', oversized)
         timeout(binary, root / 'timeout')
@@ -639,7 +664,7 @@ def main():
         seed(synthetic)
         _, events = boot(binary, synthetic, choices={'time-format': '12h'},
                          conf={'refresh.synthetic': 2})
-        CHECK.assertEqual(events, [])
+        CHECK.assertEqual(events, [ASKING])
         CHECK.assertFalse((synthetic / CARD / 'newt-clock.nrs').exists())
         ignored_and_off(binary, root / 'ignored')
         commit_fault(binary, root / 'faults')
@@ -670,9 +695,18 @@ def main():
             reject_mutation('refusal survives one missed CDC sample', [NO_REFUSAL_RETRY],
                             lambda mutant: refuse_at_home(mutant, root / 'missing-tx-retry',
                                                          cdc_miss=True), built)
-            reject_mutation('refusal flushes a full USB packet', [NO_REFUSAL_TAIL],
+            reject_mutation('refusal flushes a full USB packet', [NO_REPLY_TAIL],
                             lambda mutant: refuse_at_home(mutant, root / 'missing-tx-tail',
                                                          hold_tail=True), built)
+            reject_mutation('entering consent announces the prompt', [NO_ASKING],
+                            lambda mutant: awaiting_consent(mutant, root / 'missing-asking'), built)
+            reject_mutation('asking flushes a full USB packet', [NO_REPLY_TAIL],
+                            lambda mutant: awaiting_consent(mutant, root / 'missing-asking-tail',
+                                                            **{'usb.hold-asking-tail': 1}), built)
+            reject_mutation('asking survives a slow panel refresh', [SHORT_ASKING_WINDOW],
+                            lambda mutant: awaiting_consent(mutant, root / 'expired-asking',
+                                                            **{**SLOW_CONSENT_PAINT,
+                                                               'usb.cdc-miss-after-request': 1}), built)
             reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'), built)
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'), built)

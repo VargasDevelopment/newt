@@ -35,6 +35,7 @@ function setupViews(done: Screen): [name: string, view: View][] {
   const reading = { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'saved', 'time-zone': 'saved', 'time-format': 'saved' } as const;
   const steps: [string, SetupScreen][] = [
     ['setup-allow', { kind: 'allow', wifi: false }],
+    ['setup-asking', { kind: 'allow', wifi: false, reply: 'asking' }],
     ['setup-saving', { kind: 'saving', results: { orientation: 'saved', 'text-size': 'saved' } }],
     ['setup-allow-wifi', { kind: 'allow', wifi: true }],
     ['setup-networks', { kind: 'networks', names: ['HomeNet', 'Pond 5G', 'Library guest'], results: reading }],
@@ -112,6 +113,7 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
     // Send to my Newt: the same setup, on a Newt that already runs.
     ['send-start', { screen: { kind: 'start' }, concierge, sending: true }],
     ['send-start-cancelled', { screen: { kind: 'start' }, concierge, sending: true, setupCancelled: true }],
+    ['send-waiting-for-reply', { screen: { kind: 'start' }, setup: { kind: 'allow', wifi: false, reply: 'silent' }, concierge, sending: true }],
     ['send-ended-not-now', { screen: { kind: 'start' }, setup: { kind: 'ended', why: 'not-now', results: {} }, concierge, sending: true }],
     ['send-ended-no-answer', { screen: { kind: 'start' }, setup: { kind: 'ended', why: 'no-answer', results: {} }, concierge, sending: true }],
     ['send-ready', { screen: { kind: 'start' }, setup: { kind: 'ready', books: true, place: true }, concierge, sending: true }],

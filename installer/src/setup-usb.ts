@@ -1,9 +1,10 @@
 // The running firmware's USB link, separate from the ROM flasher.
-import { sent, type Sent, type SetupEnd, type SetupEvent, type SetupLink, type SetupMessage } from './setup.ts';
+import { sent, type Sent, type SetupEnd, type SetupEvent, type SetupLink, type SetupMessage, type SetupProgress } from './setup.ts';
 
 // The firmware starts its two-minute consent timer on receipt. Allow time
 // for USB delivery and paint, then bound silence between save replies.
 const CONSENT_REPLY_MS = 125_000;
+const FIRST_REPLY_MS = 3_000;
 const SAVE_REPLY_MS = 15_000;
 const WRITE_MS = 5_000;
 // Framing limits from computer_setup.rs and computer_setup/wire.rs.
@@ -23,6 +24,7 @@ function reply(line: string, choices: ReadonlyMap<string, Sent>): Reply | undefi
   }
   if (typeof value !== 'object' || !value || !('kind' in value)) return;
   switch (value.kind) {
+    case 'asking':
     case 'allowed':
     case 'not-now':
       return { kind: value.kind };
@@ -95,7 +97,7 @@ async function* rows(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncGene
 async function sendSetup(
   port: SetupPort,
   message: SetupMessage,
-  on: (event: SetupEvent) => void,
+  on: (event: SetupProgress) => void,
   signal?: AbortSignal,
 ): Promise<SetupEnd> {
   if (signal?.aborted) return { kind: 'cancelled' };
@@ -123,17 +125,24 @@ async function sendSetup(
   const onAbort = () => {
     if (saving) return;
     cancelled = true;
+    clearTimeout(firstReply);
     clearTimeout(timer);
     cancelRead();
   };
   let timer = setTimeout(expire, CONSENT_REPLY_MS);
+  const firstReply = setTimeout(() => on({ kind: 'silent' }), FIRST_REPLY_MS);
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     for await (const line of rows(reader)) {
       if (expired || cancelled) break;
       const event = reply(line, pending);
       if (!event) continue;
+      clearTimeout(firstReply);
       if (event.kind === 'done' || event.kind === 'not-now') return event;
+      if (event.kind === 'asking') {
+        if (!saving) on(event);
+        continue;
+      }
       // A result proves the request was allowed even if that row dropped.
       if (!saving) {
         saving = true;
@@ -150,6 +159,7 @@ async function sendSetup(
     if (cancelled && !saving) return { kind: 'cancelled' };
     throw error;
   } finally {
+    clearTimeout(firstReply);
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     try {

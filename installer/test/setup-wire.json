@@ -1,6 +1,7 @@
 {
   "hash": "orientation=portrait&time-format=12h&sleep-screen=book-progress",
   "request": "{\"newt\":\"setup\",\"version\":1,\"choices\":{\"orientation\":\"portrait\",\"time-format\":\"12h\",\"sleep-screen\":[\"book-progress\"]}}\n",
+  "asking": "{\"kind\":\"asking\"}",
   "allowed": [
     "{\"kind\":\"allowed\"}",
     "{\"kind\":\"result\",\"setting\":\"orientation\",\"result\":\"saved\"}",

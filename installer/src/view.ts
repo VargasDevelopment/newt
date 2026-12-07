@@ -348,6 +348,11 @@ const FINISH_QUICK_START = 'Once your X3 shows Saved, follow Next through Quick 
 // HWCDC cannot detect port close, so a cancelled wait can leave a prompt open on the X3.
 const DISMISS_SETUP_PROMPT = 'If your X3 already shows “Set up from your computer?”, choose Not now on your X3 before trying again.';
 const DISMISS_WIFI_PROMPT = 'If your X3 already shows “Set up Wi-Fi from your computer?”, choose Not now on your X3 before trying again.';
+const SETUP_REPLY_STATUS = {
+  silent: 'Your X3 hasn’t answered yet.',
+  asking: 'Waiting for you to press Allow on your X3…',
+};
+const OPEN_QUICK_START = 'Wake your X3 and open Settings, then Quick start.';
 const TITLES: Record<Exclude<Ending, 'incomplete'>, string> = {
   'not-now': 'Setup did not start',
   cancelled: 'Setup cancelled',
@@ -397,20 +402,33 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
   switch (screen.kind) {
     case 'allow': {
       const cancel = button('Cancel', actions.cancelSetup, 'secondary');
+      cancel.setAttribute('id', 'cancel-setup');
       cancel.disabled = Boolean(screen.cancelling);
+      const silent = screen.reply === 'silent';
+      const retry = silent ? button('Try again', actions.sendSetup) : null;
+      if (retry) {
+        retry.setAttribute('id', 'retry-setup');
+        retry.disabled = cancel.disabled;
+      }
+      const status = screen.cancelling ? 'Cancelling…' : screen.reply ? SETUP_REPLY_STATUS[screen.reply] : 'Waiting for your X3…';
       return page(
-        screen.wifi ? 'Press Allow on your X3 once more' : 'Press Allow on your X3',
+        screen.wifi ? 'Press Allow on your X3 once more' : screen.reply === 'asking' ? 'Press Allow on your X3' : 'Set up your X3',
         h(
           'p',
           { class: 'lead' },
           screen.wifi
             ? 'Your X3 restarted to look for Wi-Fi. It asks “Set up Wi-Fi from your computer?” Each Allow covers one request.'
+            : silent ? 'If your X3 already shows the setup prompt, press Allow to continue.'
             : 'When your X3 asks “Set up from your computer?”, press the second button along the bottom to Allow, or choose Not now to skip.',
         ),
-        h('p', { class: 'status', 'aria-live': 'polite' }, screen.cancelling ? 'Cancelling…' : 'Waiting for your X3…'),
+        h('p', { class: 'status' }, status),
+        silent ? h('ol', { class: 'steps' },
+          h('li', {}, OPEN_QUICK_START),
+          h('li', {}, 'Click Try again to send your choices.'),
+        ) : null,
         h('p', { class: 'warn' }, 'Keep the cable on and this page open.'),
         screen.wifi ? null : h('p', {}, FINISH_QUICK_START),
-        buttons(cancel),
+        retry ? buttons(retry, cancel) : buttons(cancel),
       );
     }
     case 'saving':
@@ -469,7 +487,11 @@ function setupPage(screen: SetupScreen, choices: Choices, actions: Actions, dire
         h('p', {}, body),
         dismissPrompt ? h('p', { class: 'outcome' }, dismissPrompt) : null,
         anySent ? resultRows(choices, screen.results) : null,
-        retry ? h('p', {}, 'If your X3 shows setup results, follow Next to finish. For another send, keep Quick start open on your X3. You can reopen it from Settings. Then pick your connected X3 from the list.') : null,
+        unheard ? h('ol', { class: 'steps' },
+          h('li', {}, OPEN_QUICK_START),
+          h('li', {}, 'Click Send again and pick your connected X3 from the list.'),
+          h('li', {}, 'Press Allow when your X3 asks “Set up from your computer?”.'),
+        ) : retry ? h('p', {}, 'If your X3 shows setup results, follow Next to finish. For another send, keep Quick start open on your X3. You can reopen it from Settings. Then pick your connected X3 from the list.') : null,
         unheard ? h('p', {}, 'No Quick start in Settings? Install Newt instead.') : null,
         retry ? buttons(button(direct ? 'Send again' : 'Try setup again', actions.sendSetup), unheard ? button('Install Newt instead', actions.showInstall, 'secondary') : null) : null,
       );
@@ -662,6 +684,8 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
     root.replaceChildren(parts.host, parts.task.announcement);
   }
   const { task, host } = parts;
+  const focused = document.activeElement?.id;
+  const setupAction = focused === 'retry-setup' || focused === 'cancel-setup' ? focused : undefined;
   const content = body(view, actions, newt);
   const status = task.update(stage);
   if (status) content.append(status);
@@ -706,4 +730,13 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
         : h('p', {}, 'This page sends no install counts.'),
     ),
   );
+  if (setupAction) {
+    const action = host.querySelector<HTMLButtonElement>(`#${setupAction}`) ?? host.querySelector<HTMLButtonElement>('#cancel-setup');
+    if (action && !action.disabled) action.focus();
+  }
+  if (!stage) {
+    const reply = view.setup?.kind === 'allow' && !view.setup.cancelling ? view.setup.reply : undefined;
+    const announcement = reply === 'silent' ? `${SETUP_REPLY_STATUS.silent} ${OPEN_QUICK_START}` : reply ? SETUP_REPLY_STATUS[reply] : '';
+    if (task.announcement.textContent !== announcement) task.announcement.textContent = announcement;
+  }
 }
