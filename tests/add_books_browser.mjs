@@ -263,13 +263,13 @@ try {
     await send();
   }
   const stageFiles = () => readdirSync(directory+'/card/Newt/Incoming').filter(n => /^NEWT[A-Z0-9]{4}\.NXS$/i.test(n));
-  assert.deepEqual(stageFiles(), [], 'Startup sweep must clear leftover NEWT*.NXS files');
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS'], 'Startup sweep must keep the nonempty stage');
   assert(readdirSync(directory+'/card/Newt/Incoming').includes('keep-me.txt'), 'Startup sweep must keep foreign files');
   await pick('two/sample-retry.epub');
   inject = 'drop';
   await send();
   assert((await rows()).includes('Send interrupted. You can retry.'));
-  assert.equal(stageFiles().length,0);
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS']);
   await send();
   assert.equal((await rows()).filter(x=>x==='Send interrupted. You can retry.').length,0);
   await pick('two/sample-receipt.epub');
@@ -289,7 +289,7 @@ try {
   }), 'No partial staged file before reload');
   await call('Page.reload');
   await until(() => js('document.querySelector("#note")?.textContent.includes("Choose your books again")'), 'Reload did not reconcile');
-  assert.equal(stageFiles().length,0);
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS']);
   await pick('two/sample-reload.epub');
   await send();
   assert.deepEqual(await rows(),['Added']);
@@ -313,12 +313,12 @@ try {
   await pick('two/sample-after.epub');
   await send();
   assert.deepEqual(await rows(),['Already on your Newt']);
-  assert.equal(stageFiles().length,0);
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS']);
   await pick('two/sample-battery.epub');
   inject = 'battery';
   await send();
   assert((await js('document.querySelector("#note").textContent')).includes('Battery is low.'));
-  assert.equal(stageFiles().length,0);
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS']);
   assert(readdirSync(staging).includes('keep-me.txt'));
   assert.deepEqual(await js('window.__cspViolations'), [], 'CSP violation during journey');
   assert.deepEqual(securityLogs, [], 'Browser logged a security/CSP error during journey');

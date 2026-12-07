@@ -169,8 +169,9 @@ typedef struct {
 
 #ifdef PRODUCTION_ADD_BOOKS
 FHTransferOutcome production_transfer(const RefTransferSpec *spec);
-bool production_read_and_budget_checks(void);
+bool production_read_and_sweep_checks(void);
 bool production_fault_close_checks(void);
+bool production_sweep_incoming(uint32_t *removed);
 #endif
 
 static FHTransferOutcome run_transfer_mounted(SectorDisk *disk, FHContext *ctx, const RefTransferSpec *spec) {
@@ -907,6 +908,72 @@ fail:
     seed_free(&seed);
     return false;
 }
+
+#ifdef PRODUCTION_ADD_BOOKS
+static bool run_moved_book_sweep_check(void) {
+    const char *moved = "0:/Newt/Books/Shelf/Crosslinked v4 Book.epub";
+    SeedBundle seed;
+    SectorDisk disk;
+    FHContext ctx;
+    if (!seed_build(SEED_V4_LOST_MARKER_CUT33_FAT16, &seed)) return false;
+    if (!sector_disk_init(&disk, &seed.image)) {
+        seed_free(&seed);
+        return false;
+    }
+    sector_disk_bind_active(&disk);
+    fh_ctx_init(&ctx);
+    fh_ctx_set_active(&ctx);
+
+    const ColdEntry *original = find_in_snapshot(&seed.snapshot, seed.existing_book_path);
+    FATFS fs;
+    FIL file;
+    UINT written;
+    uint8_t overwrite[SECTOR_SIZE] = {0};
+    uint32_t swept;
+    bool preserved = false;
+    bool ran = original && original->payload && !original->chain_error
+        && f_mount(&fs, "0:", 1) == FR_OK
+        && f_mkdir("0:/Newt/Books/Shelf") == FR_OK
+        && f_rename(seed.existing_book_path, moved) == FR_OK;
+    f_mount(NULL, "0:", 0);
+    ran = ran && f_mount(&fs, "0:", 1) == FR_OK && production_sweep_incoming(&swept);
+    if (ran) {
+        // Make the next allocation try the shared head first, as it would
+        // when the allocator wraps around to a newly freed cluster.
+        fs.last_clst = original->start_cluster - 1;
+        ran = f_open(&file, "0:/Newt/Books/Reuse.bin", FA_CREATE_NEW | FA_WRITE) == FR_OK
+            && f_write(&file, overwrite, sizeof(overwrite), &written) == FR_OK
+            && written == sizeof(overwrite) && f_close(&file) == FR_OK;
+    }
+    f_mount(NULL, "0:", 0);
+    ColdSnapshot after;
+    if (ran && cold_snapshot_capture(&disk, &after)) {
+        const ColdEntry *book = find_in_snapshot(&after, moved);
+        const ColdEntry *replacement = find_in_snapshot(&after, "0:/Newt/Books/Reuse.bin");
+        const ColdEntry *stage = find_in_snapshot(&after, "0:/Newt/Incoming/NEWT0001.NXS");
+        preserved = book && !book->chain_error && book->chain_len == original->chain_len
+            && memcmp(book->chain, original->chain, book->chain_len * sizeof(*book->chain)) == 0
+            && book->file_size == original->file_size && book->payload
+            && memcmp(book->payload, original->payload, book->file_size) == 0;
+        if (!preserved) {
+            fprintf(stderr, "FAIL moved-book sweep: FAT chain or payload changed (reused head=%d)\n",
+                    replacement && replacement->start_cluster == original->start_cluster);
+        }
+        if (preserved && (!replacement || !stage || swept != 0)) {
+            fputs("FAIL moved-book sweep: expected retained stage and successful allocation\n", stderr);
+            preserved = false;
+        }
+        cold_snapshot_free(&after);
+    } else {
+        fputs("FAIL moved-book sweep: fixture setup, allocation or snapshot failed\n", stderr);
+    }
+    fh_ctx_free(&ctx);
+    sector_disk_free(&disk);
+    seed_free(&seed);
+    if (preserved) puts("PASS moved-book sweep preserves FAT16 chain and payload across allocation");
+    return preserved;
+}
+#endif
 
 /* Astra's two permanent v4 seeds must pass under v5 with NOTHING deleted! */
 static bool run_v4_permanent_seed_checks(MatrixStats *stats) {
@@ -3844,7 +3911,10 @@ int main(int argc, char **argv) {
     bool do_matrix = false;
 #ifdef PRODUCTION_ADD_BOOKS
     if (argc == 2 && strcmp(argv[1], "--production-read-checks") == 0) {
-        return production_read_and_budget_checks() ? 0 : 1;
+        return production_read_and_sweep_checks() ? 0 : 1;
+    }
+    if (argc == 2 && strcmp(argv[1], "--production-moved-book-sweep") == 0) {
+        return run_moved_book_sweep_check() ? 0 : 1;
     }
     if (argc == 2 && strcmp(argv[1], "--production-fault-close-checks") == 0) {
         return production_fault_close_checks() ? 0 : 1;
@@ -4000,7 +4070,7 @@ int main(int argc, char **argv) {
     }
 
 #ifdef PRODUCTION_ADD_BOOKS
-    if (!production_read_and_budget_checks()) return 1;
+    if (!production_read_and_sweep_checks()) return 1;
 #endif
     if (do_mutations) {
         if (!run_mutations()) return 1;
