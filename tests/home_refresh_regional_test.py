@@ -178,6 +178,20 @@ void use(FreeInkDisplay& display) {
                     finally:
                         bridge.write_text(bridge_original)
 
+                    clear_passes = 'for (int clearPass = 1; clearPass >= 0; --clearPass)'
+                    assert original.count(clear_passes) == 1
+                    try:
+                        driver.write_text(original.replace(clear_passes, 'for (int clearPass = 0; clearPass >= 0; --clearPass)'))
+                        subprocess.run(command, check=True, cwd=ROOT)
+                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
+                        assert result.returncode == 1 and (
+                            'FAIL: Salamander Stage focus must clear the old bar before drawing the new bar'
+                            in result.stderr
+                        ), result.stderr
+                        print('PASS: focus order control rejects drawing before clearing', flush=True)
+                    finally:
+                        driver.write_text(original)
+
     # Existing upstream real-driver tests exercise the unchanged default-off
     # behavior. Keep their temporary compilation directories project-local.
     environment = dict(os.environ, TMPDIR=str(BUILD.parent))

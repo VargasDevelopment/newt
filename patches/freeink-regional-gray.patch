@@ -502,7 +502,7 @@ index 4d05a1e..10324b2 100644
    bool _forceFullSyncNext = false;
    uint8_t _forcedConditionPassesNext = 0;
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
-index 6d52f95..629422d 100644
+index 6d52f95..da958d1 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
 @@ -25,13 +25,30 @@ constexpr uint8_t CMD_PARTIAL_IN = 0x91;          // PTIN
@@ -604,7 +604,7 @@ index 6d52f95..629422d 100644
    _directGrayOnPanel = false;
    _directGrayPass = false;
    _lsbValid = false;
-@@ -263,9 +301,93 @@ void Uc8279Driver::deepSleep(EpdBus& bus) {
+@@ -263,9 +301,116 @@ void Uc8279Driver::deepSleep(EpdBus& bus) {
  // LUT resolves the 4 levels. The only UC8279 specifics are the LUT loading
  // (raw 49-byte tables) and the single-byte CDI.
  
@@ -641,7 +641,7 @@ index 6d52f95..629422d 100644
 +}
 +
 +bool Uc8279Driver::binaryPlanDisjoint(GrayscaleRegion region) const {
-+  if (!_binaryPlan || !validBinaryPlan(*_binaryPlan)) return false;
++  if (!_binaryPlan) return false;
 +  for (unsigned i = 0; i < _binaryPlan->count; ++i) {
 +    const auto& proof = _binaryPlan->regions[i];
 +    if (!(region.x + region.width <= proof.x || proof.x + proof.width <= region.x ||
@@ -651,7 +651,7 @@ index 6d52f95..629422d 100644
 +}
 +
 +bool Uc8279Driver::captureBinaryPlane(const uint8_t* plane, bool compare) {
-+  if (!plane || !_binaryPlan || !validBinaryPlan(*_binaryPlan)) return false;
++  if (!plane || !_binaryPlan) return false;
 +  unsigned packed = 0;
 +  for (unsigned i = 0; i < _binaryPlan->count; ++i) {
 +    const auto& region = _binaryPlan->regions[i];
@@ -665,6 +665,30 @@ index 6d52f95..629422d 100644
 +    }
 +  }
 +  return true;
++}
++
++static void sendBinaryRegion(EpdBus& bus, uint8_t command, const uint8_t* source,
++                             unsigned height, unsigned rowBytes, unsigned stride) {
++  bus.cmd(command); bus.beginTxn();
++  for (int y = static_cast<int>(height) - 1; y >= 0; --y)
++    bus.rawWriteBytes(source + static_cast<unsigned>(y) * stride, rowBytes);
++  bus.endTxn(); bus.cmd(CMD_DATA_STOP);
++}
++
++static bool isPureClear(const uint8_t* previous, const uint8_t* target,
++    unsigned rowBytes, unsigned height, unsigned stride) {
++  // One bits are white. Any bit lost in the target draws black.
++  unsigned changed = 0;
++  while (height) {
++    for (unsigned x = 0; x < rowBytes; ++x) {
++      if (previous[x] & ~target[x]) return false;
++      changed |= previous[x] ^ target[x];
++    }
++    if (--height == 0) break;
++    previous += rowBytes;
++    target += stride;
++  }
++  return changed != 0;
 +}
 +
 +void Uc8279Driver::copyBinaryRegion(const uint8_t* plane, unsigned index) {
@@ -693,13 +717,12 @@ index 6d52f95..629422d 100644
 +  if (!lsb) { invalidateBinaryIsland(); return; }
 +#if defined(FREEINK_EXPERIMENTAL_REGIONAL_GRAY) && FREEINK_EXPERIMENTAL_REGIONAL_GRAY
 +  _binaryIslandBaseline = false;
-+  _islandPlanesBinary = _directGrayPass && _binaryPlan && validBinaryPlan(*_binaryPlan) &&
-+      captureBinaryPlane(lsb, _preserveBinaryIsland);
++  _islandPlanesBinary = _directGrayPass && captureBinaryPlane(lsb, _preserveBinaryIsland);
 +#endif
    grayWindowIn(bus);
    bus.sendPlaneFlipped(CMD_DTM1, lsb, _h, _wb);
    bus.cmd(CMD_DATA_STOP);
-@@ -274,7 +396,17 @@ void Uc8279Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
+@@ -274,7 +419,17 @@ void Uc8279Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
  }
  
  void Uc8279Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
@@ -718,7 +741,7 @@ index 6d52f95..629422d 100644
    grayWindowIn(bus);
    bus.sendPlaneFlipped(CMD_DTM2, msb, _h, _wb);
    bus.cmd(CMD_DATA_STOP);
-@@ -283,7 +415,9 @@ void Uc8279Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+@@ -283,7 +438,9 @@ void Uc8279Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
  
  void Uc8279Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                              uint16_t numRows) {
@@ -728,7 +751,7 @@ index 6d52f95..629422d 100644
    // PTL partial-window in GATE space (logical row y lives at gate H-1-y), rows
    // emitted bottom-first so they land on the same gates the full-frame write
    // uses — same idiom as the UC8253 sibling (fixes AA banding).
-@@ -330,7 +464,10 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
+@@ -330,7 +487,10 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
    // resets PTL to full after any per-strip writeGrayscalePlaneStrip windows.
    // Absolute passes consume complete host planes unchanged. Overlay passes
    // keep the short XTF_AA nudge and its existing mask encoding.
@@ -740,7 +763,7 @@ index 6d52f95..629422d 100644
    loadRawBank(bus, absolute ? kUc8279X3_Xth4 : kUc8279X3_XtfAa);
    bus.cmd(CMD_VCOM_DATA_INTERVAL);
    bus.data(_firstRefresh ? kUc8279X3_CdiFirst : kUc8279X3_CdiLater);
-@@ -340,6 +477,18 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
+@@ -340,6 +500,18 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
    _firstRefresh = false;
    _oldPlaneValid = false;  // gray planes overwrote DTM1/DTM2 — next B/W needs a rebase/clear
    _directGrayOnPanel = _directGrayPass;
@@ -759,7 +782,7 @@ index 6d52f95..629422d 100644
    _forceFullSyncNext = absolute;
    _lsbValid = false;
    if (_directGrayPass)
-@@ -347,9 +496,191 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
+@@ -347,9 +519,192 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
    _directGrayPass = false;
  }
  
@@ -857,31 +880,29 @@ index 6d52f95..629422d 100644
 +    return true;
 +  }
 +
-+  for (unsigned index = 0; index < plan.count; ++index) {
-+    if (!(regionMask & (uint32_t{1} << index))) continue;
-+    const auto& region = plan.regions[index];
-+    const unsigned rowBytes = region.width / 8;
-+    unsigned checkpoint = 0;
-+    for (unsigned before = 0; before < index; ++before)
-+      checkpoint += plan.regions[before].width / 8 * plan.regions[before].height;
-+    grayWindowIn(bus, {region.x, region.y, region.width, region.height});
-+    const auto sendPlaneRegion = [&](uint8_t command, const uint8_t* source, bool packed) {
-+      bus.cmd(command); bus.beginTxn();
-+      for (int y = static_cast<int>(region.height) - 1; y >= 0; --y) {
-+        const auto offset = packed ? checkpoint + static_cast<unsigned>(y) * rowBytes :
-+            static_cast<unsigned>(region.y + y) * _wb + region.x / 8;
-+        bus.rawWriteBytes(source + offset, rowBytes);
-+      }
-+      bus.endTxn(); bus.cmd(CMD_DATA_STOP);
-+    };
-+    if (overlay) sendPlaneRegion(CMD_DTM1, _islandLsb, true);
-+    sendPlaneRegion(CMD_DTM2, plane, false);
-+    bus.cmd(CMD_VCOM_DATA_INTERVAL); bus.data(kUc8279X3_CdiLater);
-+    loadBank(bus, kUc8279X3_BwDu);
-+    triggerGrayRefresh(bus, false);
-+    sendPlaneRegion(CMD_DTM1, plane, false);
-+    copyBinaryRegion(plane, index);
-+    bus.cmd(CMD_PARTIAL_OUT);
++  // Clear the old focus bar first, then refresh every remaining region once.
++  for (int clearPass = 1; clearPass >= 0; --clearPass) {
++    auto* checkpoint = _islandLsb;
++    for (unsigned index = 0; index < plan.count; ++index) {
++      const auto& region = plan.regions[index];
++      const unsigned rowBytes = region.width / 8;
++      auto* previous = checkpoint;
++      checkpoint += rowBytes * region.height;
++      const uint32_t bit = uint32_t{1} << index;
++      if (!(regionMask & bit)) continue;
++      const auto* target = plane + static_cast<unsigned>(region.y) * _wb + region.x / 8;
++      if (clearPass && !isPureClear(previous, target, rowBytes, region.height, _wb)) continue;
++      regionMask &= ~bit;
++      grayWindowIn(bus, {region.x, region.y, region.width, region.height});
++      if (overlay) sendBinaryRegion(bus, CMD_DTM1, previous, region.height, rowBytes, rowBytes);
++      sendBinaryRegion(bus, CMD_DTM2, target, region.height, rowBytes, _wb);
++      bus.cmd(CMD_VCOM_DATA_INTERVAL); bus.data(kUc8279X3_CdiLater);
++      loadBank(bus, kUc8279X3_BwDu);
++      triggerGrayRefresh(bus, false);
++      sendBinaryRegion(bus, CMD_DTM1, target, region.height, rowBytes, _wb);
++      copyBinaryRegion(plane, index);
++      bus.cmd(CMD_PARTIAL_OUT);
++    }
 +  }
 +  if (turnOff) {
 +    bus.cmd(CMD_POWER_OFF); bus.waitBusy(" 8279_ISLAND_POF"); _isScreenOn = false;
@@ -942,7 +963,10 @@ index 6d52f95..629422d 100644
 +    const BinaryGrayRegionPlan* plan) {
 +  invalidateBinaryIsland();
 +#if defined(FREEINK_EXPERIMENTAL_REGIONAL_GRAY) && FREEINK_EXPERIMENTAL_REGIONAL_GRAY
-+  _binaryPlan = plan ? plan : &kLegacyIslandPlan;
++  // Explicit plans are already checked at entry. Check the implicit plan too
++  // so a retained plan always fits the panel and the binary checkpoint.
++  _binaryPlan = plan;
++  if (!_binaryPlan && validBinaryPlan(kLegacyIslandPlan)) _binaryPlan = &kLegacyIslandPlan;
 +#else
 +  (void)plan;
 +#endif
@@ -951,7 +975,7 @@ index 6d52f95..629422d 100644
    _directGrayPass = mode == GrayscaleMode::Direct;
    if (_directGrayPass) {
      _lsbValid = false;
-@@ -362,6 +693,8 @@ void Uc8279Driver::beginGrayscale(EpdBus &bus, const uint8_t *fb,
+@@ -362,6 +717,8 @@ void Uc8279Driver::beginGrayscale(EpdBus &bus, const uint8_t *fb,
  }
  
  void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
@@ -960,7 +984,7 @@ index 6d52f95..629422d 100644
    // OEM "AA-pre-BW(mid)" base: settle the frame with XTF_PRE_BW_MID before the
    // gray planes so particles are receptive to the weak AA nudge. When the
    // controller state can't support a clean differential (post-AA, boot fulls
-@@ -370,6 +703,9 @@ void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
+@@ -370,6 +727,9 @@ void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
    const bool cleanBaseNeeded = !_oldPlaneValid || _lsbValid || _forceFullSyncNext || _initialFullsRemaining > 0;
    if (cleanBaseNeeded) {
      display(bus, fb, nullptr, fallback, /*turnOff=*/false);
@@ -970,7 +994,7 @@ index 6d52f95..629422d 100644
      grayWindowIn(bus);
      bus.cmd(CMD_VCOM_DATA_INTERVAL);
      bus.data(kUc8279X3_CdiLater);
-@@ -399,7 +735,29 @@ void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
+@@ -399,7 +759,28 @@ void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
    bus.cmd(CMD_DATA_STOP);
    bus.cmd(CMD_PARTIAL_OUT);
    _oldPlaneValid = true;
@@ -982,12 +1006,11 @@ index 6d52f95..629422d 100644
 +#if defined(FREEINK_EXPERIMENTAL_REGIONAL_GRAY) && FREEINK_EXPERIMENTAL_REGIONAL_GRAY
 +// The binary base just displayed is the on-panel content of the bound plan.
 +void Uc8279Driver::captureOverlayIsland(const uint8_t* fb) {
-+  _overlayIslandCaptured = fb && _binaryPlan && validBinaryPlan(*_binaryPlan) &&
-+      captureBinaryPlane(fb, false);
++  _overlayIslandCaptured = captureBinaryPlane(fb, false);
 +}
 +// Overlay masks are 0 for black/white pixels: empty regions keep the base.
 +bool Uc8279Driver::overlayIslandClear(const uint8_t* plane) const {
-+  if (!plane || !_binaryPlan || !validBinaryPlan(*_binaryPlan)) return false;
++  if (!plane || !_binaryPlan) return false;
 +  for (unsigned i = 0; i < _binaryPlan->count; ++i) {
 +    const auto& region = _binaryPlan->regions[i];
 +    for (unsigned y = 0; y < region.height; ++y)
@@ -1000,7 +1023,7 @@ index 6d52f95..629422d 100644
  
  void Uc8279Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
    if (w == 0 || h == 0 || x >= _w || y >= _h) return;
-@@ -434,6 +792,8 @@ void Uc8279Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, ui
+@@ -434,6 +815,8 @@ void Uc8279Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, ui
  }
  
  void Uc8279Driver::cleanupGrayscaleBuffers(EpdBus &bus, const uint8_t *bw) {
@@ -1009,7 +1032,7 @@ index 6d52f95..629422d 100644
    _directGrayPass = false;
    if (!bw) {
      _lsbValid = false;
-@@ -455,6 +815,7 @@ void Uc8279Driver::cleanupGrayscaleBuffers(EpdBus &bus, const uint8_t *bw) {
+@@ -455,6 +838,7 @@ void Uc8279Driver::cleanupGrayscaleBuffers(EpdBus &bus, const uint8_t *bw) {
  }
  
  void Uc8279Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
@@ -1017,7 +1040,7 @@ index 6d52f95..629422d 100644
    (void)fb;
    if (!_inGrayscaleMode) return;
    _inGrayscaleMode = false;
-@@ -473,7 +834,7 @@ void Uc8279Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
+@@ -473,7 +857,7 @@ void Uc8279Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
    _lsbValid = false;
  }
 
