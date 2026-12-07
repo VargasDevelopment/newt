@@ -2,6 +2,33 @@
 use super::*;
 use crate::imported_revision::RevisionHasher;
 use newt_core::preferences::{Orientation, TextSize};
+#[cfg(test)]
+#[path = "../../host/sha256.rs"]
+mod sha256;
+
+#[test]
+fn extra_large_pages_replace_the_v013_identity() {
+    // v0.13.0 linearized tables that first fit at 20 px. Both the base
+    // Pages file and its segment map must miss after the layout change.
+    let old_base = b"2014d9256d13d13150bfd802c8cc715d40505bcff5ef732ff3671606de4d4ccf.fibp";
+    let old_map = b"b87b71aa4e696b13250fc3f21f7e2c9452d7f6b298ee4416a842aa8ac19a4859.fibp";
+    struct Sha;
+    impl crate::hash_provider::CacheHash for Sha {
+        fn hash(&mut self, input: &[u8], output: &mut Digest) -> bool {
+            *output = sha256::sha256(input);
+            true
+        }
+    }
+    let v = &VECTORS[0];
+    let settings = ViewSettings { text_size: TextSize::Px34, ..v.settings };
+    let language = BookLanguage::default();
+    let (current, generation) = identity(settings, &v.digest, v.spine, &mut Sha, language).unwrap();
+    assert_ne!(generation, 3737434308);
+    assert!(!cached_for_language(settings, &v.digest, v.spine, &mut Sha, language,
+        &mut |name| name == old_base || name == old_map));
+    assert!(cached_for_language(settings, &v.digest, v.spine, &mut Sha, language,
+        &mut |name| name == current));
+}
 struct Vector {
     settings: ViewSettings,
     spine: u32,
