@@ -22,9 +22,8 @@ unsafe extern "C" {
     fn newt_add_stat(path: *const c_char, bytes: *mut u64) -> i32;
     fn newt_add_list(
         path: *const c_char,
-        with_cluster: bool,
-        // SAFETY: the adapter supplies a live name, optional first cluster, and the caller's context.
-        visit_entry: unsafe extern "C" fn(*const u8, usize, u32, *mut c_void) -> bool,
+        // SAFETY: the adapter supplies a live name, directory flag, and the caller's context.
+        visit_entry: unsafe extern "C" fn(*const u8, usize, bool, *mut c_void) -> bool,
         context: *mut c_void,
     ) -> i32;
     fn newt_add_mkdir(path: *const c_char) -> i32;
@@ -99,23 +98,22 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<bool, CardError>> Card for FatCar
     fn visit_dir(
         &mut self,
         path: &CStr,
-        with_cluster: bool,
-        visit: &mut dyn FnMut(&[u8], Option<NonZeroU32>) -> bool,
+        visit: &mut dyn FnMut(&[u8], bool) -> bool,
     ) -> Result<bool, CardError> {
         // SAFETY: called only from newt_add_list with a live name and visit pointer.
-        unsafe extern "C" fn on_entry(name: *const u8, length: usize, first_cluster: u32, context: *mut c_void) -> bool {
+        unsafe extern "C" fn on_entry(name: *const u8, length: usize, is_dir: bool, context: *mut c_void) -> bool {
             // SAFETY: the port supplies one live FatFs name and the fat-pointer slot below.
             unsafe {
-                (*context.cast::<&mut dyn FnMut(&[u8], Option<NonZeroU32>) -> bool>())(
+                (*context.cast::<&mut dyn FnMut(&[u8], bool) -> bool>())(
                     slice::from_raw_parts(name, length),
-                    NonZeroU32::new(first_cluster),
+                    is_dir,
                 )
             }
         }
-        let mut slot: &mut dyn FnMut(&[u8], Option<NonZeroU32>) -> bool = visit;
+        let mut slot: &mut dyn FnMut(&[u8], bool) -> bool = visit;
         // SAFETY: path is NUL-terminated, and the native callback borrows slot
         // synchronously while slot is live.
-        match unsafe { newt_add_list(path.as_ptr(), with_cluster, on_entry, (&raw mut slot).cast()) } {
+        match unsafe { newt_add_list(path.as_ptr(), on_entry, (&raw mut slot).cast()) } {
             OK => Ok(true),
             MISSING => Ok(false),
             _ => Err(CardError),

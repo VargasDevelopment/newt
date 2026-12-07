@@ -11,6 +11,7 @@
 #include <vector>
 
 extern "C" {
+int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out);
 int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t refresh, uint32_t off, uint32_t* accepted);
 int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t length);
 int32_t nb_gray_display(void* pointer, uint32_t off);
@@ -82,13 +83,16 @@ void activation(const freeink::EpdBus& bus, std::array<unsigned, 4> expected) {
   require(count == 1, "one combined activation, with no monochrome intermediate");
 }
 void salamanderStageFocusBridge();
+void salamanderWarmHome(bool uc8279);
 int main() {
 #if defined(TEST_UC8279) && TEST_UC8279
   BoardConfig::ACTIVE.displayController = BoardConfig::DisplayController::UC8279;
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX3Uc8279;
   constexpr const char* controller = "UC8279";
+  constexpr bool uc8279 = true;
 #else
   constexpr const char* controller = "UC8253";
+  constexpr bool uc8279 = false;
 #endif
   startupReset();
   FreeInkDisplay display(0, 0, 0, 0, 0, 0);
@@ -621,6 +625,74 @@ int main() {
   display.releaseBuffers();
   require(!display.framebufferReady(), "host fixture releases its explicit framebuffer ownership");
   salamanderStageFocusBridge();
+  salamanderWarmHome(uc8279);
+}
+
+void salamanderWarmHome(bool uc8279) {
+  using freeink::GrayscaleEncoding;
+  FreeInkDisplay display(0, 0, 0, 0, 0, 0);
+  display.setDisplayX3();
+  display.begin();
+  auto& bus = *freeink::EpdBus::recording;
+  const auto size = display.getBufferSize();
+  const std::vector<std::uint8_t> lsb(size, 0x33), msb(size, 0x55);
+  const auto direct = static_cast<uint32_t>(GrayscaleMode::Direct);
+  const auto overlay = static_cast<uint32_t>(GrayscaleMode::Overlay);
+  auto paintDirect = [&] {
+    uint32_t accepted = 0;
+    require(nb_gray_base(&display, direct, 1, 1, 0, &accepted) == NB_OK,
+            "Home can try binding its focus regions");
+    if (!accepted)
+      require(nb_gray_base(&display, direct, 0, 1, 0, &accepted) == NB_OK && accepted,
+              "Home can fall back to a full Direct base");
+    require(nb_gray_copy(&display, 0, lsb.data(), size) == NB_OK &&
+            nb_gray_copy(&display, 1, msb.data(), size) == NB_OK &&
+            nb_gray_display(&display, 1) == NB_OK,
+            "Home publishes both absolute grayscale planes");
+  };
+  auto loadedVcom = [&](const uint8_t* bytes, std::size_t length) {
+    const std::vector<std::uint8_t> expected(bytes, bytes + length);
+    return std::any_of(bus.writes.begin(), bus.writes.end(), [&](const auto& write) {
+      return write.command == 0x20 && write.bytes == expected;
+    });
+  };
+  paintDirect();
+  for (unsigned visits = 0; visits < 2; ++visits) {
+    std::memset(display.getFrameBuffer(), visits == 0 ? 0xa5 : 0x5a, size);
+    display.displayBuffer(FreeInkDisplay::FULL_REFRESH);
+    if (uc8279 && visits == 1) {
+      bus.clear();
+      std::memset(display.getFrameBuffer(), 0xa5, size);
+      display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+      require(loadedVcom(freeink::kUc8279X3_BwDu[0] + 1, 42),
+              "second UC8279d return follows a differential B/W refresh");
+    }
+    bus.clear();
+    uint32_t encoding = 99;
+    require(nb_gray_encoding(&display, overlay, &encoding) == NB_OK && bus.writes.empty(),
+            "warm Home queries Overlay without writing to the panel");
+    if (uc8279) {
+      require(encoding == static_cast<uint32_t>(GrayscaleEncoding::Unsupported),
+              "warm UC8279d Home skips Overlay");
+    } else {
+      require(encoding == static_cast<uint32_t>(GrayscaleEncoding::OverlayMasks),
+              "UC8253 still advertises the SDK Overlay encoding");
+      uint32_t accepted = 99;
+      require(nb_gray_base(&display, overlay, 1, 1, 0, &accepted) == NB_OK &&
+              !accepted && bus.writes.empty(),
+              "UC8253 still declines the Stage focus plan before falling back to Direct");
+    }
+    paintDirect();
+    activation(bus, {0, 791, 0, 527});
+    if (uc8279) {
+      for (const auto& write : bus.writes)
+        require(write.command != 0xE0 && write.command != 0xE5,
+                "warm Direct skips the Overlay preconditioning register writes");
+      require(loadedVcom(freeink::kUc8279X3_Xth4[0], 49), "warm Direct loads XTH4");
+    }
+  }
+  display.releaseBuffers();
+  std::puts("PASS: warm Home skips UC8279d Overlay and preserves the UC8253 fallback");
 }
 
 void salamanderStageFocusBridge() {
