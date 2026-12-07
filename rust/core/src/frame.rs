@@ -149,17 +149,54 @@ pub fn to_native_selectors(logical: &Frame, native: &mut Frame, orientation: Ori
     if landscape(logical, native, orientation, |byte| byte) {
         return;
     }
-    native.fill(0);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let source = y * WIDTH + x;
-            if logical[source / 8] & (0x80 >> (source % 8)) == 0 {
-                continue;
+    rotate_portrait(logical, native, 0x00);
+}
+
+fn rotate_portrait(logical: &Frame, native: &mut Frame, polarity: u8) {
+    const {
+        assert!(WIDTH % 8 == 0 && HEIGHT % 8 == 0);
+        assert!(NATIVE_WIDTH == HEIGHT && NATIVE_HEIGHT == WIDTH);
+    }
+    const LOGICAL_ROW_BYTES: usize = WIDTH / 8;
+    const NATIVE_ROW_BYTES: usize = NATIVE_WIDTH / 8;
+    let logical_tiles = logical.as_chunks::<LOGICAL_ROW_BYTES>().0.as_chunks::<8>().0;
+    let native_tiles = native.as_chunks_mut::<NATIVE_ROW_BYTES>().0.as_chunks_mut::<8>().0;
+    let polarity = u32::from_le_bytes([polarity; 4]);
+    for column in 0..NATIVE_ROW_BYTES {
+        // Each group of eight logical rows becomes one native byte column.
+        let [r0, r1, r2, r3, r4, r5, r6, r7] = &logical_tiles[column];
+        // The rightmost logical byte becomes the first eight native rows.
+        for (output, x) in native_tiles.iter_mut().zip((0..LOGICAL_ROW_BYTES).rev()) {
+            // Row zero is the most significant byte, so it becomes the MSB
+            // of each transposed output byte.
+            let mut low = u32::from_be_bytes([r4[x], r5[x], r6[x], r7[x]]);
+            let mut high = u32::from_be_bytes([r0[x], r1[x], r2[x], r3[x]]);
+            if low | high != 0 {
+                low = transpose_row_half(low);
+                high = transpose_row_half(high);
+                // Swap the off-diagonal 4×4 blocks across the two words.
+                let swap = ((low >> 4) ^ high) & 0x0f0f_0f0f;
+                low ^= swap << 4;
+                high ^= swap;
             }
-            let target = (WIDTH - 1 - x) * NATIVE_WIDTH + y;
-            native[target / 8] |= 0x80 >> (target % 8);
+            // The rightmost bit of the logical byte becomes the first row.
+            let [r0, r1, r2, r3] = (low ^ polarity).to_le_bytes();
+            let [r4, r5, r6, r7] = (high ^ polarity).to_le_bytes();
+            for (row, byte) in output.iter_mut().zip([r0, r1, r2, r3, r4, r5, r6, r7]) {
+                row[column] = byte;
+            }
         }
     }
+}
+
+#[inline]
+fn transpose_row_half(mut rows: u32) -> u32 {
+    // Exchange row and column index bits one at a time. The two swaps
+    // within each word move bits across 1 or 2 bytes, back by 1 or 2 bits.
+    let swap = (rows ^ (rows >> 7)) & 0x00aa_00aa;
+    rows ^= swap ^ (swap << 7);
+    let swap = (rows ^ (rows >> 14)) & 0x0000_cccc;
+    rows ^ swap ^ (swap << 14)
 }
 
 /// Patch a bounded native selector plan, preserving every byte outside it.
@@ -227,17 +264,7 @@ pub fn to_native_frame(logical: &Frame, native: &mut Frame, orientation: Orienta
     if landscape(logical, native, orientation, |byte| !byte) {
         return;
     }
-    native.fill(0xff);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let source = y * WIDTH + x;
-            if logical[source / 8] & (0x80 >> (source % 8)) == 0 {
-                continue;
-            }
-            let target = (WIDTH - 1 - x) * NATIVE_WIDTH + y;
-            native[target / 8] &= !(0x80 >> (target % 8));
-        }
-    }
+    rotate_portrait(logical, native, 0xff);
 }
 
 /// Black an in-bounds portrait rectangle directly in the native BW frame.

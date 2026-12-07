@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Rust-only checked boundaries, outside the valid C++ rectangle contract. MIT. See the repository LICENSE.
-use newt_core::frame::{self, NativeRegion};
+use newt_core::frame::{self, FRAME_BYTES, Frame, HEIGHT, NATIVE_WIDTH, NativeRegion, WIDTH};
 use newt_core::preferences::{self, Orientation, ViewSettings};
 
 #[test]
@@ -74,11 +74,8 @@ fn pixel(frame: &frame::Frame, index: usize) -> bool {
     frame[index / 8] & (0x80 >> (index % 8)) != 0
 }
 
-/// Clockwise landscape is the counterclockwise picture turned half a turn:
-/// native raster index i in CCW is index last-i in CW, polarity unchanged.
-#[test]
-fn clockwise_landscape_is_a_half_turn_of_counterclockwise() {
-    let mut logical = [0; frame::FRAME_BYTES];
+fn random_frame() -> Frame {
+    let mut logical = [0; FRAME_BYTES];
     let mut seed = 0x2545_f491_u32;
     for byte in &mut logical {
         seed ^= seed << 13;
@@ -86,6 +83,79 @@ fn clockwise_landscape_is_a_half_turn_of_counterclockwise() {
         seed ^= seed << 5;
         *byte = seed as u8;
     }
+    logical
+}
+
+fn assert_native_conversion(logical: &Frame, pattern: &str) {
+    for orientation in Orientation::ALL {
+        let mut expected = [0; FRAME_BYTES];
+        for target in 0..FRAME_BYTES * 8 {
+            let source = match orientation {
+                Orientation::Portrait => {
+                    let x = target % NATIVE_WIDTH;
+                    let y = target / NATIVE_WIDTH;
+                    x * WIDTH + (WIDTH - 1 - y)
+                }
+                Orientation::LandscapeCcw => target,
+                Orientation::LandscapeCw => FRAME_BYTES * 8 - 1 - target,
+            };
+            if pixel(logical, source) {
+                expected[target / 8] |= 0x80 >> (target % 8);
+            }
+        }
+        for (convert, polarity) in [
+            (frame::to_native_selectors as fn(&Frame, &mut Frame, Orientation), 0x00),
+            (frame::to_native_frame, 0xff),
+        ] {
+            let mut native = [0x69; FRAME_BYTES];
+            convert(logical, &mut native, orientation);
+            if let Some(at) = native.iter().zip(&expected).position(|(&a, &b)| a != b ^ polarity) {
+                assert_eq!(
+                    native[at], expected[at] ^ polarity,
+                    "{pattern}, {orientation:?}, polarity {polarity:#04x}, byte {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_conversion_matches_reference_for_single_bits() {
+    for (x, y) in [(0, 0), (WIDTH - 1, 0), (0, HEIGHT - 1), (WIDTH - 1, HEIGHT - 1)] {
+        let mut logical = [0; FRAME_BYTES];
+        logical[y * (WIDTH / 8) + x / 8] = 0x80 >> (x % 8);
+        assert_native_conversion(&logical, &format!("corner ({x}, {y})"));
+    }
+    // Adjacent tiles exercise both sides of tile seams. The eight frames
+    // cover all 64 positions within a tile, with one set bit per tile.
+    let tiles = [(1, 0), (2, 0), (0, 1), (0, 2), (31, 48), (32, 48), (31, 49), (32, 49)];
+    for offset_y in 0..8 {
+        let mut logical = [0; FRAME_BYTES];
+        for (offset_x, (tile_x, tile_y)) in tiles.into_iter().enumerate() {
+            let y = tile_y * 8 + offset_y;
+            let bit = (offset_x + offset_y) % 8;
+            logical[y * (WIDTH / 8) + tile_x] = 0x80 >> bit;
+        }
+        assert_native_conversion(&logical, &format!("one bit per tile, row {offset_y}"));
+    }
+}
+
+#[test]
+fn native_conversion_matches_reference_for_full_frame_patterns() {
+    assert_native_conversion(&[0; FRAME_BYTES], "blank");
+    assert_native_conversion(&[0xff; FRAME_BYTES], "dense");
+    let sparse = core::array::from_fn(|i| if i % 257 == 0 { 0x81 } else { 0 });
+    assert_native_conversion(&sparse, "sparse");
+    let checkerboard = core::array::from_fn(|i| if (i / (WIDTH / 8)) % 2 == 0 { 0xaa } else { 0x55 });
+    assert_native_conversion(&checkerboard, "checkerboard");
+    assert_native_conversion(&random_frame(), "pseudo-random");
+}
+
+/// Clockwise landscape is the counterclockwise picture turned half a turn:
+/// native raster index i in CCW is index last-i in CW, polarity unchanged.
+#[test]
+fn clockwise_landscape_is_a_half_turn_of_counterclockwise() {
+    let logical = random_frame();
     let (mut ccw, mut cw) = ([0; frame::FRAME_BYTES], [0; frame::FRAME_BYTES]);
     let (mut ccw_gray, mut cw_gray) = ([0; frame::FRAME_BYTES], [0; frame::FRAME_BYTES]);
     frame::to_native_frame(&logical, &mut ccw, Orientation::LandscapeCcw);
