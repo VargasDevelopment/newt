@@ -87,17 +87,18 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
         if !file.released_cleanly(lease) || !self.named {
             return Err(Unreadable);
         }
-        let size = file.open_record(WIRE_BYTES as u32)?;
-        if size != WIRE_BYTES as u32 {
-            return if close(&mut file, true) { Err(MissingOrInvalid) } else { Err(Unreadable) };
-        }
         let mut wire = [0; WIRE_BYTES];
         file.begin_immutable_read();
-        let read = file.read(0, &mut wire);
+        let read = match file.open_record(WIRE_BYTES as u32) {
+            Ok(size) if size != WIRE_BYTES as u32 => Err(MissingOrInvalid),
+            Ok(_) => file.read(0, &mut wire).then_some(()).ok_or(Unreadable),
+            Err(error) => Err(error),
+        };
         let fresh = file.finish_immutable_read();
-        if !close(&mut file, read && fresh) {
+        if !close(&mut file, fresh) {
             return Err(Unreadable);
         }
+        read?;
         let mut staged = SourceChangeHints::default();
         policy::decode_into(Some(&wire), WIRE_BYTES as i64, expected, digest, &mut staged)
             .then_some(staged).ok_or(MissingOrInvalid)
