@@ -1,6 +1,6 @@
 //! Exercise the firmware's transfer and card adapter over the sector harness.
 use std::{ffi::{CStr, c_char, c_void}, ptr::NonNull, slice};
-use newt_core::add_books::{CardError, Outcome, Sha256, Visit, check_card, sweep_incoming};
+use newt_core::add_books::{Admission, CardError, Outcome, Sha256, Visit, check_card, sweep_incoming};
 use newt_native_io::add_books::FatCard;
 
 unsafe extern "C" {
@@ -42,7 +42,7 @@ unsafe extern "C" fn add_books_transfer(
     let mut visit = Visit::default();
     // The frozen sector matrix uses synthetic payloads to reach each storage
     // boundary. EPUB admission has its own reader tests.
-    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::Accepted)) };
     visit.add(&mut card, name, size, reserve, &mut [0; 1536],
         || stems.next().unwrap_or(0),
         |buffer| {
@@ -56,13 +56,13 @@ unsafe extern "C" fn add_books_transfer(
 
 #[unsafe(no_mangle)]
 extern "C" fn production_card_ready() -> bool {
-    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::Accepted)) };
     check_card(&mut card).is_ok()
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn production_sweep_incoming(removed: *mut u32) -> bool {
-    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::Accepted)) };
     match sweep_incoming(&mut card) {
         Ok(n) => {
             if !removed.is_null() { unsafe { *removed = n }; }
@@ -74,7 +74,7 @@ extern "C" fn production_sweep_incoming(removed: *mut u32) -> bool {
 
 #[unsafe(no_mangle)]
 extern "C" fn production_integrity_fault() -> bool {
-    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::Accepted)) };
     let mut visit = Visit::default();
     // Per-operation integrity fault fails this preflight without permanently
     // latching the session: a subsequent healthy preflight still runs.
@@ -86,7 +86,7 @@ extern "C" fn production_integrity_fault() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn production_recover_transfers() -> bool {
     let mut visit = Visit::default();
-    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(true)) };
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::Accepted)) };
     let size = 3072;
     for _ in 0..3 {
         let mut reads = 0;
@@ -114,4 +114,14 @@ extern "C" fn production_recover_transfers() -> bool {
             buffer.fill(7);
             Some(buffer.len())
         }, |_| true) == Outcome::Added
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn production_admission_cleanup_fault() -> bool {
+    let mut visit = Visit::default();
+    let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::TimedOut)) };
+    visit.add(&mut card, b"Timeout.epub", 4, 0, &mut [0; 4], || 0, |buffer| {
+        buffer.fill(7);
+        Some(buffer.len())
+    }, |_| true) == Outcome::NotConfirmed
 }

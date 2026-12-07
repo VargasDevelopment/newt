@@ -245,12 +245,12 @@ try {
   assert.equal(await ready(),3);
   await click('li:nth-child(2) .remove');
   assert.equal(await ready(),2);
-  await pick('one/sample-invalid.epub', 'one/sample-large.epub', 'two/sample-4.epub',
-    'two/sample-5.epub');
-  assert.equal(await ready(),6);
+  await pick('one/sample-invalid.epub', 'one/sample-large.epub');
+  assert.equal(await ready(),4);
   await send();
-  assert.equal((await rows()).filter(x => x === 'Added').length,5);
-  assert((await rows()).some(x => /EPUB/i.test(x)));
+  assert.equal((await rows()).filter(x => x === 'Added').length,3);
+  assert((await rows()).includes("Newt can't open this EPUB."));
+  assert(await js('document.querySelector("#send").hidden'));
   await pick('one/sample-1.epub');
   await send();
   assert((await rows()).includes('Already on your Newt'));
@@ -273,6 +273,20 @@ try {
   await send();
   assert.equal((await rows()).filter(x=>x==='Send interrupted. You can retry.').length,0);
   await pick('two/sample-receipt.epub');
+  const injectAdmission = fault => writeFileSync(directory + '/add-books-admission.txt', fault);
+  const retryVisible = () => js('!document.querySelector("#send").hidden && document.querySelector("#send").textContent === "Retry"');
+  injectAdmission('timeout');
+  await send();
+  assert.equal((await rows()).at(-1), 'Send interrupted. You can retry.');
+  assert(await retryVisible());
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS']);
+  assert(!readdirSync(directory+'/card/Newt/Books').includes('sample-receipt.epub'));
+  injectAdmission('fault');
+  await send();
+  assert.equal((await rows()).at(-1), "Couldn't confirm. You can retry.");
+  assert(await retryVisible());
+  assert.deepEqual(stageFiles(), ['NEWTKEEP.NXS']);
+  // The same CC0 file now has a fresh check budget. Also exercise lost receipt recovery.
   inject = 'reply';
   receiptsOffline = true;
   await send();

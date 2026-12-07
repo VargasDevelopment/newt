@@ -139,6 +139,7 @@ bool production_card_ready(void);
 bool production_sweep_incoming(uint32_t *removed);
 bool production_integrity_fault(void);
 bool production_recover_transfers(void);
+bool production_admission_cleanup_fault(void);
 
 bool production_fault_close_checks(void) {
     SeedBundle seed;
@@ -234,6 +235,17 @@ bool production_read_and_sweep_checks(void) {
             && disk.sector_writes_attempted == before;
     }
     if (good) { step = "recover_transfers"; good = production_recover_transfers(); }
+    if (good) {
+        step = "admission_cleanup_fault";
+        const char *stage = "0:/Newt/Incoming/NEWT0000.NXS";
+        FILINFO info;
+        fh_fault_set(&ctx, FH_OP_UNLINK, 0, FH_INJECT_ERROR, FR_INT_ERR);
+        good = production_admission_cleanup_fault() && ctx.fault.triggered
+            && f_stat(stage, &info) == FR_OK && info.fsize == 4
+            && f_stat("0:/Newt/Books/Timeout.epub", &info) == FR_NO_FILE;
+        fh_ctx_reset(&ctx);
+        good = good && f_unlink(stage) == FR_OK;
+    }
 
     // 1. Transient 1-shot RES_ERROR on write recovers via shared diskio retry and increments retry counter.
     if (good) {
