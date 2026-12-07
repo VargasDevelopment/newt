@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ SPEC = importlib.util.spec_from_file_location('rust_app_build', ROOT / 'tools/ru
 BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILD)
 import daily_firmware
+import gate_tier
 import rust_app_archive
 
 
@@ -384,10 +386,95 @@ class PinnedHarness(unittest.TestCase):
                 check.assert_not_called()
                 self.assertEqual(json.loads(receipt.read_text()), {'ok': True})
 
+    PINNED_HARNESS_ERROR = 'pinned-harness skips the open-time member check; never enable it on firmware'
+    COMPILE_GUARD = (
+        '#[cfg(all(feature = "pinned-harness", target_os = "none"))]\n'
+        f'compile_error!("{PINNED_HARNESS_ERROR}");'
+    )
+    UNVERIFIED_CFG = '#[cfg(all(feature = "pinned-harness", not(target_os = "none")))]'
+    UNVERIFIED_GUARD = f'{UNVERIFIED_CFG}\n    pub const fn unverified('
+
+    def _assert_bare_metal_guard(self, source):
+        self.assertIn(self.COMPILE_GUARD, source,
+                      'member_check.rs lost the bare-metal pinned-harness compile_error! guard')
+        self.assertIn(self.UNVERIFIED_GUARD, source,
+                      'Checked::unverified must be excluded on bare-metal targets')
+
+    def _cargo_core(self, workspace, target_dir, *args):
+        toolchain = ROOT / '.toolchain/rust/toolchain/bin'
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(('CARGO_', 'RUST', 'CCC_'))
+               and k not in ('PYTHONOPTIMIZE', 'LD_PRELOAD', 'LD_LIBRARY_PATH')}
+        home = target_dir / 'cargo-home'
+        home.mkdir(parents=True, exist_ok=True)
+        env.update(
+            CARGO_HOME=str(home),
+            CARGO_NET_OFFLINE='true',
+            CARGO_BUILD_JOBS='2',
+            CARGO_INCREMENTAL='0',
+            RUSTC=str(toolchain / 'rustc'),
+            RUSTFLAGS='-Dwarnings',
+        )
+        return subprocess.run(
+            [toolchain / 'cargo', *args, '--offline', '--locked', '-p', 'newt-core',
+             '--jobs', '2', '--target-dir', str(target_dir)],
+            cwd=workspace, env=env, capture_output=True, text=True,
+        )
+
+    def _assert_bare_metal_compile_refusal(self, workspace, target_dir):
+        result = self._cargo_core(
+            workspace, target_dir, 'check', '--lib',
+            '--target', rust_app_archive.TARGET, '--features', 'pinned-harness',
+        )
+        self.assertNotEqual(result.returncode, 0,
+                            'bare-metal pinned-harness build unexpectedly succeeded')
+        self.assertIn(self.PINNED_HARNESS_ERROR, result.stderr)
+
     def test_firmware_targets_refuse_it_at_compile_time(self):
         source = (ROOT / 'rust/core/src/member_check.rs').read_text()
-        guard = '#[cfg(all(feature = "pinned-harness", target_arch = "riscv32"))]\ncompile_error!('
-        self.assertTrue(guard in source, 'member_check.rs lost the RV32 pinned-harness guard')
+        self._assert_bare_metal_guard(source)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target_dir = root / 'target'
+            self._assert_bare_metal_compile_refusal(ROOT / 'rust', target_dir)
+            # Without pinned-harness, the same bare-metal target compiles cleanly.
+            bare = self._cargo_core(
+                ROOT / 'rust', target_dir, 'check', '--lib', '--target', rust_app_archive.TARGET)
+            self.assertEqual(bare.returncode, 0, bare.stderr)
+            # Host library and integration tests using Checked::unverified still compile and pass.
+            host_lib = self._cargo_core(
+                ROOT / 'rust', target_dir, 'check', '--lib', '--features', 'pinned-harness')
+            self.assertEqual(host_lib.returncode, 0, host_lib.stderr)
+            host_test = self._cargo_core(
+                ROOT / 'rust', target_dir, 'test', '--test', 'zip_container')
+            self.assertEqual(host_test.returncode, 0, host_test.stderr)
+            self.assertRegex(host_test.stdout, r'test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored')
+            if gate_tier.negative_controls(__file__):
+                workspace = root / 'rust'
+                shutil.copytree(ROOT / 'rust', workspace,
+                                ignore=shutil.ignore_patterns('target', '__pycache__'))
+                copy_member_check = workspace / 'core/src/member_check.rs'
+                # Control 1: removing the compile_error! guard lets bare-metal pinned-harness compile.
+                self.assertEqual(source.count(self.COMPILE_GUARD), 1)
+                without_guard = source.replace(self.COMPILE_GUARD, '')
+                copy_member_check.write_text(without_guard)
+                with self.assertRaises(AssertionError):
+                    self._assert_bare_metal_guard(without_guard)
+                with self.assertRaisesRegex(AssertionError, 'unexpectedly succeeded'):
+                    self._assert_bare_metal_compile_refusal(workspace, target_dir)
+                # Control 2: narrowing the guard back to one CPU architecture fails the guard check.
+                arch_only = source.replace(
+                    self.COMPILE_GUARD,
+                    self.COMPILE_GUARD.replace('target_os = "none"', 'target_arch = "riscv32"'),
+                )
+                with self.assertRaises(AssertionError):
+                    self._assert_bare_metal_guard(arch_only)
+                # Control 3: exposing Checked::unverified on bare-metal targets fails the guard check.
+                self.assertEqual(source.count(self.UNVERIFIED_CFG), 1)
+                unscoped_unverified = source.replace(
+                    self.UNVERIFIED_CFG, '#[cfg(feature = "pinned-harness")]')
+                with self.assertRaises(AssertionError):
+                    self._assert_bare_metal_guard(unscoped_unverified)
 
 
 if __name__ == '__main__':

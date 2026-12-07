@@ -25,12 +25,12 @@ impl Checked {
     }
     /// Pinned-translation harnesses only: their oracles read members without
     /// the open-time check, so the comparison must too.
-    #[cfg(feature = "pinned-harness")]
+    #[cfg(all(feature = "pinned-harness", not(target_os = "none")))]
     pub const fn unverified(entry: Entry) -> Self {
         Self(entry)
     }
 }
-#[cfg(all(feature = "pinned-harness", target_arch = "riscv32"))]
+#[cfg(all(feature = "pinned-harness", target_os = "none"))]
 compile_error!("pinned-harness skips the open-time member check; never enable it on firmware");
 /// Read-only: a `Checked` reads as its entry but cannot be edited into another.
 impl core::ops::Deref for Checked {
