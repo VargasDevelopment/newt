@@ -1,12 +1,10 @@
 // Setup from the computer: the choices a reader made on
 // readnewt.com/choose, the one message that carries them to Newt, what Newt
 // answers, and the page's steps after the install. No DOM or Web Serial.
-//
-// The page sends nothing while SETUP_FROM_COMPUTER is false. The concierge has the same
-// switch (readnewt public/choose/concierge.js); turn both on together.
 import { type Setting, settings } from './settings-contract.ts';
 
-export const SETUP_FROM_COMPUTER = false;
+// Keep this switch in sync with readnewt's public/choose/concierge.js.
+export const SETUP_FROM_COMPUTER = true;
 
 type One = Extract<Setting, { kind: 'one' }>;
 type Switches = Extract<Setting, { kind: 'switches' }>;
