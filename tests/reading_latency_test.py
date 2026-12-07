@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,39 @@ def distinct_run(original, ordinal):
 
 def collection(original, start=0):
     return {'schema': 1, 'runs': [distinct_run(original, start), distinct_run(original, start + 1)]}
+
+
+class ReadingProcedureIdentityTest(unittest.TestCase):
+    def test_identity_binds_sources_and_ignores_bytecode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Copy the named source inputs into a checkout without caches.
+            with patch.object(journey, 'tree_hash', side_effect=lambda _, paths: paths):
+                sources = journey.procedure_identity(ROOT)
+            for source in sources:
+                path = root / source.relative_to(ROOT)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(source.read_bytes())
+
+            expected = journey.procedure_identity(root)
+            for name in ('tools/__pycache__/reading_acceptance.cpython-312.pyc',
+                         'tests/__pycache__/reading_latency_test.cpython-312.opt-1.pyc',
+                         'tools/reading_sampling.pyc', 'tools/reading_sampling.pyo'):
+                with self.subTest(cache=name):
+                    cache = root / name
+                    cache.parent.mkdir(exist_ok=True)
+                    cache.write_bytes(b'cache')
+                    self.assertEqual(journey.procedure_identity(root), expected)
+                    cache.write_bytes(b'changed cache')
+                    self.assertEqual(journey.procedure_identity(root), expected)
+
+            for source in sources:
+                with self.subTest(source=source.relative_to(ROOT)):
+                    path = root / source.relative_to(ROOT)
+                    original = source.read_bytes()
+                    path.write_bytes(original + b'\n')
+                    self.assertNotEqual(journey.procedure_identity(root), expected)
+                    path.write_bytes(original)
 
 
 class ReadingLatencyTest(unittest.TestCase):

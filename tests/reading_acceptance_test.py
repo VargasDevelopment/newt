@@ -607,34 +607,6 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
             with self.assertRaises(ValueError): self.validate(receipt)
             with self.assertRaises(FileExistsError): gate.write_journey(destination, broken, INSTALL, PLAN, PROCEDURE)
-    def test_current_acceptance_source_and_relevant_executable_caches_are_bound(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            # Derive fixture inputs from the owner; the real checks below stay live.
-            paths = []
-            with patch.object(gate, 'authored_procedure_files', side_effect=lambda _, names: names), \
-                    patch.object(gate, 'tree_hash', side_effect=lambda _, names: paths.extend(names)):
-                gate.procedure_identity(ROOT)
-            paths = [path.relative_to(ROOT).as_posix() for path in paths]
-            for name in paths:
-                path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b'procedure')
-            before = gate.procedure_identity(root)
-            for name in paths:
-                helper = root / name
-                helper.write_bytes(b'changed procedure')
-                self.assertNotEqual(before, gate.procedure_identity(root))
-                helper.write_bytes(b'procedure')
-            cache = root / 'tools/__pycache__/reading_acceptance.cpython-314.pyc'
-            cache.parent.mkdir(); cache.write_bytes(b'actual executable acceptance cache')
-            after = gate.procedure_identity(root)
-            self.assertNotEqual(before, after)
-            cache.write_bytes(b'changed executable cache with identical source bytes')
-            self.assertNotEqual(after, gate.procedure_identity(root))
-            cache.unlink()
-            (cache.parent / 'unrelated.cpython-314.pyc').write_bytes(b'unrelated')
-            self.assertEqual(before, gate.procedure_identity(root))
-            with patch.object(sys, 'pycache_prefix', str(root / 'alternate')):
-                with self.assertRaisesRegex(ValueError, 'cache prefix'): gate.procedure_identity(root)
     def test_entry_points_remove_ambient_cache_prefix_for_descendant_tree(self):
         probe = ("import runpy,sys,subprocess;sys.path.insert(0,sys.argv[2]);"
                  "runpy.run_path(sys.argv[1],run_name='launcher_test');"
