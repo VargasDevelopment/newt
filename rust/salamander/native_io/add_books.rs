@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn newt_sd_disk_retries(reads: *mut u32, writes: *mut u32);
     fn newt_add_space(free_clusters: *mut u32, cluster_bytes: *mut u32) -> i32;
     fn newt_add_stat(path: *const c_char, bytes: *mut u64) -> i32;
+    fn newt_add_check_dir(path: *const c_char) -> i32;
     fn newt_add_list(
         path: *const c_char,
         // SAFETY: the adapter supplies a live name, directory flag, and the caller's context.
@@ -93,6 +94,11 @@ impl<H: Sha256, V: FnMut(&CStr, u32) -> Result<Admission, CardError>> Card for F
         // SAFETY: the card is mounted and both output slots are live and aligned.
         status(unsafe { newt_add_space(&mut free_clusters, &mut cluster_bytes) })?;
         Ok(Space { free_clusters, cluster_bytes })
+    }
+
+    fn check_dir(&mut self, path: &CStr) -> Result<(), CardError> {
+        // SAFETY: the card is mounted and path is a live C string.
+        status(unsafe { newt_add_check_dir(path.as_ptr()) })
     }
 
     fn visit_dir(

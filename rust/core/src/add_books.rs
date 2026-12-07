@@ -138,6 +138,9 @@ pub trait Card {
     type Hash: Sha256;
 
     fn space(&mut self) -> Result<Space, CardError>;
+    /// Probe a directory without enumerating its entries. Uploads can create
+    /// missing folders later, so an absent path is ready.
+    fn check_dir(&mut self, path: &CStr) -> Result<(), CardError>;
     /// Missing folders return Ok(false). Visiting stops early if `visit` returns
     /// false. The visitor receives the name and whether it is a directory.
     fn visit_dir(
@@ -176,16 +179,11 @@ fn stage_name(name: &[u8]) -> bool {
         && name[8..].eq_ignore_ascii_case(b".NXS")
 }
 
-pub fn check_card(card: &mut impl Card) -> Result<u32, CardError> {
-    card.visit_dir(BOOKS, &mut |_, _| true)?;
-    let space = card.space()?;
-    if space.cluster_bytes == 0 { return Err(CardError); }
-    let mut stages = 0u32;
-    let _ = card.visit_dir(INCOMING, &mut |name, is_dir| {
-        if !is_dir && stage_name(name) { stages = stages.saturating_add(1); }
-        true
-    })?;
-    Ok(stages)
+pub fn check_card(card: &mut impl Card) -> Result<(), CardError> {
+    card.check_dir(BOOKS)?;
+    card.check_dir(INCOMING)?;
+    if card.space()?.cluster_bytes == 0 { return Err(CardError); }
+    Ok(())
 }
 
 const SWEEP_STAGE_LIMIT: usize = 32;
