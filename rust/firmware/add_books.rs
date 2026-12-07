@@ -3,7 +3,7 @@
 use core::{cell::RefCell, ffi::CStr, fmt::Write};
 use newt_c3_board::{Board, hardware::HardwareReader};
 use newt_core::{
-    add_books::{self, CardError, CommitStep, Outcome, Sha256, Visit},
+    add_books::{self, Admission, CardError, CommitStep, Outcome, Sha256, Visit},
     frame::Frame, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
     wifi_network_store::workflow::NativeWipe, zip_container::Status,
 };
@@ -96,7 +96,7 @@ impl Sha256 for Hash {
     }
 }
 
-fn read_only(_path: &CStr, _size: u32) -> Result<bool, CardError> { Ok(false) }
+fn read_only(_path: &CStr, _size: u32) -> Result<Admission, CardError> { Ok(Admission::Rejected) }
 
 pub(crate) fn check_card() -> bool {
     // SAFETY: both callers hold the mounted drive on the owning UI task.
@@ -537,19 +537,19 @@ impl Panel<'_, '_, '_, '_> {
         true
     }
 
-    fn admit(&mut self, path: &CStr, limit_ms: u32) -> Result<bool, CardError> {
+    fn admit(&mut self, path: &CStr, limit_ms: u32) -> Result<Admission, CardError> {
         let clock = self.ui.bus.board.monotonic_clock();
         let start = clock.millis();
         let deadline = || clock.millis().wrapping_sub(start) >= limit_ms;
         let Some(bank) = self.frame.get_mut(..BANK_BYTES).and_then(|bytes| bytes.try_into().ok()) else {
-            return Ok(false);
+            return Err(CardError);
         };
         let mut storage = Storage::new(bank);
         // SAFETY: admission only borrows the mounted drive for the current request.
         let mut card = unsafe { FatCard::<Hash, _>::new(read_only) };
         let cadence = newt_core::reader_scheduler::YieldCadence::new();
         let yield_now = || { cadence.service(clock.millis(), || crate::app_power::delay_ms(1), || clock.millis()); };
-        card.with_source(path, &deadline, |source| {
+        card.check_epub(path, &deadline, |source| {
             let mut expat = newt_target_expat::Expat::default();
             storage.with_loan(&mut self.ui.bus.board, |phase| {
                 phase.admit(source, &mut expat, Some(&yield_now), None)
