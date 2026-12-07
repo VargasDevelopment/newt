@@ -4,11 +4,11 @@ use super::*;
 use crate::imported_revision::{Digest, session};
 use newt_core::{
     page_cache::{CacheStorage, WriterMemory, layout_generation_hash},
-    preferences::ViewSettings,
+    preferences::{TextSize, ViewSettings},
 };
 
-// Pages files are named by this revision. A Pages envelope version change must
-// also bump it: v0.7.0 moved the envelope from 3 to 6 under revision 4, so
+// Pages filenames include this base revision. A Pages envelope version change
+// must also bump it: v0.7.0 moved the envelope from 3 to 6 under revision 4, so
 // upgraded cards kept unreadable v3 files under the current names. Bumping
 // this revision changes the filenames and leaves the old files behind.
 // Revision 6 took the slim bar and refresh cadence out of the name (#190).
@@ -19,6 +19,15 @@ const _: () = assert!(
     newt_core::page_envelope::VERSION == 9 && CACHE_ENGINE_REVISION == 9,
     "a Pages envelope version change needs a CACHE_ENGINE_REVISION bump"
 );
+
+fn cache_engine_revision(text_size: TextSize) -> u32 {
+    // Only Extra large gains a new table grid size. Smaller sizes already
+    // tried 20 px and can keep their existing Pages.
+    match text_size {
+        TextSize::Px34 => CACHE_ENGINE_REVISION + 1,
+        _ => CACHE_ENGINE_REVISION,
+    }
+}
 
 /// Borrow this view for one Session operation, then return every resource loan.
 /// The actual reader (including both selections and its plan) survives the view.
@@ -288,7 +297,7 @@ fn identity_generation(settings: ViewSettings, language: BookLanguage) -> u32 {
     let params = reader_parameters(settings.page_layout(), None, language);
     let mix = |h: u32, v: u32| (h ^ v).wrapping_mul(16777619);
     let generation = layout_generation_hash(&params, newt_reader_atlas::identity(settings.font), false);
-    mix(mix(generation, CACHE_ENGINE_REVISION), styles::ID)
+    mix(mix(generation, cache_engine_revision(settings.text_size)), styles::ID)
 }
 fn identity_at_generation(
     settings: ViewSettings, digest: &Digest, spine: u32, hash: &mut dyn crate::hash_provider::CacheHash, generation: u32,
@@ -301,7 +310,7 @@ fn identity_at_generation(
     for i in 0..20 {
         encoded[64 + i] = (unhex(sdk[2 * i]) << 4) | unhex(sdk[2 * i + 1]);
     }
-    for (at, value) in [(84, spine), (88, generation), (92, CACHE_ENGINE_REVISION)] {
+    for (at, value) in [(84, spine), (88, generation), (92, cache_engine_revision(settings.text_size))] {
         encoded[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     // The layout class, not the turn: both landscapes share their pages.

@@ -1,6 +1,6 @@
 //! Exercise the firmware's transfer and card adapter over the sector harness.
 use std::{ffi::{CStr, c_char, c_void}, ptr::NonNull, slice};
-use newt_core::add_books::{Admission, CardError, Outcome, Sha256, Visit, check_card, sweep_incoming};
+use newt_core::add_books::{Admission, Card, CardError, Entry, Outcome, Sha256, Visit, check_card, sweep_incoming};
 use newt_native_io::add_books::FatCard;
 
 unsafe extern "C" {
@@ -88,6 +88,7 @@ extern "C" fn production_recover_transfers() -> bool {
     let mut visit = Visit::default();
     let mut card = unsafe { FatCard::<Hash, _>::new(|_: &CStr, _| Ok(Admission::Accepted)) };
     let size = 3072;
+    let stage = c"0:/Newt/Incoming/NEWT0000.NXS";
     for _ in 0..3 {
         let mut reads = 0;
         let interrupted = visit.add(&mut card, b"Recovery.epub", size, 0, &mut [0; 1536],
@@ -97,7 +98,7 @@ extern "C" fn production_recover_transfers() -> bool {
                 buffer.fill(7);
                 Some(buffer.len())
             }, |_| true);
-        if interrupted != Outcome::Interrupted || check_card(&mut card).ok() != Some(0) {
+        if interrupted != Outcome::Interrupted || !matches!(card.stat(stage), Ok(Entry::Missing)) {
             return false;
         }
     }
@@ -106,7 +107,7 @@ extern "C" fn production_recover_transfers() -> bool {
             buffer.fill(7);
             Some(buffer.len())
         }, |_| false);
-    if rejected != Outcome::Interrupted || check_card(&mut card).ok() != Some(0) {
+    if rejected != Outcome::Interrupted || !matches!(card.stat(stage), Ok(Entry::Missing)) {
         return false;
     }
     visit.add(&mut card, b"Recovery.epub", size, 0, &mut [0; 1536], || 0,

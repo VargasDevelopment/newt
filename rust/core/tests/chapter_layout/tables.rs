@@ -1,5 +1,6 @@
 use super::*;
 use newt_core::chapter_layout::engine::StartAttrs;
+use newt_core::preferences::TextSize;
 
 fn start(e: &mut Engine<'_>, tag: &[u8]) {
     e.start_tag(tag, StartAttrs::default());
@@ -124,7 +125,8 @@ fn grids_try_the_font_size_floor_before_falling_back() {
         }
     }
 
-    for size in [22, 27] {
+    for text_size in TextSize::ALL {
+        let size = text_size.px();
         // Four floor-size glyphs plus six pixels of padding per cell.
         for (width, fits) in [(104, true), (103, false)] {
             let mut capture = Capture::default();
@@ -133,7 +135,7 @@ fn grids_try_the_font_size_floor_before_falling_back() {
                 e.params.table_grids = true;
                 e.params.base_size = size;
                 e.params.width = width;
-                e.params.height = 144;
+                e.params.height = 120;
                 start(e, b"body");
                 start(e, b"table");
                 start(e, b"tr");
@@ -145,18 +147,36 @@ fn grids_try_the_font_size_floor_before_falling_back() {
                 assert!(e.finish());
                 assert_eq!(e.chars, 4);
             });
-            assert_eq!(capture.pages.len(), 1);
-            let runs = &capture.pages[0].2;
+            // A saved character still points to the same text when this
+            // row changes the page boundaries.
+            let mut next_character = 0;
+            for (_, start, runs) in &capture.pages {
+                assert_eq!(*start, next_character);
+                next_character += runs.len() as u32;
+            }
+            let runs: Vec<_> = capture.pages.iter().flat_map(|p| &p.2).collect();
             assert_eq!(
                 runs.iter().map(|r| r.0[0]).collect::<Vec<_>>(),
                 b"ABCD"
             );
             if fits {
-                assert!(runs.iter().all(|r| r.2 == runs[0].2 && r.3 == 20));
+                assert_eq!(capture.pages.len(), 1, "{size} px should fit as a grid at 20 px");
+                assert!(
+                    runs.iter().all(|r| r.2 == runs[0].2 && r.3 == 20),
+                    "{size} px should fit as a grid at 20 px"
+                );
                 assert!(runs.windows(2).all(|pair| pair[0].1 < pair[1].1));
             } else {
-                assert!(runs.iter().all(|r| r.3 == size));
-                assert!(runs.windows(2).all(|pair| pair[0].2 < pair[1].2));
+                assert!(
+                    runs.iter().all(|r| r.3 == size),
+                    "{size} px should fall back to linear layout below the fit boundary"
+                );
+                if text_size == TextSize::Px34 {
+                    assert_eq!(capture.pages.len(), 2);
+                }
+                for (_, _, runs) in &capture.pages {
+                    assert!(runs.windows(2).all(|pair| pair[0].2 < pair[1].2));
+                }
             }
         }
     }
