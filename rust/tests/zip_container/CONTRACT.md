@@ -95,4 +95,5 @@ pinned trace, statuses and mutation anchors are unchanged.
   and traces are byte-identical, and the oracle and expected files are
   untouched. The pinned harness reads raw catalog entries, as the SDK does, so
   it wraps them with `Checked::unverified`. That exists only under the
-  `pinned-harness` feature, which RV32 (firmware) builds refuse to compile.
+  `pinned-harness` feature, which bare-metal firmware (`target_os = "none"`)
+  builds refuse to compile.
