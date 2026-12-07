@@ -103,16 +103,7 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
         spine: u32,
         r: &mut OperationPhased<'_, '_, '_, '_, B, L>,
     ) -> bool {
-        let _action = ActionScope::new(r.reader.on_yield, ActionStage::CacheQuery);
-        if r.reader.plan.is_none()
-            || !session_adapter::reader_settings_match(r.reader, self.settings)
-        {
-            return false;
-        }
-        let opening = !r.reader.has_page();
-        session_adapter::cached_for_reader(r.reader, self.settings, digest, spine, self.hash, &mut |name| {
-            self.store.present(name, opening)
-        })
+        self.stored_with_presence(digest, spine, r, None)
     }
     // Cache production ends before import stages the selected index entry.
     #[inline(never)]
@@ -147,6 +138,25 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
     }
 }
 impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
+    /// Match a presence probe from the same action and mount. The name
+    /// includes the book digest, spine and layout generation. Reads still
+    /// enter their own checked scope.
+    pub fn stored_with_presence<B: ParserBackend + ?Sized, L: BuildLoan>(
+        &mut self, digest: &Digest, spine: u32, r: &mut OperationPhased<'_, '_, '_, '_, B, L>,
+        present: Option<&[u8; 69]>,
+    ) -> bool {
+        let _action = ActionScope::new(r.reader.on_yield, ActionStage::CacheQuery);
+        if r.reader.plan.is_none()
+            || !session_adapter::reader_settings_match(r.reader, self.settings)
+        {
+            return false;
+        }
+        let opening = !r.reader.has_page();
+        session_adapter::cached_for_reader(r.reader, self.settings, digest, spine, self.hash, &mut |name| {
+            present.is_some_and(|present| present == name) || self.store.present(name, opening)
+        })
+    }
+
     /// Capture only. SDK loan/query finish, then source guard, then retained
     /// plan copy. Caller checks revision exit before borrowing native frame and
     /// calling publish. A failed checked exit must discard_candidate.

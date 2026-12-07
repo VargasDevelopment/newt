@@ -51,7 +51,7 @@ pub(super) fn open_page(panel: &mut newt_c3_board::ReaderPanel<'_, '_>, io: &UiI
         let mut owner = ExternalOwner::default();
         let mut ports = newt_reader_ui::PhysicalOwner { storage: &mut storage, panel, backend: &mut parser,
             breaker: &mut breaker, cache: PhasedChapterCache { store: pages, hash: &mut Hash, settings },
-            open: PhysicalOpen::Import, cache_only: false };
+            open: PhysicalOpen::Import, opening_presence: None, cache_only: false };
         let indexed = newt_phased_reader::index_build::open(&mut source, &digest, ports.storage,
             ports.panel, ports.backend, ports.cache.store, None,
             newt_phased_reader::index_build::Verification::Verified).unwrap();

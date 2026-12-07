@@ -51,6 +51,8 @@ pub struct PhysicalOwner<'op, 'bank, 'cache, B: ParserBackend + ?Sized, L, C> {
     pub cache: PhasedChapterCache<'cache, C>,
     pub open: PhysicalOpen,
     pub cache_only: bool,
+    /// Presence from this open's mounted Home probe. Only pending open consumes it.
+    pub opening_presence: Option<&'op [u8; 69]>,
 }
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
     PhysicalOwner<'_, '_, '_, B, L, C>

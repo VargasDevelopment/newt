@@ -22,7 +22,7 @@ impl Authority for Cancel<'_, '_> {
 
 impl Runtime {
     pub(super) fn operate_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<super::drive::Opening>, step: Option<BookStep>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<super::drive::Opening<'_>>, step: Option<BookStep>,
         paint_first: bool, profile: Option<&ReaderWorkProfile>,
         sleep_extras: Option<&newt_device_ui::SleepExtras>,
     ) -> Result<BookExit, BookFailure> {
@@ -38,7 +38,7 @@ impl Runtime {
     }
 
     fn operate_image_core(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<super::drive::Opening>, step: Option<BookStep>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<super::drive::Opening<'_>>, step: Option<BookStep>,
         paint_first: bool, profile: Option<&ReaderWorkProfile>,
         sleep_extras: Option<&newt_device_ui::SleepExtras>, cache_only: bool,
     ) -> Result<BookExit, BookFailure> {
@@ -174,9 +174,14 @@ impl Runtime {
             let mut source_native = scope.card.port(scope.io);
             let mut receipt_native = scope.card.port(scope.io);
             let mut pages_native = scope.card.port(scope.io);
+            let opening_presence = opening.as_ref().and_then(|opening| {
+                let (name, generation) = opening.opening_presence?;
+                (generation == scope.bus.panel.sd_mount_generation()).then_some(name)
+            });
             let request = BookRequest {
                 filename, digest,
                 identity: book_identity, saved, policy, info: &info, cancel: &idle_cancel,
+                opening_presence,
                 session_checkpoint: opening.as_ref().is_some_and(|opening| opening.session_checkpoint),
                 now: millis, sleep: scene.as_ref(), zone: scope.clock.zone() };
             let run_turn = |prepared| super::drive::Turn { indexed, paint_first, accepted_save,

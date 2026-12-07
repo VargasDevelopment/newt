@@ -371,7 +371,9 @@ pub(super) fn cached_for_reader(
     }
 }
 
-/// Probe the map only after a base miss.
+/// Probe the map only after a base miss. Share this path between the Home
+/// probe and the reader so they don't each inline the cache name derivation.
+#[inline(never)]
 pub(super) fn cached_for_language(
     settings: ViewSettings,
     digest: &Digest,

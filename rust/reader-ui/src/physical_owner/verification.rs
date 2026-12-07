@@ -4,8 +4,8 @@ use super::*;
 use crate::physical_source::{PendingReaderSource, SourceOperations, StrictOperations};
 use newt_phased_reader::imported_revision::session::Reader;
 
-/// The one actual presence query just succeeded for this operation's selection.
-/// Stage consumes that result without reopening the same native cache name.
+/// Stage consumes the successful presence result for this operation's
+/// selection without reopening the same native cache name.
 struct StoredChapter<'op, 'cache, C> {
     cache: &'op mut PhasedChapterCache<'cache, C>,
     digest: &'op Digest,
@@ -130,7 +130,8 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             self.breaker);
         Reader::close(&mut op);
         op.reader.trace_route(newt_core::reader_work_profile::ReaderOpenRoute::WarmAttempt);
-        if !self.cache.stored(&expected, source.selected_spine, &mut op) {
+        if !self.cache.stored_with_presence(&expected, source.selected_spine, &mut op,
+            self.opening_presence.take()) {
             op.reader.trace_route(newt_core::reader_work_profile::ReaderOpenRoute::WarmMiss);
             return PageWork::VERIFICATION_PENDING;
         }

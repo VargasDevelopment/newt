@@ -95,11 +95,11 @@ impl Runtime {
     }
 
     #[inline(never)]
-    pub(super) fn saved_chapter_cached_image(&mut self, home: &mut Home<'_>) -> bool {
-        let Some(binding) = self.picture_binding_image() else { return false; };
-        let Some(session) = self.session.as_mut() else { return false; };
-        let session = &mut **session;
-        home.with_storage_io(|home, io| {
+    pub(super) fn saved_chapter_cached_image<'name>(&mut self, home: &mut Home<'_>, present: &'name mut [u8; 69],
+    ) -> Option<&'name [u8; 69]> {
+        let binding = self.picture_binding_image()?;
+        let session = self.session.as_deref_mut()?;
+        let found = home.with_storage_io(|home, io| {
             let route = session.route.lend(&super::boot::NoCancel, super::millis);
             let mut native = home.card.port(io);
             if !route.index_present(&mut native, &binding.book) { return false; }
@@ -108,8 +108,13 @@ impl Runtime {
             let mut pages = ReaderPages(storage);
             let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
             newt_phased_reader::cached(binding.settings, &binding.book, binding.anchor.spine,
-                &mut hash, &mut |name| pages.present(name, true))
-        }).unwrap_or(false)
+                &mut hash, &mut |name| {
+                    if !pages.present(name, true) { return false; }
+                    present.copy_from_slice(name);
+                    true
+                })
+        }).unwrap_or(false);
+        found.then_some(present)
     }
 
     #[inline(never)]

@@ -32,6 +32,7 @@ impl<'scope, 'sdk, 'route, 'bank, N: Native + newt_native_storage::page_entries:
             },
             open: self.open,
             cache_only: self.cache_only,
+            opening_presence: None,
         }
     }
 }

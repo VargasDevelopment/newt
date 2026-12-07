@@ -10,11 +10,12 @@ use newt_core::admission::WorkEvent;
 use newt_native_io::{OsNative, UiIo};
 use newt_reader_ui::{PhysicalOpen, SourceOperations, ViewSettings};
 
-pub(super) struct Opening {
+pub(super) struct Opening<'a> {
     pub(super) accepted_save: bool,
     pub(super) session_checkpoint: bool,
     pub(super) at: u32,
     pub(super) indexed: newt_phased_reader::index_build::Indexed,
+    pub(super) opening_presence: Option<(&'a [u8; 69], u16)>,
 }
 
 pub(super) struct RunLoan<'op, 'm, 'p> {

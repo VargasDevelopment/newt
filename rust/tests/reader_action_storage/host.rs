@@ -249,7 +249,13 @@ mod image {
     #[path = "../../firmware/reader_index_invalidation.rs"] pub(crate) mod index_invalidation;
     pub mod drive {
         use super::*;
-        pub struct Opening { pub accepted_save: bool, pub session_checkpoint: bool, pub at: u32, pub indexed: newt_phased_reader::index_build::Indexed }
+        pub struct Opening<'a> {
+            pub accepted_save: bool,
+            pub session_checkpoint: bool,
+            pub at: u32,
+            pub indexed: newt_phased_reader::index_build::Indexed,
+            pub opening_presence: Option<(&'a [u8; 69], u16)>,
+        }
         // Whether the last turn opened through the prepared import route.
         thread_local! { pub static PREPARED: Cell<Option<bool>> = const { Cell::new(None) }; }
         #[derive(Clone, Copy)] pub struct Turn<'a> { pub indexed: Option<&'a newt_phased_reader::index_build::Indexed>, pub paint_first: bool, pub accepted_save: bool, pub step: Option<reader_book::BookStep>, pub settings: ViewSettings, pub cache_only: bool, pub open: newt_reader_ui::PhysicalOpen }
@@ -299,7 +305,8 @@ mod image {
     #[path = "../../firmware/reader_image_operation.rs"] mod operation;
     #[path = "../reader_action_storage/index_loans.rs"] pub(crate) mod index_loans;
     pub fn execute_open(runtime: &mut Runtime, home: &mut app_image::Home<'_>, ui: &mut app_image::Application<'_>, logical: &mut newt_core::frame::Frame, events: &mut app_image::Events<'_,'_>, indexed: newt_phased_reader::index_build::Indexed) {
-        let opening=drive::Opening { accepted_save:false,session_checkpoint:false,at:0,indexed };
+        let opening = drive::Opening { accepted_save: false, session_checkpoint: false, at: 0, indexed,
+            opening_presence: None };
         assert!(matches!(runtime.operate_image(home,ui,logical,events,Some(opening),None,false,None,None), Err(BookFailure::Open(newt_core::zip_container::Status::Unsupported))));
     }
     pub fn execute(runtime: &mut Runtime, home: &mut app_image::Home<'_>, ui: &mut app_image::Application<'_>, logical: &mut newt_core::frame::Frame, events: &mut app_image::Events<'_,'_>, step: reader_book::BookStep) {

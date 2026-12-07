@@ -43,18 +43,19 @@ pub(super) fn answer_slow(scope: &mut ReaderScope<'_, '_, '_, '_, SerialConsole,
 
 impl super::Runtime {
     #[inline(never)]
-    pub(super) fn answer_prepared_open_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &Events<'_, '_>,
-    ) {
-        if ui.press != PressState::Deferred { return; }
+    pub(super) fn answer_prepared_open_image<'name>(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &Events<'_, '_>, present: &'name mut [u8; 69],
+    ) -> Option<&'name [u8; 69]> {
+        if ui.press != PressState::Deferred { return None; }
         ui.press = PressState::Accepted;
         // The actual open can authenticate and compose cached chapter text
         // without waiting for the whole digest needed by a saved picture.
-        if events.control.cancelled() || self.saved_chapter_cached_image(home) { return; }
+        if events.control.cancelled() { return None; }
+        if let Some(name) = self.saved_chapter_cached_image(home, present) { return Some(name); }
         match self.show_picture_image(home, ui, logical, events) {
             Ok(true) => {
                 events.control.restart(home.bus.board.millis());
-                return;
+                return None;
             }
             Ok(false) => {}
             Err(_) => crate::app_power::stop(),
@@ -64,5 +65,6 @@ impl super::Runtime {
         if !events.control.cancelled() && !failed {
             self.acknowledge_and_restart_image(home, ui, logical, SlowWork::Opening, events.control, events.action);
         }
+        None
     }
 }
