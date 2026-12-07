@@ -18,11 +18,6 @@ vi.mock('../src/esp.ts', async (importOriginal) => ({
 
 vi.mock('../src/setup-usb.ts', () => ({ usbLink }));
 
-vi.mock('../src/setup.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../src/setup.ts')>(),
-  SETUP_FROM_COMPUTER: true,
-}));
-
 // Keep the real install state machine and skip only the device's boot wait.
 vi.mock('../src/session.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/session.ts')>();
@@ -46,7 +41,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function mountPage(requestPort: () => Promise<unknown>, direct: boolean, extraHash = '') {
+async function mountPage(requestPort: () => Promise<unknown>, direct: boolean, hash = 'orientation=portrait&text-size=24') {
   root = new Element('main');
   const image = await appImage(NEWT);
   const { version, build } = NEWT.newt!;
@@ -54,7 +49,7 @@ async function mountPage(requestPort: () => Promise<unknown>, direct: boolean, e
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#orientation=portrait&text-size=24${extraHash}${direct ? '&send=1' : ''}`));
+  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#${hash}${direct ? '&send=1' : ''}`));
   vi.stubGlobal('fetch', async (url: string) => direct
     ? new Response(null, { status: 404 })
     : new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
@@ -75,6 +70,20 @@ function click(label: string) {
 function announcement() {
   return [...root.descendants()].find((node) => node.attributes.get('role') === 'status')?.textContent;
 }
+
+it('finishes a plain install without sending setup when the link has no valid choices', async () => {
+  openX3.mockResolvedValue(await x3([STOCK, null], [null, null]));
+  const requestPort = vi.fn().mockResolvedValue({ name: 'plain-install' });
+  await mountPage(requestPort, false, 'send=1&orientation=unknown');
+
+  expect(labelled('button', 'Send choices')).toBeUndefined();
+  click('Install Newt');
+  await vi.waitFor(() => expect(labelled('h1', 'Found your X3')).toBeDefined());
+  click('Continue');
+  click('Install');
+  await vi.waitFor(() => expect(labelled('h1', 'Done')).toBeDefined());
+  expect(usbLink).not.toHaveBeenCalled();
+});
 
 it('drops a pending send picker after switching modes and ignores duplicate clicks', async () => {
   let selectPort!: (port: object) => void;
@@ -342,7 +351,7 @@ it('cancels Wi-Fi Allow wait and guides the reader to dismiss the Wi-Fi prompt o
     close: async () => { closed(); },
   });
   const requestPort = vi.fn().mockResolvedValue({ name: 'wifi-x3' });
-  await mountPage(requestPort, true, '&wifi=set-up');
+  await mountPage(requestPort, true, 'orientation=portrait&text-size=24&wifi=set-up');
 
   click('Send choices');
   await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3 once more')).toBeDefined());

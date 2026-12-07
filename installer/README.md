@@ -228,12 +228,12 @@ Stop it when done. Never bind another address.
 
 ## Setup choices over USB
 
-The setup flag in `src/setup.ts` controls whether the page uses choices from
-the URL fragment. After a successful Newt install and the 30-second boot
-confirmation window, the page reopens the selected X3's port and sends one
-newline-terminated JSON message. Newt accepts it during Quick start and
-requires a physical Allow press before it saves any choices. The page reports
-Newt's per-choice results. A missing reply leaves the save unconfirmed.
+If the `/choose` link includes valid choices, the page reopens the selected
+X3's port after a successful Newt install and the 30-second boot confirmation
+window. It sends one newline-terminated JSON message. Newt accepts it during
+Quick start and requires a physical Allow press before it saves any choices.
+The page reports Newt's per-choice results. A missing reply leaves the save
+unconfirmed.
 
 If setup ends before every choice is confirmed, the reader can reconnect
 and try again. After a reload or reconnect, an exact match with the running
@@ -241,10 +241,9 @@ Newt version and build offers **Send choices** without writing firmware.
 For an X3 that is already set up, open **Settings → Quick start** before
 sending choices.
 
-The flag stays off while this flow is being verified. The link carries
-settings from the contract. If a fragment also asks for Wi-Fi, the page
-reports that Wi-Fi setup is unavailable here and keeps the other choices'
-results.
+The link carries settings from the contract. If it also asks for Wi-Fi,
+the page reports that Wi-Fi setup is unavailable here and keeps the other
+choices' results.
 
 ## Every screen
 

@@ -35,7 +35,6 @@ vi.mock('../src/esp.ts', async (importOriginal) => ({
 
 vi.mock('../src/setup.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/setup.ts')>(),
-  SETUP_FROM_COMPUTER: true,
   Setup: class {
     get screen() { return page.setup; }
     subscribe() {}
