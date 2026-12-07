@@ -172,7 +172,8 @@ impl MonotonicClock {
 pub struct Board<'a> {
     display: NonNull<c_void>,
     display_ready: bool,
-    sd_mounted: bool,
+    // Odd while the UI owns a mount. Only compared within one action.
+    sd_mount: u16,
     _exclusive: PhantomData<(&'a mut (), *mut ())>,
 }
 impl<'a> Board<'a> {
@@ -186,28 +187,32 @@ impl<'a> Board<'a> {
         Ok(Self {
             display: NonNull::new(display).ok_or(Error::Null)?,
             display_ready: false,
-            sd_mounted: false,
+            sd_mount: 0,
             _exclusive: PhantomData,
         })
     }
     /// A fresh Add books boot mounts without preparing any folders.
     pub fn mount_add_books_card(&mut self) -> Result<(), Error> {
         status(unsafe { nb_mount_add_books_sd() })?;
-        self.sd_mounted = true;
+        self.sd_mount = self.sd_mount.wrapping_add(1) | 1;
         Ok(())
     }
 
     /// All transfer files have closed before the visit releases the card.
     pub fn unmount_add_books_card(&mut self) {
         unsafe { nb_unmount_add_books_sd() };
-        self.sd_mounted = false;
+        self.sd_mount = self.sd_mount.wrapping_add(1) & !1;
     }
 
     /// Whether this owner registered the card VFS. This is not evidence that
     /// the card remains present or that any write reached durable storage.
     pub fn sd_mounted(&self) -> bool {
-        self.sd_mounted
+        self.sd_mount & 1 != 0
     }
+
+    /// Registration identity for a hint held within a single UI action.
+    pub fn sd_mount_generation(&self) -> u16 { self.sd_mount }
+
     /// Retry a failed mount between I/O scopes. A successful mount is never
     /// reinitialized beneath open descriptors. &mut self excludes every panel,
     /// parser and native I/O view created by with_reader_io.
@@ -215,11 +220,11 @@ impl<'a> Board<'a> {
         if !self.display_ready {
             return Err(Error::NotBegun);
         }
-        if !self.sd_mounted {
+        if !self.sd_mounted() {
             // SAFETY: exclusive initialized UI SPI/rail authority. No native
             // view is published until this synchronous call succeeds.
             status(unsafe { nb_mount_sd() })?;
-            self.sd_mounted = true;
+            self.sd_mount = self.sd_mount.wrapping_add(1) | 1;
         }
         Ok(())
     }
@@ -433,7 +438,7 @@ impl<'sdk> Board<'sdk> {
         if !self.display_ready {
             return Err(Error::NotBegun);
         }
-        if !self.sd_mounted {
+        if !self.sd_mounted() {
             return Err(Error::Io);
         }
         // SAFETY: UI retains the global display/SD/Wire exclusion. The input
@@ -445,6 +450,11 @@ impl<'sdk> Board<'sdk> {
     }
 }
 impl ReaderPanel<'_, '_> {
+    /// This loan excludes remounts until the reader operation returns.
+    pub fn sd_mount_generation(&self) -> u16 {
+        self.board.sd_mount_generation()
+    }
+
     /// Sequential native frame loan; return it before parsing or refreshing.
     pub fn frame(&mut self) -> Result<&mut [u8], Error> {
         self.board.frame()

@@ -208,7 +208,7 @@ fn resume_from(bytes: Vec<u8>, previous: Previous) {
             let mut source = StrictSource::new(&mut source, &digest).with_reopen_authorizer(&mut authorize, &|| true);
             let mut ports = PhysicalOwner { storage: &mut storage, panel, backend: &mut parser, breaker: &mut breaker,
                 cache: PhasedChapterCache { store: pages, hash: &mut Hash, settings },
-                open: PhysicalOpen::Import, cache_only: false };
+                open: PhysicalOpen::Import, opening_presence: None, cache_only: false };
             let indexed = newt_phased_reader::index_build::open(&mut source, &digest, ports.storage,
                 ports.panel, ports.backend, ports.cache.store, None,
                 newt_phased_reader::index_build::Verification::Verified).unwrap();

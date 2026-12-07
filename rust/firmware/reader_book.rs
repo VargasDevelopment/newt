@@ -69,6 +69,7 @@ pub struct BookRequest<'a> {
     pub saved: Progress,
     pub policy: RestorePolicy,
     pub session_checkpoint: bool,
+    pub opening_presence: Option<&'a [u8; 69]>,
     pub info: &'a DeviceInfo<'a>,
     pub cancel: &'a dyn Authority,
     pub now: fn() -> u32,

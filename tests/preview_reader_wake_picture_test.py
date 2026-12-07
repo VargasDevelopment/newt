@@ -389,8 +389,8 @@ PUBLISH_BACK_SYNC = ('app_runtime/display.rs',
 CASES = [
     (reopen_with_one_fast_path, [
         ('reader_image_picture_work.rs',
-         'if events.control.cancelled() || self.saved_chapter_cached_image(home) { return; }',
-         'if events.control.cancelled() { return; }'),
+         'if let Some(name) = self.saved_chapter_cached_image(home, present) { return Some(name); }',
+         'let _ = present;'),
         ('reader_image_picture_work.rs',
          'match self.show_picture_image(home, ui, logical, events) {',
          'match Ok::<bool, newt_c3_board::Error>(false) {'),

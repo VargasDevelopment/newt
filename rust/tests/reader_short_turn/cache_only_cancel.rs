@@ -315,6 +315,7 @@ pub fn check() {
                 cache: PhasedChapterCache { store: &mut pages, hash: &mut Hash, settings },
                 open: PhysicalOpen::Prepared,
                 cache_only: false,
+                opening_presence: None,
             };
             let indexed = newt_phased_reader::index_build::open(
                 &mut source,
@@ -722,6 +723,7 @@ fn check_cross_chapter_cache_only(paragraphs: usize, corrupt: bool) {
                 cache: PhasedChapterCache { store: &mut pages, hash: &mut Hash, settings },
                 open: PhysicalOpen::Prepared,
                 cache_only: false,
+                opening_presence: None,
             };
             let indexed = newt_phased_reader::index_build::open(
                 &mut source,

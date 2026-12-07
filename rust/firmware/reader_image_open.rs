@@ -316,8 +316,8 @@ impl Runtime {
             let _ = self.with_store(home, |this, store| this.load_progress(store, events.action, None));
         }
         let mut attempted_policy = self.restore_policy_image();
-        let name = self.selection.identity().filename;
-        let Ok(name) = CStr::from_bytes_until_nul(&name) else { return false; };
+        let mut name_buffer = self.selection.identity().filename;
+        let Ok(name) = CStr::from_bytes_until_nul(&name_buffer) else { return false; };
         // prepareSource closes the reader before selected file/session work.
         // In particular, an old sample bank cannot survive into SD admission.
         let prepared = {
@@ -385,7 +385,12 @@ impl Runtime {
                 return true;
             }
         }
-        self.answer_prepared_open_image(home, ui, logical, events);
+        // Source preparation is done with the filename copy. Reuse its space
+        // for the cache name so the open frame stays within its stack budget.
+        const { assert!(newt_core::library_name::FILENAME_BYTES >= 69) };
+        let chapter_name = name_buffer.first_chunk_mut().unwrap();
+        let opening_presence = self.answer_prepared_open_image(home, ui, logical, events, chapter_name)
+            .map(|name| (name, home.bus.board.sd_mount_generation()));
         // The source is prepared first. Reader backing is admitted here, not
         // at boot, and every explicit open can retry a previous allocation failure.
         self.memory = ReaderBacking::Closed;
@@ -400,7 +405,8 @@ impl Runtime {
         let result = match self.index_image(home, logical, events, profile) {
             Ok(indexed) => {
                 let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
-                    accepted_save: !recovery_open || session_checkpoint, session_checkpoint, at, indexed }), None, true, profile, None);
+                    accepted_save: !recovery_open || session_checkpoint, session_checkpoint, at, indexed,
+                    opening_presence }), None, true, profile, None);
                 self.invalidate_failed_index(home);
                 result
             }

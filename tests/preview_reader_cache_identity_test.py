@@ -31,10 +31,15 @@ reports a known battery (`--telemetry sample`) so the producer runs.
 A separate cold boot uses a v0.8.1 card and preferences. It checks the first
 rebuild, reads the old receipt and title, and checks that the next cold boot
 hits Pages. A compiled control opens at character zero during the rebuild.
+The Home Read check also traces one fewer Pages lookup, restores identical
+pixels and rejects a stale mount or cache name. A file changed on the second
+open exercises the checked read after a successful presence probe.
 """
+from collections import Counter
 from pathlib import Path
 import hashlib
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -328,9 +333,9 @@ V081_READING_FRAME = '067e346061ef98cae6fb356f8bd0808ab2e26333f274af245776a68227
 V081_CHARACTER = 1075
 LOSE_POSITION = (
     'reader_book_run.rs',
-    'book_identity, saved, policy,\n            opened_at, &mut resources.owner())',
+    'book_identity, saved, policy,\n            opened_at, &mut ports)',
     'book_identity, Progress { locator: newt_core::progress::Locator { character: 0, ..saved.locator }, ..saved }, policy,\n'
-    '            opened_at, &mut resources.owner())',
+    '            opened_at, &mut ports)',
 )
 
 
@@ -381,6 +386,96 @@ def v081_upgrade(binary, directory):
     assert title.read_bytes() == records[title], 'Home rewrote the saved title'
 
 
+# The Pages trace includes attempted opens and distinct native stat/fstat calls.
+PAGES_TRACE = {
+    'card.trace': '/newt-sd/Newt/Cache/Pages/',
+    'card.trace.calls': '1',
+    'script.final-settle-ms': 500,
+}
+OPEN_ROUTE = re.compile(r'^Reader route: flags=(\d+) terminal=(\d+) status=(\d+) .* ready=(\d+) ', re.M)
+PAGE = re.compile(r'^Reader page: spine=(\d+) page=\d+ count=\d+ character=(\d+)$', re.M)
+WARM_HIT, WARM_MISS = 1 << 1, 1 << 2
+CACHE_MISS, ORDINARY_PAGE = 1 << 16, 1 << 18
+PROBE_CALLS = ('card-open', 'close', 'card-stat', 'card-fstat', 'card-seek', 'card-read')
+# One more scoped presence check opens and closes a descriptor, reads the
+# envelope, and checks the path and descriptor before, during and after it.
+EXTRA_PROBE = (1, 1, 3, 3, 1, 1)
+
+
+def reopen(binary, seed, name, *, remove=None, replaced=False, **conf):
+    world = seed.parent / name
+    shutil.copytree(seed, world)
+    preview_driver.fresh(world)
+    (world / 'card/Newt/Cache/resume.pic').unlink(missing_ok=True)
+    if remove is not None:
+        (world / 'card/Newt/Cache/Pages' / remove).unlink()
+    if replaced:
+        (world / 'card/Newt/Books/book-s.epub').write_bytes(page_turn_fixtures.build_book('l'))
+    preview_driver.write_conf(world, {**PAGES_TRACE, **conf})
+    frames, log = rust_preview.run(binary, world, (BACK,))
+    flags, terminal, status, ready = map(int, OPEN_ROUTE.findall(log)[-1])
+    assert (terminal, status, ready) == (4, 0, 1), f'{name}: reader failed to open'
+    spine, character = map(int, PAGE.findall(log)[-1])
+    rows = [line.split(' ', 1) for line in (world / 'card-trace.txt').read_text().splitlines()]
+    counts = Counter(op for op, _ in rows)
+    chapter = next(Path(path).name for op, path in rows if op == 'card-open')
+    return frames[-1], (spine, character), flags, chapter, tuple(counts[op] for op in PROBE_CALLS)
+
+
+def warm_read_presence(binary, directory, controls):
+    card = Card(binary, directory / 'seed')
+    page, saved, _ = card.launch('seed', (CONFIRM, CONFIRM, RIGHT, RIGHT, WAIT_MINUTE))
+    card.launch('home', (BACK,))
+    frame, anchor, flags, chapter, calls = reopen(binary, card.directory, 'warm')
+    assert saved > 0 and anchor == (0, saved) and frame == page and flags & WARM_HIT
+    assert calls == (2, 2, 6, 6, 8, 8), f'expected one presence probe and one checked read, got {calls}'
+
+    for name, fault in [('missing', {'remove': chapter}), ('corrupt on checked open', {'card.change': chapter})]:
+        frame, exact, flags, _, _ = reopen(binary, card.directory, name, **fault)
+        assert exact == anchor and frame == page, f'{name}: fallback changed the saved page'
+        fallback = CACHE_MISS | ORDINARY_PAGE
+        assert flags & fallback == fallback, f'{name}: expected checked cache miss and fallback, flags={flags}'
+        if name == 'missing':
+            assert flags & WARM_MISS, 'missing chapter staged as present'
+
+    frame, exact, flags, _, _ = reopen(binary, card.directory, 'replaced book', replaced=True)
+    assert exact == (0, 0) and frame != page and not flags & WARM_HIT, 'same-name replacement reused old pages'
+
+    if controls:
+        for name, edits in PRESENCE_CONTROLS.items():
+            altered = rust_preview.control(edits, optimize=False)
+            frame, exact, flags, _, other = reopen(altered, card.directory, name)
+            assert exact == anchor and frame == page and flags & WARM_HIT, f'{name}: changed the restored page'
+            extra = tuple(after - before for before, after in zip(calls, other, strict=True))
+            assert extra == EXTRA_PROBE, f'{name}: expected the unhinted I/O, got delta {extra}'
+        print(f'PASS: warm Read saved one scoped Pages lookup {dict(zip(PROBE_CALLS, EXTRA_PROBE))}')
+    print('PASS: warm Read hit the exact saved anchor and frame; missing, corrupt and replaced files reopened safely')
+
+
+def different_chapter(digest, spine, settings):
+    # Change only the recorded identity after the real presence probe. This
+    # simulates a stale result without changing the book or the rendering.
+    write_name = 'present.copy_from_slice(name);'
+    return ('reader_image_picture.rs', write_name,
+            f'assert!(newt_phased_reader::cached({settings}, {digest}, {spine},\n'
+            '    &mut crate::reader_hash::PackageHasher::from_live_sdk(), &mut |other| {\n'
+            '        present.copy_from_slice(other); true\n'
+            '    }));')
+
+
+PRESENCE_CONTROLS = {
+    'mismatched mount': [
+        ('reader_image_open.rs', '(name, home.bus.board.sd_mount_generation())',
+         '(name, home.bus.board.sd_mount_generation().wrapping_sub(2))'),
+    ],
+    'mismatched digest': [different_chapter('&[0; 32]', 'binding.anchor.spine', 'binding.settings')],
+    'mismatched spine': [different_chapter('&binding.book', 'binding.anchor.spine + 1', 'binding.settings')],
+    'mismatched layout': [different_chapter(
+        '&binding.book', 'binding.anchor.spine',
+        'newt_reader_ui::ViewSettings { text_size: newt_core::preferences::TextSize::Px34, ..binding.settings }')],
+}
+
+
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     with tempfile.TemporaryDirectory(prefix='newt-cache-identity-') as scratch:
@@ -388,7 +483,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='newt-v081-upgrade-') as scratch:
         problem = v081_upgrade(binary, Path(scratch))
         assert problem is None, problem
-    if negative_controls(__file__):
+    controls = negative_controls(__file__)
+    with tempfile.TemporaryDirectory(prefix='newt-warm-presence-') as scratch:
+        warm_read_presence(binary, Path(scratch), controls)
+    if controls:
         mutant = rust_preview.control([LOSE_POSITION], optimize=False)
         with tempfile.TemporaryDirectory(prefix='newt-v081-upgrade-control-') as scratch:
             problem = v081_upgrade(mutant, Path(scratch))

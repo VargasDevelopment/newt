@@ -104,6 +104,7 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
         let request = BookRequest {
             filename: "generated.epub",
             digest, identity: book, saved, policy: RestorePolicy::ExactPage,
+            opening_presence: None,
             session_checkpoint: false, info: &info, cancel: &Never, now,
             sleep: None, zone: newt_core::time_zone::TimeZone::Utc };
         let mut prefs = home_startup::preferences::ReaderPreferences::default();

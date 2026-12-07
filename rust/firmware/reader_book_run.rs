@@ -40,8 +40,10 @@ where
     let mut action_at = opened_at;
     let opened = if let Some(indexed) = indexed {
         let _action = StatsActionScope::new(request, crate::reader_action::ActionStage::OrdinaryFallback);
+        let mut ports = resources.owner();
+        ports.opening_presence = request.opening_presence;
         owner.open_physical(indexed, &mut reader, &mut *revision, book_identity, saved, policy,
-            opened_at, &mut resources.owner())
+            opened_at, &mut ports)
     } else { owner.state.opened() || owner.state.has_progress() };
     let mut result = if opened {
         if initialize {
