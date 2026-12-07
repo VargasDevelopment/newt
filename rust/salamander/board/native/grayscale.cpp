@@ -14,10 +14,8 @@ constexpr freeink::BinaryGrayRegion regions[] = {
     {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth},
     {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-newt::kStageFocusStep-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth},
     {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-2*newt::kStageFocusStep-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth}};
-// UC8279d BwDu LUTWW (0x21) carries an active white drive pulse, so a spanning
-// PTL bleaches the 4-level grayscale background between Home section tiles.
-// Keep base binding and focus refreshes on the same separate-region plan.
-constexpr bool kStageFocusNeutralGaps = false;
+// Refresh both bars together with the driver's neutral WW waveform in the gap.
+constexpr bool kStageFocusNeutralGaps = true;
 }
 extern "C" {
 int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out) {

@@ -162,21 +162,33 @@ void use(FreeInkDisplay& display) {
                         driver.write_text(original)
                     bridge = BUILD / 'salamander/grayscale.cpp'
                     bridge_original = bridge.read_text()
-                    neutral_gaps = 'constexpr bool kStageFocusNeutralGaps = false;'
+                    neutral_gaps = 'constexpr bool kStageFocusNeutralGaps = true;'
                     assert bridge_original.count(neutral_gaps) == 1
                     try:
                         bridge.write_text(bridge_original.replace(
-                            neutral_gaps, 'constexpr bool kStageFocusNeutralGaps = true;'))
+                            neutral_gaps, 'constexpr bool kStageFocusNeutralGaps = false;'))
                         subprocess.run(command, check=True, cwd=ROOT)
                         result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
                         assert result.returncode == 1 and (
-                            'FAIL: Salamander Stage focus PTL must target one exact focus bar '
-                            'without spanning the grayscale gap' in result.stderr
+                            'FAIL: Salamander focus must stage both bars and use exactly one PTL and DRF'
+                            in result.stderr
                         ), result.stderr
-                        print('PASS: neutralGaps control rejects Salamander Stage focus spanning the grayscale gap',
-                              flush=True)
+                        print('PASS: focus control rejects splitting one move into two activations', flush=True)
                     finally:
                         bridge.write_text(bridge_original)
+
+                    neutral_ww = 'loadBank(bus, kUc8279X3_BwDu, &kUc8279X3_BwDu[4][1]);'
+                    assert original.count(neutral_ww) == 1
+                    try:
+                        driver.write_text(original.replace(neutral_ww, 'loadBank(bus, kUc8279X3_BwDu);'))
+                        subprocess.run(command, check=True, cwd=ROOT)
+                        result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
+                        assert result.returncode == 1 and (
+                            'FAIL: spanning DU uses the unchanged-pixel waveform for WW' in result.stderr
+                        ), result.stderr
+                        print('PASS: WW control rejects the stock drive pulse in the spanning window', flush=True)
+                    finally:
+                        driver.write_text(original)
 
                     clear_passes = 'for (int clearPass = 1; clearPass >= 0; --clearPass)'
                     assert original.count(clear_passes) == 1
@@ -185,7 +197,7 @@ void use(FreeInkDisplay& display) {
                         subprocess.run(command, check=True, cwd=ROOT)
                         result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=ROOT)
                         assert result.returncode == 1 and (
-                            'FAIL: Salamander Stage focus must clear the old bar before drawing the new bar'
+                            'FAIL: separate regions clear first and keep each pass in its proven rectangle'
                             in result.stderr
                         ), result.stderr
                         print('PASS: focus order control rejects drawing before clearing', flush=True)

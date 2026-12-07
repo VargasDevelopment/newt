@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
 #include <utility>
 #include <vector>
 
@@ -275,25 +274,31 @@ int main() {
   for (unsigned i:{0u,2u}) {
     const auto& region=kStageRegions[i];
     for (unsigned y=region.y;y<region.y+region.height;++y)
-      msb[y*99+region.x/8]=static_cast<std::uint8_t>(i*73+y);
+      msb[y*99+region.x/8]=i==2 ? 0xff : static_cast<std::uint8_t>(~lsb[y*99+region.x/8]);
   }
   require(display.displayBinaryGrayRegions<kStageRegions,3>(msb.data(),0b101),
           "one prevalidated subset updates two disjoint binary regions");
-  unsigned regionRefresh=0,newWrites=0,oldWrites=0;
+  unsigned regionRefresh=0,newWrites=0,oldWrites=0,stockWw=0;
   std::vector<std::uint8_t> window;
   bool activated=false;
   for (const auto& write:bus.writes) {
     if (write.command==0x90) window=write.bytes;
     if (write.command==0x12) {++regionRefresh;activated=true;}
+    if (write.command==0x21) {
+      const auto* stock = freeink::kUc8279X3_BwDu[1];
+      require(write.bytes==std::vector<std::uint8_t>(stock+1,stock+43),
+              "separate region pass keeps the stock WW waveform");
+      ++stockWw;
+    }
     if (write.command!=0x10 && write.command!=0x13) continue;
-    const unsigned selected=newWrites+oldWrites<2 ? 0u : 2u;
+    const unsigned selected=newWrites+oldWrites<2 ? 2u : 0u;
     const auto& region=kStageRegions[selected];
     const unsigned gateStart=528-(region.y+region.height),gateEnd=527-region.y;
     require(window==std::vector<std::uint8_t>({std::uint8_t(region.x>>8),std::uint8_t(region.x),
                 std::uint8_t((region.x+region.width-1)>>8),std::uint8_t(region.x+region.width-1),
                 std::uint8_t(gateStart>>8),std::uint8_t(gateStart),
                 std::uint8_t(gateEnd>>8),std::uint8_t(gateEnd),1}),
-            "each subset plane write and activation uses only its proven rectangle");
+            "separate regions clear first and keep each pass in its proven rectangle");
     require(write.bytes.size()==108,"Stage proof region sends its exact 108 bytes");
     require((write.command==0x10)==activated,"each region stages NEW, activates, then synchronizes OLD");
     for (unsigned row=0;row<108;++row)
@@ -302,7 +307,7 @@ int main() {
     newWrites+=write.command==0x13;oldWrites+=write.command==0x10;
     if (write.command==0x10) activated=false;
   }
-  require(regionRefresh==2&&newWrites==2&&oldWrites==2,
+  require(regionRefresh==2&&newWrites==2&&oldWrites==2&&stockWw==2,
           "two selected regions perform two bounded DU activations and OLD syncs");
   // Update the full-upload source to the new on-panel subset. A disjoint gray
   // pass may preserve this exact checkpoint; any stale proof byte revokes it.
@@ -469,13 +474,18 @@ int main() {
             "valid neutral-gap subset accepts one bounded DU");
     activation(bus,{568,575,528-yEnd,527-yStart});
     std::vector<std::uint8_t> window;
-    unsigned planeWrite=0;
-    bool activated=false,duBank=false;
+    unsigned planeWrite=0,lutWrites=0;
+    bool activated=false;
     for (const auto& write:bus.writes) {
       if (write.command==0x90) window=write.bytes;
-      if (write.command==0x20)
-        duBank=write.bytes==std::vector<std::uint8_t>(&freeink::kUc8279X3_BwDu[0][1],
-                                                     &freeink::kUc8279X3_BwDu[0][43]);
+      if (write.command>=0x20 && write.command<=0x24) {
+        require(!activated && write.command==0x20+lutWrites,
+                "spanning DU loads each LUT once before activation");
+        const auto* payload=freeink::kUc8279X3_BwDu[write.command==0x21 ? 4 : lutWrites]+1;
+        require(write.bytes==std::vector<std::uint8_t>(payload,payload+42),
+                "spanning DU uses the unchanged-pixel waveform for WW and stock VCOM/BW/WB/BB");
+        ++lutWrites;
+      }
       if (write.command==0x12) activated=true;
       if (write.command!=0x10 && write.command!=0x13) continue;
       require(window==std::vector<std::uint8_t>({2,56,2,63,std::uint8_t((528-yEnd)>>8),
@@ -502,7 +512,7 @@ int main() {
       if (adjacent) require(wwRows==56,"each adjacent OLD/NEW/OLD strip has one exact 56-row WW gap");
       ++planeWrite;
     }
-    require(planeWrite==3 && duBank,"one DU stages both planes and synchronizes OLD once");
+    require(planeWrite==3 && lutWrites==5,"one DU stages both planes and synchronizes OLD once");
     for (unsigned i=0;i<3;++i) if (mask&(1u<<i))
       for (unsigned y=kStageRegions[i].y;y<kStageRegions[i].y+kStageRegions[i].height;++y)
         old[y*99+71]=target[y*99+71];
@@ -726,19 +736,6 @@ void salamanderStageFocusBridge() {
   return;
 #else
   const std::vector<std::uint8_t> fullWindow = {0, 0, 3, 23, 0, 0, 2, 15, 1};
-  const std::vector<std::uint8_t> duVcom(
-      freeink::kUc8279X3_BwDu[0] + 1, freeink::kUc8279X3_BwDu[0] + 43);
-  auto regionWindow = [](unsigned index) {
-    const auto& r = kStageRegions[index];
-    const unsigned xEnd = r.x + r.width - 1;
-    const unsigned gateStart = 528 - (r.y + r.height);
-    const unsigned gateEnd = 527 - r.y;
-    return std::vector<std::uint8_t>{
-        std::uint8_t(r.x >> 8), std::uint8_t(r.x),
-        std::uint8_t(xEnd >> 8), std::uint8_t(xEnd),
-        std::uint8_t(gateStart >> 8), std::uint8_t(gateStart),
-        std::uint8_t(gateEnd >> 8), std::uint8_t(gateEnd), 1};
-  };
   using Bars = std::array<std::array<std::uint8_t, kStageRegions[0].height>, 3>;
   auto solidBars = [](std::array<std::uint8_t, 3> colors) {
     Bars bars;
@@ -776,7 +773,7 @@ void salamanderStageFocusBridge() {
       paintBars(lsb.data(), shownBars);
       paintBars(msb.data(), shownBars);
       require(nb_gray_base(&display, 2, 1, 1, 0, &accepted) == NB_OK && accepted == 1,
-              "Salamander Direct base binds separate Stage focus regions");
+              "Salamander Direct base binds the Stage focus plan");
       require(nb_gray_copy(&display, 0, lsb.data(), lsb.size()) == NB_OK &&
               nb_gray_copy(&display, 1, msb.data(), msb.size()) == NB_OK &&
               nb_gray_display(&display, 1) == NB_OK,
@@ -790,7 +787,7 @@ void salamanderStageFocusBridge() {
       for (unsigned i = 0; i < frameBytes; ++i) fb[i] = static_cast<std::uint8_t>(i * 7 + 3);
       paintBars(fb, shownBars);
       require(nb_gray_base(&display, 0, 1, 1, 0, &accepted) == NB_OK && accepted == 1,
-              "Salamander Overlay base binds separate Stage focus regions");
+              "Salamander Overlay base binds the Stage focus plan");
       std::vector<std::uint8_t> lsbMask(frameBytes, 0x55), msbMask(frameBytes, 0xaa);
       const auto emptyBars = solidBars({0, 0, 0});
       paintBars(lsbMask.data(), emptyBars);
@@ -802,101 +799,51 @@ void salamanderStageFocusBridge() {
     }
 
     std::vector<std::uint8_t> lastWindow;
-    auto updateBars = [&](const Bars& targetBars,
-                          std::initializer_list<unsigned> expectedOrder) {
-      uint32_t mask = 0;
-      for (unsigned index : expectedOrder) mask |= 1u << index;
-      auto nextBar = expectedOrder.begin();
+    for (const auto& [from, to] : {std::pair{0u, 1u}, {1u, 2u}, {2u, 1u},
+                                   {1u, 0u}, {0u, 2u}, {2u, 0u}}) {
+      const uint32_t mask = (1u << from) | (1u << to);
+      const unsigned yStart = kStageRegions[std::max(from, to)].y;
+      const auto& top = kStageRegions[std::min(from, to)];
+      const unsigned yEnd = top.y + top.height;
+      std::array<std::uint8_t, 3> targetColors = {0xff, 0xff, 0xff};
+      targetColors[to] = 0x00;
+      const auto targetBars = solidBars(targetColors);
+
       auto* fb = display.getFrameBuffer();
-      // Sentinel outside the focus bars proves the driver never reads the gap.
+      // Sentinel outside the bars detects accidental use of the gap as a target.
       std::memset(fb, 0xa5, frameBytes);
       paintBars(fb, targetBars);
-
       bus.clear();
       accepted = 0;
       require(nb_gray_binary_focus(&display, mask, 1, &accepted) == NB_OK && accepted == 1,
               "Salamander focus move accepts on UC8279");
 
-      bool partialMode = false, powered = false;
-      unsigned ponCount = 0, pofCount = 0;
-      uint32_t updatedMask = 0;
-      int bar = -1;
-      bool duLoaded = false, activated = false;
-      unsigned oldBefore = 0, newBefore = 0, oldAfter = 0;
+      std::vector<std::uint8_t> commands;
+      for (const auto& write : bus.writes) commands.push_back(write.command);
+      require(commands == std::vector<std::uint8_t>{
+                  0x91, 0x90, 0x10, 0x11, 0x13, 0x11, 0x50,
+                  0x20, 0x21, 0x22, 0x23, 0x24, 0x04, 0x12, 0x10, 0x11, 0x92, 0x02},
+              "Salamander focus must stage both bars and use exactly one PTL and DRF");
+      activation(bus, {568, 575, 528 - yEnd, 527 - yStart});
+      lastWindow = bus.writes[1].bytes;
+      const auto* bb = freeink::kUc8279X3_BwDu[4];
+      require(bus.writes[8].bytes == std::vector<std::uint8_t>(bb + 1, bb + 43),
+              "Salamander focus uses the unchanged-pixel waveform for WW");
 
-      for (const auto& write : bus.writes) {
-        if (write.command == 0x91) {
-          require(!partialMode, "PTIN starts a fresh bar transaction");
-          partialMode = true;
-          bar = -1;
-          duLoaded = activated = false;
-          oldBefore = newBefore = oldAfter = 0;
-        } else if (write.command == 0x90) {
-          require(partialMode && bar < 0, "one PTL per bar transaction inside partial mode");
-          for (unsigned i = 0; i < 3; ++i)
-            if ((mask & (1u << i)) && write.bytes == regionWindow(i)) bar = static_cast<int>(i);
-          require(bar >= 0,
-                  "Salamander Stage focus PTL must target one exact focus bar without spanning the grayscale gap");
-          require((updatedMask & (1u << bar)) == 0, "each selected focus bar refreshes once");
-          require(nextBar != expectedOrder.end() && static_cast<unsigned>(bar) == *nextBar,
-                  "Salamander Stage focus must clear the old bar before drawing the new bar");
-          ++nextBar;
-          lastWindow = write.bytes;
-        } else if (write.command == 0x20) {
-          duLoaded = (write.bytes == duVcom);
-        } else if (write.command == 0x04) {
-          require(!powered, "focus move powers the panel on once");
-          powered = true;
-          ++ponCount;
-        } else if (write.command == 0x02) {
-          require(powered && !partialMode && updatedMask == mask,
-                  "focus move powers off once after all selected bars exit partial mode");
-          powered = false;
-          ++pofCount;
-        } else if (write.command == 0x10) {
-          require(partialMode && bar >= 0 && write.bytes.size() == 108,
-                  "regional DTM1 write targets the active 108-byte focus bar");
-          const auto& expected = (activated ? targetBars : shownBars)[bar];
-          require(std::equal(write.bytes.begin(), write.bytes.end(), expected.rbegin(), expected.rend()),
-                  "DTM1 matches previous bar before activation and target bar on post-DRF sync");
-          if (activated) ++oldAfter; else ++oldBefore;
-        } else if (write.command == 0x13) {
-          require(partialMode && bar >= 0 && !activated &&
-                  std::equal(write.bytes.begin(), write.bytes.end(),
-                             targetBars[bar].rbegin(), targetBars[bar].rend()),
-                  "regional DTM2 write stages the exact 108-byte target bar before activation");
-          ++newBefore;
-        } else if (write.command == 0x12) {
-          require(partialMode && powered && bar >= 0 && !activated && duLoaded &&
-                  newBefore == 1 && oldBefore == (direct ? 0u : 1u),
-                  "each focus bar activates powered with BwDu after staging its planes");
-          activated = true;
-        } else if (write.command == 0x92) {
-          require(partialMode && bar >= 0 && activated && oldAfter == 1,
-                  "each focus bar completes activation and post-DRF OLD sync before PTOUT");
-          partialMode = false;
-          updatedMask |= (1u << bar);
-        }
+      std::vector<std::uint8_t> oldStrip(yEnd - yStart, 0xff);
+      std::vector<std::uint8_t> newStrip = oldStrip;
+      for (unsigned index : {from, to}) {
+        const unsigned offset = yEnd - (kStageRegions[index].y + kStageRegions[index].height);
+        std::copy(shownBars[index].rbegin(), shownBars[index].rend(), oldStrip.begin() + offset);
+        std::copy(targetBars[index].rbegin(), targetBars[index].rend(), newStrip.begin() + offset);
       }
-      require(nextBar == expectedOrder.end() && updatedMask == mask &&
-              ponCount == 1 && pofCount == 1 && !partialMode && !powered,
-              "selected focus bars update in separate PTLs with one power cycle");
+      require(bus.writes[2].bytes == oldStrip && bus.writes[4].bytes == newStrip &&
+                  bus.writes[14].bytes == newStrip &&
+                  bus.writes[2].transactions == 1 && bus.writes[4].transactions == 1 &&
+                  bus.writes[14].transactions == 1,
+              "both bars change in one activation with WW gap rows and one post-refresh OLD sync");
       shownBars = targetBars;
-    };
-
-    // Exercise both directions and both wraps without rebuilding the base.
-    for (const auto& [from, to] : {std::pair{0u, 1u}, {1u, 2u}, {2u, 1u},
-                                   {1u, 0u}, {0u, 2u}, {2u, 0u}}) {
-      std::array<std::uint8_t, 3> targetBar = {0xff, 0xff, 0xff};
-      targetBar[to] = 0x00;
-      updateBars(solidBars(targetBar), {from, to});
     }
-    updateBars(solidBars({0xf0, 0xff, 0xff}), {0});
-    updateBars(solidBars({0xf0, 0xff, 0x00}), {2});
-    // Books clears except on the last row, which draws. Settings clears first.
-    auto mixedBars = solidBars({0xff, 0xff, 0xff});
-    mixedBars[0].back() = 0x00;
-    updateBars(mixedBars, {2, 0});
 
     // Leaving Home to a binary screen must restore the full 792x528 PTL window,
     // drive from the inverse destination plane, and sync OLD to the destination.
@@ -965,6 +912,6 @@ void salamanderStageFocusBridge() {
             "leaving Home completes destination refresh, syncs OLD to destination, and exits partial mode");
   }
   display.releaseBuffers();
-  std::puts("PASS: Salamander grayscale.cpp Direct and Overlay Home focus moves keep separate 8x108 PTLs, valid DTM1 baselines, and untouched grayscale gaps");
+  std::puts("PASS: Salamander Home focus moves stage both bars in one PTL with the unchanged-pixel WW waveform");
 #endif
 }
