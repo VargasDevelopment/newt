@@ -181,6 +181,43 @@ function hangingLink(onClose: () => void): { link: SetupLink; getSignal: () => A
   };
 }
 
+it('shows Quick start guidance and retries on the same port while waiting for a reply', async () => {
+  const closed = vi.fn();
+  const first = hangingLink(closed);
+  usbLink
+    .mockResolvedValueOnce({
+      ...first.link,
+      send: (message, on, signal) => {
+        on({ kind: 'silent' });
+        return first.link.send(message, on, signal);
+      },
+    })
+    .mockResolvedValueOnce({
+      send: async () => {
+        expect(closed).toHaveBeenCalledOnce();
+        return { kind: 'not-now' };
+      },
+      close: async () => {},
+    });
+  const port = { name: 'reader-a' };
+  const requestPort = vi.fn().mockResolvedValue(port);
+  await mountPage(requestPort, true);
+
+  click('Send choices');
+  await vi.waitFor(() => expect(labelled('button', 'Try again')).toBeDefined());
+  expect(root.textContent).toContain('Your X3 hasn’t answered yet.');
+  expect(root.textContent).toContain('open Settings, then Quick start');
+  expect(announcement()).toContain('Your X3 hasn’t answered yet. Wake your X3 and open Settings, then Quick start.');
+  expect(labelled('button', 'Cancel')).toBeDefined();
+  expect([...root.descendants()].filter((node) => node.className === 'warn')).toHaveLength(1);
+  click('Try again');
+
+  await vi.waitFor(() => expect(labelled('h1', 'Setup did not start')).toBeDefined());
+  expect(first.getSignal()?.aborted).toBe(true);
+  expect(requestPort).toHaveBeenCalledOnce();
+  expect(usbLink.mock.calls).toEqual([[port], [port]]);
+});
+
 it('cancels setup wait from already-installed and lets the reader retry immediately', async () => {
   const device = await x3([NEWT, null], [null, null]);
   openX3.mockResolvedValue(device);
@@ -199,7 +236,7 @@ it('cancels setup wait from already-installed and lets the reader retry immediat
   expect(root.textContent).not.toContain('choose Not now on your X3 before trying again');
 
   click('Send choices');
-  await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3')).toBeDefined());
+  await vi.waitFor(() => expect(labelled('h1', 'Set up your X3')).toBeDefined());
   expect(labelled('button', 'Cancel')).toBeDefined();
 
   click('Cancel');
@@ -230,7 +267,7 @@ it('cancels setup wait from Send to my Newt and returns to the Send start screen
   expect(root.textContent).not.toContain('choose Not now on your X3 before trying again');
 
   click('Send choices');
-  await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3')).toBeDefined());
+  await vi.waitFor(() => expect(labelled('h1', 'Set up your X3')).toBeDefined());
 
   click('Cancel');
   await vi.waitFor(() => expect(labelled('h1', 'Send your choices to your Newt')).toBeDefined());
@@ -265,7 +302,7 @@ it('cancels post-install setup wait to a retryable screen without re-opening the
   await mountPage(requestPort, false);
 
   click('Install Newt');
-  await vi.waitFor(() => expect(labelled('h1', 'Press Allow on your X3')).toBeDefined());
+  await vi.waitFor(() => expect(labelled('h1', 'Set up your X3')).toBeDefined());
 
   click('Cancel');
   await vi.waitFor(() => expect(labelled('h1', 'Setup cancelled')).toBeDefined());

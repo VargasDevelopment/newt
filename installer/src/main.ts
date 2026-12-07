@@ -83,6 +83,10 @@ function startSetup(port: SerialPort | undefined): void {
 // Keep the current page until a port is picked.
 async function sendSetup(): Promise<void> {
   const previous = setup;
+  if (previous?.screen.kind === 'allow') {
+    previous.retry();
+    return;
+  }
   if (!serial || setupPicker || (previous ? previous.screen.kind !== 'ended' : !sending)) return;
   const picker = { cancelled: false };
   setupPicker = picker;

@@ -94,7 +94,13 @@ export function setupMessage(choices: Choices): SetupMessage {
 export type Saved = 'saved' | 'not-saved' | 'not-confirmed';
 
 // What Newt says while it handles the message, in order.
-export type SetupEvent = { readonly kind: 'allowed' } | { readonly kind: 'result'; readonly setting: Sent; readonly result: Saved };
+export type SetupEvent =
+  | { readonly kind: 'asking' }
+  | { readonly kind: 'allowed' }
+  | { readonly kind: 'result'; readonly setting: Sent; readonly result: Saved };
+
+// A slow first reply is browser feedback. The X3 can still answer this request.
+export type SetupProgress = SetupEvent | { readonly kind: 'silent' };
 
 // How the message ended. `done` carries what the Ready page says.
 export type SetupEnd =
@@ -120,7 +126,7 @@ interface WifiLink {
 }
 
 export interface SetupLink {
-  send(message: SetupMessage, on: (event: SetupEvent) => void, signal?: AbortSignal): Promise<SetupEnd>;
+  send(message: SetupMessage, on: (event: SetupProgress) => void, signal?: AbortSignal): Promise<SetupEnd>;
   readonly wifi?: WifiLink;
   close(): Promise<void>;
 }
@@ -131,7 +137,7 @@ export type Results = Readonly<Partial<Record<Sent | 'wifi', Saved | 'skipped'>>
 export type Ending = 'not-now' | 'cancelled' | 'no-answer' | 'lost' | 'wifi-not-now' | 'wifi-skipped' | 'wifi-cancelled' | 'wifi-unavailable' | 'incomplete';
 
 export type SetupScreen =
-  | { readonly kind: 'allow'; readonly wifi: boolean; readonly cancelling?: true } // waiting for a press on the X3
+  | { readonly kind: 'allow'; readonly wifi: boolean; readonly reply?: 'asking' | 'silent'; readonly cancelling?: true }
   | { readonly kind: 'saving'; readonly results: Results }
   | { readonly kind: 'networks'; readonly names: readonly string[]; readonly results: Results; readonly failed?: string }
   | { readonly kind: 'joining'; readonly name: string; readonly results: Results }
@@ -172,12 +178,16 @@ export class Setup {
     for (const listener of this.#listeners) listener(screen);
   }
 
-  async #complete(screen: Extract<SetupScreen, { kind: 'ready' | 'ended' }>): Promise<void> {
-    // The next action may reopen this port or leave the page.
+  async #close(): Promise<void> {
     const link = this.#link;
     this.#link = null;
     this.#allowAbort = null;
     await link?.close().catch(() => {});
+  }
+
+  async #complete(screen: Extract<SetupScreen, { kind: 'ready' | 'ended' }>): Promise<void> {
+    // The next action may reopen this port or leave the page.
+    await this.#close();
     this.#show(screen);
   }
 
@@ -190,8 +200,16 @@ export class Setup {
 
   // Stop waiting for Allow before saving starts. Ignored once saving begins.
   cancel(): void {
+    this.#cancelAllow();
+  }
+
+  retry(): void {
+    if (this.#screen.kind === 'allow' && this.#screen.reply === 'silent') this.#cancelAllow('retry');
+  }
+
+  #cancelAllow(reason?: 'retry'): void {
     if (this.#screen.kind !== 'allow' || !this.#allowAbort || this.#allowAbort.signal.aborted) return;
-    this.#allowAbort.abort();
+    this.#allowAbort.abort(reason);
     this.#show({ ...this.#screen, cancelling: true });
   }
 
@@ -199,6 +217,13 @@ export class Setup {
   async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
+    while (await this.#attempt() === 'retry') {
+      this.#allowAbort = new AbortController();
+      this.#show({ kind: 'allow', wifi: false });
+    }
+  }
+
+  async #attempt(): Promise<'retry' | void> {
     const abort = this.#allowAbort;
     if (!abort || abort.signal.aborted) return this.#end('cancelled');
     const ids = sent(this.choices);
@@ -216,6 +241,10 @@ export class Setup {
         setupMessage(this.choices),
         (event) => {
           if (abort.signal.aborted) return;
+          if (event.kind === 'asking' || event.kind === 'silent') {
+            this.#show({ kind: 'allow', wifi: false, reply: event.kind });
+            return;
+          }
           saving = true;
           this.#allowAbort = null;
           if (event.kind === 'result') this.#results[event.setting] = event.result;
@@ -225,6 +254,10 @@ export class Setup {
       )
       .catch((): SetupEnd => ({ kind: abort.signal.aborted && !saving ? 'cancelled' : 'lost' }));
     this.#allowAbort = null;
+    if (end.kind === 'cancelled' && abort.signal.reason === 'retry') {
+      await this.#close();
+      return 'retry';
+    }
     if (end.kind !== 'done') {
       // After an Allow, anything without a word from Newt may still have saved.
       if (saving) {

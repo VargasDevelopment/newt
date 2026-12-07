@@ -42,6 +42,7 @@ describe('Web Serial setup link', () => {
   });
 
   it('ends without results when the reader declines', async () => {
+    vi.useFakeTimers();
     const { port, receive } = serial();
     const setup = new Setup(() => usbLink(port), choices);
     const ended = setup.start();
@@ -49,6 +50,45 @@ describe('Web Serial setup link', () => {
     await ended;
     expect(setup.screen).toEqual({ kind: 'ended', why: 'not-now', results: {} });
     expect(port.close).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('confirms the prompt and clears the first-reply timer on asking', async () => {
+    vi.useFakeTimers();
+    const { port, receive } = serial();
+    const setup = new Setup(() => usbLink(port), choices);
+    const screens = vi.fn();
+    setup.subscribe(screens);
+    const ended = setup.start();
+    await vi.advanceTimersByTimeAsync(10);
+    receive(fixture.asking + '\n');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(setup.screen).toEqual({ kind: 'allow', wifi: false, reply: 'asking' });
+    expect(screens).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+    setup.cancel();
+    await ended;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('surfaces silence at three seconds and still saves on a late Allow', async () => {
+    vi.useFakeTimers();
+    const { port, receive } = serial();
+    const setup = new Setup(() => usbLink(port), choices);
+    const ended = setup.start();
+    receive('ordinary boot log\n{"kind":"unknown"}\n');
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(setup.screen).toEqual({ kind: 'allow', wifi: false });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(setup.screen).toEqual({ kind: 'allow', wifi: false, reply: 'silent' });
+    expect(port.readable.locked).toBe(true);
+
+    receive(fixture.allowed.join('\n') + '\n');
+    await ended;
+    expect(setup.screen).toEqual({ kind: 'ready', books: true, place: false });
+    expect(port.readable.locked).toBe(false);
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each(['ended', 'error'] as const)('keeps a reported save after USB loss (%s)', async (loss) => {
@@ -135,9 +175,10 @@ describe('Web Serial setup link', () => {
     expect(port.close).toHaveBeenCalledTimes(1);
   });
 
-  it('cancels a waiting consent read immediately, clears timers, closes the port, and allows an immediate retry', async () => {
+  it.each(['retry', 'cancel'] as const)('%s aborts the waiting read and closes the port before any resend', async (action) => {
     vi.useFakeTimers();
     let open = false;
+    const cancelledRead = vi.fn();
     let currentInput!: ReadableStreamDefaultController<Uint8Array>;
     const writes: string[] = [];
     const port = {
@@ -146,7 +187,10 @@ describe('Web Serial setup link', () => {
       open: vi.fn(async (_options: { baudRate: number }) => {
         if (open) throw new DOMException('The port is already open.', 'InvalidStateError');
         open = true;
-        port.readable = new ReadableStream<Uint8Array>({ start: (controller) => { currentInput = controller; } });
+        port.readable = new ReadableStream<Uint8Array>({
+          start: (controller) => { currentInput = controller; },
+          cancel: cancelledRead,
+        });
         port.writable = new WritableStream<Uint8Array>({ write: (chunk) => { writes.push(new TextDecoder().decode(chunk)); } });
       }),
       close: vi.fn(async () => {
@@ -156,34 +200,27 @@ describe('Web Serial setup link', () => {
       }),
     };
 
-    const first = new Setup(() => usbLink(port), choices);
-    const ended = first.start();
-    await vi.waitFor(() => expect(writes).toHaveLength(1));
-    expect(vi.getTimerCount()).toBe(1);
-
-    let closedBeforeEnded = false;
-    first.subscribe((screen) => {
-      if (screen.kind === 'ended') closedBeforeEnded = !open;
-    });
-    first.cancel();
+    const setup = new Setup(() => usbLink(port), choices);
+    const ended = setup.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(setup.screen).toEqual({ kind: 'allow', wifi: false, reply: 'silent' });
+    setup[action]();
+    if (action === 'retry') {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writes).toEqual([fixture.request, fixture.request]);
+      expect(port.close).toHaveBeenCalledTimes(1);
+      currentInput.enqueue(encoder.encode(fixture.allowed.join('\n') + '\n'));
+    }
     await ended;
-
-    expect(first.screen).toEqual({ kind: 'ended', why: 'cancelled', results: {} });
-    expect(closedBeforeEnded).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(setup.screen).toEqual(action === 'retry'
+      ? { kind: 'ready', books: true, place: false }
+      : { kind: 'ended', why: 'cancelled', results: {} });
+    expect(cancelledRead).toHaveBeenCalledOnce();
+    expect(open).toBe(false);
     expect(port.readable?.locked).toBe(false);
     expect(port.writable?.locked).toBe(false);
-    expect(port.close).toHaveBeenCalledTimes(1);
-
-    // An immediate retry reopens the exact same port cleanly.
-    const retry = new Setup(() => usbLink(port), choices);
-    const retried = retry.start();
-    await vi.waitFor(() => expect(writes).toHaveLength(2));
-    currentInput.enqueue(encoder.encode(fixture.allowed.join('\n') + '\n'));
-    await retried;
-    expect(retry.screen).toEqual({ kind: 'ready', books: true, place: false });
-    expect(port.open).toHaveBeenCalledTimes(2);
-    expect(port.close).toHaveBeenCalledTimes(2);
+    expect(port.open).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1);
+    expect(port.close).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1);
     expect(vi.getTimerCount()).toBe(0);
   });
 

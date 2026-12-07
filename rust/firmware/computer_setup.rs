@@ -17,8 +17,9 @@ use wire::{SETTINGS, Target};
 
 const CONSENT_MS: u32 = 120_000;
 const ITEM_INTERVAL_MS: u32 = 150;
-const REFUSAL_TX_MS: u32 = 1_000;
+const REPLY_TX_MS: u32 = 1_000;
 const NOT_NOW: &[u8] = b"{\"kind\":\"not-now\"}\n";
+const ASKING: &[u8] = b"{\"kind\":\"asking\"}\n";
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum Phase {
@@ -45,6 +46,7 @@ pub struct Setup {
     pub phase: Phase,
     not_now: bool,
     when: u32,
+    prompt_tx: ReplyTx,
     // HWCDC can't see a port close. Hold only the decoded request through
     // Allow and saving, and don't read USB while it owns consent.
     choices: [u8; wire::COUNT],
@@ -58,7 +60,8 @@ impl Setup {
     }
 
     pub fn start(&mut self, request: [u8; wire::COUNT], now: u32) {
-        *self = Self { phase: Phase::Consent, choices: request, when: now, ..Self::default() };
+        *self = Self { phase: Phase::Consent, choices: request, when: now,
+            prompt_tx: ReplyTx::Reply(now), ..Self::default() };
     }
 }
 
@@ -71,27 +74,27 @@ pub trait Receive {
 }
 
 #[derive(Default)]
-pub struct Refuse { framing: Framing, tx: RefusalTx }
+pub struct Refuse { framing: Framing, tx: ReplyTx }
 
 #[derive(Clone, Copy, Default)]
-enum RefusalTx {
+enum ReplyTx {
     #[default]
     Idle,
     Reply(u32),
     Tail(u32),
 }
 
-impl RefusalTx {
-    fn poll(self, now: u32) -> Self {
+impl ReplyTx {
+    fn poll(self, now: u32, row: &[u8], timeout: u32) -> Self {
         match self {
-            Self::Reply(since) if now.wrapping_sub(since) < REFUSAL_TX_MS => {
-                if send_row(NOT_NOW) { return Self::Tail(now); }
+            Self::Reply(since) if now.wrapping_sub(since) < timeout => {
+                if send_row(row) { return Self::Tail(now); }
                 // A stale HWCDC flag can re-arm, and a full ring can drain.
                 let _ = usb::flush_tx_tail();
                 self
             }
-            // The refusal can complete a full USB packet with already queued bytes.
-            Self::Tail(since) if now.wrapping_sub(since) < REFUSAL_TX_MS && !usb::flush_tx_tail() => self,
+            // The reply can complete a full USB packet with already queued bytes.
+            Self::Tail(since) if now.wrapping_sub(since) < timeout && !usb::flush_tx_tail() => self,
             _ => Self::Idle,
         }
     }
@@ -99,18 +102,18 @@ impl RefusalTx {
 
 impl Receive for Refuse {
     fn read(&mut self, _: bool, now: u32) -> i32 {
-        if self.framing.expire(now) { self.tx = RefusalTx::Reply(now); }
+        if self.framing.expire(now) { self.tx = ReplyTx::Reply(now); }
         let mut console_byte = -1;
         for _ in 0..64 {
             let byte = usb::read_byte();
             if byte < 0 { break; }
             match self.framing.push(byte as u8, now) {
                 Route::Console => { console_byte = byte; break; }
-                Route::Refuse => { self.tx = RefusalTx::Reply(now); break; }
+                Route::Refuse => { self.tx = ReplyTx::Reply(now); break; }
                 Route::Discard => {}
             }
         }
-        self.tx = self.tx.poll(now);
+        self.tx = self.tx.poll(now, NOT_NOW, REPLY_TX_MS);
         console_byte
     }
 }
@@ -200,6 +203,7 @@ pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader
                 let _ = send_row(NOT_NOW);
                 *setup = Setup::default();
             } else {
+                setup.prompt_tx = ReplyTx::Idle;
                 end_word("allowed");
                 setup.phase = Phase::Saving;
                 setup.when = now;
@@ -240,6 +244,11 @@ pub fn tick(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Rea
         Phase::Consent if elapsed >= CONSENT_MS => {
             ui.setup = Setup::default();
             true
+        }
+        Phase::Consent => {
+            // The consent paint can outlast the background refusal window.
+            ui.setup.prompt_tx = ui.setup.prompt_tx.poll(now, ASKING, CONSENT_MS);
+            false
         }
         Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {
             while usize::from(ui.setup.next) < wire::COUNT {
