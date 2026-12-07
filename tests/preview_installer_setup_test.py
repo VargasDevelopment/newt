@@ -66,6 +66,11 @@ NO_TIMEOUT_REFUSAL = (
     '        if self.framing.expire(now) { self.tx = RefusalTx::Reply(now); }',
     '        self.framing.expire(now);',
 )
+NO_SETUP_LINE_EXPIRY = (
+    'computer_setup.rs',
+    '        if self.len != 0 && line_expired(now, self.last_byte) { self.len = 0; }',
+    '        if self.len == 0 && line_expired(now, self.last_byte) { self.len = 0; }',
+)
 NO_REFUSAL_RETRY = (
     'computer_setup.rs',
     '                let _ = usb::flush_tx_tail();\n                self',
@@ -130,6 +135,20 @@ def result(case, events, expected, *, books=True, place=False):
         {'kind': 'result', 'setting': setting, 'result': status}
         for setting, status in expected.items()
     ], {'kind': 'done', 'books': books, 'place': place}], case)
+
+
+def setup_line_gaps(binary, root):
+    request = wire({'time-format': '12h'})
+    for case, first, later, gap in (
+        ('fragmented', request[:12], request[12:], 500),
+        ('retry', request[:12], request, 1_000),
+        ('retry-after-overflow', '{' + 'x' * 512, request, 1_000),
+    ):
+        directory = root / case
+        seed(directory)
+        _, events = boot(binary, directory, FINISH, choices=first, later=later,
+                         conf={'usb.later-gap-ms': gap})
+        result(case, events, {'time-format': 'saved'})
 
 
 def scalar(directory, name):
@@ -593,6 +612,7 @@ def main():
         root = Path(scratch)
         oversized = wire({'time-format': '12h', 'unknown': 'x' * 540})
         check_full(binary, root / 'full')
+        setup_line_gaps(binary, root)
         check_installer_wire(binary, root / 'installer-wire')
         refused(binary, root / 'not-now', {'time-format': '12h'}, (RIGHT, CONFIRM, RIGHT, CONFIRM))
         rx_restored(root / 'not-now')
@@ -637,6 +657,8 @@ def main():
         print('PASS: setup wire, consent, serial receive ownership, per-item results, Cancel and cold restore')
         if args.negative_controls or negative_controls(__file__):
             built = {}
+            reject_mutation('Quick start retains a stale setup prefix', [NO_SETUP_LINE_EXPIRY],
+                            lambda mutant: setup_line_gaps(mutant, root / 'stale-prefix'), built)
             for books in (False, True):
                 reject_mutation(f'step failure trap ({books=})', [LOCK_AFTER_FAILED_STEP],
                                 lambda mutant: failed_step(mutant, root / f'trapped-{books}', books), built)

@@ -280,6 +280,7 @@ static struct usb_input {
     uint8_t bytes[4096];
     size_t length, next;
 } first_input, later_input;
+static uint32_t last_fixture_byte_ms;
 static int usb_masked, usb_fixture, usb_result_sent;
 static void load_usb(struct usb_input *input, const char *name) {
     FILE *file = fopen(preview_path(name), "rb");
@@ -291,6 +292,8 @@ static struct usb_input *wire_input(void) {
     if (first_input.next < first_input.length) return &first_input;
     if (later_input.next < later_input.length
         && physical_received >= (unsigned)preview_conf_long("usb.later-after", 0)
+        && (later_input.next || nb_millis() - last_fixture_byte_ms
+            >= (uint32_t)preview_conf_long("usb.later-gap-ms", 0))
         && nb_millis() >= (uint32_t)preview_conf_long("usb.later-ms", 0)) return &later_input;
     return NULL;
 }
@@ -353,7 +356,7 @@ void nsc_begin(void) {
 void nsc_set_tx_timeout_ms(uint32_t ms) { (void)ms; }
 void nsc_flush(void) { if (serial_log) fflush(serial_log); }
 static const char refusal_row[] = "{\"kind\":\"not-now\"}\n";
-static uint32_t last_fixture_byte_ms, tail_queued_ms;
+static uint32_t tail_queued_ms;
 static int refusal_tail_held;
 static void trace_refusal(void) {
     if (!preview_conf_is("usb.trace-refusal", "1")) return;
@@ -439,6 +442,7 @@ size_t nsc_put_rx_read(uint8_t *out, size_t max_len, uint8_t *queue_empty) {
         if (count > max_len) count = max_len;
         memcpy(out, input->bytes + input->next, count);
         input->next += count;
+        last_fixture_byte_ms = nb_millis();
         if (queue_empty) *queue_empty = 1;
         return count;
     }
