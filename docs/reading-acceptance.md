@@ -226,9 +226,13 @@ exception. This keeps the proof of execution and comparison bound together.
 `hardware-validated` and `owner-accepted` both require the independent latency
 ratchet after correctness validation. The current source revision and image size
 come from the verified native sidecar/resource artifacts, not the journey itself.
-Both current and approved baseline bundles must independently pass correctness,
-freshness and wire-binding validation, and match the device, media/plan, actual
-sampled anchors, procedure, endpoint mode and explicit owner-observed conditions.
+Both current and approved baseline bundles must independently pass correctness and
+wire-binding validation, and match the device, media/plan, actual sampled anchors,
+exact procedure fingerprint, endpoint mode and explicit owner-observed conditions.
+The current installation and journey must be fresh within 24 hours of the
+current time. For the exact pinned baseline bytes, the same window is measured
+at the recorded review time. Complete the review after all baseline runs and
+within 24 hours of installation. A future review time blocks comparison.
 Policy must cover exactly the observed navigation/action/refresh/endpoint groups.
 The proposed engineering floor is at least 20 individual samples in each group,
 using nearest-rank p50/p95/max; it makes no confidence claim. Each of those three
@@ -243,10 +247,12 @@ and `--latency-report .build/private/analysis.json` during hardware admission,
 with explicit `--latency-conditions`. That initial evaluation remains blocked
 while producing exclusive 0600 private files. After reviewing the raw physical
 samples and conditions, a separate policy edit records the raw bundle SHA-256,
-reviewer/reason, complete groups, sample floor and noise limits. The CLI never
-approves its own measurements or overwrites a baseline. The execution procedure
-includes the producer, evaluator, contract and relevant controls; policy approval
-has its own digest to avoid a circular baseline/procedure hash.
+reviewer/reason, `review.reviewed_at` (UTC Unix seconds), complete groups, sample
+floor and noise limits. A missing review time blocks the baseline comparison.
+The CLI never approves its own measurements or overwrites a baseline. The
+execution procedure includes the producer, evaluator, contract and relevant
+controls; policy approval has its own digest to avoid a circular
+baseline/procedure hash.
 
 The conditions file is a bounded object of explicit text declarations, such as
 power, temperature and display settings, supplied by the owner. These are trusted

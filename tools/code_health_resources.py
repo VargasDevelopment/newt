@@ -183,15 +183,21 @@ def procedure_files(root, variant):
     return authored_procedure_files(root, paths)
 
 
-def authored_procedure_files(root, paths):
-    """One source/cache ownership boundary for named native or acceptance tools."""
-    if sys.pycache_prefix is not None:
-        raise ValueError("Authored procedure cache prefix must use the project-local default")
+def authored_procedure_sources(root, paths):
+    """Validate the named source inputs shared by native and reading procedures."""
     if (Path(root, "tools").is_symlink() or any(path.is_symlink() or not path.is_file()
             or not path.resolve().is_relative_to(Path(root).resolve()) for path in paths)):
         raise ValueError("Missing or symlinked authored build procedure")
+    return paths
+
+
+def authored_procedure_files(root, paths):
+    """Bind native build procedures and their executable caches."""
+    if sys.pycache_prefix is not None:
+        raise ValueError("Authored procedure cache prefix must use the project-local default")
+    sources = authored_procedure_sources(root, paths)
     caches = []
-    for source in paths:
+    for source in sources:
         cache_directory = source.parent / "__pycache__"
         if cache_directory.is_symlink() or (cache_directory.exists() and not cache_directory.is_dir()):
             raise ValueError("Authored procedure cache directory must be canonical")
@@ -204,7 +210,7 @@ def authored_procedure_files(root, paths):
                 raise ValueError("Authored procedure cache must be a regular owned file")
             if path.is_file():
                 caches.append(path)
-    return paths + caches
+    return sources + caches
 
 
 def build_identity(root, variant, config_path=None):

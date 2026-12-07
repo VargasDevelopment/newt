@@ -9,7 +9,7 @@ import time
 
 import reading_sampling as sampling
 
-from code_health_resources import RAM_CAPACITY, authored_procedure_files, tree_hash
+from code_health_resources import RAM_CAPACITY, authored_procedure_sources, tree_hash
 
 MAX_AGE = 24 * 60 * 60
 MAX_RUN = 600
@@ -72,7 +72,8 @@ def load(path):
 
 def procedure_identity(root):
     # Each named Python file's imports are named too (tests/procedure_closure_test.py).
-    paths = [Path(root) / name for name in (
+    root = Path(root)
+    paths = [root / name for name in (
         'tools/reading_acceptance.py', 'tools/reading_sampling.py', 'tools/reading-ready.py', 'tools/dev-usb.py',
         'tools/bench_lease.py', 'tools/bench_candidate.py', 'tools/x3_slots.py', 'tools/dev_usb_panel_telemetry.py',
         'tools/dev_usb_firmware_rows.py', 'tools/dev_usb_put.py', 'tools/fatfs_case.py', 'tools/reading_latency.py', 'tests/reading_latency_test.py',
@@ -95,7 +96,7 @@ def procedure_identity(root):
         'tools/rust-toolchain.py', 'tools/linked_code.py',
         'tools/library-redesign-preview.py', 'tools/rust_app_link.py', 'tools/rust_image_measurements.py',
         'tools/prepare-library-covers.py', 'tools/rust_preview.py', 'rust/tests/inflate/cargo_context.py')]
-    return tree_hash(Path(root), authored_procedure_files(Path(root), paths))
+    return tree_hash(root, authored_procedure_sources(root, paths))
 
 
 def fields(body, kind, keys):
