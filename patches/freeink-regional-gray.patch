@@ -1,5 +1,5 @@
 diff --git a/libs/display/FreeInkDisplay/include/FreeInkDisplay.h b/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
-index 0acc38a..5851d13 100644
+index 0acc38a..c6ba6f8 100644
 --- a/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
 +++ b/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
 @@ -74,6 +74,8 @@ class FreeInkDisplay {
@@ -32,8 +32,8 @@ index 0acc38a..5851d13 100644
 +  // a subset of its exact, proven plan. Automatic, temporary, mutable and
 +  // runtime-initialized geometry cannot instantiate this public API.
 +  // NeutralGaps explicitly opts parallel vertical regions into one DU. The
-+  // intervening controller selectors are white-to-white; whether this is
-+  // physically quiet on a panel still requires hardware verification.
++  // gap rows use white-to-white selectors and the DU unchanged-pixel
++  // waveform. Optical quietness still requires hardware verification.
 +  template<const BinaryGrayRegion* Regions, uint8_t Count, bool NeutralGaps = false>
 +  bool displayGrayscaleBaseWithBinaryRegions(GrayscaleMode mode,
 +      RefreshMode fallback = HALF_REFRESH, bool turnOffScreen = false) {
@@ -502,7 +502,7 @@ index 4d05a1e..10324b2 100644
    bool _forceFullSyncNext = false;
    uint8_t _forcedConditionPassesNext = 0;
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
-index 6d52f95..da958d1 100644
+index 6d52f95..769b90c 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
 @@ -25,13 +25,30 @@ constexpr uint8_t CMD_PARTIAL_IN = 0x91;          // PTIN
@@ -537,6 +537,17 @@ index 6d52f95..da958d1 100644
  
  uint32_t Uc8279Driver::spiHz() const {
    // UC8279 serial write timing is rated to 20 MHz, same as UC8253.
+@@ -53,8 +70,8 @@
+-void Uc8279Driver::loadBank(EpdBus& bus, const uint8_t (*bank)[43]) {
++void Uc8279Driver::loadBank(EpdBus& bus, const uint8_t (*bank)[43], const uint8_t* wwPayload) {
+   // Command-prefixed banks (BW_GC / BW_DU / XTF_PRE_BW_MID): byte 0 is the LUT
+   // register (0x20-0x24), the remaining 42 bytes are its data.
+   for (int t = 0; t < 5; t++) {
+     bus.cmd(bank[t][0]);
+-    bus.data(&bank[t][1], 42);
++    bus.data(t == 1 && wwPayload ? wwPayload : &bank[t][1], 42);
+   }
+ }
 @@ -74,9 +91,20 @@ void Uc8279Driver::grayWindowIn(EpdBus& bus) {
    // PTIN + the full-panel PTL (same 792x528 window the init sets): X 0..791,
    // Y 0..527 in gate space, PT_SCAN=1. Keeps plane writes/refresh at 99-byte
@@ -860,14 +871,14 @@ index 6d52f95..da958d1 100644
 +      }
 +      bus.endTxn(); bus.cmd(CMD_DATA_STOP);
 +    };
-+    // The UC8279 DU lookup defines OLD=NEW=1 as its WW/no-drive selector.
-+    // This is controller-level reasoning only; physical quietness of the gap
-+    // still requires a panel test. Stage both planes so Direct and Overlay use
-+    // the same explicit transition basis throughout the encompassing PTL.
++    // Stage explicit OLD/NEW selectors in the spanning window. Use the DU
++    // BB payload for WW: it tracks the VCOM phases without the stock WW
++    // white-drive pulse. The change leaves BW/WB drive and all phase lengths
++    // stock; optical quietness still needs a panel test.
 +    sendStrip(CMD_DTM1, false);
 +    sendStrip(CMD_DTM2, true);
 +    bus.cmd(CMD_VCOM_DATA_INTERVAL); bus.data(kUc8279X3_CdiLater);
-+    loadBank(bus, kUc8279X3_BwDu);
++    loadBank(bus, kUc8279X3_BwDu, &kUc8279X3_BwDu[4][1]);
 +    triggerGrayRefresh(bus, false);
 +    sendStrip(CMD_DTM1, true);
 +    for (unsigned index = 0; index < plan.count; ++index)
@@ -1050,7 +1061,7 @@ index 6d52f95..da958d1 100644
    return instance;
  }
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h
-index 11d4bec..493fb14 100644
+index 11d4bec..bbe69f4 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h
 @@ -38,6 +38,7 @@ class Uc8279Driver : public PanelDriver {
@@ -1079,6 +1090,15 @@ index 11d4bec..493fb14 100644
    void preconditionGrayscale(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
                               uint16_t h) override;
    GrayscaleCapabilities grayscaleCapabilities(
+@@ -83,7 +95,7 @@
+   void sendScript(EpdBus& bus, const uint8_t* script, uint16_t len);
+   // Load a 5-table command-prefixed waveform bank (BW_GC/BW_DU/XTF_PRE_BW_MID)
+   // into LUT registers 0x20-0x24: byte 0 of each table is the register id.
+-  void loadBank(EpdBus& bus, const uint8_t (*bank)[43]);
++  void loadBank(EpdBus& bus, const uint8_t (*bank)[43], const uint8_t* wwPayload = nullptr);
+   // Load a raw (non-prefixed) 5x49-byte grayscale bank (XTF_AA or XTH4):
+   // register destinations follow the bank's plane encoding, then the table.
+   void loadRawBank(EpdBus& bus, const uint8_t (*bank)[49]);
 @@ -95,16 +107,20 @@ class Uc8279Driver : public PanelDriver {
    // path is implicitly windowed (init leaves this PTL set + displayStart's PTIN);
    // the grayscale methods must re-assert it explicitly.
