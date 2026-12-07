@@ -15,6 +15,36 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.13.0
+
+### Feat
+- **installer**: enable computer setup for Concierge (#365)
+- **installer**: show truthful task progress during long checks (#348)
+### Fix
+- **home**: refresh focus bars together on UC8279d (#364)
+- **setup**: show Quick start guidance when Newt is silent (#363)
+- **home**: clear old focus tile before drawing new tile on UC8279d (#361)
+- **add-books**: keep EPUB admission timeouts retryable (#360)
+- **setup**: expire incomplete USB setup lines in Quick start (#359)
+- **home**: use direct grayscale on UC8279d returns (#358)
+- **add-books**: preserve staging files with uncertain ownership (#357)
+- **core**: block pinned-harness on all bare-metal firmware targets (#356)
+- **setup**: reply when computer setup is refused outside Quick start (#354)
+- **installer**: clarify Quick start step and allow canceling setup wait (#353)
+- **reader**: resume the saved page after rapid sleep (#351)
+- **home**: refresh tile focus bars without spanning the background gap (#350)
+- **installer**: retry setup without rechecking the X3 (#341)
+- **reading**: pin reviewed v0.11.0 latency baseline (#349)
+- **reading**: compare two complete bounded latency journeys (#346)
+- **release**: bind sampled latency modes to per-turn panel traces (#345)
+- **preview**: exclude retired generated firmware modules (#344)
+- **books**: use shared wording on the charge screen (#338)
+### Refactor
+- **salamander**: keep SoC app-image layout facts in salamander-device (#355)
+- **input**: select native atomics by capability and input owner (#343)
+### Perf
+- **installer**: make Web Serial reads event-driven with 384-byte blocks (#352)
+
 ## v0.12.0
 
 ### Feat
