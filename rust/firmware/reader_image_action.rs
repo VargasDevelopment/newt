@@ -275,13 +275,10 @@ impl Runtime {
                 self.reflow_anchor = None;
                 events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
                 let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
-                if self.session.as_ref().is_some_and(|s| s.verification.state()
-                    == crate::reader_verification::Verification::Pending) {
-                    self.acknowledge_work_image(home, ui, logical, newt_reader_ui::SlowWork::Saving, events.control, events.action);
-                }
                 if self.has_progress() {
                     if self.memory.has_sample() { self.update_home_image(home, events.action); }
                     self.leave_for_exit_image(at);
+                    self.acknowledge_exit_verification_image(home, ui, logical, events);
                     self.finish_verification_image(home, ui, logical, events, false);
                     match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit, super::exit::Keep::Capture) {
                         super::exit::ExitOutcome::Refused(

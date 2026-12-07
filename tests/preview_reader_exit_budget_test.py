@@ -1,17 +1,119 @@
 #!/usr/bin/env python3
-"""A stalled reader exit leaves the shown page pending for Read (#236)."""
+"""Back may skip Saving, but still verifies and saves the shown page before Home."""
 from pathlib import Path
 import re
 import shutil
 import sys
 import tempfile
+import zipfile
 
 from preview_reader_cancel_test import (
     ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, HOME, NO_SESSION, POWER, REFRESHES, RIGHT,
     TO_CHAPTER_END, TO_OTHER_BOOK, check, diag_of, jump_setup, read_problem, reopened, run,
-    rust_preview, screen_of, seed, selected_book,
+    preview_driver, rust_preview, screen_of, seed, selected_book,
 )
 from gate_tier import negative_controls
+
+
+def pending_back(binary, case, *, seed_binary=None):
+    """A cached Read and turns leave a whole-source hash pending until Back."""
+    with tempfile.TemporaryDirectory(prefix='newt-back-verify-') as td:
+        d = Path(td)
+        seed_binary = seed_binary or binary
+        preview_driver.world(seed_binary, d, preview_driver.parse(['--library-fixture', 'healthy']))
+        source = sorted((d / 'card/Newt/Books').glob('*.epub'))[0]
+        # Keep unread bytes beyond the first verification read. Flipping a
+        # padding byte changes the source digest without changing its layout.
+        with zipfile.ZipFile(source, 'a') as archive:
+            archive.writestr('padding.bin', bytes(96 * 1024))
+        run(seed_binary, d, (CONFIRM, CONFIRM, BACK), from_seed=False)
+        shutil.copytree(d / 'card', d / 'seed-card')
+        book, *saved = reopened(seed_binary, d)
+        pace = {'telemetry': 'none', 'script.next-press-ms': '1500'}
+        shown = diag_of(run(seed_binary, d, TO_CHAPTER_END, pace))
+        page = [shown['actual_spine'], shown['actual_character']]
+        assert page != saved, (page, saved)
+
+        trace = d / 'card-trace.txt'
+        trace.unlink(missing_ok=True)
+        keys = TO_CHAPTER_END + (BACK,)
+        press = str(len(keys))
+        source_path = f'/newt-sd/Newt/Books/{source.name}'
+        record, = (d / 'seed-card/Newt/State').glob('nb*.nrs')
+        progress = f'/newt-sd/Newt/State/{record.name}'
+        stall = {'card.slow': source_path, 'card.slow.press': press}
+        faults = {
+            'fast': {},
+            # Stall each read at offset zero. Only a restarted hash would
+            # return to that offset during Back.
+            'slow': {**stall, 'card.slow.ms': '180', 'card.slow.offset': '0', 'card.slow.every': '1'},
+            'changed': {'card.edit': source_path, 'card.edit.on': source_path,
+                        'card.edit.after_press': press},
+            'corrupt': {**stall, 'card.slow.ms': '0', 'card.slow.eio': '1'},
+            'deadline': {**stall, 'card.slow.ms': '20001'},
+            'cancel': {'card.back': source_path, 'card.after_press': press, 'card.button': str(POWER)},
+            'failed_save': {'store.refuse': f'card-write:{progress}', 'store.refuse.after': press},
+            'power_cut': {'power-cut.after-paint-ms': '0'},
+        }[case]
+        conf = {**pace, 'card.trace': '/newt-sd/', 'card.trace.calls': '1',
+                'card.trace.panel': '1', 'card.trace.time': '1', **faults}
+        log = run(binary, d, keys, conf)
+        # The fifth physical edge is Back. A later edge belongs to the
+        # injected Power, whose separate sleep save may retry verification.
+        _, _, _, _, _, back = trace.read_text().split(' physical /newt-sd/\n', maxsplit=5)
+        back = back.split(' physical /newt-sd/\n', maxsplit=1)[0]
+        events = [row.split(' ', 1)[1] for row in back.splitlines() if ' ' in row]
+        reads = [i for i, row in enumerate(events) if row == f'card-read {source_path}']
+        paints = [i for i, row in enumerate(events) if row == 'refresh /newt-sd/ panel']
+        writes = [i for i, row in enumerate(events) if row == f'card-write {progress}']
+
+        if case == 'cancel':
+            assert f'inject {source_path}' in events, events
+            if (d / 'exit.txt').read_text().strip() != 'sleep' or writes:
+                return 'queued Power did not cancel Back verification before the checkpoint'
+            return
+        if case == 'power_cut':
+            assert (d / 'exit.txt').read_text().strip() == 'power-cut', log
+            preview_driver.write_conf(d, {'power-cut.after-paint-ms': ''})
+        elif screen_of(log) != HOME:
+            return f'{case} Back did not reach Home'
+        if not reads:
+            return 'Back did not verify the pending source'
+
+        if case == 'changed':
+            assert f'edit {source_path}' in events, events
+            selected = selected_book(d)
+            if writes or selected == book or reopened(seed_binary, d) != (selected, '0', '0'):
+                return 'changed source reused the old selection or page'
+        elif case in ('corrupt', 'deadline', 'failed_save'):
+            if case == 'corrupt':
+                assert f'read-eio {source_path}' in events, events
+            if case == 'deadline':
+                assert int(ACTION_TOTAL.findall(log)[-1]) >= BUDGET_US, log
+            if case != 'failed_save' and writes:
+                return f'{case} Back attempted an unverified checkpoint'
+            if reopened(seed_binary, d) != (book, *saved):
+                return f'{case} Back did not preserve the old durable page'
+        else:
+            expected_paints = 2 if case == 'slow' else 1
+            if len(paints) != expected_paints:
+                return f'{case} Back emitted {len(paints)} frames instead of {expected_paints}'
+            if case == 'slow':
+                elapsed = int(ACTION_TOTAL.findall(log)[-1])
+                assert 180_000 <= elapsed < BUDGET_US, log
+                if not reads[0] < paints[0] < reads[-1]:
+                    return 'Saving did not split the slow source verification'
+                if events.count(f'stall {source_path}') != 1:
+                    return 'slow Back did not resume the hash at the next unread offset'
+            if reopened(seed_binary, d) != (book, *page):
+                return 'cold Read lost the page shown before Back'
+            if not writes or not reads[-1] < writes[0] < paints[-1]:
+                return 'Back did not verify before writing the checkpoint and painting Home'
+            if f'card-sync {progress}' not in events[writes[-1]:paints[-1]]:
+                return 'Back did not sync the checkpoint before Home'
+            synced = events.index(f'card-sync {progress}', writes[-1])
+            if f'card-read {progress}' not in events[synced:paints[-1]]:
+                return 'Back did not read back the synced checkpoint before Home'
 
 
 def stalled_receipt(binary):
@@ -130,8 +232,12 @@ def stalled_admission(binary, *, cold_binary=None):
 
 SKIP_RETRY_VERIFICATION = (
     'reader_image_action.rs',
+    '                    self.acknowledge_exit_verification_image(home, ui, logical, events);\n'
     '                    self.finish_verification_image(home, ui, logical, events, false);',
-    '                    if !retry_exit { self.finish_verification_image(home, ui, logical, events, false); }',
+    '                    if !retry_exit {\n'
+    '                        self.acknowledge_exit_verification_image(home, ui, logical, events);\n'
+    '                        self.finish_verification_image(home, ui, logical, events, false);\n'
+    '                    }',
 )
 NO_ADMISSION_CHECK = (
     'reader_book.rs',
@@ -160,6 +266,26 @@ DROP_TIMED_OUT_PAGE = (
     'if !pending {\n                    self.recovery = None;\n                }',
     'if true { self.recovery = None; }',
 )
+EAGER_SAVING = (
+    'reader_image_verification.rs',
+    '        self.verify_source_pass(home, logical, events, VerifyPass::ExitSlice, false, false);',
+    '',
+)
+UNBOUNDED_SLICE = (
+    'reader_image_verification.rs',
+    '            VerifyPass::ExitSlice => 100_000,',
+    '            VerifyPass::ExitSlice => 0,',
+)
+TRUST_CHANGED_SOURCE = (
+    'reader_verification.rs',
+    'else if actual == *expected {',
+    'else if true {',
+)
+SKIP_EXIT_CHECKPOINT = (
+    'reader_image_action.rs',
+    'match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit, super::exit::Keep::Capture) {',
+    'match (super::exit::ExitOutcome::Complete { picture: false }) {',
+)
 
 
 def main():
@@ -167,9 +293,24 @@ def main():
     for case in (stalled_receipt, retry_verifies, retry_commits_selection, stalled_admission):
         check(case, binary)
     check(stalled_strict_power, rust_preview.control([NO_SESSION], optimize=False))
+    for label in ('fast', 'slow', 'changed', 'corrupt', 'deadline', 'cancel', 'failed_save', 'power_cut'):
+        if problem := pending_back(binary, label):
+            raise SystemExit(f'FAIL pending Back ({label}): {problem}')
+        print(f'PASS pending Back ({label})')
 
     if not negative_controls(__file__):
         return
+    for label, edit, expected in (
+        ('fast', EAGER_SAVING, 'emitted 2 frames instead of 1'),
+        ('slow', UNBOUNDED_SLICE, 'emitted 1 frames instead of 2'),
+        ('changed', TRUST_CHANGED_SOURCE, 'reused the old selection or page'),
+        ('power_cut', SKIP_EXIT_CHECKPOINT, 'cold Read lost the page shown before Back'),
+    ):
+        problem = pending_back(rust_preview.control([edit], optimize=False), label, seed_binary=binary)
+        if not problem or expected not in problem:
+            raise SystemExit(f'FAIL pending Back control ({label}): expected {expected!r}, got {problem!r}')
+        print(f'PASS pending Back control ({label}): {problem}')
+
     def cold_restore_control(broken):
         return stalled_admission(binary, cold_binary=broken)
 

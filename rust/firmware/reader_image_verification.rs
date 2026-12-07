@@ -13,7 +13,28 @@ use newt_reader_ui::ReaderUiNotice;
 struct Cancel<'a>(&'a dyn Fn() -> bool);
 impl Authority for Cancel<'_> { fn cancelled(&self) -> bool { !(self.0)() } }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VerifyPass {
+    Idle,
+    ExitSlice,
+    Foreground,
+}
+
 impl Runtime {
+    pub(super) fn acknowledge_exit_verification_image(&mut self, home: &mut Home<'_>,
+        ui: &mut Application<'_>, logical: &mut Frame, events: &Events<'_, '_>,
+    ) {
+        let state = |this: &Self| this.session.as_ref().map(|s| s.verification.state());
+        if state(self) != Some(Verification::Pending) { return; }
+        // Back already owns the action deadline. Pause between reads so a slow
+        // source can show Saving and resume the same digest under that deadline.
+        self.verify_source_pass(home, logical, events, VerifyPass::ExitSlice, false, false);
+        if state(self) != Some(Verification::Verified) {
+            self.acknowledge_work_image(home, ui, logical, newt_reader_ui::SlowWork::Saving,
+                events.control, events.action);
+        }
+    }
+
     pub(super) fn finish_verification_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, queue_turns: bool,
     ) -> bool {
@@ -28,7 +49,7 @@ impl Runtime {
         let Events { queue, control, task, action: trace } = events;
         control.with_open(millis(), |control, _owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-            self.verify_source_pass(home, logical, &events, false, queue_turns,
+            self.verify_source_pass(home, logical, &events, VerifyPass::Foreground, queue_turns,
                 ui.app.screen == newt_core::app::Screen::Sleeping);
             let mut state = self.session.as_ref().map_or(Verification::Verified, |s| s.verification.state());
             if state == Verification::Changed {
@@ -72,7 +93,7 @@ impl Runtime {
             && ((ui.info.charging_known && ui.info.charging)
                 || (ui.info.battery_known && ui.info.battery_percent >= 20));
         if !due && !optional { return false; }
-        self.verify_source_pass(home, logical, events, true, false, false);
+        self.verify_source_pass(home, logical, events, VerifyPass::Idle, false, false);
         let pending = events.queue.pending() || {
             #[cfg(feature = "dev-usb")]
             { home.bus.log.available() > 0 }
@@ -101,12 +122,12 @@ impl Runtime {
         }
         // The foreground open owns cancellation. Power stays queued while
         // Back and the open deadline can still stop the digest.
-        self.verify_source_pass(home, logical, events, false, false, true);
+        self.verify_source_pass(home, logical, events, VerifyPass::Foreground, false, true);
         self.session.as_ref().is_some_and(|s| s.verification.state() == Verification::Verified)
     }
 
     fn verify_source_pass(&mut self, home: &mut Home<'_>, logical: &Frame,
-        events: &Events<'_, '_>, idle: bool, queue_turns: bool, ignore_queue: bool,
+        events: &Events<'_, '_>, pass: VerifyPass, queue_turns: bool, ignore_queue: bool,
     ) {
         let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut()) else { return; };
         if session.verification.state() != Verification::Pending { return; }
@@ -114,6 +135,12 @@ impl Runtime {
         let clock = home.bus.board.monotonic_clock();
         let duty = ReaderDuty::new(events.control, &self.cadence, &clock, None, events.action);
         let yielded = || duty.yield_now();
+        let idle = pass == VerifyPass::Idle;
+        let slice_us = match pass {
+            VerifyPass::Idle => 20_000,
+            VerifyPass::ExitSlice => 100_000,
+            VerifyPass::Foreground => 0,
+        };
         let result = home.with_reader_io(|scope| {
             let allowed = || {
                 if duty.cancelled() { return false; }
@@ -134,7 +161,7 @@ impl Runtime {
                 scope.bus.panel.with_parse(|scratch| {
                     let began = clock.micros();
                     while session.verification.state() == Verification::Pending && allowed()
-                        && (!idle || clock.micros().wrapping_sub(began) < 20000) {
+                        && (slice_us == 0 || clock.micros().wrapping_sub(began) < slice_us) {
                         let bytes = if idle { scratch.len().min(4096) } else { scratch.len() };
                         session.verification.step_with_update(raw, &digest, &mut scratch[..bytes],
                             &mut || allowed(), &mut |hash, bytes| hash.borrow_with_yield(&yielded).update(bytes));
