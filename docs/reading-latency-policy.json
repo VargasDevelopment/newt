@@ -4,7 +4,8 @@
   "approved_baseline_sha256": "52fd0b3df686be09d8a98823d6fb172ff072ff1a653bc4d755ca07951c3de213",
   "review": {
     "reviewer": "Codex independent baseline reviewer",
-    "reason": "Two disjoint official v0.11.0 USB runs matched the verified native image, readback, procedure and staged anchors. Each bound is the largest absolute replicate difference across p50, p95 and max, rounded up to 0.001 ms."
+    "reason": "Two disjoint official v0.11.0 USB runs matched the verified native image, readback, procedure and staged anchors. Each bound is the largest absolute replicate difference across p50, p95 and max, rounded up to 0.001 ms.",
+    "reviewed_at": null
   },
   "groups": [
     {

@@ -175,7 +175,7 @@ def validate_policy(policy):
     if policy['approved_baseline_sha256'] is not None:
         digest(policy['approved_baseline_sha256'])
     if policy['review'] is not None:
-        exact(policy['review'], ('reviewer', 'reason'))
+        exact(policy['review'], ('reviewer', 'reason', 'reviewed_at'))
         text(policy['review']['reviewer']); text(policy['review']['reason'])
     require(policy['goals_ms'] == [500, 750, 1000] and
             all(type(value) is int for value in policy['goals_ms']), 'Changed frozen latency goals')
@@ -348,8 +348,12 @@ def evaluate_latency(current, policy, contract_bytes, now, baseline_bytes=None):
         require(policy['approved_baseline_sha256'] is not None and
                 hashlib.sha256(baseline_bytes).hexdigest() == policy['approved_baseline_sha256'],
                 'Unapproved latency baseline bytes')
+        review = policy['review']
+        reviewed_at = review['reviewed_at'] if review is not None else None
+        require(type(reviewed_at) in (int, float) and 0 <= reviewed_at <= now,
+                'Missing, invalid or future latency baseline review time')
         baseline = decode_evidence(baseline_bytes)
-        baseline_runs, baseline_samples = validate_evidence(baseline, now)
+        baseline_runs, baseline_samples = validate_evidence(baseline, reviewed_at)
         require(len(current_runs) == len(baseline_runs), 'Latency run count mismatch')
         comparable(current_runs[0], baseline_runs[0])
         if len(current_runs) == 2:

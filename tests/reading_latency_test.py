@@ -52,7 +52,8 @@ def approved(candidate, baseline=None, noise=0):
     groups = latency.summarize(latency.derive_samples(candidate['journey']), [500, 750, 1000])
     policy = {'schema': 1, 'contract_sha256': latency.CONTRACT_SHA256,
               'approved_baseline_sha256': hashlib.sha256(raw).hexdigest(),
-              'review': {'reviewer': 'authored fixture', 'reason': 'Synthetic comparison control only'},
+              'review': {'reviewer': 'authored fixture', 'reason': 'Synthetic comparison control only',
+                         'reviewed_at': 1200},
               'goals_ms': [500, 750, 1000], 'comparison_statistics': ['p50', 'p95', 'max'],
               'groups': [{**{k: g[k] for k in ('action_class', 'refresh_class', 'endpoint_name')},
                           'min_samples': 20, 'noise_bound_ms': noise} for g in groups if g['required']]}
@@ -83,10 +84,11 @@ class ReadingLatencyTest(unittest.TestCase):
         return latency.evaluate_latency(current or self.current, policy or self.policy,
                                         CONTRACT, 1200, self.raw if raw is None else raw)
 
-    def collection_evaluate(self, current=None, baseline=None):
+    def collection_evaluate(self, current=None, baseline=None, *, reviewed_at=1200):
         current = collection(self.current, 2) if current is None else current
         baseline = collection(self.current) if baseline is None else baseline
         policy, _ = approved(self.current)
+        policy['review']['reviewed_at'] = reviewed_at
         raw = latency.encode_evidence(baseline)
         policy['approved_baseline_sha256'] = hashlib.sha256(raw).hexdigest()
         return latency.evaluate_latency(current, policy, CONTRACT, 1200, raw)
@@ -291,8 +293,8 @@ class ReadingLatencyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             latency.decode_bundle(b' ' * (1024 * 1024 + 1))
 
-    def test_baseline_device_conditions_plan_procedure_and_freshness_are_independent(self):
-        for name in ('conditions', 'plan', 'procedure_sha256', 'device', 'freshness'):
+    def test_pinned_baseline_must_still_match_device_conditions_plan_and_procedure(self):
+        for name in ('conditions', 'plan', 'procedure_sha256'):
             baseline = copy.deepcopy(self.current)
             if name == 'conditions':
                 baseline['conditions']['power'] = 'Different authored condition'
@@ -302,16 +304,25 @@ class ReadingLatencyTest(unittest.TestCase):
             elif name == 'procedure_sha256':
                 baseline[name] = 'f' * 64
                 baseline['journey'][name] = 'f' * 64
-            elif name == 'device':
-                baseline['install']['device'] = '000000000000002b'
-                baseline['journey']['identity'] = copy.deepcopy(baseline['install'])
-            else:
-                baseline['install']['installed_at'] = 0
-                baseline['journey']['identity'] = copy.deepcopy(baseline['install'])
-                baseline['journey']['finished_at'] = 1201
+            latency.validate_bundle(baseline, 1200)
             policy, raw = approved(self.current, baseline)
-            with self.subTest(name=name), self.assertRaises(ValueError):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'device/media/plan/procedure'):
                 self.evaluate(policy=policy, raw=raw)
+
+    def test_pinned_baseline_from_a_different_device_is_rejected(self):
+        install = {**fixtures.INSTALL, 'device': '000000000000002b'}
+        responses = fixtures.responses
+
+        def other_device(name):
+            status, diagnostics = responses(name)
+            return status, fixtures.changed_fields(diagnostics, {'device': install['device']})
+
+        with patch.object(fixtures, 'responses', side_effect=other_device):
+            baseline = bundle(install=install)
+        latency.validate_bundle(baseline, 1200)
+        policy, raw = approved(self.current, baseline)
+        with self.assertRaisesRegex(ValueError, 'device/media/plan/procedure'):
+            self.evaluate(policy=policy, raw=raw)
 
     def test_prior_image_requires_exact_approved_bundle_but_can_differ(self):
         baseline = copy.deepcopy(self.current)
@@ -327,15 +338,61 @@ class ReadingLatencyTest(unittest.TestCase):
         policy, raw = approved(self.current, baseline)
         self.assertEqual(self.evaluate(policy=policy, raw=raw)['state'], 'pass')
 
-    def test_baseline_age_is_checked_after_current_independent_success(self):
+    def test_archived_baseline_uses_recorded_review_time(self):
         current = copy.deepcopy(self.current)
-        current['install']['installed_at'] = 89900
+        now = self.current['journey']['finished_at'] + journey.MAX_AGE + 500
+        current['install']['installed_at'] = now - 100
         current['journey']['identity'] = copy.deepcopy(current['install'])
-        current['journey'].update(started_at=89901, finished_at=89902)
-        latency.validate_bundle(current, 90000)
+        current['journey'].update(started_at=now - 99, finished_at=now - 98)
         policy, raw = approved(current, self.current)
-        with self.assertRaisesRegex(ValueError, 'stale/future'):
-            latency.evaluate_latency(current, policy, CONTRACT, 90000, raw)
+        self.assertEqual(latency.evaluate_latency(current, policy, CONTRACT, now, raw)['state'], 'pass')
+
+        policy['review']['reviewed_at'] = self.current['install']['installed_at'] + journey.MAX_AGE
+        self.assertEqual(latency.evaluate_latency(current, policy, CONTRACT, now, raw)['state'], 'pass')
+        policy['review']['reviewed_at'] += 1
+        with self.assertRaisesRegex(ValueError, 'Installation evidence is stale'):
+            latency.evaluate_latency(current, policy, CONTRACT, now, raw)
+        # A late review must also fail once the capture itself is over 24 hours old.
+        policy['review']['reviewed_at'] = self.current['journey']['finished_at'] + journey.MAX_AGE + 1
+        with self.assertRaisesRegex(ValueError, 'Installation evidence is stale'):
+            latency.evaluate_latency(current, policy, CONTRACT, now, raw)
+
+    def test_baseline_review_must_follow_both_runs(self):
+        baseline = collection(self.current)
+        first, second = (run['journey']['finished_at'] for run in baseline['runs'])
+        with self.assertRaisesRegex(ValueError, 'Journey predates installation or is stale/unbounded'):
+            self.collection_evaluate(baseline=baseline, reviewed_at=first)
+        self.assertEqual(self.collection_evaluate(baseline=baseline, reviewed_at=second)['state'], 'pass')
+
+    def test_candidate_remains_stale_even_if_fresh_at_baseline_review(self):
+        now = self.current['install']['installed_at'] + journey.MAX_AGE + 1
+        with self.assertRaisesRegex(ValueError, 'Installation evidence is stale'):
+            latency.evaluate_latency(self.current, self.policy, CONTRACT, now, self.raw)
+
+    def test_latency_clock_negative_controls(self):
+        validate = latency.validate_evidence
+        # Substituting capture time masks both late baseline review and stale candidates.
+        def clock_at_capture(evidence, _):
+            return validate(evidence, evidence['journey']['finished_at'])
+
+        with patch.object(latency, 'validate_evidence', side_effect=clock_at_capture):
+            for test in ('test_archived_baseline_uses_recorded_review_time',
+                         'test_candidate_remains_stale_even_if_fresh_at_baseline_review'):
+                result = unittest.TestResult()
+                ReadingLatencyTest(test).run(result)
+                self.assertTrue(result.failures, f'Freshness clock mutation escaped {test}')
+                self.assertFalse(result.errors)
+
+    def test_missing_invalid_or_future_review_time_rejects_pinned_baseline(self):
+        for value in (None, '', '1200', True, -1, float('nan'), float('inf'), 1201, 10**400):
+            policy = copy.deepcopy(self.policy)
+            policy['review']['reviewed_at'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'baseline review time'):
+                self.evaluate(policy=policy)
+        policy = copy.deepcopy(self.policy)
+        del policy['review']['reviewed_at']
+        with self.assertRaisesRegex(ValueError, 'Missing or unexpected reading evidence fields'):
+            self.evaluate(policy=policy)
 
     def test_historical_aggregate_contract_is_not_a_comparison_baseline(self):
         policy = copy.deepcopy(self.policy)
@@ -547,7 +604,10 @@ class ReadingLatencyTest(unittest.TestCase):
             elif mutation == 'noise': policy['groups'][0]['noise_bound_ms'] = -1
             elif mutation == 'review': policy['review'] = None
             else: policy['review']['reason'] = ''
-            if mutation in ('incomplete', 'review'):
+            if mutation == 'review':
+                with self.assertRaisesRegex(ValueError, 'baseline review time'):
+                    self.evaluate(policy=policy)
+            elif mutation == 'incomplete':
                 self.assertEqual(self.evaluate(policy=policy)['state'], 'blocked')
             else:
                 with self.subTest(mutation=mutation), self.assertRaises(ValueError):
