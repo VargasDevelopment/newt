@@ -25,6 +25,7 @@ from gate_tier import negative_controls
 from installer_test import OUTPUT as VECTORS
 
 IDENTITY = 'core/src/slot_installer/identity.rs'
+DEVICE = 'salamander/device/lib.rs'
 INSTALLER = 'core/src/slot_installer.rs'
 CARD = 'core/src/update_card.rs'
 SEMVER = 'core/src/update_manifest/semver.rs'
@@ -43,11 +44,15 @@ CONTROLS = (
     ('a fixed-width nightly is not recognized for official return', SEMVER,
      FIXED_NIGHTLY, '', RETURN, 'official return'),
     ('the image magic is not checked', IDENTITY, "header[0] != 0xe9 || ", "", IMAGE, 'magic'),
-    ('the chip id is not checked', IDENTITY, " || chip != 5", "", IMAGE, 'chip'),
+    ('the chip id is not checked', IDENTITY, " || chip != I::IMAGE.chip_id", "", IMAGE, 'chip'),
+    ('the device chip id is wrong', DEVICE, "chip_id: 5,", "chip_id: 9,", IMAGE, 'valid'),
     ('a segment may end past the slot', IDENTITY, "at + u64::from(length) > u64::from(slot_bytes) || ", "",
      IMAGE, 'truncated'),
-    ('segment placement is not checked', IDENTITY, "length % 4 == 0 && (!mapped || u64::from(load % 65536) == data_at % 65536)",
+    ('segment placement is not checked', IDENTITY, "length % 4 == 0 && (!mapped || u64::from(load % I::IMAGE.page_bytes) == data_at % u64::from(I::IMAGE.page_bytes))",
      "length % 4 == 0", IMAGE, 'mapped address off its data'),
+    ('the device DROM mapped window misses the segment', DEVICE,
+     "AddressRange { start: 0x3c00_0000, end: 0x3c80_0000 },",
+     "AddressRange { start: 0x3c00_0000, end: 0x3c00_0001 },", IMAGE, 'mapped address off its data'),
     ('the checksum is not checked', IDENTITY, " || chunk[tail-1] != checksum", "", IMAGE, 'checksum'),
     ('the appended SHA-256 is not compared', IDENTITY, " && digest == stored", "", IMAGE, 'digest'),
     ('the digest may lie past the slot', IDENTITY, "digest_at + (if appended { 32 } else { 0 }) > u64::from(slot_bytes) || ",
