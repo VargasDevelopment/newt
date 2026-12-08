@@ -92,18 +92,19 @@ void salamanderDirectConditioning(bool uc8279) {
 
   const std::vector<uint8_t> fullPtl{0, 0, 3, 23, 0, 0, 2, 15, 1};
   auto checkGc = [&](bool pon) {
-    std::vector<uint8_t> expected{0x91, 0x90, 0x13, 0x11, 0x50, 0x20, 0x21, 0x22, 0x23, 0x24};
+    std::vector<uint8_t> expected{0x91, 0x90, 0x10, 0x11, 0x13, 0x11, 0x50, 0x20, 0x21, 0x22, 0x23, 0x24};
     if (pon) expected.push_back(0x04);
     expected.insert(expected.end(), {0x12, 0x92});
     require(bus.writes.size() > expected.size() && refreshes(bus) == 1,
             "white GC runs before gray upload");
     for (size_t i = 0; i < expected.size(); ++i)
-      require(bus.writes[i].command == expected[i], "white GC preserves OLD and precedes every LSB write");
+      require(bus.writes[i].command == expected[i], "balanced white GC precedes every LSB write");
     require(bus.writes[1].bytes == fullPtl && bus.writes[2].bytes == std::vector<uint8_t>(size, 0xff) &&
-            bus.writes[4].bytes == std::vector<uint8_t>{0xd7}, "white GC uses full PTL, white NEW and normal CDI");
+            bus.writes[4].bytes == std::vector<uint8_t>(size, 0xff) &&
+            bus.writes[6].bytes == std::vector<uint8_t>{0xd7}, "white GC uses full PTL, two white planes and normal CDI");
     for (unsigned i = 0; i < 5; ++i) {
       const auto* row = freeink::kUc8279X3_BwGc[i] + 1;
-      require(bus.writes[5 + i].bytes == std::vector<uint8_t>(row, row + 42), "conditioner loads stock GC");
+      require(bus.writes[7 + i].bytes == std::vector<uint8_t>(row, row + 42), "conditioner loads stock GC");
     }
     require(std::strcmp(Serial.lastWait, " 8279_DIRECT_WHITE_GC_DRF") == 0,
             "completed white GC emits the bench BUSY label");
