@@ -213,6 +213,22 @@ class CrashOutputImageMode(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Reviewed glyph data changed: kRuns"):
                     guard.pinned_glyphs("kRuns", address, ".flash.rodata", size, loaded)
 
+    def test_stage_backdrop_pin_holds_the_linked_asset(self):
+        # Home links this file's bytes; its pixel word at 0xc440 spells an
+        # esp_panic_handler address. A regenerated backdrop fails here, before
+        # any firmware build, until its bytes are reviewed and pinned again.
+        name = "newt_stage_home::APPROVED_BACKDROP_DATA"
+        backdrop = (ROOT / "rust/stage-home/assets/frosted-home/stage-backdrop.bin").read_bytes()
+        self.assertEqual(guard.CONSOLE_REGISTER_DATA[name], guard._GLYPHS)
+        flags = {"CONTENTS", "ALLOC", "DATA"}
+        guard.pinned_glyphs(name, 0x3c000000, ".flash.rodata", len(backdrop),
+                            [(".flash.rodata", 0x3c000000, backdrop, flags)])
+        tampered = bytearray(backdrop)
+        tampered[0xc440] ^= 1
+        with self.assertRaisesRegex(RuntimeError, f"Reviewed glyph data changed: {name}"):
+            guard.pinned_glyphs(name, 0x3c000000, ".flash.rodata", len(backdrop),
+                                [(".flash.rodata", 0x3c000000, bytes(tampered), flags)])
+
     def test_pinned_glyphs_must_be_in_read_only_flash(self):
         runs = bytes(range(16))
         loaded = [(".dram0.data", 0x3fc80000, runs, {"DATA", "CONTENTS", "ALLOC"})]

@@ -16,8 +16,10 @@ pub(crate) const BACKDROP_WIDTH: usize = 528;
 pub(crate) const BACKDROP_HEIGHT: usize = 792;
 pub(crate) const BACKDROP_PLANE_BYTES: usize = BACKDROP_WIDTH * BACKDROP_HEIGHT / 8;
 pub type StageBackdrop = [u8; 2 * BACKDROP_PLANE_BYTES];
-pub const APPROVED_BACKDROP: &StageBackdrop =
-    include_bytes!("../assets/frosted-home/stage-backdrop.bin");
+// A named static, so the crash-output guard can pin its bytes; as an anonymous
+// constant its pixels could spell a protected address unreviewed.
+pub static APPROVED_BACKDROP_DATA: StageBackdrop = *include_bytes!("../assets/frosted-home/stage-backdrop.bin");
+pub const APPROVED_BACKDROP: &StageBackdrop = &APPROVED_BACKDROP_DATA;
 pub use newt_ui_canvas::HomePlane;
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum HomeFocusStyle {
