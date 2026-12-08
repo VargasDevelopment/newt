@@ -157,6 +157,9 @@ PINNED_GLYPHS = {
     # The serif atlas's packed glyph metrics can spell a panic printer address.
     "newt_reader_atlas::curated::newt_reading_serif::data::BoldItalicGlyphs": (
         5480, "ad2a9b1dc0e9455c95674bf6a475a4ffb20eee7a8dc378b499a6fc7d7d28ceed"),
+    # Home's Stage backdrop pixels can spell an esp_panic_handler address.
+    "newt_stage_home::APPROVED_BACKDROP_DATA": (
+        104544, "e43371439a931441ca647407bed8e70ffd9cbbee4c40eb6e1439a6ba06bf7589"),
 }
 CONSOLE_REGISTER_DATA = {
     "s_panic_uart": "the panic printer's UART",
