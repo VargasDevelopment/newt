@@ -9,20 +9,28 @@ pub struct Join {
     pub password: [u8; 11],
     pub qr: [u8; QR_BYTES],
 }
+impl Join {
+    pub const EMPTY: Self = Self { ssid: [0; 10], password: [0; 11], qr: [0; QR_BYTES] };
+}
 
+/// The radio did not stop. Only a chip restart recovers it, through the
+/// board so the panel powers off first.
+pub struct Stuck;
+
+/// Ends only through `close`, whose failure the caller must answer with a restart.
 pub struct Network(NonNull<c_void>);
 pub struct Request<'a>(NonNull<c_void>, PhantomData<&'a mut Network>);
 
 // SAFETY: these declarations match the native server and host preview ABI,
 // including the C layout of Join and the opaque handles.
 unsafe extern "C" {
-    fn newt_add_net_open(join: *mut Join) -> *mut c_void;
+    fn newt_add_net_open(join: *mut Join, stuck: *mut bool) -> *mut c_void;
     #[cfg(feature = "dev-add-books-sta")]
     fn newt_add_net_open_sta(
         ssid: *const u8, ssid_len: usize, pass: *const u8, pass_len: usize,
-        join: *mut Join, ip_out: *mut u8, ip_cap: usize,
+        join: *mut Join, ip_out: *mut u8, ip_cap: usize, stuck: *mut bool,
     ) -> *mut c_void;
-    fn newt_add_net_close(network: *mut c_void);
+    fn newt_add_net_close(network: *mut c_void) -> bool;
     fn newt_add_net_next(network: *mut c_void) -> *mut c_void;
     fn newt_add_net_uri(req: *mut c_void) -> *const c_char;
     fn newt_add_net_post(req: *mut c_void) -> bool;
@@ -42,26 +50,27 @@ pub fn random() -> u32 {
 impl Network {
     /// # Safety
     /// Called on the dedicated Wi-Fi boot, after the deferred SDK constructors.
-    pub unsafe fn open() -> Option<(Self, Join)> {
-        let mut join = Join { ssid: [0; 10], password: [0; 11], qr: [0; QR_BYTES] };
-        // SAFETY: this boot owns the SDK, and join is a live, writable C-layout output.
-        let network = NonNull::new(unsafe { newt_add_net_open(&mut join) })?;
-        Some((Self(network), join))
+    /// `Ok(None)` means the radio did not start and has stopped again.
+    pub unsafe fn open(join: &mut Join) -> Result<Option<Self>, Stuck> {
+        let mut stuck = false;
+        // SAFETY: this boot owns the SDK; join and stuck are live, writable outputs.
+        let network = unsafe { newt_add_net_open(join, &mut stuck) };
+        opened(network, stuck)
     }
 
     /// # Safety
     /// Dev-only STA mode on the dedicated Wi-Fi boot; never compiled into release images.
     #[cfg(feature = "dev-add-books-sta")]
-    pub unsafe fn open_sta(ssid: &[u8], pass: &[u8], ip_out: &mut [u8; 24]) -> Option<(Self, Join)> {
-        let mut join = Join { ssid: [0; 10], password: [0; 11], qr: [0; QR_BYTES] };
+    pub unsafe fn open_sta(ssid: &[u8], pass: &[u8], join: &mut Join, ip_out: &mut [u8; 24]) -> Result<Option<Self>, Stuck> {
+        let mut stuck = false;
         // SAFETY: all slices and output buffers are live for the synchronous native call.
-        let network = NonNull::new(unsafe {
+        let network = unsafe {
             newt_add_net_open_sta(
                 ssid.as_ptr(), ssid.len(), pass.as_ptr(), pass.len(),
-                &mut join, ip_out.as_mut_ptr(), ip_out.len(),
+                join, ip_out.as_mut_ptr(), ip_out.len(), &mut stuck,
             )
-        })?;
-        Some((Self(network), join))
+        };
+        opened(network, stuck)
     }
 
     pub fn next(&mut self) -> Option<Request<'_>> {
@@ -69,13 +78,17 @@ impl Network {
         NonNull::new(unsafe { newt_add_net_next(self.0.as_ptr()) })
             .map(|request| Request(request, PhantomData))
     }
-}
-impl Drop for Network {
-    fn drop(&mut self) {
+
+    pub fn close(self) -> Result<(), Stuck> {
         // SAFETY: the handle is owned here, with no outstanding request borrow.
-        unsafe { newt_add_net_close(self.0.as_ptr()) };
+        if unsafe { newt_add_net_close(self.0.as_ptr()) } { Ok(()) } else { Err(Stuck) }
     }
 }
+fn opened(network: *mut c_void, stuck: bool) -> Result<Option<Network>, Stuck> {
+    if stuck { return Err(Stuck); }
+    Ok(NonNull::new(network).map(Network))
+}
+
 impl Drop for Request<'_> {
     fn drop(&mut self) {
         // SAFETY: the server still owns this request and cannot advance it while borrowed.

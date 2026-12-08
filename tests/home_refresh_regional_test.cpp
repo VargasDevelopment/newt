@@ -83,6 +83,47 @@ void activation(const freeink::EpdBus& bus, std::array<unsigned, 4> expected) {
   }
   require(count == 1, "one combined activation, with no monochrome intermediate");
 }
+// Restarts deep-sleep the panel from any power state: POF only while the
+// booster is on, then DSLP. A UC8279 whose BUSY failed sends nothing and
+// reports the failure, so the caller restarts without it.
+void deepSleepFromEveryPowerState(bool uc8279) {
+  FreeInkDisplay display(0, 0, 0, 0, 0, 0);
+  display.setDisplayX3();
+  display.begin();
+  auto& bus = *freeink::EpdBus::recording;
+  using Commands = std::vector<std::uint8_t>;
+  auto sleep = [&] {
+    bus.clear();
+    display.deepSleep();
+    Commands commands;
+    for (const auto& write : bus.writes) {
+      commands.push_back(write.command);
+      if (write.command == 0x07) require(write.bytes == Commands{0xa5}, "deep sleep sends its check code");
+    }
+    return commands;
+  };
+  auto paint = [&](bool off) {
+    std::memset(display.getFrameBuffer(), 0xa5, display.getBufferSize());
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, off);
+  };
+  paint(false);
+  require(sleep() == Commands{0x02, 0x07}, "an awake panel powers off before deep sleep");
+  require(sleep() == Commands{0x07}, "a deep-slept panel only repeats deep sleep");
+  display.begin();
+  paint(true);
+  require(sleep() == Commands{0x07}, "a powered-off panel skips a second power-off");
+  require(display.displayCommitted(), "deep sleep from every power state commits");
+  if (uc8279) {
+    display.begin();
+    paint(false);
+    bus.nextRefresh = freeink::EpdBus::StuckLow;
+    paint(false);
+    require(sleep().empty() && !display.displayCommitted(),
+            "a panel whose BUSY failed gets no command and reports the failure");
+    delay(100000);
+  }
+  display.releaseBuffers();
+}
 void salamanderStageFocusBridge();
 void salamanderWarmHome(bool uc8279);
 void salamanderDirectConditioning(bool uc8279);
@@ -640,6 +681,8 @@ int main() {
   require(!display.framebufferReady(), "host fixture releases its explicit framebuffer ownership");
   salamanderStageFocusBridge();
   salamanderWarmHome(uc8279);
+  // Last, so the ambiguous-BUSY control reaches its own check before this stuck-BUSY case.
+  deepSleepFromEveryPowerState(uc8279);
 }
 
 void salamanderWarmHome(bool uc8279) {

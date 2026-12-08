@@ -152,14 +152,18 @@ static uint8_t epub[32768];
 static size_t epub_bytes;
 static unsigned request_number;
 
-void *newt_add_net_open(struct Join *join) {
+/* "add-books.radio=stuck": the radio never stops, so every close fails. The
+ * firmware must restart at once; a later paint freezes so a test sees it. */
+static bool radio_stuck(void) { return preview_conf_is("add-books.radio", "stuck"); }
+
+void *newt_add_net_open(struct Join *join, bool *stuck) {
     if (preview_conf("add-books.battery")) {
         FILE *trace = fopen(preview_path("add-books-radio.txt"), "a");
         if (!trace) abort();
         fputs("open\n", trace);
         fclose(trace);
     }
-    if (scenario("failed")) { freeze_refresh = true; return NULL; }
+    if (scenario("failed")) { freeze_refresh = true; *stuck = radio_stuck(); return NULL; }
     strcpy(join->ssid, "Newt-7K2Q");
     strcpy(join->password, "fkrwptajzq");
     uint8_t scratch[sizeof join->qr];
@@ -179,8 +183,9 @@ void *newt_add_net_open(struct Join *join) {
     return &req;
 }
 
-void newt_add_net_close(void *network) {
+bool newt_add_net_close(void *network) {
     (void)network;
+    if (radio_stuck()) { freeze_refresh = true; return false; }
     if (live) preview_http_close();
     if (confirm_key_setting() >= 0) {
         FILE *file = fopen(preview_path("add-books-confirm-ms.txt"), "w");
@@ -188,6 +193,7 @@ void newt_add_net_close(void *network) {
         np_tail(NULL, 1);
     }
     freeze_refresh = scenario("results") || scenario("idle") || scenario("problems");
+    return true;
 }
 
 void *newt_add_net_next(void *network) {
