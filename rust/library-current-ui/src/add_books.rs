@@ -6,7 +6,7 @@ pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) 
         AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed => Some(b"Start".as_slice()),
         AddBooksPage::Paused | AddBooksPage::Charge => Some(b"Try again".as_slice()),
     };
-    let buttons = SystemButtons { back: Some(b"Back"), confirm, ..SystemButtons::default() };
+    let buttons = SystemButtons::back_confirm(b"Back", confirm);
     let mut page_ui = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
     let c = page_ui.canvas();
     match page {

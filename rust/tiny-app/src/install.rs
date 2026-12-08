@@ -5,8 +5,8 @@
 use crate::{BODY_PIXELS, CardAction, Definition, TITLE_PIXELS, cstr};
 use newt_core::{app::Action, app_store::Refusal};
 use newt_system_ui::{
-    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SystemBar, SystemButtons,
-    SystemPage, SYSTEM_BODY_TOP as BODY_TOP,
+    ActionSet, ButtonContract, SYSTEM_BODY_TOP as BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT,
+    SYSTEM_CONTENT_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage,
 };
 use newt_ui_canvas::{Frame, UiCanvas};
 
@@ -80,19 +80,31 @@ pub fn dispatch(page: &Page<'_>, action: Action) -> Choice {
     }
 }
 
+pub fn buttons(page: &Page<'_>) -> SystemButtons<'static> {
+    let (back, confirm): (&[u8], Option<&[u8]>) = match page {
+        Page::Offer(_) => (b"Later", Some(b"Install")),
+        Page::Installed => (b"Home", Some(b"Open")),
+        Page::Refused(_) | Page::Unconfirmed(_) => (b"Back", None),
+    };
+    SystemButtons::back_confirm(back, confirm)
+}
+
+pub fn contract(page: &Page<'_>) -> ButtonContract<'static> {
+    ButtonContract::from_buttons(buttons(page), ActionSet::SYSTEM_SLEEP)
+}
+
 /// `running` is the app Apps shows now, None while it is unavailable.
 pub fn render(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar, frame: Option<&mut Frame>) {
     let Some(frame) = frame else {
         return;
     };
-    let (title, back, confirm): (&[u8], &[u8], Option<&[u8]>) = match page {
-        Page::Offer(_) => (b"An app on your card", b"Later", Some(b"Install")),
-        Page::Installed => (b"Installed", b"Home", Some(b"Open")),
-        Page::Refused(_) => (b"Can't install this app", b"Back", None),
-        Page::Unconfirmed(_) => (b"Install not confirmed", b"Back", None),
+    let title: &[u8] = match page {
+        Page::Offer(_) => b"An app on your card",
+        Page::Installed => b"Installed",
+        Page::Refused(_) => b"Can't install this app",
+        Page::Unconfirmed(_) => b"Install not confirmed",
     };
-    let buttons = SystemButtons { back: Some(back), confirm, ..Default::default() };
-    let mut page_frame = SystemPage::new(Some(frame), bar, buttons, Some(title));
+    let mut page_frame = SystemPage::new(Some(frame), bar, buttons(page), Some(title));
     let c = page_frame.canvas();
     let current = running.map(|app| cstr(&app.title));
     match *page {
@@ -201,5 +213,44 @@ impl core::ops::Deref for Text {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use newt_system_ui::ContractViolation;
+
+    #[test]
+    fn install_button_contracts_match_dispatch_and_catch_drift() {
+        let def = Definition::default();
+        let pages = [
+            Page::Offer(&def),
+            Page::Installed,
+            Page::Refused(Problem::NoRoom),
+            Page::Unconfirmed(b"Sample"),
+        ];
+        for page in &pages {
+            let handles = |action: Action| dispatch(page, action) != Choice::Stay;
+            let c = contract(page);
+            assert_eq!(c.verify_dispatch(handles), Ok(()), "{page:?}");
+            assert_eq!(
+                c.verify_physical_dispatch(|input| handles(input.system_action())),
+                Ok(())
+            );
+        }
+        // Negative controls: missing confirm on Offer, extra confirm on Refused.
+        let mut missing_install = contract(&Page::Offer(&def));
+        missing_install.buttons.confirm = None;
+        assert_eq!(
+            missing_install.verify_dispatch(|a| dispatch(&Page::Offer(&def), a) != Choice::Stay),
+            Err(ContractViolation::UnlabeledHandled(Action::Activate))
+        );
+        let mut extra_confirm = contract(&Page::Refused(Problem::NoRoom));
+        extra_confirm.buttons.confirm = Some(b"Retry");
+        assert_eq!(
+            extra_confirm.verify_dispatch(|a| dispatch(&Page::Refused(Problem::NoRoom), a) != Choice::Stay),
+            Err(ContractViolation::LabeledUnhandled(Action::Activate))
+        );
     }
 }

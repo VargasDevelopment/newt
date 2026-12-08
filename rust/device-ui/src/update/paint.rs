@@ -47,7 +47,7 @@ fn offer_note<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, note: &mut
     joined(note, &[b"Build ", &offer.manifest.build, b". This X3 has ", view.running.to_bytes(), b".",
         if newer < 0 && newt_core::update_manifest::semver2_is_nightly(Some(view.running)) { b" Turn Test builds Off, then Check again." } else if newer < 0 { b" Use USB to install an older version." } else if newer == 0 { b" It is installed." } else { b"" }]);
 }
-fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+pub(super) fn list_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     let offer = focused_offer(view);
     let count = present_count(view);
     let install = offer.is_some_and(|index| update_choice(view, index) != UpdateChoice::None);
@@ -56,8 +56,15 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
     let returning = offer.is_some_and(|index| returning(view, &view.offers[index]));
     let confirm = if returning { Some(b"Return".as_slice()) } else if install { Some(b"Install".as_slice()) } else if check && can_check(view) { Some(b"Check".as_slice()) }
         else if check && wifi { Some(b"Open".as_slice()) } else { None };
-    let mut page = SystemPage::new(frame, bar, clamped_list_buttons(Some(b"Back"), confirm,
-        u32::from(view.focus), count + 1), Some(b"Update"));
+    clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.focus), count + 1)
+}
+fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+    let offer = focused_offer(view);
+    let count = present_count(view);
+    let check = check_focused(view);
+    let wifi = sets_up_wifi(view);
+    let returning = offer.is_some_and(|index| returning(view, &view.offers[index]));
+    let mut page = SystemPage::new(frame, bar, list_buttons(view), Some(b"Update"));
     let mut label = [0; 48]; let mut note = [0; 160]; let mut row = 0;
     for each in &view.offers {
         if !each.present { continue; }
@@ -92,11 +99,13 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
         paragraph(&note);
     }
 }
-fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+pub(super) fn networks_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     let confirm = if view.network_focus == 0 { (view.scan != WifiScan::Scanning).then_some(b"Scan".as_slice()) }
         else { Some(if forget_focused(view) { b"Forget".as_slice() } else if connect_focused(view) { b"Test" } else { b"Pick" }) };
-    let mut page = SystemPage::new(frame, bar, clamped_list_buttons(Some(b"Back"), confirm,
-        u32::from(view.network_focus), network_rows(view)), Some(b"Wi-Fi networks"));
+    clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.network_focus), network_rows(view))
+}
+fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+    let mut page = SystemPage::new(frame, bar, networks_buttons(view), Some(b"Wi-Fi networks"));
     let c = page.canvas();
     let mut name = [0; 64]; let mut label = [0; 80]; let mut row = 0;
     draw_system_row(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, row, SYSTEM_CONTENT_WIDTH, Some(b"Scan again"), view.network_focus == 0);
@@ -123,17 +132,23 @@ fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Op
     if let Some(note) = note { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + (row + 1) as i32 * SYSTEM_ROW_PITCH + 26,
         Some(note), 21, SYSTEM_CONTENT_WIDTH, 699); }
 }
-fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
     let key = keyboard::key(view.symbols, view.shifted, row, column);
-    let complete = view.password.size() >= PASSWORD_MINIMUM;
+    let typed = view.password.size();
+    let complete = typed >= PASSWORD_MINIMUM;
     let confirm = key.and_then(|key| match key.kind {
-        keyboard::Kind::Text | keyboard::Kind::Space => Some(b"Type".as_slice()),
-        keyboard::Kind::Delete => Some(b"Delete"), keyboard::Kind::Submit => complete.then_some(b"Save".as_slice()),
+        keyboard::Kind::Text | keyboard::Kind::Space => (typed < PASSWORD_BYTES).then_some(b"Type".as_slice()),
+        keyboard::Kind::Delete => (typed > 0).then_some(b"Delete".as_slice()),
+        keyboard::Kind::Submit => complete.then_some(b"Save".as_slice()),
         keyboard::Kind::Shift | keyboard::Kind::Mode => Some(b"Switch"),
     });
-    let mut page = SystemPage::new(frame, bar, SystemButtons { back: Some(b"Back"), confirm,
-        previous: Some(b"Left"), next: Some(b"Right") }, Some(b"Wi-Fi password"));
+    SystemButtons::explicit(Some(b"Back"), confirm, Some(b"Left"), Some(b"Right"))
+}
+fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+    let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
+    let complete = view.password.size() >= PASSWORD_MINIMUM;
+    let mut page = SystemPage::new(frame, bar, password_buttons(view), Some(b"Wi-Fi password"));
     let c = page.canvas(); let mut text = [0; PASSWORD_BYTES + 1];
     folded_name(Some(&view.joining.name), b"Unnamed network", &mut text);
     c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, Some(&text), 24, true, SYSTEM_CONTENT_WIDTH, true);
@@ -166,10 +181,13 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
         }
     }
 }
+pub(super) fn confirm_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
+    let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
+    SystemButtons::back_confirm(b"Back", Some(if returning { b"Return" } else { b"Install" }))
+}
 fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
     let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
-    let mut page = SystemPage::new(frame, bar, SystemButtons { back: Some(b"Back"), confirm: Some(if returning { b"Return" } else { b"Install" }),
-        ..SystemButtons::default() }, Some(b"Update"));
+    let mut page = SystemPage::new(frame, bar, confirm_buttons(view), Some(b"Update"));
     let Some(index) = focused_offer(view) else { return; };
     let offer = &view.offers[index]; let c = page.canvas(); let mut top = 160;
     let mut paragraph = |text: &[u8], size: u32| {
@@ -205,6 +223,31 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
     joined(&mut text, &[b"Newt stays installed. The X3 then restarts into the new firmware. To come back to Newt, install ",
         if offer.name == FirmwareName::Unknown { b"it from a computer." } else { b"newt.bin from that firmware or a computer." }]);
     paragraph(&text, 21);
+}
+pub fn update_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
+    match view.page {
+        UpdatePage::List => list_buttons(view),
+        UpdatePage::Confirm => confirm_buttons(view),
+        UpdatePage::Installing => SystemButtons::none(),
+        UpdatePage::Result => status::status_buttons(view.issue == InstallIssue::None),
+        UpdatePage::Networks => networks_buttons(view),
+        UpdatePage::Password => password_buttons(view),
+        UpdatePage::Network => status::status_buttons(view.committing),
+        UpdatePage::Join => status::status_buttons(view.join == WifiJoin::Joining),
+        UpdatePage::Online => status::online_buttons(view.online),
+    }
+}
+pub fn update_contract<P: Password, S>(view: &UpdateView<'_, P, S>) -> ButtonContract<'static> {
+    let busy = match view.page {
+        UpdatePage::Installing => true,
+        UpdatePage::Online => view.online.running(),
+        UpdatePage::Network => view.committing,
+        UpdatePage::Join => view.join == WifiJoin::Joining,
+        UpdatePage::Result => view.issue == InstallIssue::None,
+        _ => false,
+    };
+    let unlabeled = if busy { ActionSet::EMPTY } else { ActionSet::SYSTEM_SLEEP };
+    ButtonContract::from_buttons(update_buttons(view), unlabeled)
 }
 pub fn render_update<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
     match view.page {

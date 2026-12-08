@@ -15,10 +15,7 @@ pub fn render_book_opening_ui(bar: &SystemBar, frame: Option<&mut Frame>) {
     let mut page = SystemPage::new(
         frame,
         bar,
-        SystemButtons {
-            back: Some(b"Cancel"),
-            ..SystemButtons::default()
-        },
+        SystemButtons::back_only(b"Cancel"),
         None,
     );
     let c = page.canvas();

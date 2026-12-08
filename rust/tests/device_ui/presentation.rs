@@ -515,3 +515,388 @@ fn landscape_slips_stand_level_on_one_line() {
         }
     }
 }
+
+#[test]
+fn device_page_button_contracts_match_dispatch_and_catch_drift() {
+    use newt_core::time_zone::TIME_ZONE_LABELS;
+    use newt_system_ui::{ContractViolation, ListOverlay, ListOverlayResult, dispatch_list_overlay};
+
+    let handles = |state: &AppState, info: &DeviceInfo<'_>, action: Action| -> bool {
+        let page = device_page(state);
+        if page == DevicePage::FirmwareSwitch && info.firmware_switch == FirmwareSwitch::Switching {
+            return false;
+        }
+        if action == Action::Sleep {
+            return true;
+        }
+        if page == DevicePage::Settings && state.zone_list_open {
+            let labels = TIME_ZONE_LABELS.map(|v| Some(v.as_bytes()));
+            let list = ListOverlay::new(Some(b"Time zone"), &labels).unwrap();
+            let mut focus = state.list_focus;
+            return !matches!(
+                dispatch_list_overlay(&list, &mut focus, action),
+                ListOverlayResult::Unhandled | ListOverlayResult::Clamped
+            );
+        }
+        // Firmware-owned row/page Activate handlers (device_lifecycle.rs / firmware_switch.rs).
+        let firmware_activate = action == Action::Activate
+            && match page {
+                DevicePage::Settings => match state.settings_row {
+                    SettingsRow::TimeZone
+                    | SettingsRow::TimeFormat
+                    | SettingsRow::Update
+                    | SettingsRow::Wifi
+                    | SettingsRow::QuickStart => true,
+                    SettingsRow::FirmwareSwitch => info.firmware_switch != FirmwareSwitch::Missing,
+                    _ => false,
+                },
+                DevicePage::SleepScreen => state.list_focus < 3,
+                DevicePage::HolidayOutfits | DevicePage::Developer => true,
+                DevicePage::FirmwareSwitch => info.firmware_switch != FirmwareSwitch::Missing,
+                _ => false,
+            };
+        if firmware_activate {
+            return true;
+        }
+        // Hidden Easter eggs: About's Version opens FirstNewt on the 5th Activate;
+        // FirstNewt unlocks Developer on Previous/Next sequence.
+        if page == DevicePage::About && state.about == AboutView::Version && action == Action::Activate {
+            return true;
+        }
+        if page == DevicePage::FirstNewt && matches!(action, Action::Previous | Action::Next) {
+            return true;
+        }
+        let mut next = *state;
+        dispatch(&mut next, action)
+    };
+
+    let info_with = |slot| {
+        let mut info = DeviceInfo::default();
+        info.firmware_switch = slot;
+        info
+    };
+    let base_info = info_with(FirmwareSwitch::Available);
+    let rows = [
+        SettingsRow::TimeZone,
+        SettingsRow::TimeFormat,
+        SettingsRow::SleepScreen,
+        SettingsRow::Diagnostics,
+        SettingsRow::ReadingStats,
+        SettingsRow::FirmwareSwitch,
+        SettingsRow::Update,
+        SettingsRow::Wifi,
+        SettingsRow::About,
+        SettingsRow::QuickStart,
+    ];
+    for row in rows {
+        for slot in [FirmwareSwitch::Available, FirmwareSwitch::Missing] {
+            let state = AppState { screen: Screen::Device, settings_row: row, ..AppState::default() };
+            let info = info_with(slot);
+            let c = device_page_contract(&state, &info);
+            assert_eq!(c.verify_dispatch(|a| handles(&state, &info, a)), Ok(()), "{row:?} slot={}", slot as u8);
+            assert_eq!(c.verify_physical_dispatch(|i| handles(&state, &info, i.system_action())), Ok(()));
+        }
+    }
+    for focus in [0u8, 7, 14] {
+        let state = AppState { screen: Screen::Device, zone_list_open: true, list_focus: focus, ..AppState::default() };
+        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
+    }
+    for focus in 0..4u8 {
+        let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::SleepScreen, list_focus: focus, ..AppState::default() };
+        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
+    }
+    for focus in 0..3u8 {
+        let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::SleepScreen, holiday_outfits: true, list_focus: focus, ..AppState::default() };
+        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
+    }
+    for view in 0..3u8 {
+        let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::ReadingStats, list_focus: view, ..AppState::default() };
+        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
+    }
+    for about in [AboutView::Version, AboutView::WhatsNewRow, AboutView::WhatsNew, AboutView::Updated] {
+        let state = AppState { screen: Screen::Device, about, ..AppState::default() };
+        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()), "{about:?}");
+    }
+    for (developer, name) in [(false, "FirstNewt"), (true, "Developer")] {
+        let state = AppState { screen: Screen::Device, first_newt: true, developer, ..AppState::default() };
+        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()), "{name}");
+    }
+    let diag = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::Diagnostics, ..AppState::default() };
+    assert_eq!(device_page_contract(&diag, &base_info).verify_dispatch(|a| handles(&diag, &base_info, a)), Ok(()));
+
+    for slot in [
+        FirmwareSwitch::Available,
+        FirmwareSwitch::Missing,
+        FirmwareSwitch::Switching,
+        FirmwareSwitch::Failed,
+        FirmwareSwitch::SaveUnconfirmed,
+        FirmwareSwitch::SwitchUnconfirmed,
+    ] {
+        let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::FirmwareSwitch, ..AppState::default() };
+        let info = info_with(slot);
+        let c = device_page_contract(&state, &info);
+        if slot == FirmwareSwitch::Switching {
+            assert_eq!(c.buttons, SystemButtons::none());
+        }
+        assert_eq!(c.verify_dispatch(|a| handles(&state, &info, a)), Ok(()), "slot={}", slot as u8);
+    }
+
+    // Negative controls:
+    // 1. Showing Back/Restart on FirmwareSwitch::Switching (non-interactive).
+    let sw_state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::FirmwareSwitch, ..AppState::default() };
+    let sw_info = info_with(FirmwareSwitch::Switching);
+    let mut bad_switching = device_page_contract(&sw_state, &sw_info);
+    bad_switching.buttons = SystemButtons::back_confirm(b"Back", Some(b"Restart"));
+    assert_eq!(
+        bad_switching.verify_dispatch(|a| handles(&sw_state, &sw_info, a)),
+        Err(ContractViolation::LabeledUnhandled(Action::Back))
+    );
+    // 2. Omitting Edit on Settings row 0.
+    let settings0 = AppState { screen: Screen::Device, settings_row: SettingsRow::TimeZone, ..AppState::default() };
+    let mut missing_edit = device_page_contract(&settings0, &base_info);
+    missing_edit.buttons.confirm = None;
+    assert_eq!(
+        missing_edit.verify_dispatch(|a| handles(&settings0, &base_info, a)),
+        Err(ContractViolation::UnlabeledHandled(Action::Activate))
+    );
+    // 3. Failing to declare FirstNewt's hidden unlock actions as intentionally unlabeled.
+    let first = AppState { screen: Screen::Device, first_newt: true, ..AppState::default() };
+    let mut undeclared_unlock = device_page_contract(&first, &base_info);
+    undeclared_unlock.unlabeled = newt_system_ui::ActionSet::SYSTEM_SLEEP;
+    assert_eq!(
+        undeclared_unlock.verify_dispatch(|a| handles(&first, &base_info, a)),
+        Err(ContractViolation::UnlabeledHandled(Action::Previous))
+    );
+}
+
+#[test]
+fn update_page_button_contracts_match_dispatch_and_catch_drift() {
+    use newt_core::{
+        update_card::{SlotImage, UpdateOffer, slot_installer::InstallIssue},
+        update_manifest::UpdateKind,
+        update_online::OnlineCheck,
+        wifi_network_store::{PASSWORD_BYTES, workflow::{NativeWipe, Secret, WifiChoice}},
+    };
+    use newt_device_ui::update::{
+        PASSWORD_MINIMUM, Password, UpdateIntent, UpdatePage, UpdateView, WifiJoin, WifiScan,
+        add_wifi_network, dispatch_update, update_contract,
+    };
+    use newt_system_ui::{ContractViolation, PhysicalInput};
+
+    struct NoopWipe;
+    impl NativeWipe for NoopWipe {
+        fn wipe(&self, bytes: &mut [u8]) {
+            bytes.fill(0);
+        }
+    }
+    #[derive(Clone)]
+    struct TestSecret<const N: usize> {
+        bytes: [u8; N],
+        len: usize,
+    }
+    impl<const N: usize> TestSecret<N> {
+        fn empty() -> Self {
+            Self { bytes: [0; N], len: 0 }
+        }
+        fn with_len(len: usize) -> Self {
+            let mut s = Self::empty();
+            s.len = len.min(N);
+            s.bytes[..s.len].fill(b'a');
+            s
+        }
+    }
+    impl<const N: usize> Secret<N> for TestSecret<N> {
+        fn size(&self) -> usize { self.len }
+        fn bytes(&self) -> &[u8; N] { &self.bytes }
+        fn clear(&mut self, wipe: &dyn NativeWipe) {
+            wipe.wipe(&mut self.bytes);
+            self.len = 0;
+        }
+        fn fill(&mut self, len: usize, _: &dyn NativeWipe, f: &mut dyn FnMut(&mut [u8]) -> bool) -> bool {
+            if len > N { return false; }
+            if f(&mut self.bytes[..len]) { self.len = len; true } else { false }
+        }
+    }
+    impl Password for TestSecret<PASSWORD_BYTES> {
+        fn append(&mut self, text: &[u8]) -> bool {
+            if self.len + text.len() > PASSWORD_BYTES { return false; }
+            self.bytes[self.len..self.len + text.len()].copy_from_slice(text);
+            self.len += text.len();
+            true
+        }
+        fn erase(&mut self) -> bool {
+            if self.len == 0 { return false; }
+            self.len -= 1;
+            self.bytes[self.len] = 0;
+            true
+        }
+    }
+
+    let make_view = || -> UpdateView<'static, TestSecret<PASSWORD_BYTES>, TestSecret<32>> {
+        let mut view = UpdateView::new(c"0.13.1", TestSecret::empty(), TestSecret::empty());
+        view.card_ready = true;
+        view
+    };
+    let clone_view = |v: &UpdateView<'static, TestSecret<PASSWORD_BYTES>, TestSecret<32>>| {
+        let mut copy = UpdateView::new(v.running, v.password.clone(), v.entropy.seed.clone());
+        copy.page = v.page;
+        copy.offers = v.offers;
+        copy.more_files = v.more_files;
+        copy.focus = v.focus;
+        copy.target = v.target;
+        copy.official_return = v.official_return;
+        copy.target_name = v.target_name;
+        copy.card_ready = v.card_ready;
+        copy.rolled_back = v.rolled_back;
+        copy.checking = v.checking;
+        copy.percent = v.percent;
+        copy.issue = v.issue;
+        copy.scan = v.scan;
+        copy.network_count = v.network_count;
+        copy.networks = v.networks;
+        copy.network_focus = v.network_focus;
+        copy.saved = v.saved;
+        copy.joining = v.joining;
+        copy.key_row = v.key_row;
+        copy.key_column = v.key_column;
+        copy.shifted = v.shifted;
+        copy.symbols = v.symbols;
+        copy.forgetting = v.forgetting;
+        copy.committing = v.committing;
+        copy.commit = v.commit;
+        copy.join = v.join;
+        copy.online = v.online;
+        copy.quick_start = v.quick_start;
+        copy
+    };
+    let check_view = |v: &UpdateView<'static, TestSecret<PASSWORD_BYTES>, TestSecret<32>>, label: &str| {
+        let wipe = NoopWipe;
+        let c = update_contract(v);
+        let handles_physical = |input: PhysicalInput| {
+            let mut copy = clone_view(v);
+            dispatch_update(&mut copy, input.system_action(), input.is_vertical(), &wipe) != UpdateIntent::None
+        };
+        assert_eq!(c.verify_physical_dispatch(handles_physical), Ok(()), "{label}");
+    };
+
+    // List page: newer offer, older offer, check row with/without Wi-Fi, no card.
+    let mut offer = UpdateOffer { present: true, readable: true, ..UpdateOffer::default() };
+    offer.manifest.kind = UpdateKind::Newt;
+    offer.manifest.version[..6].copy_from_slice(b"0.14.0");
+    let mut list_newer = make_view();
+    list_newer.offers[0] = offer;
+    for focus in [0u8, 1] {
+        list_newer.focus = focus;
+        check_view(&list_newer, "list newer no-wifi");
+        list_newer.saved = WifiChoice { saved: true, ..WifiChoice::default() };
+        check_view(&list_newer, "list newer saved-wifi");
+        list_newer.saved = WifiChoice::default();
+    }
+    let mut list_older = make_view();
+    list_older.offers[0] = offer;
+    list_older.offers[0].manifest.version[..6].copy_from_slice(b"0.12.0");
+    check_view(&list_older, "list older");
+
+    let mut list_no_card = make_view();
+    list_no_card.card_ready = false;
+    check_view(&list_no_card, "list no-card");
+
+    // Confirm, Installing, Result (error), Online, Network, Join.
+    let mut confirm = make_view();
+    confirm.offers[0] = offer;
+    confirm.target = SlotImage::Other;
+    confirm.page = UpdatePage::Confirm;
+    check_view(&confirm, "confirm");
+
+    let mut installing = make_view();
+    installing.page = UpdatePage::Installing;
+    check_view(&installing, "installing");
+
+    let mut result_err = make_view();
+    result_err.page = UpdatePage::Result;
+    result_err.issue = InstallIssue::Write;
+    check_view(&result_err, "result error");
+
+    for online in [OnlineCheck::Joining, OnlineCheck::Downloading, OnlineCheck::Latest, OnlineCheck::Unreachable] {
+        let mut v = make_view();
+        v.page = UpdatePage::Online;
+        v.online = online;
+        check_view(&v, "online");
+    }
+    for committing in [true, false] {
+        let mut v = make_view();
+        v.page = UpdatePage::Network;
+        v.committing = committing;
+        check_view(&v, "network commit");
+    }
+    for join in [WifiJoin::Joining, WifiJoin::Connected, WifiJoin::WrongPassword] {
+        let mut v = make_view();
+        v.page = UpdatePage::Join;
+        v.join = join;
+        check_view(&v, "wifi join");
+    }
+
+    // Networks list (done): scan row, network row, saved Test/Forget rows.
+    let mut networks = make_view();
+    networks.page = UpdatePage::Networks;
+    networks.scan = WifiScan::Done;
+    add_wifi_network(&mut networks, Some(b"HomeNet"), -55, false);
+    networks.saved = WifiChoice { saved: true, ..WifiChoice::default() };
+    for focus in 0..4u8 {
+        networks.network_focus = focus;
+        check_view(&networks, "networks");
+    }
+
+    // Password keyboard: empty, short, minimum-ready, and full across text, Shift, Delete, Mode, Space, Submit.
+    // Row 0 col 0 = '1' (Text), Row 3 col 0 = Shift, Row 3 col 8 = Del, Row 4 col 0 = Mode, Row 4 col 1 = Space, Row 4 col 2 = Save.
+    for len in [0usize, PASSWORD_MINIMUM - 1, PASSWORD_MINIMUM, PASSWORD_BYTES] {
+        for (row, col) in [(0u8, 0u8), (3, 0), (3, 8), (4, 0), (4, 1), (4, 2)] {
+            let mut pw = make_view();
+            pw.page = UpdatePage::Password;
+            pw.password = TestSecret::with_len(len);
+            pw.key_row = row;
+            pw.key_column = col;
+            check_view(&pw, "password keyboard");
+        }
+    }
+
+    // Negative controls:
+    // 1. Showing Delete on an empty password fails because erase() is a no-op.
+    let mut empty_del = make_view();
+    empty_del.page = UpdatePage::Password;
+    empty_del.key_row = 3;
+    empty_del.key_column = 8;
+    let mut bad_del = update_contract(&empty_del);
+    bad_del.buttons.confirm = Some(b"Delete");
+    let wipe = NoopWipe;
+    assert_eq!(
+        bad_del.verify_dispatch(|a| {
+            let mut copy = clone_view(&empty_del);
+            dispatch_update(&mut copy, a, false, &wipe) != UpdateIntent::None
+        }),
+        Err(ContractViolation::LabeledUnhandled(Action::Activate))
+    );
+    // 2. Showing Type when password is already at PASSWORD_BYTES fails because append() is a no-op.
+    let mut full_text = make_view();
+    full_text.page = UpdatePage::Password;
+    full_text.password = TestSecret::with_len(PASSWORD_BYTES);
+    let mut bad_type = update_contract(&full_text);
+    bad_type.buttons.confirm = Some(b"Type");
+    assert_eq!(
+        bad_type.verify_dispatch(|a| {
+            let mut copy = clone_view(&full_text);
+            dispatch_update(&mut copy, a, false, &wipe) != UpdateIntent::None
+        }),
+        Err(ContractViolation::LabeledUnhandled(Action::Activate))
+    );
+    // 3. Dropping Back on Confirm fails because Back is handled.
+    let mut missing_back = update_contract(&confirm);
+    missing_back.buttons.back = None;
+    assert_eq!(
+        missing_back.verify_dispatch(|a| {
+            let mut copy = clone_view(&confirm);
+            dispatch_update(&mut copy, a, false, &wipe) != UpdateIntent::None
+        }),
+        Err(ContractViolation::UnlabeledHandled(Action::Back))
+    );
+}

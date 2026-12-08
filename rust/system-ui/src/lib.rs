@@ -1,9 +1,11 @@
 //! Shared non-reader shell, system bar, buttons and sleep frost. MIT; Inter OFL-1.1.
 #![no_std]
 #![forbid(unsafe_code)]
+mod contract;
 mod data;
 mod shell;
 mod sleep_frost;
+pub use contract::*;
 pub use sleep_frost::{SLEEP_FROST_SCRATCH_BYTES, SleepFrostError, frost_sleep_backdrop_in_place};
 use core::ffi::CStr;
 pub use newt_core::{
@@ -50,14 +52,66 @@ impl SystemBar {
         }
     }
 }
-#[derive(Clone, Copy, Default)]
+/// Bottom-bar button labels for a system page. Intentionally does not
+/// implement `Default`, so call sites cannot silently omit slots with
+/// `..SystemButtons::default()`.
+///
+/// ```compile_fail
+/// use newt_system_ui::SystemButtons;
+/// let _ = SystemButtons { back: Some(b"Back"), ..SystemButtons::default() };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemButtons<'a> {
     pub back: Option<&'a [u8]>,
     pub confirm: Option<&'a [u8]>,
     pub previous: Option<&'a [u8]>,
     pub next: Option<&'a [u8]>,
 }
-pub fn clamped_list_buttons<'a>(
+impl<'a> SystemButtons<'a> {
+    /// Non-interactive or busy progress screen with no bottom-bar buttons.
+    pub const fn none() -> Self {
+        Self { back: None, confirm: None, previous: None, next: None }
+    }
+    /// Back, Cancel, or Done-only screen.
+    pub const fn back_only(label: &'a [u8]) -> Self {
+        Self { back: Some(label), confirm: None, previous: None, next: None }
+    }
+    /// Confirm-only screen with no Back action.
+    pub const fn confirm_only(label: &'a [u8]) -> Self {
+        Self { back: None, confirm: Some(label), previous: None, next: None }
+    }
+    /// Back plus optional Confirm action (no Previous/Next navigation).
+    pub const fn back_confirm(back: &'a [u8], confirm: Option<&'a [u8]>) -> Self {
+        Self { back: Some(back), confirm, previous: None, next: None }
+    }
+    /// Explicit four-slot constructor naming every slot.
+    pub const fn explicit(
+        back: Option<&'a [u8]>,
+        confirm: Option<&'a [u8]>,
+        previous: Option<&'a [u8]>,
+        next: Option<&'a [u8]>,
+    ) -> Self {
+        Self { back, confirm, previous, next }
+    }
+    /// Active label for one bottom-bar slot (`None` if absent or empty/NUL).
+    pub const fn label_for(self, slot: ButtonSlot) -> Option<&'a [u8]> {
+        let raw = match slot {
+            ButtonSlot::Back => self.back,
+            ButtonSlot::Confirm => self.confirm,
+            ButtonSlot::Previous => self.previous,
+            ButtonSlot::Next => self.next,
+        };
+        match raw {
+            Some(bytes) if !bytes.is_empty() && bytes[0] != 0 => Some(bytes),
+            _ => None,
+        }
+    }
+    /// Whether the given bottom-bar slot renders a button pill.
+    pub const fn shows(self, slot: ButtonSlot) -> bool {
+        self.label_for(slot).is_some()
+    }
+}
+pub const fn clamped_list_buttons<'a>(
     back: Option<&'a [u8]>,
     confirm: Option<&'a [u8]>,
     position: u32,
@@ -66,8 +120,8 @@ pub fn clamped_list_buttons<'a>(
     SystemButtons {
         back,
         confirm,
-        previous: (position > 0).then_some(b"Up"),
-        next: (position.wrapping_add(1) < count).then_some(b"Down"),
+        previous: if position > 0 { Some(b"Up") } else { None },
+        next: if position.wrapping_add(1) < count { Some(b"Down") } else { None },
     }
 }
 pub const SYSTEM_ROW_PITCH: i32 = 43;
@@ -221,6 +275,9 @@ pub fn list_overlay_buttons(list: &ListOverlay<'_>, focus: u8) -> SystemButtons<
         focus.into(),
         list.count().into(),
     )
+}
+pub fn list_overlay_contract(list: &ListOverlay<'_>, focus: u8) -> ButtonContract<'static> {
+    ButtonContract::from_buttons(list_overlay_buttons(list, focus), ActionSet::SYSTEM_SLEEP)
 }
 pub fn list_overlay_card(list: &ListOverlay<'_>) -> Card {
     let height = 76 + i32::from(list.count().min(9)) * SYSTEM_ROW_PITCH + 28;

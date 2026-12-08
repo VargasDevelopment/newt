@@ -2,7 +2,7 @@ use crate::*;
 use crate::{Buffer, assets::*, cstr, para, valid_geometry, width};
 use core::fmt::Write;
 use newt_core::settings_contract::{HOLIDAY_OUTFITS, SLEEP_SCREEN, on_off};
-use newt_system_ui::{SYSTEM_BODY_TOP, clamped_list_buttons};
+use newt_system_ui::SYSTEM_BODY_TOP;
 use newt_ui_canvas::{book_title, fold_text};
 pub fn sleep_inverted(e: &SleepExtras) -> bool {
     e.habit == ReadingHabit::Night
@@ -484,11 +484,10 @@ pub fn render_sleep_screen_settings(
     notice: SettingsNotice,
 ) {
     let pos = focus.min(3);
-    let confirm = if pos == 3 { b"Open".as_slice() } else { b"Switch" };
     let mut page = SystemPage::new(
         frame,
         bar,
-        clamped_list_buttons(Some(b"Back"), Some(confirm), pos, 4),
+        crate::buttons::sleep_screen_buttons(pos),
         Some(SLEEP_SCREEN.name.as_bytes()),
     );
     // In SLEEP_SCREEN's order: progress, week, habit.

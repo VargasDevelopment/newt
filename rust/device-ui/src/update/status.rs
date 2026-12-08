@@ -99,9 +99,14 @@ pub fn card_step_line(failure: &CardFailure, line: &mut [u8; 64]) -> bool {
     let _ = write!(Buffer::new(line), "Card step: {} (error {}) at {}; tries {}", name, failure.error, failure.at, failure.tries);
     true
 }
+pub(super) const fn status_buttons(busy: bool) -> SystemButtons<'static> {
+    if busy { SystemButtons::none() } else { SystemButtons::back_only(b"Back") }
+}
+pub(super) fn online_buttons(online: OnlineCheck) -> SystemButtons<'static> {
+    status_buttons(online.running())
+}
 pub fn render_online(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mut Frame>) {
-    let mut page = SystemPage::new(frame, bar, SystemButtons { back: (!view.online.running()).then_some(b"Back"),
-        ..SystemButtons::default() }, Some(b"Update"));
+    let mut page = SystemPage::new(frame, bar, online_buttons(view.online), Some(b"Update"));
     let c = page.canvas(); let mut line = [0; 96]; let text = online_text(view, &mut line);
     if view.online != OnlineCheck::Downloading {
         c.paragraph(SYSTEM_CONTENT_LEFT, 160, Some(text), 24, SYSTEM_CONTENT_WIDTH, 400);
@@ -132,8 +137,7 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
         UpdatePage::Result => (view.issue == InstallIssue::None, b"Update".as_slice()),
         _ => return,
     };
-    let mut page = SystemPage::new(frame, bar, SystemButtons { back: (!busy).then_some(b"Back"),
-        ..SystemButtons::default() }, Some(title));
+    let mut page = SystemPage::new(frame, bar, status_buttons(busy), Some(title));
     let c = page.canvas();
     match view.page {
         UpdatePage::Network => { c.paragraph(SYSTEM_CONTENT_LEFT, 160, Some(network_result(view)), 24, SYSTEM_CONTENT_WIDTH, 400); }
@@ -149,7 +153,7 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
 /// The same page body also serves partition progress while Core borrows the
 /// focused manifest. No offer, manifest or secret is copied for this paint.
 pub fn render_installing(checking: bool, percent: u8, bar: &SystemBar, frame: Option<&mut Frame>) {
-    let mut page = SystemPage::new(frame, bar, SystemButtons::default(), Some(b"Installing"));
+    let mut page = SystemPage::new(frame, bar, SystemButtons::none(), Some(b"Installing"));
     let c = page.canvas();
     let mut line = [0; 48];
     let _ = if checking { write!(Buffer::new(&mut line), "Checking the file…") }
