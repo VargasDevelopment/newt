@@ -322,8 +322,7 @@ def run_caller_recovery_case(binary, scratch, fail_mode, expected_home, expected
             raise AssertionError(f'{fail_mode}/{route}: expected {need} Direct attempt(s) and B/W refresh ({trace})')
 
 
-def check_caller_recovery():
-    binary = rust_preview.build()
+def check_caller_recovery(binary):
     with tempfile.TemporaryDirectory(prefix='newt-gray-io-recovery-') as temporary:
         scratch = Path(temporary)
         home_dir, sleep_dir = scratch / 'baseline-home', scratch / 'baseline-sleep'
@@ -367,7 +366,9 @@ def main():
         LIB = SDK / 'libs/display/FreeInkDisplay'
         BUILD = work / 'build'
         run_suite()
-    check_caller_recovery()
+    # The gate passes the shared preview it compiled; rebuilding it here would
+    # relink the binary under the preview phases running beside this one.
+    check_caller_recovery(rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build())
 
 
 if __name__ == '__main__':

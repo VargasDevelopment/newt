@@ -205,12 +205,13 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("native_output_test.py")
     for tool in ("make-reader-fixture.py", "make-builtin-app.py"):
         run(ROOT / "tools" / tool, "--check", bytecode=True)
-    for script in ("newt_package_test.py", "newt_delivery_test.py", "home_refresh_regional_test.py"):
+    for script in ("newt_package_test.py", "newt_delivery_test.py"):
         test(script, bytecode=True)
     # The real firmware built for the host over C fakes (tools/rust_preview.py).
     preview = ROOT / ".build/newt-preview"
     phases.append(Phase("compile newt-preview", (PYTHON, "-B", str(ROOT / "tools/rust_preview.py")),
                         uses=(preview,)))
+    test("home_refresh_regional_test.py", preview, bytecode=True, after=("compile newt-preview",))
     test("library_preview_test.py", preview, bytecode=True, after=("compile newt-preview",))
     test("preview_library_growth_test.py", preview, after=("compile newt-preview",))
     test("library_cover_prepare_test.py", "--portable-only")
