@@ -112,6 +112,14 @@ inline SerialRecorder Serial;
     busy = BUILD / 'src/bus/checked_busy.cpp'
     busy.write_text('#include "EpdBus.h"\nnamespace freeink {\nbool EpdBus::waitX3Complete'
                     + busy_code + '}\n')
+    # Compile the production B/W publication path over the recording controller.
+    native = (ROOT / 'rust/salamander/board/native/board.cpp').read_text()
+    update = BUILD / 'salamander/update.cpp'
+    update.write_text(
+        '#include "board.h"\n#include "FreeInkDisplay.h"\n'
+        'using Display = freeink::FreeInkDisplay;\n'
+        'int32_t nb_frame(void*, struct nb_frame*) { return NB_OK; }\n'
+        + native[native.index('int32_t nb_update('):native.index('int32_t nb_panel_sleep(')])
     api_flags = [COMPILER, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pedantic',
                  '-fsyntax-only', '-DARDUINO=1', '-I' + str(BUILD),
                  '-I' + str(BUILD / 'include'), '-I' + str(BUILD / 'src'), '-x', 'c++', '-']
@@ -196,12 +204,19 @@ void use(FreeInkDisplay& display) {
                     command += ['-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1']
                 command += [str(ROOT / 'tests/home_refresh_regional_test.cpp'),
                             str(ROOT / 'tests/home_refresh_regional_conditioning.cpp'),
+                            str(ROOT / 'tests/home_refresh_regional_ledger.cpp'), str(update),
                             str(BUILD / 'salamander/grayscale.cpp'), str(busy),
                             str(BUILD / 'src/FreeInkDisplay.cpp'), str(BUILD / 'src/driver/Uc8253X3Driver.cpp'),
                             str(BUILD / 'src/driver/Uc8279Driver.cpp'),
                             '-o', str(binary)]
                 subprocess.run(command, check=True, cwd=ROOT)
                 subprocess.run([str(binary)], check=True, cwd=ROOT)
+                if not uc8279 and enabled and single and negative_controls(__file__):
+                    reject_mutation(update,
+                                    'turn_off != 0 ||\n'
+                                    '        BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279',
+                                    'true', 'UC8253 preserves caller turn_off=0',
+                                    command, binary)
                 if uc8279 and enabled and single and negative_controls(__file__):
                     driver = BUILD / 'src/driver/Uc8279Driver.cpp'
                     driver_controls = [
@@ -216,17 +231,24 @@ void use(FreeInkDisplay& display) {
                          'for (int clearPass = 0; clearPass >= 0; --clearPass)',
                          'separate regions clear first and keep each pass in its proven rectangle'),
                         ('if (!_conditionDirect) return true;', 'if (_conditionDirect) return true;',
-                         'white GC runs before gray upload'),
+                         'Direct finishes powered off after XTH4'),
                         ('if (!lsb || !prepareGrayUpload(bus)) { invalidateBinaryIsland(); return; }',
                          'if (lsb && _conditionDirect) writePlane(bus, CMD_DTM1, lsb);\n'
                          '  if (!lsb || !prepareGrayUpload(bus)) { invalidateBinaryIsland(); return; }',
-                         'white GC preserves OLD and precedes every LSB write'),
+                         'balanced white GC precedes every LSB write'),
                         ('stageMono(bus, nullptr, kUc8279X3_BwGc);',
-                         'stageMono(bus, nullptr, kUc8279X3_BwDu);', 'conditioner loads stock GC'),
-                        ('stageMono(bus, nullptr, kUc8279X3_BwGc);',
-                         'bus.fillPlane(CMD_DTM1, 0xff, _h, _wb);\n'
+                         'stageMono(bus, nullptr, kUc8279X3_BwDu);', 'Direct finishes powered off after XTH4'),
+                        ('bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);\n'
+                         '  bus.cmd(CMD_DATA_STOP);\n'
                          '  stageMono(bus, nullptr, kUc8279X3_BwGc);',
-                         'white GC preserves OLD and precedes every LSB write'),
+                         'stageMono(bus, nullptr, kUc8279X3_BwGc);',
+                         'cursor moves do not accumulate DC on stationary black'),
+                        ('if (unknownOld) writePlane(bus, CMD_DTM1, fb);',
+                         'if (unknownOld) { bus.fillPlane(CMD_DTM1, 0xff, _h, _wb); bus.cmd(CMD_DATA_STOP); }',
+                         'cold B/W GC balances an unknown old plane'),
+                        ('if (unknownOld) writePlane(bus, CMD_DTM1, fb);',
+                         'if (unknownOld && !paintDestination) writePlane(bus, CMD_DTM1, fb);',
+                         'B/W over Direct is DC-neutral'),
                         ('_oldPlaneValid = false;\n  if (!_conditionDirect) return true;',
                          'if (!_conditionDirect) return true;',
                          'legacy gray LSB invalidates binary OLD across resync'),
@@ -243,6 +265,11 @@ void use(FreeInkDisplay& display) {
                     ]
                     for before, after, failure in driver_controls:
                         reject_mutation(driver, before, after, failure, command, binary)
+                    reject_mutation(update,
+                                    'turn_off != 0 ||\n'
+                                    '        BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279',
+                                    'turn_off != 0', 'published B/W refresh powers off at idle',
+                                    command, binary)
                     reject_mutation(
                         BUILD / 'salamander/grayscale.cpp',
                         'constexpr bool kStageFocusNeutralGaps = true;',

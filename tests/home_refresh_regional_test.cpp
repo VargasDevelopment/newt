@@ -127,6 +127,8 @@ void deepSleepFromEveryPowerState(bool uc8279) {
 void salamanderStageFocusBridge();
 void salamanderWarmHome(bool uc8279);
 void salamanderDirectConditioning(bool uc8279);
+void salamanderDcLedger();
+void salamanderUc8253PowerPolicy();
 int main() {
 #if defined(TEST_UC8279) && TEST_UC8279
   BoardConfig::ACTIVE.displayController = BoardConfig::DisplayController::UC8279;
@@ -138,6 +140,8 @@ int main() {
   constexpr bool uc8279 = false;
 #endif
   startupReset();
+  if (uc8279) salamanderDcLedger();
+  else salamanderUc8253PowerPolicy();
   salamanderDirectConditioning(uc8279);
   FreeInkDisplay display(0, 0, 0, 0, 0, 0);
   display.setDisplayX3(); display.begin();
@@ -410,7 +414,7 @@ int main() {
   }
   binaryFull();
   bus.clear(); display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
-  require(refreshes(bus)>=2,"gray outside island still forces whole monochrome destination rebase");
+  require(refreshes(bus)==1,"gray outside island rebases the whole monochrome destination in one GC");
   rejectIsland(island,lsb.data());
   // Overlay gray: the island's on-panel content is the binary base, captured
   // when the base lands; OLD holds overlay masks, so the DU restores it first.
@@ -585,8 +589,8 @@ int main() {
     neutralPass(checkpoint,fourth,0b010);
     neutralPass(checkpoint,fifth,0b101);
     bus.clear();display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
-    require(refreshes(bus)>=(mode==GrayscaleMode::Direct ? 2u : 1u),
-            "whole paint after neutral gaps takes the mode's existing destination/rebase path");
+    require(mode == GrayscaleMode::Direct ? refreshes(bus) == 1 : refreshes(bus) >= 1,
+            "whole paint after neutral gaps takes the mode's destination/rebase path");
     rejectNeutral(first.data(),1);
   }
   neutralBase(GrayscaleMode::Overlay,71,true);rejectNeutral(lsb.data(),1);
@@ -900,7 +904,7 @@ void salamanderStageFocusBridge() {
     }
 
     // Leaving Home to a binary screen must restore the full 792x528 PTL window,
-    // drive from the inverse destination plane, and sync OLD to the destination.
+    // select the balanced GC rows on Direct exit and sync OLD to the destination.
     std::vector<std::uint8_t> dest(frameBytes), invDest(frameBytes);
     for (unsigned i = 0; i < frameBytes; ++i) {
       dest[i] = static_cast<std::uint8_t>(i * 19 + (direct ? 5 : 11));
@@ -933,7 +937,7 @@ void salamanderStageFocusBridge() {
     bus.clear();
     display.displayBuffer(direct ? FreeInkDisplay::FULL_REFRESH : FreeInkDisplay::FAST_REFRESH);
     unsigned destDrfs = 0;
-    bool invOldStaged = !direct, destNewStaged = false, finalOldSynced = false;
+    bool oldReady = !direct, destNewStaged = false, finalOldSynced = false;
     for (const auto& write : bus.writes) {
       if (write.command == 0x91) partialMode = true;
       else if (write.command == 0x92) { require(partialMode, "exit PTOUT matches PTIN"); partialMode = false; }
@@ -943,9 +947,9 @@ void salamanderStageFocusBridge() {
       else if (write.command == 0x10) {
         require(partialMode && activeWindow == fullWindow, "exit DTM1 runs in full 792x528 PTL");
         if (destDrfs == 0) {
-          require(direct && matchesFlipped(write.bytes, invDest),
-                  "only Direct exit stages inverted destination to DTM1 before DRF");
-          invOldStaged = true;
+          require(direct && matchesFlipped(write.bytes, dest),
+                  "Direct exit stages matching OLD and NEW before GC");
+          oldReady = true;
         } else {
           finalOldSynced = matchesFlipped(write.bytes, dest);
         }
@@ -955,14 +959,14 @@ void salamanderStageFocusBridge() {
         destNewStaged = true;
       } else if (write.command == 0x12) {
         require(partialMode && powered && activeWindow == fullWindow && destNewStaged &&
-                (destDrfs > 0 || invOldStaged),
-                "exit activates powered full-panel refresh against inverse destination baseline");
+                oldReady,
+                "exit activates powered full-panel refresh with a staged binary baseline");
         ++destDrfs;
         destNewStaged = false;
         finalOldSynced = false;
       }
     }
-    require(destDrfs == (direct ? 2u : 1u) && finalOldSynced && !partialMode,
+    require(destDrfs == 1 && finalOldSynced && !partialMode,
             "leaving Home completes destination refresh, syncs OLD to destination, and exits partial mode");
   }
   display.releaseBuffers();

@@ -119,7 +119,10 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     const Display::RefreshMode modes[]{Display::FULL_REFRESH,
         Display::HALF_REFRESH, Display::FAST_REFRESH};
     auto& panel = *static_cast<Display*>(display);
-    panel.displayBuffer(modes[mode], turn_off != 0);
+    // Avoid holding UC8279d's booster on while a B/W screen idles.
+    const bool turnOff = turn_off != 0 ||
+        BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279;
+    panel.displayBuffer(modes[mode], turnOff);
     return panel.displayCommitted() ? NB_OK : NB_IO;
 }
 int32_t nb_panel_sleep(void *display) {
