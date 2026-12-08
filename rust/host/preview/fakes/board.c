@@ -85,7 +85,12 @@ int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     if (preview_add_books_refresh) preview_add_books_refresh();
     return NB_OK;
 }
-int32_t nb_panel_sleep(void *d) { return d ? NB_OK : NB_NULL; }
+/* "panel.sleep=io" fails the deep sleep, as a panel whose BUSY timed out does. */
+int32_t nb_panel_sleep(void *d) {
+    if (!d) return NB_NULL;
+    preview_trace_panel("sleep");
+    return preview_conf_is("panel.sleep", "io") ? NB_IO : NB_OK;
+}
 /* This host panel is binary-only by default, so grayscale takes its real
  * fallback. Tests can set gray.direct.fail=copy-lsb|copy-msb|display to inject
  * an unconfirmed Direct transaction and exercise caller B/W recovery. */

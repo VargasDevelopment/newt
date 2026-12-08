@@ -207,6 +207,8 @@ void use(FreeInkDisplay& display) {
                     driver_controls = [
                         ('if (!reuseProbeReset) bus.reset(50);', '(void)reuseProbeReset;',
                          'begin without a probe resets the panel'),
+                        ('if (_ioFailed || !setPower(bus, false)) return;', 'if (_ioFailed) return;',
+                         'an awake panel powers off before deep sleep'),
                         ('if (!refreshFocus(bus, &kUc8279X3_BwDu[4][1])) return false;',
                          'if (!refreshFocus(bus)) return false;',
                          'spanning DU uses the unchanged-pixel waveform for WW'),

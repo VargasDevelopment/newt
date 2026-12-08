@@ -288,6 +288,47 @@ def add_books_restores_clock(binary):
             return 'Add books did not start the clock with the saved format'
 
 
+def add_books_panel_off_before_restart(binary):
+    # B/W pages leave the booster on, so each Add books restart deep-sleeps the
+    # panel first, even when the sleep fails or the radio will not stop.
+    visits = (('charge', None, {'add-books.battery': 14, 'add-books.charging': 'on'}),
+              ('sleep fails', None, {'add-books.battery': 14, 'add-books.charging': 'on', 'panel.sleep': 'io'}),
+              ('radio stuck on close', 'idle', {'add-books.radio': 'stuck'}),
+              ('radio stuck on open', 'failed', {'add-books.radio': 'stuck'}))
+    for name, scenario, conf in visits:
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+            preview_driver.world(binary, directory, options)
+            preview_driver.write_conf(directory, {'add-books.battery': 15})
+            reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+            if reason != 'restart' or keys:
+                return f'{name}: Start did not enter Add books'
+            # A powered visit reads the default battery; `next` freezes while one is set.
+            conf_path = directory / 'fixture.conf'
+            conf_path.write_text(''.join(f'{line}\n' for line in conf_path.read_text().splitlines()
+                                         if not line.startswith('add-books.battery=')))
+            preview_driver.write_conf(directory, {**conf, 'card.trace': 'panel', 'card.trace.panel': '1'})
+            previous_env = os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+            if scenario:
+                os.environ['NEWT_PREVIEW_ADD_BOOKS'] = scenario
+            try:
+                reason, _ = rust_preview.boot(binary, directory, [], 'software')
+            except RuntimeError as error:
+                return f'{name}: Add books did not restart: {error}'
+            finally:
+                os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+                if previous_env is not None:
+                    os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+            trace = directory / 'card-trace.txt'
+            panel = [line.split()[0] for line in trace.read_text().splitlines()] if trace.exists() else []
+            if reason != 'restart' or panel[-1:] != ['sleep']:
+                return f'{name}: Add books ended {reason} with panel work {panel[-3:]}, not a panel sleep then restart'
+            rust_preview.boot(binary, directory, [], 'software')
+            if 'screen=6' not in (directory / 'receipt.txt').read_text().split():
+                return f'{name}: the restart did not return to Books'
+
+
 def add_books_queued_confirm(binary):
     # A Stop-confirmation press queued during sync/read-back/admission must be
     # honored immediately before rename rather than dropped into the idle wait.
@@ -491,6 +532,13 @@ CASES = [
      '                    _ => {}\n'
      '                }\n'
      '                if self.confirming { self.show_receiving(attempt, position, total, added); }'),
+    (add_books_panel_off_before_restart, 'add_books.rs', '    let _ = board.panel_sleep();\n', ''),
+    (add_books_panel_off_before_restart, 'add_books.rs',
+     '    let _ = board.panel_sleep();\n', '    if board.panel_sleep().is_err() { crate::app_power::stop(); }\n'),
+    (add_books_panel_off_before_restart, 'add_books.rs',
+     'if network.close().is_err() { restart(&mut panel.ui.bus.board) }', 'let _ = network.close();'),
+    (add_books_panel_off_before_restart, 'add_books.rs',
+     'let Ok(session) = session else { restart(&mut ui.bus.board) };', 'let session = session.unwrap_or(None);'),
     (add_books_restores_clock, 'add_books.rs',
      'state.restore_clock(&mut ui.bus.board, &mut ui.clock);', 'let _ = state;'),
     (add_books_battery_floor, 'add_books.rs',

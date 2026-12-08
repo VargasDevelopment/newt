@@ -18,7 +18,6 @@
 #include <lwip/sockets.h>
 
 extern "C" void newt_wifi_fence(uint8_t raised);
-extern "C" void esp_restart();
 
 namespace {
 using newt::add_books::Request;
@@ -66,6 +65,7 @@ bool open(Network &net, Join &join) {
     std::memcpy(join.ssid, "Newt-", 5);
     for (unsigned index = 5; index < 9; ++index) join.ssid[index] = letter();
     for (unsigned index = 0; index < 10; ++index) join.password[index] = letter();
+    join.ssid[9] = join.password[10] = 0;
     if (esp_wifi_stop() != ESP_OK) return false;
     net.running = false;
     wifi_config_t config{};
@@ -135,25 +135,28 @@ bool send_all(int fd, const void *data, size_t length) {
 }
 }
 
-extern "C" void newt_add_net_close(Network *network) {
-    if (!network) return;
+// False means the radio did not stop. Only a chip restart recovers it, and the
+// caller owns that restart so the panel powers off first. Teardown stops here.
+extern "C" bool newt_add_net_close(Network *network) {
+    if (!network) return true;
     close_stream(network->request);
     if (network->listener >= 0) close(network->listener);
-    if (network->running && esp_wifi_stop() != ESP_OK) esp_restart();
-    if (network->initialized && esp_wifi_deinit() != ESP_OK) esp_restart();
+    if ((network->running && esp_wifi_stop() != ESP_OK) ||
+        (network->initialized && esp_wifi_deinit() != ESP_OK)) return false;
     if (network->ap) esp_netif_destroy_default_wifi(network->ap);
     if (network->loop) esp_event_loop_delete_default();
     newt_wifi_fence(0);
     mbedtls_platform_zeroize(network, sizeof(*network));
     delete network;
+    return true;
 }
 
-extern "C" Network *newt_add_net_open(Join *join) {
+extern "C" Network *newt_add_net_open(Join *join, bool *stuck) {
     auto *network = new(std::nothrow) Network{};
     if (!network) return nullptr;
     newt_wifi_fence(1);
     if (open(*network, *join)) return network;
-    newt_add_net_close(network);
+    *stuck = !newt_add_net_close(network);
     return nullptr;
 }
 
@@ -232,12 +235,13 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
 }
 extern "C" Network *newt_add_net_open_sta(const uint8_t *ssid, size_t ssid_len,
                                           const uint8_t *pass, size_t pass_len,
-                                          Join *join, char *ip_out, size_t ip_cap) {
+                                          Join *join, char *ip_out, size_t ip_cap,
+                                          bool *stuck) {
     auto *network = new(std::nothrow) Network{};
     if (!network) return nullptr;
     newt_wifi_fence(1);
     if (open_sta(*network, ssid, ssid_len, pass, pass_len, *join, ip_out, ip_cap)) return network;
-    newt_add_net_close(network);
+    *stuck = !newt_add_net_close(network);
     return nullptr;
 }
 #endif

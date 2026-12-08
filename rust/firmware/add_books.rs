@@ -581,9 +581,10 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
     #[cfg(feature = "dev-add-books-sta")]
     let mut ip_buf = [0u8; 24];
+    let mut join = http::Join::EMPTY;
     // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
     #[cfg(not(feature = "dev-add-books-sta"))]
-    let session = if powered { unsafe { Network::open() } } else { None };
+    let session = if powered { unsafe { Network::open(&mut join) } } else { Ok(None) };
     #[cfg(feature = "dev-add-books-sta")]
     let session = if powered {
         let opened = if choice.saved {
@@ -592,18 +593,19 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             let pass = &newt_core::wifi_network_store::workflow::Secret::bytes(&password)[..pass_len];
             // SAFETY: dedicated Wi-Fi boot after SDK constructors; ssid, pass, and ip_buf
             // are valid local slices for the duration of the synchronous STA connect call.
-            unsafe { Network::open_sta(ssid, pass, &mut ip_buf) }
+            unsafe { Network::open_sta(ssid, pass, &mut join, &mut ip_buf) }
         } else {
             // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
-            unsafe { Network::open() }
+            unsafe { Network::open(&mut join) }
         };
         newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
         opened
     } else {
         newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
-        None
+        Ok(None)
     };
-    if let Some((mut network, join)) = session {
+    let Ok(session) = session else { restart(&mut ui.bus.board) };
+    if let Some(mut network) = session {
         sweep_incoming();
         #[cfg(not(feature = "dev-add-books-sta"))]
         let mut session = Session::new();
@@ -625,7 +627,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
                 if session.request(&request, &mut panel) { idle = panel.idle(); break; }
             }
         }
-        drop(network);
+        if network.close().is_err() { restart(&mut panel.ui.bus.board) }
         panel.ui.bus.board.unmount_add_books_card();
         #[cfg(feature = "dev-usb")]
         {
@@ -665,7 +667,10 @@ fn wait_for_books(panel: &mut Panel<'_, '_, '_, '_>, idle: bool) {
     }
 }
 
+/// B/W pages leave the panel booster on. Power it off and deep-sleep it before
+/// the chip resets, even by abort; a failing panel never blocks the restart.
 fn restart(board: &mut Board<'_>) -> ! {
+    let _ = board.panel_sleep();
     if crate::update_boot::request(board, UpdateModeRequest::BooksAfterAddBooks).is_err() {
         crate::app_power::stop();
     }
