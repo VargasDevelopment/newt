@@ -185,10 +185,25 @@ fn finish(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader, c
     ui.setup.phase = Phase::Summary;
 }
 
+pub(crate) const fn accepts_sleep(phase: Phase) -> bool {
+    !matches!(phase, Phase::Saving)
+}
+
+pub(super) const fn accepts_press(phase: Phase, not_now: bool, action: Action) -> bool {
+    match (phase, action) {
+        (Phase::Consent, Action::Previous) => not_now,
+        (Phase::Consent, Action::Next) => !not_now,
+        (Phase::Consent, Action::Back | Action::Activate) => true,
+        (Phase::Saving, Action::Back) => true,
+        (Phase::Summary | Phase::Books, Action::Activate) => true,
+        _ => false,
+    }
+}
+
 pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader,
     action: Action, physical: bool) -> bool {
     let setup = &mut ui.setup;
-    if !physical { return false; }
+    if !physical || !accepts_press(setup.phase, setup.not_now, action) { return false; }
     match (setup.phase, action) {
         (Phase::Consent, Action::Previous | Action::Next) => {
             let not_now = action == Action::Next;

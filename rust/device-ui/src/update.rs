@@ -12,7 +12,7 @@ mod paint;
 mod status;
 pub use dispatch::{add_wifi_network, check_after_save, check_focused, dispatch_update,
     focused_offer, open_networks, update_choice, update_consent};
-pub use paint::render_update;
+pub use paint::{render_update, update_buttons, update_contract};
 pub use status::{OnlineStatus, render_installing, render_online};
 #[cfg(feature = "dev-usb")]
 pub use status::card_step_line;

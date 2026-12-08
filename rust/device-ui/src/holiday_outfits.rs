@@ -4,7 +4,7 @@ use crate::{Buffer, HolidayOutfits, para};
 use core::fmt::Write;
 use newt_core::app::SettingsNotice;
 use newt_core::settings_contract::{HOLIDAY_OUTFITS, on_off};
-use newt_system_ui::{SYSTEM_BODY_TOP, SystemBar, SystemPage, clamped_list_buttons};
+use newt_system_ui::{SYSTEM_BODY_TOP, SystemBar, SystemPage};
 use newt_ui_canvas::Frame;
 
 pub(crate) fn holiday_outfits(
@@ -18,7 +18,7 @@ pub(crate) fn holiday_outfits(
     let mut page = SystemPage::new(
         frame,
         bar,
-        clamped_list_buttons(Some(b"Back"), Some(b"Switch"), pos, 3),
+        crate::buttons::holiday_outfits_buttons(pos),
         Some(HOLIDAY_OUTFITS.name.as_bytes()),
     );
     // In HOLIDAY_OUTFITS' order.

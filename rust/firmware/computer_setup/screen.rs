@@ -1,21 +1,59 @@
 // SPDX-License-Identifier: MIT
 use super::wire::SETTINGS;
-use newt_system_ui::{SystemBar, SystemButtons, SystemPage, SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT,
-    SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP, clamped_list_buttons};
+use newt_core::app::Action;
+use newt_system_ui::{ActionSet, ButtonContract, SystemBar, SystemButtons, SystemPage, SYSTEM_BODY_TOP,
+    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP, clamped_list_buttons};
 use newt_ui_canvas::Frame;
 use super::{Phase, ResultWord, Setup};
 
 const TITLE: &[u8] = b"Set up from your computer?";
 
+const fn buttons(phase: Phase, not_now: bool) -> SystemButtons<'static> {
+    match phase {
+        Phase::Consent => clamped_list_buttons(Some(b"Back"), Some(b"Choose"), not_now as u32, 2),
+        Phase::Saving => SystemButtons::back_only(b"Cancel"),
+        Phase::Summary => SystemButtons::confirm_only(b"Next"),
+        Phase::Idle | Phase::Books => SystemButtons::none(),
+    }
+}
+
+const fn contract(phase: Phase, not_now: bool) -> ButtonContract<'static> {
+    let mut handled = ActionSet::EMPTY;
+    let mut i = 0;
+    while i < ActionSet::ALL_ACTIONS.len() {
+        let action = ActionSet::ALL_ACTIONS[i];
+        let active = match action {
+            Action::Sleep => super::accepts_sleep(phase),
+            _ => super::accepts_press(phase, not_now, action),
+        };
+        if active {
+            handled = handled.with(action);
+        }
+        i += 1;
+    }
+    let unlabeled = if super::accepts_sleep(phase) {
+        ActionSet::SYSTEM_SLEEP
+    } else {
+        ActionSet::EMPTY
+    };
+    ButtonContract::new(buttons(phase, not_now), handled, unlabeled)
+}
+
+const _: () = {
+    assert!(contract(Phase::Consent, false).check().is_ok());
+    assert!(contract(Phase::Consent, true).check().is_ok());
+    assert!(contract(Phase::Saving, false).check().is_ok());
+    assert!(contract(Phase::Summary, false).check().is_ok());
+};
+
 pub fn render(setup: &Setup, notice: newt_core::quick_start::Notice, bar: &SystemBar, frame: &mut Frame) {
-    let (title, buttons) = match setup.phase {
-        Phase::Consent => (None, clamped_list_buttons(
-            Some(b"Back"), Some(b"Choose"), u32::from(setup.not_now), 2)),
-        Phase::Saving => (Some(b"Setting up".as_slice()), SystemButtons { back: Some(b"Cancel"), ..SystemButtons::default() }),
-        Phase::Summary => (Some(TITLE.split_at(TITLE.len() - 1).0), SystemButtons { confirm: Some(b"Next"), ..SystemButtons::default() }),
+    let title = match setup.phase {
+        Phase::Consent => None,
+        Phase::Saving => Some(b"Setting up".as_slice()),
+        Phase::Summary => Some(TITLE.split_at(TITLE.len() - 1).0),
         _ => return,
     };
-    let mut page = SystemPage::new(Some(frame), bar, buttons, title);
+    let mut page = SystemPage::new(Some(frame), bar, buttons(setup.phase, setup.not_now), title);
     let top = SYSTEM_BODY_TOP;
     match setup.phase {
         Phase::Consent => {

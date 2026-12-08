@@ -4,10 +4,11 @@
 use newt_core::{preferences::Orientation, quick_start::{Facts, Notice, ORDER, State, Step},
     settings_contract::{TIME_ZONE, WIFI}, time_zone::{TIME_ZONE_LABELS, time_zone_label}};
 use newt_system_ui::{
-    SystemBar, SystemPage, SYSTEM_CARD, SYSTEM_CONTENT_LEFT as LEFT,
-    SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_BODY_TOP, SYSTEM_ROW_PITCH, SYSTEM_TITLE_TOP,
-    ListOverlay, clamped_list_buttons, draw_frosted_system_header,
-    draw_system_footer, list_overlay_buttons, render_list_overlay,
+    ActionSet, ButtonContract, ListOverlay, SYSTEM_BODY_TOP, SYSTEM_CARD,
+    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH,
+    SYSTEM_TITLE_TOP, SystemBar, SystemButtons, SystemPage, clamped_list_buttons,
+    draw_frosted_system_header, draw_system_footer, list_overlay_buttons, list_overlay_contract,
+    render_list_overlay,
 };
 use newt_ui_canvas::{Frame, HomePlane, UiCanvas, paragraph_rows, text_width};
 
@@ -188,13 +189,38 @@ fn title(step: Step) -> Option<&'static [u8]> {
         Step::Done => Some(b"You're all set"),
     }
 }
+fn step_buttons(state: &State, facts: &Facts) -> SystemButtons<'static> {
+    let rows = rows(state.step, facts);
+    let focus = if usize::from(state.focus) < rows.len() { usize::from(state.focus) } else { 0 };
+    let backs = state.step != ORDER[0] || state.from_settings;
+    clamped_list_buttons(backs.then_some(b"Back"), Some(action(rows[focus])), focus as u32, rows.len() as u32)
+}
+
+pub fn buttons(state: &State, facts: &Facts) -> SystemButtons<'static> {
+    if state.zone_list_open {
+        let labels = TIME_ZONE_LABELS.map(|label| Some(label.as_bytes()));
+        if let Some(list) = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels) {
+            return list_overlay_buttons(&list, state.focus);
+        }
+    }
+    step_buttons(state, facts)
+}
+
+pub fn contract(state: &State, facts: &Facts) -> ButtonContract<'static> {
+    if state.zone_list_open {
+        let labels = TIME_ZONE_LABELS.map(|label| Some(label.as_bytes()));
+        if let Some(list) = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels) {
+            return list_overlay_contract(&list, state.focus);
+        }
+    }
+    ButtonContract::from_buttons(step_buttons(state, facts), ActionSet::SYSTEM_SLEEP)
+}
+
 fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut Frame>) {
     let rows = rows(state.step, facts);
     let focus = if usize::from(state.focus) < rows.len() { usize::from(state.focus) } else { 0 };
     let row = rows[focus];
-    let backs = state.step != ORDER[0] || state.from_settings;
-    let buttons = clamped_list_buttons(backs.then_some(b"Back"), Some(action(row)), focus as u32, rows.len() as u32);
-    let mut page = SystemPage::new(frame, bar, buttons, title(state.step));
+    let mut page = SystemPage::new(frame, bar, step_buttons(state, facts), title(state.step));
     counter(page.canvas(), state.step);
     let mut top = step_text(page.canvas(), state, facts);
     let mut label_scratch = [0; 48];
@@ -240,5 +266,87 @@ mod tests {
         assert_eq!(Orientation::LandscapeCcw.pages_line(), "Wide pages, buttons right.");
         assert_eq!(Orientation::LandscapeCw.pages_line(), "Wide pages, buttons left.");
         assert_eq!(Orientation::Portrait.pages_line(), "Tall pages, held like a book.");
+    }
+
+    #[test]
+    fn quick_start_button_contracts_match_dispatch_and_catch_drift() {
+        use newt_core::{app::Action, quick_start::{Intent, dispatch}};
+        use newt_system_ui::{ContractViolation, PhysicalInput};
+
+        for wifi_saved in [false, true] {
+            let facts = Facts { wifi_saved, ..Facts::default() };
+            for from_settings in [false, true] {
+                for &step in &ORDER {
+                    let count = rows(step, &facts).len() as u8;
+                    for focus in 0..count {
+                        let state = State { step, focus, from_settings, ..State::default() };
+                        let handles = |action: Action| {
+                            if action == Action::Sleep {
+                                return true;
+                            }
+                            let mut next = state;
+                            dispatch(&mut next, &facts, action) != Intent::None
+                        };
+                        let c = contract(&state, &facts);
+                        assert_eq!(c.verify_dispatch(handles), Ok(()), "{step:?} focus={focus} from_settings={from_settings}");
+                        assert_eq!(
+                            c.verify_physical_dispatch(|input| handles(input.system_action())),
+                            Ok(())
+                        );
+                    }
+                }
+            }
+        }
+        // Time zone list overlay focus boundaries + no-scratch step fallback.
+        let facts = Facts::default();
+        for focus in [0u8, 7, 14] {
+            let state = State { step: Step::TimeZone, focus, zone_list_open: true, ..State::default() };
+            let handles = |action: Action| {
+                if action == Action::Sleep { return true; }
+                let mut next = state;
+                dispatch(&mut next, &facts, action) != Intent::None
+            };
+            assert_eq!(contract(&state, &facts).verify_dispatch(handles), Ok(()));
+        }
+        let open = State { step: Step::TimeZone, focus: 7, zone_list_open: true, ..State::default() };
+        let closed = State { step: Step::TimeZone, focus: 0, zone_list_open: false, ..State::default() };
+        let (mut fallback_frame, mut step_frame) = ([0; newt_core::frame::FRAME_BYTES], [0; newt_core::frame::FRAME_BYTES]);
+        render(&open, &facts, &SystemBar::default(), Some(&mut fallback_frame), None);
+        render(&closed, &facts, &SystemBar::default(), Some(&mut step_frame), None);
+        assert_eq!(fallback_frame, step_frame, "zone_list_open without scratch must draw step rail, not picker rail");
+        // Negative controls: contextual Back shown on first-boot Welcome, and missing Next.
+        let welcome = State { step: Step::Welcome, focus: 0, from_settings: false, ..State::default() };
+        let mut bad_back = contract(&welcome, &facts);
+        bad_back.buttons.back = Some(b"Back");
+        assert_eq!(
+            bad_back.verify_dispatch(|action| {
+                if action == Action::Sleep { return true; }
+                let mut next = welcome;
+                dispatch(&mut next, &facts, action) != Intent::None
+            }),
+            Err(ContractViolation::LabeledUnhandled(Action::Back))
+        );
+        let mut missing_next = contract(&welcome, &facts);
+        missing_next.buttons.next = None;
+        assert_eq!(
+            missing_next.verify_dispatch(|action| {
+                if action == Action::Sleep { return true; }
+                let mut next = welcome;
+                dispatch(&mut next, &facts, action) != Intent::None
+            }),
+            Err(ContractViolation::UnlabeledHandled(Action::Next))
+        );
+        let mut bad_alias = contract(&welcome, &facts);
+        assert_eq!(
+            bad_alias.verify_physical_dispatch(|input| {
+                if input == PhysicalInput::Down { return false; }
+                if input == PhysicalInput::Power { return true; }
+                let mut next = welcome;
+                dispatch(&mut next, &facts, input.system_action()) != Intent::None
+            }),
+            Err(ContractViolation::PhysicalAliasMismatch(PhysicalInput::Down))
+        );
+        bad_alias.buttons.confirm = None;
+        assert!(bad_alias.check().is_err());
     }
 }

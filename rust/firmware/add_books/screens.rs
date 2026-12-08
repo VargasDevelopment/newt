@@ -27,7 +27,7 @@ fn title(attempt: &Attempt) -> &[u8] {
 }
 
 pub fn join(frame: &mut Frame, bar: &SystemBar, join: &Join, added: usize) {
-    let buttons = SystemButtons { back: Some(b"Done"), ..SystemButtons::default() };
+    let buttons = SystemButtons::back_only(b"Done");
     let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
     let c = page.canvas();
     c.paragraph(50, 144, Some(b"On your phone or computer, join this Wi-Fi network:"), 21, 428, 211);
@@ -66,11 +66,10 @@ pub fn receiving(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt,
     position: usize, total: usize, added: usize, state: Receiving,
 ) {
     let confirm = state == Receiving::ConfirmStop;
-    let buttons = SystemButtons {
-        back: Some(if confirm { b"Back" } else { b"Stop" }),
-        confirm: confirm.then_some(b"Stop"),
-        ..SystemButtons::default()
-    };
+    let buttons = SystemButtons::back_confirm(
+        if confirm { b"Back" } else { b"Stop" },
+        confirm.then_some(b"Stop"),
+    );
     let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
     let c = page.canvas();
     let name = title(attempt);
@@ -95,7 +94,7 @@ pub fn receiving(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt,
 }
 
 pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
-    let mut page = SystemPage::new(Some(frame), bar, SystemButtons::default(), Some(b"Add books"));
+    let mut page = SystemPage::new(Some(frame), bar, SystemButtons::none(), Some(b"Add books"));
     let c = page.canvas();
     let mut bytes = [0; 128];
     let mut line = crate::serial_console::Row::new(&mut bytes);
@@ -105,7 +104,7 @@ pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
 }
 
 pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: bool, failed: bool) {
-    let buttons = SystemButtons { confirm: Some(b"Books"), ..SystemButtons::default() };
+    let buttons = if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") };
     let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
     let c = page.canvas();
     let mut y = 148;

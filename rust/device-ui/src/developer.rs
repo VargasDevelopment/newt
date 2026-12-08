@@ -2,7 +2,7 @@
 //! The hidden Developer page, opened from the first Newt: one row, Test builds.
 use newt_core::app::SettingsNotice;
 use newt_core::update_online::TestBuilds;
-use newt_system_ui::{SYSTEM_ROW_PITCH, SystemBar, SystemPage, clamped_list_buttons};
+use newt_system_ui::{SYSTEM_ROW_PITCH, SystemBar, SystemPage};
 use newt_ui_canvas::Frame;
 
 pub(crate) fn developer(frame: Option<&mut Frame>, bar: &SystemBar, test_builds: TestBuilds, notice: SettingsNotice) {
@@ -10,7 +10,7 @@ pub(crate) fn developer(frame: Option<&mut Frame>, bar: &SystemBar, test_builds:
     let mut page = SystemPage::new(
         frame,
         bar,
-        clamped_list_buttons(Some(b"Back"), Some(b"Switch"), 0, 1),
+        crate::buttons::developer_buttons(),
         Some(b"Developer"),
     );
     let label: &[u8] = if on { b"Test builds: On" } else { b"Test builds: Off" };

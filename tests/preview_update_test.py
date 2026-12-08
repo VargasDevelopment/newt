@@ -516,8 +516,41 @@ def add_books_one_device_note(binary):
         return 'between state did not render the Added-so-far footer'
 
 
+def add_books_failed_results_has_no_buttons(binary):
+    # When Add books fails to open its Wi-Fi network, firmware delays and
+    # auto-restarts without polling buttons; the bottom 44px rail stays blank.
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+        preview_driver.world(binary, directory, options)
+        preview_driver.write_conf(directory, {'add-books.battery': 15})
+        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        if reason != 'restart' or keys:
+            return 'Start did not enter Add books for failed results'
+        conf_path = directory / 'fixture.conf'
+        conf_path.write_text(''.join(
+            f'{line}\n' for line in conf_path.read_text().splitlines()
+            if not line.startswith('add-books.battery=')
+        ))
+        previous_env = os.environ.get('NEWT_PREVIEW_ADD_BOOKS')
+        os.environ['NEWT_PREVIEW_ADD_BOOKS'] = 'failed'
+        try:
+            rust_preview.boot(binary, directory, [], 'software')
+        finally:
+            if previous_env is None:
+                os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+            else:
+                os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+        frame = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
+        if any(frame[748 * 66:]):
+            return 'failed Add books result screen drew a button on the auto-restarting rail'
+
+
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (add_books_failed_results_has_no_buttons, 'add_books/screens.rs',
+     'if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") }',
+     'SystemButtons::confirm_only(b"Books")'),
     (add_books_one_device_note, 'add_books/screens.rs',
      'c.paragraph(265, 398, Some(b"One device at a time."), 18, 213, 455);', ''),
     (add_books_results_summary, 'add_books/screens.rs',

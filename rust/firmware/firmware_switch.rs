@@ -30,6 +30,9 @@ impl State {
         let page = app::device_page(app);
         let row = page == DevicePage::Settings && app.settings_row == SettingsRow::FirmwareSwitch;
         if !row && page != DevicePage::FirmwareSwitch { return false; }
+        if matches!(info.firmware_switch, FirmwareSwitch::Missing | FirmwareSwitch::Switching) {
+            return false;
+        }
         if row {
             let present = found(ports.board(), &mut info.other_firmware);
             info.firmware_switch = if !present { FirmwareSwitch::Missing }

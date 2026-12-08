@@ -264,10 +264,7 @@ pub fn render_unavailable(reason: Option<&[u8]>, bar: &SystemBar, frame: Option<
     let mut page = SystemPage::new(
         Some(frame),
         bar,
-        SystemButtons {
-            back: Some(b"Back"),
-            ..Default::default()
-        },
+        SystemButtons::back_only(b"Back"),
         Some(b"A pause for this app."),
     );
     let c = page.canvas();

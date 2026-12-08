@@ -58,9 +58,9 @@ pub enum Action {
     Sleep,
     Read,
 }
-pub fn action_for_button(button: Button, screen: Screen) -> Action {
+pub const fn action_for_button(button: Button, screen: Screen) -> Action {
     match button {
-        Button::Back if screen == Screen::Home => Action::Read,
+        Button::Back if matches!(screen, Screen::Home) => Action::Read,
         Button::Back => Action::Back,
         Button::Confirm => Action::Activate,
         Button::Left | Button::Up => Action::Previous,

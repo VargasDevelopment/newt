@@ -475,6 +475,15 @@ button, settings or physical reading behavior. A new Git build identity needs
 fresh exact-image review. Historical device evidence remains tied to its
 original candidate and cannot be transferred by source similarity or CI PASS.
 
+## Pre-acceptance UX review
+
+New customer-facing journeys require an explicit UX review before physical or
+owner acceptance. The review walks the complete journey in sequence from a
+first-time reader's perspective using rendered firmware screens, checking
+instructions, terminology, button discoverability, error messages, cancellation,
+and recovery. Protocol correctness, resource qualification, and security are
+necessary, but insufficient without this UX review.
+
 ## Gate scratch ownership
 
 `check.py` establishes scratch before every prerequisite and planned phase.

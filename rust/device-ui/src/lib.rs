@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![allow(non_upper_case_globals)]
 mod assets;
+mod buttons;
 mod developer;
 mod first_newt;
 mod holiday_outfits;
@@ -12,6 +13,7 @@ mod sleep;
 pub mod stats;
 pub mod update;
 use core::fmt::{self, Write};
+pub use buttons::{device_page_buttons, device_page_contract};
 pub use newt_core::reading_stats_service::SleepExtras;
 pub use newt_core::sleep_stats::ReadingHabit;
 pub use newt_core::{app::*, preferences::Geometry};

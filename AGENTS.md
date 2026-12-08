@@ -58,6 +58,7 @@ To open a pull request, focused checks for the area you changed are enough:
 Some evidence CI cannot give. Add it where it applies:
 
 - ImageIO path changes and releases: the [Mac ImageIO cover gate](docs/CI.md#explicit-cover-coverage-boundary) on the exact commit.
+- New customer-facing journeys: a pre-acceptance UX review before physical or owner acceptance ([Evidence](#evidence)).
 - Device behaviour: a check on a real X3 ([Evidence](#evidence)).
 - A release: release acceptance ([docs/RELEASING.md](docs/RELEASING.md)).
 - A merge: the checks of the planned merge itself
@@ -97,6 +98,13 @@ or the reviewed frame set with [`tools/gate_previews.py`](tools/gate_previews.py
 Name the source commit. Leave product photos, historical screenshots and test
 fixtures out of the design baseline. Label each mockup frame as a firmware
 render or a drawn frame.
+
+New customer-facing journeys also require an explicit pre-acceptance UX review
+before physical or owner acceptance. Walk the complete journey in sequence from
+a first-time reader's perspective using rendered screens, checking instructions,
+terminology, button discoverability, error messages, cancellation, and recovery.
+Protocol correctness, resource qualification, and security are necessary, but
+insufficient without this UX review.
 
 ## Working notes stay out of the repo
 

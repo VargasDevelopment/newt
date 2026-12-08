@@ -4,14 +4,19 @@ uses the shared button rail, where every shown button does something. Host pixel
 of the real firmware built for the host (tools/rust_preview.py) only. Stage Home
 has its own separately tested composition. The first open's page and installed
 tiny apps are not reachable in this preview yet (issue #357)."""
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from host_common import png_from_pbm
+import preview_driver
+import rust_preview
 from rust_preview import build, cli
 
 WIDTH, HEIGHT, BAR, RAIL = 528, 792, 64, 748
@@ -64,6 +69,20 @@ SCREENS = {
     "developer": FIRST_NEWT + ",previous,next,previous,next",
     "developer-on": FIRST_NEWT + ",previous,next,previous,next,activate",
     "reading-statistics": SETTINGS + ",next" * 4 + ",activate",
+    "reading-statistics-days": SETTINGS + ",next" * 4 + ",activate,next",
+    "reading-statistics-periods": SETTINGS + ",next" * 4 + ",activate,next,next",
+    # Quick start (Settings' last row): every step in sequence.
+    "quick-start-welcome": SETTINGS + ",next" * 9 + ",activate",
+    "quick-start-reading": SETTINGS + ",next" * 9 + ",activate,activate",
+    "quick-start-timezone": SETTINGS + ",next" * 9 + ",activate,activate,activate",
+    "quick-start-wifi": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate",
+    "quick-start-books": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate,next,activate",
+    "quick-start-done": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate,next,activate,activate",
+    # Card app install offer and outcomes (--app-package).
+    "app-offer": POCKET,
+    "app-installed": POCKET + ",activate",
+    "app-refused-damaged": POCKET,
+    "app-unconfirmed": POCKET + ",activate",
     "pocket-pause": POCKET,
     "pocket-pause-two-enabled": EDIT + ",activate,next,next,next,activate",
     "pocket-pause-one-enabled": EDIT + ",activate,next,activate,next,next,activate",
@@ -99,6 +118,7 @@ SCREENS = {
     # Wi-Fi setup (docs/UPDATES.md, "Wi-Fi setup"): a network picked, its password, a result, Forget.
     "update-wifi-pick": WIFI + ",next",
     "update-wifi-password": WIFI + ",next,activate",
+    "update-wifi-password-del-empty": WIFI + ",next,activate,down,down,down,previous",
     "update-wifi-saved": WIFI + ",next,activate" + ",activate" * 8 + ",up,previous,activate",
     "update-wifi-forget": WIFI + ",next" * 7,
     "update-wifi-connected": WIFI + ",next" * 6 + ",activate",
@@ -118,11 +138,26 @@ UPDATES = {"update-list": "newer", "update-list-firmware": "firmware",
            "update-check-latest": "check-latest",
            "update-wifi": "newer",
            "update-wifi-none": "wifi-none", "update-wifi-failed": "wifi-failed",
-           "update-wifi-pick": "newer", "update-wifi-password": "newer", "update-wifi-saved": "newer",
+           "update-wifi-pick": "newer", "update-wifi-password": "newer",
+           "update-wifi-password-del-empty": "newer", "update-wifi-saved": "newer",
            "update-wifi-forget": "wifi-saved", "update-wifi-connected": "wifi-saved"}
 FIXTURES = {"library": "four", "library-tile": "four", "add-books": "four",
             "library-second": "four", "library-last": "four", "library-empty": "empty",
             "library-unavailable": "unavailable"}
+# Extra CLI flags per screen (also reusable by future feature-gated preview screens
+# without duplicating any firmware rendering logic outside rust/firmware).
+EXTRA_ARGS = {
+    "reading-statistics-days": ("--stats", "ready"),
+    "reading-statistics-periods": ("--stats", "ready"),
+    "app-offer": ("--app-package", "offer"),
+    "app-installed": ("--app-package", "offer"),
+    "app-refused-damaged": ("--app-package", "damaged"),
+    "app-unconfirmed": ("--app-package", "unconfirmed"),
+}
+# Presses that are intentionally unlabeled on a screen (no bottom-bar pill, yet
+# accepted for a single-press effect). Multi-press Easter eggs leave a single
+# press unchanged and need no exception here.
+UNLABELED = frozenset()
 # As the firmware switch's, an unconfirmed save keeps Select: it tries
 # again, and goes on once a later reader save is verified. A save only
 # happens for a book read in this boot, so Library's first book turns a page.
@@ -161,6 +196,25 @@ def joined(*actions):
     return ",".join(action for action in actions if action)
 
 
+def verify_rail_contract(before, probe, *, restarts=(), unlabeled=()):
+    """Verify both directions of the bottom-bar rail contract on rendered pixels:
+    every shown button changes the screen (unless in `restarts`), and every
+    hidden button leaves the screen unchanged (unless in `unlabeled`).
+    Returns a list of violation messages (empty means pass).
+    """
+    data = pixels(before)
+    violations = []
+    for center, press in zip(CENTERS, PRESSES):
+        visible = shown(data, center)
+        if visible and press not in restarts:
+            if probe(press) == before:
+                violations.append(f"{press} is shown, so it must change the screen")
+        elif not visible and press not in unlabeled:
+            if probe(press) != before:
+                violations.append(f"{press} is hidden, so it must not change the screen")
+    return violations
+
+
 class SystemUiRuleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -189,7 +243,8 @@ class SystemUiRuleTests(unittest.TestCase):
             return cls.output("", *STATIC[name])
         fixture = ("--library-fixture", FIXTURES[name]) if name in FIXTURES else ()
         card = ("--update", UPDATES[name]) if name in UPDATES else ()
-        return cls.output(joined(SCREENS[name], press), *fixture, *card)
+        extra = EXTRA_ARGS.get(name, ())
+        return cls.output(joined(SCREENS[name], press), *fixture, *card, *extra)
 
     def test_every_system_screen_shares_the_system_bar(self):
         for name in [*SCREENS, *STATIC]:
@@ -289,17 +344,127 @@ class SystemUiRuleTests(unittest.TestCase):
         done = pixels(self.output(UPDATE + ",activate,activate", "--update", "newer"))
         self.assertFalse([c for c in CENTERS if shown(done, c)], "no button on the restarting page")
         self.assertNotEqual(done, writing)
+        switching = pixels(self.output(SETTINGS + ",next" * 5 + ",activate,activate", "--other-firmware", "crosspoint"))
+        self.assertEqual(switching[:BAR * WIDTH // 8], self.system[:BAR * WIDTH // 8])
+        self.assertFalse([c for c in CENTERS if shown(switching, c)], "no button while switching firmware")
 
-    def test_every_shown_button_does_something(self):
-        # A press that changes nothing has no button: at list ends, with no
-        # other pause to pick, and in every other reachable state.
+    def test_every_shown_button_does_something_and_hidden_ones_do_nothing(self):
+        # Bidirectional rail contract on every reachable screen: a shown button
+        # changes the screen, and a hidden button does nothing unless explicitly
+        # declared unlabeled.
         for name in SCREENS:
             before = self.screen(name)
-            for center, press in zip(CENTERS, PRESSES):
-                if shown(pixels(before), center) and (name, press) not in RESTARTS:
-                    with self.subTest(name, press=press):
-                        self.assertNotEqual(self.screen(name, press), before,
-                                            f"{press} is shown, so it changes the screen")
+            restarts = {press for screen, press in RESTARTS if screen == name}
+            unlabeled = {press for screen, press in UNLABELED if screen == name}
+            with self.subTest(name):
+                violations = verify_rail_contract(
+                    before, lambda press, n=name: self.screen(n, press),
+                    restarts=restarts, unlabeled=unlabeled,
+                )
+                self.assertEqual(violations, [], "; ".join(violations))
+
+    def test_installer_setup_button_contract(self):
+        # Computer setup screens use the shared button rail and obey the same
+        # bidirectional contract on the real firmware: Consent (both rows),
+        # Saving (Cancel only, ignores Confirm/Prev/Next/Power), Summary (Next).
+        expected_slots = {
+            "consent": [CENTERS[0], CENTERS[1], CENTERS[3]],
+            "saving": [CENTERS[0]],
+            "saved": [CENTERS[1]],
+        }
+        for scene, expected in expected_slots.items():
+            with self.subTest(scene):
+                frame = subprocess.run(
+                    [str(self.binary), "--installer-setup", scene],
+                    check=True, capture_output=True,
+                ).stdout
+                visible = [c for c in CENTERS if shown(pixels(frame), c)]
+                self.assertEqual(visible, expected, f"installer-setup {scene} button slots")
+
+        firmware = rust_preview.FIRMWARE
+        key_codes = {"back": 0, "activate": 1, "previous": 2, "next": 3}
+
+        def setup_frame(keys, *, conf=None):
+            with tempfile.TemporaryDirectory(prefix="newt-setup-rule-") as scratch:
+                directory = Path(scratch)
+                card = directory / "card"
+                card.mkdir()
+                shutil.copyfile(preview_driver.SAMPLE, card / "The Small Lantern.epub")
+                choices = {"orientation": "portrait", "font": "serif", "time-format": "12h",
+                           "time-zone": "us-pacific", "holiday-outfits": ["christmas"]}
+                message = {"newt": "setup", "version": 1, "choices": choices}
+                (directory / "usb-input.txt").write_text(json.dumps(message, separators=(",", ":")) + "\n")
+                if conf:
+                    preview_driver.write_conf(directory, conf)
+                rust_preview.boot(firmware, directory, keys, "power-on")
+                return (directory / "frame.pbm").read_bytes()
+
+        # Live Consent (row 0 = Allow, row 1 = Not now): bidirectional rail contract.
+        for label, prefix in (("consent-allow", ()), ("consent-not-now", (3,))):
+            with self.subTest(label):
+                before = setup_frame(prefix)
+                violations = verify_rail_contract(
+                    before, lambda press, p=prefix: setup_frame((*p, key_codes[press])),
+                )
+                self.assertEqual(violations, [], "; ".join(violations))
+
+        # Live Saving: Back cancels early (different Summary), while Confirm/Prev/Next/Power are ignored.
+        saving_conf = {"script.press-after-paint-ms": 50}
+        completed = setup_frame((1,), conf=saving_conf)
+        cancelled = setup_frame((1, 0), conf=saving_conf)
+        self.assertNotEqual(cancelled, completed, "Cancel during Saving must stop before all items save")
+        for press, code in (("activate", 1), ("previous", 2), ("next", 3), ("sleep", 6)):
+            with self.subTest("saving", press=press):
+                self.assertEqual(
+                    setup_frame((1, code), conf=saving_conf), completed,
+                    f"{press} during Saving must be ignored",
+                )
+
+        # Live Summary: bidirectional rail contract (only Confirm/Next changes the screen).
+        summary = subprocess.run(
+            [str(self.binary), "--installer-setup", "saved"],
+            check=True, capture_output=True,
+        ).stdout
+        violations = verify_rail_contract(
+            summary,
+            lambda press: subprocess.run(
+                [str(self.binary), "--installer-setup", "saved", "--actions", press],
+                check=True, capture_output=True,
+            ).stdout,
+        )
+        self.assertEqual(violations, [], "; ".join(violations))
+
+    def test_side_rocker_matches_bottom_navigation(self):
+        # Physical side Up/Down map to the same logical Previous/Next as chin
+        # Left/Right on lists, and move rows on the 2D Wi-Fi password keyboard.
+        self.assertEqual(self.screen("settings", "down"), self.screen("settings", "next"))
+        self.assertEqual(self.screen("zone-list-middle", "up"), self.screen("zone-list-middle", "previous"))
+        self.assertEqual(self.screen("zone-list-middle", "down"), self.screen("zone-list-middle", "next"))
+        self.assertNotEqual(self.screen("update-wifi-password", "down"), self.screen("update-wifi-password", "next"))
+
+    def test_rail_contract_negative_controls(self):
+        # Prove verify_rail_contract catches both a labeled unhandled button and
+        # an unlabeled handled button.
+        before = self.screen("whats-new")  # only Back is shown
+        other = self.screen("about-whats-new-row")
+        self.assertNotEqual(before, other)
+        # 1. Back is shown, but pressing Back does nothing -> caught.
+        labeled_unhandled = verify_rail_contract(before, lambda _press: before)
+        self.assertTrue(any("back is shown" in msg for msg in labeled_unhandled), labeled_unhandled)
+        # 2. Next is hidden, yet pressing Next changes the screen -> caught.
+        unlabeled_handled = verify_rail_contract(
+            before, lambda press: other if press in ("back", "next") else before
+        )
+        self.assertTrue(any("next is hidden" in msg for msg in unlabeled_handled), unlabeled_handled)
+        # 3. Declaring Next intentionally unlabeled clears the violation.
+        self.assertEqual(
+            verify_rail_contract(
+                before,
+                lambda press: other if press in ("back", "next") else before,
+                unlabeled=("next",),
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

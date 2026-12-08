@@ -23,9 +23,7 @@ fn main() {
     for plane in [HomePlane::Monochrome, HomePlane::Lsb, HomePlane::Msb] {
         newt_system_ui::draw_frosted_system_base(&SystemBar::default(), plane, Some(&mut frame));
         padding_is_white(&frame, plane);
-        newt_system_ui::draw_system_footer(Some(&mut frame), SystemButtons {
-            confirm: Some(b"Select"), ..SystemButtons::default()
-        }, plane);
+        newt_system_ui::draw_system_footer(Some(&mut frame), SystemButtons::confirm_only(b"Select"), plane);
         footer_is_visible(&frame, plane);
         print!("FOOTER ");
         for y in HEIGHT - 44..HEIGHT {

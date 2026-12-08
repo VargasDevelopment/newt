@@ -79,22 +79,10 @@ fn settings(
     info: &DeviceInfo<'_>,
 ) {
     let row = state.settings_row;
-    let missing =
-        row == SettingsRow::FirmwareSwitch && info.firmware_switch == FirmwareSwitch::Missing;
-    let action = match row {
-        SettingsRow::TimeZone => b"Edit".as_slice(),
-        SettingsRow::TimeFormat => b"Switch",
-        _ => b"Open",
-    };
     let mut page = SystemPage::new(
         frame,
         bar,
-        clamped_list_buttons(
-            Some(b"Back"),
-            (!missing).then_some(action),
-            row as u32,
-            ROWS.len() as u32,
-        ),
+        crate::buttons::settings_buttons(row, info.firmware_switch),
         Some(b"Settings"),
     );
     let mut label = [0; 48];
@@ -211,12 +199,7 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
     let mut page = SystemPage::new(
         frame,
         bar,
-        clamped_list_buttons(
-            Some(b"Back"),
-            selected.then_some(b"Open".as_slice()),
-            u32::from(selected),
-            2,
-        ),
+        crate::buttons::about_buttons(view),
         Some(b"About your X3"),
     );
     text(page.canvas(), 50, 160, b"Newt for Xteink X3", 24, true, 428);
@@ -250,16 +233,7 @@ fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, na
     let mut page = SystemPage::new(
         frame,
         bar,
-        SystemButtons {
-            back: Some(b"Back"),
-            confirm: Some(if slot == FirmwareSwitch::Missing {
-                b""
-            } else {
-                b"Restart"
-            }),
-            previous: Some(b""),
-            next: Some(b""),
-        },
+        crate::buttons::firmware_switch_buttons(slot),
         Some(b"Switch firmware"),
     );
     let mut buf = [0; 128];
@@ -331,11 +305,7 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
     let mut page = SystemPage::new(
         frame,
         bar,
-        SystemButtons {
-            back: Some(b"Back"),
-            confirm: Some(b"About"),
-            ..Default::default()
-        },
+        crate::buttons::diagnostics_buttons(),
         Some(b"Diagnostics"),
     );
     let c = page.canvas();
@@ -519,10 +489,7 @@ pub fn render_device_ui(
             let mut page = SystemPage::new(
                 frame,
                 bar,
-                SystemButtons {
-                    back: Some(b"Back"),
-                    ..Default::default()
-                },
+                crate::buttons::whats_new_buttons(),
                 Some(title),
             );
             let mut top = SYSTEM_BODY_TOP;

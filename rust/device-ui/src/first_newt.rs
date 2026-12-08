@@ -3,7 +3,7 @@
 //! an Easter egg. A port of the awake `newtMascot` and its `Canvas::line`
 //! and filled `Canvas::circle` from render.cpp at 44c454d
 //! (assets/first-boot-newt), so the drawing matches the original pixel for pixel.
-use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
+use newt_system_ui::{SystemBar, SystemPage};
 use newt_ui_canvas::{Frame, UiCanvas};
 
 /// Body, toes and mouth, as (ax, ay, bx, by) in the original's units.
@@ -22,8 +22,7 @@ const EYES: [[i32; 2]; 2] = [[22, 30], [38, 31]];
 /// The original page as a system page: its title, drawing and caption. Its
 /// centred "Back to About" hint is the rail's Back button here.
 pub(crate) fn first_newt(frame: Option<&mut Frame>, bar: &SystemBar) {
-    let back = SystemButtons { back: Some(b"Back"), ..Default::default() };
-    let mut page = SystemPage::new(frame, bar, back, Some(b"The first Newt"));
+    let mut page = SystemPage::new(frame, bar, crate::buttons::first_newt_buttons(), Some(b"The first Newt"));
     draw_first_newt(page.canvas());
     page.canvas().center(565, Some(b"A little device. A little friend."), 21, false);
 }

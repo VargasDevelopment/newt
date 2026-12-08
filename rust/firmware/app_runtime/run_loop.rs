@@ -242,7 +242,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             if ui.setup.phase != Phase::Idle {
                 match (ui.setup.phase, action) {
                     (Phase::Books, Action::Back) => ui.setup = computer_setup::Setup::default(),
-                    (phase, Action::Sleep) if phase != Phase::Saving => {
+                    (phase, Action::Sleep) if computer_setup::accepts_sleep(phase) => {
                         ui.setup = computer_setup::Setup::default();
                     }
                     _ => {
@@ -519,11 +519,29 @@ fn input_screen(screen: Screen) -> input::Screen {
         _ => input::Screen::Other,
     }
 }
-fn core_action(action: input::Action) -> Action {
+const fn core_action(action: input::Action) -> Action {
     match action { input::Action::Previous => Action::Previous, input::Action::Next => Action::Next,
         input::Action::Activate => Action::Activate, input::Action::Back => Action::Back,
         input::Action::Sleep => Action::Sleep, input::Action::Read => Action::Read }
 }
+// Bind Salamander's physical-to-logical system-screen map to ButtonContract's PhysicalInput.
+const _: () = {
+    use newt_system_ui::PhysicalInput as P;
+    const PAIRS: [(input::Button, P); 7] = [
+        (input::Button::Back, P::Back), (input::Button::Confirm, P::Confirm),
+        (input::Button::Left, P::Left), (input::Button::Right, P::Right),
+        (input::Button::Up, P::Up), (input::Button::Down, P::Down),
+        (input::Button::Power, P::Power),
+    ];
+    let mut i = 0;
+    while i < PAIRS.len() {
+        let (btn, physical) = PAIRS[i];
+        let actual = core_action(input::action_for_button(btn, input::Screen::Other)) as u8;
+        let expected = physical.system_action() as u8;
+        assert!(actual == expected);
+        i += 1;
+    }
+};
 #[cfg(feature = "dev-usb")]
 fn synthetic_action(button: u8, screen: Screen) -> Option<input::Action> {
     let button = match button { 0 => input::Button::Back, 1 => input::Button::Confirm,

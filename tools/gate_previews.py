@@ -156,6 +156,37 @@ def main() -> None:
             "the CrossInk line draws on the dated and undated page")
     pbm, png = export_preview(binary, "device-settings-stats-row", "device", actions="next,next,next,next")
     png_roundtrip(pbm.read_bytes(), png.read_bytes())
+    # Reading statistics graph sub-views (Days and Time of day).
+    for name, suffix in (("device-stats-days", ",next"), ("device-stats-periods", ",next,next")):
+        pbm, png = export_preview(binary, name, "device", actions="next,next,next,next,activate" + suffix,
+                                  stats="ready", clock="21:30")
+        png_roundtrip(pbm.read_bytes(), png.read_bytes())
+    require(len({(ROOT / f"artifacts/device-stats-{view}.pbm").read_bytes()
+                 for view in ("ready", "days", "periods")}) == 3,
+            "Summary, Days and Periods draw distinct statistics views")
+    # Quick start steps (reached from Settings' last row) and computer setup scenes.
+    qs = ",".join(["next"] * 9 + ["activate"])
+    quick_start_steps = (
+        ("quick-start-welcome", qs),
+        ("quick-start-reading", qs + ",activate"),
+        ("quick-start-timezone", qs + ",activate,activate"),
+        ("quick-start-wifi", qs + ",activate,activate,next,activate"),
+        ("quick-start-books", qs + ",activate,activate,next,activate,next,activate"),
+        ("quick-start-done", qs + ",activate,activate,next,activate,next,activate,activate"),
+    )
+    for name, actions in quick_start_steps:
+        pbm, png = export_preview(binary, name, "device", actions=actions)
+        png_roundtrip(pbm.read_bytes(), png.read_bytes())
+    require(len({(ROOT / f"artifacts/{name}.pbm").read_bytes() for name, _ in quick_start_steps})
+            == len(quick_start_steps), "each Quick start step draws its own screen")
+    for scene in ("consent", "saving", "saved"):
+        pbm, png = export_preview(binary, f"installer-setup-{scene}", "home", installer_setup=scene)
+        png_roundtrip(pbm.read_bytes(), png.read_bytes())
+    require(len({(ROOT / f"artifacts/installer-setup-{scene}.pbm").read_bytes()
+                 for scene in ("consent", "saving", "saved")}) == 3,
+            "each computer setup phase draws its own screen")
+    pbm, png = export_preview(binary, "add-books-entry", "library", library="four", actions="previous,activate")
+    png_roundtrip(pbm.read_bytes(), png.read_bytes())
     # Sleep screen (#202, #128): three toggle rows plus Holiday outfits submenu.
     for name, actions in (("device-sleep-screen", "next,next,activate"),
                           ("device-sleep-screen-week-on", "next,next,activate,next,activate"),
