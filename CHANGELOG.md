@@ -15,6 +15,22 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.13.1
+
+### Fix
+- **display**: balance UC8279d monochrome rebases and power off at idle (#376)
+- **build**: pin Stage backdrop asset in crash-output guard (#375)
+- **salamander**: power off display panel before chip restart (#374)
+- **salamander**: condition UC8279 Direct after confirmed DU (#373)
+- **reading**: validate pinned latency baseline at review time (#362)
+- **add-books**: bound card readiness directory reads (#367)
+- **reader**: try the 20 px table grid floor at extra large text (#368)
+### Perf
+- **reader**: reuse source record path snapshots (#372)
+- **reader**: reuse warm chapter cache presence (#371)
+- **frame**: rotate portrait planes in packed tiles (#370)
+- **reader**: skip Saving when Back verification finishes quickly (#369)
+
 ## v0.13.0
 
 ### Feat
