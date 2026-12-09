@@ -1,6 +1,6 @@
 """HTTPS, `esp_timer` sweep, header callback, and TLS-frame Salamander leaf
 tests, compile-fail guards, and causal negative controls for
-`tests/reader_startup_test.py`."""
+`tests/salamander_update_https_test.py`."""
 
 UPDATE_HTTPS_LEAF_CONTROLS = (
     ('https-header-cap-raised', 'salamander/board/update_https.rs', True,
@@ -106,7 +106,7 @@ def update_https_leaves(owner, run, workspace, graph, fake, label, *, control=Fa
     run.run([*flags, '-Copt-level=s',
              *([] if control else ['-Dwarnings']),
              '--crate-name=update_https_leaves',
-             workspace / 'tests/reader_startup/update_https_leaves.rs', '-o', executable], workspace)
+             workspace / 'tests/salamander_update_https/update_https_leaves.rs', '-o', executable], workspace)
     return executable
 
 

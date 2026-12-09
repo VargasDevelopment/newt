@@ -45,12 +45,17 @@ RUST_PACKETS = {'slot_vectors_test.py': ('rust/tests/slot_vectors/',),
                 'producer_fill_policy_test.py': ('rust/tests/producer_fill_policy/',),
                 'reader_startup_test.py': ('rust/tests/reader_startup/',),
                 'reader_recovery_test.py': ('rust/tests/reader_short_turn/',
-                                            'rust/tests/reader_action_storage/')}
+                                            'rust/tests/reader_action_storage/'),
+                'salamander_update_https_test.py': ('rust/tests/salamander_update_https/',)}
 # Extra non-tests/ files owned by a test (not shared by all rust:* families).
 PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
                  # reader_statistics/board_fake.c #includes reader_checkpoint/board_fake.c.
                  'reader_startup_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
                  'reader_recovery_test.py': ('rust/tests/reader_startup/flash.rs',),
+                 'salamander_update_https_test.py': (
+                     'rust/tests/reader_checkpoint/board_fake.c',
+                     'rust/tests/reader_statistics/board_fake.c',
+                 ),
                  'producer_fill_policy_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
                  'record_save_cancel_test.py': ('rust/native-storage/tests/record_save_cancel.rs',),
                  'preview_reader_work_full_test.py': ('reader-work-baseline.json',)}

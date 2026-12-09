@@ -568,12 +568,6 @@ def check_wifi_station_leaves(run, workspace, support, board_target, board_graph
         sys.modules[__name__], run, workspace, support, board_target, board_graph, fake, controls)
 
 
-def check_update_https_leaves(run, workspace, support, board_target, board_graph, fake, controls):
-    update_https = load('reader_startup_update_https', ROOT / 'tests/reader_startup_update_https.py')
-    return update_https.check_update_https_leaves(
-        sys.modules[__name__], run, workspace, support, board_target, board_graph, fake, controls)
-
-
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     graph = startup_graph(run, workspace, support, 'startup-target')
@@ -591,7 +585,6 @@ def prove(run, workspace, support):
     killed += check_sha256_leaves(run, workspace, support, board_graph, controls)
     killed += check_wifi_memory_leaves(run, workspace, support, board_graph, controls)
     killed += check_wifi_station_leaves(run, workspace, support, board_target, board_graph, fake, controls)
-    killed += check_update_https_leaves(run, workspace, support, board_target, board_graph, fake, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']

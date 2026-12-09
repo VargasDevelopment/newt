@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Scripted C-ABI fakes for `nh_http_*`, `nh_timer_*`, `nh_socket_*`, and
-//! `nh_tls_*` used by `rust/tests/reader_startup/update_https_leaves.rs`.
+//! `nh_tls_*` used by `rust/tests/salamander_update_https/update_https_leaves.rs`.
 use core::ffi::{CStr, c_char, c_void};
 use std::sync::Mutex;
 
