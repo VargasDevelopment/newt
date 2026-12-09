@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import shutil
 import sys
 import tempfile
@@ -22,8 +23,9 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from gate_tier import negative_controls
-from rust_health import (CHECKS, Baseline, baseline_from, main, measure, run_checks, size_warnings,  # noqa: E402
-                         write_baseline)
+from rust_health import (BASELINE, CHECKS, ROOT, Baseline, Tree, _measure_file, baseline_from, main, measure,
+                         run_checks, size_warnings, write_baseline)  # noqa: E402
+from rust_source import lex, test_spans  # noqa: E402
 
 Mutation = Callable[[Path], None]
 
@@ -233,6 +235,34 @@ class RustHealthTest(unittest.TestCase):
             NEW_UNWRAP(root)
             self.assertEqual(main(['--root', str(root), '--baseline', str(path), '--update']), 1)
         self.assertEqual(path.read_bytes(), tightened)
+
+    def test_repo_baseline_locks_board_leaf_callers(self) -> None:
+        baseline: Baseline = json.loads(BASELINE.read_text())
+        checks = {name: check for name, check in CHECKS.items() if name != 'generated'}
+        for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs'):
+            with self.subTest(path=relpath):
+                self.assertNotIn(relpath, baseline['native_exceptions'])
+                self.assertIn(relpath, baseline['files'])
+                self.assertEqual(baseline['files'][relpath].get('unsafe_extern', 0), 0)
+                text = (ROOT / relpath).read_text()
+                code, comments = lex(text)
+                clean = _measure_file(relpath, text, code, comments, test_spans(code))
+                self.assertEqual(run_checks(Tree({relpath: clean}, [], set(), set(), []), baseline, checks), {})
+
+    @unittest.skipUnless(negative_controls(__file__), 'negative control not selected by the gate tier')
+    def test_negative_control_reintroduced_extern_in_board_leaf_callers(self) -> None:
+        baseline: Baseline = json.loads(BASELINE.read_text())
+        checks = {name: check for name, check in CHECKS.items() if name != 'generated'}
+        without_pair = {name: check for name, check in checks.items() if name not in ('natives', 'unsafe')}
+        for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs'):
+            with self.subTest(path=relpath):
+                text = (ROOT / relpath).read_text()
+                reintroduced = text + '\n// SAFETY: negative test.\nunsafe extern "C" { fn nb_reintroduced(); }\n'
+                bad_code, bad_comments = lex(reintroduced)
+                bad = _measure_file(relpath, reintroduced, bad_code, bad_comments, test_spans(bad_code))
+                tree = Tree({relpath: bad}, [], set(), set(), [])
+                self.assertEqual(sorted(run_checks(tree, baseline, checks)), ['natives', 'unsafe'])
+                self.assertEqual(run_checks(tree, baseline, without_pair), {})
 
 
 if __name__ == '__main__':

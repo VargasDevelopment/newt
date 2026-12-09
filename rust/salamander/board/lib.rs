@@ -16,10 +16,12 @@ pub mod retained;
 pub mod retained_words;
 mod mounted_io;
 pub use mounted_io::MountedIo;
+mod delay;
+pub use delay::delay_ms;
 mod startup;
 mod acquisition;
 mod clock_write;
-pub use startup::PendingInput;
+pub use startup::{PendingInput, allow_reading_crash_output, withhold_console};
 mod selection_init;
 pub mod reader_memory;
 #[cfg(feature = "embedded-sample")]

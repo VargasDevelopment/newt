@@ -27,13 +27,6 @@ static mut READING_PICTURE: MaybeUninit<newt_core::resume_picture::Mark> = Maybe
 #[cfg(feature = "wifi-update")]
 use crate::{app_image::{Events, TaskAccess}, update_boot::UpdateModeRequest, update_mode::Online, update_ui::ModeUi};
 
-// SAFETY: fixed entry.cpp gates over the existing console channels; no Rust
-// memory is lent, and these synchronous calls retain no context.
-unsafe extern "C" {
-    #[cfg(feature = "wifi-update")]
-    fn nb_withhold_console();
-    fn nb_allow_reading_crash_output();
-}
 /// # Safety
 /// Same one-shot SDK/display/input/global contract as newt_rust_app_run. No
 /// Wi-Fi calls or early SD mount may precede this choice; panic cannot unwind.
@@ -71,7 +64,8 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
                 return run_update(board, pending, start, probe, log, nvs, logical, _request,
                     &mut crate::update_online_runtime::Online, action);
             }
-            nb_allow_reading_crash_output();
+            // SAFETY: update mode is ruled out above on this sole startup thread.
+            newt_c3_board::allow_reading_crash_output();
             // SAFETY: the reading boot never enters the update SDK scope;
             // this one lend precedes SD or input allocation.
             let lend = crate::wifi_memory::lend();
@@ -130,7 +124,8 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
     // SAFETY: only the selected update boot reaches these SDK operations and
     // the filled view never moves; every success remains in this scope until reset.
     unsafe {
-        nb_withhold_console();
+        // SAFETY: first step of the selected update boot on the sole startup thread.
+        newt_c3_board::withhold_console();
         let mut ui = ModeUi::new(board, log, &probe);
         if ui.trace_heap("start").is_err() { crate::stop(); }
         crate::wifi_memory::run_constructors();

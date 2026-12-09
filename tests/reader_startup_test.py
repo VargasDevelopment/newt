@@ -64,10 +64,10 @@ def startup(run, workspace, graph, inputs, label, *, control=False):
     return executable
 
 
-def start_failure_graph(run, workspace, support):
+def start_failure_graph(run, workspace, support, target_name='start-failure-target'):
     """The shipped app_startup's crates; its own source compiles per program."""
     clock = load('failure_clock', workspace / 'tests/board/clock/recipe.py')
-    target = run.output / 'start-failure-target'
+    target = run.output / target_name
     run.cargo(workspace, target, 'build', '--release', '--lib', '-p', 'newt-native-input-owner',
               '-p', 'newt-device-ui', '-p', 'newt-tiny-app', '-p', 'newt-stage-home',
               '--features', 'newt-device-ui/dev-usb',
@@ -117,6 +117,87 @@ def start_failure(run, workspace, graph, label, *, control=False):
     return executable
 
 
+def board_leaves(run, workspace, graph, fake, label, *, wifi_update, dev_usb, control=False):
+    build = load('failure_build', workspace / 'tests/phased_reader/physical/build.py')
+    objects = [fake, '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-lstdc++']
+    executable = run.output / label
+    flags = [arg for arg in link_flags(build, run, graph, objects, control=control) if arg != '-Copt-level=0']
+    run.run([*flags, '-Copt-level=s',
+             *([] if control else ['-Dwarnings']),
+             *(['--cfg', 'feature="wifi-update"'] if wifi_update else []),
+             *(['--cfg', 'feature="dev-usb"'] if dev_usb else []),
+             '--crate-name=board_leaves',
+             workspace / 'tests/reader_startup/board_leaves.rs', '-o', executable], workspace)
+    return executable
+
+
+BOARD_LEAF_CONTROLS = (
+    ('board-delay-ms-dropped', 'salamander/board/delay.rs', True, False, False, 'leaves',
+     '    unsafe { nb_delay_ms(ms) }\n', '    let _ = (ms, nb_delay_ms);\n',
+     'newt_c3_board::delay_ms must forward exact millisecond values'),
+    ('board-withhold-console-dropped', 'salamander/board/startup.rs', True, True, False, 'leaves',
+     '    unsafe { nb_withhold_console() }\n', '    let _ = nb_withhold_console;\n',
+     'Salamander startup leaves must forward'),
+    ('board-allow-reading-crash-output-dropped', 'salamander/board/startup.rs', True, False, False, 'leaves',
+     '    unsafe { nb_allow_reading_crash_output() }\n', '    let _ = nb_allow_reading_crash_output;\n',
+     'Salamander startup leaves must forward'),
+    ('app-power-delay-ms-dropped', 'firmware/app_power.rs', False, False, True, 'leaves',
+     '    unsafe { newt_c3_board::delay_ms(ms) }\n',
+     '    let _ = ms;\n',
+     'app_power::delay_ms must forward through newt_c3_board::delay_ms'),
+    ('app-startup-allow-reading-crash-output-dropped', 'firmware/app_startup.rs', False, False, True, 'reading',
+     '            newt_c3_board::allow_reading_crash_output();\n', '',
+     'reading boot must open reading crash output'),
+    ('app-startup-withhold-console-dropped', 'firmware/app_startup.rs', False, True, True, 'update',
+     '        newt_c3_board::withhold_console();\n', '',
+     'update boot must withhold console before creating ModeUi'),
+)
+
+
+def check_board_leaves(run, workspace, support, failures, fake, controls):
+    for wifi_update in (False, True):
+        for dev_usb in (False, True):
+            tag = f'board-leaves-wifi-{int(wifi_update)}-usb-{int(dev_usb)}'
+            program = board_leaves(run, workspace, failures, fake, tag,
+                                   wifi_update=wifi_update, dev_usb=dev_usb)
+            cases = ('leaves', 'reading', 'update') if wifi_update else ('leaves', 'reading')
+            for case in cases:
+                run.run([program, case], workspace)
+    killed = []
+    if controls:
+        prev_rustflags = run.env.get('RUSTFLAGS')
+        control_workspace = run.output / 'board-leaves-controls' / 'rust'
+        shutil.copytree(workspace, control_workspace)
+        for name, relpath, rebuild_crate, wifi_update, dev_usb, case, old, new, witness in BOARD_LEAF_CONTROLS:
+            source = control_workspace / relpath
+            text = source.read_text()
+            support.require(text.count(old) == 1, f'control {name}: one causal mutation anchor')
+            source.write_text(text.replace(old, new, 1))
+            try:
+                if rebuild_crate:
+                    run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+                    _, graph = start_failure_graph(run, control_workspace, support, 'board-leaves-control-target')
+                else:
+                    graph = failures
+                program = board_leaves(run, control_workspace, graph, fake, 'leaves-' + name,
+                                       wifi_update=wifi_update, dev_usb=dev_usb, control=True)
+                number = len(run.commands)
+                try:
+                    run.run([program, case], control_workspace)
+                except RuntimeError:
+                    stderr = (run.output / f'{number:03d}.stderr').read_text()
+                    support.require('panicked at ' in stderr and witness in stderr,
+                                    f'control {name}: runtime assertion required for mutation kill')
+                    killed.append(name)
+                else:
+                    raise RuntimeError('mutation survived: ' + name)
+            finally:
+                source.write_text(text)
+                if prev_rustflags is not None:
+                    run.env['RUSTFLAGS'] = prev_rustflags
+    return killed
+
+
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     graph = startup_graph(run, workspace, support, 'startup-target')
@@ -128,7 +209,7 @@ def prove(run, workspace, support):
     failure_program = start_failure(run, workspace, failures, 'start-failure')
     for case in ('panel', 'no-panel'):
         run.run([failure_program, case], workspace)
-    killed = []
+    killed = check_board_leaves(run, workspace, support, failures, fake, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']
