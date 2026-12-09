@@ -44,6 +44,12 @@ struct HwCdcModel {
     host_urb: Vec<u8>,
     host_delivered: Vec<u8>,
     zlp_count: usize,
+    begin_calls: usize,
+    tx_timeout_ms: Option<u32>,
+    nsc_write_calls: usize,
+    wake_calls: usize,
+    available_for_write_calls: usize,
+    disconnected_write_result: usize,
 }
 
 impl HwCdcModel {
@@ -63,6 +69,12 @@ impl HwCdcModel {
             host_urb: Vec::new(),
             host_delivered: Vec::new(),
             zlp_count: 0,
+            begin_calls: 0,
+            tx_timeout_ms: None,
+            nsc_write_calls: 0,
+            wake_calls: 0,
+            available_for_write_calls: 0,
+            disconnected_write_result: 0,
         }
     }
 
@@ -114,8 +126,11 @@ impl HwCdcModel {
     /// Mirrors `HWCDC::write()` (`HWCDC.cpp:426-498`) for a single nonblocking
     /// write bounded by `available_for_write()`.
     fn write(&mut self, bytes: &[u8]) -> usize {
-        if !self.connected || bytes.is_empty() {
+        if bytes.is_empty() {
             return 0;
+        }
+        if !self.connected {
+            return self.disconnected_write_result.min(bytes.len());
         }
         let room = TX_RING_CAPACITY - self.tx_len;
         let count = bytes.len().min(room);
@@ -135,6 +150,7 @@ impl HwCdcModel {
 
     /// Mirrors `nsc_wake_transmitter()` (`serial_console.cpp:31-37`).
     fn wake_transmitter(&mut self) -> u8 {
+        self.wake_calls += 1;
         let writable = if self.txfifo_writable() { 1 } else { 0 };
         self.txfifo_flush();
         self.in_empty_enabled = true;
@@ -203,6 +219,16 @@ fn with_model<R>(f: impl FnOnce(&mut HwCdcModel) -> R) -> R {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn nsc_begin() {
+    with_model(|m| m.begin_calls += 1);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nsc_set_tx_timeout_ms(ms: u32) {
+    with_model(|m| m.tx_timeout_ms = Some(ms));
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn nsc_connected() -> u8 {
     with_model(|m| u8::from(m.connected))
 }
@@ -224,7 +250,10 @@ pub extern "C" fn nsc_read_byte() -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nsc_available_for_write() -> i32 {
-    with_model(|m| m.available_for_write())
+    with_model(|m| {
+        m.available_for_write_calls += 1;
+        m.available_for_write()
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -234,10 +263,11 @@ pub extern "C" fn nsc_wake_transmitter() -> u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nsc_write(data: *const u8, len: usize) -> usize {
+    with_model(|m| m.nsc_write_calls += 1);
     if data.is_null() || len == 0 {
         return 0;
     }
-    // SAFETY: `board_dev_usb::write` passes a valid slice pointer and length.
+    // SAFETY: `board_dev_usb::write` / `write_raw` passes a valid slice pointer and length.
     let slice = unsafe { std::slice::from_raw_parts(data, len) };
     with_model(|m| m.write(slice))
 }
@@ -827,4 +857,59 @@ fn cancelled_put_reply_flushes_64_byte_tail() {
     bridge.poll(&mut ch, &mut dev, "8dad3b493384", true);
     assert!(!bridge.output_pending());
     assert!(bridge.background_work_ready());
+}
+
+#[test]
+fn console_setup_and_raw_write_route_through_board_dev_usb() {
+    with_model(|m| *m = HwCdcModel::new(0));
+
+    // SAFETY: single-threaded host test owns the fake HWCDC model.
+    let owner = unsafe { board_dev_usb::begin() };
+    assert_eq!(std::mem::size_of_val(&owner), 0);
+    with_model(|m| {
+        assert_eq!(m.begin_calls, 1);
+        assert_eq!(m.tx_timeout_ms, None);
+    });
+
+    // SAFETY: follows begin() on the same test thread.
+    unsafe { board_dev_usb::set_tx_timeout_ms(5) };
+    with_model(|m| assert_eq!(m.tx_timeout_ms, Some(5)));
+
+    // Direct console write forwards straight to nsc_write without waking TX
+    // or pre-checking available_for_write().
+    assert_eq!(board_dev_usb::write_raw(b"boot\n"), 5);
+    with_model(|m| {
+        assert_eq!(m.nsc_write_calls, 1);
+        assert_eq!(m.wake_calls, 0);
+        assert_eq!(m.available_for_write_calls, 0);
+        m.step_usb_frames(2);
+        assert_eq!(m.take_delivered_lines(), vec!["boot"]);
+    });
+
+    // Empty raw write returns 0 cleanly without checking room.
+    assert_eq!(board_dev_usb::write_raw(b""), 0);
+    with_model(|m| {
+        assert_eq!(m.nsc_write_calls, 2);
+        assert_eq!(m.available_for_write_calls, 0);
+    });
+
+    // When disconnected, write_raw still calls nsc_write directly and forwards
+    // a nonzero return count unchanged (matching HWCDC's behavior when its
+    // latched flag is clear), while dev_usb::write short-circuits first.
+    with_model(|m| {
+        m.connected = false;
+        m.disconnected_write_result = 3;
+    });
+    assert_eq!(board_dev_usb::write(b"skip\n"), 0);
+    with_model(|m| {
+        assert_eq!(m.nsc_write_calls, 2);
+        assert_eq!(m.wake_calls, 0);
+        assert_eq!(m.available_for_write_calls, 0);
+    });
+    assert_eq!(board_dev_usb::write_raw(b"offline\n"), 3);
+    with_model(|m| {
+        assert_eq!(m.nsc_write_calls, 3);
+        assert_eq!(m.wake_calls, 0);
+        assert_eq!(m.available_for_write_calls, 0);
+    });
 }

@@ -8,10 +8,12 @@ extern "C" {
 #endif
 /* Private ABI over the SDK's Serial: the C3 USB Serial/JTAG HWCDC that
  * ARDUINO_USB_MODE=1 and ARDUINO_USB_CDC_ON_BOOT=1 select (platformio.ini at
- * bc9ffda5, framework-arduinoespressif32 3.3.7). Sole caller:
- * rust/firmware/serial_console.rs. Each entry makes at most one synchronous
- * SDK call, except the scoped DEV RX loan uses the C3 HAL FIFO while its RX
- * interrupt is masked. No retry, allocation or retained caller pointer. */
+ * bc9ffda5, framework-arduinoespressif32 3.3.7). Rust native owners live in
+ * Salamander (`rust/salamander/board/dev_usb.rs`, plus
+ * `rust/salamander/native_io/cover_observer.rs` for `nsc_write`). Each entry
+ * makes at most one synchronous SDK call, except the scoped DEV RX loan uses
+ * the C3 HAL FIFO while its RX interrupt is masked. No retry, allocation or
+ * retained caller pointer. */
 
 /* Serial.begin(115200), as firmware/main.cpp setup. Once, before any write. */
 void nsc_begin(void);

@@ -207,10 +207,8 @@
     },
     "rust/firmware/sd_revision.rs": {},
     "rust/firmware/serial_console.rs": {
-      "unsafe_block": 2,
-      "unsafe_extern": 1,
-      "unsafe_fn": 1,
-      "unsafe_undocumented": 1
+      "unsafe_block": 1,
+      "unsafe_fn": 1
     },
     "rust/firmware/stats_clock.rs": {},
     "rust/host/src/admission_protocol.rs": {
@@ -759,7 +757,6 @@
     "rust/firmware/reader_hash.rs": 1,
     "rust/firmware/reader_image.rs": 1,
     "rust/firmware/reader_linebreak.rs": 1,
-    "rust/firmware/serial_console.rs": 1,
     "rust/firmware/update_https.rs": 1,
     "rust/firmware/update_https_headers.rs": 2,
     "rust/firmware/update_https_native.rs": 4,

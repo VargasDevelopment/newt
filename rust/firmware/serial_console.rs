@@ -1,18 +1,12 @@
 //! MIT. Firmware text sink over the SDK's USB Serial: `Serial.begin(115200)`,
-//! then, in DEV builds only, `Serial.setTxTimeoutMs(5)`. The native side is
-//! serial_console/native. Each `write_str` is one SDK write, which holds the
+//! then, in DEV builds only, `Serial.setTxTimeoutMs(5)`. The native `nsc_*`
+//! leaves live in Salamander (`newt_c3_board::dev_usb`, backed by
+//! `serial_console/native`). Each `write_str` is one SDK write, which holds the
 //! SDK's transmit lock for the whole call, as one pinned `printf` does; a
 //! caller stages what it writes together (write_clock_log stages each of the
 //! pinned two halves). In DEV builds a row longer than the transmit ring is
-//! written in ring-sized parts. Unsafe is confined to the bridge calls.
+//! written in ring-sized parts.
 use core::{fmt, marker::PhantomData};
-
-unsafe extern "C" {
-    fn nsc_begin();
-    #[cfg(feature = "dev-usb")]
-    fn nsc_set_tx_timeout_ms(ms: u32);
-    fn nsc_write(data: *const u8, len: usize) -> usize;
-}
 
 /// main.cpp's DEV transmit bound. A blocked write gives up after a few ms
 /// instead of the SDK's 100 ms default when no host drains USB.
@@ -39,7 +33,7 @@ impl SerialConsole {
 
     // This UI-only owner holds no Rust buffer; SDK writes also share its input probe.
     #[cfg(not(feature = "dev-usb"))]
-    pub fn write_bytes(&self, bytes: &[u8]) -> usize { sdk_write(bytes) }
+    pub fn write_bytes(&self, bytes: &[u8]) -> usize { newt_c3_board::dev_usb::write_raw(bytes) }
 
     /// DEV: HWCDC is never offered more than its ring has room for. A write
     /// that waits inside HWCDC for 5 ms latches its `connected` flag false,
@@ -56,7 +50,7 @@ impl SerialConsole {
                 self.skipped.set(self.skipped.get().wrapping_add(1));
                 break;
             }
-            let put = sdk_write(part);
+            let put = dev_usb::write_raw(part);
             sent += put;
             if put != part.len() { break; }
         }
@@ -79,11 +73,11 @@ impl SerialConsole {
         // SAFETY: the caller's contract. Each call returns synchronously and
         // retains no Rust pointer. The receive authority is zero-sized.
         unsafe {
-            nsc_begin();
+            let receive = newt_c3_board::dev_usb::begin();
             #[cfg(feature = "dev-usb")]
-            nsc_set_tx_timeout_ms(DEV_TX_TIMEOUT_MS);
+            newt_c3_board::dev_usb::set_tx_timeout_ms(DEV_TX_TIMEOUT_MS);
             Self { _task: PhantomData,
-                receive: Some(newt_c3_board::dev_usb::ReceiveOwner::acquired()),
+                receive: Some(receive),
                 #[cfg(feature = "dev-usb")]
                 skipped: core::cell::Cell::new(0),
             }
@@ -106,12 +100,6 @@ impl SerialConsole {
         link: &'a mut newt_core::dev_link::LinkWatch) -> DevChannel<'a> {
         DevChannel { _serial: self, link, clock, setup_rx: None }
     }
-}
-
-/// One synchronous SDK write; every console write goes through it.
-fn sdk_write(bytes: &[u8]) -> usize {
-    // SAFETY: bytes stays live for this synchronous existing SDK write.
-    unsafe { nsc_write(bytes.as_ptr(), bytes.len()) }
 }
 
 #[cfg(feature = "dev-usb")]
