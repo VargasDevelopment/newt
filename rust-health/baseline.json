@@ -226,6 +226,9 @@
       "unsafe_fn": 1
     },
     "rust/firmware/stats_clock.rs": {},
+    "rust/firmware/update_https.rs": {
+      "unsafe_block": 14
+    },
     "rust/firmware/update_native.rs": {
       "unsafe_block": 31,
       "unsafe_fn": 1
@@ -525,6 +528,12 @@
       "unsafe_extern": 1,
       "unsafe_fn": 6
     },
+    "rust/salamander/board/update_https.rs": {
+      "unsafe_attr": 1,
+      "unsafe_block": 27,
+      "unsafe_extern": 1,
+      "unsafe_fn": 21
+    },
     "rust/salamander/board/wifi_memory.rs": {
       "unsafe_block": 4,
       "unsafe_extern": 1,
@@ -800,10 +809,6 @@
     "rust/firmware/fonts/native.rs": 7,
     "rust/firmware/lib.rs": 5,
     "rust/firmware/reader_linebreak.rs": 1,
-    "rust/firmware/update_https.rs": 1,
-    "rust/firmware/update_https_headers.rs": 2,
-    "rust/firmware/update_https_native.rs": 4,
-    "rust/firmware/update_tls_frame.rs": 2,
     "rust/host/src/bin/ft-font-host.rs": 4,
     "rust/host/src/chapter_layout/linebreak.rs": 1,
     "rust/host/src/xml_session/expat.rs": 7,

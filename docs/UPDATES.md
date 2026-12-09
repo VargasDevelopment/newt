@@ -374,7 +374,7 @@ Wi-Fi off, the list offers it, and the card installer checks it all again.
 
 **Memory.** TLS needs more heap than the join leaves, so Check lends the
 idle logical frame to mbedTLS during a session
-(`rust/firmware/update_tls_frame.rs`) and repaints only the download bar.
+(`rust/salamander/board/update_https.rs`) and repaints only the download bar.
 If a block is still held after the last session, update mode restarts.
 
 ## What is not protected

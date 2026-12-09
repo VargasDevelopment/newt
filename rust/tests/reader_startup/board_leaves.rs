@@ -448,7 +448,8 @@ fn check_update_https_sweep() {
     }
 
     let mut frame: Box<Frame> = Box::new([0u8; FRAME_BYTES]);
-    update_https::with_https(&mut frame, |https| {
+    let mut sdk = update_native::Sdk;
+    update_https::with_https(&mut frame, &mut sdk, |https, _| {
         // Case 1: linear deadline (1000 + 50 = 1050).
         *https_fakes::REGISTERED_SWEEP.lock().unwrap() = None;
         https_fakes::SHUTDOWN_FDS.lock().unwrap().clear();

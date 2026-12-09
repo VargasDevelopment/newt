@@ -32,7 +32,7 @@ impl update_mode::Online for Online {
         let test_builds = ui.clock.test_builds();
         // The inert lexical owner starts no SDK client/timer/loan. It spans
         // join cleanup so a kept frame can restart before permission returns.
-        update_https::with_https(logical, |http| {
+        update_https::with_https(logical, sdk, |http, sdk| {
             let mut report = WifiJoinReport::not_started();
             let mut fault = None;
             if !network.saved { outcome.result = OnlineCheck::NoNetwork; }
