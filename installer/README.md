@@ -20,9 +20,9 @@ and locked (`pnpm-lock.yaml`).
 ## What a stranger sees
 
 1. **Start.** "Install Newt" and "Install another firmware", three short
-   steps, and a fold-out "Install from the card instead" for browsers without
-   Web Serial. Safari, Firefox and phones get a plain "This browser can't
-   install Newt" with the card path open.
+   steps, and a fold-out "Install from your SD card" for USB-locked X3s and
+   browsers without Web Serial. Safari, Firefox and phones get "This browser
+   can't install over USB" with the SD card path open.
 2. **Pick the X3** in the browser's port list (the X3 shows as "USB
    JTAG/serial debug unit").
 3. **Checking your X3:** the page reads the firmware that stays and checks
@@ -145,8 +145,9 @@ log" button saves the log as one file.
 
 Only the X3 factory table is accepted. The CrossPoint flasher also accepts
 the X4 table on an X3 (app1 at 0x650000), so some X3s may carry it. The page
-refuses those ("This X3 is set up differently") and offers the card path:
-Newt's Update and Restart into another firmware are untested on that layout.
+refuses those ("This X3 is set up differently") and withholds the SD card
+recommendation: Newt's Update, Restart into another firmware, and SD card
+installation are untested on that layout.
 Accepting it means adding its exact entries to `KNOWN_TABLES`; the rest of
 the page already reads slot offsets and sizes from the table.
 

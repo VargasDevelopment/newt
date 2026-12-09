@@ -126,8 +126,9 @@ export interface Firmware {
   readonly name: string; // what the page calls it: "Newt 0.1.0-alpha.11", "CrossPoint 2.0.0"
   readonly image: Uint8Array; // exactly the app image, through its digest
   readonly identity: SlotImage;
-  readonly version?: string; // Newt's manifest version and build
+  readonly version?: string; // Newt's manifest version, build and digest
   readonly build?: string;
+  readonly sha256?: string;
 }
 
 // The name a slot or file goes by: Newt by its own mark, another firmware by
@@ -193,5 +194,5 @@ export async function checkNewt(manifestText: string, data: Uint8Array): Promise
   const identity = classify(data.subarray(0, HEAD_BYTES));
   if (identity.kind !== 'newt' || identity.newtVersion !== manifest.version || identity.newtBuild !== manifest.build)
     return null;
-  return { name: firmwareName(identity), image: data, identity, version: manifest.version, build: manifest.build };
+  return { name: firmwareName(identity), image: data, identity, version: manifest.version, build: manifest.build, sha256: manifest.sha256 };
 }

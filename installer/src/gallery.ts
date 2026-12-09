@@ -1,6 +1,7 @@
 // Every screen of the page from fixtures, through the page's own view, for
 // screenshots and review. `?state=NAME` shows one; no parameter lists them.
 import './style.css';
+import { sha256Hex } from './digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from './fixtures.ts';
 import { type Firmware, firmwareName } from './image.ts';
 import type { Problem, Screen, Survey } from './session.ts';
@@ -63,6 +64,7 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
   return [
     ['start', { kind: 'start' }],
     ['start-loading', { kind: 'start' }, { status: 'loading' }],
+    ['start-download-failed', { kind: 'start' }, { status: 'failed' }],
     ['unsupported', { kind: 'unsupported' }],
     ['choose', { kind: 'choose' }],
     ['choose-chosen', { kind: 'choose', firmware: crossInk }],
@@ -127,19 +129,44 @@ function asView(entry: Screen | View): View {
 async function main(): Promise<void> {
   const root = document.getElementById('app');
   if (!root) return;
-  const wanted = new URLSearchParams(location.search).get('state');
+  const params = new URLSearchParams(location.search);
+  const wanted = params.get('state');
+  const openSet = new Set((params.get('open') ?? '').split(',').filter(Boolean));
+  const newt = await firmware(NEWT);
   const all = await screens();
-  const ready: NewtOffer = { status: 'ready', name: NEWT_NAME };
+  const ready: NewtOffer = {
+    status: 'ready',
+    name: NEWT_NAME,
+    version: NEWT.version ?? '0.1.0-alpha.11',
+    size: newt.image.byteLength,
+    sha256: await sha256Hex(newt.image),
+    downloadUrl: '#verified-newt-blob',
+  };
+  const applyOpen = (container: HTMLElement) => {
+    const selectors: Record<string, string> = {
+      card: '.card-path',
+      details: '.file-details',
+      troubleshoot: '.card-troubleshoot',
+      other: '.card-other-fw',
+    };
+    for (const key of openSet) {
+      const selector = selectors[key];
+      const details = selector ? container.querySelector<HTMLDetailsElement>(selector) : null;
+      if (details) details.open = true;
+    }
+  };
   if (wanted) {
     const found = all.find(([name]) => name === wanted);
     if (!found) throw new Error(`No screen named ${wanted}`);
     render(root, asView(found[1]), actions, found[2] ?? ready);
+    applyOpen(root);
   } else {
     root.replaceChildren(
       ...all.map(([name, screen, offer]) => {
         const frame = document.createElement('div');
         frame.id = name;
         render(frame, asView(screen), actions, offer ?? ready);
+        applyOpen(frame);
         return frame;
       }),
     );

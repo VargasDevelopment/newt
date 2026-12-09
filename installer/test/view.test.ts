@@ -4,7 +4,7 @@ import { firmwareName } from '../src/image.ts';
 import type { Problem, Survey } from '../src/session.ts';
 import { readChoices } from '../src/setup.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from '../src/slots.ts';
-import { type Actions, desktopLinux, render, type View } from '../src/view.ts';
+import { type Actions, desktopLinux, type NewtOffer, render, type View } from '../src/view.ts';
 import { Element } from './fake-dom.ts';
 
 // Chrome's reduced user agents. Only desktop Linux needs a serial group.
@@ -36,7 +36,9 @@ describe('a port that would not open', () => {
   const failed: Problem = { code: 'no-connection', portOpened: false, detail: 'NetworkError: Failed to open serial port.' };
 
   function commands(problem: Problem, linux: boolean): (Element | string)[][] {
-    return all(renderError(problem, linux), 'code').map((code) => code.children);
+    return [...renderError(problem, linux).descendants()]
+      .filter((node) => node.className.split(/\s+/).includes('command'))
+      .flatMap((block) => all(block, 'code').map((code) => code.children));
   }
 
   it('gives Linux each group command whole, as one line to copy', () =>
@@ -112,10 +114,10 @@ async function newtSurvey(): Promise<Survey> {
   return { firmware: { name: firmwareName(identity), image, identity }, plan: found };
 }
 
-function renderView(view: View, overrides: Partial<Actions> = {}): Element {
+function renderView(view: View, overrides: Partial<Actions> = {}, offer: NewtOffer = { status: 'loading' }): Element {
   vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
   const root = new Element('main');
-  render(root as unknown as HTMLElement, view, { ...actions, ...overrides }, { status: 'loading' });
+  render(root as unknown as HTMLElement, view, { ...actions, ...overrides }, offer);
   return root;
 }
 
@@ -234,5 +236,135 @@ describe('pending consent dismissal guidance after cancel', () => {
       expect(other.querySelector('.outcome')).toBeNull();
       expect(other.textContent).not.toContain('choose Not now on your X3 before trying again');
     }
+  });
+});
+
+describe('SD card fallback path (NEWT-353)', () => {
+  const readyOffer: NewtOffer = {
+    status: 'ready',
+    name: 'Newt 0.13.1',
+    version: '0.13.1',
+    size: 4_145_440,
+    sha256: '6d40d52fdaba77c85390b28350f761829d4b1c8d1daee9a7bcac034e8700110b',
+    downloadUrl: 'blob:https://readnewt.com/verified-newt',
+  };
+  const concierge = { choices: readChoices('#orientation=portrait') };
+  const USB_HINT = "Can't connect your X3? You may be able to install Newt from your SD card instead.";
+  const CONCIERGE_NOTE =
+    "You'll make your selections on your Newt instead. Installing from the SD card doesn't automatically apply your choices from this page.";
+
+  it('places collapsed SD card disclosure on start, conciergeStart, not-found, and no-connection, and open on unsupported', () => {
+    for (const [view, expectOpen, expectHint, expectConcierge] of [
+      [{ screen: { kind: 'start' } }, false, false, false],
+      [{ screen: { kind: 'start' }, concierge }, false, false, true],
+      [{ screen: { kind: 'unsupported' } }, true, false, false],
+      [{ screen: { kind: 'unsupported' }, concierge }, true, false, true],
+      [{ screen: { kind: 'error', problem: { code: 'not-found' } } }, false, true, false],
+      [{ screen: { kind: 'error', problem: { code: 'not-found' } }, concierge }, false, true, true],
+      [{ screen: { kind: 'error', problem: { code: 'no-connection', portOpened: true } } }, false, true, false],
+      [{ screen: { kind: 'error', problem: { code: 'no-connection', portOpened: true } }, concierge }, false, true, true],
+      [{ screen: { kind: 'error', problem: { code: 'no-connection', portOpened: false, detail: 'err' } }, linux: true }, false, true, false],
+    ] as [View, boolean, boolean, boolean][]) {
+      const root = renderView(view, {}, readyOffer);
+      const card = root.querySelector('.card-path') as (Element & { open?: boolean }) | null;
+      expect(card).not.toBeNull();
+      expect(Boolean(card?.open)).toBe(expectOpen);
+      expect(card?.querySelector('summary')?.textContent).toBe('Install from your SD card');
+      expect(root.textContent.includes(USB_HINT)).toBe(expectHint);
+      expect(card?.textContent.includes(CONCIERGE_NOTE)).toBe(expectConcierge);
+    }
+  });
+
+  it('withholds SD card recommendation on positively identified unqualified partition layout', () => {
+    const root = renderView({ screen: { kind: 'error', problem: { code: 'refused', reason: 'unknown-layout' } } }, {}, readyOffer);
+    expect(root.querySelector('.card-path')).toBeNull();
+    expect(all(root, 'a').some((link) => link.attributes.has('download'))).toBe(false);
+    expect(root.textContent).not.toContain('Download Newt');
+    expect(root.textContent).not.toContain('Install from your SD card');
+  });
+
+  it('serves verified Blob URL as update.bin when ready, puts technical metadata in collapsed File details, and fails closed when loading or failed', () => {
+    const loading = renderView({ screen: { kind: 'start' } }, {}, { status: 'loading' });
+    const loadingText = loading.querySelector('.card-path')?.textContent ?? '';
+    expect(loadingText).toContain('Preparing your download…');
+    expect(loadingText).not.toContain('Download update.bin above');
+    expect(loading.querySelector('.card-steps')).toBeNull();
+    expect(all(loading, 'a').filter((a) => a.attributes.has('download'))).toEqual([]);
+
+    const failed = renderView({ screen: { kind: 'start' } }, {}, { status: 'failed' });
+    const failedText = failed.querySelector('.card-path')?.textContent ?? '';
+    expect(failedText).toContain("Couldn't prepare your download. Refresh this page to try again.");
+    expect(failedText).not.toContain('Download update.bin above');
+    expect(failed.querySelector('.card-steps')).toBeNull();
+    expect(all(failed, 'a').filter((a) => a.attributes.has('download'))).toEqual([]);
+
+    const ready = renderView({ screen: { kind: 'start' } }, {}, readyOffer);
+    const downloads = all(ready, 'a').filter((a) => a.attributes.has('download'));
+    const stockBtn = downloads.find((a) => a.attributes.get('download') === 'update.bin');
+    expect(stockBtn?.textContent).toBe('Download Newt');
+    expect(stockBtn?.attributes.get('href')).toBe(readyOffer.downloadUrl);
+    expect(ready.querySelector('.card-meta')?.textContent).toBe('Newt 0.13.1 · update.bin');
+
+    const fileDetails = ready.querySelector('.file-details') as (Element & { open?: boolean }) | null;
+    expect(fileDetails).not.toBeNull();
+    expect(Boolean(fileDetails?.open)).toBe(false);
+    expect(fileDetails?.querySelector('summary')?.textContent).toBe('File details');
+    expect(fileDetails?.textContent).toContain('4,145,440 bytes');
+    expect(fileDetails?.textContent).toContain(readyOffer.sha256);
+
+    const otherBtn = downloads.find((a) => a.attributes.get('download') === 'newt.bin');
+    expect(otherBtn?.attributes.get('href')).toBe(readyOffer.downloadUrl);
+  });
+
+  it('powers off before card removal, uses verified button combo and timings, and never says top-left', () => {
+    const root = renderView({ screen: { kind: 'start' } }, {}, readyOffer);
+    const card = root.querySelector('.card-path')!;
+    const steps = all(card.querySelector('.card-steps')!, 'li').map((item) => item.textContent);
+    expect(steps[1]).toContain('Charge your X3 first');
+    expect(steps[1]).toContain('turn your X3 completely off');
+    expect(steps[2]).toContain("Remove your X3's microSD card");
+    expect(steps[3]).toContain('Power and the left-side button');
+    expect(steps[3]).toContain('about 5 seconds');
+    expect(steps[4]).toContain('about 20 seconds');
+    const text = card.textContent;
+    expect(text.toLowerCase()).not.toContain('top-left');
+    expect(text.toLowerCase()).not.toContain('top left');
+    expect(text).toContain('In simulator tests of stock v5.2.13');
+    expect(text).toContain('Power your X3 completely off, remove and re-insert the card');
+    expect(card.querySelector('.x3-diagram')?.tag).toBe('svg');
+    expect(card.querySelector('.card-other-fw')?.querySelector('summary')?.textContent).toBe('Already running CrossPoint or CrossInk?');
+  });
+
+  it('preserves open state, summary focus, and announces readiness or failure when the offer settles on the same screen', () => {
+    class Focusable extends Element {
+      focus() { documentStub.activeElement = this; }
+    }
+    const documentStub = { createElement: (tag: string) => new Focusable(tag), activeElement: null as Focusable | null };
+    vi.stubGlobal('document', documentStub);
+    const root = new Element('main');
+    render(root as unknown as HTMLElement, { screen: { kind: 'start' } }, actions, { status: 'loading' });
+    const cardBefore = root.querySelector('.card-path') as Focusable & { open?: boolean };
+    cardBefore.open = true;
+    (root.querySelector('#card-path-summary') as Focusable).focus();
+
+    render(root as unknown as HTMLElement, { screen: { kind: 'start' } }, actions, readyOffer);
+    const cardAfter = root.querySelector('.card-path') as Focusable & { open?: boolean };
+    expect(cardAfter.open).toBe(true);
+    expect(documentStub.activeElement).toBe(root.querySelector('#card-path-summary'));
+    expect(all(root, 'p').find((node) => node.attributes.get('role') === 'status')?.textContent).toBe('Download Newt is ready.');
+
+    // Also verify failure transition announcement while open.
+    const rootFail = new Element('main');
+    render(rootFail as unknown as HTMLElement, { screen: { kind: 'start' } }, actions, { status: 'loading' });
+    (rootFail.querySelector('.card-path') as Focusable & { open?: boolean }).open = true;
+    render(rootFail as unknown as HTMLElement, { screen: { kind: 'start' } }, actions, { status: 'failed' });
+    expect(all(rootFail, 'p').find((node) => node.attributes.get('role') === 'status')?.textContent).toBe(
+      "Couldn't prepare your download. Refresh this page to try again.",
+    );
+
+    // Navigating to a different screen does not carry open state over.
+    render(root as unknown as HTMLElement, { screen: { kind: 'error', problem: { code: 'not-found' } } }, actions, readyOffer);
+    const cardNext = root.querySelector('.card-path') as Focusable & { open?: boolean };
+    expect(Boolean(cardNext.open)).toBe(false);
   });
 });

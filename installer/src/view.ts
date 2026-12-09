@@ -1,6 +1,7 @@
 // Every screen's words and layout. The page (main.ts) and the screenshot
 // gallery (gallery.ts) both render through here, so they cannot drift.
 import { firmwareName, type FileProblem } from './image.ts';
+import type { NewtOffer } from './offer.ts';
 import { FLASH_BYTES, type Problem, type Screen, type Survey, X3_CHIP } from './session.ts';
 import { TaskFeedback, taskStage } from './task-feedback.ts';
 import { settings } from './settings-contract.ts';
@@ -34,9 +35,16 @@ export interface Concierge {
 }
 
 // What the start screen knows about the page's own newt.bin.
-export type NewtOffer = { readonly status: 'loading' } | { readonly status: 'ready'; readonly name: string } | { readonly status: 'failed' };
+export type { NewtOffer } from './offer.ts';
 
 export const NEWT_BIN_URL = 'firmware/newt.bin';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const USB_FALLBACK_HINT = "Can't connect your X3? You may be able to install Newt from your SD card instead.";
+const DOWNLOAD_LOADING = 'Preparing your download…';
+const DOWNLOAD_READY_ANNOUNCEMENT = 'Download Newt is ready.';
+const DOWNLOAD_FAILED = "Couldn't prepare your download. Refresh this page to try again.";
+const CONCIERGE_CARD_NOTE =
+  "You'll make your selections on your Newt instead. Installing from the SD card doesn't automatically apply your choices from this page.";
 const CROSSPOINT_URL = 'https://github.com/crosspoint-reader/crosspoint-reader/releases';
 const CROSSINK_URL = 'https://github.com/uxjulia/CrossInk/releases';
 const REPO_URL = 'https://github.com/VargasDevelopment/newt';
@@ -70,21 +78,227 @@ function buttons(...children: Child[]): HTMLElement {
   return h('div', { class: 'buttons' }, ...children);
 }
 
-// The fallback for browsers without Web Serial and X3s that do not show up.
-function cardPath(open: boolean): HTMLElement {
+function svgEl<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  props: Record<string, string> = {},
+  ...children: Child[]
+): SVGElementTagNameMap[K] {
+  const element = (
+    typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
+  ) as SVGElementTagNameMap[K];
+  for (const [name, value] of Object.entries(props)) element.setAttribute(name, value);
+  for (const child of children) if (child) element.append(child);
+  return element;
+}
+
+// Original monochrome diagram of the Xteink X3 showing the Power button
+// (top-right edge) and the left-side button (upper-left edge), distinct from
+// the Reset button on the top edge.
+function x3ButtonDiagram(): SVGSVGElement {
+  return svgEl(
+    'svg',
+    {
+      class: 'x3-diagram',
+      viewBox: '0 0 256 176',
+      width: '256',
+      height: '176',
+      role: 'img',
+      'aria-label': 'Diagram of the Xteink X3 showing the Power button on the top-right edge and the left-side button on the left edge.',
+    },
+    // Device body
+    svgEl('rect', { class: 'x3-body', x: '90', y: '30', width: '84', height: '132', rx: '9' }),
+    // Screen area
+    svgEl('rect', { class: 'x3-screen', x: '97', y: '39', width: '70', height: '101', rx: '2' }),
+    // Subtle top pill where "Updating..." appears
+    svgEl('rect', { class: 'x3-pill', x: '115', y: '44', width: '34', height: '7', rx: '2' }),
+    // Front bottom button bars (subtle reference for front-facing orientation)
+    svgEl('rect', { class: 'x3-front-btn', x: '100', y: '148', width: '28', height: '5', rx: '2' }),
+    svgEl('rect', { class: 'x3-front-btn', x: '136', y: '148', width: '28', height: '5', rx: '2' }),
+    // Right-side button (unpressed, shown quietly for left/right orientation)
+    svgEl('rect', { class: 'x3-side-muted', x: '174', y: '56', width: '4', height: '24', rx: '1.5' }),
+    // Highlighted: Power button on top-right edge
+    svgEl('rect', { class: 'x3-btn-hold', x: '144', y: '25', width: '18', height: '5', rx: '1.5' }),
+    // Highlighted: Left-side button (Up) on left edge
+    svgEl('rect', { class: 'x3-btn-hold', x: '85', y: '56', width: '5', height: '26', rx: '1.5' }),
+    // Leader line + label for Power
+    svgEl('path', { class: 'x3-leader', d: 'M153 23 V13 H178' }),
+    svgEl('circle', { class: 'x3-dot', cx: '153', cy: '23', r: '2' }),
+    svgEl('text', { class: 'x3-label', x: '183', y: '17', 'text-anchor': 'start' }, 'Power'),
+    // Leader line + label for Left-side button
+    svgEl('path', { class: 'x3-leader', d: 'M82 69 H70' }),
+    svgEl('circle', { class: 'x3-dot', cx: '82', cy: '69', r: '2' }),
+    svgEl('text', { class: 'x3-label', x: '65', y: '66', 'text-anchor': 'end' }, 'Left-side'),
+    svgEl('text', { class: 'x3-label', x: '65', y: '80', 'text-anchor': 'end' }, 'button'),
+  );
+}
+
+function cardDownload(newt: NewtOffer): HTMLElement {
+  if (newt.status === 'loading') {
+    return h('div', { class: 'card-download' }, h('p', { class: 'quiet card-status' }, DOWNLOAD_LOADING));
+  }
+  if (newt.status === 'failed') {
+    return h('div', { class: 'card-download' }, h('p', { class: 'card-download-error' }, DOWNLOAD_FAILED));
+  }
+  const fileDetails = h(
+    'details',
+    { class: 'details file-details' },
+    h('summary', { id: 'file-details-summary' }, 'File details'),
+    h('p', {}, 'Same verified release file as the USB installer.'),
+    h('p', {}, `Size: ${newt.size.toLocaleString('en-US')} bytes`),
+    h('p', {}, 'SHA-256: ', h('code', {}, newt.sha256)),
+  );
+  return h(
+    'div',
+    { class: 'card-download' },
+    h(
+      'div',
+      { class: 'card-download-row' },
+      h('a', { class: 'button secondary', href: newt.downloadUrl, download: 'update.bin' }, 'Download Newt'),
+      h('p', { class: 'quiet card-meta' }, `${newt.name} · `, h('code', {}, 'update.bin')),
+    ),
+    fileDetails,
+  );
+}
+
+function troubleshootItem(title: string, ...body: Child[]): HTMLElement {
+  return h('div', { class: 'troubleshoot-item' }, h('p', { class: 'troubleshoot-title' }, title), h('p', {}, ...body));
+}
+
+// The fallback for USB-locked X3s and browsers without Web Serial.
+function cardPath(open: boolean, newt: NewtOffer, options: { readonly concierge?: boolean } = {}): HTMLElement {
+  const ready = newt.status === 'ready';
+  const step4 = h(
+    'li',
+    { class: 'card-step-buttons' },
+    h(
+      'div',
+      { class: 'card-step-text' },
+      'Hold ',
+      h('strong', {}, 'Power'),
+      ' and the ',
+      h('strong', {}, 'left-side button'),
+      ' together for about 5 seconds until ',
+      h('code', {}, 'Updating...'),
+      ' appears at the top of the screen, then let go.',
+    ),
+    x3ButtonDiagram(),
+  );
+
+  const troubleshooting = h(
+    'details',
+    { class: 'details card-troubleshoot' },
+    h('summary', { id: 'card-troubleshoot-summary' }, 'If something went wrong'),
+    troubleshootItem(
+      'Nothing happened (your X3 started its original home screen)',
+      'Check that the file is named exactly ',
+      h('code', {}, 'update.bin'),
+      ' (not ',
+      h('code', {}, 'update (1).bin'),
+      ' or ',
+      h('code', {}, 'newt.bin'),
+      ') at the top level of the card, unplug USB, power your X3 completely off, and hold Power and the left-side button for about 5 seconds. Stock firmware expects a standard FAT32 card with an MBR partition table (how most microSD cards up to 32 GB ship) — do not reformat your card just to try the first time. Some stock X3 versions may not support this shortcut.',
+    ),
+    troubleshootItem(
+      'Screen says Unable to load update.bin from the SD root directory',
+      'Your X3 may not have read the card or found ',
+      h('code', {}, 'update.bin'),
+      ' at the top level. Power your X3 completely off, remove and re-insert the card, check the filename and location, and confirm the card is FAT32 (MBR).',
+    ),
+    troubleshootItem(
+      'Screen shows Error: 9',
+      'The ',
+      h('code', {}, 'update.bin'),
+      ' file may be incomplete or unreadable — for example, if the card was removed before copying finished. In simulator tests of stock v5.2.13, an incomplete file returned to stock without switching slots; other stock versions and real hardware may differ. Wait for your X3 to finish returning to its stock home screen, unplug USB, and power it completely off before removing the card. Delete ',
+      h('code', {}, 'update.bin'),
+      ', download a fresh copy, copy it to the top level of the card, wait for copying to finish, safely eject the card, put it back in, and try again.',
+    ),
+    troubleshootItem(
+      'Power cut or battery died during Updating...',
+      'In simulator tests of stock v5.2.13, an interrupted install returned to stock without switching slots; other stock versions and real hardware may differ. Charge your X3, unplug USB, power it completely off, and repeat Step 4.',
+    ),
+    troubleshootItem(
+      'Updating Newt later replaces the spare firmware',
+      'The first time you later update Newt (over Wi-Fi or from ',
+      h('code', {}, '/Newt/Update/'),
+      '), Newt installs into the spare slot and replaces your original Xteink firmware — Newt asks before doing this. To go back to stock after a Newt update, you will need a stock ',
+      h('code', {}, '.bin'),
+      ' file in ',
+      h('code', {}, '/Newt/Update/'),
+      '.',
+    ),
+  );
+
+  const otherFirmware =
+    ready
+      ? h(
+          'details',
+          { class: 'details card-other-fw' },
+          h('summary', { id: 'card-other-fw-summary' }, 'Already running CrossPoint or CrossInk?'),
+          h(
+            'ol',
+            {},
+            h('li', {}, h('a', { href: newt.downloadUrl, download: 'newt.bin' }, 'Download newt.bin'), '.'),
+            h('li', {}, 'Power your X3 off, remove the card, copy ', h('code', {}, 'newt.bin'), ' to it, safely eject the card, and put it back in your X3.'),
+            h('li', {}, 'On your X3, open Settings → System → SD Card Firmware Update, and pick ', h('code', {}, 'newt.bin'), '.'),
+          ),
+          h('p', { class: 'quiet' }, 'Only for readers who already run CrossPoint or CrossInk. Stock X3 readers do not need either.'),
+        )
+      : null;
+
   const details = h(
     'details',
     { class: 'card-path' },
-    h('summary', {}, 'Install from the card instead'),
-    h('p', {}, 'If your X3 runs CrossPoint or CrossInk:'),
+    h('summary', { id: 'card-path-summary' }, 'Install from your SD card'),
     h(
-      'ol',
+      'p',
       {},
-      h('li', {}, h('a', { href: NEWT_BIN_URL, download: 'newt.bin' }, 'Download newt.bin'), '.'),
-      h('li', {}, "Copy it to your X3's card."),
-      h('li', {}, 'On the X3, open Settings, then System, then SD Card Firmware Update, and pick newt.bin.'),
+      "For an X3 running its original Xteink software — including units that don't connect over USB, or when using Safari, Firefox, or a phone with a card reader.",
     ),
-    h('p', { class: 'quiet' }, 'Your current firmware stays as the spare. On stock Xteink firmware, use this page in Chrome or Edge instead.'),
+    options.concierge ? h('p', { class: 'quiet card-concierge-note' }, CONCIERGE_CARD_NOTE) : null,
+    cardDownload(newt),
+    ready
+      ? h(
+          'ol',
+          { class: 'card-steps' },
+          h(
+            'li',
+            {},
+            'Download ',
+            h('code', {}, 'update.bin'),
+            ' above. If your browser saves it as ',
+            h('code', {}, 'update (1).bin'),
+            ', rename it to ',
+            h('code', {}, 'update.bin'),
+            '.',
+          ),
+          h('li', {}, 'Charge your X3 first, unplug any USB cable, and turn your X3 completely off (hold Power until it shuts down).'),
+          h(
+            'li',
+            {},
+            "Remove your X3's microSD card, copy ",
+            h('code', {}, 'update.bin'),
+            ' to the top level of the card (not inside any folder), safely eject the card, and put it back in your X3. Your books stay on the card.',
+          ),
+          step4,
+          h(
+            'li',
+            {},
+            'Wait about 20 seconds without pressing buttons or removing the card. Your X3 will show ',
+            h('code', {}, 'Update completed / automatic restart in progress'),
+            ', then restart into Newt.',
+          ),
+          h('li', {}, 'Next time you power your X3 off and connect its card to a computer, delete ', h('code', {}, 'update.bin'), ' and safely eject the card so you do not start an install by mistake later.'),
+        )
+      : null,
+    ready
+      ? h(
+          'p',
+          { class: 'quiet' },
+          "Your original firmware stays in the X3's spare slot. To switch back, open Settings → Restart into the other firmware. Verified on an Xteink X3 running stock v5.2.13; other stock versions may behave differently.",
+        )
+      : null,
+    ready ? troubleshooting : null,
+    otherFirmware,
   );
   details.open = open;
   return details;
@@ -178,7 +392,7 @@ function linuxPortHelp(): Child[] {
 }
 
 // `linux`: desktopLinux.
-function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLElement {
+function problemPage(problem: Problem, actions: Actions, newt: NewtOffer, linux: boolean, concierge: boolean): HTMLElement {
   const again = buttons(button('Start over', actions.restart));
   switch (problem.code) {
     case 'not-found':
@@ -187,7 +401,8 @@ function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLEl
         h('p', {}, "If your X3 wasn't in the list:"),
         h('ol', {}, h('li', {}, 'Use a cable that carries data. Some cables only charge.'), h('li', {}, 'Wake the X3 and keep it on.'), h('li', {}, 'Try again.')),
         buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')),
-        cardPath(false),
+        h('p', { class: 'quiet card-hint' }, USB_FALLBACK_HINT),
+        cardPath(false, newt, { concierge }),
       );
     case 'no-connection':
       return page(
@@ -196,6 +411,8 @@ function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLEl
         h('p', { class: 'outcome' }, UNCHANGED),
         buttons(button('Try again', actions.retry), button('Start over', actions.restart, 'secondary')),
         errorDetails(problem.detail),
+        h('p', { class: 'quiet card-hint' }, USB_FALLBACK_HINT),
+        cardPath(false, newt, { concierge }),
       );
     case 'not-x3':
       return page("This isn't an X3", h('p', {}, "The connected device isn't an Xteink X3, so nothing was written."), again);
@@ -231,8 +448,8 @@ function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLEl
           h('p', { class: 'outcome' }, UNCHANGED),
           again,
           // Newt's Update and Restart into are unproven on this layout (installer/README.md, "Known tables").
-          h('p', { class: 'quiet' }, 'Installing from the card is untested on this layout.'),
-          cardPath(true),
+          // Do not recommend SD card installation on a positively identified unqualified partition layout.
+          h('p', { class: 'quiet' }, "SD card installation isn't tested on this storage layout either."),
         );
       if (problem.reason === 'changing')
         return page('Your X3 is in the middle of a change', h('p', {}, 'Restart it and wait for its home screen, then try again.'), h('p', { class: 'outcome' }, UNCHANGED), again);
@@ -250,7 +467,7 @@ function problemPage(problem: Problem, actions: Actions, linux: boolean): HTMLEl
         h('p', {}, "So this page won't write anything. Restart your X3, wait for its home screen, and try again."),
         h('p', { class: 'outcome' }, UNCHANGED),
         again,
-        cardPath(false),
+        cardPath(false, newt, { concierge }),
       );
     case 'write-stopped':
       return page('Writing stopped', h('p', { class: 'outcome' }, `Your X3 still starts ${runningName(problem.survey)}. Check the cable and try again.`), spareNoteLine(problem), again);
@@ -317,6 +534,7 @@ function conciergeStart(concierge: Concierge, actions: Actions, newt: NewtOffer)
     buttons(button('Install Newt', actions.installNewt), button('Send to my Newt', actions.showSend, 'secondary')),
     h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
     h('p', { class: 'quiet' }, 'Newt already on your X3? Send to my Newt sends only your choices, and installs nothing.'),
+    cardPath(false, newt, { concierge: true }),
   );
 }
 
@@ -520,14 +738,14 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: bo
         ),
         buttons(button('Install Newt', actions.installNewt), button('Install another firmware', actions.chooseOther, 'secondary')),
         h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
-        cardPath(false),
+        cardPath(false, newt),
       );
     case 'unsupported':
       return page(
-        "This browser can't install Newt",
-        h('p', { class: 'lead' }, 'Open this page in Chrome or Edge on a computer. Safari and phone browsers cannot connect to the X3.'),
+        "This browser can't install over USB",
+        h('p', { class: 'lead' }, 'To install over USB, open this page in Chrome or Edge on a computer. Safari, Firefox, and phone browsers cannot connect to the X3 — you can install from your SD card below.'),
         concierge ? h('p', {}, 'Copy this page’s address to keep your choices when you switch browsers.') : null,
-        cardPath(true),
+        cardPath(true, newt, { concierge: concierge !== undefined }),
       );
     case 'choose': {
       const input = h('input');
@@ -631,7 +849,7 @@ function screenPage(screen: Screen, actions: Actions, newt: NewtOffer, linux: bo
         );
       return page(['', screen.survey.firmware.name, ' is already installed'], h('p', { class: 'lead' }, 'Your X3 runs it now, so there is nothing to do.'), buttons(button('Start over', actions.restart, 'secondary')));
     case 'error':
-      return problemPage(screen.problem, actions, linux);
+      return problemPage(screen.problem, actions, newt, linux, concierge !== undefined);
   }
 }
 
@@ -656,6 +874,20 @@ function body({ screen, setup, concierge, sending = false, setupCancelled = fals
 
 const feedback = new WeakMap<HTMLElement, { task: TaskFeedback; host: HTMLElement }>();
 const activeStage = new WeakMap<HTMLElement, string>();
+const activeScreen = new WeakMap<HTMLElement, string>();
+const activeOfferStatus = new WeakMap<HTMLElement, NewtOffer['status']>();
+const DISCLOSURE_CLASSES = ['.card-path', '.file-details', '.card-troubleshoot', '.card-other-fw'] as const;
+const PRESERVED_FOCUS_IDS = new Set(['card-path-summary', 'file-details-summary', 'card-troubleshoot-summary', 'card-other-fw-summary']);
+
+function screenKey(view: View): string {
+  if (view.setup && view.concierge) return `setup:${view.setup.kind}`;
+  if (view.sending && view.concierge && view.screen.kind !== 'unsupported') return 'send-start';
+  if (view.screen.kind === 'error') {
+    const reason = view.screen.problem.code === 'refused' ? `:${view.screen.problem.reason}` : '';
+    return `error:${view.screen.problem.code}${reason}`;
+  }
+  return view.concierge && view.screen.kind === 'start' ? 'concierge-start' : view.screen.kind;
+}
 
 export function stopFeedback(root: HTMLElement): void {
   feedback.get(root)?.task.stop();
@@ -684,9 +916,25 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
     root.replaceChildren(parts.host, parts.task.announcement);
   }
   const { task, host } = parts;
+  const key = screenKey(view);
+  const sameScreen = activeScreen.get(root) === key;
+  const previousOffer = activeOfferStatus.get(root);
+  activeScreen.set(root, key);
+  activeOfferStatus.set(root, newt.status);
+  const disclosureStates = sameScreen
+    ? DISCLOSURE_CLASSES.map((selector) => {
+        const element = host.querySelector(selector) as HTMLDetailsElement | null;
+        return element ? ([selector, Boolean(element.open || element.attributes?.getNamedItem?.('open'))] as const) : null;
+      }).filter((entry): entry is readonly [(typeof DISCLOSURE_CLASSES)[number], boolean] => entry !== null)
+    : [];
   const focused = document.activeElement?.id;
   const setupAction = focused === 'retry-setup' || focused === 'cancel-setup' ? focused : undefined;
+  const summaryFocus = sameScreen && focused && PRESERVED_FOCUS_IDS.has(focused) ? focused : undefined;
   const content = body(view, actions, newt);
+  for (const [selector, wasOpen] of disclosureStates) {
+    const element = content.querySelector(selector) as HTMLDetailsElement | null;
+    if (element) element.open = wasOpen;
+  }
   const status = task.update(stage);
   if (status) content.append(status);
   host.replaceChildren(
@@ -704,7 +952,7 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
     h(
       'footer',
       {},
-      'Books and settings are never erased. Installation runs in your browser. ',
+      'Newt never erases your books or settings. USB installation runs in your browser. ',
       // Every footer link opens a new tab: leaving mid-install strands the X3.
       link('Install guide', GUIDE_URL),
       ' · ',
@@ -733,10 +981,26 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
   if (setupAction) {
     const action = host.querySelector<HTMLButtonElement>(`#${setupAction}`) ?? host.querySelector<HTMLButtonElement>('#cancel-setup');
     if (action && !action.disabled) action.focus();
+  } else if (summaryFocus) {
+    const summary = host.querySelector<HTMLElement>(`#${summaryFocus}`);
+    if (summary && typeof summary.focus === 'function') summary.focus();
   }
   if (!stage) {
     const reply = view.setup?.kind === 'allow' && !view.setup.cancelling ? view.setup.reply : undefined;
-    const announcement = reply === 'silent' ? `${SETUP_REPLY_STATUS.silent} ${OPEN_QUICK_START}` : reply ? SETUP_REPLY_STATUS[reply] : '';
+    const card = host.querySelector('.card-path') as HTMLDetailsElement | null;
+    const cardOpen = Boolean(card && (card.open || card.attributes?.getNamedItem?.('open')));
+    const offerAnnouncement =
+      sameScreen && cardOpen && previousOffer === 'loading' && newt.status !== 'loading'
+        ? newt.status === 'ready'
+          ? DOWNLOAD_READY_ANNOUNCEMENT
+          : DOWNLOAD_FAILED
+        : undefined;
+    const announcement =
+      reply === 'silent'
+        ? `${SETUP_REPLY_STATUS.silent} ${OPEN_QUICK_START}`
+        : reply
+          ? SETUP_REPLY_STATUS[reply]
+          : offerAnnouncement ?? '';
     if (task.announcement.textContent !== announcement) task.announcement.textContent = announcement;
   }
 }

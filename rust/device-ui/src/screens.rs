@@ -229,6 +229,13 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
         699,
     );
 }
+#[inline]
+fn switch_stays(name: FirmwareName) -> &'static [u8] {
+    match name {
+        FirmwareName::Unknown => b"Newt stays on this X3 unless the other firmware replaces it. To return to Newt, visit readnewt.com/install.",
+        _ => b"Newt stays on this X3 unless that firmware updates over it. To come back, install newt.bin from that firmware or a computer.",
+    }
+}
 fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, name: FirmwareName) {
     let mut page = SystemPage::new(
         frame,
@@ -249,13 +256,9 @@ fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, na
         name.title()
     );
     para(page.canvas(), 50, 160, &buf, 24, 428, 240);
-    // An unnamed firmware (such as the X3's own) may not install from the card.
+    // Unnamed firmware (such as the X3's own) has no card picker; readnewt.com/install covers card and USB.
     // Whole strings, not a write!: a format call costs more flash than the repeated words.
-    let stays: &[u8] = match name {
-        FirmwareName::Unknown => b"Newt stays on this X3 unless that firmware updates over it. To come back, install Newt from a computer.",
-        _ => b"Newt stays on this X3 unless that firmware updates over it. To come back, install newt.bin from that firmware or a computer.",
-    };
-    para(page.canvas(), 50, 256, stays, 21, 428, 400);
+    para(page.canvas(), 50, 256, switch_stays(name), 21, 428, 400);
     if slot != FirmwareSwitch::Available {
         switch_note(slot, name, &mut buf);
         para(page.canvas(), 50, 416, &buf, 21, 428, 540);

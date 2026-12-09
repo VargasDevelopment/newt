@@ -112,7 +112,10 @@ describe("Newt's release pair", () => {
 
   it('accepts the bytes the manifest names, and nothing else', async () => {
     const image = await appImage(NEWT);
-    expect((await checkNewt(await manifestFor(image), image))?.name).toBe('Newt 0.1.0-alpha.11');
+    const checked = await checkNewt(await manifestFor(image), image);
+    expect(checked?.name).toBe('Newt 0.1.0-alpha.11');
+    expect(checked?.version).toBe('0.1.0-alpha.11');
+    expect(checked?.sha256).toBe(await sha256Hex(image));
     const other = await appImage({ ...NEWT, extra: 16 });
     expect(await checkNewt(await manifestFor(image), other)).toBeNull(); // size and digest differ
     expect(await checkNewt(await manifestFor(image, '0.1.0-alpha.12'), image)).toBeNull(); // identity differs
