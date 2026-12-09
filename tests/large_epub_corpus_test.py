@@ -6,8 +6,8 @@ newt_core::admission::admit and PhasedReader::open_phased (real 48 KiB banks),
 and checks each boundary case. Runs the fast subset by default so the normal
 gate stays quick; pass --full for the complete 64 MiB and multi-thousand-page
 corpus, and --measure to print per-case timings and arena metrics.
---negative-controls runs only the negative controls: the gate runs them as
-their own phase so neither half outgrows one phase's CPU budget.
+--negative-controls runs only the negative controls. Add --part 1/2 or
+--part 2/2 to run one half, as the gate does.
 --benchmark-epub runs only the supplied, SHA-256-pinned community benchmark
 EPUB edition(s) outside Git.
 """
@@ -336,9 +336,12 @@ def prepare_control_baselines(binary, run, workspace, epubs_dir, output, support
     verified.update(needed)
 
 
+BASELINE_GUARD_CASE = "chapter-pages-over-768"
+
+
 def verify_control_baseline_guard(binary, run, workspace, epubs_dir, output, support, by_name):
     """Self-test: a broken control expectation must fail on unchanged code before any mutation."""
-    bad_name = "chapter-pages-over-768"
+    bad_name = BASELINE_GUARD_CASE
     bad_by_name = {bad_name: {**by_name[bad_name], "expected_pages_range": (1, 1)}}
     bad_verified = set()
     number = len(run.commands)
@@ -499,13 +502,7 @@ def run_sweep(binary, run, workspace, out_dir):
     print(f"extra ZIP entries (e/0000, chapters=2): max extra = {max_extra_zip} (total entries={max_extra_zip + 6})", flush=True)
 
 
-def run_controls(binary, run, workspace, target, support, epubs_dir, output):
-    """Every negative control. Each target case is generated here and must pass
-    on unchanged code first, so this needs nothing from the clean-case run."""
-    verify_fresh_build_guard(support)
-    builds = FreshBuilds()
-    builds.admit(binary, None)
-    manifest = Path(run.env["NEWT_LARGE_EPUB_MANIFEST"])
+def run_index_controls(binary, run, workspace, target, support, builds, manifest):
     baseline = run_clean_cases(binary, run, workspace, support, manifest)
     support.require("INDEX stylesheet-application " in baseline, "stylesheet oracle baseline absent")
     for control in (INDEX_STYLE_CONTROL, INDEX_STYLE_HEADER_CONTROL, INDEX_NAME_CONTROL, INDEX_TOC_CONTROL, PACKAGE_EXACT_ID_CONTROL):
@@ -547,15 +544,35 @@ def run_controls(binary, run, workspace, target, support, epubs_dir, output):
                     "oversized Contents queries once per row" + (" and reopens the header" if reopen else ""),
                     "phased-reader/src/phase_navigation_indexed.rs", oversized_guard, per_row,
                     witness, unit=True, test_filter=margin_test)
-    cache_limit_cases(run, workspace, target, support, builds=builds)
+    return binary
+
+
+def run_controls(binary, run, workspace, target, support, epubs_dir, output, part):
+    """Check each selected control's clean baseline before applying its mutation."""
+    verify_fresh_build_guard(support)
+    builds = FreshBuilds()
+    builds.admit(binary, None)
+    count = 0
+    if part != "2/2":
+        manifest = Path(run.env["NEWT_LARGE_EPUB_MANIFEST"])
+        binary = run_index_controls(binary, run, workspace, target, support, builds, manifest)
+        cache_limit_cases(run, workspace, target, support, builds=builds)
+        count += 9 + len(CACHE_LIMIT_CONTROLS)
+
+    # Part one already has the index and cache controls. Add enough corpus
+    # controls to balance the number of mutation builds between the two parts.
+    split = max(0, (len(CONTROLS) - 9 - len(CACHE_LIMIT_CONTROLS) + 1) // 2)
+    controls = {"1/2": CONTROLS[:split], "2/2": CONTROLS[split:], None: CONTROLS}[part]
     by_name, verified = {}, set()
-    prepare_control_baselines(binary, run, workspace, epubs_dir, output, support, by_name, verified, CONTROLS)
-    verify_control_baseline_guard(binary, run, workspace, epubs_dir, output, support, by_name)
-    for row in CONTROLS:
+    prepare_control_baselines(binary, run, workspace, epubs_dir, output, support, by_name, verified, controls)
+    if BASELINE_GUARD_CASE in by_name:
+        verify_control_baseline_guard(binary, run, workspace, epubs_dir, output, support, by_name)
+    for row in controls:
         case_name = row[4]
         case_manifest = output / f"ctrl-{case_name}.tsv"
         write_manifest(case_manifest, [by_name[case_name]])
         run_control(run, workspace, target, support, case_manifest, verified, builds, *row)
+    return count + len(controls)
 
 
 def main(argv=None):
@@ -568,7 +585,10 @@ def main(argv=None):
                       help="Run only the supplied, SHA-256-pinned community benchmark EPUB edition(s)")
     mode.add_argument("--negative-controls", action="store_true",
                         help="Run only the negative controls, instead of the corpus cases")
+    parser.add_argument("--part", choices=("1/2", "2/2"), help="Run one half of the negative controls")
     args = parser.parse_args(argv)
+    if args.part and not args.negative_controls:
+        parser.error("--part requires --negative-controls")
     if args.benchmark_epub and (args.full or args.sweep):
         parser.error("--benchmark-epub cannot be combined with --full or --sweep")
 
@@ -621,8 +641,8 @@ def main(argv=None):
         try:
             binary = test_binary(run, workspace, target)
             if args.negative_controls:
-                run_controls(binary, run, workspace, target, support, epubs_dir, output)
-                print(f"PASS large-EPUB corpus controls ({len(CONTROLS) + len(CACHE_LIMIT_CONTROLS) + 9} controls; "
+                count = run_controls(binary, run, workspace, target, support, epubs_dir, output, args.part)
+                print(f"PASS large-EPUB corpus controls ({count} controls; "
                       f"total {time.perf_counter() - started:.2f}s)", flush=True)
                 return
             exec_t0 = time.perf_counter()

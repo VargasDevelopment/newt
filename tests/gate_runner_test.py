@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, Mock, patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
@@ -554,6 +554,9 @@ class PlanTests(unittest.TestCase):
                         if gate_plan.FULL_FLAGS.intersection(name.split())}
         tier_flags = gate_plan.CONTROL_FLAGS | gate_plan.FULL_FLAGS
         full_reader = 'preview_reader_work_full_test.py'
+        corpus_controls = {name for name in control_renamed
+                           if name.startswith('large_epub_corpus_test.py --negative-controls ')}
+        control_renamed -= corpus_controls
         for chosen in ((), ('bench_flash_test.py', 'installer_test.py'), (full_reader,)):
             with self.subTest(chosen=chosen):
                 push = [phase for phase in gate_plan.plan('linux', False, lambda script: script in chosen)
@@ -562,27 +565,57 @@ class PlanTests(unittest.TestCase):
                 dropped = {phase.name for phase in complete} - {phase.name for phase in push}
                 kept = {name for name in control_renamed if name.split()[0] in chosen}
                 expected_dropped = (control_renamed - kept) | full_renamed
-                full_only = {full_reader} - set(chosen)
+                full_only = ({full_reader} - set(chosen)) | corpus_controls
                 self.assertEqual(dropped, expected_dropped | full_only)
                 # A renamed phase still runs, without its dropped tier flags.
                 for name in expected_dropped:
                     self.assertIn(' '.join(part for part in name.split() if part not in tier_flags),
                                   {phase.name for phase in push})
 
-    def test_large_epub_corpus_runs_full_only_in_full_tier(self):
-        """The corpus cases always run; its controls are a second phase that runs
-        whenever the test's controls are selected."""
-        for controls, want_full, want_controls in (
-            (None, True, True),
-            (lambda _: False, False, False),
-            (lambda script: script == 'large_epub_corpus_test.py', False, True),
-        ):
-            phases = [phase for phase in gate_plan.plan('linux', False, controls)
-                      if any(Path(arg).name == 'large_epub_corpus_test.py' for arg in phase.command)]
-            cases = [phase for phase in phases if '--negative-controls' not in phase.command]
-            self.assertEqual(len(cases), 1)
-            self.assertEqual('--full' in cases[0].command, want_full)
-            self.assertEqual(len(phases) - len(cases), int(want_controls))
+    def test_large_epub_controls_partition_matches_full_run(self):
+        import large_epub_corpus_test as corpus_test
+
+        guard_calls = []
+        def dispatched(part):
+            labels = []
+            run = Mock(env={'NEWT_LARGE_EPUB_MANIFEST': 'manifest.tsv'},
+                       **{'run.return_value': 'test result: ok. 1 passed; 0 failed'})
+
+            def prepare(*args):
+                by_name, verified, controls = args[-3:]
+                by_name.update((row[-1], {}) for row in controls)
+                verified.update(by_name)
+
+            def control(*args, **kwargs):
+                self.assertIn(args[11], args[5])
+                labels.append(args[7])
+
+            def check_guard(*args):
+                self.assertIn(corpus_test.BASELINE_GUARD_CASE, args[-1])
+
+            def cache_controls(*args, **kwargs):
+                labels.extend(row[0] for row in corpus_test.CACHE_LIMIT_CONTROLS)
+
+            with patch.multiple(
+                corpus_test, verify_fresh_build_guard=DEFAULT, FreshBuilds=DEFAULT,
+                test_binary=DEFAULT, write_manifest=DEFAULT, run_control=Mock(side_effect=control),
+                run_clean_cases=Mock(return_value='INDEX stylesheet-application '),
+                cache_limit_cases=Mock(side_effect=cache_controls), prepare_control_baselines=Mock(side_effect=prepare),
+                verify_control_baseline_guard=Mock(side_effect=check_guard),
+            ):
+                support = Mock(require=lambda valid, message: self.assertTrue(valid, message))
+                count = corpus_test.run_controls(None, run, None, None, support, None, Path('.'), part)
+                guard_calls.append(corpus_test.verify_control_baseline_guard.call_count)
+            self.assertEqual(count, len(labels))
+            return labels
+
+        full, first, second = map(dispatched, (None, '1/2', '2/2'))
+        self.assertEqual(guard_calls[0], 1)
+        self.assertEqual(sum(guard_calls[1:]), 1)
+        self.assertEqual(len(full), len(set(full)))
+        self.assertFalse(set(first) & set(second))
+        self.assertCountEqual(first + second, full)
+        self.assertLessEqual(abs(len(first) - len(second)), 1)
 
 
 class StartOrderTests(unittest.TestCase):

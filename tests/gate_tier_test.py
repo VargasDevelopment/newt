@@ -74,6 +74,30 @@ class ControlSelectionTests(unittest.TestCase):
                 self.assertFalse(any('--family=' + family in p.command
                     for p in gate_plan.plan('linux', False, unrelated.__contains__)))
 
+    def test_large_epub_corpus_shards_keep_selected_controls(self):
+        script = 'large_epub_corpus_test.py'
+        owned_paths = (
+            f'tests/{script}',
+            'rust/tests/large_epub_corpus/corpus.rs',
+            'tools/large_epub_corpus.py',
+        )
+        selections = ['all', '', *(
+            ','.join(gate_tier.changed_tests(gate_plan.ROOT, [path])) for path in owned_paths
+        )]
+        for included in selections:
+            with self.subTest(included=included):
+                phases = [
+                    phase for index in range(7)
+                    for phase in gate_plan.host_phases(gate_plan.ROOT, 'linux', False, included, (index, 7))[0]
+                    if any(Path(arg).name == script for arg in phase.command)
+                ]
+                cases = [phase for phase in phases if '--negative-controls' not in phase.command]
+                self.assertEqual(len(cases), 1)
+                self.assertEqual('--full' in cases[0].command, included == 'all')
+                parts = [arg for phase in phases for arg in phase.command if arg.startswith('--part=')]
+                self.assertCountEqual(parts, ['--part=1/2', '--part=2/2'] if included else [])
+                self.assertEqual(len(phases), 1 + len(parts))
+
     def test_real_rust_packets_are_path_owned(self):
         root = gate_plan.ROOT
         for path, owners in (
