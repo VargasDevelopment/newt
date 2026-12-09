@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Exercises the moved Salamander board leaves (`delay_ms`,
+//! Exercises the moved Salamander board leaves (`delay_ms`, `millis`,
 //! `allow_reading_crash_output`, `withhold_console`) and the real
-//! `rust/firmware/app_power.rs` and `rust/firmware/app_startup.rs` across
-//! `wifi-update` ON/OFF and `dev-usb` ON/OFF configurations.
+//! `rust/firmware/app_power.rs`, `rust/firmware/app_startup.rs`, and
+//! `rust/firmware/update_https.rs` across `wifi-update` ON/OFF and
+//! `dev-usb` ON/OFF configurations.
 //! Usage: board_leaves <leaves|reading|update>.
 use core::ffi::c_void;
 #[cfg(feature = "wifi-update")]
@@ -18,6 +19,10 @@ pub mod app_startup;
 #[allow(dead_code)]
 #[path = "../../firmware/reading_storage.rs"]
 mod reading_storage;
+#[cfg(feature = "wifi-update")]
+#[allow(dead_code)]
+#[path = "../../firmware/update_https.rs"]
+pub mod update_https;
 
 use newt_core::update_mode_request::UpdateModeRequest;
 
@@ -334,13 +339,206 @@ extern "C" fn np_owner_with_deferred(
     body((&raw mut OWNER).cast(), argument)
 }
 
+#[cfg(feature = "wifi-update")]
+mod https_fakes {
+    use core::ffi::{c_char, c_void};
+    use std::sync::Mutex;
+
+    pub(crate) type SweepFn = unsafe extern "C" fn(*mut c_void);
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct RegisteredSweep {
+        pub(crate) callback: SweepFn,
+        pub(crate) deadline: usize,
+    }
+
+    pub(crate) static REGISTERED_SWEEP: Mutex<Option<RegisteredSweep>> = Mutex::new(None);
+    pub(crate) static SHUTDOWN_FDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+    pub(crate) static SEM_DEINITS: Mutex<u32> = Mutex::new(0);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_timer_create(callback: SweepFn, deadline: *mut c_void) -> *mut c_void {
+        *REGISTERED_SWEEP.lock().unwrap() = Some(RegisteredSweep {
+            callback,
+            deadline: deadline as usize,
+        });
+        1usize as *mut c_void
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_timer_start(_timer: *mut c_void, _interval: u64) -> bool { true }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_timer_stop(_timer: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_timer_delete(_timer: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_socket_first() -> i32 { 10 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_socket_count() -> i32 { 2 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_socket_shutdown(fd: i32) {
+        SHUTDOWN_FDS.lock().unwrap().push(fd);
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_socket_sem_deinit() {
+        *SEM_DEINITS.lock().unwrap() += 1;
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_init(_url: *const c_char, _timeout: u32) -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_set_header(_c: *mut c_void, _k: *const c_char, _v: *const c_char) -> bool { false }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_open(_c: *mut c_void) -> bool { false }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_set_context(_c: *mut c_void, _ctx: *mut c_void) -> bool { false }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_headers(_c: *mut c_void) -> i64 { -1 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_status(_c: *mut c_void) -> i32 { 0 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_read(_c: *mut c_void, _b: *mut u8, _n: i32) -> i32 { -1 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_complete(_c: *mut c_void) -> bool { false }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_close(_c: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_http_cleanup(_c: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_header_bytes() -> usize { 0 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_construct(_h: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_register(_h: *mut c_void, _s: *mut u8, _b: usize) -> bool { false }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_bind_task_lock(_h: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_owner_is_current(_h: *mut c_void) -> bool { false }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_malloc(_h: *mut c_void, _b: usize) -> *mut c_void { core::ptr::null_mut() }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_free(_h: *mut c_void, _b: *mut c_void) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_info(_h: *mut c_void, _a: *mut usize, _l: *mut usize) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_install(
+        _c: unsafe extern "C" fn(usize, usize) -> *mut c_void,
+        _f: unsafe extern "C" fn(*mut c_void),
+    ) -> i32 { 0 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_restore() -> i32 { 0 }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_default_calloc(_c: usize, _s: usize) -> *mut c_void { core::ptr::null_mut() }
+    #[unsafe(no_mangle)]
+    extern "C" fn nh_tls_default_free(_b: *mut c_void) {}
+}
+
 unsafe extern "C" {
     fn checkpoint_cold_reset();
+    fn fixture_clock_set(value: u32);
+}
+
+#[cfg(feature = "wifi-update")]
+fn check_update_https_sweep() {
+    use newt_core::{frame::{FRAME_BYTES, Frame}, update_online::{Clock, Http}};
+
+    struct FakeClock(u32);
+    impl Clock for FakeClock {
+        fn millis(&mut self) -> u32 { self.0 }
+    }
+
+    let mut frame: Box<Frame> = Box::new([0u8; FRAME_BYTES]);
+    update_https::with_https(&mut frame, |https| {
+        // Case 1: linear deadline (1000 + 50 = 1050).
+        *https_fakes::REGISTERED_SWEEP.lock().unwrap() = None;
+        https_fakes::SHUTDOWN_FDS.lock().unwrap().clear();
+        *https_fakes::SEM_DEINITS.lock().unwrap() = 0;
+        let mut clock = FakeClock(1000);
+        https.limit(50, &mut clock);
+        let reg = https_fakes::REGISTERED_SWEEP.lock().unwrap().expect("limit must create sweep timer");
+        assert_eq!(reg.deadline, 1050);
+
+        // SAFETY: host test sets fake monotonic clock and invokes sweep callback directly.
+        unsafe {
+            fixture_clock_set(1049);
+            (reg.callback)(reg.deadline as *mut c_void);
+        }
+        assert!(
+            https_fakes::SHUTDOWN_FDS.lock().unwrap().is_empty()
+                && *https_fakes::SEM_DEINITS.lock().unwrap() == 0,
+            "update_https::sweep must not shut down sockets before deadline"
+        );
+
+        // SAFETY: host test advances fake monotonic clock to deadline.
+        unsafe {
+            fixture_clock_set(1050);
+            (reg.callback)(reg.deadline as *mut c_void);
+        }
+        assert_eq!(
+            *https_fakes::SHUTDOWN_FDS.lock().unwrap(),
+            vec![10, 11],
+            "update_https::sweep must shut down sockets at deadline using newt_c3_board::millis"
+        );
+        assert_eq!(
+            *https_fakes::SEM_DEINITS.lock().unwrap(),
+            1,
+            "update_https::sweep must call nh_socket_sem_deinit at deadline"
+        );
+
+        // Case 2: 32-bit wrap-around (u32::MAX - 10 + 25 = 14).
+        *https_fakes::REGISTERED_SWEEP.lock().unwrap() = None;
+        https_fakes::SHUTDOWN_FDS.lock().unwrap().clear();
+        *https_fakes::SEM_DEINITS.lock().unwrap() = 0;
+        let mut wrap_clock = FakeClock(u32::MAX - 10);
+        https.limit(25, &mut wrap_clock);
+        let reg = https_fakes::REGISTERED_SWEEP.lock().unwrap().expect("limit must create wrapped sweep timer");
+        assert_eq!(reg.deadline, 14);
+
+        for &before in &[u32::MAX, 0u32, 13u32] {
+            // SAFETY: host test sets fake clock before wrapped deadline.
+            unsafe {
+                fixture_clock_set(before);
+                (reg.callback)(reg.deadline as *mut c_void);
+            }
+            assert!(
+                https_fakes::SHUTDOWN_FDS.lock().unwrap().is_empty()
+                    && *https_fakes::SEM_DEINITS.lock().unwrap() == 0,
+                "update_https::sweep must preserve 32-bit wrap semantics before deadline ({before})"
+            );
+        }
+
+        // SAFETY: host test sets fake clock to wrapped deadline.
+        unsafe {
+            fixture_clock_set(14);
+            (reg.callback)(reg.deadline as *mut c_void);
+        }
+        assert_eq!(
+            *https_fakes::SHUTDOWN_FDS.lock().unwrap(),
+            vec![10, 11],
+            "update_https::sweep must shut down sockets across 32-bit wrap using newt_c3_board::millis"
+        );
+        assert_eq!(*https_fakes::SEM_DEINITS.lock().unwrap(), 1);
+    });
 }
 
 fn check_leaves() {
     DELAYS.lock().unwrap().clear();
     EVENTS.lock().unwrap().clear();
+
+    for &value in &[0u32, 1, 42, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+        // SAFETY: host test controls the fake nb_millis clock on the main thread.
+        let got = unsafe {
+            fixture_clock_set(value);
+            newt_c3_board::millis()
+        };
+        assert_eq!(
+            got, value,
+            "newt_c3_board::millis must forward exact millisecond values from nb_millis"
+        );
+    }
+
+    #[cfg(feature = "wifi-update")]
+    check_update_https_sweep();
 
     for &ms in &[0u32, 1, 25, 1000, u32::MAX] {
         // SAFETY: host test exercises the fake delay callback on the main thread.
@@ -380,7 +578,7 @@ fn check_leaves() {
         vec!["allow_reading_crash_output"],
         "Salamander startup leaves must forward to nb_allow_reading_crash_output without linking nb_withhold_console"
     );
-    println!("PASS board leaves (direct): delay_ms, app_power::delay_ms, withhold_console and allow_reading_crash_output");
+    println!("PASS board leaves (direct): millis, delay_ms, app_power::delay_ms, withhold_console and allow_reading_crash_output");
 }
 
 fn run_startup(request: UpdateModeRequest) -> ! {

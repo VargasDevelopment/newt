@@ -204,6 +204,9 @@
       "unsafe_fn": 1,
       "unsafe_undocumented": 7
     },
+    "rust/firmware/reader_image.rs": {
+      "unsafe_block": 1
+    },
     "rust/firmware/reader_linebreak.rs": {
       "unsafe_block": 1,
       "unsafe_extern": 1,
@@ -496,6 +499,11 @@
       "allow": 1
     },
     "rust/reader-ui/src/working.rs": {},
+    "rust/salamander/board/delay.rs": {
+      "unsafe_block": 2,
+      "unsafe_extern": 1,
+      "unsafe_fn": 2
+    },
     "rust/salamander/board/lib.rs": {
       "unsafe_block": 29,
       "unsafe_extern": 1,
@@ -767,7 +775,6 @@
     "rust/firmware/fonts/native.rs": 7,
     "rust/firmware/lib.rs": 5,
     "rust/firmware/reader_hash.rs": 1,
-    "rust/firmware/reader_image.rs": 1,
     "rust/firmware/reader_linebreak.rs": 1,
     "rust/firmware/update_https.rs": 1,
     "rust/firmware/update_https_headers.rs": 2,

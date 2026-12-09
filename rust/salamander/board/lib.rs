@@ -17,7 +17,7 @@ pub mod retained_words;
 mod mounted_io;
 pub use mounted_io::MountedIo;
 mod delay;
-pub use delay::delay_ms;
+pub use delay::{delay_ms, millis};
 mod startup;
 mod acquisition;
 mod clock_write;
