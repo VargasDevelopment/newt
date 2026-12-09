@@ -163,13 +163,21 @@ static off_t h_lseek(int fd, off_t offset, int whence) {
 /* vfs_fat_ftruncate: growth zero-fills from the old end (f_write_zero_mem). */
 static int h_ftruncate(int fd, off_t length) {
     FIL *file = file_of(fd);
-    if (length < 0 || !file) {
+    if (!file) {
+        errno = EBADF;
+        return -1;
+    }
+    if (length < 0) {
         errno = EINVAL;
         return -1;
     }
     const FSIZE_t at = f_tell(file), size = f_size(file);
     FRESULT res = f_lseek(file, (FSIZE_t)length);
-    if (res != FR_OK || f_tell(file) != (FSIZE_t)length) return fail(res);
+    if (res != FR_OK) return fail(res);
+    if (f_tell(file) != (FSIZE_t)length) {
+        errno = ENOSPC;
+        return -1;
+    }
     if (size < (FSIZE_t)length) {
         /* f_write_zero_mem: 512-byte chunks, one total-length check. */
         static const BYTE zeros[512];
@@ -249,6 +257,8 @@ static int h_rename(const char *from, const char *to) {
     return res == FR_OK ? 0 : fail(res);
 }
 
+static int open_dirs = 0;
+
 static DIR *h_opendir(const char *path) {
     char fat[300];
     const char *relative;
@@ -264,6 +274,7 @@ static DIR *h_opendir(const char *path) {
         fail(res);
         return NULL;
     }
+    open_dirs++;
     return (DIR *)dir;
 }
 
@@ -282,6 +293,7 @@ static struct dirent *h_readdir(DIR *handle) {
 
 static int h_closedir(DIR *handle) {
     StateDir *dir = (StateDir *)handle;
+    if (open_dirs > 0) open_dirs--;
     const FRESULT res = f_closedir(&dir->dir);
     free(dir);
     return res == FR_OK ? 0 : fail(res);
@@ -309,10 +321,11 @@ static int h_closedir(DIR *handle) {
 
 void state_vfs_reset(void) {
     memset(used, 0, sizeof(used));
+    open_dirs = 0;
 }
 
 int state_vfs_open_files(void) {
-    int open_files = 0;
+    int open_files = open_dirs;
     for (int fd = 0; fd < STATE_FILES; ++fd) open_files += used[fd];
     return open_files;
 }

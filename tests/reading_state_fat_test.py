@@ -51,6 +51,19 @@ CONTROLS = (
      "!self.put(io, copy_offset(index, target), &record)\n            || io.call(|n| n.sync(fd)).is_err()",
      "!self.put(io, copy_offset(index, target), &record)\n            || { let _ = io.call(|n| n.sync(fd)); false }",
      "turn", "sync failure="),
+    # Skips fsync on writes that follow a post-settle sync-failure recovery in
+    # the same boot: only live drops in windows > sync see it.
+    ("retry_without_sync", "native-storage/src/reading_state.rs",
+     (
+         ("facts.sync_failed = false;\n        if active.write(io, key, bytes) {",
+          "if facts.sync_failed { facts.sync_failed = false; facts.next_nonce(); }\n"
+          "        if facts.nonce != 0 { active.buffered = true; }\n"
+          "        if active.write(io, key, bytes) {"),
+         ("!self.put(io, copy_offset(index, target), &record)\n            || io.call(|n| n.sync(fd)).is_err()",
+          "!self.put(io, copy_offset(index, target), &record)\n            || (!core::mem::take(&mut self.buffered) && io.call(|n| n.sync(fd)).is_err())"),
+     ),
+     None,
+     "turn", "sync failure="),
     # Reports a failed progress save as verified: only the live cuts after
     # the failed sync see the progress it never wrote.
     ("failed_save_reported", "firmware/reader_checkpoint.rs",
@@ -118,8 +131,12 @@ def run_controls(rust: Path, rust_env: dict[str, str], objects: list[Path], env:
     for name, relative, anchor, replacement, scenario, expected in CONTROLS:
         source = workspace / relative
         original = source.read_text()
-        assert original.count(anchor) == 1, (name, anchor)
-        source.write_text(original.replace(anchor, replacement))
+        edits = anchor if replacement is None else ((anchor, replacement),)
+        mutated = original
+        for old, new in edits:
+            assert mutated.count(old) == 1, (name, old)
+            mutated = mutated.replace(old, new)
+        source.write_text(mutated)
         try:
             binary = build(rust, rust_env, workspace, stage, objects, env, f"control-{name}")
         finally:

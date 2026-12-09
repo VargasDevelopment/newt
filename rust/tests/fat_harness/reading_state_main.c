@@ -310,8 +310,9 @@ typedef struct {
 static bool drop_cases(Run *run, const WriteLog *log, FaultKind kind, uint32_t sync, uint32_t *drops) {
     for (uint32_t through = 0; through < log->count; ++through) {
         uint32_t window = log->entries[through].sync_window;
-        /* Only the failed sync's window holds anything other drops miss. */
-        if (kind == FAULT_LIVE_DROP && window != sync) continue;
+        /* Windows before the failed sync match the clean operation; judge the
+         * failed window and any in-transaction settle/retry window after it. */
+        if (kind == FAULT_LIVE_DROP && window < sync) continue;
         for (uint32_t i = through + 1u; i-- > 0 && log->entries[i].sync_window == window;) {
             if (cold_classify_sector(log->entries[i].lba, &run->classes) != SEC_CLASS_DATA) continue;
             Fault fault = {kind, i, through, sync, through + 1u, window};
@@ -395,7 +396,7 @@ static bool run_faults(Run *run, Counts *counts) {
         if (!sync_failure_case(run, sync) || !continuation_cases(run, sync, counts)) return false;
         const WriteLog *live = &run->live;
         for (uint32_t c = 1; c <= live->count; ++c) {
-            if (live->entries[c - 1u].sync_window != sync) continue;
+            if (live->entries[c - 1u].sync_window < sync) continue;
             fault = (Fault){FAULT_LIVE_CUT, c, 0, sync, c, EVERY};
             if (!fault_case(run, &fault)) return false;
             counts->cuts++;

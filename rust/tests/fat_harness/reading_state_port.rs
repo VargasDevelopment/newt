@@ -556,10 +556,22 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
         allowed!(floor; selection, destination);
         allowed!(progress_floor; progress);
         let boundaries = &reference.boundaries[floor..];
-        // A rollover archives exactly the month the ledger held before it.
+        // A rollover archives exactly the month the ledger held before it,
+        // before the ledger switches to the new month.
         let active = reference.boundaries[0].ledger.2;
         if seen.month.0 == StatsLoad::Loaded && active.month == seen.month.1.month && active != seen.month.1 {
             return Err(format!("month archive {:?} is not the rolled-over month {active:?}", seen.month.1));
+        }
+        if reference.boundaries[0].ledger.0 == StatsLoad::Loaded
+            && seen.ledger.0 == StatsLoad::Loaded
+            && active.month != MONTH_NONE
+            && seen.ledger.2.month != active.month
+            && seen.month != (StatsLoad::Loaded, active)
+        {
+            return Err(format!(
+                "ledger rolled over from {active:?} to {:?} without archiving it (month {:?})",
+                seen.ledger.2, seen.month
+            ));
         }
         // A new stats file is renamed into place before its first record
         // commits; a cut between leaves it recordless, which load() reports
