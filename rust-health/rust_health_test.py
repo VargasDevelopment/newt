@@ -242,7 +242,7 @@ class RustHealthTest(unittest.TestCase):
         for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs',
                         'rust/firmware/nvs/sdk/leaf.rs', 'rust/firmware/reader_hash.rs',
                         'rust/firmware/reader_image.rs', 'rust/firmware/reader_source_hash.rs',
-                        'rust/firmware/wifi_memory.rs'):
+                        'rust/firmware/update_native.rs', 'rust/firmware/wifi_memory.rs'):
             with self.subTest(path=relpath):
                 self.assertNotIn(relpath, baseline['native_exceptions'])
                 self.assertIn(relpath, baseline['files'])
@@ -253,7 +253,8 @@ class RustHealthTest(unittest.TestCase):
                 clean = _measure_file(relpath, text, code, comments, test_spans(code))
                 self.assertEqual(run_checks(Tree({relpath: clean}, [], set(), set(), []), baseline, checks), {})
         for salamander_leaf in ('rust/salamander/board/delay.rs', 'rust/salamander/board/sha256.rs',
-                                'rust/salamander/board/wifi_memory.rs', 'rust/salamander/nvs_guard/sdk.rs'):
+                                'rust/salamander/board/wifi_memory.rs', 'rust/salamander/board/wifi_station.rs',
+                                'rust/salamander/nvs_guard/sdk.rs'):
             with self.subTest(path=salamander_leaf):
                 self.assertNotIn(salamander_leaf, baseline['native_exceptions'])
                 self.assertIn(salamander_leaf, baseline['files'])
@@ -271,7 +272,7 @@ class RustHealthTest(unittest.TestCase):
         for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs',
                         'rust/firmware/nvs/sdk/leaf.rs', 'rust/firmware/reader_hash.rs',
                         'rust/firmware/reader_image.rs', 'rust/firmware/reader_source_hash.rs',
-                        'rust/firmware/wifi_memory.rs'):
+                        'rust/firmware/update_native.rs', 'rust/firmware/wifi_memory.rs'):
             with self.subTest(path=relpath):
                 text = (ROOT / relpath).read_text()
                 reintroduced = text + '\n// SAFETY: negative test.\nunsafe extern "C" { fn nb_reintroduced(); }\n'
