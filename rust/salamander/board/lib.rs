@@ -13,6 +13,7 @@ pub mod image;
 pub mod sha256;
 pub mod wifi_memory;
 pub mod wifi_station;
+pub mod update_https;
 #[cfg(feature = "rust-app")]
 pub mod app_frame;
 pub mod retained;
@@ -471,7 +472,6 @@ impl ReaderPanel<'_, '_> {
     pub fn gray_cleanup_frame(&mut self) -> Result<(), Error> {
         self.board.gray_cleanup_frame()
     }
-
     /// Blocking SDK refresh after all frame/parse loans have returned. Native
     /// filesystem calls have no callbacks and cannot overlap this UI call.
     pub fn update(&mut self, mode: Refresh, turn_off: bool) -> Result<(), Error> {

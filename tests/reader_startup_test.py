@@ -138,9 +138,9 @@ BOARD_LEAF_CONTROLS = (
     ('board-millis-zeroed', 'salamander/board/delay.rs', True, False, False, 'leaves',
      '    unsafe { crate::nb_millis() }\n', '    let _ = crate::nb_millis; 0\n',
      'newt_c3_board::millis must forward exact millisecond values'),
-    ('update-https-sweep-millis-zeroed', 'firmware/update_https.rs', False, True, False, 'leaves',
-     '        if (newt_c3_board::millis().wrapping_sub(deadline as usize as u32) as i32) < 0 { return; }\n',
-     '        if (0u32.wrapping_sub(deadline as usize as u32) as i32) < 0 { return; }\n',
+    ('update-https-sweep-millis-zeroed', 'salamander/board/update_https.rs', True, True, False, 'leaves',
+     '        if (crate::millis().wrapping_sub(deadline as usize as u32) as i32) < 0 {\n',
+     '        if (0u32.wrapping_sub(deadline as usize as u32) as i32) < 0 {\n',
      'update_https::sweep must shut down sockets at deadline using newt_c3_board::millis'),
     ('board-withhold-console-dropped', 'salamander/board/startup.rs', True, True, False, 'leaves',
      '    unsafe { nb_withhold_console() }\n', '    let _ = nb_withhold_console;\n',
@@ -568,6 +568,12 @@ def check_wifi_station_leaves(run, workspace, support, board_target, board_graph
         sys.modules[__name__], run, workspace, support, board_target, board_graph, fake, controls)
 
 
+def check_update_https_leaves(run, workspace, support, board_target, board_graph, fake, controls):
+    update_https = load('reader_startup_update_https', ROOT / 'tests/reader_startup_update_https.py')
+    return update_https.check_update_https_leaves(
+        sys.modules[__name__], run, workspace, support, board_target, board_graph, fake, controls)
+
+
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     graph = startup_graph(run, workspace, support, 'startup-target')
@@ -585,6 +591,7 @@ def prove(run, workspace, support):
     killed += check_sha256_leaves(run, workspace, support, board_graph, controls)
     killed += check_wifi_memory_leaves(run, workspace, support, board_graph, controls)
     killed += check_wifi_station_leaves(run, workspace, support, board_target, board_graph, fake, controls)
+    killed += check_update_https_leaves(run, workspace, support, board_target, board_graph, fake, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']

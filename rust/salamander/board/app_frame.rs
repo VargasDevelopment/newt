@@ -5,12 +5,12 @@ use super::FRAME_BYTES;
 
 static mut LOGICAL_FRAME: [u8; FRAME_BYTES] = [0; FRAME_BYTES];
 
-/// # Safety
-/// Use only within the existing exclusive logical-frame loan while the TLS
-/// allocator callbacks are installed. This is its fixed owner address, not
-/// permission to create a reference or to acquire the frame a second time.
-// SAFETY: caller keeps the existing exclusive frame epoch and callback scope.
-pub unsafe fn logical_address() -> *mut [u8; FRAME_BYTES] { &raw mut LOGICAL_FRAME }
+/// Fixed address of the sole BSS logical frame for identity comparison and
+/// exposed-provenance recovery inside installed TLS callbacks. Does not expose
+/// `LOGICAL_FRAME`'s root provenance or grant permission to create a reference
+/// or acquire the frame a second time.
+#[inline(always)]
+pub fn logical_addr() -> usize { (&raw const LOGICAL_FRAME).addr() }
 
 /// No frame-sized stack temporary, allocation, copy or second backing.
 ///

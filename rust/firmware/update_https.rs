@@ -1,28 +1,29 @@
 // SPDX-License-Identifier: MIT
 //! Frozen HTTPS client and update-mode logical-frame TLS loan, one UI scope.
-use core::{ffi::{c_void, CStr}, marker::PhantomData, ptr::{self, NonNull}};
+use core::{ffi::CStr, marker::PhantomData, ptr::NonNull};
+use newt_c3_board::update_https::{HttpClient, SweepTimer, tls_frame};
 use newt_core::{frame::Frame, network_clock::NetworkTime, update_online::{Clock, Http, HttpHead, URL_BYTES}};
-#[path = "update_https_native.rs"]
-mod native;
-#[path = "update_https_headers.rs"]
-mod headers;
-#[path = "update_tls_frame.rs"]
-mod tls;
 
-/// The existing exclusive frame loan; no client, timer or heap until Http use.
-/// Keep this scope outside Wi-Fi join/cleanup, so a kept frame takes the real
-/// nonreturning update restart path before this owner's final safety boundary.
-pub fn with_https<R>(logical: &mut Frame, work: impl for<'frame> FnOnce(&mut Https<'frame>) -> R) -> R {
+/// The existing exclusive frame loan plus the sole update-boot `Sdk` lease;
+/// no client, timer or heap until Http use. Keep this scope outside Wi-Fi
+/// join/cleanup, so a kept frame takes the real nonreturning update restart
+/// path before this owner's final safety boundary.
+#[inline(always)]
+pub fn with_https<R>(
+    logical: &mut Frame,
+    sdk: &mut crate::update_native::Sdk,
+    work: impl for<'frame> FnOnce(&mut Https<'frame>, &mut crate::update_native::Sdk) -> R,
+) -> R {
     let mut http = Https::new(logical);
-    let result = work(&mut http);
+    let result = work(&mut http, sdk);
     drop(http);
     result
 }
 
 pub struct Https<'frame> {
     frame: NonNull<Frame>,
-    client: *mut c_void,
-    timer: *mut c_void,
+    client: Option<HttpClient>,
+    timer: Option<SweepTimer>,
     deadline: u32,
     lent: bool,
     kept: bool,
@@ -35,7 +36,7 @@ pub struct Https<'frame> {
 }
 impl<'frame> Https<'frame> {
     fn new(logical: &'frame mut Frame) -> Self {
-        Self { frame: NonNull::from(logical), client: ptr::null_mut(), timer: ptr::null_mut(), deadline: 0,
+        Self { frame: NonNull::from(logical), client: None, timer: None, deadline: 0,
             lent: false, kept: false, sessions: 0, lowest: usize::MAX,
             time: NetworkTime { seconds: 0, at_ms: 0 }, answered: false,
             _exclusive: PhantomData, _ui_task: PhantomData }
@@ -57,40 +58,48 @@ impl<'frame> Https<'frame> {
     }
     fn remaining(&self, clock: &mut dyn Clock) -> u32 {
         let left = self.deadline.wrapping_sub(clock.millis()) as i32;
-        if !self.timer.is_null() && left > 0 { left as u32 } else { 0 }
+        if self.timer.is_some() && left > 0 { left as u32 } else { 0 }
     }
     fn close_client(&mut self) {
-        if self.client.is_null() { return; }
-        // SAFETY: exactly one live SDK handle; all per-call header contexts
-        // have detached. Both actual calls run even if close reports failure.
-        unsafe { native::nh_http_close(self.client); native::nh_http_cleanup(self.client); }
-        self.client = ptr::null_mut();
+        let Some(client) = self.client.take() else { return; };
+        // SAFETY: sole update-boot SDK lease; all header contexts have detached.
+        unsafe { client.close() };
+    }
+    fn reclaim_frame(&mut self) {
+        if !self.lent { return; }
+        // SAFETY: prior tls_frame::lend succeeded on self.frame and close_client
+        // closed the UI task's sole HTTPS client. On single-core ESP32-C3,
+        // loopTask (prio 1) cannot preempt higher-priority Wi-Fi EAPOL callers
+        // inside non-blocking nh_tls_owner_is_current, and no other <=prio-1
+        // task calls mbedTLS, so nh_tls_restore precedes the wipe without racing.
+        self.kept = !unsafe { tls_frame::reclaim(self.frame.as_ptr(), &mut self.lowest) };
+        self.lent = self.kept;
     }
     fn stop_sweep(&mut self) {
-        if self.timer.is_null() { return; }
-        // SAFETY: this unique timer's callback contains only a deadline value,
-        // never a pointer into Https; stop and delete precede handle release.
-        unsafe { native::nh_timer_stop(self.timer); native::nh_timer_delete(self.timer); }
-        self.timer = ptr::null_mut();
+        let Some(timer) = self.timer.take() else { return; };
+        // SAFETY: sole update-boot SDK lease on this live sweep timer.
+        unsafe { timer.stop() };
     }
 }
 impl Http for Https<'_> {
     fn limit(&mut self, milliseconds: u32, clock: &mut dyn Clock) {
         self.stop_sweep();
         self.deadline = clock.millis().wrapping_add(milliseconds);
-        // SAFETY: the callback receives the u32 deadline by value, so even an
-        // in-flight callback after timer deletion has no expired owner loan.
-        self.timer = unsafe { native::nh_timer_create(sweep, self.deadline as usize as *mut c_void) };
-        if !self.timer.is_null() {
+        // SAFETY: sole update-boot SDK lease; Salamander's sweep timer receives
+        // only the u32 deadline by value, never a pointer into Https.
+        self.timer = unsafe { SweepTimer::create(self.deadline) };
+        if let Some(timer) = self.timer.as_mut() {
             // SAFETY: create returned this live, uniquely owned SDK timer.
-            if !unsafe { native::nh_timer_start(self.timer, 1_000_000) } { self.stop_sweep(); }
+            if !unsafe { timer.start_periodic(1_000_000) } { self.stop_sweep(); }
         }
     }
     fn open(&mut self, url: &CStr, api: bool, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool {
         if self.kept { return false; }
         if !self.lent {
-            if !tls::matches(self.frame.as_ptr()) { crate::app_power::stop(); }
-            self.lent = tls::lend(self.frame.as_ptr());
+            if !tls_frame::matches(self.frame.as_ptr()) { crate::app_power::stop(); }
+            // SAFETY: sole update-boot SDK lease and exclusive BSS logical-frame
+            // epoch verified above; close/Drop reclaims or halts before return.
+            self.lent = unsafe { tls_frame::lend(self.frame.as_ptr()) };
             self.sessions = self.sessions.wrapping_add(u32::from(self.lent));
         }
         // Frozen base open closes only its client, retaining this TLS epoch.
@@ -99,19 +108,23 @@ impl Http for Https<'_> {
         if left == 0 { return false; }
         // SAFETY: synchronous init copies URL into its SDK owner; config always
         // attaches the exact certificate bundle and disables native redirects.
-        self.client = unsafe { native::nh_http_init(url.as_ptr(), left.min(10_000)) };
-        if self.client.is_null() { return false; }
+        self.client = unsafe { HttpClient::init(url, left.min(10_000)) };
+        let Some(client) = self.client.as_mut() else { return false; };
         // SAFETY: static C strings and the uniquely live client; preserve the
         // frozen short-circuit order of the two actual API header operations.
         if api && unsafe {
-            !native::nh_http_set_header(self.client, c"Accept".as_ptr(), c"application/vnd.github+json".as_ptr()) ||
-            !native::nh_http_set_header(self.client, c"X-GitHub-Api-Version".as_ptr(), c"2022-11-28".as_ptr())
+            !client.set_header(c"Accept", c"application/vnd.github+json") ||
+            !client.set_header(c"X-GitHub-Api-Version", c"2022-11-28")
         } { return false; }
         // SAFETY: one GET open on the valid, configured client, no body to write.
-        if !unsafe { native::nh_http_open(self.client) } { return false; }
-        let Some((length, cut)) = headers::fetch(self.client, head, location) else { return false; };
+        if !unsafe { client.open() } { return false; }
+        // SAFETY: synchronous header fetch attaches and detaches its stack
+        // context on this live client, halting via app_power::stop if detach fails.
+        let Some((length, cut)) = (unsafe {
+            client.fetch_headers(head, location, crate::app_power::stop)
+        }) else { return false; };
         // SAFETY: fetch ended and detached its stack callback, client stays live.
-        head.status = unsafe { native::nh_http_status(self.client) };
+        head.status = unsafe { client.status() };
         head.length = if length > 0 { length } else { -1 };
         let opened = head.status > 0 && !cut;
         if opened && !self.answered {
@@ -121,19 +134,19 @@ impl Http for Https<'_> {
         opened
     }
     fn read(&mut self, bytes: &mut [u8], clock: &mut dyn Clock) -> i32 {
-        if self.client.is_null() || self.remaining(clock) == 0 { return -1; }
+        let Some(client) = self.client.as_mut() else { return -1; };
+        let left = self.deadline.wrapping_sub(clock.millis()) as i32;
+        if self.timer.is_none() || left <= 0 { return -1; }
         // SAFETY: the short writable extent belongs to this one blocking read;
         // Core's read buffer fits the frozen SDK int-count ABI, no loan retained.
-        let got = unsafe { native::nh_http_read(self.client, bytes.as_mut_ptr(), bytes.len() as i32) };
+        let got = unsafe { client.read(bytes) };
         if got != 0 { return if got > 0 { got } else { -1 }; }
         // SAFETY: only actual SDK-complete reception establishes successful EOF.
-        if unsafe { native::nh_http_complete(self.client) } { 0 } else { -1 }
+        if unsafe { client.complete() } { 0 } else { -1 }
     }
     fn close(&mut self) {
         self.close_client();
-        if !self.lent { return; }
-        self.kept = !tls::reclaim(self.frame.as_ptr(), &mut self.lowest);
-        self.lent = self.kept;
+        self.reclaim_frame();
     }
 }
 impl Drop for Https<'_> {
@@ -142,17 +155,5 @@ impl Drop for Https<'_> {
         // The caller's real restart normally handles kept before returning.
         // Never return the exclusive frame while any SDK allocation retains it.
         if self.kept { crate::app_power::stop(); }
-    }
-}
-
-// SAFETY: the SDK invokes this static C callback with its copied deadline only;
-// it neither borrows Https nor accesses a frame/client that may have closed.
-unsafe extern "C" fn sweep(deadline: *mut c_void) {
-    // SAFETY: scheduler, lwIP and Arduino clock remain alive for this SDK timer.
-    unsafe {
-        if (newt_c3_board::millis().wrapping_sub(deadline as usize as u32) as i32) < 0 { return; }
-        let first = native::nh_socket_first();
-        for fd in first..first + native::nh_socket_count() { native::nh_socket_shutdown(fd); }
-        native::nh_socket_sem_deinit();
     }
 }
