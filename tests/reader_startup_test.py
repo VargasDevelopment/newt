@@ -321,12 +321,73 @@ def check_nvs_sdk_leaves(run, workspace, support, controls):
     return killed
 
 
-def sha256_leaves_graph(run, workspace, support, target_name='sha256-leaves-target'):
+def board_crate_graph(run, workspace, support, target_name='board-leaves-target'):
     clock = load('failure_clock', workspace / 'tests/board/clock/recipe.py')
     target = run.output / target_name
     run.cargo(workspace, target, 'build', '--release', '--lib', '-p', 'newt-c3-board',
               '--target', 'x86_64-unknown-linux-gnu')
     return target, clock.rlibs(target / 'x86_64-unknown-linux-gnu/release/deps', support.require)
+
+
+def check_board_layout_guard(run, control_workspace, support, target_name, guard):
+    """Prove Salamander's compile-time layout assertions reject layout drift."""
+    name, relpath, replacements, witnesses, failure_message = guard
+    source = control_workspace / relpath
+    text = source.read_text()
+    mutated = text
+    for old, new in replacements:
+        support.require(mutated.count(old) == 1, f'control {name}: exact layout anchor')
+        mutated = mutated.replace(old, new, 1)
+    source.write_text(mutated)
+    number = len(run.commands)
+    try:
+        try:
+            board_crate_graph(run, control_workspace, support, target_name)
+        except RuntimeError:
+            stderr = (run.output / f'{number:03d}.stderr').read_text()
+            support.require(any(witness in stderr for witness in witnesses), failure_message)
+            return name
+        else:
+            raise RuntimeError('mutation survived: ' + name)
+    finally:
+        source.write_text(text)
+
+
+def run_board_leaf_controls(run, workspace, support, base_graph, suite, layout_guard, items, compile_program):
+    prev_rustflags = run.env.get('RUSTFLAGS')
+    control_workspace = run.output / f'{suite}-controls' / 'rust'
+    target_name = f'{suite}-control-target'
+    shutil.copytree(workspace, control_workspace)
+    try:
+        run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+        killed = [check_board_layout_guard(run, control_workspace, support, target_name, layout_guard)]
+        for name, relpath, rebuild_crate, old, new, witness in items:
+            source = control_workspace / relpath
+            text = source.read_text()
+            support.require(text.count(old) == 1, f'control {name}: one causal mutation anchor')
+            source.write_text(text.replace(old, new, 1))
+            try:
+                if rebuild_crate:
+                    _, graph = board_crate_graph(run, control_workspace, support, target_name)
+                else:
+                    graph = base_graph
+                mutant_program = compile_program(control_workspace, graph, name)
+                number = len(run.commands)
+                try:
+                    run.run([mutant_program], control_workspace)
+                except RuntimeError:
+                    stderr = (run.output / f'{number:03d}.stderr').read_text()
+                    support.require('panicked at ' in stderr and witness in stderr,
+                                    f'control {name}: runtime assertion required for mutation kill')
+                    killed.append(name)
+                else:
+                    raise RuntimeError('mutation survived: ' + name)
+            finally:
+                source.write_text(text)
+        return killed
+    finally:
+        if prev_rustflags is not None:
+            run.env['RUSTFLAGS'] = prev_rustflags
 
 
 def sha256_leaves(run, workspace, graph, label, *, control=False):
@@ -341,6 +402,15 @@ def sha256_leaves(run, workspace, graph, label, *, control=False):
              workspace / 'tests/reader_startup/sha256_leaves.rs', '-o', executable], workspace)
     return executable
 
+
+SHA256_LAYOUT_GUARD = (
+    'sha256-context-layout-guard',
+    'salamander/board/sha256.rs',
+    (('    buffer: [u8; 64],\n', '    buffer: [u8; 68],\n'),
+     ('            buffer: [0; 64],\n', '            buffer: [0; 68],\n')),
+    ('core::mem::size_of::<Context>() == 116', 'core::mem::offset_of!(Context, first_block) == 104'),
+    'sha256 layout guard must reject drifted Context size/offsets at compile time',
+)
 
 SHA256_LEAF_CONTROLS = (
     ('sha256-init-dropped', 'salamander/board/sha256.rs', True,
@@ -390,72 +460,103 @@ SHA256_LEAF_CONTROLS = (
 )
 
 
-def check_sha256_layout_guard(run, control_workspace, support):
-    """Prove Salamander's compile-time Context layout assertions reject layout drift."""
-    source = control_workspace / 'salamander/board/sha256.rs'
-    text = source.read_text()
-    old_field = '    buffer: [u8; 64],\n'
-    old_init = '            buffer: [0; 64],\n'
-    support.require(text.count(old_field) == 1 and text.count(old_init) == 1,
-                    'sha256 layout guard control: exact Context::buffer anchors')
-    mutated = text.replace(old_field, '    buffer: [u8; 68],\n', 1).replace(old_init, '            buffer: [0; 68],\n', 1)
-    source.write_text(mutated)
-    number = len(run.commands)
-    try:
-        try:
-            sha256_leaves_graph(run, control_workspace, support, 'sha256-leaves-control-target')
-        except RuntimeError:
-            stderr = (run.output / f'{number:03d}.stderr').read_text()
-            support.require('core::mem::size_of::<Context>() == 116' in stderr
-                            or 'core::mem::offset_of!(Context, first_block) == 104' in stderr,
-                            'sha256 layout guard must reject drifted Context size/offsets at compile time')
-            return 'sha256-context-layout-guard'
-        else:
-            raise RuntimeError('mutation survived: sha256-context-layout-guard')
-    finally:
-        source.write_text(text)
-
-
-def check_sha256_leaves(run, workspace, support, controls):
-    _, sha_graph = sha256_leaves_graph(run, workspace, support)
-    program = sha256_leaves(run, workspace, sha_graph, 'sha256-leaves')
+def check_sha256_leaves(run, workspace, support, board_graph, controls):
+    program = sha256_leaves(run, workspace, board_graph, 'sha256-leaves')
     run.run([program], workspace)
-    killed = []
-    if controls:
-        prev_rustflags = run.env.get('RUSTFLAGS')
-        control_workspace = run.output / 'sha256-leaves-controls' / 'rust'
-        shutil.copytree(workspace, control_workspace)
-        try:
-            run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
-            killed.append(check_sha256_layout_guard(run, control_workspace, support))
-            for name, relpath, rebuild_crate, old, new, witness in SHA256_LEAF_CONTROLS:
-                source = control_workspace / relpath
-                text = source.read_text()
-                support.require(text.count(old) == 1, f'control {name}: one causal mutation anchor')
-                source.write_text(text.replace(old, new, 1))
-                try:
-                    if rebuild_crate:
-                        run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
-                        _, graph = sha256_leaves_graph(run, control_workspace, support, 'sha256-leaves-control-target')
-                    else:
-                        graph = sha_graph
-                    mutant_program = sha256_leaves(run, control_workspace, graph, 'sha256-' + name, control=True)
-                    number = len(run.commands)
-                    try:
-                        run.run([mutant_program], control_workspace)
-                    except RuntimeError:
-                        stderr = (run.output / f'{number:03d}.stderr').read_text()
-                        support.require('panicked at ' in stderr and witness in stderr,
-                                        f'control {name}: runtime assertion required for mutation kill')
-                        killed.append(name)
-                    else:
-                        raise RuntimeError('mutation survived: ' + name)
-                finally:
-                    source.write_text(text)
-        finally:
-            if prev_rustflags is not None:
-                run.env['RUSTFLAGS'] = prev_rustflags
-    return killed
+    if not controls:
+        return []
+    return run_board_leaf_controls(
+        run, workspace, support, board_graph, 'sha256-leaves', SHA256_LAYOUT_GUARD,
+        SHA256_LEAF_CONTROLS, lambda ws, g, name: sha256_leaves(run, ws, g, 'sha256-' + name, control=True))
+
+
+def wifi_memory_leaves(run, workspace, graph, label, *, dev_usb=True, wifi_update=True, empty_ctors=False, control=False):
+    build = load('failure_build', workspace / 'tests/phased_reader/physical/build.py')
+    bin_dir = run.output / 'wifi-memory-leaves-bin'
+    bin_dir.mkdir(exist_ok=True)
+    executable = bin_dir / label
+    flags = [arg for arg in link_flags(build, run, graph, [], control=control) if arg != '-Copt-level=0']
+    run.run([*flags, '-Copt-level=s',
+             *([] if control else ['-Dwarnings']),
+             *(['--cfg', 'feature="dev-usb"'] if dev_usb else []),
+             *(['--cfg', 'feature="wifi-update"'] if wifi_update else []),
+             *(['--cfg', 'empty_ctors'] if empty_ctors else []),
+             '--crate-name=wifi_memory_leaves',
+             workspace / 'tests/reader_startup/wifi_memory_leaves.rs', '-o', executable], workspace)
+    return executable
+
+
+WIFI_MEMORY_LAYOUT_GUARD = (
+    'wifi-memory-lend-layout-guard',
+    'salamander/board/wifi_memory.rs',
+    (('    pub error: i32,\n', '    pub error: i32,\n    _pad: u32,\n'),
+     ('    let mut result = WifiLend { bytes: 0, error: 0 };\n',
+      '    let mut result = WifiLend { bytes: 0, error: 0, _pad: 0 };\n')),
+    ('core::mem::size_of::<WifiLend>() == 8',),
+    'wifi_memory layout guard must reject drifted WifiLend size at compile time',
+)
+
+WIFI_MEMORY_LEAF_CONTROLS = (
+    ('wifi-memory-board-lend-error-dropped', 'salamander/board/wifi_memory.rs', True,
+     '    result.error = unsafe { newt_wifi_lend_memory(start, end, &mut result.bytes) };\n',
+     '    let _ = unsafe { newt_wifi_lend_memory(start, end, &mut result.bytes) };\n',
+     'newt_c3_board::wifi_memory::lend must propagate native error code and written byte count verbatim'),
+    ('wifi-memory-board-lend-end-swapped', 'salamander/board/wifi_memory.rs', True,
+     '    result.error = unsafe { newt_wifi_lend_memory(start, end, &mut result.bytes) };\n',
+     '    result.error = unsafe { newt_wifi_lend_memory(start, start, &mut result.bytes) }; let _ = end;\n',
+     'newt_c3_board::wifi_memory::lend must forward [_newt_wifi_start, _newt_wifi_end) and return exact WifiLend'),
+    ('wifi-memory-board-ctors-skipped', 'salamander/board/wifi_memory.rs', True,
+     '            (*next)();\n',
+     '            let _ = *next;\n',
+     'newt_c3_board::wifi_memory::run_constructors must call every deferred constructor in ascending order'),
+    ('wifi-memory-board-ctors-inclusive-end', 'salamander/board/wifi_memory.rs', True,
+     '    while next < end {\n',
+     '    while next <= end {\n',
+     'run_constructors must never call or read past _newt_wifi_init_end'),
+    ('wifi-memory-board-report-walk-dropped', 'salamander/board/wifi_memory.rs', True,
+     '        newt_wifi_memory_report_walk(core::ptr::from_mut(visitor).cast(), trampoline::<V>);\n',
+     '        let _ = (visitor, newt_wifi_memory_report_walk, trampoline::<V> as usize);\n',
+     'newt_c3_board::wifi_memory::report_walk must call newt_wifi_memory_report_walk'),
+    ('wifi-memory-board-report-walk-used-inverted', 'salamander/board/wifi_memory.rs', True,
+     '        visitor.visit(start, end, block, size, used != 0);\n',
+     '        visitor.visit(start, end, block, size, used == 0);\n',
+     'newt_c3_board::wifi_memory::report_walk must project exact fields and map used != 0 to bool'),
+    ('wifi-memory-firmware-lend-zeroed', 'firmware/wifi_memory.rs', False,
+     '    unsafe { newt_c3_board::wifi_memory::lend() }\n',
+     '    WifiLend { bytes: 0, error: 0 }\n',
+     'firmware::wifi_memory::lend must forward through newt_c3_board::wifi_memory::lend'),
+    ('wifi-memory-firmware-ctors-dropped', 'firmware/wifi_memory.rs', False,
+     '    unsafe { newt_c3_board::wifi_memory::run_constructors() }\n',
+     '    {}\n',
+     'firmware::wifi_memory::run_constructors must forward through newt_c3_board::wifi_memory::run_constructors'),
+    ('wifi-memory-firmware-walk-threshold-changed', 'firmware/wifi_memory.rs', False,
+     '                if !used || size < 8192 { return; }\n',
+     '                if !used || size <= 8192 { return; }\n',
+     'large block walk must include used blocks with size >= 8192 and skip free or <8192 blocks'),
+    ('wifi-memory-firmware-walk-free-used-ignored', 'firmware/wifi_memory.rs', False,
+     '            if used { return; }\n',
+     '            let _ = used;\n',
+     'heap summary must sum only free blocks and track largest free block'),
+)
+
+
+def check_wifi_memory_leaves(run, workspace, support, board_graph, controls):
+    # Cover the full 2x2 (dev-usb x wifi-update) feature matrix plus an empty constructor table.
+    for label, dev_usb, wifi_update, empty_ctors in (
+        ('wifi-memory-leaves-full', True, True, False),
+        ('wifi-memory-leaves-empty-ctors', True, True, True),
+        ('wifi-memory-leaves-update-no-dev', False, True, False),
+        ('wifi-memory-leaves-dev-reading-only', True, False, False),
+        ('wifi-memory-leaves-reading-only', False, False, False),
+    ):
+        program = wifi_memory_leaves(run, workspace, board_graph, label,
+                                     dev_usb=dev_usb, wifi_update=wifi_update, empty_ctors=empty_ctors)
+        run.run([program], workspace)
+    if not controls:
+        return []
+    return run_board_leaf_controls(
+        run, workspace, support, board_graph, 'wifi-memory-leaves', WIFI_MEMORY_LAYOUT_GUARD,
+        WIFI_MEMORY_LEAF_CONTROLS, lambda ws, g, name: wifi_memory_leaves(run, ws, g, 'wifi-' + name, control=True))
 
 
 def prove(run, workspace, support):
@@ -471,7 +572,9 @@ def prove(run, workspace, support):
         run.run([failure_program, case], workspace)
     killed = check_board_leaves(run, workspace, support, failures, fake, controls)
     killed += check_nvs_sdk_leaves(run, workspace, support, controls)
-    killed += check_sha256_leaves(run, workspace, support, controls)
+    _, board_graph = board_crate_graph(run, workspace, support)
+    killed += check_sha256_leaves(run, workspace, support, board_graph, controls)
+    killed += check_wifi_memory_leaves(run, workspace, support, board_graph, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']
