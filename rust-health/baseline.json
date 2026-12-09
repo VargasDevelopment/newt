@@ -161,6 +161,13 @@
     "rust/device-ui/src/stats.rs": {
       "lines": 657
     },
+    "rust/firmware/app_power.rs": {
+      "unsafe_block": 5
+    },
+    "rust/firmware/app_startup.rs": {
+      "unsafe_block": 7,
+      "unsafe_fn": 2
+    },
     "rust/firmware/board_clock.rs": {},
     "rust/firmware/fonts/native.rs": {
       "lines": 514,
@@ -749,8 +756,6 @@
   ],
   "line_limit": 500,
   "native_exceptions": {
-    "rust/firmware/app_power.rs": 1,
-    "rust/firmware/app_startup.rs": 1,
     "rust/firmware/fonts/native.rs": 7,
     "rust/firmware/lib.rs": 5,
     "rust/firmware/nvs/sdk/leaf.rs": 3,

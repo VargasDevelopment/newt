@@ -172,5 +172,4 @@ int32_t nb_try_sleep(void) {
     return esp_deep_sleep_try_to_start();
 }
 void nb_restart(void) { esp_restart(); }
-
-extern "C" void nb_delay_ms(uint32_t ms) { delay(ms); }
+void nb_delay_ms(uint32_t ms) { delay(ms); }

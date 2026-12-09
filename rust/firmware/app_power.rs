@@ -5,11 +5,10 @@ use crate::{app_image::Home, retained_runtime::record::{SleepRecord, stamp_rejec
 use core::fmt::Write;
 use newt_input_policy::native::QuiescedInput;
 
-// SAFETY: matching native entry forwards Arduino delay on the current task.
-unsafe extern "C" { fn nb_delay_ms(ms: u32); }
 pub fn delay_ms(ms: u32) {
-    // SAFETY: the SDK scheduler exists throughout the application's UI loop.
-    unsafe { nb_delay_ms(ms) }
+    // SAFETY: the application's UI loop runs on the Arduino FreeRTOS task with
+    // the scheduler active, never from an ISR or with the scheduler suspended.
+    unsafe { newt_c3_board::delay_ms(ms) }
 }
 
 /// A real native failure cannot return into a partially updated application.

@@ -47,6 +47,8 @@ int32_t nb_panel_sleep(void *display);
 int32_t nb_input_begin(void *input);
 uint32_t nb_millis(void);
 uint32_t nb_micros(void);
+/* Forward Arduino delay(ms) on the current FreeRTOS task; no retained state. */
+void nb_delay_ms(uint32_t ms);
 /* Existing initialized global Wire, exclusively borrowed with board resources.
  * X3 DS3231 raw registers 0x00..0x0f, exact length 16. Register-pointer write
  * only; no clock/control writes or validity/time-zone policy. Valid-length

@@ -4,6 +4,45 @@ use super::{Board, Boot, Error, Probe, nb_boot, nb_input_begin, status};
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use newt_input_policy::native::InitializedInput;
 
+// SAFETY: fixed `entry.cpp` gates over the existing crash/console channels
+// (`crash_output.h`); no Rust memory is lent, and these synchronous calls
+// retain no context.
+unsafe extern "C" {
+    fn nb_withhold_console();
+    fn nb_allow_reading_crash_output();
+}
+
+/// Silence `esp_log`, redirect `stdout`/`stderr` to `/dev/null`, and unregister
+/// every console VFS path before update mode starts Wi-Fi
+/// (`entry.cpp::nb_withhold_console`).
+///
+/// # Safety
+/// Call once as the first step of the update-mode boot on the sole firmware
+/// startup thread, before Wi-Fi or other update-mode code can write to or open
+/// console VFS paths (which `withholdConsole` redirects and unregisters).
+/// Inlined directly into `run_update` so the linked crash-output gate verifies
+/// `nb_withhold_console` as its first call without an extra wrapper frame.
+#[inline(always)]
+pub unsafe fn withhold_console() {
+    // SAFETY: caller enforces the one-shot update-mode entry contract above.
+    unsafe { nb_withhold_console() }
+}
+
+/// Open the fail-closed crash-output gate for a confirmed reading boot
+/// (`entry.cpp::nb_allow_reading_crash_output`). Nothing clears this word.
+///
+/// # Safety
+/// Call once on the sole firmware startup thread only after update mode has
+/// been ruled out for this boot; never call on a boot that can load Wi-Fi
+/// secrets into RAM. Inlined directly into the startup selector so the linked
+/// crash-output gate verifies it as the sole referrer.
+#[inline(always)]
+pub unsafe fn allow_reading_crash_output() {
+    // SAFETY: caller confirmed this boot is a reading boot and cannot enter
+    // update mode; `nb_allow_reading_crash_output` writes one volatile word.
+    unsafe { nb_allow_reading_crash_output() }
+}
+
 /// The existing SDK InputManager before begin, not a second owner or task.
 /// Consuming it establishes the initialized-input capability exactly once.
 pub struct PendingInput<'sdk> {
