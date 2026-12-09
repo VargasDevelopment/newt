@@ -1,0 +1,553 @@
+//! Drive the authoritative reading-state and statistics owners over the pinned
+//! FatFs sector disk: ReaderCheckpoint, boot resume, selection and the stats
+//! service -> ReadingStateRouter -> OsNative -> native_io.c (state_vfs.c) ->
+//! ff.c -> SectorDisk. reading_state_main.c replays faults; this side runs the
+//! owners and judges every cold image.
+use newt_core::{
+    durable::{Backend, BlobRead, Codec, Commit, DurableWrite, Load, SLOT_KEYS, StorageOpen, commit_bytes},
+    external_progress_store::ExternalProgressStore,
+    preferences::ViewSettings,
+    progress::{Locator, Progress},
+    reading_stats_service::{StatsBook, StatsResult, fold_stats, seed_stats},
+    reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
+    reading_stats::{StatsMonth, StatsState, stats_counters},
+    save_notice::{ReadingSaveNotice, SaveOutcome},
+    sd_resume::SdResumeRecord,
+    selected_book::SelectedBookStore,
+    sleep_intent::{SleepResumeCodec, SleepResumeIntent, SleepResumeStore},
+    stats_clock::{STATS_FIRST_DAY, stats_clock_for_day},
+    stats_service_backend::NamespaceBackend,
+};
+use newt_native_io::{OsNative, UiIo};
+use newt_native_storage::{
+    Native, Open,
+    reading_state::{FIRMWARE_STATE, FIRMWARE_STATS, ReadingStateRouter, StateFacts, StateMedium},
+};
+use std::{cell::RefCell, ffi::{CStr, c_char}};
+
+#[path = "../../firmware/reader_checkpoint.rs"]
+#[allow(dead_code)]
+mod reader_checkpoint;
+#[path = "../../firmware/home_startup/boot_resume.rs"]
+#[allow(dead_code)]
+mod boot_resume;
+use boot_resume::Target;
+use reader_checkpoint::ReaderCheckpoint;
+
+unsafe extern "C" {
+    /// Sector writes recorded so far by the active disk's log.
+    fn rs_position() -> u32;
+    /// Completed CTRL_SYNC barriers on the active disk.
+    fn rs_window() -> u32;
+}
+
+/// The driver's phases: the recorded operation, a same-boot continuation or
+/// the next boot's recovery, and a later boot's recovery.
+const PHASES: usize = 3;
+
+const DIGEST: [u8; 32] = [
+    0xa1, 0x52, 0x03, 0xc4, 0x15, 0x76, 0x27, 0x08, 9, 10, 11, 12, 13, 14, 15, 16,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+];
+const SETTINGS: ViewSettings = ViewSettings::DEFAULT;
+const DAY: u16 = STATS_FIRST_DAY + 1000;
+
+#[derive(Clone, Copy)]
+enum Step {
+    Select,
+    /// Turn to page n; true also publishes the Reading destination.
+    Save(u32, bool),
+    Home,
+    /// A recognised NWBR record whose checksum fails, in this logical slot.
+    CorruptDestination(usize),
+    Seed,
+    /// Fold the acknowledged counters on DAY plus this many days.
+    Fold(u16),
+    /// Overwrite the ledger file's header sector.
+    CorruptLedger,
+}
+use Step::*;
+
+struct Scenario {
+    name: &'static CStr,
+    baseline: &'static [Step],
+    operation: &'static [Step],
+    /// Statistics work must leave every State file byte-identical.
+    stats: bool,
+}
+
+const READING: &[Step] = &[Select, Save(1, true), Save(2, true)];
+const SEEDED: &[Step] = &[Select, Save(1, true), Seed, Save(2, true)];
+const SCENARIOS: &[Scenario] = &[
+    Scenario { name: c"first_open", baseline: &[], operation: &[Select, Save(1, true)], stats: false },
+    Scenario { name: c"turn", baseline: &[Select, Save(1, true)], operation: &[Save(2, true)], stats: false },
+    // The destination still names page 1 while page 3 replaces page 2:
+    // only the protected checkpoint slot keeps page 1 loadable.
+    Scenario { name: c"lagging_destination", baseline: &[Select, Save(1, true), Save(2, false)],
+        operation: &[Save(3, true)], stats: false },
+    Scenario { name: c"home_tombstone", baseline: READING, operation: &[Home], stats: false },
+    Scenario { name: c"home_over_corrupt_older", baseline: &[Select, Save(1, true), Save(2, true),
+        CorruptDestination(0)], operation: &[Home], stats: false },
+    // The corrupt newer record might have been Home: page 1 must not return.
+    Scenario { name: c"home_over_corrupt_newer", baseline: &[Select, Save(1, true), Save(2, true),
+        CorruptDestination(1)], operation: &[Home], stats: false },
+    Scenario { name: c"stats_fold", baseline: SEEDED, operation: &[Fold(0)], stats: true },
+    Scenario { name: c"stats_month_archive", baseline: &[Select, Save(1, true), Seed, Save(2, true),
+        Fold(0), Save(3, true)], operation: &[Fold(40)], stats: true },
+    Scenario { name: c"stats_corrupt_ledger", baseline: &[Select, Save(1, true), Seed, Save(2, true),
+        Fold(0), CorruptLedger], operation: &[Fold(0), Seed], stats: true },
+];
+
+fn book() -> u64 {
+    u64::from_le_bytes(DIGEST[..8].try_into().expect("digest prefix"))
+}
+
+fn page(n: u32) -> Progress {
+    Progress {
+        book: book(),
+        locator: Locator { spine: n, character: n * 100 },
+        active_milliseconds: u64::from(n) * 60_000,
+        forward_pages: n * 10,
+        qualified_sessions: n,
+        ..Progress::default()
+    }
+}
+
+/// Reading state and statistics route to SD; nothing here may reach NVS.
+struct NoNvs;
+impl Backend for NoNvs {
+    fn begin(&mut self, _: &str, _: bool) -> StorageOpen { StorageOpen::Failed }
+    fn end(&mut self) {}
+    fn read_blob(&mut self, _: &str, _: &mut [u8]) -> BlobRead { BlobRead::Failed }
+    fn put_bytes(&mut self, _: DurableWrite, _: &str, _: &[u8]) -> usize { 0 }
+    fn readback_durable(&self) -> bool { true }
+}
+
+/// The firmware's mounted medium: the C driver mounts FatFs before each call.
+struct Card;
+impl<N: Native> StateMedium<N> for Card {
+    const STATE: &'static str = FIRMWARE_STATE;
+    const STATS: &'static str = FIRMWARE_STATS;
+    fn release_pages_for_state(&mut self) {}
+    fn mount(&mut self, _: Option<&mut N>) -> bool { true }
+}
+
+/// Every attempted put and every acknowledgement, at its sector-log position.
+#[derive(Clone)]
+struct Event {
+    phase: usize,
+    at: u32,
+    window: u32,
+    ack: bool,
+    namespace: String,
+    key: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Trace {
+    phase: usize,
+    namespace: String,
+    events: Vec<Event>,
+}
+
+/// Boot-lived state: the router's facts and the reader's RAM checkpoint.
+struct Session {
+    facts: StateFacts,
+    checkpoint: ReaderCheckpoint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Observed {
+    selection: Load<[u8; 32]>,
+    progress: Load<Progress>,
+    destination: Load<SleepResumeIntent>,
+    ledger: (StatsLoad, [u32; 3]),
+    month: StatsLoad,
+}
+
+/// The clean run's values at each step boundary, and the State files before it.
+#[derive(Default)]
+struct Reference {
+    boundaries: Vec<Observed>,
+    state_files: Vec<Vec<u8>>,
+}
+
+thread_local! {
+    static TRACE: RefCell<Trace> = RefCell::default();
+    static SESSION: RefCell<Session> = const { RefCell::new(Session {
+        facts: StateFacts::new(), checkpoint: ReaderCheckpoint::new() }) };
+    static REFERENCE: RefCell<Reference> = RefCell::default();
+}
+
+fn record(ack: bool, key: &str, bytes: &[u8]) {
+    let (at, window) = unsafe { (rs_position(), rs_window()) };
+    TRACE.with(|trace| {
+        let mut trace = trace.borrow_mut();
+        let event = Event { phase: trace.phase, at, window, ack, namespace: trace.namespace.clone(),
+            key: key.to_owned(), bytes: bytes.to_vec() };
+        trace.events.push(event);
+    });
+}
+
+/// Records each put and acknowledgement without changing the owner's calls.
+#[repr(transparent)]
+struct Traced<B>(B);
+
+impl<B: Backend> Backend for Traced<B> {
+    fn begin(&mut self, namespace: &str, readonly: bool) -> StorageOpen {
+        TRACE.with(|trace| trace.borrow_mut().namespace = namespace.to_owned());
+        self.0.begin(namespace, readonly)
+    }
+    fn end(&mut self) { self.0.end() }
+    fn read_blob(&mut self, key: &str, output: &mut [u8]) -> BlobRead { self.0.read_blob(key, output) }
+    fn read_progress(&mut self, key: &str, output: &mut [u8], model: &mut u32) -> BlobRead {
+        self.0.read_progress(key, output, model)
+    }
+    fn progress_write_model(&self) -> u32 { self.0.progress_write_model() }
+    fn put_bytes(&mut self, permit: DurableWrite, key: &str, bytes: &[u8]) -> usize {
+        record(false, key, bytes);
+        self.0.put_bytes(permit, key, bytes)
+    }
+    // commit_bytes acknowledges exactly this readback.
+    fn readback_bytes(&mut self, key: &str, expected: &[u8], output: &mut [u8]) -> BlobRead {
+        let read = self.0.readback_bytes(key, expected, output);
+        if read == BlobRead::Present(expected.len()) && output == expected {
+            record(true, key, expected);
+        }
+        read
+    }
+    fn readback_durable(&self) -> bool { self.0.readback_durable() }
+}
+
+impl<B: StatsBackend> StatsBackend for Traced<B> {
+    fn reading_state_unavailable(&self) -> bool { self.0.reading_state_unavailable() }
+    fn set_aside(&mut self, name: &str) -> bool { self.0.set_aside(name) }
+    fn repair_in_place(&mut self, name: &str, payload: &[u8]) -> bool { self.0.repair_in_place(name, payload) }
+}
+
+impl<B: NamespaceBackend> NamespaceBackend for Traced<B> {
+    fn for_each_namespace(&mut self, prefix: &str, visitor: &mut dyn FnMut(&mut Self, &str) -> bool) -> bool {
+        self.0.for_each_namespace(prefix, &mut |inner, name| {
+            // SAFETY: Traced is repr(transparent) over B.
+            visitor(unsafe { &mut *(inner as *mut B).cast::<Self>() }, name)
+        })
+    }
+}
+
+/// One firmware I/O scope over the mounted volume, with this boot's facts.
+fn with_store<R>(facts: &mut StateFacts,
+    work: impl FnOnce(&mut Traced<ReadingStateRouter<'_, NoNvs, OsNative<'_>, Card>>) -> R) -> R {
+    // SAFETY: the single-threaded C driver mounted the only FAT volume and
+    // holds no descriptor across this call.
+    let ui = unsafe { UiIo::acquire() };
+    let mut native = ui.port();
+    let mut card = Card;
+    let mut store = Traced(ReadingStateRouter::new(NoNvs, facts, &mut card, &mut native));
+    work(&mut store)
+}
+
+fn with_session<R>(fresh: bool, work: impl FnOnce(&mut Session) -> R) -> R {
+    SESSION.with(|session| {
+        let mut session = session.borrow_mut();
+        if fresh {
+            *session = Session { facts: StateFacts::new(), checkpoint: ReaderCheckpoint::new() };
+        }
+        work(&mut session)
+    })
+}
+
+fn state_path(file: &str) -> String {
+    format!("{FIRMWARE_STATE}/{file}")
+}
+
+/// Raw bytes outside any transaction; None when the file is absent or unreadable.
+fn file_bytes(path: &str) -> Option<Vec<u8>> {
+    // SAFETY: as in with_store; no other port is live.
+    let ui = unsafe { UiIo::acquire() };
+    let mut native = ui.port();
+    let fd = native.open(path, Open::SourceReadOnly).ok()?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 512];
+    let complete = loop {
+        match native.read(fd, &mut chunk) {
+            Ok(0) => break true,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(_) => break false,
+        }
+    };
+    let closed = native.close(fd).is_ok();
+    (complete && closed).then_some(bytes)
+}
+
+fn corrupt_destination<B: Backend>(store: &mut B, slot: usize) -> bool {
+    let mut bytes = [0; 32];
+    if !SleepResumeCodec::encode(SleepResumeIntent::default(), 3, &mut bytes) {
+        return false;
+    }
+    bytes[28] ^= 0xff;
+    let opened = store.begin(<SleepResumeCodec as Codec<32>>::NAMESPACE, false) == StorageOpen::Opened;
+    let saved = opened && commit_bytes(store, SLOT_KEYS[slot], &bytes, &mut [0; 32]) == Commit::Saved;
+    store.end();
+    saved
+}
+
+fn corrupt_ledger() -> bool {
+    // SAFETY: as in with_store; no other port is live.
+    let ui = unsafe { UiIo::acquire() };
+    let mut native = ui.port();
+    let Ok(fd) = native.open(&format!("{FIRMWARE_STATS}/newt-stats.nrs"), Open::ReadWrite) else {
+        return false;
+    };
+    let damaged = native.seek(fd, 0) == Ok(0) && native.write(fd, &[0xee; 256]) == Ok(256)
+        && native.sync(fd).is_ok();
+    native.close(fd).is_ok() && damaged
+}
+
+/// Runs one step as the firmware does; true when the owner confirmed it.
+fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoint, step: Step) -> bool {
+    let record = SdResumeRecord::new(c"Book A.epub", DIGEST).expect("valid selection");
+    match step {
+        Select => {
+            let saved = SelectedBookStore::new(store).save(record) == Commit::Saved;
+            checkpoint.selection_committed(store, &DIGEST, false, false);
+            saved
+        }
+        Save(n, reading) => {
+            checkpoint.restore(store, &DIGEST);
+            let result = checkpoint.save(store, &DIGEST, page(n), SETTINGS, reading, true);
+            result.progress == SaveOutcome::Verified
+                && (!reading || result.destination == SaveOutcome::Verified)
+        }
+        Home => {
+            checkpoint.restore(store, &DIGEST);
+            checkpoint.publish_destination(store, &DIGEST, SETTINGS, false, false, true).destination
+                == SaveOutcome::Verified
+        }
+        CorruptDestination(slot) => corrupt_destination(store, slot),
+        Seed => seed_stats(store, Some(&DIGEST), None).result == StatsResult::Done,
+        Fold(days) => {
+            let mut saved = Progress::default();
+            if ExternalProgressStore::new(store, Some(&DIGEST)).load(&mut saved) != Load::Loaded(()) {
+                return false;
+            }
+            let open = StatsBook { digest: DIGEST, counters: stats_counters(&saved), ..StatsBook::default() };
+            // No step finishes a book, so count_once never asks for a digest.
+            let result = fold_stats(store, &open, stats_clock_for_day(DAY + days, 12), None, &|_, _| false).result;
+            // A corrupt ledger is set aside and reported unseeded.
+            matches!(result, StatsResult::Done | StatsResult::Unseeded)
+        }
+        // Raw bytes, so this runs outside any store scope.
+        CorruptLedger => unreachable!("run_steps handles CorruptLedger"),
+    }
+}
+
+fn run_steps(steps: &[Step], fresh: bool) -> bool {
+    with_session(fresh, |session| {
+        let Session { facts, checkpoint } = session;
+        steps.iter().all(|&step| match step {
+            CorruptLedger => corrupt_ledger(),
+            _ => with_store(facts, |store| run_step(store, checkpoint, step)),
+        })
+    })
+}
+
+/// A cold boot's view of every owner, read with fresh boot state.
+fn observe<B: StatsBackend>(store: &mut B) -> Observed {
+    let selection = match SelectedBookStore::new(store).load() {
+        Load::Loaded(record) => Load::Loaded(record.digest),
+        Load::Empty => Load::Empty,
+        Load::Corrupt => Load::Corrupt,
+        Load::Ambiguous => Load::Ambiguous,
+        Load::Failed => Load::Failed,
+    };
+    let mut saved = Progress::default();
+    let progress = match ExternalProgressStore::new(store, Some(&DIGEST)).load(&mut saved) {
+        Load::Loaded(()) => Load::Loaded(saved),
+        Load::Empty => Load::Empty,
+        Load::Corrupt => Load::Corrupt,
+        Load::Ambiguous => Load::Ambiguous,
+        Load::Failed => Load::Failed,
+    };
+    let destination = SleepResumeStore::new(store).load();
+    let mut stats = StatsStore::new(store);
+    let mut state = StatsState::default();
+    let loaded = stats.load_ledger(&mut state);
+    let totals = state.seeded().map_or([0; 3], |ledger|
+        [ledger.total_seconds(), ledger.total_pages(), ledger.total_sessions()]);
+    let month = stats.load_month(stats_clock_for_day(DAY, 12).month, &mut StatsMonth::default());
+    Observed { selection, progress, destination, ledger: (loaded, totals), month }
+}
+
+/// Durable cross-owner invariants of one cold image.
+fn consistent<B: StatsBackend>(store: &mut B, seen: &Observed) -> Result<(), String> {
+    let selected = seen.selection == Load::Loaded(DIGEST);
+    if let Load::Loaded(intent) = seen.destination && intent.book != 0 {
+        let mut acknowledged = page(0);
+        let found = ExternalProgressStore::new(store, Some(&DIGEST)).load_checkpoint(&mut acknowledged, intent.checkpoint);
+        if intent.book != book() || found != Load::Loaded(()) || !selected {
+            return Err(format!("Reading destination {intent:?} does not resolve: checkpoint {found:?}, selected {selected}"));
+        }
+    }
+    // The boot path itself: NWBR first, then selection restore and the strict peer.
+    let mut notice = ReadingSaveNotice::default();
+    let mut target = Target::load(store, true, SETTINGS, &mut notice);
+    let mut checkpoint = ReaderCheckpoint::new();
+    let mut saved = checkpoint.restore(store, &DIGEST);
+    if selected && !matches!(checkpoint.loaded(), Load::Loaded(()) | Load::Empty) {
+        return Err(format!("selected book's progress failed to restore: {:?}", checkpoint.loaded()));
+    }
+    let resumed = target.load_committed(store, true, true, &mut saved, true, selected,
+        |store, progress, checkpoint| ExternalProgressStore::new(store, Some(&DIGEST)).load_checkpoint(progress, checkpoint))
+        .is_some();
+    match seen.destination {
+        Load::Loaded(intent) if intent.book != 0 => {
+            if !resumed || saved.locator.character == 0 {
+                return Err(format!("boot did not resume the Reading destination {intent:?}"));
+            }
+        }
+        _ if resumed || target.committed_book() != 0 => {
+            return Err(format!("boot resumed a book from destination {:?}", seen.destination));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Every acknowledgement the fault preceded still reads back, unless a later
+/// put to the same key (persisted or not) may have replaced it. A phase's
+/// horizon is the (write count, sync window) the fault struck at.
+fn durable<B: Backend>(store: &mut B, horizon: &[[u32; 2]; PHASES]) -> Result<(), String> {
+    let events = TRACE.with(|trace| trace.borrow().events.clone());
+    let same = |a: &Event, b: &Event| a.namespace == b.namespace && a.key == b.key;
+    let required = |e: &Event| e.ack && e.at <= horizon[e.phase][0] && e.window <= horizon[e.phase][1];
+    for (i, ack) in events.iter().enumerate().filter(|(_, e)| required(e)) {
+        let later = &events[i + 1..];
+        if later.iter().any(|e| required(e) && same(e, ack)) {
+            continue;
+        }
+        let mut found = vec![0; ack.bytes.len()];
+        let opened = store.begin(&ack.namespace, true);
+        let read = if opened == StorageOpen::Opened { store.read_blob(&ack.key, &mut found) } else { BlobRead::Failed };
+        store.end();
+        let replaced = later.iter().any(|e| !e.ack && same(e, ack) && e.bytes == found);
+        if read != BlobRead::Present(ack.bytes.len()) || (found != ack.bytes && !replaced) {
+            return Err(format!("acknowledged {}/{} (phase {} at write {} window {}) lost: {opened:?} {read:?}",
+                ack.namespace, ack.key, ack.phase, ack.at, ack.window));
+        }
+    }
+    Ok(())
+}
+
+/// Every reading-state file's raw bytes, read outside any store scope.
+fn state_files() -> Vec<Vec<u8>> {
+    let progress = ExternalProgressStore::new(&mut NoNvs, Some(&DIGEST)).storage_namespace().replace('_', "-");
+    ["newt-selected.nrs", "newt-resume.nrs", &format!("{progress}.nrs")]
+        .map(|file| file_bytes(&state_path(file)).unwrap_or_default()).into()
+}
+
+/// `state_files` is the image's State bytes, read only for statistics scenarios.
+fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: bool,
+    state_files: Option<Vec<Vec<u8>>>) -> Result<(), String> {
+    let seen = observe(store);
+    REFERENCE.with(|reference| {
+        let reference = reference.borrow();
+        let boundaries = &reference.boundaries;
+        macro_rules! allowed {
+            ($($field:ident),*) => {$(
+                if !boundaries.iter().any(|b| b.$field == seen.$field) {
+                    return Err(format!("{} {:?} is no step boundary's value", stringify!($field), seen.$field));
+                }
+            )*};
+        }
+        allowed!(selection, progress, destination);
+        // A new stats file is renamed into place before its first record
+        // commits; a cut between leaves it recordless, which load() reports
+        // as Corrupt until the next fold sets it aside. Acknowledged records
+        // are still held to durable() below.
+        let unborn = |now: StatsLoad, then: fn(&Observed) -> StatsLoad|
+            !last && now == StatsLoad::Corrupt && boundaries.iter().any(|b| then(b) == StatsLoad::Absent);
+        if !unborn(seen.ledger.0, |b| b.ledger.0) {
+            allowed!(ledger);
+        }
+        if !unborn(seen.month, |b| b.month) {
+            allowed!(month);
+        }
+        if last && Some(&seen) != boundaries.last() {
+            return Err(format!("completed recovery left {seen:?}, clean run left {:?}", boundaries.last()));
+        }
+        if state_files.is_some_and(|files| files != reference.state_files) {
+            return Err("statistics work changed a reading-state file".into());
+        }
+        Ok(())
+    })?;
+    consistent(store, &seen)?;
+    durable(store, horizon)
+}
+
+fn scenario(index: u32) -> &'static Scenario {
+    &SCENARIOS[index as usize]
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rs_scenarios() -> u32 {
+    SCENARIOS.len() as u32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rs_name(index: u32) -> *const c_char {
+    scenario(index).name.as_ptr()
+}
+
+/// Builds the scenario's starting image, one boot per step.
+#[unsafe(no_mangle)]
+extern "C" fn rs_baseline(index: u32) -> bool {
+    scenario(index).baseline.iter().all(|&step| run_steps(&[step], true))
+}
+
+/// The clean recording: observes each step boundary for later judgement.
+#[unsafe(no_mangle)]
+extern "C" fn rs_record(index: u32) -> bool {
+    let scenario = scenario(index);
+    TRACE.with(|trace| *trace.borrow_mut() = Trace::default());
+    let start = with_store(&mut StateFacts::new(), |store| observe(store));
+    let start = Reference { boundaries: vec![start], state_files: state_files() };
+    REFERENCE.with(|reference| *reference.borrow_mut() = start);
+    let mut confirmed = true;
+    with_session(true, |_| {}); // the operation starts a fresh boot
+    for &step in scenario.operation {
+        confirmed &= run_steps(&[step], false);
+        let seen = with_store(&mut StateFacts::new(), |store| observe(store));
+        REFERENCE.with(|reference| reference.borrow_mut().boundaries.push(seen));
+    }
+    confirmed
+}
+
+/// Drops the trace of this phase and every later one.
+#[unsafe(no_mangle)]
+extern "C" fn rs_forget(phase: u32) {
+    TRACE.with(|trace| trace.borrow_mut().events.retain(|event| event.phase < phase as usize));
+}
+
+/// Reruns the operation as `phase`: in a fresh boot, or with `fresh` false
+/// the same boot continuing after a failed call.
+#[unsafe(no_mangle)]
+extern "C" fn rs_run(index: u32, phase: u32, fresh: bool) -> bool {
+    assert!((phase as usize) < PHASES);
+    rs_forget(phase);
+    TRACE.with(|trace| trace.borrow_mut().phase = phase as usize);
+    run_steps(scenario(index).operation, fresh)
+}
+
+/// Judges the mounted cold image against per-phase (write, window) horizons;
+/// prints the first violation.
+#[unsafe(no_mangle)]
+extern "C" fn rs_check(index: u32, horizon: &[[u32; 2]; PHASES], last: bool) -> bool {
+    let scenario = scenario(index);
+    let files = scenario.stats.then(state_files);
+    let verdict = with_store(&mut StateFacts::new(), |store| judge(store, horizon, last, files));
+    if let Err(reason) = &verdict {
+        eprintln!("FAIL reading-state [{}]: {reason}", scenario.name.to_string_lossy());
+    }
+    verdict.is_ok()
+}

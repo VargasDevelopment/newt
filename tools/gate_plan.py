@@ -182,6 +182,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     # Salamander HTTPS/TLS-frame leaf controls run in their own phase to stay within CPU budget.
     test("salamander_update_https_test.py")
     test("record_save_cancel_test.py")
+    test("reading_state_fat_test.py")
     run(ROOT / "rust/check.py", "--landing", uses=shared_target)
     # Landing's contract and source-privacy test, split out to fit the CPU budget (#337).
     run(ROOT / "rust/tests/landing_test.py")
