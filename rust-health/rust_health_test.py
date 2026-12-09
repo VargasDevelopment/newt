@@ -240,7 +240,7 @@ class RustHealthTest(unittest.TestCase):
         baseline: Baseline = json.loads(BASELINE.read_text())
         checks = {name: check for name, check in CHECKS.items() if name != 'generated'}
         for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs',
-                        'rust/firmware/nvs/sdk/leaf.rs'):
+                        'rust/firmware/nvs/sdk/leaf.rs', 'rust/firmware/reader_image.rs'):
             with self.subTest(path=relpath):
                 self.assertNotIn(relpath, baseline['native_exceptions'])
                 self.assertIn(relpath, baseline['files'])
@@ -250,14 +250,15 @@ class RustHealthTest(unittest.TestCase):
                 code, comments = lex(text)
                 clean = _measure_file(relpath, text, code, comments, test_spans(code))
                 self.assertEqual(run_checks(Tree({relpath: clean}, [], set(), set(), []), baseline, checks), {})
-        salamander_leaf = 'rust/salamander/nvs_guard/sdk.rs'
-        self.assertNotIn(salamander_leaf, baseline['native_exceptions'])
-        self.assertIn(salamander_leaf, baseline['files'])
-        self.assertEqual(baseline['files'][salamander_leaf].get('unsafe_undocumented', 0), 0)
-        text = (ROOT / salamander_leaf).read_text()
-        code, comments = lex(text)
-        clean = _measure_file(salamander_leaf, text, code, comments, test_spans(code))
-        self.assertEqual(run_checks(Tree({salamander_leaf: clean}, [], set(), set(), []), baseline, checks), {})
+        for salamander_leaf in ('rust/salamander/board/delay.rs', 'rust/salamander/nvs_guard/sdk.rs'):
+            with self.subTest(path=salamander_leaf):
+                self.assertNotIn(salamander_leaf, baseline['native_exceptions'])
+                self.assertIn(salamander_leaf, baseline['files'])
+                self.assertEqual(baseline['files'][salamander_leaf].get('unsafe_undocumented', 0), 0)
+                text = (ROOT / salamander_leaf).read_text()
+                code, comments = lex(text)
+                clean = _measure_file(salamander_leaf, text, code, comments, test_spans(code))
+                self.assertEqual(run_checks(Tree({salamander_leaf: clean}, [], set(), set(), []), baseline, checks), {})
 
     @unittest.skipUnless(negative_controls(__file__), 'negative control not selected by the gate tier')
     def test_negative_control_reintroduced_extern_in_board_leaf_callers(self) -> None:
@@ -265,7 +266,7 @@ class RustHealthTest(unittest.TestCase):
         checks = {name: check for name, check in CHECKS.items() if name != 'generated'}
         without_pair = {name: check for name, check in checks.items() if name not in ('natives', 'unsafe')}
         for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs',
-                        'rust/firmware/nvs/sdk/leaf.rs'):
+                        'rust/firmware/nvs/sdk/leaf.rs', 'rust/firmware/reader_image.rs'):
             with self.subTest(path=relpath):
                 text = (ROOT / relpath).read_text()
                 reintroduced = text + '\n// SAFETY: negative test.\nunsafe extern "C" { fn nb_reintroduced(); }\n'

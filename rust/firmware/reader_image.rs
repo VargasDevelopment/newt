@@ -113,12 +113,10 @@ mod picture_slot;
 
 pub(crate) type MemoryLoan<'m, 'p> = newt_c3_board::reader_memory::Loan<'m, 'p>;
 
-// SAFETY: existing Board bridge with the same no-argument scalar timer ABI.
-// Calls occur only under the acquired, live Home SDK owner.
-unsafe extern "C" { fn nb_millis() -> u32; }
 fn millis() -> u32 {
-    // SAFETY: image operations are called only while Home's SDK lease lives.
-    unsafe { nb_millis() }
+    // SAFETY: image operations run only after SDK startup has initialized the
+    // program-lifetime `esp_timer` runtime (independent of Board's UI loan).
+    unsafe { newt_c3_board::millis() }
 }
 
 /// Frozen SdLibrary::sameBook: two current stats and two existing hint records,

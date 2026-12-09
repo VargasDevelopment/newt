@@ -32,7 +32,6 @@ unsafe extern "C" {
     pub fn nh_socket_count() -> i32;
     pub fn nh_socket_shutdown(fd: i32);
     pub fn nh_socket_sem_deinit();
-    pub fn nb_millis() -> u32;
     pub fn nh_tls_header_bytes() -> usize;
     pub fn nh_tls_construct(header: *mut c_void);
     pub fn nh_tls_register(header: *mut c_void, start: *mut u8, bytes: usize) -> bool;

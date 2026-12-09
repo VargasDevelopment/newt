@@ -150,7 +150,7 @@ impl Drop for Https<'_> {
 unsafe extern "C" fn sweep(deadline: *mut c_void) {
     // SAFETY: scheduler, lwIP and Arduino clock remain alive for this SDK timer.
     unsafe {
-        if (native::nb_millis().wrapping_sub(deadline as usize as u32) as i32) < 0 { return; }
+        if (newt_c3_board::millis().wrapping_sub(deadline as usize as u32) as i32) < 0 { return; }
         let first = native::nh_socket_first();
         for fd in first..first + native::nh_socket_count() { native::nh_socket_shutdown(fd); }
         native::nh_socket_sem_deinit();
