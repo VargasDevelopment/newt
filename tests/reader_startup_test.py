@@ -360,8 +360,11 @@ def run_board_leaf_controls(run, workspace, support, base_graph, suite, layout_g
     shutil.copytree(workspace, control_workspace)
     try:
         run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
-        killed = [check_board_layout_guard(run, control_workspace, support, target_name, layout_guard)]
-        for name, relpath, rebuild_crate, old, new, witness in items:
+        killed = ([check_board_layout_guard(run, control_workspace, support, target_name, layout_guard)]
+                  if layout_guard is not None else [])
+        for item in items:
+            name, relpath, rebuild_crate, old, new, witness = item[:6]
+            case = item[6] if len(item) > 6 else None
             source = control_workspace / relpath
             text = source.read_text()
             support.require(text.count(old) == 1, f'control {name}: one causal mutation anchor')
@@ -374,7 +377,7 @@ def run_board_leaf_controls(run, workspace, support, base_graph, suite, layout_g
                 mutant_program = compile_program(control_workspace, graph, name)
                 number = len(run.commands)
                 try:
-                    run.run([mutant_program], control_workspace)
+                    run.run([mutant_program, case] if case else [mutant_program], control_workspace)
                 except RuntimeError:
                     stderr = (run.output / f'{number:03d}.stderr').read_text()
                     support.require('panicked at ' in stderr and witness in stderr,
@@ -559,6 +562,12 @@ def check_wifi_memory_leaves(run, workspace, support, board_graph, controls):
         WIFI_MEMORY_LEAF_CONTROLS, lambda ws, g, name: wifi_memory_leaves(run, ws, g, 'wifi-' + name, control=True))
 
 
+def check_wifi_station_leaves(run, workspace, support, board_target, board_graph, fake, controls):
+    wifi_station = load('reader_startup_wifi_station', ROOT / 'tests/reader_startup_wifi_station.py')
+    return wifi_station.check_wifi_station_leaves(
+        sys.modules[__name__], run, workspace, support, board_target, board_graph, fake, controls)
+
+
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     graph = startup_graph(run, workspace, support, 'startup-target')
@@ -572,9 +581,10 @@ def prove(run, workspace, support):
         run.run([failure_program, case], workspace)
     killed = check_board_leaves(run, workspace, support, failures, fake, controls)
     killed += check_nvs_sdk_leaves(run, workspace, support, controls)
-    _, board_graph = board_crate_graph(run, workspace, support)
+    board_target, board_graph = board_crate_graph(run, workspace, support)
     killed += check_sha256_leaves(run, workspace, support, board_graph, controls)
     killed += check_wifi_memory_leaves(run, workspace, support, board_graph, controls)
+    killed += check_wifi_station_leaves(run, workspace, support, board_target, board_graph, fake, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']

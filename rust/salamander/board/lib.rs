@@ -12,6 +12,7 @@ pub mod grayscale;
 pub mod image;
 pub mod sha256;
 pub mod wifi_memory;
+pub mod wifi_station;
 #[cfg(feature = "rust-app")]
 pub mod app_frame;
 pub mod retained;
