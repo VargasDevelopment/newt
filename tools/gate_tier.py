@@ -49,12 +49,23 @@ RUST_PACKETS = {'slot_vectors_test.py': ('rust/tests/slot_vectors/',),
                 'reading_state_fat_test.py': ('rust/tests/fat_harness/',),
                 'reader_recovery_test.py': ('rust/tests/reader_short_turn/',
                                             'rust/tests/reader_action_storage/'),
+                'salamander_board_leaves_test.py': ('rust/tests/salamander_board_leaves/',),
                 'salamander_update_https_test.py': ('rust/tests/salamander_update_https/',)}
 # Extra non-tests/ files owned by a test (not shared by all rust:* families).
 PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
                  # reader_statistics/board_fake.c #includes reader_checkpoint/board_fake.c.
-                 'reader_startup_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
-                 'reader_recovery_test.py': ('rust/tests/reader_startup/flash.rs',),
+                 'reader_startup_test.py': (
+                     'rust/tests/reader_checkpoint/board_fake.c',
+                     'rust/tests/reader_statistics/board_fake.c',
+                 ),
+                 'reader_recovery_test.py': (
+                     'rust/tests/reader_startup/flash.rs',
+                     'rust/tests/reader_statistics/board_fake.c',
+                 ),
+                 'salamander_board_leaves_test.py': (
+                     'rust/tests/reader_checkpoint/board_fake.c',
+                     'rust/tests/reader_statistics/board_fake.c',
+                 ),
                  'salamander_update_https_test.py': (
                      'rust/tests/reader_checkpoint/board_fake.c',
                      'rust/tests/reader_statistics/board_fake.c',

@@ -89,10 +89,18 @@ class ControlSelectionTests(unittest.TestCase):
             ('rust/tests/reader_startup/startup.rs', ('reader_startup_test.py',)),
             ('rust/tests/reader_startup/flash.rs', ('reader_recovery_test.py', 'reader_startup_test.py')),
             ('rust/tests/reader_action_storage/host.rs', ('reader_recovery_test.py',)),
+            ('rust/tests/salamander_board_leaves/board_leaves.rs', ('salamander_board_leaves_test.py',)),
+            ('rust/tests/salamander_board_leaves/sha256_leaves.rs', ('salamander_board_leaves_test.py',)),
+            ('rust/tests/salamander_board_leaves/wifi_memory_leaves.rs', ('salamander_board_leaves_test.py',)),
+            ('rust/tests/salamander_board_leaves/wifi_station_leaves.rs', ('salamander_board_leaves_test.py',)),
+            ('rust/tests/salamander_board_leaves/wifi_station_fixture.rs', ('salamander_board_leaves_test.py',)),
             ('rust/tests/salamander_update_https/update_https_leaves.rs', ('salamander_update_https_test.py',)),
             ('rust/tests/reader_checkpoint/board_fake.c', (
                 'producer_fill_policy_test.py', 'reader_recovery_test.py',
-                'reader_startup_test.py', 'salamander_update_https_test.py')),
+                'reader_startup_test.py', 'salamander_board_leaves_test.py', 'salamander_update_https_test.py')),
+            ('rust/tests/reader_statistics/board_fake.c', (
+                'reader_recovery_test.py', 'reader_startup_test.py',
+                'salamander_board_leaves_test.py', 'salamander_update_https_test.py')),
             ('tools/large_epub_corpus.py', ('large_epub_corpus_test.py',)),
             ('reader-work-baseline.json', ('preview_reader_work_full_test.py',)),
             ('rust/tests/family_dispatch_test.py', tuple(sorted({

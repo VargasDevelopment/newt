@@ -1,5 +1,5 @@
 """Wi-Fi station/join/crypto Salamander leaf tests, compile-fail lifetime/nesting
-guards, and causal negative controls for `tests/reader_startup_test.py`."""
+guards, and causal negative controls for `tests/salamander_board_leaves_test.py`."""
 import shutil
 
 
@@ -123,7 +123,7 @@ def wifi_station_leaves(owner, run, workspace, graph, fake, label, *, control=Fa
     run.run([*flags, '-Copt-level=s',
              *([] if control else ['-Dwarnings']),
              '--crate-name=wifi_station_leaves',
-             workspace / 'tests/reader_startup/wifi_station_leaves.rs', '-o', executable], workspace)
+             workspace / 'tests/salamander_board_leaves/wifi_station_leaves.rs', '-o', executable], workspace)
     return executable
 
 
@@ -148,7 +148,7 @@ def compile_wifi_station_probe(run, workspace, target, graph, name, source_text,
 
 def update_native_probe_prelude(workspace):
     adapter = (workspace / 'firmware/update_native.rs').as_posix()
-    fixture = (workspace / 'tests/reader_startup/wifi_station_fixture.rs').as_posix()
+    fixture = (workspace / 'tests/salamander_board_leaves/wifi_station_fixture.rs').as_posix()
     return (
         f'#[allow(dead_code)] #[path = "{adapter}"] pub mod update_native;\n'
         'pub(crate) fn stop() -> ! { loop {} }\n'
