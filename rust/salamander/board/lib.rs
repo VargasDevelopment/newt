@@ -10,6 +10,7 @@ pub mod dev_usb;
 pub mod hardware;
 pub mod grayscale;
 pub mod image;
+pub mod sha256;
 #[cfg(feature = "rust-app")]
 pub mod app_frame;
 pub mod retained;

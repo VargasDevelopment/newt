@@ -200,9 +200,7 @@
     },
     "rust/firmware/reader_hash.rs": {
       "unsafe_block": 6,
-      "unsafe_extern": 1,
-      "unsafe_fn": 1,
-      "unsafe_undocumented": 7
+      "unsafe_fn": 1
     },
     "rust/firmware/reader_image.rs": {
       "unsafe_block": 1
@@ -214,6 +212,10 @@
     },
     "rust/firmware/reader_pages.rs": {},
     "rust/firmware/reader_preferences.rs": {},
+    "rust/firmware/reader_source_hash.rs": {
+      "unsafe_block": 5,
+      "unsafe_fn": 1
+    },
     "rust/firmware/reading_state_medium.rs": {},
     "rust/firmware/reading_stats_runtime.rs": {
       "allow": 4
@@ -510,6 +512,11 @@
       "unsafe_fn": 8,
       "unsafe_undocumented": 4
     },
+    "rust/salamander/board/sha256.rs": {
+      "unsafe_block": 6,
+      "unsafe_extern": 1,
+      "unsafe_fn": 6
+    },
     "rust/salamander/input/counter.rs": {
       "unsafe_block": 7,
       "unsafe_extern": 1,
@@ -774,7 +781,6 @@
   "native_exceptions": {
     "rust/firmware/fonts/native.rs": 7,
     "rust/firmware/lib.rs": 5,
-    "rust/firmware/reader_hash.rs": 1,
     "rust/firmware/reader_linebreak.rs": 1,
     "rust/firmware/update_https.rs": 1,
     "rust/firmware/update_https_headers.rs": 2,
