@@ -366,6 +366,15 @@ mod tests {
         assert_eq!(decode_pair(&pair, &key, &TEST_SDK, &mut title, &mut chapter), None);
         assert_eq!(title, [b'x'; TITLE_BYTES]);
         assert_eq!(chapter, [b'y'; CHAPTER_BYTES]);
+
+        pair.copy_within(..SLOT_BYTES, SLOT_BYTES);
+        let legacy = &mut pair[SLOT_BYTES..];
+        put32(legacy, GEN_AT, 2);
+        let crc = crc32(&legacy[..CRC_AT]);
+        put32(legacy, CRC_AT, crc);
+        assert!(put_slot(&mut pair, 0, &key, &value, 1));
+        assert_eq!(decode_pair(&pair, &key, &TEST_SDK, &mut title, &mut chapter), None);
+        assert_eq!(next_slot(&pair), (0, 3));
     }
 
     #[test]

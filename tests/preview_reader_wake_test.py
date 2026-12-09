@@ -454,10 +454,11 @@ def home_cache_retries_unavailable_progress(binary):
         # An existing empty pair makes attempted write opens visible in the trace.
         empty_pair = bytes(len(raw))
         cache.write_bytes(empty_pair)
-        preview_driver.write_conf(world, {'card.trace': '/newt-sd/Newt/Cache'})
-        unavailable = cold_home((POWER,))
+        unavailable = cold_home()
         if unavailable == available:
             return 'fixture still resolved progress without estimates'
+        preview_driver.write_conf(world, {'card.trace': '/newt-sd/Newt/Cache'})
+        cold_home((POWER,))
         trace = (world / 'card-trace.txt').read_text().splitlines()
         if cache.read_bytes() != empty_pair or trace.count('open /newt-sd/Newt/Cache/home.nhp') != 1:
             return 'Home sleep attempted to cache unavailable progress'
@@ -574,14 +575,26 @@ def home_cache_refuses_stale_or_corrupt_records(binary):
             shutil.copytree(seed, degraded_dir)
             (degraded_dir / 'retained.bin').unlink(missing_ok=True)
             (degraded_dir / 'card/Newt/Cache/home.nhp').unlink()
-            bad_inodes = ','.join(str(p.stat().st_ino) for p in (degraded_dir / 'card/Newt/Cache/Meta').glob(pattern))
+            meta = degraded_dir / 'card/Newt/Cache/Meta'
+            bad_inodes = ','.join(str(p.stat().st_ino) for p in meta.glob(pattern))
             assert bad_inodes, f'fixture missing {pattern}'
+            if label == 'degraded-estimate':
+                # Valid policy-1 counts let the lookup finish after a policy-2 read error.
+                (current,) = meta.glob('*-00000002.ntsm')
+                legacy = current.with_name(current.name.replace('-00000002.ntsm', '-00000001.ntsm'))
+                record = bytearray(current.read_bytes()[:328])
+                spines = u32(raw, 76) + 1
+                struct.pack_into('<II', record, 8, 1, spines)
+                record.extend(struct.pack('<I', u32(raw, 80) + 1000) * spines)
+                legacy.write_bytes(record + struct.pack('<II4s', binascii.crc32(record), len(record), b'NTCC'))
             preview_driver.write_conf(degraded_dir, {'card.bad.inode': bad_inodes})
             degraded_frames, _ = rust_preview.run(binary, degraded_dir, (POWER,), boot_kind='power-on')
             if degraded_frames[0] == ref_frame[-1]:
                 return f'{label}: fixture fault on {pattern} did not degrade Home'
             if (degraded_dir / 'card/Newt/Cache/home.nhp').exists():
                 return f'{label}: transient {pattern} failure wrote home.nhp'
+            if label == 'degraded-estimate':
+                legacy.unlink()
             preview_driver.fresh(degraded_dir)
             (degraded_dir / 'retained.bin').unlink(missing_ok=True)
             preview_driver.write_conf(degraded_dir, {'card.bad.inode': ''})
@@ -760,19 +773,7 @@ CASES = [
     (home_cache_retries_unavailable_progress, [
         ('reader_image_boot.rs',
          '    title[0] != 0 && !needs_percent && !degraded',
-         '    title[0] != 0 && !degraded'),
-        ('reader_image_home.rs',
-         '    let Some(percent) = cache::decode_pair(\n'
-         '        &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,\n'
-         '    ) else { return false; };',
-         '    if key.present && pair[85] == 0xff {\n'
-         '        title.copy_from_slice(&pair[88..344]);\n'
-         '        data.chapter_title.copy_from_slice(&pair[344..440]);\n'
-         '        return true;\n'
-         '    }\n'
-         '    let Some(percent) = cache::decode_pair(\n'
-         '        &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,\n'
-         '    ) else { return false; };')]),
+         '    title[0] != 0 && !degraded')]),
     (home_cache_refuses_stale_or_corrupt_records, [
         ('reader_image_home.rs',
          '            let key = Key::new(*selection.digest(), filename.as_bytes(), at.spine, at.character, present);',
@@ -791,6 +792,13 @@ CASES = [
          '                Mode::Update(fd)',
          '                if read_exact(native, fd, &mut pair) { Mode::Update(fd) } else { pair.fill(0); Mode::Repair(fd) }'),
         ('reader_image_boot.rs',
+         '                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {\n'
+         '                        degraded = true;\n'
+         '                        None',
+         '                    if !fresh {\n'
+         '                        degraded = true;\n'
+         '                        None'),
+        ('reader_image_boot.rs',
          '    title[0] != 0 && !needs_percent && !degraded',
          '    true')]),
 ]
@@ -801,6 +809,10 @@ def main():
     check_cases(binary, CASES)
     if negative_controls(__file__):
         check_controls(CASES)
+        permissive = rust_preview.control([], optimize=False, dependencies=[
+            ('core/src/home_projection_cache.rs', '        percent >= 0 && has_chapter',
+             '        percent < 0 || has_chapter')])
+        assert home_cache_retries_unavailable_progress(permissive) == 'legacy unknown percentage masked recovered progress'
     print(f'PASS: {len(CASES)} wake open and Home fallback flows run the firmware')
 
 
