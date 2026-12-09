@@ -47,7 +47,7 @@ Host verification and timing measurements:
 
 ```sh
 python3 tests/large_epub_corpus_test.py            # fast subset (gate default)
-python3 tests/large_epub_corpus_test.py --negative-controls  # every negative control (its own gate phase)
+python3 tests/large_epub_corpus_test.py --negative-controls  # every negative control (the gate runs two halves)
 python3 tests/large_epub_corpus_test.py --full --measure
 python3 tests/large_epub_corpus_test.py --full --measure --sweep
 ```

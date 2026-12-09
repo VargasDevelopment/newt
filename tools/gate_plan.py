@@ -131,9 +131,9 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     # within 15 of the 360 CPU seconds (#216's gate, 345.4).
     test("producer_fill_policy_test.py", "--negative-controls", full_only=True)
     test("large_epub_corpus_test.py", "--full")
-    # Its controls are a phase of their own: together the two outgrow one
-    # phase's CPU budget (tools/gate-cpu-budgets.json).
-    test("large_epub_corpus_test.py", "--negative-controls", full_only=True)
+    # The corpus controls alone exceed one phase's CPU budget (#392).
+    for part in ("1/2", "2/2"):
+        test("large_epub_corpus_test.py", "--negative-controls", f"--part={part}", full_only=True)
     test("update_publish_test.py")
     test("release_publish_test.py", "--negative-controls")
     test("nightly_test.py", "--negative-controls")
