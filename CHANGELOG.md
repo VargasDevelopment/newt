@@ -15,6 +15,21 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.14.0
+
+### Feat
+- **installer**: add direct SD card install for USB-locked X3 (#388)
+### Refactor
+- **salamander**: move ESP32-C3 HTTPS and TLS frame leaves into board (#387)
+- **salamander**: move ESP32-C3 Wi-Fi station and crypto leaves into board (#386)
+- **salamander**: move ESP32-C3 Wi-Fi memory leaves into board (#385)
+- **salamander**: move ESP32-C3 mbedTLS SHA-256 leaves into board (#384)
+- **salamander**: route firmware millis calls through board (#383)
+- **salamander**: move NVS SDK native leaves into nvs_guard (#382)
+- **salamander**: move board delay and console startup natives into board (#381)
+- **salamander**: move serial console natives into board dev_usb (#380)
+- **ui**: enforce explicit SystemButtons and button contract (#379)
+
 ## v0.13.1
 
 ### Fix

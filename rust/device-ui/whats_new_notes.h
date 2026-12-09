@@ -7,6 +7,9 @@
 // Keep each quoted date/change on its own line.
 namespace newt {
 inline constexpr WhatsNewUpdate kWhatsNew[] = {
+    {"Dec 9, 2026",
+     {"Install Newt directly from your SD card, even if your X3 can't connect over USB.",
+      "Clearer guidance when switching firmware or trying to install an older version of Newt."}},
     {"Dec 8, 2026",
      {"Cleaner, sharper screens with less ghosting, even after repeated navigation.",
       "Leave and reopen your book faster.",
