@@ -10,7 +10,7 @@ use newt_core::{
     progress::{Locator, Progress},
     reading_stats_service::{StatsBook, StatsResult, fold_stats, seed_stats},
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
-    reading_stats::{StatsMonth, StatsState, stats_counters},
+    reading_stats::{MONTH_NONE, StatsMonth, StatsState, stats_counters},
     save_notice::{ReadingSaveNotice, SaveOutcome},
     sd_resume::SdResumeRecord,
     selected_book::SelectedBookStore,
@@ -72,20 +72,24 @@ struct Scenario {
     name: &'static CStr,
     baseline: &'static [Step],
     operation: &'static [Step],
-    /// Statistics work must leave every State file byte-identical.
-    stats: bool,
-    /// The baseline's corrupt destination peer must read Corrupt, so no
-    /// image may resume the older Reading record behind it.
-    corrupt_peer: bool,
+    /// A statistics scenario's ledger totals after the clean operation. Its
+    /// work must also leave every State file byte-identical.
+    totals: Option<[u32; 3]>,
 }
 
 const READING: &[Step] = &[Select, Save(1, true), Save(2, true)];
 const SEEDED: &[Step] = &[Select, Save(1, true), Seed, Save(2, true)];
 const fn reading_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step]) -> Scenario {
-    Scenario { name, baseline, operation, stats: false, corrupt_peer: false }
+    Scenario { name, baseline, operation, totals: None }
 }
-const fn stats_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step]) -> Scenario {
-    Scenario { name, baseline, operation, stats: true, corrupt_peer: false }
+const fn stats_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step],
+    totals: [u32; 3]) -> Scenario {
+    Scenario { name, baseline, operation, totals: Some(totals) }
+}
+/// Ledger [seconds, pages, sessions] once everything through page n is
+/// counted: `page(n)` has read n minutes, 10n pages and n sessions.
+const fn read_through(n: u32) -> [u32; 3] {
+    [60 * n, 10 * n, n]
 }
 const SCENARIOS: &[Scenario] = &[
     reading_case(c"first_open", &[], &[Select, Save(1, true)]),
@@ -94,16 +98,16 @@ const SCENARIOS: &[Scenario] = &[
     // only the protected checkpoint slot keeps page 1 loadable.
     reading_case(c"lagging_destination", &[Select, Save(1, true), Save(2, false)], &[Save(3, true)]),
     reading_case(c"home_tombstone", READING, &[Home]),
-    Scenario { corrupt_peer: true, ..reading_case(c"home_over_corrupt_older",
-        &[Select, Save(1, true), Save(2, true), CorruptDestination(0)], &[Home]) },
+    reading_case(c"home_over_corrupt_older",
+        &[Select, Save(1, true), Save(2, true), CorruptDestination(0)], &[Home]),
     // The corrupt newer record might have been Home: page 1 must not return.
-    Scenario { corrupt_peer: true, ..reading_case(c"home_over_corrupt_newer",
-        &[Select, Save(1, true), Save(2, true), CorruptDestination(1)], &[Home]) },
-    stats_case(c"stats_fold", SEEDED, &[Fold(0)]),
+    reading_case(c"home_over_corrupt_newer",
+        &[Select, Save(1, true), Save(2, true), CorruptDestination(1)], &[Home]),
+    stats_case(c"stats_fold", SEEDED, &[Fold(0)], read_through(2)),
     stats_case(c"stats_month_archive", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), Save(3, true)],
-        &[Fold(40)]),
+        &[Fold(40)], read_through(3)),
     stats_case(c"stats_corrupt_ledger", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), CorruptLedger],
-        &[Fold(0), Seed]),
+        &[Fold(0), Seed], read_through(2)),
 ];
 
 fn book() -> u64 {
@@ -157,11 +161,23 @@ struct Event {
     bytes: Vec<u8>,
 }
 
+/// An owner call that reported success, at the log position it returned at.
+/// From then on the image may not fall back before `boundary`, whether or not
+/// a readback preceded the success.
+#[derive(Clone, Copy)]
+struct StepAck {
+    phase: usize,
+    at: u32,
+    window: u32,
+    boundary: usize,
+}
+
 #[derive(Default)]
 struct Trace {
     phase: usize,
     namespace: String,
     events: Vec<Event>,
+    steps: Vec<StepAck>,
 }
 
 /// Boot-lived state: the router's facts and the reader's RAM checkpoint.
@@ -357,14 +373,33 @@ fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoin
     }
 }
 
-fn run_steps(steps: &[Step], fresh: bool) -> bool {
+/// Runs `steps`, the first being the operation's step `first`.
+fn run_steps(steps: &[Step], fresh: bool, first: usize) -> bool {
     with_session(fresh, |session| {
         let Session { facts, checkpoint } = session;
-        steps.iter().all(|&step| match step {
-            CorruptLedger => corrupt_ledger(),
-            _ => with_store(facts, |store| run_step(store, checkpoint, step)),
+        steps.iter().enumerate().all(|(i, &step)| {
+            let done = match step {
+                CorruptLedger => corrupt_ledger(),
+                _ => with_store(facts, |store| run_step(store, checkpoint, step)),
+            };
+            if done {
+                let (at, window) = unsafe { (rs_position(), rs_window()) };
+                TRACE.with(|trace| {
+                    let mut trace = trace.borrow_mut();
+                    let phase = trace.phase;
+                    trace.steps.push(StepAck { phase, at, window, boundary: first + i + 1 });
+                });
+            }
+            done
         })
     })
+}
+
+/// The ledger's active month, when one is seeded.
+fn active_month<B: StatsBackend>(store: &mut B) -> Option<StatsMonth> {
+    let mut state = StatsState::default();
+    let _ = StatsStore::new(store).load_ledger(&mut state);
+    state.seeded().map(|ledger| *ledger.month())
 }
 
 /// A cold boot's view of every owner, read with fresh boot state.
@@ -476,6 +511,16 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
             )*};
         }
         allowed!(selection, progress, destination);
+        // Reading state never falls back before an owner's reported success.
+        let floor = TRACE.with(|trace| trace.borrow().steps.iter()
+            .filter(|s| s.at <= horizon[s.phase][0] && s.window <= horizon[s.phase][1])
+            .map(|s| s.boundary).max()).unwrap_or(0).min(boundaries.len() - 1);
+        let kept = &boundaries[floor..];
+        if !kept.iter().any(|b| b.selection == seen.selection)
+            || !kept.iter().any(|b| b.progress == seen.progress)
+            || !kept.iter().any(|b| b.destination == seen.destination) {
+            return Err(format!("reading state fell back before acknowledged step boundary {floor}: {seen:?}"));
+        }
         // A rollover archives exactly the month the ledger held before it.
         if let (StatsLoad::Loaded, Some(active)) = (seen.month.0, reference.active_month)
             && active.month == seen.month.1.month && active != seen.month.1 {
@@ -522,7 +567,7 @@ extern "C" fn rs_name(index: u32) -> *const c_char {
 /// Builds the scenario's starting image, one boot per step.
 #[unsafe(no_mangle)]
 extern "C" fn rs_baseline(index: u32) -> bool {
-    scenario(index).baseline.iter().all(|&step| run_steps(&[step], true))
+    scenario(index).baseline.iter().all(|&step| run_steps(&[step], true, 0))
 }
 
 /// The clean recording: observes each step boundary for later judgement.
@@ -530,32 +575,60 @@ extern "C" fn rs_baseline(index: u32) -> bool {
 extern "C" fn rs_record(index: u32) -> bool {
     let scenario = scenario(index);
     TRACE.with(|trace| *trace.borrow_mut() = Trace::default());
-    let (start, active_month) = with_store(&mut StateFacts::new(), |store| {
-        let mut state = StatsState::default();
-        let _ = StatsStore::new(store).load_ledger(&mut state);
-        (observe(store), state.seeded().map(|ledger| *ledger.month()))
-    });
-    if scenario.corrupt_peer && start.destination != Load::Corrupt {
-        eprintln!("FAIL reading-state [{}]: corrupt peer reads {:?}", scenario.name.to_string_lossy(),
-            start.destination);
-        return false;
-    }
-    let start = Reference { boundaries: vec![start], state_files: state_files(), active_month };
+    let (start, before) = with_store(&mut StateFacts::new(), |store| (observe(store), active_month(store)));
+    let start = Reference { boundaries: vec![start], state_files: state_files(), active_month: before };
     REFERENCE.with(|reference| *reference.borrow_mut() = start);
     let mut confirmed = true;
     with_session(true, |_| {}); // the operation starts a fresh boot
-    for &step in scenario.operation {
-        confirmed &= run_steps(&[step], false);
+    for (i, &step) in scenario.operation.iter().enumerate() {
+        let done = run_steps(&[step], false, i);
         let seen = with_store(&mut StateFacts::new(), |store| observe(store));
+        // Home is an explicit tombstone, never another Reading record.
+        if done && matches!(step, Home) && !matches!(seen.destination, Load::Loaded(intent) if intent.book == 0) {
+            return clean_failure(scenario, format!("Home left destination {:?}", seen.destination));
+        }
+        confirmed &= done;
         REFERENCE.with(|reference| reference.borrow_mut().boundaries.push(seen));
     }
-    confirmed
+    let after = with_store(&mut StateFacts::new(), |store| active_month(store));
+    REFERENCE.with(|reference| {
+        let reference = reference.borrow();
+        let (start, end) = (&reference.boundaries[0], reference.boundaries.last().expect("start boundary"));
+        // The fixture must really be corrupt, or the scenario tests nothing.
+        let fixture = match scenario.baseline.last() {
+            Some(CorruptDestination(_)) => start.destination == Load::Corrupt,
+            Some(CorruptLedger) => start.ledger.0 == StatsLoad::Corrupt,
+            _ => true,
+        };
+        if !fixture {
+            return clean_failure(scenario, format!("fixture is not corrupt: {start:?}"));
+        }
+        if let Some(totals) = scenario.totals && end.ledger != (StatsLoad::Loaded, totals) {
+            return clean_failure(scenario, format!("ledger ended {:?}, expected totals {totals:?}", end.ledger));
+        }
+        // A rollover archives the month it left; a ledger's first month leaves none.
+        if let Some(left) = reference.active_month && left.month != MONTH_NONE
+            && after.is_some_and(|now| now.month != left.month)
+            && end.month != (StatsLoad::Loaded, left) {
+            return clean_failure(scenario, format!("rollover archived {:?}, not {left:?}", end.month));
+        }
+        confirmed
+    })
+}
+
+fn clean_failure(scenario: &Scenario, reason: String) -> bool {
+    eprintln!("FAIL reading-state [{}]: {reason}", scenario.name.to_string_lossy());
+    false
 }
 
 /// Drops the trace of this phase and every later one.
 #[unsafe(no_mangle)]
 extern "C" fn rs_forget(phase: u32) {
-    TRACE.with(|trace| trace.borrow_mut().events.retain(|event| event.phase < phase as usize));
+    TRACE.with(|trace| {
+        let mut trace = trace.borrow_mut();
+        trace.events.retain(|event| event.phase < phase as usize);
+        trace.steps.retain(|step| step.phase < phase as usize);
+    });
 }
 
 /// Reruns the operation as `phase`: in a fresh boot, or with `fresh` false
@@ -565,7 +638,7 @@ extern "C" fn rs_run(index: u32, phase: u32, fresh: bool) -> bool {
     assert!((phase as usize) < PHASES);
     rs_forget(phase);
     TRACE.with(|trace| trace.borrow_mut().phase = phase as usize);
-    run_steps(scenario(index).operation, fresh)
+    run_steps(scenario(index).operation, fresh, 0)
 }
 
 /// Judges the mounted cold image against per-phase (write, window) horizons;
@@ -573,7 +646,7 @@ extern "C" fn rs_run(index: u32, phase: u32, fresh: bool) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rs_check(index: u32, horizon: &[[u32; 2]; PHASES], last: bool) -> bool {
     let scenario = scenario(index);
-    let files = scenario.stats.then(state_files);
+    let files = scenario.totals.is_some().then(state_files);
     let verdict = with_store(&mut StateFacts::new(), |store| judge(store, horizon, last, files));
     if let Err(reason) = &verdict {
         eprintln!("FAIL reading-state [{}]: {reason}", scenario.name.to_string_lossy());
