@@ -263,7 +263,8 @@ static bool fault_case(Run *run, const Fault *fault) {
  * retry would see a persistent one): the owner may retry past it or fail; the
  * same boot then continues through the settle path, and a later boot finishes
  * whatever that continuation could not. The operation's own writes land in
- * `run->live` for the unsynced drops judged after this case. */
+ * `run->live` and the continuation's in `run->recovery`, for the cuts and
+ * drops judged after this case. */
 static bool sync_failure_case(Run *run, uint32_t sync) {
     char label[160], step[200];
     snprintf(label, sizeof label, "sync failure=%" PRIu32, sync);
@@ -321,6 +322,46 @@ static bool drop_cases(Run *run, const WriteLog *log, FaultKind kind, uint32_t s
     return true;
 }
 
+/* The complete live run of a sync failure, then its same-boot continuation
+ * through write `through` without write `skip` (EVERY for none). */
+static bool replay_continuation(Run *run, uint32_t through, uint32_t skip) {
+    if (!sector_disk_apply_cut(&run->disk, &run->live, run->live.count)) return false;
+    for (uint32_t i = 0; i < through && i < run->recovery.count; ++i) {
+        const WriteLog *log = &run->recovery;
+        if (i != skip && !sector_disk_write_raw(&run->disk, log->entries[i].lba, log->entries[i].data)) return false;
+    }
+    return true;
+}
+
+/* The continuation after a failed sync settles and retries: cut it at every
+ * write and drop each file data write of its unsynced windows, so a retry
+ * that reports success without its own barrier is judged too. */
+static bool continuation_cases(Run *run, uint32_t sync, Counts *counts) {
+    const WriteLog *log = &run->recovery;
+    char label[200];
+    rs_forget(2);
+    for (uint32_t k = 0; k < log->count; ++k) {
+        Horizon horizon = {{EVERY, EVERY}, {k, EVERY}, {0, 0}};
+        snprintf(label, sizeof label, "sync failure=%" PRIu32 " continuation cut=%" PRIu32, sync, k);
+        if (!replay_continuation(run, k, EVERY)) return fail(run, label);
+        if (!judge(run, &horizon, false, label)) return false;
+        counts->cuts++;
+    }
+    for (uint32_t through = 0; through < log->count; ++through) {
+        uint32_t window = log->entries[through].sync_window;
+        for (uint32_t i = through + 1u; i-- > 0 && log->entries[i].sync_window == window;) {
+            if (cold_classify_sector(log->entries[i].lba, &run->classes) != SEC_CLASS_DATA) continue;
+            Horizon horizon = {{EVERY, EVERY}, {through + 1u, window}, {0, 0}};
+            snprintf(label, sizeof label, "sync failure=%" PRIu32 " continuation drop=%" PRIu32 "/through=%" PRIu32,
+                     sync, i, through);
+            if (!replay_continuation(run, through + 1u, i)) return fail(run, label);
+            if (!judge(run, &horizon, false, label)) return false;
+            counts->drops++;
+        }
+    }
+    return true;
+}
+
 static bool run_faults(Run *run, Counts *counts) {
     const WriteLog *log = &run->operation;
     Fault fault;
@@ -351,7 +392,7 @@ static bool run_faults(Run *run, Counts *counts) {
      * it, or drop that window's unsynced data, and any success the owner
      * reported past the failure must still hold. */
     for (uint32_t sync = 0; sync < log->sync_windows; ++sync) {
-        if (!sync_failure_case(run, sync)) return false;
+        if (!sync_failure_case(run, sync) || !continuation_cases(run, sync, counts)) return false;
         const WriteLog *live = &run->live;
         for (uint32_t c = 1; c <= live->count; ++c) {
             if (live->entries[c - 1u].sync_window != sync) continue;
