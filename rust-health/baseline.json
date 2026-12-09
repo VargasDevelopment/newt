@@ -187,6 +187,9 @@
       "unsafe_fn": 1,
       "unsafe_undocumented": 1
     },
+    "rust/firmware/nvs/sdk/leaf.rs": {
+      "unsafe_block": 8
+    },
     "rust/firmware/reader_book.rs": {
       "allow": 4,
       "expect": 1,
@@ -538,6 +541,11 @@
     },
     "rust/salamander/nvs_guard/guard.rs": {},
     "rust/salamander/nvs_guard/save_notice.rs": {},
+    "rust/salamander/nvs_guard/sdk.rs": {
+      "unsafe_block": 8,
+      "unsafe_extern": 1,
+      "unsafe_fn": 8
+    },
     "rust/salamander/sdk-heap/host/host_test.rs": {
       "unsafe_block": 2,
       "unsafe_extern": 1,
@@ -758,7 +766,6 @@
   "native_exceptions": {
     "rust/firmware/fonts/native.rs": 7,
     "rust/firmware/lib.rs": 5,
-    "rust/firmware/nvs/sdk/leaf.rs": 3,
     "rust/firmware/reader_hash.rs": 1,
     "rust/firmware/reader_image.rs": 1,
     "rust/firmware/reader_linebreak.rs": 1,

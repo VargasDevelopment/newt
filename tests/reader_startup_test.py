@@ -198,6 +198,122 @@ def check_board_leaves(run, workspace, support, failures, fake, controls):
     return killed
 
 
+def nvs_leaves_graph(run, workspace, support, target_name='nvs-leaves-target'):
+    clock = load('failure_clock', workspace / 'tests/board/clock/recipe.py')
+    target = run.output / target_name
+    run.cargo(workspace, target, 'build', '--release', '--lib', '-p', 'newt-nvs-guard',
+              '--target', 'x86_64-unknown-linux-gnu')
+    return target, clock.rlibs(target / 'x86_64-unknown-linux-gnu/release/deps', support.require)
+
+
+def nvs_sdk_leaves(run, workspace, graph, label, *, control=False):
+    build = load('failure_build', workspace / 'tests/phased_reader/physical/build.py')
+    # Place executables in a subdirectory so receipt cleanup retains only logs and RESULT.json.
+    bin_dir = run.output / 'nvs-sdk-leaves-bin'
+    bin_dir.mkdir(exist_ok=True)
+    executable = bin_dir / label
+    flags = [arg for arg in link_flags(build, run, graph, [], control=control) if arg != '-Copt-level=0']
+    run.run([*flags, '-Copt-level=s',
+             *([] if control else ['-Dwarnings']),
+             '--crate-name=nvs_sdk_leaves',
+             workspace / 'tests/reader_startup/nvs_sdk_leaves.rs', '-o', executable], workspace)
+    return executable
+
+
+NVS_SDK_LEAF_CONTROLS = (
+    ('nvs-sdk-ready-inverted', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_ready() != 0 }\n',
+     '    unsafe { newt_nvs_ready() == 0 }\n',
+     'newt_nvs_guard::sdk::storage_ready must match newt_nvs_ready != 0'),
+    ('nvs-sdk-issue-zeroed', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_issue() }\n',
+     '    let _ = newt_nvs_issue; 0\n',
+     'newt_nvs_guard::sdk::storage_issue must forward exact NvsIssue byte'),
+    ('nvs-sdk-open-readonly-inverted', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_open(name.as_ptr(), u8::from(readonly), handle) }\n',
+     '    unsafe { newt_nvs_open(name.as_ptr(), u8::from(!readonly), handle) }\n',
+     'newt_nvs_guard::sdk::open RW must succeed and return handle'),
+    ('nvs-sdk-close-dropped', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_close(handle) }\n',
+     '    let _ = (handle, newt_nvs_close);\n',
+     'Salamander get_blob/erase_key/close must forward exact arguments'),
+    ('nvs-sdk-invalid-length-changed', 'salamander/nvs_guard/sdk.rs', True,
+     'pub const INVALID_LENGTH: i32 = 0x110c;\n',
+     'pub const INVALID_LENGTH: i32 = 0x1102;\n',
+     'newt_nvs_guard::sdk::INVALID_LENGTH must match ESP_ERR_NVS_INVALID_LENGTH (0x110c)'),
+    ('nvs-sdk-get-capacity-guard-removed', 'salamander/nvs_guard/sdk.rs', True,
+     '    if output.as_ref().is_some_and(|buffer| *size > buffer.len()) {\n        return INVALID_LENGTH;\n    }\n',
+     '    if false && output.as_ref().is_some_and(|buffer| *size > buffer.len()) {\n        return INVALID_LENGTH;\n    }\n',
+     'get_blob must reject oversized *size with INVALID_LENGTH before calling newt_nvs_get'),
+    ('nvs-sdk-get-error-dropped', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_get(handle, key.as_ptr(), pointer, size) }\n',
+     '    let _ = unsafe { newt_nvs_get(handle, key.as_ptr(), pointer, size) }; 0\n',
+     'newt_nvs_guard::sdk::get_blob on opened handle must propagate native error codes verbatim'),
+    ('nvs-sdk-set-dropped', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_set(handle, key.as_ptr(), bytes.as_ptr().cast(), bytes.len()) }\n',
+     '    let _ = (handle, key, bytes, newt_nvs_set); 0\n',
+     'Salamander open/set_blob/commit must forward exact arguments'),
+    ('nvs-sdk-commit-dropped', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_commit(handle) }\n',
+     '    let _ = (handle, newt_nvs_commit); 0\n',
+     'Salamander open/set_blob/commit must forward exact arguments'),
+    ('nvs-sdk-erase-dropped', 'salamander/nvs_guard/sdk.rs', True,
+     '    unsafe { newt_nvs_erase(handle, key.as_ptr()) }\n',
+     '    let _ = (handle, key, newt_nvs_erase); 0\n',
+     'Salamander get_blob/erase_key/close must forward exact arguments'),
+    ('firmware-leaf-open-readonly-dropped', 'firmware/nvs/sdk/leaf.rs', False,
+     '    NativeError::from_code(unsafe { newt_nvs_guard::sdk::open(name, readonly, handle) })\n',
+     '    let _ = readonly; NativeError::from_code(unsafe { newt_nvs_guard::sdk::open(name, false, handle) })\n',
+     'Sdk552 RO open of missing namespace must forward readonly=true and map NOT_FOUND'),
+    ('firmware-leaf-commit-skipped', 'firmware/nvs/sdk/leaf.rs', False,
+     '    NativeError::from_code(unsafe { newt_nvs_guard::sdk::commit(handle) })\n',
+     '    let _ = handle; Ok(())\n',
+     'NvsBlobBackend over Sdk552 must execute ready/open/set/commit/close'),
+    ('firmware-leaf-issue-zeroed', 'firmware/nvs/sdk/leaf.rs', False,
+     '    unsafe { newt_nvs_guard::sdk::storage_issue() }\n',
+     '    0\n',
+     'Sdk552::storage_issue must forward through leaf to newt_nvs_guard::sdk::storage_issue'),
+)
+
+
+def check_nvs_sdk_leaves(run, workspace, support, controls):
+    _, nvs_graph = nvs_leaves_graph(run, workspace, support)
+    program = nvs_sdk_leaves(run, workspace, nvs_graph, 'nvs-sdk-leaves')
+    run.run([program], workspace)
+    killed = []
+    if controls:
+        prev_rustflags = run.env.get('RUSTFLAGS')
+        control_workspace = run.output / 'nvs-sdk-leaves-controls' / 'rust'
+        shutil.copytree(workspace, control_workspace)
+        for name, relpath, rebuild_crate, old, new, witness in NVS_SDK_LEAF_CONTROLS:
+            source = control_workspace / relpath
+            text = source.read_text()
+            support.require(text.count(old) == 1, f'control {name}: one causal mutation anchor')
+            source.write_text(text.replace(old, new, 1))
+            try:
+                if rebuild_crate:
+                    run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+                    _, graph = nvs_leaves_graph(run, control_workspace, support, 'nvs-sdk-leaves-control-target')
+                else:
+                    graph = nvs_graph
+                mutant_program = nvs_sdk_leaves(run, control_workspace, graph, 'nvs-' + name, control=True)
+                number = len(run.commands)
+                try:
+                    run.run([mutant_program], control_workspace)
+                except RuntimeError:
+                    stderr = (run.output / f'{number:03d}.stderr').read_text()
+                    support.require('panicked at ' in stderr and witness in stderr,
+                                    f'control {name}: runtime assertion required for mutation kill')
+                    killed.append(name)
+                else:
+                    raise RuntimeError('mutation survived: ' + name)
+            finally:
+                source.write_text(text)
+                if prev_rustflags is not None:
+                    run.env['RUSTFLAGS'] = prev_rustflags
+    return killed
+
+
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     graph = startup_graph(run, workspace, support, 'startup-target')
@@ -210,6 +326,7 @@ def prove(run, workspace, support):
     for case in ('panel', 'no-panel'):
         run.run([failure_program, case], workspace)
     killed = check_board_leaves(run, workspace, support, failures, fake, controls)
+    killed += check_nvs_sdk_leaves(run, workspace, support, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']

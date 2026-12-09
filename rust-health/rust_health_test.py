@@ -239,22 +239,33 @@ class RustHealthTest(unittest.TestCase):
     def test_repo_baseline_locks_board_leaf_callers(self) -> None:
         baseline: Baseline = json.loads(BASELINE.read_text())
         checks = {name: check for name, check in CHECKS.items() if name != 'generated'}
-        for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs'):
+        for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs',
+                        'rust/firmware/nvs/sdk/leaf.rs'):
             with self.subTest(path=relpath):
                 self.assertNotIn(relpath, baseline['native_exceptions'])
                 self.assertIn(relpath, baseline['files'])
                 self.assertEqual(baseline['files'][relpath].get('unsafe_extern', 0), 0)
+                self.assertEqual(baseline['files'][relpath].get('unsafe_undocumented', 0), 0)
                 text = (ROOT / relpath).read_text()
                 code, comments = lex(text)
                 clean = _measure_file(relpath, text, code, comments, test_spans(code))
                 self.assertEqual(run_checks(Tree({relpath: clean}, [], set(), set(), []), baseline, checks), {})
+        salamander_leaf = 'rust/salamander/nvs_guard/sdk.rs'
+        self.assertNotIn(salamander_leaf, baseline['native_exceptions'])
+        self.assertIn(salamander_leaf, baseline['files'])
+        self.assertEqual(baseline['files'][salamander_leaf].get('unsafe_undocumented', 0), 0)
+        text = (ROOT / salamander_leaf).read_text()
+        code, comments = lex(text)
+        clean = _measure_file(salamander_leaf, text, code, comments, test_spans(code))
+        self.assertEqual(run_checks(Tree({salamander_leaf: clean}, [], set(), set(), []), baseline, checks), {})
 
     @unittest.skipUnless(negative_controls(__file__), 'negative control not selected by the gate tier')
     def test_negative_control_reintroduced_extern_in_board_leaf_callers(self) -> None:
         baseline: Baseline = json.loads(BASELINE.read_text())
         checks = {name: check for name, check in CHECKS.items() if name != 'generated'}
         without_pair = {name: check for name, check in checks.items() if name not in ('natives', 'unsafe')}
-        for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs'):
+        for relpath in ('rust/firmware/app_power.rs', 'rust/firmware/app_startup.rs',
+                        'rust/firmware/nvs/sdk/leaf.rs'):
             with self.subTest(path=relpath):
                 text = (ROOT / relpath).read_text()
                 reintroduced = text + '\n// SAFETY: negative test.\nunsafe extern "C" { fn nb_reintroduced(); }\n'
