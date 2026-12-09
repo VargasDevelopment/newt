@@ -603,23 +603,37 @@ void np_delay_ms(uint32_t ms) {
 
 /* ---- NVS: one file per blob under nvs/NAMESPACE/KEY ---- */
 #define NVS_NOT_FOUND 0x1102
+#define NVS_READ_ONLY 0x1104
+#define NVS_INVALID_HANDLE 0x1107
 #define NVS_INVALID_LENGTH 0x110c
 #define NVS_FAIL 0x1106
-static char namespaces[16][16];
-static size_t namespace_count;
-static const char *blob_path(uint32_t handle, const char *key) {
+struct preview_nvs_handle {
+    uint32_t id;
+    uint8_t readonly;
+    char name[16];
+};
+static struct preview_nvs_handle nvs_handles[16];
+static uint32_t next_nvs_handle = 1;
+static struct preview_nvs_handle *find_nvs_handle(uint32_t handle) {
+    if (handle == 0) return NULL;
+    for (size_t i = 0; i < sizeof nvs_handles / sizeof nvs_handles[0]; ++i)
+        if (nvs_handles[i].id == handle) return &nvs_handles[i];
+    return NULL;
+}
+static const char *blob_path(const char *ns, const char *key) {
     static char path[4096];
-    snprintf(path, sizeof path, "%s/%s/%s", preview_path("nvs"), namespaces[handle - 1], key);
+    snprintf(path, sizeof path, "%s/%s/%s", preview_path("nvs"), ns, key);
     return path;
 }
-static const char *store_name(const char *operation, uint32_t handle) {
+static const char *store_name(const char *operation, const char *ns) {
     static char name[64];
-    snprintf(name, sizeof name, "%s:%s", operation, namespaces[handle - 1]);
+    snprintf(name, sizeof name, "%s:%s", operation, ns);
     return name;
 }
 uint8_t newt_nvs_ready(void) { return 1; }
 uint8_t newt_nvs_issue(void) { return 0; }
 int32_t newt_nvs_open(const char *name, uint8_t readonly, uint32_t *out) {
+    if (strlen(name) >= 16) return NVS_FAIL;
     char folder[4096];
     snprintf(folder, sizeof folder, "%s/%s", preview_path("nvs"), name);
     struct stat info;
@@ -628,17 +642,28 @@ int32_t newt_nvs_open(const char *name, uint8_t readonly, uint32_t *out) {
         mkdir(preview_path("nvs"), 0700);
         if (mkdir(folder, 0700) != 0) return NVS_FAIL;
     }
-    for (size_t i = 0; i < namespace_count; ++i)
-        if (strcmp(namespaces[i], name) == 0) { *out = (uint32_t)i + 1; return 0; }
-    if (namespace_count == 16 || strlen(name) >= 16) return NVS_FAIL;
-    strcpy(namespaces[namespace_count++], name);
-    *out = (uint32_t)namespace_count;
-    return 0;
+    for (size_t i = 0; i < sizeof nvs_handles / sizeof nvs_handles[0]; ++i) {
+        if (nvs_handles[i].id == 0) {
+            uint32_t id = next_nvs_handle++;
+            if (id == 0) id = next_nvs_handle++;
+            nvs_handles[i].id = id;
+            nvs_handles[i].readonly = readonly != 0;
+            strcpy(nvs_handles[i].name, name);
+            *out = id;
+            return 0;
+        }
+    }
+    return NVS_FAIL;
 }
-void newt_nvs_close(uint32_t handle) { (void)handle; }
+void newt_nvs_close(uint32_t handle) {
+    struct preview_nvs_handle *slot = find_nvs_handle(handle);
+    if (slot) slot->id = 0;
+}
 int32_t newt_nvs_get(uint32_t handle, const char *key, void *out, size_t *length) {
-    if (preview_store_fault(store_name("nvs-get", handle)) == 1) return NVS_FAIL;
-    FILE *file = fopen(blob_path(handle, key), "rb");
+    const struct preview_nvs_handle *slot = find_nvs_handle(handle);
+    if (!slot) return NVS_INVALID_HANDLE;
+    if (preview_store_fault(store_name("nvs-get", slot->name)) == 1) return NVS_FAIL;
+    FILE *file = fopen(blob_path(slot->name, key), "rb");
     if (!file) return NVS_NOT_FOUND;
     uint8_t bytes[4096];
     size_t count = fread(bytes, 1, sizeof bytes, file);
@@ -651,20 +676,28 @@ int32_t newt_nvs_get(uint32_t handle, const char *key, void *out, size_t *length
     return 0;
 }
 int32_t newt_nvs_set(uint32_t handle, const char *key, const void *data, size_t length) {
-    if (preview_store_fault(store_name("nvs-set", handle)) == 1) return NVS_FAIL;
+    const struct preview_nvs_handle *slot = find_nvs_handle(handle);
+    if (!slot) return NVS_INVALID_HANDLE;
+    if (slot->readonly) return NVS_READ_ONLY;
+    if (preview_store_fault(store_name("nvs-set", slot->name)) == 1) return NVS_FAIL;
     settled = 0;
     char temporary[4096];
-    snprintf(temporary, sizeof temporary, "%s.tmp", blob_path(handle, key));
+    snprintf(temporary, sizeof temporary, "%s.tmp", blob_path(slot->name, key));
     FILE *file = fopen(temporary, "wb");
     if (!file || fwrite(data, 1, length, file) != length || fclose(file) != 0) return NVS_FAIL;
-    return rename(temporary, blob_path(handle, key)) == 0 ? 0 : NVS_FAIL;
+    return rename(temporary, blob_path(slot->name, key)) == 0 ? 0 : NVS_FAIL;
 }
 int32_t newt_nvs_commit(uint32_t handle) {
-    return preview_store_fault(store_name("nvs-commit", handle)) == 2 ? NVS_FAIL : 0;
+    const struct preview_nvs_handle *slot = find_nvs_handle(handle);
+    if (!slot) return NVS_INVALID_HANDLE;
+    return preview_store_fault(store_name("nvs-commit", slot->name)) == 2 ? NVS_FAIL : 0;
 }
 int32_t newt_nvs_erase(uint32_t handle, const char *key) {
+    const struct preview_nvs_handle *slot = find_nvs_handle(handle);
+    if (!slot) return NVS_INVALID_HANDLE;
+    if (slot->readonly) return NVS_READ_ONLY;
     settled = 0;
-    return unlink(blob_path(handle, key)) == 0 ? 0 : NVS_NOT_FOUND;
+    return unlink(blob_path(slot->name, key)) == 0 ? 0 : NVS_NOT_FOUND;
 }
 /* ---- the card: native_io.c's POSIX calls, relocated, plus these hooks ---- */
 static char descriptors[256][4096];
