@@ -402,7 +402,7 @@ def home_wake_uses_cache_and_bounds_meta_reads(binary):
 
 
 def _repack_slot(slot_raw, *, generation=None, policy_xor=0, sdk_xor=0, digest_xor=0, name_xor=0,
-                 char_delta=0, zero_locator=False, title=None):
+                 char_delta=0, zero_locator=False, title=None, percent=None):
     data = bytearray(slot_raw)
     if policy_xor:
         data[8] ^= policy_xor
@@ -420,12 +420,54 @@ def _repack_slot(slot_raw, *, generation=None, policy_xor=0, sdk_xor=0, digest_x
         struct.pack_into('<I', data, 80, u32(data, 80) + char_delta)
     if title is not None:
         data[88:344] = title.ljust(256, b'\x00')
+    if percent is not None:
+        data[85] = percent
     struct.pack_into('<I', data, 508, binascii.crc32(data[:508]) & 0xffffffff)
     return bytes(data)
 
 
 def _repack_home_cache(raw, **kwargs):
     return _repack_slot(raw[:512], **kwargs) + bytes(512)
+
+
+def home_cache_retries_unavailable_progress(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-home-unavailable-') as scratch:
+        world = Path(scratch)
+        home_sleep_seed(binary, world)
+        cache = world / 'card/Newt/Cache/home.nhp'
+        raw = cache.read_bytes()
+        assert raw[84] == 1 and raw[85] <= 100, 'fixture needs cached progress'
+        cache.unlink()
+
+        def cold_home(actions=()):
+            preview_driver.fresh(world)
+            (world / 'retained.bin').unlink(missing_ok=True)
+            frames, _ = rust_preview.run(binary, world, actions, boot_kind='power-on')
+            return frames[0]
+
+        available = cold_home()
+        meta = cache.parent / 'Meta'
+        estimates = {path: path.read_bytes() for path in meta.glob('*.ntpe')}
+        assert estimates, 'fixture needs a progress estimate'
+        for path in estimates:
+            path.unlink()
+        # An existing empty pair makes attempted write opens visible in the trace.
+        empty_pair = bytes(len(raw))
+        cache.write_bytes(empty_pair)
+        preview_driver.write_conf(world, {'card.trace': '/newt-sd/Newt/Cache'})
+        unavailable = cold_home((POWER,))
+        if unavailable == available:
+            return 'fixture still resolved progress without estimates'
+        trace = (world / 'card-trace.txt').read_text().splitlines()
+        if cache.read_bytes() != empty_pair or trace.count('open /newt-sd/Newt/Cache/home.nhp') != 1:
+            return 'Home sleep attempted to cache unavailable progress'
+
+        # Restore metadata at the same locator and plant the old writer's slot.
+        for path, record in estimates.items():
+            path.write_bytes(record)
+        cache.write_bytes(_repack_home_cache(raw, percent=0xff))
+        if cold_home() != available:
+            return 'legacy unknown percentage masked recovered progress'
 
 
 def home_cache_refuses_stale_or_corrupt_records(binary):
@@ -715,6 +757,22 @@ CASES = [
          '    }',
          '    fn begin_metadata_read(&mut self, _attempts: u32) -> bool { true }\n'
          '    fn finish_metadata_read(&mut self) -> bool { true }')]),
+    (home_cache_retries_unavailable_progress, [
+        ('reader_image_boot.rs',
+         '    title[0] != 0 && !needs_percent && !degraded',
+         '    title[0] != 0 && !degraded'),
+        ('reader_image_home.rs',
+         '    let Some(percent) = cache::decode_pair(\n'
+         '        &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,\n'
+         '    ) else { return false; };',
+         '    if key.present && pair[85] == 0xff {\n'
+         '        title.copy_from_slice(&pair[88..344]);\n'
+         '        data.chapter_title.copy_from_slice(&pair[344..440]);\n'
+         '        return true;\n'
+         '    }\n'
+         '    let Some(percent) = cache::decode_pair(\n'
+         '        &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,\n'
+         '    ) else { return false; };')]),
     (home_cache_refuses_stale_or_corrupt_records, [
         ('reader_image_home.rs',
          '            let key = Key::new(*selection.digest(), filename.as_bytes(), at.spine, at.character, present);',
@@ -733,14 +791,7 @@ CASES = [
          '                Mode::Update(fd)',
          '                if read_exact(native, fd, &mut pair) { Mode::Update(fd) } else { pair.fill(0); Mode::Repair(fd) }'),
         ('reader_image_boot.rs',
-         '                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {\n'
-         '                        degraded = true;\n'
-         '                        None',
-         '                    if !fresh {\n'
-         '                        degraded = true;\n'
-         '                        None'),
-        ('reader_image_boot.rs',
-         '    title[0] != 0 && !degraded',
+         '    title[0] != 0 && !needs_percent && !degraded',
          '    true')]),
 ]
 
