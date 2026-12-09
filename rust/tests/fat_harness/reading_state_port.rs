@@ -72,19 +72,28 @@ struct Scenario {
     name: &'static CStr,
     baseline: &'static [Step],
     operation: &'static [Step],
-    /// A statistics scenario's ledger totals after the clean operation. Its
-    /// work must also leave every State file byte-identical.
-    totals: Option<[u32; 3]>,
+    /// A statistics scenario's expectations. Its work must also leave every
+    /// State file byte-identical.
+    stats: Option<Stats>,
+}
+
+/// What a clean statistics run must produce from its inputs.
+struct Stats {
+    /// Ledger totals after the operation.
+    totals: [u32; 3],
+    /// The ledger's active month before and after the operation, as a day
+    /// offset from DAY; None for no month.
+    months: [Option<u16>; 2],
 }
 
 const READING: &[Step] = &[Select, Save(1, true), Save(2, true)];
 const SEEDED: &[Step] = &[Select, Save(1, true), Seed, Save(2, true)];
 const fn reading_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step]) -> Scenario {
-    Scenario { name, baseline, operation, totals: None }
+    Scenario { name, baseline, operation, stats: None }
 }
 const fn stats_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step],
-    totals: [u32; 3]) -> Scenario {
-    Scenario { name, baseline, operation, totals: Some(totals) }
+    totals: [u32; 3], months: [Option<u16>; 2]) -> Scenario {
+    Scenario { name, baseline, operation, stats: Some(Stats { totals, months }) }
 }
 /// Ledger [seconds, pages, sessions] once everything through page n is
 /// counted: `page(n)` has read n minutes, 10n pages and n sessions.
@@ -103,11 +112,12 @@ const SCENARIOS: &[Scenario] = &[
     // The corrupt newer record might have been Home: page 1 must not return.
     reading_case(c"home_over_corrupt_newer",
         &[Select, Save(1, true), Save(2, true), CorruptDestination(1)], &[Home]),
-    stats_case(c"stats_fold", SEEDED, &[Fold(0)], read_through(2)),
+    stats_case(c"stats_fold", SEEDED, &[Fold(0)], read_through(2), [None, Some(0)]),
     stats_case(c"stats_month_archive", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), Save(3, true)],
-        &[Fold(40)], read_through(3)),
+        &[Fold(40)], read_through(3), [Some(0), Some(40)]),
+    // Recovery sets the corrupt ledger aside, then reseeds without a month.
     stats_case(c"stats_corrupt_ledger", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), CorruptLedger],
-        &[Fold(0), Seed], read_through(2)),
+        &[Fold(0), Seed], read_through(2), [None, None]),
 ];
 
 fn book() -> u64 {
@@ -117,6 +127,13 @@ fn book() -> u64 {
 /// The one selected book every scenario opens.
 fn book_record() -> SdResumeRecord {
     SdResumeRecord::new(c"Book A.epub", DIGEST).expect("valid selection")
+}
+
+/// Whether an owner kept everything of `page(n)` it does not stamp itself.
+fn holds_page(saved: &Progress, n: u32) -> bool {
+    let page = page(n);
+    (saved.book, saved.locator, saved.active_milliseconds, saved.forward_pages, saved.qualified_sessions)
+        == (page.book, page.locator, page.active_milliseconds, page.forward_pages, page.qualified_sessions)
 }
 
 fn page(n: u32) -> Progress {
@@ -502,25 +519,20 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
     let seen = observe(store);
     REFERENCE.with(|reference| {
         let reference = reference.borrow();
-        let boundaries = &reference.boundaries;
+        // No owner falls back before a step it reported done within the horizon.
+        let floor = TRACE.with(|trace| trace.borrow().steps.iter()
+            .filter(|s| s.at <= horizon[s.phase][0] && s.window <= horizon[s.phase][1])
+            .map(|s| s.boundary).max()).unwrap_or(0).min(reference.boundaries.len() - 1);
+        let boundaries = &reference.boundaries[floor..];
         macro_rules! allowed {
             ($($field:ident),*) => {$(
                 if !boundaries.iter().any(|b| b.$field == seen.$field) {
-                    return Err(format!("{} {:?} is no step boundary's value", stringify!($field), seen.$field));
+                    return Err(format!("{} {:?} is no step boundary's value from {floor} on",
+                        stringify!($field), seen.$field));
                 }
             )*};
         }
         allowed!(selection, progress, destination);
-        // Reading state never falls back before an owner's reported success.
-        let floor = TRACE.with(|trace| trace.borrow().steps.iter()
-            .filter(|s| s.at <= horizon[s.phase][0] && s.window <= horizon[s.phase][1])
-            .map(|s| s.boundary).max()).unwrap_or(0).min(boundaries.len() - 1);
-        let kept = &boundaries[floor..];
-        if !kept.iter().any(|b| b.selection == seen.selection)
-            || !kept.iter().any(|b| b.progress == seen.progress)
-            || !kept.iter().any(|b| b.destination == seen.destination) {
-            return Err(format!("reading state fell back before acknowledged step boundary {floor}: {seen:?}"));
-        }
         // A rollover archives exactly the month the ledger held before it.
         if let (StatsLoad::Loaded, Some(active)) = (seen.month.0, reference.active_month)
             && active.month == seen.month.1.month && active != seen.month.1 {
@@ -582,10 +594,13 @@ extern "C" fn rs_record(index: u32) -> bool {
     with_session(true, |_| {}); // the operation starts a fresh boot
     for (i, &step) in scenario.operation.iter().enumerate() {
         let done = run_steps(&[step], false, i);
-        let seen = with_store(&mut StateFacts::new(), |store| observe(store));
-        // Home is an explicit tombstone, never another Reading record.
-        if done && matches!(step, Home) && !matches!(seen.destination, Load::Loaded(intent) if intent.book == 0) {
-            return clean_failure(scenario, format!("Home left destination {:?}", seen.destination));
+        let (seen, delivered) = with_store(&mut StateFacts::new(), |store| {
+            let seen = observe(store);
+            let delivered = if done { delivered(store, &seen, step) } else { Ok(()) };
+            (seen, delivered)
+        });
+        if let Err(reason) = delivered {
+            return clean_failure(scenario, reason);
         }
         confirmed &= done;
         REFERENCE.with(|reference| reference.borrow_mut().boundaries.push(seen));
@@ -603,8 +618,16 @@ extern "C" fn rs_record(index: u32) -> bool {
         if !fixture {
             return clean_failure(scenario, format!("fixture is not corrupt: {start:?}"));
         }
-        if let Some(totals) = scenario.totals && end.ledger != (StatsLoad::Loaded, totals) {
-            return clean_failure(scenario, format!("ledger ended {:?}, expected totals {totals:?}", end.ledger));
+        if let Some(stats) = &scenario.stats {
+            if end.ledger != (StatsLoad::Loaded, stats.totals) {
+                return clean_failure(scenario, format!("ledger ended {:?}, expected {:?}", end.ledger, stats.totals));
+            }
+            let month = |active: Option<StatsMonth>| active.map_or(MONTH_NONE, |m| m.month);
+            let expected = stats.months.map(|day| day.map_or(MONTH_NONE, |d| stats_clock_for_day(DAY + d, 12).month));
+            if [month(reference.active_month), month(after)] != expected {
+                return clean_failure(scenario, format!("active months {:?} -> {:?}, expected {expected:?}",
+                    reference.active_month, after));
+            }
         }
         // A rollover archives the month it left; a ledger's first month leaves none.
         if let Some(left) = reference.active_month && left.month != MONTH_NONE
@@ -614,6 +637,32 @@ extern "C" fn rs_record(index: u32) -> bool {
         }
         confirmed
     })
+}
+
+/// What a confirmed step must have delivered, beyond matching the clean run.
+fn delivered<B: Backend>(store: &mut B, seen: &Observed, step: Step) -> Result<(), String> {
+    match step {
+        Save(n, reading) => {
+            if !matches!(seen.progress, Load::Loaded(saved) if holds_page(&saved, n)) {
+                return Err(format!("save of page {n} left progress {:?}", seen.progress));
+            }
+            let mut resolved = Progress::default();
+            let found = match seen.destination {
+                Load::Loaded(intent) if intent.book == book() => ExternalProgressStore::new(store, Some(&DIGEST))
+                    .load_checkpoint(&mut resolved, intent.checkpoint),
+                _ => Load::Empty,
+            };
+            if reading && (found != Load::Loaded(()) || !holds_page(&resolved, n)) {
+                return Err(format!("Reading save of page {n} left destination {:?}", seen.destination));
+            }
+        }
+        // Home is an explicit tombstone, never another Reading record.
+        Home if !matches!(seen.destination, Load::Loaded(intent) if intent.book == 0) => {
+            return Err(format!("Home left destination {:?}", seen.destination));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn clean_failure(scenario: &Scenario, reason: String) -> bool {
@@ -646,7 +695,7 @@ extern "C" fn rs_run(index: u32, phase: u32, fresh: bool) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rs_check(index: u32, horizon: &[[u32; 2]; PHASES], last: bool) -> bool {
     let scenario = scenario(index);
-    let files = scenario.totals.is_some().then(state_files);
+    let files = scenario.stats.is_some().then(state_files);
     let verdict = with_store(&mut StateFacts::new(), |store| judge(store, horizon, last, files));
     if let Err(reason) = &verdict {
         eprintln!("FAIL reading-state [{}]: {reason}", scenario.name.to_string_lossy());
