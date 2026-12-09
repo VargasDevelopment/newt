@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Frozen UsbChannel's SDK calls, with no held buffer, task or protocol policy.
+//! Thin SDK Serial/HWCDC boundary for console setup/writes and UsbChannel,
+//! with no held buffer, task or protocol policy.
 
 /// Arduino HWCDC's default TX ring buffer size (HWCDC::begin).
 const HWCDC_TX_RING_BYTES: i32 = 256;
@@ -7,6 +8,8 @@ const HWCDC_TX_RING_BYTES: i32 = 256;
 // SAFETY: matching native leaves use SDK Serial normally. The scoped RX
 // leaves use the C3 HAL under an exclusive receive token; no pointer is retained.
 unsafe extern "C" {
+    fn nsc_begin();
+    fn nsc_set_tx_timeout_ms(ms: u32);
     fn nsc_put_rx_begin() -> u32;
     fn nsc_put_rx_end(previous: u32);
     fn nsc_put_rx_read(out: *mut u8, max_len: usize, queue_empty: *mut u8) -> usize;
@@ -19,6 +22,39 @@ unsafe extern "C" {
     fn nsc_wake_transmitter() -> u8;
     fn nsc_write(data: *const u8, len: usize) -> usize;
     fn nsc_flush();
+}
+
+/// Initialize the SDK Serial port (`Serial.begin(115200)`) and mint its sole
+/// zero-sized receive authority.
+///
+/// # Safety
+/// Call once, from firmware setup, before anything else uses the SDK Serial,
+/// and link `serial_console.cpp` built with the firmware's USB flags.
+pub unsafe fn begin() -> ReceiveOwner {
+    // SAFETY: the caller's one-shot setup contract guarantees exclusive Serial
+    // ownership; nsc_begin returns synchronously and retains no Rust pointer.
+    unsafe {
+        nsc_begin();
+        ReceiveOwner::acquired()
+    }
+}
+
+/// Set the SDK Serial global transmit timeout (`Serial.setTxTimeoutMs`).
+///
+/// # Safety
+/// Call from firmware setup after `begin`, while the setup task owns the SDK
+/// Serial exclusively. The SDK keeps one global value for every Serial user.
+pub unsafe fn set_tx_timeout_ms(ms: u32) {
+    // SAFETY: the caller holds exclusive setup-task ownership of the begun port.
+    unsafe { nsc_set_tx_timeout_ms(ms) }
+}
+
+/// One direct synchronous SDK write (`Serial.write`), without checking
+/// `connected()` or `available_for_write()` or waking the transmitter. Returns
+/// the SDK's accepted count without retrying.
+pub fn write_raw(bytes: &[u8]) -> usize {
+    // SAFETY: `bytes` stays live for this synchronous existing SDK write.
+    unsafe { nsc_write(bytes.as_ptr(), bytes.len()) }
 }
 
 fn wake_transmitter() -> bool {
