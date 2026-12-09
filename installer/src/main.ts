@@ -4,6 +4,7 @@ import { observeCounts } from './counts.ts';
 import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
+import { createNewtOffer, revokeNewtOfferOnPageHide } from './offer.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
 import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
@@ -155,10 +156,15 @@ optOutHref = observeCounts(session);
 session.subscribe((screen) => {
   if (screen.kind === 'done' && screen.restarted && screen.survey.firmware.identity.kind === 'newt') startSetup(installedPort);
 });
-void newt.then((firmware) => {
-  offer = firmware ? { status: 'ready', name: firmware.name } : { status: 'failed' };
-  show();
-});
+void newt
+  .then((firmware) => {
+    offer = createNewtOffer(firmware);
+    show();
+  })
+  .catch(() => {
+    offer = { status: 'failed' };
+    show();
+  });
 // Leaving mid-install would close the port before the new firmware confirms.
 window.addEventListener('beforeunload', (event) => {
   const kind = session.screen.kind;
@@ -167,7 +173,10 @@ window.addEventListener('beforeunload', (event) => {
 });
 show();
 
-window.addEventListener('pagehide', () => stopFeedback(root));
+window.addEventListener('pagehide', (event) => {
+  stopFeedback(root);
+  if (revokeNewtOfferOnPageHide(offer, event.persisted)) offer = { status: 'failed' };
+});
 serial?.addEventListener('disconnect', (event) => {
   if (event.target === installedPort) stopFeedback(root);
 });

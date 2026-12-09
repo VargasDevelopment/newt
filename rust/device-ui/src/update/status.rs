@@ -17,7 +17,7 @@ fn result_text(issue: InstallIssue, other: bool) -> &'static [u8] {
         InstallIssue::Image => "Nothing was changed. The file is not a complete X3 app.",
         InstallIssue::Identity => if other { "Nothing was changed. The file changed after Newt listed it." }
             else { "Nothing was changed. The file is not the version its manifest names." },
-        InstallIssue::Older => "Nothing was changed. Use USB to install an older version.",
+        InstallIssue::Older => "Nothing was changed. Newt's updater does not install older versions.",
         InstallIssue::CheckAgain => "Nothing was changed. Check again for the official release.",
         InstallIssue::Same => "Nothing was changed. This version is already installed.",
         InstallIssue::TargetUnreadable => "Nothing was changed. Newt could not read the other app slot.",
@@ -160,4 +160,16 @@ pub fn render_installing(checking: bool, percent: u8, bar: &SystemBar, frame: Op
         else { write!(Buffer::new(&mut line), "Writing… {}%", percent) };
     c.text(SYSTEM_CONTENT_LEFT, 160, Some(&line), 24, true, SYSTEM_CONTENT_WIDTH, true);
     progress_bar(c, if checking { 0 } else { u32::from(percent) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_issue_does_not_claim_usb_is_required() {
+        let expected = b"Nothing was changed. Newt's updater does not install older versions.";
+        assert_eq!(result_text(InstallIssue::Older, false), expected);
+        assert_eq!(result_text(InstallIssue::Older, true), expected);
+    }
 }

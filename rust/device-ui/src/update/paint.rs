@@ -45,7 +45,7 @@ fn offer_note<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, note: &mut
     if !offer.readable { joined(note, &[b"Its manifest is not a Newt update file."]); return; }
     let newer = order(view, offer);
     joined(note, &[b"Build ", &offer.manifest.build, b". This X3 has ", view.running.to_bytes(), b".",
-        if newer < 0 && newt_core::update_manifest::semver2_is_nightly(Some(view.running)) { b" Turn Test builds Off, then Check again." } else if newer < 0 { b" Use USB to install an older version." } else if newer == 0 { b" It is installed." } else { b"" }]);
+        if newer < 0 && newt_core::update_manifest::semver2_is_nightly(Some(view.running)) { b" Turn Test builds Off, then Check again." } else if newer < 0 { b" Newt's updater does not install older versions." } else if newer == 0 { b" It is installed." } else { b"" }]);
 }
 pub(super) fn list_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     let offer = focused_offer(view);
@@ -185,6 +185,13 @@ pub(super) fn confirm_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButton
     let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
     SystemButtons::back_confirm(b"Back", Some(if returning { b"Return" } else { b"Install" }))
 }
+#[inline]
+fn confirm_return_note(name: FirmwareName, out: &mut [u8; 160]) {
+    // Unnamed firmware (such as the X3's own) has no card picker; readnewt.com/install covers card and USB.
+    joined(out, &[b"Newt stays installed. The X3 then restarts into the new firmware. ",
+        if name == FirmwareName::Unknown { b"To return to Newt, visit readnewt.com/install." }
+        else { b"To come back to Newt, install newt.bin from that firmware or a computer." }]);
+}
 fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
     let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
     let mut page = SystemPage::new(frame, bar, confirm_buttons(view), Some(b"Update"));
@@ -219,9 +226,7 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
         SlotImage::Invalid => joined(&mut text, &[b"It replaces the damaged spare firmware on this X3."]),
     }
     paragraph(&text, 21);
-    // An unnamed firmware (such as the X3's own) may not install from the card.
-    joined(&mut text, &[b"Newt stays installed. The X3 then restarts into the new firmware. To come back to Newt, install ",
-        if offer.name == FirmwareName::Unknown { b"it from a computer." } else { b"newt.bin from that firmware or a computer." }]);
+    confirm_return_note(offer.name, &mut text);
     paragraph(&text, 21);
 }
 pub fn update_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
@@ -284,12 +289,33 @@ mod tests {
         for (running, suffix) in [
             (c"0.5.1-dev.2611251500", b" Turn Test builds Off, then Check again.".as_slice()),
             (c"0.5.1-dev.20261125.1", b" Turn Test builds Off, then Check again.".as_slice()),
-            (c"0.5.1", b" Use USB to install an older version.".as_slice()),
+            (c"0.5.1", b" Newt's updater does not install older versions.".as_slice()),
         ] {
             let view = UpdateView::new(running, Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
             let mut note = [0; 160];
             offer_note(&view, &offer, &mut note);
             assert!(cstr(&note).ends_with(suffix), "running={running:?}");
         }
+    }
+
+    #[test]
+    fn confirm_return_note_fits_buffer_and_avoids_computer_only_claim_for_unknown() {
+        let mut text = [0; 160];
+        confirm_return_note(FirmwareName::Unknown, &mut text);
+        let unknown = cstr(&text);
+        assert_eq!(
+            unknown,
+            b"Newt stays installed. The X3 then restarts into the new firmware. To return to Newt, visit readnewt.com/install."
+        );
+        assert!(unknown.len() < text.len());
+        assert!(paragraph_rows(Some(unknown), 21, SYSTEM_CONTENT_WIDTH) <= 4);
+
+        confirm_return_note(FirmwareName::CrossPoint, &mut text);
+        let known = cstr(&text);
+        assert_eq!(
+            known,
+            b"Newt stays installed. The X3 then restarts into the new firmware. To come back to Newt, install newt.bin from that firmware or a computer."
+        );
+        assert!(known.len() < text.len());
     }
 }
