@@ -46,6 +46,11 @@ CONTROLS = (
      "!self.put(io, copy_offset(index, target), &record)\n            || io.call(|n| n.sync(fd)).is_err()",
      "!self.put(io, copy_offset(index, target), &record)",
      "turn", "lost"),
+    # Syncs but acknowledges past a failed one: only the sync-failure drops see it.
+    ("sync_error_ignored", "native-storage/src/reading_state.rs",
+     "!self.put(io, copy_offset(index, target), &record)\n            || io.call(|n| n.sync(fd)).is_err()",
+     "!self.put(io, copy_offset(index, target), &record)\n            || { let _ = io.call(|n| n.sync(fd)); false }",
+     "turn", "sync failure="),
     ("destination_before_progress", "firmware/reader_checkpoint.rs",
      "        let mut proposed = candidate;\n        let mut progress_store",
      "        if commit_reading {\n"

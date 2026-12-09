@@ -74,32 +74,45 @@ struct Scenario {
     operation: &'static [Step],
     /// Statistics work must leave every State file byte-identical.
     stats: bool,
+    /// The baseline's corrupt destination peer must read Corrupt, so no
+    /// image may resume the older Reading record behind it.
+    corrupt_peer: bool,
 }
 
 const READING: &[Step] = &[Select, Save(1, true), Save(2, true)];
 const SEEDED: &[Step] = &[Select, Save(1, true), Seed, Save(2, true)];
+const fn reading_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step]) -> Scenario {
+    Scenario { name, baseline, operation, stats: false, corrupt_peer: false }
+}
+const fn stats_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step]) -> Scenario {
+    Scenario { name, baseline, operation, stats: true, corrupt_peer: false }
+}
 const SCENARIOS: &[Scenario] = &[
-    Scenario { name: c"first_open", baseline: &[], operation: &[Select, Save(1, true)], stats: false },
-    Scenario { name: c"turn", baseline: &[Select, Save(1, true)], operation: &[Save(2, true)], stats: false },
+    reading_case(c"first_open", &[], &[Select, Save(1, true)]),
+    reading_case(c"turn", &[Select, Save(1, true)], &[Save(2, true)]),
     // The destination still names page 1 while page 3 replaces page 2:
     // only the protected checkpoint slot keeps page 1 loadable.
-    Scenario { name: c"lagging_destination", baseline: &[Select, Save(1, true), Save(2, false)],
-        operation: &[Save(3, true)], stats: false },
-    Scenario { name: c"home_tombstone", baseline: READING, operation: &[Home], stats: false },
-    Scenario { name: c"home_over_corrupt_older", baseline: &[Select, Save(1, true), Save(2, true),
-        CorruptDestination(0)], operation: &[Home], stats: false },
+    reading_case(c"lagging_destination", &[Select, Save(1, true), Save(2, false)], &[Save(3, true)]),
+    reading_case(c"home_tombstone", READING, &[Home]),
+    Scenario { corrupt_peer: true, ..reading_case(c"home_over_corrupt_older",
+        &[Select, Save(1, true), Save(2, true), CorruptDestination(0)], &[Home]) },
     // The corrupt newer record might have been Home: page 1 must not return.
-    Scenario { name: c"home_over_corrupt_newer", baseline: &[Select, Save(1, true), Save(2, true),
-        CorruptDestination(1)], operation: &[Home], stats: false },
-    Scenario { name: c"stats_fold", baseline: SEEDED, operation: &[Fold(0)], stats: true },
-    Scenario { name: c"stats_month_archive", baseline: &[Select, Save(1, true), Seed, Save(2, true),
-        Fold(0), Save(3, true)], operation: &[Fold(40)], stats: true },
-    Scenario { name: c"stats_corrupt_ledger", baseline: &[Select, Save(1, true), Seed, Save(2, true),
-        Fold(0), CorruptLedger], operation: &[Fold(0), Seed], stats: true },
+    Scenario { corrupt_peer: true, ..reading_case(c"home_over_corrupt_newer",
+        &[Select, Save(1, true), Save(2, true), CorruptDestination(1)], &[Home]) },
+    stats_case(c"stats_fold", SEEDED, &[Fold(0)]),
+    stats_case(c"stats_month_archive", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), Save(3, true)],
+        &[Fold(40)]),
+    stats_case(c"stats_corrupt_ledger", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), CorruptLedger],
+        &[Fold(0), Seed]),
 ];
 
 fn book() -> u64 {
     u64::from_le_bytes(DIGEST[..8].try_into().expect("digest prefix"))
+}
+
+/// The one selected book every scenario opens.
+fn book_record() -> SdResumeRecord {
+    SdResumeRecord::new(c"Book A.epub", DIGEST).expect("valid selection")
 }
 
 fn page(n: u32) -> Progress {
@@ -159,18 +172,21 @@ struct Session {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Observed {
-    selection: Load<[u8; 32]>,
+    selection: Load<SdResumeRecord>,
     progress: Load<Progress>,
     destination: Load<SleepResumeIntent>,
     ledger: (StatsLoad, [u32; 3]),
-    month: StatsLoad,
+    /// DAY's month archive, decoded when loaded.
+    month: (StatsLoad, StatsMonth),
 }
 
-/// The clean run's values at each step boundary, and the State files before it.
+/// The clean run's values at each step boundary, the State files before it,
+/// and the ledger's active month before it (what a rollover must archive).
 #[derive(Default)]
 struct Reference {
     boundaries: Vec<Observed>,
     state_files: Vec<Vec<u8>>,
+    active_month: Option<StatsMonth>,
 }
 
 thread_local! {
@@ -306,10 +322,9 @@ fn corrupt_ledger() -> bool {
 
 /// Runs one step as the firmware does; true when the owner confirmed it.
 fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoint, step: Step) -> bool {
-    let record = SdResumeRecord::new(c"Book A.epub", DIGEST).expect("valid selection");
     match step {
         Select => {
-            let saved = SelectedBookStore::new(store).save(record) == Commit::Saved;
+            let saved = SelectedBookStore::new(store).save(book_record()) == Commit::Saved;
             checkpoint.selection_committed(store, &DIGEST, false, false);
             saved
         }
@@ -354,13 +369,7 @@ fn run_steps(steps: &[Step], fresh: bool) -> bool {
 
 /// A cold boot's view of every owner, read with fresh boot state.
 fn observe<B: StatsBackend>(store: &mut B) -> Observed {
-    let selection = match SelectedBookStore::new(store).load() {
-        Load::Loaded(record) => Load::Loaded(record.digest),
-        Load::Empty => Load::Empty,
-        Load::Corrupt => Load::Corrupt,
-        Load::Ambiguous => Load::Ambiguous,
-        Load::Failed => Load::Failed,
-    };
+    let selection = SelectedBookStore::new(store).load();
     let mut saved = Progress::default();
     let progress = match ExternalProgressStore::new(store, Some(&DIGEST)).load(&mut saved) {
         Load::Loaded(()) => Load::Loaded(saved),
@@ -375,15 +384,16 @@ fn observe<B: StatsBackend>(store: &mut B) -> Observed {
     let loaded = stats.load_ledger(&mut state);
     let totals = state.seeded().map_or([0; 3], |ledger|
         [ledger.total_seconds(), ledger.total_pages(), ledger.total_sessions()]);
-    let month = stats.load_month(stats_clock_for_day(DAY, 12).month, &mut StatsMonth::default());
+    let mut archive = StatsMonth::default();
+    let month = (stats.load_month(stats_clock_for_day(DAY, 12).month, &mut archive), archive);
     Observed { selection, progress, destination, ledger: (loaded, totals), month }
 }
 
 /// Durable cross-owner invariants of one cold image.
 fn consistent<B: StatsBackend>(store: &mut B, seen: &Observed) -> Result<(), String> {
-    let selected = seen.selection == Load::Loaded(DIGEST);
+    let selected = seen.selection == Load::Loaded(book_record());
+    let mut acknowledged = page(0);
     if let Load::Loaded(intent) = seen.destination && intent.book != 0 {
-        let mut acknowledged = page(0);
         let found = ExternalProgressStore::new(store, Some(&DIGEST)).load_checkpoint(&mut acknowledged, intent.checkpoint);
         if intent.book != book() || found != Load::Loaded(()) || !selected {
             return Err(format!("Reading destination {intent:?} does not resolve: checkpoint {found:?}, selected {selected}"));
@@ -402,8 +412,13 @@ fn consistent<B: StatsBackend>(store: &mut B, seen: &Observed) -> Result<(), Str
         .is_some();
     match seen.destination {
         Load::Loaded(intent) if intent.book != 0 => {
-            if !resumed || saved.locator.character == 0 {
-                return Err(format!("boot did not resume the Reading destination {intent:?}"));
+            if !resumed || saved != acknowledged {
+                return Err(format!("boot did not reopen the Reading destination {intent:?}: {saved:?}"));
+            }
+            // Boot opens the file its peer names, not just the digest.
+            let peer = SelectedBookStore::new(store).load_book(target.committed_book());
+            if peer != Load::Loaded(book_record()) {
+                return Err(format!("boot resolved the destination's book to {peer:?}"));
             }
         }
         _ if resumed || target.committed_book() != 0 => {
@@ -461,6 +476,11 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
             )*};
         }
         allowed!(selection, progress, destination);
+        // A rollover archives exactly the month the ledger held before it.
+        if let (StatsLoad::Loaded, Some(active)) = (seen.month.0, reference.active_month)
+            && active.month == seen.month.1.month && active != seen.month.1 {
+            return Err(format!("month archive {:?} is not the rolled-over month {active:?}", seen.month.1));
+        }
         // A new stats file is renamed into place before its first record
         // commits; a cut between leaves it recordless, which load() reports
         // as Corrupt until the next fold sets it aside. Acknowledged records
@@ -470,7 +490,7 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
         if !unborn(seen.ledger.0, |b| b.ledger.0) {
             allowed!(ledger);
         }
-        if !unborn(seen.month, |b| b.month) {
+        if !unborn(seen.month.0, |b| b.month.0) {
             allowed!(month);
         }
         if last && Some(&seen) != boundaries.last() {
@@ -510,8 +530,17 @@ extern "C" fn rs_baseline(index: u32) -> bool {
 extern "C" fn rs_record(index: u32) -> bool {
     let scenario = scenario(index);
     TRACE.with(|trace| *trace.borrow_mut() = Trace::default());
-    let start = with_store(&mut StateFacts::new(), |store| observe(store));
-    let start = Reference { boundaries: vec![start], state_files: state_files() };
+    let (start, active_month) = with_store(&mut StateFacts::new(), |store| {
+        let mut state = StatsState::default();
+        let _ = StatsStore::new(store).load_ledger(&mut state);
+        (observe(store), state.seeded().map(|ledger| *ledger.month()))
+    });
+    if scenario.corrupt_peer && start.destination != Load::Corrupt {
+        eprintln!("FAIL reading-state [{}]: corrupt peer reads {:?}", scenario.name.to_string_lossy(),
+            start.destination);
+        return false;
+    }
+    let start = Reference { boundaries: vec![start], state_files: state_files(), active_month };
     REFERENCE.with(|reference| *reference.borrow_mut() = start);
     let mut confirmed = true;
     with_session(true, |_| {}); // the operation starts a fresh boot

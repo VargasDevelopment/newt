@@ -50,7 +50,8 @@ uint32_t rs_window(void) {
     return disk ? disk->current_sync_window : 0u;
 }
 
-typedef enum { FAULT_CUT, FAULT_TEAR, FAULT_DROP, FAULT_REORDER } FaultKind;
+/* FAULT_LIVE_DROP is FAULT_DROP over the live run of sync failure `c`. */
+typedef enum { FAULT_CUT, FAULT_TEAR, FAULT_DROP, FAULT_REORDER, FAULT_LIVE_DROP } FaultKind;
 
 typedef struct {
     FaultKind kind;
@@ -63,6 +64,7 @@ typedef struct {
     uint32_t scenario;
     SectorDisk disk;
     WriteLog operation;
+    WriteLog live; /* the operation's writes in the latest sync-failure run */
     WriteLog recovery;
     MetaClassifierCtx classes;
     uint32_t judged;
@@ -190,6 +192,7 @@ static bool apply(Run *run, const Fault *fault) {
         case FAULT_CUT: return sector_disk_apply_cut(disk, log, fault->a);
         case FAULT_TEAR: return sector_disk_apply_tear(disk, log, fault->a, fault->b);
         case FAULT_DROP: return sector_disk_apply_cross_window_drop(disk, log, fault->a, fault->b);
+        case FAULT_LIVE_DROP: return sector_disk_apply_cross_window_drop(disk, &run->live, fault->a, fault->b);
         case FAULT_REORDER:
             return sector_disk_apply_reorder_range(disk, log, fault->a, fault->a + fault->b,
                                                    (ReorderMode)fault->c, cold_classify_sector, &run->classes);
@@ -202,6 +205,9 @@ static void describe(const Fault *fault, char *out, size_t size) {
         case FAULT_CUT: snprintf(out, size, "cut=%" PRIu32, fault->a); break;
         case FAULT_TEAR: snprintf(out, size, "tear=%" PRIu32 "/%" PRIu32, fault->a, fault->b); break;
         case FAULT_DROP: snprintf(out, size, "drop=%" PRIu32 "/through=%" PRIu32, fault->a, fault->b); break;
+        case FAULT_LIVE_DROP:
+            snprintf(out, size, "sync failure=%" PRIu32 " drop=%" PRIu32 "/through=%" PRIu32, fault->c, fault->a, fault->b);
+            break;
         case FAULT_REORDER:
             snprintf(out, size, "reorder=[%" PRIu32 "..%" PRIu32 "]/%s", fault->a, fault->a + fault->b,
                      reorder_mode_name((ReorderMode)fault->c));
@@ -252,19 +258,22 @@ static bool fault_case(Run *run, const Fault *fault) {
 /* A failed CTRL_SYNC inside the operation (one-shot, as the firmware's diskio
  * retry would see a persistent one): the owner may retry past it or fail; the
  * same boot then continues through the settle path, and a later boot finishes
- * whatever that continuation could not. */
+ * whatever that continuation could not. The operation's own writes land in
+ * `run->live` for the unsynced drops judged after this case. */
 static bool sync_failure_case(Run *run, uint32_t sync) {
     char label[160], step[200];
     snprintf(label, sizeof label, "sync failure=%" PRIu32, sync);
     SectorDisk *disk = &run->disk;
     sector_disk_reset_overlay(disk);
+    write_log_reset(&run->live);
     write_log_reset(&run->recovery);
-    disk->log = &run->recovery;
+    disk->log = &run->live;
     disk->fail_sync_at = sync;
     bool mounted = mount(disk);
     if (mounted) (void)rs_run(run->scenario, 0, true);
     disk->fail_sync_at = -1;
     sector_disk_clear_sticky_error(disk);
+    disk->log = &run->recovery;
     bool continued = mounted && rs_run(run->scenario, 1, false);
     bool closed = unmount();
     disk->log = NULL;
@@ -289,6 +298,24 @@ typedef struct {
     uint32_t cuts, tears, drops, reorders, syncs;
 } Counts;
 
+/* Power lost before the window of write `through` was synced: one file data
+ * write of that window is missing while the rest landed. FatFs's own metadata
+ * order inside a window is covered by the class reorders. */
+static bool drop_cases(Run *run, const WriteLog *log, FaultKind kind, uint32_t sync, uint32_t *drops) {
+    for (uint32_t through = 0; through < log->count; ++through) {
+        uint32_t window = log->entries[through].sync_window;
+        /* Only the failed sync's window holds anything other drops miss. */
+        if (kind == FAULT_LIVE_DROP && window != sync) continue;
+        for (uint32_t i = through; i-- > 0 && log->entries[i].sync_window == window;) {
+            if (cold_classify_sector(log->entries[i].lba, &run->classes) != SEC_CLASS_DATA) continue;
+            Fault fault = {kind, i, through, sync, through + 1u, window};
+            if (!fault_case(run, &fault)) return false;
+            (*drops)++;
+        }
+    }
+    return true;
+}
+
 static bool run_faults(Run *run, Counts *counts) {
     const WriteLog *log = &run->operation;
     Fault fault;
@@ -305,18 +332,7 @@ static bool run_faults(Run *run, Counts *counts) {
             counts->tears++;
         }
     }
-    /* Power lost before the window of write `through` was synced: one file
-     * data write of that window is missing while the rest landed. FatFs's own
-     * metadata order inside a window is covered by the class reorders. */
-    for (uint32_t through = 0; through < log->count; ++through) {
-        uint32_t window = log->entries[through].sync_window;
-        for (uint32_t i = through; i-- > 0 && log->entries[i].sync_window == window;) {
-            if (cold_classify_sector(log->entries[i].lba, &run->classes) != SEC_CLASS_DATA) continue;
-            fault = (Fault){FAULT_DROP, i, through, 0, through + 1u, window};
-            if (!fault_case(run, &fault)) return false;
-            counts->drops++;
-        }
-    }
+    if (!drop_cases(run, log, FAULT_DROP, 0, &counts->drops)) return false;
     for (uint32_t span = 0; span <= 1; ++span) {
         for (uint32_t w = 0; w + span <= log->sync_windows; ++w) {
             for (uint32_t mode = 0; mode < 4; ++mode) {
@@ -326,8 +342,11 @@ static bool run_faults(Run *run, Counts *counts) {
             }
         }
     }
+    /* A failed sync leaves the window open, so an owner that acknowledges
+     * past it is caught by dropping that window's unsynced data. */
     for (uint32_t sync = 0; sync < log->sync_windows; ++sync) {
         if (!sync_failure_case(run, sync)) return false;
+        if (!drop_cases(run, &run->live, FAULT_LIVE_DROP, sync, &counts->drops)) return false;
         counts->syncs++;
     }
     return true;
@@ -351,6 +370,7 @@ static bool run_scenario(const SeedBundle *seed, uint32_t scenario, Counts *coun
 
     ColdSnapshot before = {0}, after = {0};
     write_log_init(&run.operation);
+    write_log_init(&run.live);
     write_log_init(&run.recovery);
     ok = sector_disk_init(&run.disk, &base) && cold_snapshot_capture(&run.disk, &before);
     if (ok) {
@@ -376,6 +396,7 @@ static bool run_scenario(const SeedBundle *seed, uint32_t scenario, Counts *coun
     cold_snapshot_free(&before);
     cold_snapshot_free(&after);
     write_log_free(&run.operation);
+    write_log_free(&run.live);
     write_log_free(&run.recovery);
     sector_disk_free(&run.disk);
     sector_image_free(&base);
