@@ -8,6 +8,7 @@ pub(crate) struct ExitMetadata {
     pub(crate) digest: [u8; 32],
     pub(crate) locator: Locator,
     pub(crate) peers: PeerLocators,
+    pub(crate) sequence: u32,
     pub(crate) estimate: Estimate,
     pub(crate) identified: bool,
     pub(crate) estimated: bool,
@@ -23,18 +24,21 @@ impl ExitMetadata {
     /// just before capture.
     pub(crate) fn new() -> Self {
         Self { digest: [0; 32], locator: Locator::default(), peers: PeerLocators::default(),
-            estimate: Estimate::default(), identified: false, estimated: false,
+            sequence: 0, estimate: Estimate::default(), identified: false, estimated: false,
             labels: [[0; TITLE_BYTES + 1]; 3] }
     }
 
     #[inline(never)]
     pub(crate) fn keep_identity<'label>(
-        &mut self, digest: &[u8; 32], locator: Locator, label: Option<&[u8]>,
+        &mut self, digest: &[u8; 32], locator: Locator, sequence: u32, label: Option<&[u8]>,
         peers: &PeerLocators, mut section_at: impl FnMut(Locator) -> Section<'label>,
     ) {
         self.digest = *digest;
         self.locator = locator;
         self.peers = *peers;
+        self.sequence = sequence;
+        self.estimate = Estimate::default();
+        self.estimated = false;
         copy(&mut self.labels[0], label);
         for slot in 0..self.peers.slots.len() {
             if self.peers.present & (1 << slot) != 0 {
@@ -49,6 +53,40 @@ impl ExitMetadata {
     pub(crate) fn keep_estimate(&mut self, estimate: Estimate) {
         self.estimate = estimate;
         self.estimated = true;
+    }
+
+    pub(crate) fn matches_saved(&self, active: bool, digest: &[u8; 32], locator: Locator, sequence: u32) -> bool {
+        (self.identified || self.estimated)
+            && active
+            && self.digest == *digest
+            && self.locator == locator
+            && self.sequence == sequence
+    }
+
+    /// Run remaining optional exit metadata writes (progress estimate first,
+    /// then chapter identity). Retires each flag on success or non-cancelled
+    /// refusal so storage errors do not spin; returns true iff unwritten work
+    /// remains due to cancellation.
+    pub(crate) fn publish_steps<C>(
+        &mut self,
+        ctx: &mut C,
+        stop: &dyn Fn() -> bool,
+        mut save_estimate: impl FnMut(&mut C, &[u8; 32], Estimate, &dyn Fn() -> bool) -> bool,
+        mut save_identity: impl FnMut(&mut C, &Self, &dyn Fn() -> bool) -> bool,
+    ) -> bool {
+        if self.estimated && !stop() {
+            let saved = save_estimate(ctx, &self.digest, self.estimate, stop);
+            if saved || !stop() {
+                self.estimated = false;
+            }
+        }
+        if self.identified && !stop() {
+            let saved = save_identity(ctx, self, stop);
+            if saved || !stop() {
+                self.identified = false;
+            }
+        }
+        self.estimated || self.identified
     }
 
     /// Only the captured locator/peers can answer; all other labels are misses.

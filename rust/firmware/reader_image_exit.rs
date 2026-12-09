@@ -16,7 +16,7 @@ pub(super) struct ExitBudget {
     limit: u32,
 }
 impl ExitBudget {
-    fn new(retry: bool) -> Self {
+    pub(super) fn new(retry: bool) -> Self {
         Self { started: millis(), limit: if retry { 5_000 } else { newt_input_policy::OPEN_BUDGET_MS } }
     }
     fn refusal(&self) -> reader_book::ExitRefusal {
@@ -58,6 +58,7 @@ impl Runtime {
         events: &mut crate::app_image::Events<'_, '_>, now: u32,
     ) -> bool {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
+        let had_progress = self.has_progress();
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
         let budget = ExitBudget::new(false);
@@ -76,9 +77,10 @@ impl Runtime {
                 self.publish_exit_metadata(home, &budget);
             }
         }
-        // Drop what sleep did not write. If the wake pin cannot arm, reading
-        // resumes, and its next save or exit captures the place again.
-        self.exit_metadata = None;
+        // Drop what reading sleep did not write. If the wake pin cannot arm,
+        // reading resumes, and its next save or exit captures the place again.
+        // Home sleep leaves a pending Back capture for prepare_sleep to flush.
+        if had_progress { self.clear_exit_metadata(); }
         self.publish_notice_image(ui);
         before != (ui.info.storage(), ui.info.page_save_unconfirmed())
     }
@@ -99,7 +101,7 @@ impl Runtime {
         let Self { memory, exit_metadata, .. } = self;
         if let Some(memory) = memory.external_mut() {
             memory.lend(|memory| reader_book::metadata::capture_exit(exit_metadata,
-                &memory.runtime.reader, &digest, saved.locator, peers));
+                &memory.runtime.reader, &digest, saved.locator, saved.sequence, peers));
         }
     }
 
@@ -137,6 +139,7 @@ impl Runtime {
         use reader_book::ExitRefusal;
         let cancel = &ExitBudget::new(retry);
         let keep = if self.selection.active() { keep } else { Keep::Nothing };
+        if matches!(keep, Keep::Capture) { self.exit_metadata_idle_timeouts = 0; }
         self.selection.retire_checkpoint_metadata();
         self.checkpoint.begin_operation();
         #[cfg(feature = "embedded-sample")]

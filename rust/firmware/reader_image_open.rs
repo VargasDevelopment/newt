@@ -302,7 +302,10 @@ impl Runtime {
                     return true;
                 }
                 #[cfg(feature = "embedded-sample")]
-                return self.open_sample_image(home, ui, logical, events, session_checkpoint);
+                {
+                    self.clear_exit_metadata();
+                    return self.open_sample_image(home, ui, logical, events, session_checkpoint);
+                }
                 #[cfg(not(feature = "embedded-sample"))]
                 {
                     // Explicit bench cut: no ROM sample or sample backing.
@@ -395,7 +398,14 @@ impl Runtime {
         // The source is prepared first. Reader backing is admitted here, not
         // at boot, and every explicit open can retry a previous allocation failure.
         self.memory = ReaderBacking::Closed;
-        let admitted = self.admit_image_memory(home, ui);
+        let admitted = match self.admit_image_memory(home, ui) {
+            Ok(()) => Ok(()),
+            Err(_) if self.exit_metadata.is_some() => {
+                self.clear_exit_metadata();
+                self.admit_image_memory(home, ui)
+            }
+            Err(attempt) => Err(attempt),
+        };
         self.restore_failure = newt_reader_ui::RestoreFailure::Unavailable;
         if let Err(attempt) = admitted {
             self.fail_open(BookFailure::Open(Status::OutOfMemory));
@@ -415,6 +425,7 @@ impl Runtime {
         };
         match result {
             Ok(exit) => {
+                self.clear_exit_metadata();
                 self.restore_failure = newt_reader_ui::RestoreFailure::None;
                 self.observe_operation(&exit);
                 self.saves.set_reader(newt_core::save_notice::ReaderIssue::None);

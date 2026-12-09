@@ -5,6 +5,7 @@ pub use newt_native_storage::{Directory, Error, Kind, Native, Open, Result, Stat
 #[path = "../../firmware/board_clock.rs"] pub mod board_clock;
 #[path = "../../firmware/nvs/nvs.rs"] pub mod nvs;
 #[path = "../../firmware/home_startup.rs"] pub mod home_startup;
+#[path = "../../firmware/reader_exit_metadata.rs"] pub mod reader_exit_metadata;
 #[path = "../../firmware/stats_clock.rs"] pub mod stats_clock;
 #[path = "../sd_reading_state/model.rs"] pub mod model;
 #[path = "../quick_start_ports/transport.rs"] pub mod transport;
@@ -256,6 +257,94 @@ fn orientation_upgrade_and_fresh_device(tokens: &mut [u8; 2]) {
         }
     }
 }
+fn exit_metadata_guard_and_steps() {
+    use core::cell::Cell;
+    use newt_core::progress_store::PeerLocators;
+    use newt_reader_navigation::{Estimate, Section};
+    use reader_exit_metadata::ExitMetadata;
+
+    let digest_a = [0x42; 32];
+    let digest_b = [0x99; 32];
+    let at = Locator { spine: 1, character: 120 };
+    let est = Estimate { before: 1000, current: 500, total: 2000, spine: 1, chapter_chars: 500 };
+
+    // 1. Stale selection / locator / sequence guard and slot reuse clearing stale estimate.
+    let mut capture = ExitMetadata::new();
+    capture.keep_identity(&digest_a, at, 7, Some(b"Chapter 2"), &PeerLocators::default(), |_| Section::default());
+    capture.keep_estimate(est);
+    assert!(capture.matches_saved(true, &digest_a, at, 7));
+    assert!(!capture.matches_saved(false, &digest_a, at, 7),
+        "stale exit_metadata must be discarded when selection is inactive");
+    assert!(!capture.matches_saved(true, &digest_b, at, 7),
+        "stale exit_metadata must be discarded when selection changes");
+    assert!(!capture.matches_saved(true, &digest_a, Locator { spine: 2, character: 0 }, 7),
+        "stale exit_metadata must be discarded when saved place changes");
+    assert!(!capture.matches_saved(true, &digest_a, Locator { spine: 1, character: 121 }, 7),
+        "stale exit_metadata must be discarded when saved place changes");
+    assert!(!capture.matches_saved(true, &digest_a, at, 8),
+        "stale exit_metadata must be discarded when saved sequence changes at same locator");
+
+    // Reusing the same ExitMetadata allocation clears any prior estimate.
+    capture.keep_identity(&digest_a, Locator { spine: 2, character: 0 }, 8, Some(b"Chapter 3"),
+        &PeerLocators::default(), |_| Section::default());
+    assert!(!capture.estimated, "keep_identity must clear stale estimate when reusing slot");
+
+    // 2. publish_steps writes estimate first, retains unwritten work on cancel, and completes on retry.
+    capture.keep_identity(&digest_a, at, 7, Some(b"Chapter 2"), &PeerLocators::default(), |_| Section::default());
+    capture.keep_estimate(est);
+    let stopped = Cell::new(false);
+    let mut order = Vec::new();
+    let keep = capture.publish_steps(
+        &mut order,
+        &|| stopped.get(),
+        |order, digest, estimate, _| {
+            assert_eq!(digest, &digest_a);
+            assert_eq!(estimate, est);
+            order.push("estimate");
+            stopped.set(true);
+            true
+        },
+        |order, _, _| { order.push("identity"); true },
+    );
+    assert_eq!(order, ["estimate"], "estimate must publish before identity");
+    assert!(keep && !capture.estimated && capture.identified,
+        "cancelled identity after estimate must stay pending for retry");
+    stopped.set(false);
+    let keep = capture.publish_steps(
+        &mut order,
+        &|| stopped.get(),
+        |order, _, _, _| { order.push("estimate"); true },
+        |order, c, _| {
+            assert_eq!(c.section_at(at).label, b"Chapter 2");
+            order.push("identity");
+            true
+        },
+    );
+    assert_eq!(order, ["estimate", "identity"]);
+    assert!(!keep && !capture.estimated && !capture.identified);
+
+    // 3. Cancellation during estimate retains estimate; non-cancelled SD refusal drops it (no spin).
+    capture.keep_identity(&digest_a, at, 7, Some(b"Chapter 2"), &PeerLocators::default(), |_| Section::default());
+    capture.keep_estimate(est);
+    let stopped = Cell::new(false);
+    let keep = capture.publish_steps(
+        &mut (),
+        &|| stopped.get(),
+        |_, _, _, _| { stopped.set(true); false },
+        |_, _, _| panic!("identity must not run once cancelled"),
+    );
+    assert!(keep && capture.estimated && capture.identified,
+        "cancelled estimate must stay pending for retry");
+
+    let keep = capture.publish_steps(
+        &mut (),
+        &|| false,
+        |_, _, _, _| false,
+        |_, _, _| false,
+    );
+    assert!(!keep && !capture.estimated && !capture.identified,
+        "non-cancelled storage refusal must not spin");
+}
 fn main() {
     let tokens = &mut [0; 2];
     // Each fallback must differ from defaults, or a lost record would pass:
@@ -267,4 +356,5 @@ fn main() {
     durable_choice(tokens, small, counterclockwise, 3, "text size");
     resume_target(tokens);
     orientation_upgrade_and_fresh_device(tokens);
+    exit_metadata_guard_and_steps();
 }

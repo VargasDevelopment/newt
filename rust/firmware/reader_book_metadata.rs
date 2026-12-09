@@ -71,11 +71,16 @@ pub(crate) enum ExitCapture<'a> {
 /// heap is taken only after the place and destination are saved, so on a
 /// tight heap it cannot cost either.
 pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, reader: &dyn MetadataReader,
-    digest: &Digest, saved: Locator, peers: &PeerLocators,
+    digest: &Digest, saved: Locator, sequence: u32, peers: &PeerLocators,
 ) {
     if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
     let Some(capture) = slot.as_deref_mut() else { return; };
-    capture.keep_identity(digest, saved, Some(reader.section_at(saved).label), peers,
+    capture.keep_identity(digest, saved, sequence, Some(reader.section_at(saved).label), peers,
         |at| reader.section_at(at));
-    if reader.overall_estimated() { capture.keep_estimate(reader.progress_estimate()); }
+    if reader.overall_estimated() {
+        let estimate = reader.progress_estimate();
+        if estimate.spine == saved.spine && saved.character <= estimate.chapter_chars {
+            capture.keep_estimate(estimate);
+        }
+    }
 }

@@ -207,8 +207,16 @@ void preview_save_retained(void) {
     fclose(file);
 }
 
+size_t nsc_write(const uint8_t *data, size_t length);
 void nb_wait_power_release(void) {}
-uint32_t nb_arm_power_wake(void) { return 1; }
+uint32_t nb_arm_power_wake(void) {
+    if (preview_conf_is("sleep.refuse_wake", "1")) {
+        static const uint8_t line[] = "Preview wake arm: refused\n";
+        nsc_write(line, sizeof(line) - 1);
+        return 0;
+    }
+    return 1;
+}
 void nb_power_down_rails(void) {}
 /* Battery sleep is a power-off on the X3; the driver's "wake" is the next boot. */
 int32_t nb_try_sleep(void) { preview_finish(0, "sleep"); return 0; }

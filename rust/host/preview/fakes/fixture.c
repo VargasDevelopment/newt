@@ -83,7 +83,9 @@ int preview_store_fault_at(const char *what, size_t step) {
         refused_once = 1;
         return 1;
     }
+    long drop_press = preview_conf_long("store.drop.press", -1);
     if ((!dropped_once || !preview_conf_long("store.drop.once", 0))
+        && (drop_press < 0 || (long)step == drop_press)
         && fault_matches(what, preview_conf("store.drop"))) {
         dropped_once = 1;
         return 2;

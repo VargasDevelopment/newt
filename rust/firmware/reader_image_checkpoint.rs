@@ -2,7 +2,7 @@
 //! Frozen exit, SleepSession preparation and deferred Home record publication.
 use super::*;
 use core::fmt::Write;
-use crate::{app_image::{Application, Home},
+use crate::{app_image::{Application, Home}, home_startup::CardPort,
     reader_book::checkpoint::{CheckpointResult, Outcome},
     reader_pages::ReaderPages, reader_restore_policy::pending_recovery,
     retained_runtime::record::{self, Recovery, SleepRecord, Status}};
@@ -120,6 +120,11 @@ impl Runtime {
             let _ = writeln!(home.bus.log, "Newt reader close error: {:?}", error);
             crate::app_power::stop();
         }
+        if !book_open && self.exit_metadata.is_some() {
+            let budget = super::exit::ExitBudget::new(false);
+            self.publish_exit_metadata(home, &budget);
+            self.clear_exit_metadata();
+        }
         if !book_open {
             self.save_home_cache(home);
         }
@@ -162,34 +167,89 @@ impl Runtime {
             && !self.saves.unconfirmed() { self.recovery = None; }
     }
 
-    /// Consume the optional capture, even on interruption or failure. Sleep
-    /// checks its exit budget. Home checks for input and limits how long the
-    /// optional work may keep starting card calls.
+    /// Publish any pending optional Home metadata (`pe-*.ntpe` first, then
+    /// `ci-*.ntci`). Discards stale captures whose book or saved locator moved.
+    /// Retains unwritten fields only when `cancel` trips; a non-cancelled
+    /// storage refusal drops that step so Home does not spin.
+    #[inline(never)]
     pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>, cancel: &dyn Authority) {
-        let Some(capture) = self.exit_metadata.take() else { return; };
-        if !capture.identified || !self.selection.active()
-            || capture.digest != *self.selection.digest() { return; }
-        let Ok(filename) = CStr::from_bytes_until_nul(&self.selection.identity().filename) else { return; };
-        let Ok(filename) = filename.to_str() else { return; };
+        let Some(mut capture) = self.exit_metadata.take() else { return; };
+        if !capture.matches_saved(self.selection.active(), self.selection.digest(), self.saved.locator,
+            self.saved.sequence)
+        {
+            self.exit_metadata_idle_timeouts = 0;
+            return;
+        }
         let stop = || cancel.cancelled();
-        if stop() { return; }
-        self.projection.clear_save_key();
-        let _ = home.with_storage_io(|_, io| {
-            if !crate::reader_metadata::invalidate_home_cache(&mut io.port()) { return; }
-            with_ownerless_pages(io, filename, cancel, |pages| {
-                crate::reader_metadata::save_checkpoint(pages, &capture.digest, capture.locator,
-                    capture.section_at(capture.locator), &capture.peers,
-                    |at| capture.section_at(at), &stop)
-            });
-            if capture.estimated && !stop() {
-                with_ownerless_pages(io, filename, cancel, |pages| {
-                    let saved = crate::reader_metadata::estimate::save(
-                        pages, &capture.digest, capture.estimate, &stop);
-                    pages.0.access().close();
-                    saved
-                });
+        // Preserve pending capture while a prior SD sync-failure barrier is
+        // owed (e.g. Back's destination sync failed); a normal durable commit
+        // such as Power's destination save clears it before the sleep flush.
+        if home.facts.barrier_owed() || stop() {
+            self.exit_metadata = Some(capture);
+            return;
+        }
+        let Ok(filename) = CStr::from_bytes_until_nul(&self.selection.identity().filename)
+            .ok().and_then(|name| name.to_str().ok()).ok_or(()) else {
+            self.exit_metadata_idle_timeouts = 0;
+            return;
+        };
+        let before = (capture.estimated, capture.identified);
+        let keep = home.with_storage_io(|home, io| {
+            // Verify the mounted card still holds this exact book as its
+            // current selection (not a historical slot) and matching durable
+            // checkpoint (cancellable between native calls) so a swapped card
+            // with newer progress cannot have its home.nhp invalidated or its
+            // .ntpe/.ntci overwritten.
+            let card_matches = {
+                let mut native = home.card.port(io);
+                if let Some(session) = self.session.as_mut()
+                    && session.release_pages(&mut native, &boot::NoCancel, millis).is_err()
+                {
+                    false
+                } else {
+                    let mut medium = crate::reading_state_medium::MountedStateMedium::<newt_native_io::OsNative<'_>>::new(io, None);
+                    let mut store = newt_native_storage::reading_state::ReadingStateRouter::new(
+                        crate::nvs::NvsBlobBackend::new(&mut home.nvs),
+                        &mut home.facts, &mut medium, &mut native).with_cancel(cancel);
+                    let mut durable = Progress::default();
+                    matches!(newt_core::selected_book::SelectedBookStore::new(&mut store).load(),
+                        Load::Loaded(selected) if selected.digest == capture.digest)
+                        && newt_core::external_progress_store::ExternalProgressStore::new(&mut store, Some(&capture.digest))
+                            .load(&mut durable) == Load::Loaded(())
+                        && durable.locator == capture.locator
+                        && durable.sequence == capture.sequence
+                }
+            };
+            if stop() { return true; }
+            if !card_matches { return false; }
+            self.projection.clear_save_key();
+            if stop() { return true; }
+            if !crate::reader_metadata::invalidate_home_cache(&mut io.port()) {
+                return stop();
             }
-        });
+            with_ownerless_pages(io, filename, cancel, |pages| {
+                capture.publish_steps(
+                    &mut pages.0.access(),
+                    &stop,
+                    |pages, digest, estimate, stop| {
+                        let saved = crate::reader_metadata::estimate::save(pages, digest, estimate, stop);
+                        pages.close();
+                        saved
+                    },
+                    |pages, capture, stop| {
+                        crate::reader_metadata::save_checkpoint(pages, &capture.digest, capture.locator,
+                            capture.section_at(capture.locator), &capture.peers,
+                            |at| capture.section_at(at), stop)
+                    },
+                )
+            }).unwrap_or_else(&stop)
+        }).unwrap_or_else(|_| stop());
+        if !keep || (capture.estimated, capture.identified) != before {
+            self.exit_metadata_idle_timeouts = 0;
+        }
+        if keep {
+            self.exit_metadata = Some(capture);
+        }
     }
 }
 
