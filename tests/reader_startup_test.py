@@ -321,6 +321,143 @@ def check_nvs_sdk_leaves(run, workspace, support, controls):
     return killed
 
 
+def sha256_leaves_graph(run, workspace, support, target_name='sha256-leaves-target'):
+    clock = load('failure_clock', workspace / 'tests/board/clock/recipe.py')
+    target = run.output / target_name
+    run.cargo(workspace, target, 'build', '--release', '--lib', '-p', 'newt-c3-board',
+              '--target', 'x86_64-unknown-linux-gnu')
+    return target, clock.rlibs(target / 'x86_64-unknown-linux-gnu/release/deps', support.require)
+
+
+def sha256_leaves(run, workspace, graph, label, *, control=False):
+    build = load('failure_build', workspace / 'tests/phased_reader/physical/build.py')
+    bin_dir = run.output / 'sha256-leaves-bin'
+    bin_dir.mkdir(exist_ok=True)
+    executable = bin_dir / label
+    flags = [arg for arg in link_flags(build, run, graph, [], control=control) if arg != '-Copt-level=0']
+    run.run([*flags, '-Copt-level=s',
+             *([] if control else ['-Dwarnings']),
+             '--crate-name=sha256_leaves',
+             workspace / 'tests/reader_startup/sha256_leaves.rs', '-o', executable], workspace)
+    return executable
+
+
+SHA256_LEAF_CONTROLS = (
+    ('sha256-init-dropped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256_init(context) };\n',
+     '    let _ = (context, mbedtls_sha256_init);\n',
+     'newt_c3_board::sha256::init must initialize the context via mbedtls_sha256_init'),
+    ('sha256-free-dropped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256_free(context) };\n',
+     '    let _ = (context, mbedtls_sha256_free);\n',
+     'newt_c3_board::sha256::free must release the active context'),
+    ('sha256-starts-is224-flipped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256_starts(context, 0) }\n',
+     '    unsafe { mbedtls_sha256_starts(context, 1) }\n',
+     'newt_c3_board::sha256::starts must forward is224=0 and return 0 on success'),
+    ('sha256-starts-error-dropped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256_starts(context, 0) }\n',
+     '    let _ = unsafe { mbedtls_sha256_starts(context, 0) }; 0\n',
+     'newt_c3_board::sha256::starts must propagate exact mbedTLS error code'),
+    ('sha256-update-error-dropped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256_update(context, input.as_ptr(), input.len()) }\n',
+     '    let _ = unsafe { mbedtls_sha256_update(context, input.as_ptr(), input.len()) }; 0\n',
+     'newt_c3_board::sha256::update must propagate exact mbedTLS error code'),
+    ('sha256-finish-error-dropped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256_finish(context, output.as_mut_ptr()) }\n',
+     '    let _ = unsafe { mbedtls_sha256_finish(context, output.as_mut_ptr()) }; 0\n',
+     'newt_c3_board::sha256::finish must propagate exact mbedTLS error code'),
+    ('sha256-oneshot-is224-flipped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256(input.as_ptr(), input.len(), output.as_mut_ptr(), 0) }\n',
+     '    unsafe { mbedtls_sha256(input.as_ptr(), input.len(), output.as_mut_ptr(), 1) }\n',
+     'newt_c3_board::sha256::one_shot must forward is224=0 and return 0 on success'),
+    ('sha256-oneshot-error-dropped', 'salamander/board/sha256.rs', True,
+     '    unsafe { mbedtls_sha256(input.as_ptr(), input.len(), output.as_mut_ptr(), 0) }\n',
+     '    let _ = unsafe { mbedtls_sha256(input.as_ptr(), input.len(), output.as_mut_ptr(), 0) }; 0\n',
+     'newt_c3_board::sha256::one_shot must propagate exact mbedTLS error code'),
+    ('reader-hash-drop-free-dropped', 'firmware/reader_hash.rs', False,
+     '        unsafe { sha256::free(&mut self.context) };\n',
+     '        let _ = &mut self.context;\n',
+     'MbedHasher::drop must release context via newt_c3_board::sha256::free'),
+    ('reader-hash-package-error-ignored', 'firmware/reader_hash.rs', False,
+     '    if unsafe { sha256::one_shot(input, &mut digest) } != 0 {\n        return false;\n    }\n',
+     '    let _ = unsafe { sha256::one_shot(input, &mut digest) };\n',
+     'package_hash must return false when newt_c3_board::sha256::one_shot returns nonzero'),
+    ('reader-source-hash-free-dropped', 'firmware/reader_source_hash.rs', False,
+     '        unsafe { sha256::free(&mut self.context) };\n',
+     '        let _ = &mut self.context;\n',
+     'hash_source must free its TemporaryContext via newt_c3_board::sha256::free'),
+)
+
+
+def check_sha256_layout_guard(run, control_workspace, support):
+    """Prove Salamander's compile-time Context layout assertions reject layout drift."""
+    source = control_workspace / 'salamander/board/sha256.rs'
+    text = source.read_text()
+    old_field = '    buffer: [u8; 64],\n'
+    old_init = '            buffer: [0; 64],\n'
+    support.require(text.count(old_field) == 1 and text.count(old_init) == 1,
+                    'sha256 layout guard control: exact Context::buffer anchors')
+    mutated = text.replace(old_field, '    buffer: [u8; 68],\n', 1).replace(old_init, '            buffer: [0; 68],\n', 1)
+    source.write_text(mutated)
+    number = len(run.commands)
+    try:
+        try:
+            sha256_leaves_graph(run, control_workspace, support, 'sha256-leaves-control-target')
+        except RuntimeError:
+            stderr = (run.output / f'{number:03d}.stderr').read_text()
+            support.require('core::mem::size_of::<Context>() == 116' in stderr
+                            or 'core::mem::offset_of!(Context, first_block) == 104' in stderr,
+                            'sha256 layout guard must reject drifted Context size/offsets at compile time')
+            return 'sha256-context-layout-guard'
+        else:
+            raise RuntimeError('mutation survived: sha256-context-layout-guard')
+    finally:
+        source.write_text(text)
+
+
+def check_sha256_leaves(run, workspace, support, controls):
+    _, sha_graph = sha256_leaves_graph(run, workspace, support)
+    program = sha256_leaves(run, workspace, sha_graph, 'sha256-leaves')
+    run.run([program], workspace)
+    killed = []
+    if controls:
+        prev_rustflags = run.env.get('RUSTFLAGS')
+        control_workspace = run.output / 'sha256-leaves-controls' / 'rust'
+        shutil.copytree(workspace, control_workspace)
+        try:
+            run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+            killed.append(check_sha256_layout_guard(run, control_workspace, support))
+            for name, relpath, rebuild_crate, old, new, witness in SHA256_LEAF_CONTROLS:
+                source = control_workspace / relpath
+                text = source.read_text()
+                support.require(text.count(old) == 1, f'control {name}: one causal mutation anchor')
+                source.write_text(text.replace(old, new, 1))
+                try:
+                    if rebuild_crate:
+                        run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+                        _, graph = sha256_leaves_graph(run, control_workspace, support, 'sha256-leaves-control-target')
+                    else:
+                        graph = sha_graph
+                    mutant_program = sha256_leaves(run, control_workspace, graph, 'sha256-' + name, control=True)
+                    number = len(run.commands)
+                    try:
+                        run.run([mutant_program], control_workspace)
+                    except RuntimeError:
+                        stderr = (run.output / f'{number:03d}.stderr').read_text()
+                        support.require('panicked at ' in stderr and witness in stderr,
+                                        f'control {name}: runtime assertion required for mutation kill')
+                        killed.append(name)
+                    else:
+                        raise RuntimeError('mutation survived: ' + name)
+                finally:
+                    source.write_text(text)
+        finally:
+            if prev_rustflags is not None:
+                run.env['RUSTFLAGS'] = prev_rustflags
+    return killed
+
+
 def prove(run, workspace, support):
     run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     graph = startup_graph(run, workspace, support, 'startup-target')
@@ -334,6 +471,7 @@ def prove(run, workspace, support):
         run.run([failure_program, case], workspace)
     killed = check_board_leaves(run, workspace, support, failures, fake, controls)
     killed += check_nvs_sdk_leaves(run, workspace, support, controls)
+    killed += check_sha256_leaves(run, workspace, support, controls)
     if controls:
         for control in json.loads((workspace / 'tests/reader_startup/controls.json').read_text()):
             name = control['name']
