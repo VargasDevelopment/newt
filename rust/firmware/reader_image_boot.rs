@@ -303,5 +303,5 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
         }
         if title[0] != 0 && !needs_percent { break; }
     }
-    title[0] != 0 && !degraded
+    title[0] != 0 && !needs_percent && !degraded
 }

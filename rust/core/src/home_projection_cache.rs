@@ -101,10 +101,8 @@ fn copy_valid_cstr(src: &[u8], dst: &mut [u8], non_empty: bool) -> bool {
 fn consistent(present: bool, percent: i32, has_chapter: bool) -> bool {
     if !present {
         percent < 0
-    } else if percent >= 0 {
-        has_chapter
     } else {
-        true
+        percent >= 0 && has_chapter
     }
 }
 
@@ -354,6 +352,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_started_slot_with_unknown_percent_misses() {
+        let mut pair = [0; FILE_BYTES];
+        let key = sample_key();
+        let value = Value { title: b"Book", chapter: b"Chapter One", percent: 0 };
+        assert!(put_slot(&mut pair, 0, &key, &value, 1));
+        pair[PERCENT_AT] = UNKNOWN_PERCENT;
+        let crc = crc32(&pair[..CRC_AT]);
+        put32(&mut pair, CRC_AT, crc);
+
+        let mut title = [b'x'; TITLE_BYTES];
+        let mut chapter = [b'y'; CHAPTER_BYTES];
+        assert_eq!(decode_pair(&pair, &key, &TEST_SDK, &mut title, &mut chapter), None);
+        assert_eq!(title, [b'x'; TITLE_BYTES]);
+        assert_eq!(chapter, [b'y'; CHAPTER_BYTES]);
+
+        pair.copy_within(..SLOT_BYTES, SLOT_BYTES);
+        let legacy = &mut pair[SLOT_BYTES..];
+        put32(legacy, GEN_AT, 2);
+        let crc = crc32(&legacy[..CRC_AT]);
+        put32(legacy, CRC_AT, crc);
+        assert!(put_slot(&mut pair, 0, &key, &value, 1));
+        assert_eq!(decode_pair(&pair, &key, &TEST_SDK, &mut title, &mut chapter), None);
+        assert_eq!(next_slot(&pair), (0, 3));
+    }
+
+    #[test]
     fn refuses_empty_title_zero_generation_or_inconsistent_progress() {
         let mut slot = [0u8; SLOT_BYTES];
         let key = sample_key();
@@ -361,6 +385,7 @@ mod tests {
         assert!(!encode_slot(&key, &Value { title: b"", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&key, &Value { title: b"Book", chapter: b"", percent: 10 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&key, &Value { title: b"Book", chapter: b"Ch 1", percent: 101 }, &TEST_SDK, 1, &mut slot));
+        assert!(!encode_slot(&key, &Value { title: b"Book", chapter: b"Ch 1", percent: -1 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));
         assert!(encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: -1 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&Key { digest: [0; 32], ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));

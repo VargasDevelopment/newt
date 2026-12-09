@@ -549,19 +549,14 @@ def home_cache_v1_policy_and_invalidation(binary):
         if v2_turned[-1] == v1_frame or v2_turned[-1] != v2_turned_ref[-1]:
             return 'page turn from v1-cached book served stale policy-1 home.nhp'
 
-        # 4) Title-only book (missing .ntci and missing percent) on a warm Home wake
+        # 4) A book with a percentage and a generic chapter on a warm Home wake
         # (which carries a restored page-save notice) still writes home.nhp and hits.
-        for extra in list(meta.glob('*.ntci')) + list(meta.glob('*.ntpe')):
+        for extra in meta.glob('*.ntci'):
             extra.unlink()
-        for sm in list(meta.glob('*-00000002.ntsm')):
-            title_only = bytearray(sm.read_bytes()[:328])
-            struct.pack_into('<I', title_only, 12, 0)
-            write_rec(sm.with_name(sm.name.replace('-00000002.ntsm', '-00000001.ntsm')), title_only, 1)
-            sm.unlink()
         cache_file.unlink(missing_ok=True)
         preview_driver.fresh(d)
         (d / 'retained.bin').unlink(missing_ok=True)
-        title_only_ref = rust_preview.run(binary, d, (), boot_kind='power-on')[0][-1]
+        generic_ref = rust_preview.run(binary, d, (), boot_kind='power-on')[0][-1]
         preview_driver.fresh(d)
         (d / 'retained.bin').unlink(missing_ok=True)
         rust_preview.run(binary, d, (POWER,), boot_kind='power-on')
@@ -570,13 +565,13 @@ def home_cache_v1_policy_and_invalidation(binary):
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (POWER,), boot_kind='deep-sleep')
         if not cache_file.is_file() or cache_file.stat().st_size != 1024:
-            return 'title-only book on warm Home wake did not write home.nhp'
+            return 'generic chapter on warm Home wake did not write home.nhp'
         preview_driver.fresh(d)
         (d / 'retained.bin').unlink(missing_ok=True)
         preview_driver.write_conf(d, {'card.trace': '/newt-sd/Newt'})
-        hit_title_only, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
-        if hit_title_only[-1] != title_only_ref or '/newt-sd/Newt/Cache/Meta/' in (d / 'card-trace.txt').read_text():
-            return 'title-only home.nhp did not hit cleanly with zero Meta/ touches'
+        hit_generic, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
+        if hit_generic[-1] != generic_ref or '/newt-sd/Newt/Cache/Meta/' in (d / 'card-trace.txt').read_text():
+            return 'generic chapter home.nhp did not hit cleanly with zero Meta/ touches'
 
 
 
@@ -605,8 +600,8 @@ CASES = [
          '}',
          'pub fn invalidate_home_cache<N: Native>(_native: &mut N) -> bool { true }'),
         ('reader_image_boot.rs',
-         '    title[0] != 0 && !degraded',
-         '    title[0] != 0 && !degraded && !needs_percent && identified'),
+         '    title[0] != 0 && !needs_percent && !degraded',
+         '    title[0] != 0 && !needs_percent && !degraded && identified'),
         ('reader_image_home.rs',
          '        if !self.progress_ready || self.recovery.is_some() { return; }',
          '        if !self.progress_ready || self.saves.page_unconfirmed() || self.recovery.is_some() { return; }')]),
