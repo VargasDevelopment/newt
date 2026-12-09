@@ -84,12 +84,15 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             request,
         );
         // The save collected its peer places above, with no extra reads.
-        if !kept && checkpoint_verified(self.checkpoint)
+        // Capture whenever the reading checkpoint itself is verified, even if
+        // Back's destination sync remained unconfirmed (Power or a later commit
+        // can clear the barrier and still flush Home's .ntpe/.ntci).
+        if !kept && self.checkpoint.result().progress == checkpoint::Outcome::Verified
             && let Some(saved) = self.checkpoint.acknowledged_for(&opened_digest)
         {
             match capture {
                 Some(metadata::ExitCapture::Now(slot)) =>
-                    metadata::capture_exit(slot, reader, &opened_digest, saved.locator, &peers),
+                    metadata::capture_exit(slot, reader, &opened_digest, saved.locator, saved.sequence, &peers),
                 Some(metadata::ExitCapture::Peers(kept)) => *kept = Some(peers),
                 None => {}
             }

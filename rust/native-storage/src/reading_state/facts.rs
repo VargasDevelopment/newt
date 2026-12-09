@@ -22,6 +22,10 @@ impl StateFacts {
         }
     }
 
+    pub fn barrier_owed(&self) -> bool {
+        self.sync_failed
+    }
+
     pub(super) fn next_nonce(&mut self) -> u32 {
         self.nonce = self.nonce.wrapping_add(1);
         self.nonce

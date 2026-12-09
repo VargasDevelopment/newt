@@ -48,7 +48,15 @@ impl<N: Native> IdentityStorage for newt_native_storage::chapter_cache::ChapterC
 /// the descriptor closes before that scratch is freed, as in the frozen helper.
 pub fn save_checkpoint<'label, S: IdentityStorage>(store: &mut S, digest: &[u8; 32],
     at: Locator, section: Section<'_>, peers: &PeerLocators,
-    section_at: impl FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
+    mut section_at: impl FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
+) -> bool {
+    save_checkpoint_dyn(store, digest, at, section, peers, &mut section_at, stop)
+}
+
+#[inline(never)]
+fn save_checkpoint_dyn<'label>(store: &mut dyn IdentityStorage, digest: &[u8; 32],
+    at: Locator, section: Section<'_>, peers: &PeerLocators,
+    section_at: &mut dyn FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
 ) -> bool {
     let Some(mut scratch) = newt_sdk_heap::Bytes::try_new(identity::CHECKPOINT_SCRATCH_BYTES) else { return false; };
     let saved = identity::Record::new(store, scratch.as_mut())

@@ -18,6 +18,7 @@ impl Runtime {
             return false;
         }
         if self.close_runtime(home).is_err() { crate::app_power::stop(); }
+        self.clear_exit_metadata();
         self.projection.clear_save_key();
         let mut totals = Totals::default();
         let result = home.with_storage_io(|_, io| {

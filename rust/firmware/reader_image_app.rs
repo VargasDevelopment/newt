@@ -164,8 +164,6 @@ impl Reader for Runtime {
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32) { Runtime::cancel_sleep(self, home, now); }
 
     fn note_input(&mut self, now: u32) {
-        // Input can change the place or selection before the next idle pass.
-        self.exit_metadata = None;
         self.note_idle_input(now);
     }
 

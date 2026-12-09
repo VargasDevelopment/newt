@@ -13,14 +13,19 @@ struct ExitMetadataIdle<'a, 'queue> {
     queue: &'a UiQueue<'queue>,
     started: u32,
 }
+impl ExitMetadataIdle<'_, '_> {
+    fn input_pending(&self) -> bool {
+        if self.queue.pending() { return true; }
+        #[cfg(feature = "dev-usb")]
+        if newt_c3_board::dev_usb::available() > 0 { return true; }
+        false
+    }
+}
 impl Authority for ExitMetadataIdle<'_, '_> {
     fn cancelled(&self) -> bool {
         // A slow card call can finish, but it must not start a chain of slow
         // calls that can still be running when the next press arrives.
-        if millis().wrapping_sub(self.started) >= 100 || self.queue.pending() { return true; }
-        #[cfg(feature = "dev-usb")]
-        if newt_c3_board::dev_usb::available() > 0 { return true; }
-        false
+        millis().wrapping_sub(self.started) >= 100 || self.input_pending()
     }
 }
 
@@ -65,6 +70,7 @@ impl Runtime {
             }
             Work::OpenSample => {
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
+                self.clear_exit_metadata();
                 self.index_trim_owed = false;
                 self.selection.reset(&mut || {}, &mut || self.projection.clear_title());
                 *self.selection.flags_mut() |= flag::SAMPLE_CHOSEN;
@@ -227,9 +233,20 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
     ) -> bool {
-        if self.exit_metadata.is_some() {
+        if self.exit_metadata.is_some()
+            && self.exit_metadata_idle_timeouts < 2
+            && !home.facts.barrier_owed()
+        {
             let idle = ExitMetadataIdle { queue: events.queue, started: millis() };
+            let before = self.exit_metadata_bits();
             self.publish_exit_metadata(home, &idle);
+            // Allow one transient 100 ms idle stall to retry on Home; if two
+            // consecutive slices expire with no input and no completed step,
+            // pause Home idle retries and let prepare_sleep flush under the
+            // sleep exit budget.
+            if self.exit_metadata_bits() == before && !idle.input_pending() {
+                self.exit_metadata_idle_timeouts = self.exit_metadata_idle_timeouts.saturating_add(1);
+            }
         }
         if ui.app.screen != Screen::EpubReading {
             if ui.app.screen == Screen::Home {
@@ -353,12 +370,14 @@ impl Runtime {
         };
         ui.library.no_card = !listed && self.selection.card_absent(&mut (), &mut card);
         if ui.library.no_card {
+            self.clear_exit_metadata();
             *self.selection.flags_mut() |= flag::CARD_MISSING;
             if self.selection.active() { *self.selection.flags_mut() |= flag::UNCONFIRMED; }
             return;
         }
         if self.selection.flags() & flag::CARD_MISSING == 0 || self.recovery.is_some()
             || !self.resume_card_image(home) { return; }
+        self.clear_exit_metadata();
         if self.selection.active() || self.selection.selection_blocked() {
             let loaded = self.with_store(home, |this, store| this.load_progress(store, trace, None))
                 .unwrap_or(Load::Failed);

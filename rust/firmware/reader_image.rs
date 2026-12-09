@@ -209,6 +209,7 @@ pub struct Runtime {
     progress_ready: bool,
     index_trim_owed: bool,
     closed_exit: ClosedExit,
+    exit_metadata_idle_timeouts: u8,
     exit_metadata: Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
     settings: newt_reader_ui::ViewSettings,
     last_progress: core::cell::Cell<u32>,
@@ -249,6 +250,7 @@ impl Runtime {
             standalone_status: newt_core::zip_container::Status::NotFound,
             restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
             closed_exit: ClosedExit::None,
+            exit_metadata_idle_timeouts: 0,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
             last_progress: core::cell::Cell::new(0), metadata_at: 0,
             #[cfg(feature="dev-usb")]
@@ -326,6 +328,14 @@ impl Runtime {
     }
     pub(crate) fn status(&self) -> newt_core::zip_container::Status {
         self.book().map_or(self.standalone_status, |book| book.owner.state.status())
+    }
+    #[inline(never)]
+    pub(super) fn clear_exit_metadata(&mut self) {
+        self.exit_metadata = None;
+        self.exit_metadata_idle_timeouts = 0;
+    }
+    pub(super) fn exit_metadata_bits(&self) -> u8 {
+        self.exit_metadata.as_ref().map_or(0, |c| u8::from(c.estimated) | (u8::from(c.identified) << 1))
     }
 
     /// Boot identity is resume evidence only; open still verifies the source.

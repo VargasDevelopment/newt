@@ -77,6 +77,7 @@ impl Runtime {
         // old durable checkpoint remains protected by the existing store.
         self.recovery = None;
         self.reflow_anchor = None;
+        self.clear_exit_metadata();
         self.saved = Progress::default();
         self.saves.set_checkpoint_saved(false);
         if let Some(memory) = self.memory.external_mut() {

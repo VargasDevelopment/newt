@@ -55,5 +55,37 @@
     "kind": "start-failure",
     "case": "panel",
     "witness": "start failure log names its reason"
+  },
+  {
+    "name": "exit-metadata-locator-guard-removed",
+    "file": "firmware/reader_exit_metadata.rs",
+    "old": "            && self.locator == locator",
+    "new": "            && { let _ = locator; true }",
+    "kind": "startup",
+    "witness": "stale exit_metadata must be discarded when saved place changes"
+  },
+  {
+    "name": "exit-metadata-sequence-guard-removed",
+    "file": "firmware/reader_exit_metadata.rs",
+    "old": "            && self.sequence == sequence",
+    "new": "            && { let _ = sequence; true }",
+    "kind": "startup",
+    "witness": "stale exit_metadata must be discarded when saved sequence changes at same locator"
+  },
+  {
+    "name": "exit-metadata-cancel-drops-estimate",
+    "file": "firmware/reader_exit_metadata.rs",
+    "old": "            if saved || !stop() {\n                self.estimated = false;",
+    "new": "            if { let _ = saved; true } {\n                self.estimated = false;",
+    "kind": "startup",
+    "witness": "cancelled estimate must stay pending for retry"
+  },
+  {
+    "name": "exit-metadata-refusal-spins",
+    "file": "firmware/reader_exit_metadata.rs",
+    "old": "            if saved || !stop() {\n                self.estimated = false;",
+    "new": "            if saved {\n                self.estimated = false;",
+    "kind": "startup",
+    "witness": "non-cancelled storage refusal must not spin"
   }
 ]

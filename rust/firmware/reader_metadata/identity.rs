@@ -19,11 +19,11 @@ const POLICY: u32 = 1;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IdentityLoad { Found, Missing, Degraded }
 
-pub struct Record<'a, S: IdentityStorage> {
+pub struct Record<'a, S: IdentityStorage + ?Sized> {
     store: &'a mut S,
     scratch: &'a mut [u8],
 }
-impl<'a, S: IdentityStorage> Record<'a, S> {
+impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     pub fn new(store: &'a mut S, scratch: &'a mut [u8]) -> Option<Self> {
         if scratch.len() < LOAD_SCRATCH_BYTES { return None; }
         scratch[LOAD_STATUS] = 0;
@@ -105,7 +105,7 @@ impl<'a, S: IdentityStorage> Record<'a, S> {
         true
     }
     pub fn prepare_checkpoint<'label>(&mut self, digest: &[u8; 32], at: Locator, section: Section<'_>,
-        peers: &PeerLocators, mut section_at: impl FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
+        peers: &PeerLocators, section_at: &mut dyn FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
     ) -> bool {
         if self.scratch.len() < CHECKPOINT_SCRATCH_BYTES { return false; }
         self.scratch[FAILED] = 0;
@@ -116,7 +116,7 @@ impl<'a, S: IdentityStorage> Record<'a, S> {
         for slot in 0..2 {
             if peers.present & (1 << slot) != 0 {
                 if stop() { return false; }
-                self.bind_peer(digest, slot, peers.slots[slot], &mut section_at, stop);
+                self.bind_peer(digest, slot, peers.slots[slot], section_at, stop);
                 if self.scratch[FAILED] != 0 || stop() { return false; }
             }
         }
@@ -136,7 +136,7 @@ impl<'a, S: IdentityStorage> Record<'a, S> {
             KEY_BYTES + to * BYTES);
     }
     fn bind_peer<'label>(&mut self, digest: &[u8; 32], slot: usize, at: Locator,
-        section_at: &mut impl FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
+        section_at: &mut dyn FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
     ) -> bool {
         let bound_generation = if self.scratch[SNAPSHOT_STATE + slot] != 0 && valid(self.record(slot), digest, at) {
             get32(self.record(slot), 56)
