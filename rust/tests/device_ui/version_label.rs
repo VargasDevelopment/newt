@@ -38,3 +38,25 @@ fn switch_firmware_unknown_copy_fits_above_switch_note() {
     let rows = newt_ui_canvas::paragraph_rows(Some(text), 21, SYSTEM_CONTENT_WIDTH);
     assert!(rows > 0 && 256 + (rows - 1) * 30 + 26 <= 400, "rows={rows}");
 }
+
+#[test]
+fn missing_firmware_hint_fits_with_an_extra_settings_row() {
+    use super::{
+        FirmwareSwitch, ROWS, SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_ROW_PITCH, SystemBar,
+        SystemButtons, SystemPage, cstr, switch_note,
+    };
+
+    let mut note = [0; 128];
+    switch_note(FirmwareSwitch::Missing, FirmwareName::Unknown, &mut note);
+    let note = cstr(&note);
+    assert!(note.windows(b"/Newt/Update/".len()).any(|part| part == b"/Newt/Update/"));
+    assert!(note.ends_with(b"open Update."));
+
+    // The layout that exposed the clipping had one more row than public Settings.
+    let top = SYSTEM_BODY_TOP + (ROWS.len() as i32 + 1) * SYSTEM_ROW_PITCH + 26;
+    let mut page = SystemPage::new(None, &SystemBar::default(), SystemButtons::none(), None);
+    assert!(
+        page.canvas().paragraph(SYSTEM_CONTENT_LEFT, top, Some(note), 21, SYSTEM_CONTENT_WIDTH, top + 129),
+        "the Settings card clips the missing-firmware hint"
+    );
+}
