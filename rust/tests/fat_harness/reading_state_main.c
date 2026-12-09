@@ -50,8 +50,8 @@ uint32_t rs_window(void) {
     return disk ? disk->current_sync_window : 0u;
 }
 
-/* FAULT_LIVE_DROP is FAULT_DROP over the live run of sync failure `c`. */
-typedef enum { FAULT_CUT, FAULT_TEAR, FAULT_DROP, FAULT_REORDER, FAULT_LIVE_DROP } FaultKind;
+/* FAULT_LIVE_* are FAULT_CUT and FAULT_DROP over the live run of sync failure `c`. */
+typedef enum { FAULT_CUT, FAULT_TEAR, FAULT_DROP, FAULT_REORDER, FAULT_LIVE_CUT, FAULT_LIVE_DROP } FaultKind;
 
 typedef struct {
     FaultKind kind;
@@ -192,6 +192,7 @@ static bool apply(Run *run, const Fault *fault) {
         case FAULT_CUT: return sector_disk_apply_cut(disk, log, fault->a);
         case FAULT_TEAR: return sector_disk_apply_tear(disk, log, fault->a, fault->b);
         case FAULT_DROP: return sector_disk_apply_cross_window_drop(disk, log, fault->a, fault->b);
+        case FAULT_LIVE_CUT: return sector_disk_apply_cut(disk, &run->live, fault->a);
         case FAULT_LIVE_DROP: return sector_disk_apply_cross_window_drop(disk, &run->live, fault->a, fault->b);
         case FAULT_REORDER:
             return sector_disk_apply_reorder_range(disk, log, fault->a, fault->a + fault->b,
@@ -205,6 +206,9 @@ static void describe(const Fault *fault, char *out, size_t size) {
         case FAULT_CUT: snprintf(out, size, "cut=%" PRIu32, fault->a); break;
         case FAULT_TEAR: snprintf(out, size, "tear=%" PRIu32 "/%" PRIu32, fault->a, fault->b); break;
         case FAULT_DROP: snprintf(out, size, "drop=%" PRIu32 "/through=%" PRIu32, fault->a, fault->b); break;
+        case FAULT_LIVE_CUT:
+            snprintf(out, size, "sync failure=%" PRIu32 " cut=%" PRIu32, fault->c, fault->a);
+            break;
         case FAULT_LIVE_DROP:
             snprintf(out, size, "sync failure=%" PRIu32 " drop=%" PRIu32 "/through=%" PRIu32, fault->c, fault->a, fault->b);
             break;
@@ -299,14 +303,15 @@ typedef struct {
 } Counts;
 
 /* Power lost before the window of write `through` was synced: one file data
- * write of that window is missing while the rest landed. FatFs's own metadata
- * order inside a window is covered by the class reorders. */
+ * write of that window, `through` itself included, is missing while the rest
+ * landed. FatFs's own metadata order inside a window is covered by the class
+ * reorders. */
 static bool drop_cases(Run *run, const WriteLog *log, FaultKind kind, uint32_t sync, uint32_t *drops) {
     for (uint32_t through = 0; through < log->count; ++through) {
         uint32_t window = log->entries[through].sync_window;
         /* Only the failed sync's window holds anything other drops miss. */
         if (kind == FAULT_LIVE_DROP && window != sync) continue;
-        for (uint32_t i = through; i-- > 0 && log->entries[i].sync_window == window;) {
+        for (uint32_t i = through + 1u; i-- > 0 && log->entries[i].sync_window == window;) {
             if (cold_classify_sector(log->entries[i].lba, &run->classes) != SEC_CLASS_DATA) continue;
             Fault fault = {kind, i, through, sync, through + 1u, window};
             if (!fault_case(run, &fault)) return false;
@@ -342,11 +347,19 @@ static bool run_faults(Run *run, Counts *counts) {
             }
         }
     }
-    /* A failed sync leaves the window open, so an owner that acknowledges
-     * past it is caught by dropping that window's unsynced data. */
+    /* A failed sync leaves its window open: cut the live run anywhere after
+     * it, or drop that window's unsynced data, and any success the owner
+     * reported past the failure must still hold. */
     for (uint32_t sync = 0; sync < log->sync_windows; ++sync) {
         if (!sync_failure_case(run, sync)) return false;
-        if (!drop_cases(run, &run->live, FAULT_LIVE_DROP, sync, &counts->drops)) return false;
+        const WriteLog *live = &run->live;
+        for (uint32_t c = 1; c <= live->count; ++c) {
+            if (live->entries[c - 1u].sync_window != sync) continue;
+            fault = (Fault){FAULT_LIVE_CUT, c, 0, sync, c, EVERY};
+            if (!fault_case(run, &fault)) return false;
+            counts->cuts++;
+        }
+        if (!drop_cases(run, live, FAULT_LIVE_DROP, sync, &counts->drops)) return false;
         counts->syncs++;
     }
     return true;

@@ -51,6 +51,13 @@ CONTROLS = (
      "!self.put(io, copy_offset(index, target), &record)\n            || io.call(|n| n.sync(fd)).is_err()",
      "!self.put(io, copy_offset(index, target), &record)\n            || { let _ = io.call(|n| n.sync(fd)); false }",
      "turn", "sync failure="),
+    # Reports a failed progress save as verified: only the live cuts after
+    # the failed sync see the progress it never wrote.
+    ("failed_save_reported", "firmware/reader_checkpoint.rs",
+     "                self.note_attempted(candidate.book, attempted);\n            }\n            self.observe(result);\n            return result;",
+     "                self.note_attempted(candidate.book, attempted);\n            }\n            let mut result = result;\n"
+     "            result.progress = Outcome::Verified;\n            self.observe(result);\n            return result;",
+     "first_open", "sync failure="),
     ("destination_before_progress", "firmware/reader_checkpoint.rs",
      "        let mut proposed = candidate;\n        let mut progress_store",
      "        if commit_reading {\n"

@@ -81,9 +81,10 @@ struct Scenario {
 struct Stats {
     /// Ledger totals after the operation.
     totals: [u32; 3],
-    /// The ledger's active month before and after the operation, as a day
-    /// offset from DAY; None for no month.
-    months: [Option<u16>; 2],
+    /// The ledger's active month before and after the operation: its day
+    /// offset from DAY and how many one-page `Save` steps it counted; None
+    /// for no month.
+    months: [Option<(u16, u32)>; 2],
 }
 
 const READING: &[Step] = &[Select, Save(1, true), Save(2, true)];
@@ -92,7 +93,7 @@ const fn reading_case(name: &'static CStr, baseline: &'static [Step], operation:
     Scenario { name, baseline, operation, stats: None }
 }
 const fn stats_case(name: &'static CStr, baseline: &'static [Step], operation: &'static [Step],
-    totals: [u32; 3], months: [Option<u16>; 2]) -> Scenario {
+    totals: [u32; 3], months: [Option<(u16, u32)>; 2]) -> Scenario {
     Scenario { name, baseline, operation, stats: Some(Stats { totals, months }) }
 }
 /// Ledger [seconds, pages, sessions] once everything through page n is
@@ -112,9 +113,9 @@ const SCENARIOS: &[Scenario] = &[
     // The corrupt newer record might have been Home: page 1 must not return.
     reading_case(c"home_over_corrupt_newer",
         &[Select, Save(1, true), Save(2, true), CorruptDestination(1)], &[Home]),
-    stats_case(c"stats_fold", SEEDED, &[Fold(0)], read_through(2), [None, Some(0)]),
+    stats_case(c"stats_fold", SEEDED, &[Fold(0)], read_through(2), [None, Some((0, 1))]),
     stats_case(c"stats_month_archive", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), Save(3, true)],
-        &[Fold(40)], read_through(3), [Some(0), Some(40)]),
+        &[Fold(40)], read_through(3), [Some((0, 1)), Some((40, 1))]),
     // Recovery sets the corrupt ledger aside, then reseeds without a month.
     stats_case(c"stats_corrupt_ledger", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), CorruptLedger],
         &[Fold(0), Seed], read_through(2), [None, None]),
@@ -178,15 +179,31 @@ struct Event {
     bytes: Vec<u8>,
 }
 
+/// What one step's owner calls reported verified.
+#[derive(Clone, Copy, PartialEq)]
+enum Reported {
+    All,
+    /// A Reading save whose progress verified but whose destination did not.
+    Progress,
+    Nothing,
+}
+
+impl From<bool> for Reported {
+    fn from(all: bool) -> Self {
+        if all { Reported::All } else { Reported::Nothing }
+    }
+}
+
 /// An owner call that reported success, at the log position it returned at.
 /// From then on the image may not fall back before `boundary`, whether or not
-/// a readback preceded the success.
+/// a readback preceded the success; `progress_only` holds just progress to it.
 #[derive(Clone, Copy)]
 struct StepAck {
     phase: usize,
     at: u32,
     window: u32,
     boundary: usize,
+    progress_only: bool,
 }
 
 #[derive(Default)]
@@ -208,18 +225,17 @@ struct Observed {
     selection: Load<SdResumeRecord>,
     progress: Load<Progress>,
     destination: Load<SleepResumeIntent>,
-    ledger: (StatsLoad, [u32; 3]),
+    /// Load result, [seconds, pages, sessions] and the active month.
+    ledger: (StatsLoad, [u32; 3], StatsMonth),
     /// DAY's month archive, decoded when loaded.
     month: (StatsLoad, StatsMonth),
 }
 
-/// The clean run's values at each step boundary, the State files before it,
-/// and the ledger's active month before it (what a rollover must archive).
+/// The clean run's values at each step boundary and the State files before it.
 #[derive(Default)]
 struct Reference {
     boundaries: Vec<Observed>,
     state_files: Vec<Vec<u8>>,
-    active_month: Option<StatsMonth>,
 }
 
 thread_local! {
@@ -354,8 +370,8 @@ fn corrupt_ledger() -> bool {
 }
 
 /// Runs one step as the firmware does; true when the owner confirmed it.
-fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoint, step: Step) -> bool {
-    match step {
+fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoint, step: Step) -> Reported {
+    let all = match step {
         Select => {
             let saved = SelectedBookStore::new(store).save(book_record()) == Commit::Saved;
             checkpoint.selection_committed(store, &DIGEST, false, false);
@@ -364,8 +380,12 @@ fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoin
         Save(n, reading) => {
             checkpoint.restore(store, &DIGEST);
             let result = checkpoint.save(store, &DIGEST, page(n), SETTINGS, reading, true);
-            result.progress == SaveOutcome::Verified
-                && (!reading || result.destination == SaveOutcome::Verified)
+            return match (result.progress, result.destination) {
+                (SaveOutcome::Verified, SaveOutcome::Verified) => Reported::All,
+                (SaveOutcome::Verified, _) if !reading => Reported::All,
+                (SaveOutcome::Verified, _) => Reported::Progress,
+                _ => Reported::Nothing,
+            };
         }
         Home => {
             checkpoint.restore(store, &DIGEST);
@@ -377,7 +397,7 @@ fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoin
         Fold(days) => {
             let mut saved = Progress::default();
             if ExternalProgressStore::new(store, Some(&DIGEST)).load(&mut saved) != Load::Loaded(()) {
-                return false;
+                return Reported::Nothing;
             }
             let open = StatsBook { digest: DIGEST, counters: stats_counters(&saved), ..StatsBook::default() };
             // No step finishes a book, so count_once never asks for a digest.
@@ -387,7 +407,8 @@ fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoin
         }
         // Raw bytes, so this runs outside any store scope.
         CorruptLedger => unreachable!("run_steps handles CorruptLedger"),
-    }
+    };
+    all.into()
 }
 
 /// Runs `steps`, the first being the operation's step `first`.
@@ -395,29 +416,25 @@ fn run_steps(steps: &[Step], fresh: bool, first: usize) -> bool {
     with_session(fresh, |session| {
         let Session { facts, checkpoint } = session;
         steps.iter().enumerate().all(|(i, &step)| {
-            let done = match step {
-                CorruptLedger => corrupt_ledger(),
+            let reported = match step {
+                CorruptLedger => corrupt_ledger().into(),
                 _ => with_store(facts, |store| run_step(store, checkpoint, step)),
             };
-            if done {
+            if reported != Reported::Nothing {
                 let (at, window) = unsafe { (rs_position(), rs_window()) };
                 TRACE.with(|trace| {
                     let mut trace = trace.borrow_mut();
                     let phase = trace.phase;
-                    trace.steps.push(StepAck { phase, at, window, boundary: first + i + 1 });
+                    trace.steps.push(StepAck { phase, at, window, boundary: first + i + 1,
+                        progress_only: reported == Reported::Progress });
                 });
             }
-            done
+            reported == Reported::All
         })
     })
 }
 
-/// The ledger's active month, when one is seeded.
-fn active_month<B: StatsBackend>(store: &mut B) -> Option<StatsMonth> {
-    let mut state = StatsState::default();
-    let _ = StatsStore::new(store).load_ledger(&mut state);
-    state.seeded().map(|ledger| *ledger.month())
-}
+
 
 /// A cold boot's view of every owner, read with fresh boot state.
 fn observe<B: StatsBackend>(store: &mut B) -> Observed {
@@ -434,11 +451,11 @@ fn observe<B: StatsBackend>(store: &mut B) -> Observed {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
     let loaded = stats.load_ledger(&mut state);
-    let totals = state.seeded().map_or([0; 3], |ledger|
-        [ledger.total_seconds(), ledger.total_pages(), ledger.total_sessions()]);
+    let (totals, active) = state.seeded().map_or(([0; 3], StatsMonth::default()), |ledger|
+        ([ledger.total_seconds(), ledger.total_pages(), ledger.total_sessions()], *ledger.month()));
     let mut archive = StatsMonth::default();
     let month = (stats.load_month(stats_clock_for_day(DAY, 12).month, &mut archive), archive);
-    Observed { selection, progress, destination, ledger: (loaded, totals), month }
+    Observed { selection, progress, destination, ledger: (loaded, totals, active), month }
 }
 
 /// Durable cross-owner invariants of one cold image.
@@ -519,23 +536,27 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
     let seen = observe(store);
     REFERENCE.with(|reference| {
         let reference = reference.borrow();
-        // No owner falls back before a step it reported done within the horizon.
-        let floor = TRACE.with(|trace| trace.borrow().steps.iter()
+        // No owner falls back before a step it reported done within the
+        // horizon; a progress-only report holds just progress.
+        let floor = |progress: bool| TRACE.with(|trace| trace.borrow().steps.iter()
             .filter(|s| s.at <= horizon[s.phase][0] && s.window <= horizon[s.phase][1])
+            .filter(|s| progress || !s.progress_only)
             .map(|s| s.boundary).max()).unwrap_or(0).min(reference.boundaries.len() - 1);
-        let boundaries = &reference.boundaries[floor..];
+        let (floor, progress_floor) = (floor(false), floor(true));
         macro_rules! allowed {
-            ($($field:ident),*) => {$(
-                if !boundaries.iter().any(|b| b.$field == seen.$field) {
-                    return Err(format!("{} {:?} is no step boundary's value from {floor} on",
-                        stringify!($field), seen.$field));
+            ($from:expr; $($field:ident),*) => {$(
+                if !reference.boundaries[$from..].iter().any(|b| b.$field == seen.$field) {
+                    return Err(format!("{} {:?} is no step boundary's value from {} on",
+                        stringify!($field), seen.$field, $from));
                 }
             )*};
         }
-        allowed!(selection, progress, destination);
+        allowed!(floor; selection, destination);
+        allowed!(progress_floor; progress);
+        let boundaries = &reference.boundaries[floor..];
         // A rollover archives exactly the month the ledger held before it.
-        if let (StatsLoad::Loaded, Some(active)) = (seen.month.0, reference.active_month)
-            && active.month == seen.month.1.month && active != seen.month.1 {
+        let active = reference.boundaries[0].ledger.2;
+        if seen.month.0 == StatsLoad::Loaded && active.month == seen.month.1.month && active != seen.month.1 {
             return Err(format!("month archive {:?} is not the rolled-over month {active:?}", seen.month.1));
         }
         // A new stats file is renamed into place before its first record
@@ -545,10 +566,10 @@ fn judge<B: StatsBackend>(store: &mut B, horizon: &[[u32; 2]; PHASES], last: boo
         let unborn = |now: StatsLoad, then: fn(&Observed) -> StatsLoad|
             !last && now == StatsLoad::Corrupt && boundaries.iter().any(|b| then(b) == StatsLoad::Absent);
         if !unborn(seen.ledger.0, |b| b.ledger.0) {
-            allowed!(ledger);
+            allowed!(floor; ledger);
         }
         if !unborn(seen.month.0, |b| b.month.0) {
-            allowed!(month);
+            allowed!(floor; month);
         }
         if last && Some(&seen) != boundaries.last() {
             return Err(format!("completed recovery left {seen:?}, clean run left {:?}", boundaries.last()));
@@ -579,7 +600,19 @@ extern "C" fn rs_name(index: u32) -> *const c_char {
 /// Builds the scenario's starting image, one boot per step.
 #[unsafe(no_mangle)]
 extern "C" fn rs_baseline(index: u32) -> bool {
-    scenario(index).baseline.iter().all(|&step| run_steps(&[step], true, 0))
+    let scenario = scenario(index);
+    scenario.baseline.iter().all(|&step| {
+        let before = with_store(&mut StateFacts::new(), |store| observe(store));
+        let done = run_steps(&[step], true, 0);
+        let delivered = with_store(&mut StateFacts::new(), |store| {
+            let seen = observe(store);
+            delivered(store, &before, &seen, step)
+        });
+        match delivered {
+            Err(reason) => clean_failure(scenario, format!("baseline: {reason}")),
+            Ok(()) => done,
+        }
+    })
 }
 
 /// The clean recording: observes each step boundary for later judgement.
@@ -587,16 +620,17 @@ extern "C" fn rs_baseline(index: u32) -> bool {
 extern "C" fn rs_record(index: u32) -> bool {
     let scenario = scenario(index);
     TRACE.with(|trace| *trace.borrow_mut() = Trace::default());
-    let (start, before) = with_store(&mut StateFacts::new(), |store| (observe(store), active_month(store)));
-    let start = Reference { boundaries: vec![start], state_files: state_files(), active_month: before };
+    let start = with_store(&mut StateFacts::new(), |store| observe(store));
+    let start = Reference { boundaries: vec![start], state_files: state_files() };
     REFERENCE.with(|reference| *reference.borrow_mut() = start);
     let mut confirmed = true;
     with_session(true, |_| {}); // the operation starts a fresh boot
     for (i, &step) in scenario.operation.iter().enumerate() {
+        let before = REFERENCE.with(|reference| *reference.borrow().boundaries.last().expect("start boundary"));
         let done = run_steps(&[step], false, i);
         let (seen, delivered) = with_store(&mut StateFacts::new(), |store| {
             let seen = observe(store);
-            let delivered = if done { delivered(store, &seen, step) } else { Ok(()) };
+            let delivered = if done { delivered(store, &before, &seen, step) } else { Ok(()) };
             (seen, delivered)
         });
         if let Err(reason) = delivered {
@@ -605,7 +639,6 @@ extern "C" fn rs_record(index: u32) -> bool {
         confirmed &= done;
         REFERENCE.with(|reference| reference.borrow_mut().boundaries.push(seen));
     }
-    let after = with_store(&mut StateFacts::new(), |store| active_month(store));
     REFERENCE.with(|reference| {
         let reference = reference.borrow();
         let (start, end) = (&reference.boundaries[0], reference.boundaries.last().expect("start boundary"));
@@ -619,20 +652,26 @@ extern "C" fn rs_record(index: u32) -> bool {
             return clean_failure(scenario, format!("fixture is not corrupt: {start:?}"));
         }
         if let Some(stats) = &scenario.stats {
-            if end.ledger != (StatsLoad::Loaded, stats.totals) {
+            if (end.ledger.0, end.ledger.1) != (StatsLoad::Loaded, stats.totals) {
                 return clean_failure(scenario, format!("ledger ended {:?}, expected {:?}", end.ledger, stats.totals));
             }
-            let month = |active: Option<StatsMonth>| active.map_or(MONTH_NONE, |m| m.month);
-            let expected = stats.months.map(|day| day.map_or(MONTH_NONE, |d| stats_clock_for_day(DAY + d, 12).month));
-            if [month(reference.active_month), month(after)] != expected {
-                return clean_failure(scenario, format!("active months {:?} -> {:?}, expected {expected:?}",
-                    reference.active_month, after));
+            // Each counted page step adds 10 pages and 60 seconds (see page()).
+            let counted = |active: &StatsMonth, (day, steps): (u16, u32)| {
+                let seconds = 60 * u64::from(steps);
+                active.month == stats_clock_for_day(DAY + day, 12).month && active.pages == 10 * steps
+                    && active.bucket_seconds.iter().map(|&s| u64::from(s)).sum::<u64>() == seconds
+                    && active.day_seconds.iter().map(|&s| u64::from(s)).sum::<u64>() == seconds
+            };
+            for (observed, expected) in [(start, stats.months[0]), (end, stats.months[1])] {
+                let active = &observed.ledger.2;
+                if !expected.map_or(active.month == MONTH_NONE, |e| counted(active, e)) {
+                    return clean_failure(scenario, format!("active month {active:?}, expected {expected:?}"));
+                }
             }
         }
         // A rollover archives the month it left; a ledger's first month leaves none.
-        if let Some(left) = reference.active_month && left.month != MONTH_NONE
-            && after.is_some_and(|now| now.month != left.month)
-            && end.month != (StatsLoad::Loaded, left) {
+        let (left, now) = (start.ledger.2, end.ledger.2);
+        if left.month != MONTH_NONE && now.month != left.month && end.month != (StatsLoad::Loaded, left) {
             return clean_failure(scenario, format!("rollover archived {:?}, not {left:?}", end.month));
         }
         confirmed
@@ -640,8 +679,12 @@ extern "C" fn rs_record(index: u32) -> bool {
 }
 
 /// What a confirmed step must have delivered, beyond matching the clean run.
-fn delivered<B: Backend>(store: &mut B, seen: &Observed, step: Step) -> Result<(), String> {
+fn delivered<B: Backend>(store: &mut B, before: &Observed, seen: &Observed, step: Step) -> Result<(), String> {
     match step {
+        // A plain save never moves the destination.
+        Save(n, false) if seen.destination != before.destination => {
+            return Err(format!("save of page {n} moved the destination to {:?}", seen.destination));
+        }
         Save(n, reading) => {
             if !matches!(seen.progress, Load::Loaded(saved) if holds_page(&saved, n)) {
                 return Err(format!("save of page {n} left progress {:?}", seen.progress));
