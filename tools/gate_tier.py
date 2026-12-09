@@ -44,6 +44,8 @@ RUST_PACKETS = {'slot_vectors_test.py': ('rust/tests/slot_vectors/',),
                 'large_epub_corpus_test.py': ('rust/tests/large_epub_corpus/',),
                 'producer_fill_policy_test.py': ('rust/tests/producer_fill_policy/',),
                 'reader_startup_test.py': ('rust/tests/reader_startup/',),
+                # Both build the shared sector disk, cold check and FatFs.
+                'fat_sector_harness_test.py': ('rust/tests/fat_harness/',),
                 'reading_state_fat_test.py': ('rust/tests/fat_harness/',),
                 'reader_recovery_test.py': ('rust/tests/reader_short_turn/',
                                             'rust/tests/reader_action_storage/'),

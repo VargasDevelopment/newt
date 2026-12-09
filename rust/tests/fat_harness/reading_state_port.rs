@@ -384,6 +384,8 @@ fn run_step<B: NamespaceBackend>(store: &mut B, checkpoint: &mut ReaderCheckpoin
                 (SaveOutcome::Verified, SaveOutcome::Verified) => Reported::All,
                 (SaveOutcome::Verified, _) if !reading => Reported::All,
                 (SaveOutcome::Verified, _) => Reported::Progress,
+                // A verified destination names verified progress, so it holds both.
+                (_, SaveOutcome::Verified) => Reported::All,
                 _ => Reported::Nothing,
             };
         }

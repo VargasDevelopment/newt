@@ -58,6 +58,12 @@ CONTROLS = (
      "                self.note_attempted(candidate.book, attempted);\n            }\n            let mut result = result;\n"
      "            result.progress = Outcome::Verified;\n            self.observe(result);\n            return result;",
      "first_open", "sync failure="),
+    # Reports a Reading destination it never wrote when the progress save fails.
+    ("unwritten_destination_reported", "firmware/reader_checkpoint.rs",
+     "            progress: Outcome::Unconfirmed,\n            destination: Outcome::Unchanged,\n        };\n        // Frozen",
+     "            progress: Outcome::Unconfirmed,\n"
+     "            destination: if commit_reading { Outcome::Verified } else { Outcome::Unchanged },\n        };\n        // Frozen",
+     "first_open", "sync failure="),
     ("destination_before_progress", "firmware/reader_checkpoint.rs",
      "        let mut proposed = candidate;\n        let mut progress_store",
      "        if commit_reading {\n"
