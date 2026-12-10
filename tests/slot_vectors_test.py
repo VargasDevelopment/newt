@@ -25,7 +25,7 @@ from gate_tier import negative_controls
 from installer_test import OUTPUT as VECTORS
 
 IDENTITY = 'core/src/slot_installer/identity.rs'
-DEVICE = 'salamander/device/lib.rs'
+DEVICE = 'salamander/device/x3.rs'
 INSTALLER = 'core/src/slot_installer.rs'
 CARD = 'core/src/update_card.rs'
 SEMVER = 'core/src/update_manifest/semver.rs'

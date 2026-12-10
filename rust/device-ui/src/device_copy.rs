@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn another_device_never_reads_x3() {
-        use salamander_device::a4_fixture::{DEVICE_NAME as A4_NAME, DEVICE_SHORT_NAME as A4};
+        use salamander_device::a4::{DEVICE_NAME as A4_NAME, DEVICE_SHORT_NAME as A4};
         assert_eq!(named_copy!(KEEP_POWERED, A4), "Do not turn off the A4 or remove the card.");
         assert_eq!(named_copy!(ABOUT_HEADING, A4_NAME), "Newt for EEGO A4");
         for copy in SHORT_LINES {

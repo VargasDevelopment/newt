@@ -1,7 +1,7 @@
 # Salamander
 
-Salamander is Newt's device layer: the code that talks to the X3's SDK and
-hardware. Newt above it should not know which device it runs on (#292).
+Salamander is Newt's device layer. Shared code uses its hardware capabilities
+and geometry.
 
 | Crate | Package | Role |
 |---|---|---|
@@ -16,7 +16,14 @@ hardware. Newt above it should not know which device it runs on (#292).
 `device` holds the device's plain facts: panel geometry (which
 `newt_core::frame` derives Newt's portrait frame from), orientation notes, and
 the SoC's app-image layout (chip ID and flash-mapped segment windows for
-`newt_core::update_card::slot_installer`).
+`newt_core::update_card::slot_installer`). The root exports the X3 facts by
+default. Enable `salamander-device/a4` to compile portable crates with A4 facts.
+
+The A4 native I²C port owns the controller shared by touch, the clock and the
+optional frontlight. It uses synchronous ESP-IDF register transfers and a
+FreeRTOS mutex for both transfers and bus recovery. A4 firmware integration
+must initialize the port on the boot task and route all three peripherals
+through it.
 
 ## Natives stay here
 
@@ -31,4 +38,4 @@ Step 1 only grouped and named the layer. Still open:
 - move the firmware crate's natives (Wi-Fi, TLS, update, fonts, NVS leaf,
   power) behind Salamander and shrink `native_exceptions`;
 - a host adapter for the preview fakes;
-- real device interfaces, once a second device exists.
+- A4 startup and native device integration.

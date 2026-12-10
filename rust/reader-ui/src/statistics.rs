@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn key_legend_names_keys_only_on_a_button_led_device() {
-        let touch = salamander_device::a4_fixture::INPUT_CAPS;
+        let touch = salamander_device::a4::INPUT_CAPS;
         for (ready, view, x3) in [
             (false, StatsGraphView::Days, "Next: days read · Back: menu"),
             (true, StatsGraphView::Summary, "Next: days read · Back: menu"),
