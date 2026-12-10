@@ -3,7 +3,7 @@ extern crate std;
 use super::*;
 use crate::{HomePlane, render_stage_home_focus};
 use newt_core::frame::{FRAME_BYTES, FooterPolicy, HintPlacement, Insets, WIDTH, to_native_selector_regions};
-use salamander_device::a4_fixture;
+use salamander_device::a4;
 
 #[test]
 fn x3_home_keeps_its_pixel_geometry() {
@@ -25,7 +25,7 @@ fn a4_home_fits_the_safe_area_with_or_without_button_hints() {
     // A button-hint footer comes with a rail centred like the X3's.
     let railed = InputCaps { hints: HintPlacement::Rail { centres: [107, 213, 343, 449] }, ..INPUT_CAPS };
     for safe_top in [12, 24] {
-        for (footer, input) in [(FooterPolicy::ButtonHints, railed), (FooterPolicy::None, a4_fixture::INPUT_CAPS)] {
+        for (footer, input) in [(FooterPolicy::ButtonHints, railed), (FooterPolicy::None, a4::INPUT_CAPS)] {
             let layout = StageLayout::new(Screen {
                 width: 552,
                 height: 768,
@@ -64,7 +64,7 @@ fn a4_home_fits_the_safe_area_with_or_without_button_hints() {
     }
     let asymmetric = StageLayout::new(Screen {
         width: 552, height: 768, safe: Insets { left: 20, ..Insets::ZERO }, footer: FooterPolicy::None,
-    }, a4_fixture::INPUT_CAPS);
+    }, a4::INPUT_CAPS);
     assert_eq!(asymmetric.centre, 286);
     assert_eq!(asymmetric.cover_origin().0 + 72, 286);
     assert_eq!(asymmetric.tile_left(1) + TILE_WIDTH / 2, 286);
@@ -72,11 +72,12 @@ fn a4_home_fits_the_safe_area_with_or_without_button_hints() {
 
 #[test]
 fn backdrop_centres_without_scaling_and_crops_at_screen_edges() {
-    let wider = StageLayout::new(a4_fixture::SCREEN, a4_fixture::INPUT_CAPS);
+    let wider = StageLayout::new(a4::SCREEN, a4::INPUT_CAPS);
     assert_eq!(wider.backdrop_left(), 12);
     assert_eq!(wider.backdrop_pixel(11, 0), None);
-    assert_eq!(wider.backdrop_pixel(12, 0), Some(0));
-    assert_eq!(wider.backdrop_pixel(539, 767), Some(768 * BACKDROP_WIDTH - 1));
+    assert_eq!(wider.backdrop_pixel(12, 23), None);
+    assert_eq!(wider.backdrop_pixel(12, 24), Some(0));
+    assert_eq!(wider.backdrop_pixel(539, 767), Some(744 * BACKDROP_WIDTH - 1));
     assert_eq!(wider.backdrop_pixel(540, 767), None);
     assert_eq!(wider.backdrop_pixel(12, 768), None);
 
@@ -197,10 +198,9 @@ fn x3_targets_are_the_drawn_tiles_and_book() {
 
 #[test]
 fn a4_targets_stay_inside_the_body_and_apart() {
-    let bezel = Insets { top: 24, right: 24, bottom: 8, left: 24 };
-    for safe in [Insets::ZERO, bezel] {
-        let screen = Screen { safe, ..a4_fixture::SCREEN };
-        let layout = StageLayout::new(screen, a4_fixture::INPUT_CAPS);
+    for safe in [Insets::ZERO, a4::SCREEN.safe] {
+        let screen = Screen { safe, ..a4::SCREEN };
+        let layout = StageLayout::new(screen, a4::INPUT_CAPS);
         // The public entry point lays Home out for the targets' own screen.
         let mut targets = HitTargets::<16>::new(screen);
         crate::stage_home_hit_targets(&crate::HomeData::default(), &mut targets);

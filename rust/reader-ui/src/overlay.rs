@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn key_legend_names_keys_only_on_a_button_led_device() {
         assert_eq!(choose_hint(&INPUT_CAPS), b"Prev/Next: choose / Select / Back");
-        assert_eq!(choose_hint(&salamander_device::a4_fixture::INPUT_CAPS), b"");
+        assert_eq!(choose_hint(&salamander_device::a4::INPUT_CAPS), b"");
     }
 
     #[test]

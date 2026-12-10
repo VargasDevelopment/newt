@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn only_button_led_devices_name_the_side_buttons() {
         assert_eq!(row_hint(&INPUT_CAPS), Some(b"The side buttons move between rows.".as_slice()));
-        assert_eq!(row_hint(&salamander_device::a4_fixture::INPUT_CAPS), None);
+        assert_eq!(row_hint(&salamander_device::a4::INPUT_CAPS), None);
     }
 
     #[test]

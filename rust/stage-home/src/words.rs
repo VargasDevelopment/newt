@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(book_prompt(&INPUT_CAPS, false), BookPrompt::AfterReadKey(b"to carry on"));
         assert_eq!(book_prompt(&INPUT_CAPS, true), BookPrompt::AfterReadKey(b"to begin"));
         assert_eq!(resume_hint(&INPUT_CAPS), b"Press Read to carry on.");
-        let touch = salamander_device::a4_fixture::INPUT_CAPS;
+        let touch = salamander_device::a4::INPUT_CAPS;
         assert_eq!(book_prompt(&touch, false), BookPrompt::Line(b"Tap to carry on"));
         assert_eq!(book_prompt(&touch, true), BookPrompt::Line(b"Tap to begin"));
         assert_eq!(resume_hint(&touch), b"Tap to carry on.");

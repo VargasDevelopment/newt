@@ -2,7 +2,7 @@
 extern crate std;
 use super::*;
 use newt_core::frame::{FRAME_BYTES, Insets};
-use salamander_device::a4_fixture;
+use salamander_device::a4;
 use std::{boxed::Box, vec::Vec};
 
 const PORTRAIT_X3: ViewSettings = ViewSettings { orientation: Orientation::Portrait, ..ViewSettings::DEFAULT };
@@ -105,9 +105,8 @@ fn x3_rows_and_card_are_drawn_where_they_are_tapped() {
 
 #[test]
 fn a4_overlays_fit_their_capacity_in_every_orientation() {
-    let bezel = Insets { top: 24, right: 24, bottom: 8, left: 24 };
-    for safe in [Insets::ZERO, bezel] {
-        let portrait = Screen { safe, ..a4_fixture::SCREEN };
+    for safe in [Insets::ZERO, a4::SCREEN.safe] {
+        let portrait = Screen { safe, ..a4::SCREEN };
         for orientation in Orientation::ALL {
             let screen = orientation.screen(portrait);
             let mut listed = Vec::new();
@@ -241,10 +240,9 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
 
 #[test]
 fn pages_split_the_safe_area_into_thirds() {
-    let bezel = Insets { top: 24, right: 24, bottom: 8, left: 24 };
     // 500 wide leaves a remainder of two to share out.
-    let portraits = [reader_screen(PORTRAIT_X3), a4_fixture::SCREEN, Screen { safe: bezel, ..a4_fixture::SCREEN },
-        Screen { width: 500, ..a4_fixture::SCREEN }];
+    let portraits = [reader_screen(PORTRAIT_X3), a4::SCREEN, Screen { safe: Insets::ZERO, ..a4::SCREEN },
+        Screen { width: 500, ..a4::SCREEN }];
     for portrait in portraits {
         for orientation in Orientation::ALL {
             let screen = orientation.screen(portrait);

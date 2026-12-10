@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::{FooterPolicy, SCREEN, Screen};
+use crate::{FooterPolicy, Screen};
 
 /// Semantic actions with a physical button source. Power is reserved for sleep/wake.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,24 +90,10 @@ impl InputCaps {
     }
 }
 
-/// Physical controls on the Xteink X3, with the rail aligned to its chin buttons.
-pub const INPUT_CAPS: InputCaps = InputCaps {
-    buttons: ButtonSet::PREVIOUS
-        .union(ButtonSet::NEXT)
-        .union(ButtonSet::ACTIVATE)
-        .union(ButtonSet::BACK)
-        .union(ButtonSet::READ)
-        .union(ButtonSet::SLEEP),
-    hints: HintPlacement::Rail { centres: [95, 201, 331, 437] },
-    touch: None,
-    home_key: false,
-};
-
-const _: () = assert!(INPUT_CAPS.is_valid_for(SCREEN));
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::x3::{INPUT_CAPS, SCREEN};
 
     #[test]
     fn x3_has_six_button_actions_and_no_touch() {
@@ -125,7 +111,7 @@ mod tests {
 
     #[test]
     fn a4_has_touch_and_side_buttons_without_a_rail() {
-        let (caps, screen) = (crate::a4_fixture::INPUT_CAPS, crate::a4_fixture::SCREEN);
+        let (caps, screen) = (crate::a4::INPUT_CAPS, crate::a4::SCREEN);
         assert!(caps.is_valid_for(screen));
         assert!(!caps.buttons.contains(ButtonSet::BACK));
         assert_eq!(caps.rail_centres(screen), None);

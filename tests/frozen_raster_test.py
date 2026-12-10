@@ -30,7 +30,7 @@ def main():
                 source.mkdir()
                 workspace = source / 'rust'
                 support.copy_workspace(ROOT / 'rust', workspace)
-                device = workspace / 'salamander/device/lib.rs'
+                device = workspace / 'salamander/device/x3.rs'
                 text = device.read_text()
                 anchor = 'native_width: 792, native_height: 528'
                 support.require(text.count(anchor) == 1, 'one panel fixture anchor')
@@ -38,18 +38,15 @@ def main():
                 if footer:
                     text = text.replace('safe: Insets::ZERO,', 'safe: Insets { top: 24, right: 24, bottom: 8, left: 24 },')
                     text = text.replace('footer: FooterPolicy::ButtonHints,', f'footer: FooterPolicy::{footer},')
-                device.write_text(text)
                 # The wider fixture has the same chin buttons as X3 shifted
                 # with its raster band. Its device facts must describe them.
-                capabilities = device.with_name('input_caps.rs')
-                text = capabilities.read_text()
                 centres = (95, 201, 331, 437)
                 left = (height - 528) // 2
                 shifted = ', '.join(str(centre + left) for centre in centres)
                 anchor = 'hints: HintPlacement::Rail { centres: [95, 201, 331, 437] },'
                 support.require(text.count(anchor) == 1, 'one rail fixture anchor')
                 hints = 'None' if footer == 'None' else f'Rail {{ centres: [{shifted}] }}'
-                capabilities.write_text(text.replace(anchor, f'hints: HintPlacement::{hints},'))
+                device.write_text(text.replace(anchor, f'hints: HintPlacement::{hints},'))
                 harness = source / 'raster.rs'
                 shutil.copyfile(ROOT / 'tests/frozen_raster.rs', harness)
                 sealed = support.SourceSeal(source)

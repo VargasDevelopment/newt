@@ -25,7 +25,7 @@
   },
   {
     "name": "startup-default-orientation-landscape",
-    "file": "salamander/device/lib.rs",
+    "file": "salamander/device/x3.rs",
     "old": "pub const DEFAULT_ORIENTATION: &str = \"portrait\";",
     "new": "pub const DEFAULT_ORIENTATION: &str = \"landscape-ccw\";",
     "kind": "startup-crate",
