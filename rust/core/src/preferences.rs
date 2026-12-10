@@ -1,4 +1,5 @@
 //! Reader view settings and NWTP v1-v4 compatibility.
+use crate::frame::{Insets, Screen};
 use crate::settings_contract::{Lookup, ORIENTATION, ORIENTATIONS, TEXT_SIZE, stored_for};
 use crate::wire::{crc32, get32, put32};
 
@@ -27,6 +28,18 @@ impl Orientation {
             Self::Portrait => false,
             Self::LandscapeCcw | Self::LandscapeCw => true,
         }
+    }
+
+    /// Orient portrait geometry in the same directions as the reader frame.
+    /// The footer stays at the bottom of the oriented safe area.
+    pub const fn screen(self, portrait: Screen) -> Screen {
+        let Insets { top, right, bottom, left } = portrait.safe;
+        let safe = match self {
+            Self::Portrait => return portrait,
+            Self::LandscapeCcw => Insets { top: right, right: bottom, bottom: left, left: top },
+            Self::LandscapeCw => Insets { top: left, right: top, bottom: right, left: bottom },
+        };
+        Screen { width: portrait.height, height: portrait.width, safe, ..portrait }
     }
 
     pub const fn from_byte(value: u8) -> Option<Self> {
