@@ -11,9 +11,10 @@ import tempfile
 from pathlib import Path
 
 from preview_reader_cancel_test import (
-    BACK, CROSS_CHAPTER_TURN, HOME, LEFT, LIBRARY, NO_SESSION, POWER, READER, TO_CHAPTER_END, TO_OTHER_BOOK,
-    check, check_controls, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run,
-    rust_preview, screen_of, seed, timeout_stall, TIMED_OUT_EXIT_REFUSED, TIMED_OUT_EXIT_TAKES_LOAN,
+    BACK, CONFIRM, CROSS_CHAPTER_TURN, HOME, LEFT, LIBRARY, NO_SESSION, POWER, READER, RIGHT,
+    TIMED_OUT_EXIT_REFUSED, TIMED_OUT_EXIT_TAKES_LOAN, TO_CHAPTER_END, TO_OTHER_BOOK, check, check_controls, diag_of,
+    jump_setup, other_book_problem, preview_driver, read_problem, reopened, run, rust_preview, screen_of, seed,
+    timeout_stall,
 )
 from preview_reader_stale_press_test import IDLE_BEFORE_DRAIN
 from gate_tier import negative_controls
@@ -46,32 +47,45 @@ def timed_out_action_goes_home(binary):
 
 def timed_out_turn_keeps_page(binary):
     """A Next or Previous into another chapter that runs out of time keeps the
-    book open on the same frame. The next press turns, and Back saves the page
-    for a cold boot. The same read failing outright still closes the book."""
+    book open on the same frame, also into a long chapter. The next press turns, and Back saves the page for a cold boot.
+    The same read failing outright still closes the book."""
     with tempfile.TemporaryDirectory(prefix='newt-timeout-turn-') as td:
         d = Path(td)
         book, *_ = seed(binary, d, 'healthy', 0)
         for what, keys in (('Next', TO_CHAPTER_END + (CROSS_CHAPTER_TURN,)),
                            ('Previous', TO_CHAPTER_END + (CROSS_CHAPTER_TURN, LEFT))):
-            shown = diag_of(run(binary, d, keys[:-1]))
-            page = [shown['actual_spine'], shown['actual_character']]
-            frame = (d / 'frame.pbm').read_bytes()
-            turned = diag_of(run(binary, d, keys))
-            assert turned['actual_spine'] != page[0], (what, turned)
-            stall = timeout_stall(binary, d, keys)
-            if problem := read_problem(run(binary, d, keys, stall), book, page):
-                return f'a timed-out {what} showed {problem}'
-            if (d / 'frame.pbm').read_bytes() != frame:
-                return f'a timed-out {what} changed the shown frame'
-            target = [turned['actual_spine'], turned['actual_character']]
-            if problem := read_problem(run(binary, d, keys + keys[-1:], stall), book, target):
-                return f'{what} again after a timeout showed {problem}'
-            run(binary, d, keys + (BACK,), stall)
-            if list(reopened(binary, d)) != [book, *page]:
-                return f'Back after a timed-out {what} did not save the shown page {page}'
-            failed = run(binary, d, keys, {**stall, 'card.slow.ms': '0', 'card.slow.eio': '1'})
-            if screen_of(failed) != READER or diag_of(failed).get('reader_open') == '1':
-                return f'a failed {what} read left the book open ({screen_of(failed)}, {diag_of(failed)})'
+            if problem := turn_keeps_page(binary, d, book, what, keys):
+                return problem
+    with tempfile.TemporaryDirectory(prefix='newt-timeout-long-turn-') as td:
+        d = Path(td)
+        book, _, _, load, _, _ = jump_setup(binary, d)
+        # The fourth Contents row opens the second chapter; Previous from
+        # there lays out the long first chapter's last page.
+        keys = load + (RIGHT,) * 4 + (CONFIRM, LEFT)
+        return turn_keeps_page(binary, d, book, 'long Previous', keys)
+
+
+def turn_keeps_page(binary, d, book, what, keys):
+    """One cross-chapter turn of timed_out_turn_keeps_page."""
+    shown = diag_of(run(binary, d, keys[:-1]))
+    page = [shown['actual_spine'], shown['actual_character']]
+    frame = (d / 'frame.pbm').read_bytes()
+    turned = diag_of(run(binary, d, keys))
+    assert turned['actual_spine'] != page[0], (what, turned)
+    stall = timeout_stall(binary, d, keys)
+    if problem := read_problem(run(binary, d, keys, stall), book, page):
+        return f'a timed-out {what} showed {problem}'
+    if (d / 'frame.pbm').read_bytes() != frame:
+        return f'a timed-out {what} changed the shown frame'
+    target = [turned['actual_spine'], turned['actual_character']]
+    if problem := read_problem(run(binary, d, keys + keys[-1:], stall), book, target):
+        return f'{what} again after a timeout showed {problem}'
+    run(binary, d, keys + (BACK,), stall)
+    if list(reopened(binary, d)) != [book, *page]:
+        return f'Back after a timed-out {what} did not save the shown page {page}'
+    failed = run(binary, d, keys, {**stall, 'card.slow.ms': '0', 'card.slow.eio': '1'})
+    if screen_of(failed) != READER or diag_of(failed).get('reader_open') == '1':
+        return f'a failed {what} read left the book open ({screen_of(failed)}, {diag_of(failed)})'
 
 
 def power_timeout_sleeps(binary):

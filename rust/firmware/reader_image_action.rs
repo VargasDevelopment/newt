@@ -126,8 +126,9 @@ impl Runtime {
     }
 
     /// A timeout that stopped an owner which still holds progress keeps that
-    /// progress savable on exit, whether the owner closed (a strict source) or
-    /// stayed open (a session whose probe stalled). A later action that ends
+    /// progress savable on exit, whether the owner closed (a strict source
+    /// under a Contents load or jump) or stayed open (any timed-out turn,
+    /// #228). A later action that ends
     /// with the owner open and no timeout clears this. An open owner also owes
     /// its next operation one receipt reload (#228).
     fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool) {
@@ -208,8 +209,8 @@ impl Runtime {
             || (self.closed_exit == ClosedExit::TimedOut && matches!(action, Action::Back | Action::Sleep)) {
             // SampleReader has no storage after failed admission, but main's
             // real menu/draft and Back/Sleep intents still exist. A timed-out
-            // live action left a closed owner that a strict source refuses to
-            // relend, so its exits must not take the live-reader loan.
+            // live action may have left a closed owner that a strict source
+            // refuses to relend, so its exits must not take the live-reader loan.
             (Some(newt_reader_ui::dispatch_unavailable_reader_ui(&mut self.reader_ui,
                 self.settings, action)), action_at)
         } else {
