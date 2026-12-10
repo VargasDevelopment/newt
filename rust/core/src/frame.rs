@@ -7,7 +7,10 @@
 use crate::preferences::Orientation;
 use salamander_device::DISPLAY;
 
-pub use salamander_device::{FooterPolicy, Insets, LayoutRect, SCREEN, Screen};
+pub use salamander_device::{
+    ButtonSet, FooterPolicy, HintPlacement, INPUT_CAPS, InputCaps, Insets, LayoutRect, SCREEN,
+    Screen, TouchCaps,
+};
 
 /// Newt's portrait frame: the device's panel, a quarter turn from native.
 pub const WIDTH: usize = DISPLAY.native_height;

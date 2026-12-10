@@ -16,8 +16,13 @@ pub struct Display {
 /// The Xteink X3 panel. Newt draws it portrait, a quarter turn from native.
 pub const DISPLAY: Display = Display { native_width: 792, native_height: 528 };
 
+mod input_caps;
 mod screen;
+pub use input_caps::{ButtonSet, HintPlacement, INPUT_CAPS, InputCaps, TouchCaps};
 pub use screen::{FooterPolicy, Insets, LayoutRect, Screen};
+
+/// Reader-facing name of the device.
+pub const DEVICE_NAME: &str = "Xteink X3";
 
 /// The Xteink X3's logical screen in portrait.
 pub const SCREEN: Screen = Screen {

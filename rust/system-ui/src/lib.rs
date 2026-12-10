@@ -6,6 +6,19 @@ mod data;
 mod layout;
 mod shell;
 mod sleep_frost;
+
+#[cfg(test)]
+mod test_device {
+    use newt_core::frame::{ButtonSet, FooterPolicy, HintPlacement, InputCaps, SCREEN, Screen, TouchCaps};
+
+    pub const A4: Screen = Screen { width: 552, height: 768, footer: FooterPolicy::None, ..SCREEN };
+    pub const A4_CAPS: InputCaps = InputCaps {
+        buttons: ButtonSet::PREVIOUS.union(ButtonSet::NEXT).union(ButtonSet::SLEEP),
+        hints: HintPlacement::None,
+        touch: Some(TouchCaps { contacts: 1, wake: false }),
+        home_key: true,
+    };
+}
 pub use contract::*;
 pub use sleep_frost::{SLEEP_FROST_SCRATCH_BYTES, SleepFrostError, frost_sleep_backdrop_in_place};
 use core::ffi::CStr;
@@ -127,12 +140,13 @@ pub const fn clamped_list_buttons<'a>(
 }
 pub const SYSTEM_ROW_PITCH: i32 = 43;
 const CONTENT_INSET: i32 = 22;
+const TITLE_TOP_OFFSET: i32 = 20;
 /// The card sits under the system bar and above the footer, inset from the
 /// safe sides, so system pages follow the device's `Screen`.
 pub const SYSTEM_CARD: Card = layout::SHELL.card;
 pub const SYSTEM_CONTENT_LEFT: i32 = SYSTEM_CARD.x + CONTENT_INSET;
 pub const SYSTEM_CONTENT_WIDTH: i32 = SYSTEM_CARD.width - 2 * CONTENT_INSET;
-pub const SYSTEM_TITLE_TOP: i32 = SYSTEM_CARD.y + 20;
+pub const SYSTEM_TITLE_TOP: i32 = SYSTEM_CARD.y + TITLE_TOP_OFFSET;
 /// Where a page's rows or text start under its one-line title.
 pub const SYSTEM_BODY_TOP: i32 = SYSTEM_TITLE_TOP + 62;
 // Keep the content inside the card and the card clear of the bar and footer.
@@ -153,10 +167,30 @@ pub struct SystemPage<'a> {
 }
 impl<'a> SystemPage<'a> {
     pub fn new(
+        frame: Option<&'a mut Frame>,
+        bar: &SystemBar,
+        buttons: SystemButtons<'_>,
+        title: Option<&[u8]>,
+    ) -> Self {
+        Self::draw(frame, bar, buttons, title, buttons.shows(ButtonSlot::Back))
+    }
+
+    /// Draw a page whose Back action is declared independently of its rail label.
+    pub fn with_contract(
+        frame: Option<&'a mut Frame>,
+        bar: &SystemBar,
+        contract: ButtonContract<'_>,
+        title: Option<&[u8]>,
+    ) -> Self {
+        Self::draw(frame, bar, contract.buttons, title, contract.handled.contains(Action::Back))
+    }
+
+    fn draw(
         mut frame: Option<&'a mut Frame>,
         bar: &SystemBar,
         buttons: SystemButtons<'_>,
         title: Option<&[u8]>,
+        has_back: bool,
     ) -> Self {
         draw_frosted_system_base(bar, HomePlane::Monochrome, frame.as_deref_mut());
         draw_system_footer(frame.as_deref_mut(), buttons, HomePlane::Monochrome);
@@ -164,15 +198,7 @@ impl<'a> SystemPage<'a> {
         let c = SYSTEM_CARD;
         canvas.panel(c.x, c.y, c.width, c.height);
         canvas.clip(c.x, c.y, c.width, c.height);
-        canvas.text(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_TITLE_TOP,
-            title,
-            32,
-            true,
-            SYSTEM_CONTENT_WIDTH,
-            true,
-        );
+        shell::draw_page_title(&mut canvas, &layout::SHELL, title, has_back);
         Self { canvas }
     }
     pub fn canvas(&mut self) -> &mut UiCanvas<'a> {
