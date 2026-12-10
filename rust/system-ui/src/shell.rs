@@ -1,6 +1,7 @@
 use crate::{
-    CLOCK_TEXT_BYTES, Frame, Geometry, HEIGHT, HomePlane, SystemBar, SystemButtons, WIDTH, data,
-    format_clock_text, layout::SHELL,
+    ButtonSlot, CLOCK_TEXT_BYTES, CONTENT_INSET, Frame, Geometry, HEIGHT, HomePlane, SystemBar,
+    SystemButtons, TITLE_TOP_OFFSET, UiCanvas, WIDTH, data, format_clock_text,
+    layout::{Rail, SHELL, ShellLayout},
 };
 use core::ffi::CStr;
 use newt_ui_canvas::atlas::{self, Face, Stamp};
@@ -91,6 +92,7 @@ fn home_text(
     face: Face,
     max_width: i32,
     anchor: u8,
+    clip_x: (i32, i32),
 ) {
     // Exact HomeCanvas fit buffer, distinct from UiCanvas's 256-byte text buffer.
     let mut text = [0u8; 128];
@@ -129,6 +131,7 @@ fn home_text(
         },
     );
     let right = (WIDTH as i32).min(left + max_width);
+    let (left, right) = (left.max(clip_x.0), right.min(clip_x.1));
     if let Some(l) = data::LABELS
         .iter()
         .find(|l| l.face == face as u8 && l.anchor == anchor && l.text == text)
@@ -218,6 +221,7 @@ pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Opti
         Face::R24,
         112,
         1,
+        (0, WIDTH as i32),
     );
     let mut value = [0; 48];
     home_text(
@@ -234,6 +238,7 @@ pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Opti
         Face::R21,
         180,
         2,
+        (0, WIDTH as i32),
     );
 }
 pub fn draw_frosted_system_base(bar: &SystemBar, plane: HomePlane, frame: Option<&mut Frame>) {
@@ -255,39 +260,138 @@ pub fn draw_canonical_wordmark(frame: Option<&mut Frame>, plane: HomePlane) {
     }
 }
 pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>, plane: HomePlane) {
-    let Some(frame) = frame else {
+    draw_footer(frame, buttons, plane, SHELL.rail);
+}
+
+fn draw_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>, plane: HomePlane, rail: Option<Rail>) {
+    let (Some(frame), Some(rail)) = (frame, rail) else {
         return;
     };
     let (top, bottom) = (SHELL.footer_top, SHELL.footer_bottom);
-    if top == bottom {
-        return;
-    }
     frame[top as usize * (WIDTH / 8)..bottom as usize * (WIDTH / 8)].fill(
         if plane == HomePlane::Monochrome { 0 } else { 255 },
     );
-    for (pill, label) in SHELL.pills.into_iter().zip([
-        buttons.back,
-        buttons.confirm,
-        buttons.previous,
-        buttons.next,
-    ]) {
-        if cstr(label).is_empty() {
+    for slot in ButtonSlot::ALL {
+        let (Some(pill), Some(label)) = (rail.pill(slot), buttons.label_for(slot)) else {
             continue;
-        }
+        };
         let (left, right) = pill.bytes;
         base_rows(frame, plane, top, bottom, left, right);
         // Keep the setup prompt's full action in the standard button cell.
-        let face = if label == Some(b"Choose") { Face::R24 } else { Face::R28 };
-        home_text(frame, plane, pill.centre, bottom - 13, label, face, 94, 1);
+        let face = if label == b"Choose" { Face::R24 } else { Face::R28 };
+        // Frost and glyphs share the same cell, including at a safe inset.
+        let clip_x = ((left * 8) as i32, (right * 8) as i32);
+        home_text(frame, plane, pill.centre, bottom - 13, Some(label), face, 94, 1, clip_x);
     }
 }
 pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
-    let (Some(frame), Some(pill)) = (frame, SHELL.pills.get(slot)) else {
+    let (Some(frame), Some(rail), Some(&slot)) = (frame, SHELL.rail, ButtonSlot::ALL.get(slot)) else {
+        return false;
+    };
+    let Some(pill) = rail.pill(slot) else {
         return false;
     };
     let (left, right) = pill.bytes;
     (SHELL.footer_top as usize..SHELL.footer_bottom as usize)
         .any(|y| (left..right).any(|byte| frame[y * (WIDTH / 8) + byte] != 0))
+}
+
+const BACK_WIDTH: i32 = 80;
+const BACK_GAP: i32 = 16;
+const BACK_PADDING: i32 = 12;
+const BACK_FONT: u32 = 21;
+
+pub(crate) fn draw_page_title(
+    canvas: &mut UiCanvas<'_>,
+    layout: &ShellLayout,
+    title: Option<&[u8]>,
+    has_back: bool,
+) {
+    let mut left = layout.card.x + CONTENT_INSET;
+    let mut width = layout.card.width - 2 * CONTENT_INSET;
+    let top = layout.card.y + TITLE_TOP_OFFSET;
+    if layout.touch_back && has_back && width >= BACK_WIDTH {
+        canvas.outline(left, top, BACK_WIDTH, 38);
+        canvas.text(
+            left + BACK_PADDING, top + 6, Some(b"Back"), BACK_FONT, false,
+            BACK_WIDTH - 2 * BACK_PADDING, true,
+        );
+        left += BACK_WIDTH + BACK_GAP;
+        width -= BACK_WIDTH + BACK_GAP;
+    }
+    if width > 0 {
+        canvas.text(left, top, title, 32, true, width, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_device::{A4, A4_CAPS};
+    use newt_core::frame::{ButtonSet, FooterPolicy, INPUT_CAPS, InputCaps, Insets, SCREEN, Screen, TouchCaps};
+
+    #[test]
+    fn footer_only_paints_supported_button_slots() {
+        let mut frame = [0; crate::FRAME_BYTES];
+        let layout = ShellLayout::new(SCREEN, InputCaps { buttons: ButtonSet::NEXT, ..INPUT_CAPS });
+        let labels = SystemButtons::explicit(Some(b"Back"), Some(b"Select"), Some(b"Up"), Some(b"Down"));
+        draw_footer(Some(&mut frame), labels, HomePlane::Monochrome, layout.rail);
+        for (slot, expected) in [false, false, false, true].into_iter().enumerate() {
+            assert_eq!(system_footer_shows(Some(&frame), slot), expected);
+        }
+
+        // With no rail, painting leaves the frame as it found it.
+        let before = frame;
+        let layout = ShellLayout::new(A4, A4_CAPS);
+        draw_footer(Some(&mut frame), labels, HomePlane::Monochrome, layout.rail);
+        assert_eq!(frame, before);
+
+        let inset = Screen { safe: Insets { left: 90, ..Insets::ZERO }, ..SCREEN };
+        let layout = ShellLayout::new(inset, INPUT_CAPS);
+        draw_footer(Some(&mut frame), SystemButtons::back_only(b"Back"), HomePlane::Monochrome, layout.rail);
+        let rows = frame[layout.footer_top as usize * (WIDTH / 8)..].chunks_exact(WIDTH / 8);
+        assert!(rows.clone().all(|row| row[..12].iter().all(|&byte| byte == 0)));
+        assert!(rows.flat_map(|row| &row[12..]).any(|&byte| byte != 0));
+    }
+
+    #[test]
+    fn header_back_needs_touch_no_rail_and_a_back_action() {
+        assert!(atlas::text_width(Some(b"Back"), BACK_FONT, false) <= BACK_WIDTH - 2 * BACK_PADDING);
+        let render = |screen: Screen, caps, title, has_back| {
+            let layout = ShellLayout::new(screen, caps);
+            let mut frame = [0; crate::FRAME_BYTES];
+            let mut canvas = UiCanvas::portrait(Some(&mut frame));
+            draw_page_title(&mut canvas, &layout, title, has_back);
+            frame
+        };
+        let title = Some(b"Settings" as &[u8]);
+        let no_footer = Screen { footer: FooterPolicy::None, ..SCREEN };
+        let touch_back = render(no_footer, A4_CAPS, title, true);
+        let touch_root = render(no_footer, A4_CAPS, title, false);
+        let back_only = render(no_footer, A4_CAPS, None, true);
+        let card = ShellLayout::new(no_footer, A4_CAPS).card;
+        let left = (card.x + CONTENT_INSET) as usize;
+        let top = (card.y + TITLE_TOP_OFFSET) as usize;
+        let ink = |frame: &Frame, x: usize, y: usize| {
+            frame[(y * WIDTH + x) / 8] & (0x80 >> (x % 8)) != 0
+        };
+        let back_label_inks = (top + 1..top + 37).any(|y| {
+            (left + 1..left + BACK_WIDTH as usize - 1).any(|x| ink(&back_only, x, y))
+        });
+        assert!(back_label_inks);
+        assert!(touch_root.iter().any(|&byte| byte != 0));
+        let title_left = left + (BACK_WIDTH + BACK_GAP) as usize;
+        assert!((top..top + 38).any(|y| (title_left..WIDTH).any(|x| ink(&touch_back, x, y))));
+        let buttons_only = InputCaps { touch: None, ..A4_CAPS };
+        assert!(render(no_footer, buttons_only, title, true) == touch_root);
+        let invalid_touch = InputCaps { touch: Some(TouchCaps { contacts: 0, wake: false }), ..A4_CAPS };
+        assert!(render(no_footer, invalid_touch, title, true) == touch_root);
+        let hybrid = InputCaps { touch: A4_CAPS.touch, ..INPUT_CAPS };
+        assert!(render(SCREEN, hybrid, title, true) == render(SCREEN, hybrid, title, false));
+        assert!(render(no_footer, hybrid, title, true) == touch_back);
+        let narrow = Screen { safe: Insets { left: 168, right: 168, ..Insets::ZERO }, ..no_footer };
+        assert!(render(narrow, A4_CAPS, title, true) == render(narrow, A4_CAPS, None, true));
+    }
 }
 /// Disjoint borrows forbid aliasing `source` and `frame`. Absent source/dest
 /// and unsupported geometries retain the destination. Scratch: one landscape

@@ -3,6 +3,7 @@
 //! handled actions and physical inputs to its presented `SystemButtons`.
 use crate::SystemButtons;
 use newt_core::app::Action;
+use newt_core::frame::{ButtonSet, INPUT_CAPS, InputCaps, SCREEN, Screen};
 
 /// The four bottom-bar button rail slots, in hardware order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +13,19 @@ pub enum ButtonSlot {
     Confirm = 1,
     Previous = 2,
     Next = 3,
+}
+
+impl ButtonSlot {
+    pub(crate) const ALL: [Self; 4] = [Self::Back, Self::Confirm, Self::Previous, Self::Next];
+
+    pub(crate) const fn has_button(self, buttons: ButtonSet) -> bool {
+        buttons.contains(match self {
+            Self::Back => ButtonSet::BACK,
+            Self::Confirm => ButtonSet::ACTIVATE,
+            Self::Previous => ButtonSet::PREVIOUS,
+            Self::Next => ButtonSet::NEXT,
+        })
+    }
 }
 
 /// Physical buttons that reach a system screen, making many-to-one physical to
@@ -122,6 +136,10 @@ impl ActionSet {
 /// Mismatch between a screen's presented `SystemButtons` and its handled actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContractViolation {
+    /// A bottom-bar button is labeled without a visible hint rail.
+    HintWithoutRail(Action),
+    /// A bottom-bar button is labeled without a physical source for its action.
+    HintWithoutButton(Action),
     /// A bottom-bar button is shown for an action that is not handled in this state.
     LabeledUnhandled(Action),
     /// A handled action with a bottom-bar slot is neither labeled nor declared unlabeled.
@@ -168,14 +186,32 @@ impl<'a> ButtonContract<'a> {
 
     /// Validate that every bottom-bar slot matches `handled` and `unlabeled`.
     pub const fn check(self) -> Result<(), ContractViolation> {
+        self.check_with_input(SCREEN, INPUT_CAPS)
+    }
+
+    /// Check declared rail labels against the screen and its physical buttons.
+    /// Declare touch actions without rail labels in `unlabeled`.
+    pub const fn check_with_input(
+        self, screen: Screen, caps: InputCaps,
+    ) -> Result<(), ContractViolation> {
+        let rail = crate::layout::ShellLayout::new(screen, caps).rail;
         let mut i = 0;
         while i < ActionSet::ALL_ACTIONS.len() {
             let action = ActionSet::ALL_ACTIONS[i];
             let handled = self.handled.contains(action);
             let unlabeled = self.unlabeled.contains(action);
-            let labeled = match button_slot(action) {
-                Some(slot) => self.buttons.shows(slot),
-                None => false,
+            let slot = button_slot(action);
+            let labeled = match slot {
+                Some(slot) if self.buttons.shows(slot) => {
+                    let Some(rail) = rail else {
+                        return Err(ContractViolation::HintWithoutRail(action));
+                    };
+                    if rail.pill(slot).is_none() {
+                        return Err(ContractViolation::HintWithoutButton(action));
+                    }
+                    true
+                }
+                _ => false,
             };
             if labeled && !handled {
                 return Err(ContractViolation::LabeledUnhandled(action));
@@ -186,7 +222,7 @@ impl<'a> ButtonContract<'a> {
             if unlabeled && !handled {
                 return Err(ContractViolation::UnlabeledUnhandled(action));
             }
-            if handled && !labeled && !unlabeled && button_slot(action).is_some() {
+            if handled && !labeled && !unlabeled && slot.is_some() {
                 return Err(ContractViolation::UnlabeledHandled(action));
             }
             i += 1;
@@ -228,5 +264,39 @@ impl<'a> ButtonContract<'a> {
             }
         }
         Self { buttons: self.buttons, handled: observed, unlabeled: self.unlabeled }.check()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_device::{A4, A4_CAPS};
+    use newt_core::frame::{FooterPolicy, HintPlacement};
+
+    #[test]
+    fn rail_labels_require_both_a_rail_and_a_button() {
+        let contract = ButtonContract::from_buttons(
+            SystemButtons::confirm_only(b"Select"), ActionSet::SYSTEM_SLEEP,
+        );
+        assert_eq!(contract.check(), Ok(()));
+        for (screen, caps) in [
+            (A4, A4_CAPS),
+            (SCREEN, InputCaps { hints: HintPlacement::None, ..INPUT_CAPS }),
+            (Screen { footer: FooterPolicy::None, ..SCREEN }, INPUT_CAPS),
+            (Screen { height: 40, ..SCREEN }, INPUT_CAPS),
+        ] {
+            assert_eq!(contract.check_with_input(screen, caps), Err(ContractViolation::HintWithoutRail(Action::Activate)));
+        }
+        let caps = InputCaps { buttons: ButtonSet::SLEEP, ..INPUT_CAPS };
+        assert_eq!(contract.check_with_input(SCREEN, caps), Err(ContractViolation::HintWithoutButton(Action::Activate)));
+    }
+
+    #[test]
+    fn touch_actions_do_not_need_physical_sources_or_rail_labels() {
+        let contract = ButtonContract::from_buttons(
+            SystemButtons::none(),
+            ActionSet::SYSTEM_SLEEP.with(Action::Back).with(Action::Activate),
+        );
+        assert_eq!(contract.check_with_input(A4, A4_CAPS), Ok(()));
     }
 }

@@ -1,7 +1,9 @@
-//! Where the system shell draws, derived from the device's `Screen`. Pure
-//! geometry: drawing reads `SHELL` (this device); tests pass other screens.
-use crate::{Card, data};
-use newt_core::frame::{HEIGHT, LayoutRect, SCREEN, Screen, WIDTH};
+//! Where the system shell draws, derived from screen and input capabilities.
+use crate::{ButtonSlot, Card, data};
+use newt_core::frame::{
+    ButtonSet, FooterPolicy, HEIGHT, INPUT_CAPS, InputCaps, LayoutRect, SCREEN,
+    Screen, WIDTH,
+};
 
 /// The header band at the top of the safe area.
 const BAR_HEIGHT: i32 = 64;
@@ -11,9 +13,6 @@ const BAR_BASELINE: i32 = 31;
 const CARD_SIDE_INSET: i32 = 28;
 /// Gap between the card and the footer (or the safe bottom without one).
 const CARD_FOOTER_GAP: i32 = 30;
-/// Footer pill centres from the safe-area centre, in Back, Confirm, Previous,
-/// Next order. The pills sit 2 px right of centre, as on the reviewed X3 frames.
-const PILL_OFFSETS: [i32; 4] = [-169, -63, 67, 173];
 const PILL_HALF_WIDTH: i32 = 49;
 
 /// One footer pill: its label centre and the byte columns its cell repaints.
@@ -21,6 +20,34 @@ const PILL_HALF_WIDTH: i32 = 49;
 pub(crate) struct Pill {
     pub centre: i32,
     pub bytes: (usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rail {
+    pills: [Pill; 4],
+    buttons: ButtonSet,
+}
+
+impl Rail {
+    const fn new(centres: [i16; 4], content: LayoutRect, buttons: ButtonSet) -> Self {
+        // Cells clip to whole bytes inside the safe area.
+        let end_byte = content.right as usize / 8;
+        let first_byte = min((content.left as usize).div_ceil(8), end_byte);
+        let mut pills = [Pill { centre: 0, bytes: (0, 0) }; 4];
+        let mut slot = 0;
+        while slot < pills.len() {
+            let x = centres[slot] as i32;
+            let start = clamp_byte((x - PILL_HALF_WIDTH).div_euclid(8), first_byte, end_byte);
+            let end = clamp_byte((x + PILL_HALF_WIDTH).div_euclid(8) + 1, first_byte, end_byte);
+            pills[slot] = Pill { centre: x, bytes: (start, end) };
+            slot += 1;
+        }
+        Self { pills, buttons }
+    }
+
+    pub(crate) const fn pill(self, slot: ButtonSlot) -> Option<Pill> {
+        if slot.has_button(self.buttons) { Some(self.pills[slot as usize]) } else { None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +64,8 @@ pub(crate) struct ShellLayout {
     /// Footer rows `footer_top..footer_bottom`; empty without a footer.
     pub footer_top: i32,
     pub footer_bottom: i32,
-    pub pills: [Pill; 4],
+    pub rail: Option<Rail>,
+    pub touch_back: bool,
     /// Screen position of the frost raster's top-left pixel. The raster is
     /// centred, so it crops or pads equally on both sides, and starts at the
     /// safe top so its wordmark stays in the header band.
@@ -51,7 +79,11 @@ pub(crate) struct ShellLayout {
 }
 
 impl ShellLayout {
-    pub(crate) const fn new(screen: Screen) -> Self {
+    pub(crate) const fn new(mut screen: Screen, caps: InputCaps) -> Self {
+        let centres = caps.rail_centres(screen);
+        if centres.is_none() {
+            screen.footer = FooterPolicy::None;
+        }
         let content = screen.content_rect();
         let (left, right) = (content.left as i32, content.right as i32);
         let centre = screen.centre_x() as i32;
@@ -68,22 +100,13 @@ impl ShellLayout {
             width: max0(right - CARD_SIDE_INSET - card_x),
             height: max0(footer_top - CARD_FOOTER_GAP - bar_bottom),
         };
-        // Cells clip to whole bytes inside the safe area, so narrow screens
-        // never index outside a row.
-        let end_byte = content.right as usize / 8;
-        let first_byte = min((content.left as usize).div_ceil(8), end_byte);
-        let mut pills = [Pill { centre: 0, bytes: (0, 0) }; 4];
-        let mut slot = 0;
-        while slot < pills.len() {
-            let x = centre + PILL_OFFSETS[slot];
-            let start = clamp_byte((x - PILL_HALF_WIDTH).div_euclid(8), first_byte, end_byte);
-            let end = clamp_byte((x + PILL_HALF_WIDTH).div_euclid(8) + 1, first_byte, end_byte);
-            pills[slot] = Pill { centre: x, bytes: (start, end) };
-            slot += 1;
-        }
         let frost_left = centre - (data::BASE_WIDTH / 2) as i32;
         let frost_top = content.top as i32;
         let frost_clip = LayoutRect { bottom: footer_bottom as u16, ..content };
+        let rail = match centres {
+            Some(centres) => Some(Rail::new(centres, content, caps.buttons)),
+            None => None,
+        };
         Self {
             clock_x: centre,
             status_right: card.x + card.width,
@@ -92,7 +115,8 @@ impl ShellLayout {
             card,
             footer_top,
             footer_bottom,
-            pills,
+            rail,
+            touch_back: rail.is_none() && caps.has_touch(),
             frost_left,
             frost_top,
             frost_clip,
@@ -151,19 +175,25 @@ const fn clamp_byte(byte: i32, low: usize, high: usize) -> usize {
 }
 
 /// This device's shell. Drawing indexes the frame by `WIDTH`/`HEIGHT`.
-pub(crate) const SHELL: ShellLayout = ShellLayout::new(SCREEN);
+pub(crate) const SHELL: ShellLayout = ShellLayout::new(SCREEN, INPUT_CAPS);
 const _: () = assert!(SCREEN.width as usize == WIDTH && SCREEN.height as usize == HEIGHT);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use newt_core::frame::{FooterPolicy, Insets};
+    use crate::test_device::{A4, A4_CAPS};
+    use newt_core::frame::{HintPlacement, Insets};
 
-    const fn a4(safe: Insets, footer: FooterPolicy) -> ShellLayout {
-        ShellLayout::new(Screen { width: 552, height: 768, safe, footer })
+    const WIDE_RAIL: InputCaps = InputCaps {
+        hints: HintPlacement::Rail { centres: [107, 213, 343, 449] },
+        ..INPUT_CAPS
+    };
+
+    const fn wide(safe: Insets, footer: FooterPolicy, caps: InputCaps) -> ShellLayout {
+        ShellLayout::new(Screen { safe, footer, ..A4 }, caps)
     }
     fn centres(layout: ShellLayout) -> [i32; 4] {
-        layout.pills.map(|pill| pill.centre)
+        layout.rail.unwrap().pills.map(|pill| pill.centre)
     }
 
     #[test]
@@ -173,14 +203,14 @@ mod tests {
         assert_eq!(SHELL.card, Card { x: 28, y: 64, width: 472, height: 654 });
         assert_eq!((SHELL.footer_top, SHELL.footer_bottom), (748, 792));
         assert_eq!(centres(SHELL), [95, 201, 331, 437]);
-        assert_eq!(SHELL.pills.map(|pill| pill.bytes), [(5, 19), (19, 32), (35, 48), (48, 61)]);
+        assert_eq!(SHELL.rail.unwrap().pills.map(|pill| pill.bytes), [(5, 19), (19, 32), (35, 48), (48, 61)]);
         assert_eq!((SHELL.frost_left, SHELL.frost_top), (0, 0));
         assert!(SHELL.frost_is_identity);
     }
 
     #[test]
-    fn a4_centres_on_its_own_width() {
-        let shell = a4(Insets::ZERO, FooterPolicy::ButtonHints);
+    fn wide_button_screen_uses_its_own_centres() {
+        let shell = wide(Insets::ZERO, FooterPolicy::ButtonHints, WIDE_RAIL);
         assert_eq!((shell.clock_x, shell.status_right), (276, 524));
         assert_eq!(shell.card, Card { x: 28, y: 64, width: 496, height: 630 });
         assert_eq!((shell.footer_top, shell.footer_bottom), (724, 768));
@@ -198,8 +228,14 @@ mod tests {
 
     #[test]
     fn no_footer_reclaims_its_rows_for_the_card() {
-        let hints = a4(Insets::ZERO, FooterPolicy::ButtonHints);
-        let none = a4(Insets::ZERO, FooterPolicy::None);
+        let hints = wide(Insets::ZERO, FooterPolicy::ButtonHints, WIDE_RAIL);
+        let none = wide(Insets::ZERO, FooterPolicy::None, A4_CAPS);
+        assert_eq!(none, wide(Insets::ZERO, FooterPolicy::ButtonHints, A4_CAPS));
+        let no_footer = wide(Insets::ZERO, FooterPolicy::None, WIDE_RAIL);
+        assert_eq!((no_footer.footer_top, no_footer.footer_bottom), (768, 768));
+        assert_eq!(no_footer.rail, None);
+        assert_eq!((none.clock_x, none.status_right), (276, 524));
+        assert_eq!(none.rail, None);
         assert_eq!((none.footer_top, none.footer_bottom), (768, 768));
         assert_eq!(none.card.height, hints.card.height + 44);
         assert_eq!(none.card.y + none.card.height, 768 - 30);
@@ -213,7 +249,7 @@ mod tests {
     fn safe_insets_move_header_card_footer_and_frost() {
         // The A4 fixture's insets (rust/core/tests/screen_geometry.rs).
         let safe = Insets { top: 24, right: 24, bottom: 8, left: 24 };
-        let shell = a4(safe, FooterPolicy::ButtonHints);
+        let shell = wide(safe, FooterPolicy::ButtonHints, WIDE_RAIL);
         assert_eq!((shell.clock_x, shell.status_right), (276, 500));
         assert_eq!((shell.bar_baseline, shell.bar_bottom), (55, 88));
         assert_eq!(shell.card, Card { x: 52, y: 88, width: 448, height: 598 });
@@ -230,7 +266,7 @@ mod tests {
         assert_eq!(shell.frost_source(24, 716), Some((12, 748)));
         assert_eq!(shell.frost_source(24, 760), None);
         // Without a footer the card gains 44 px and the bottom inset stays white.
-        let none = a4(safe, FooterPolicy::None);
+        let none = wide(safe, FooterPolicy::None, A4_CAPS);
         assert_eq!(none.card.height, shell.card.height + 44);
         assert_eq!((none.footer_top, none.footer_bottom), (760, 760));
         assert_eq!(none.frost_source(24, 759), Some((12, 735)));
@@ -250,11 +286,11 @@ mod tests {
             for safe in insets {
                 for footer in [FooterPolicy::ButtonHints, FooterPolicy::None] {
                     let screen = Screen { width, height, safe, footer };
-                    let shell = ShellLayout::new(screen);
+                    let shell = ShellLayout::new(screen, INPUT_CAPS);
                     let content = screen.content_rect();
                     assert!(shell.card.width >= 0 && shell.card.height >= 0);
                     assert!(shell.footer_top <= shell.footer_bottom && shell.footer_bottom <= i32::from(height));
-                    for pill in shell.pills {
+                    for pill in shell.rail.into_iter().flat_map(|rail| rail.pills) {
                         let (start, end) = pill.bytes;
                         assert!(start <= end && end <= usize::from(width) / 8);
                     }

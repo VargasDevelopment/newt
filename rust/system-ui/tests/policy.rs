@@ -7,6 +7,14 @@ fn x3_system_page_geometry_matches_reviewed_frames() {
     assert_eq!(SYSTEM_CONTENT_WIDTH, 428);
     assert_eq!(SYSTEM_TITLE_TOP, 84);
     assert_eq!(SYSTEM_BODY_TOP, 146);
+    let bar = SystemBar::default();
+    let buttons = SystemButtons::back_only(b"Back");
+    let mut legacy = [0; FRAME_BYTES];
+    let mut checked = [0; FRAME_BYTES];
+    SystemPage::new(Some(&mut legacy), &bar, buttons, Some(b"Settings"));
+    let contract = ButtonContract::from_buttons(buttons, ActionSet::SYSTEM_SLEEP);
+    SystemPage::with_contract(Some(&mut checked), &bar, contract, Some(b"Settings"));
+    assert!(legacy == checked);
 }
 
 #[test]
