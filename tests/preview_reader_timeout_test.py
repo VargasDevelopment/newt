@@ -80,7 +80,12 @@ def turn_keeps_page(binary, d, book, what, keys):
     target = [turned['actual_spine'], turned['actual_character']]
     if problem := read_problem(run(binary, d, keys + keys[-1:], stall), book, target):
         return f'{what} again after a timeout showed {problem}'
-    run(binary, d, keys + (BACK,), stall)
+    # Idle may already have saved the page; the exit itself must write too.
+    trace = {'card.trace': '/newt-sd/Newt/State/nb', 'card.trace.time': '1', 'card.trace.calls': '1'}
+    log = run(binary, d, keys + (BACK,), {**stall, **trace})
+    _, press, after_back = (d / 'card-trace.txt').read_text().rpartition(' physical ')
+    if screen_of(log) != HOME or not press or ' card-write ' not in after_back:
+        return f'Back after a timed-out {what} did not save on its way Home (screen={screen_of(log)})'
     if list(reopened(binary, d)) != [book, *page]:
         return f'Back after a timed-out {what} did not save the shown page {page}'
     failed = run(binary, d, keys, {**stall, 'card.slow.ms': '0', 'card.slow.eio': '1'})
@@ -139,7 +144,7 @@ STAYS_IN_READER = (
 # #228: the receipt a timed-out read invalidated stays invalid.
 RECEIPT_KEPT_INVALID = (
     'reader_image_operation.rs',
-    'if reload_owed && memory.runtime.owner.state.opened() {',
+    'if reload_owed {',
     'if false {',
 )
 # #228: a turn its own timeout failed latches a book failure, which closes

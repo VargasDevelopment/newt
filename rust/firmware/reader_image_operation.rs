@@ -249,7 +249,7 @@ impl Runtime {
             source.with_source_observed(&mut source_native, Some(&cancel), file_observer, |source| {
                 session::with_source_lent(state, RevisionPorts { source: Some(source), store: &mut receipt,
                     whole: &mut whole, block: Some(&mut block), scratch }, action_storage, |revision| {
-                    if reload_owed && memory.runtime.owner.state.opened() { revision.reload_stopped_receipt(digest); }
+                    if reload_owed { revision.reload_stopped_receipt(digest); }
                     let verified_now = indexed.is_some_and(|indexed| indexed.verified_now());
                     if verified_now || verification.state() == crate::reader_verification::Verification::Pending {
                         let mut finish = |raw: &mut dyn newt_core::zip_window::source::BookSource,

@@ -499,6 +499,9 @@ impl Runtime {
 
     pub(super) fn open_failed(&mut self, failure: BookFailure) {
         use newt_core::save_notice::{SourceIssue, ReaderIssue};
+        // A genuine failure after a timeout revokes that timeout's exit save;
+        // a timed-out action notes its own exit after this (#228).
+        if self.closed_exit == ClosedExit::TimedOut { self.closed_exit = ClosedExit::None; }
         let status = match failure {
             BookFailure::Open(Status::Ok) => Status::Unsupported,
             BookFailure::Open(status) => status,

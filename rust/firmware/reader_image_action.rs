@@ -128,14 +128,16 @@ impl Runtime {
     /// A timeout that stopped an owner which still holds progress keeps that
     /// progress savable on exit, whether the owner closed (a strict source
     /// under a Contents load or jump) or stayed open (any timed-out turn,
-    /// #228). A later action that ends
-    /// with the owner open and no timeout clears this. An open owner also owes
-    /// its next operation one receipt reload (#228).
-    fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool) {
+    /// #228). A later action without a timeout that ends with the owner open,
+    /// or that closed it, clears this, as a failure does (open_failed). A page
+    /// or chapter notice the turn kept on screen also owes the next operation
+    /// one receipt reload (#228).
+    fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool, was_open: bool) {
         if had_progress && events.control.timed_out() && self.has_progress() {
             self.closed_exit = ClosedExit::TimedOut;
-            self.receipt_reload_owed = self.opened();
-        } else if self.opened() {
+            self.receipt_reload_owed = self.book().is_some_and(|book|
+                book.owner.state.opened() || book.owner.chapter_failure().is_some());
+        } else if self.opened() || was_open {
             self.closed_exit = ClosedExit::None;
         }
     }
@@ -189,6 +191,7 @@ impl Runtime {
         let action_at = millis();
         let before = self.book().map(|book| book.reader.info());
         let had_progress = self.has_progress();
+        let was_open = self.opened();
         #[cfg(feature = "embedded-sample")]
         let sample_result = self.memory.has_sample().then(|| self.sample_action_image(home, ui, logical, action));
         #[cfg(not(feature = "embedded-sample"))]
@@ -230,7 +233,7 @@ impl Runtime {
                         self.finish_cancelled_action_image(home, ui, events, had_progress, action_at);
                         return true;
                     }
-                    self.note_closed_exit_image(events, had_progress);
+                    self.note_closed_exit_image(events, had_progress, was_open);
                     if (index_removed || exit.index_removed) && had_progress && !events.control.cancelled()
                         && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))
                         && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
@@ -260,7 +263,7 @@ impl Runtime {
                         return true;
                     }
                     self.open_failed(error);
-                    self.note_closed_exit_image(events, had_progress);
+                    self.note_closed_exit_image(events, had_progress, was_open);
                     self.publish_notice_image(ui);
                     return true;
                 }
