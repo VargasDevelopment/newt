@@ -258,14 +258,19 @@ pub fn draw_note(canvas: &mut UiCanvas<'_>, app: &Definition, selected: u32, mut
     top
 }
 pub fn render_unavailable(reason: Option<&[u8]>, bar: &SystemBar, frame: Option<&mut Frame>) {
+    render_unavailable_to(reason, bar, frame, &mut ());
+}
+
+pub fn render_unavailable_to(reason: Option<&[u8]>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl newt_system_ui::HitTargetSink) {
     let Some(frame) = frame else {
         return;
     };
-    let mut page = SystemPage::new(
+    let mut page = SystemPage::collect(
         Some(frame),
         bar,
         SystemButtons::back_only(b"Back"),
         Some(b"A pause for this app."),
+        targets,
     );
     let c = page.canvas();
     c.rect(LEFT, 141, WIDTH, 1, true);
@@ -287,14 +292,19 @@ pub fn render_unavailable(reason: Option<&[u8]>, bar: &SystemBar, frame: Option<
     );
 }
 pub fn render(app: &Definition, state: &State, bar: &SystemBar, frame: Option<&mut Frame>) {
+    render_to(app, state, bar, frame, &mut ());
+}
+
+pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl newt_system_ui::HitTargetSink) {
     let Some(frame) = frame else {
         return;
     };
     if app.card_count == 0 || usize::from(app.card_count) > MAX_CARDS {
-        render_unavailable(
+        crate::render_unavailable_to(
             Some(b"This app has no available choices."),
             bar,
             Some(frame),
+            targets,
         );
         return;
     }
@@ -305,7 +315,7 @@ pub fn render(app: &Definition, state: &State, bar: &SystemBar, frame: Option<&m
     };
     let several = app.card_count > 1 && !state.note_open;
     let failed = {
-        let mut page = SystemPage::new(
+        let mut page = SystemPage::collect(
             Some(&mut *frame),
             bar,
             SystemButtons {
@@ -315,6 +325,7 @@ pub fn render(app: &Definition, state: &State, bar: &SystemBar, frame: Option<&m
                 next: several.then_some(b"Down"),
             },
             None,
+            targets,
         );
         let c = page.canvas();
         let mut top = TOP;

@@ -26,6 +26,8 @@ mod add_books_entry;
 pub(crate) mod platform;
 #[path = "app_runtime/run_loop.rs"]
 pub mod run_loop;
+#[path = "app_runtime/touch_selection.rs"]
+mod touch_selection;
 #[path = "app_runtime/info.rs"]
 pub(crate) mod info;
 #[cfg(feature = "dev-usb")]

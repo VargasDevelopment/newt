@@ -60,6 +60,10 @@ fn skipped_run_and_settings_exit_keep_distinct_intents() {
 
 #[test]
 fn reading_cards_choose_each_orientation_and_reopen_on_the_saved_one() {
+    let mut zone = State { zone_list_open: true, ..State::default() };
+    assert!(!zone.select_visible_row(crate::time_zone::TIME_ZONE_COUNT as u8));
+    let mut books = State { step: Step::Books, ..State::default() };
+    assert!(!books.select_visible_row(1));
     for (row, chosen) in Orientation::ALL.into_iter().enumerate() {
         let mut state = State::default();
         enter_step(&mut state, &Facts::default(), Step::Reading);

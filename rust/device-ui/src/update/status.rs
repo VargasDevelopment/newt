@@ -107,7 +107,11 @@ pub(super) fn online_buttons(online: OnlineCheck) -> SystemButtons<'static> {
     status_buttons(online.running())
 }
 pub fn render_online(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mut Frame>) {
-    let mut page = SystemPage::new(frame, bar, online_buttons(view.online), Some(b"Update"));
+    render_online_to(view, bar, frame, &mut ());
+}
+
+fn render_online_to(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
+    let mut page = SystemPage::collect(frame, bar, online_buttons(view.online), Some(b"Update"), targets);
     let c = page.canvas(); let mut line = [0; 96]; let text = online_text(view, &mut line);
     if view.online != OnlineCheck::Downloading {
         c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(text), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
@@ -125,10 +129,12 @@ pub fn render_online(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mu
         progress_bar(c, u32::from(view.percent));
     }
 }
-pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>,
+    targets: &mut impl HitTargetSink,
+) {
     if view.page == UpdatePage::Online {
-        render_online(&OnlineStatus { online: view.online, percent: view.percent, running: view.running,
-            #[cfg(feature = "dev-usb")] card_failure: &view.card_failure }, bar, frame);
+        render_online_to(&OnlineStatus { online: view.online, percent: view.percent, running: view.running,
+            #[cfg(feature = "dev-usb")] card_failure: &view.card_failure }, bar, frame, targets);
         return;
     }
     if view.page == UpdatePage::Installing { render_installing(view.checking, view.percent, bar, frame); return; }
@@ -138,7 +144,7 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
         UpdatePage::Result => (view.issue == InstallIssue::None, b"Update".as_slice()),
         _ => return,
     };
-    let mut page = SystemPage::new(frame, bar, status_buttons(busy), Some(title));
+    let mut page = SystemPage::collect(frame, bar, status_buttons(busy), Some(title), targets);
     let c = page.canvas();
     match view.page {
         UpdatePage::Network => { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(network_result(view)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254); }

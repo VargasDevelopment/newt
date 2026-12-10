@@ -25,6 +25,10 @@ pub enum AboutView { #[default] Closed, Version, WhatsNewRow, WhatsNew, Updated 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, ReadingStats, FirmwareSwitch, Update, Wifi, About, QuickStart }
+impl SettingsRow {
+    pub const ALL: [Self; 10] = [Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics,
+        Self::ReadingStats, Self::FirmwareSwitch, Self::Update, Self::Wifi, Self::About, Self::QuickStart];
+}
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed }
@@ -91,13 +95,10 @@ pub fn device_page(state: &AppState) -> DevicePage {
     }}
 }
 fn settings(state: &mut AppState, action: Action) -> bool {
-    const ROWS: [SettingsRow; 10] = [SettingsRow::TimeZone, SettingsRow::TimeFormat,
-        SettingsRow::SleepScreen, SettingsRow::Diagnostics, SettingsRow::ReadingStats,
-        SettingsRow::FirmwareSwitch, SettingsRow::Update, SettingsRow::Wifi, SettingsRow::About, SettingsRow::QuickStart];
     let position = state.settings_row as usize;
     match action {
-        Action::Previous if position > 0 => state.settings_row = ROWS[position - 1],
-        Action::Next if position + 1 < ROWS.len() => state.settings_row = ROWS[position + 1],
+        Action::Previous if position > 0 => state.settings_row = SettingsRow::ALL[position - 1],
+        Action::Next if position + 1 < SettingsRow::ALL.len() => state.settings_row = SettingsRow::ALL[position + 1],
         Action::Activate if matches!(state.settings_row, SettingsRow::SleepScreen | SettingsRow::Diagnostics | SettingsRow::ReadingStats) => {
             state.row_open = true;
             state.list_focus = 0;

@@ -20,6 +20,7 @@ use newt_stage_home::{HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle
 #[derive(Default)]
 pub struct DisplayReceipt {
     pub generation: u32,
+    pub touch: newt_input_policy::touch_dispatch::DeviceTouch,
     orientation: Orientation,
     pub valid: bool,
     pub grayscale: bool,
@@ -58,6 +59,25 @@ impl Drop for Composition<'_> {
 impl DisplayReceipt {
     pub fn orientation(&self) -> Orientation { self.orientation }
 
+    pub fn publish_touch(&mut self, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() { control.publish_touch_frame(touch.capture_frame()); }
+    }
+
+    pub fn invalidate_touch(&mut self, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() { touch.invalidate(); }
+        self.publish_touch(control);
+    }
+
+    pub fn suspend_touch(&mut self, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() { touch.suspend(); }
+        self.publish_touch(control);
+    }
+
+    pub fn resume_touch(&mut self, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() { touch.resume(); }
+        self.publish_touch(control);
+    }
+
     pub fn completed(&mut self, board: &mut Board<'_>, orientation: Orientation, gray: bool, overlay: bool,
         started: u32, control: &UiControl<'_>,
     ) {
@@ -74,6 +94,7 @@ impl DisplayReceipt {
         refresh_ms: u32, control: &UiControl<'_>,
     ) {
         self.finish(orientation, gray, overlay, refresh_ms);
+        self.publish_touch(control);
         control.set_clockwise_back(orientation == Orientation::LandscapeCw);
     }
 
@@ -87,6 +108,7 @@ impl DisplayReceipt {
     }
 
     fn finish(&mut self, orientation: Orientation, gray: bool, overlay: bool, refresh_ms: u32) {
+        if let Some(touch) = self.touch.get() { touch.completed(orientation); }
         self.orientation = orientation;
         self.grayscale = gray;
         self.overlay = gray && overlay;
@@ -157,6 +179,7 @@ fn working_common(board: &mut impl BinaryPanel, shown: &mut DisplayReceipt, work
     logical: &mut Frame, panels: Option<&mut PanelRing>, started: u32, control: &UiControl<'_>, trace: Trace<'_>,
 ) -> Result<bool, Error> {
     use newt_reader_ui::SlowWork;
+    shown.invalidate_touch(control);
     let orientation = if matches!(work, SlowWork::FirstOpen) { Orientation::Portrait }
         else { settings.orientation };
     {
@@ -208,8 +231,16 @@ pub fn home(
     mut panels: Option<&mut PanelRing>, control: &UiControl<'_>,
 ) -> Result<Option<HomePaintUpdate>, Error> {
     let marker = home.clock.begin_paint();
-    if !policy.needs_paint(runtime.rest.app, info, &data, home.clock.shown(marker), force) || status_only { return Ok(None); }
+    if !policy.needs_paint(runtime.rest.app, info, &data, home.clock.shown(marker), force) {
+        shown.resume_touch(control);
+        return Ok(None);
+    }
+    if status_only { return Ok(None); }
     let started = refresh_start(&mut home.bus.board);
+    if let Some(touch) = shown.touch.get() {
+        newt_stage_home::stage_home_hit_targets(&data, touch.stage(frame::SCREEN));
+    }
+    shown.publish_touch(control);
     let cleanup = force || budget.needs_full();
     let focus = !cleanup && policy.focus_only(runtime.rest.app, info, &data, home.clock.shown(marker));
     let quiet = style.focus == HomeFocusStyle::BinaryCursor;

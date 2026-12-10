@@ -144,6 +144,16 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
     view.page = UpdatePage::Installing; view.checking = true; view.percent = 0;
     UpdateIntent::Install
 }
+/// Apply the selected visible row before the normal Update action dispatch.
+pub fn select_update_row<P, S>(view: &mut UpdateView<'_, P, S>, index: u8) -> bool {
+    match view.page {
+        UpdatePage::List if u32::from(index) <= present_count(view) => view.focus = index,
+        UpdatePage::Networks if u32::from(index) < network_rows(view) => view.network_focus = index,
+        _ => return false,
+    }
+    true
+}
+
 pub fn dispatch_update<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action,
     vertical: bool, wipe: &dyn NativeWipe,
 ) -> UpdateIntent {

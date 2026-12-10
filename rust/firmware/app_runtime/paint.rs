@@ -128,6 +128,20 @@ impl AppRuntime<'_, '_> {
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
     ) -> bool {
+        self.paint_system_ready_to(prepared, info, frame, scratch, stats, build, app_unavailable, &mut ())
+    }
+
+    pub(crate) fn paint_system_ready_to(
+        &self,
+        prepared: PreparedSystemPaint,
+        info: &DeviceInfo<'_>,
+        frame: Option<&mut Frame>,
+        scratch: Option<&mut Frame>,
+        stats: Option<&mut dyn FnMut(StatsGraphPosition, u32) -> StatsScreenView>,
+        build: BuildIdentity<'_>,
+        app_unavailable: Option<&[u8]>,
+        targets: &mut impl newt_system_ui::HitTargetSink,
+    ) -> bool {
         let screen = self.rest.app.screen;
         if !matches!(screen, Screen::Device | Screen::TinyApp | Screen::QuickStart) {
             return false;
@@ -139,18 +153,18 @@ impl AppRuntime<'_, '_> {
         let PreparedSystemPaint { bar, zone, sleep, test_builds, holidays, orientation, wifi_saved } = prepared;
         match screen {
             Screen::Device => {
-                newt_device_ui::render_device_ui(
+                newt_device_ui::render_device_ui_to(
                     self.rest.app, info, &bar, frame, zone, scratch,
-                    stats, build, sleep, test_builds, holidays,
+                    stats, build, sleep, test_builds, holidays, targets,
                 );
             }
             Screen::TinyApp => match (self.rest.prompt.page(), self.rest.definition) {
-                (Some(page), running) => newt_tiny_app::install::render(&page, running, &bar, frame),
+                (Some(page), running) => newt_tiny_app::install::render_to(&page, running, &bar, frame, targets),
                 (None, Some(definition)) if newt_tiny_app::pause::is_pocket_pause(definition) => {
-                    self.rest.pause.render(definition, &bar, frame);
+                    self.rest.pause.render_to(definition, &bar, frame, targets);
                 }
-                (None, Some(definition)) => newt_tiny_app::render(definition, self.rest.tiny, &bar, frame),
-                (None, None) => newt_tiny_app::render_unavailable(app_unavailable, &bar, frame),
+                (None, Some(definition)) => newt_tiny_app::render_to(definition, self.rest.tiny, &bar, frame, targets),
+                (None, None) => newt_tiny_app::render_unavailable_to(app_unavailable, &bar, frame, targets),
             },
             Screen::QuickStart => {
                 let facts = Facts {
@@ -159,7 +173,7 @@ impl AppRuntime<'_, '_> {
                     wifi_saved,
                     clock_set: bar.clock != *b"--:--\0",
                 };
-                self.rest.paint_quick_start(self.quick_start, &facts, &bar, frame, scratch);
+                newt_tiny_app::quick_start::render_to(self.quick_start, &facts, &bar, frame, scratch, targets);
             }
             _ => return false,
         }

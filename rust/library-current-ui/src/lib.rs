@@ -90,6 +90,22 @@ impl LibraryUiState<'_> {
         if self.add_books_focused { 0 } else { self.selected + self.tile_offset() }
     }
 
+    /// Select a drawn slot on the current shelf before dispatching Activate.
+    pub fn select_slot(&mut self, count: usize, slot: u8) -> bool {
+        if self.loading || self.no_card || self.add_books_page.is_some() || usize::from(slot) >= SHELF_BOOKS {
+            return false;
+        }
+        let visual = shelf_first(self.visual_selection()) + usize::from(slot);
+        if visual >= count + self.tile_offset() {
+            return false;
+        }
+        self.add_books_focused = self.add_books_available && visual == 0;
+        if !self.add_books_focused {
+            self.selected = visual - self.tile_offset();
+        }
+        true
+    }
+
     pub fn shelf_span(&self) -> (usize, usize) {
         let first = shelf_first(self.visual_selection());
         let tile = usize::from(self.add_books_available && first == 0);
@@ -496,12 +512,42 @@ fn paint_focus(
 }
 /// Returns true when the full paint path ran, including blank/error shelves.
 pub fn paint(
+    catalog: Option<&mut Catalog>,
+    files: &mut dyn Files,
+    state: &mut LibraryUiState<'_>,
+    frame: Option<&mut Frame>,
+    bar: &SystemBar,
+    covers: Option<&mut dyn LibraryCoverSource>,
+) -> bool {
+    paint_with(catalog, files, state, frame, bar, covers, render)
+}
+
+/// A full paint replaces the target list. A focus-only paint retains it.
+pub fn paint_with_targets<const N: usize>(
+    catalog: Option<&mut Catalog>,
+    files: &mut dyn Files,
+    state: &mut LibraryUiState<'_>,
+    frame: Option<&mut Frame>,
+    bar: &SystemBar,
+    covers: Option<&mut dyn LibraryCoverSource>,
+    targets: &mut HitTargets<N>,
+    generation: u32,
+) -> bool {
+    paint_with(catalog, files, state, frame, bar, covers, |catalog, files, state, frame, bar, covers| {
+        render_with_targets(catalog, files, state, frame, bar, covers, targets, generation);
+    })
+}
+
+#[inline(always)]
+fn paint_with(
     mut catalog: Option<&mut Catalog>,
     files: &mut dyn Files,
     state: &mut LibraryUiState<'_>,
     frame: Option<&mut Frame>,
     bar: &SystemBar,
     covers: Option<&mut dyn LibraryCoverSource>,
+    render: impl FnOnce(Option<&mut Catalog>, &mut dyn Files, &LibraryUiState<'_>,
+        Option<&mut Frame>, &SystemBar, Option<&mut dyn LibraryCoverSource>),
 ) -> bool {
     let Some(frame) = frame else {
         invalidate_frame(state);
@@ -549,7 +595,7 @@ pub use borrowed::alpha15_library_ui_borrowed;
 
 mod status;
 mod add_books;
-pub use add_books::render_add_books;
+pub use add_books::{render_add_books, render_add_books_to};
 /// Compose the actual no-card/loading/unavailable shelf without manufacturing
 /// a filesystem capability before the card has mounted.
 pub fn paint_without_files(state: &mut LibraryUiState<'_>, frame: Option<&mut Frame>, bar: &SystemBar) -> bool {

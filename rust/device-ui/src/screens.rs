@@ -60,35 +60,25 @@ pub fn format_build_line(build: BuildIdentity<'_>, out: &mut [u8; 48]) -> bool {
     }
     true
 }
-const ROWS: [SettingsRow; 10] = [
-    SettingsRow::TimeZone,
-    SettingsRow::TimeFormat,
-    SettingsRow::SleepScreen,
-    SettingsRow::Diagnostics,
-    SettingsRow::ReadingStats,
-    SettingsRow::FirmwareSwitch,
-    SettingsRow::Update,
-    SettingsRow::Wifi,
-    SettingsRow::About,
-    SettingsRow::QuickStart,
-];
 fn settings(
     frame: Option<&mut Frame>,
     bar: &SystemBar,
     state: &AppState,
     zone: TimeZone,
     info: &DeviceInfo<'_>,
+    targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let row = state.settings_row;
-    let mut page = SystemPage::new(
+    let mut page = SystemPage::collect(
         frame,
         bar,
         crate::buttons::settings_buttons(row, info.firmware_switch),
         Some(b"Settings"),
+        targets,
     );
     let mut label = [0; 48];
     let mut note = [0; 128];
-    for (i, r) in ROWS.iter().enumerate() {
+    for (i, r) in SettingsRow::ALL.iter().enumerate() {
         let mut b = Buffer::new(&mut label);
         let _ = match r {
             SettingsRow::TimeZone => write!(b, "{}: {}", const { TIME_ZONE.name }, time_zone_label(zone)),
@@ -113,7 +103,7 @@ fn settings(
                 _ => "",
             }),
         };
-        page.row(SYSTEM_BODY_TOP, i as u32, Some(&label), *r == row);
+        page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&label), *r == row, i as u8);
     }
     let notice = state.settings_notice;
     if row == SettingsRow::FirmwareSwitch {
@@ -169,7 +159,7 @@ fn settings(
             _ => return,
         };
     }
-    let note_top = SYSTEM_BODY_TOP + ROWS.len() as i32 * SYSTEM_ROW_PITCH + 26;
+    let note_top = SYSTEM_BODY_TOP + SettingsRow::ALL.len() as i32 * SYSTEM_ROW_PITCH + 26;
     para(page.canvas(), SYSTEM_CONTENT_LEFT, note_top, &note, 21, SYSTEM_CONTENT_WIDTH, note_top + 129);
 }
 // Leave room for the longest prefix and all 23 version bytes.
@@ -195,13 +185,14 @@ fn updated_title<'a>(line: &'a mut [u8; 34], version: &'a [u8]) -> (&'a [u8], Op
     }
 }
 
-fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: BuildIdentity<'_>) {
+fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: BuildIdentity<'_>, targets: &mut impl newt_system_ui::HitTargetSink) {
     let selected = view == AboutView::WhatsNewRow;
-    let mut page = SystemPage::new(
+    let mut page = SystemPage::collect(
         frame,
         bar,
         crate::buttons::about_buttons(view),
         Some(named_copy!(ABOUT_TITLE, DEVICE_SHORT_NAME).as_bytes()),
+        targets,
     );
     let heading = named_copy!(ABOUT_HEADING, DEVICE_NAME).as_bytes();
     text(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, heading, 24, true, SYSTEM_CONTENT_WIDTH);
@@ -215,12 +206,12 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
         SYSTEM_CONTENT_WIDTH,
     );
     let mut version = [0; 34];
-    page.row(SYSTEM_BODY_TOP + 138, 0, Some(version_label(&mut version, b"Version: ", build.version)), !selected);
+    page.selectable_row(SYSTEM_BODY_TOP + 138, 0, Some(version_label(&mut version, b"Version: ", build.version)), !selected, 0);
     let mut line = [0; 48];
     if format_build_line(build, &mut line) {
         text(page.canvas(), SYSTEM_CONTENT_LEFT + INDENT, SYSTEM_BODY_TOP + 185, &line, 21, false, SYSTEM_CONTENT_WIDTH - INDENT);
     }
-    page.row(SYSTEM_BODY_TOP + 138, 2, Some(b"What's new"), selected);
+    page.selectable_row(SYSTEM_BODY_TOP + 138, 2, Some(b"What's new"), selected, 1);
     para(
         page.canvas(),
         SYSTEM_CONTENT_LEFT,
@@ -238,12 +229,13 @@ fn switch_stays(name: FirmwareName) -> &'static [u8] {
         _ => named_copy!(STAYS_UNLESS_UPDATED, DEVICE_SHORT_NAME),
     }.as_bytes()
 }
-fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, name: FirmwareName) {
-    let mut page = SystemPage::new(
+fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, name: FirmwareName, targets: &mut impl newt_system_ui::HitTargetSink) {
+    let mut page = SystemPage::collect(
         frame,
         bar,
         crate::buttons::firmware_switch_buttons(slot),
         Some(b"Switch firmware"),
+        targets,
     );
     let mut buf = [0; 128];
     let mut b = Buffer::new(&mut buf);
@@ -306,12 +298,13 @@ pub fn draw_whats_new(c: &mut UiCanvas<'_>, updates: &[WhatsNewUpdate<'_>], mut 
     }
     true
 }
-fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>) {
-    let mut page = SystemPage::new(
+fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>, targets: &mut impl newt_system_ui::HitTargetSink) {
+    let mut page = SystemPage::collect(
         frame,
         bar,
         crate::buttons::diagnostics_buttons(),
         Some(b"Diagnostics"),
+        targets,
     );
     let c = page.canvas();
     #[cfg(feature = "dev-usb")]
@@ -436,6 +429,22 @@ pub fn render_device_ui(
     state: &AppState,
     info: &DeviceInfo<'_>,
     bar: &SystemBar,
+    frame: Option<&mut Frame>,
+    zone: TimeZone,
+    scratch: Option<&mut Frame>,
+    stats: Option<&mut dyn FnMut(StatsGraphPosition, u32) -> stats::StatsScreenView>,
+    build: BuildIdentity<'_>,
+    sleep: SleepScreenChoices,
+    test_builds: TestBuilds,
+    holidays: HolidayOutfits,
+) {
+    render_device_ui_to(state, info, bar, frame, zone, scratch, stats, build, sleep, test_builds, holidays, &mut ());
+}
+
+pub fn render_device_ui_to(
+    state: &AppState,
+    info: &DeviceInfo<'_>,
+    bar: &SystemBar,
     mut frame: Option<&mut Frame>,
     zone: TimeZone,
     mut scratch: Option<&mut Frame>,
@@ -444,25 +453,27 @@ pub fn render_device_ui(
     sleep: SleepScreenChoices,
     test_builds: TestBuilds,
     holidays: HolidayOutfits,
+    targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     match device_page(state) {
         DevicePage::Settings => {
             if !state.zone_list_open {
-                settings(frame, bar, state, zone, info);
+                settings(frame, bar, state, zone, info, targets);
                 return;
             }
             if let Some(back) = scratch.as_deref_mut() {
-                settings(Some(back), bar, state, zone, info);
+                settings(Some(back), bar, state, zone, info, &mut ());
             } else {
-                settings(frame.as_deref_mut(), bar, state, zone, info);
+                settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());
             }
             let labels = TIME_ZONE_LABELS.map(|v| Some(v.as_bytes()));
             let list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
-            render_list_overlay(
+            newt_system_ui::render_list_overlay_to(
                 &list,
                 state.list_focus,
                 scratch.as_deref(),
                 frame.as_deref_mut(),
+                targets,
             );
             draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());
             draw_system_footer(
@@ -472,16 +483,17 @@ pub fn render_device_ui(
             );
         }
         DevicePage::FirmwareSwitch => {
-            firmware(frame, bar, info.firmware_switch, info.other_firmware)
+            firmware(frame, bar, info.firmware_switch, info.other_firmware, targets)
         }
-        DevicePage::SleepScreen => render_sleep_screen_settings(
+        DevicePage::SleepScreen => crate::sleep::render_sleep_screen_settings_to(
             frame,
             bar,
             state.list_focus.into(),
             sleep,
             state.settings_notice,
+            targets,
         ),
-        DevicePage::About => about(frame, bar, state.about, build),
+        DevicePage::About => about(frame, bar, state.about, build, targets),
         DevicePage::WhatsNew => {
             let mut line = [0; 34];
             let (title, version) = if state.about == AboutView::Updated {
@@ -489,11 +501,12 @@ pub fn render_device_ui(
             } else {
                 (b"What's new".as_slice(), None)
             };
-            let mut page = SystemPage::new(
+            let mut page = SystemPage::collect(
                 frame,
                 bar,
                 crate::buttons::whats_new_buttons(),
                 Some(title),
+                targets,
             );
             let mut top = SYSTEM_BODY_TOP;
             if let Some(version) = version {
@@ -506,7 +519,7 @@ pub fn render_device_ui(
         DevicePage::ReadingStats => {
             let shown = stats_graph_position(state.list_focus);
             let buttons = stats::stats_graph_buttons(shown.view);
-            let mut page = SystemPage::new(frame, bar, buttons, Some(b"Reading statistics"));
+            let mut page = SystemPage::collect(frame, bar, buttons, Some(b"Reading statistics"), targets);
             let view = shown.view;
             let data = stats
                 .as_mut()
@@ -514,13 +527,47 @@ pub fn render_device_ui(
                 .unwrap_or_default();
             stats::render_stats_graph_view(page.canvas(), view, &data);
         }
-        DevicePage::FirstNewt => crate::first_newt::first_newt(frame, bar),
-        DevicePage::Developer => crate::developer::developer(frame, bar, test_builds, state.settings_notice),
-        DevicePage::HolidayOutfits => crate::holiday_outfits::holiday_outfits(frame, bar, state.list_focus.into(), holidays, state.settings_notice),
-        DevicePage::Diagnostics => diagnostics(frame, bar, info),
+        DevicePage::FirstNewt => crate::first_newt::first_newt(frame, bar, targets),
+        DevicePage::Developer => crate::developer::developer(frame, bar, test_builds, state.settings_notice, targets),
+        DevicePage::HolidayOutfits => crate::holiday_outfits::holiday_outfits(frame, bar, state.list_focus.into(), holidays, state.settings_notice, targets),
+        DevicePage::Diagnostics => diagnostics(frame, bar, info, targets),
     }
 }
 
 #[cfg(test)]
 #[path = "../../tests/device_ui/version_label.rs"]
 mod tests;
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    use newt_core::{app::{Action, Screen}, frame::{FRAME_BYTES, SCREEN}, hit_target::HitTargets};
+
+    #[test]
+    fn settings_and_subpages_emit_the_indices_their_dispatch_uses() {
+        let mut targets = HitTargets::<16>::new(SCREEN);
+        let mut frame = [0; FRAME_BYTES];
+        let bar = SystemBar::default();
+        let info = DeviceInfo::default();
+        let mut state = AppState { screen: Screen::Device, ..AppState::default() };
+        let mut paint = |state: &AppState, targets: &mut HitTargets<16>| {
+            targets.clear(SCREEN, 0);
+            render_device_ui_to(state, &info, &bar, Some(&mut frame), TimeZone::default(), None,
+                None, BuildIdentity::default(), SleepScreenChoices::default(), TestBuilds::default(),
+                HolidayOutfits::default(), targets);
+        };
+        paint(&state, &mut targets);
+        assert_eq!(targets.as_slice().len(), SettingsRow::ALL.len());
+        let sleep = targets.as_slice()[SettingsRow::SleepScreen as usize];
+        state.settings_row = SettingsRow::ALL[usize::from(sleep.index.unwrap())];
+        assert!(newt_core::app::dispatch(&mut state, sleep.action));
+        assert_eq!(device_page(&state), DevicePage::SleepScreen);
+        paint(&state, &mut targets);
+        let holidays = targets.as_slice()[3];
+        state.list_focus = holidays.index.unwrap();
+        assert!(newt_core::app::dispatch(&mut state, holidays.action));
+        assert_eq!(device_page(&state), DevicePage::HolidayOutfits);
+        assert!(newt_core::app::dispatch(&mut state, Action::Back));
+        assert_eq!(device_page(&state), DevicePage::SleepScreen);
+    }
+}

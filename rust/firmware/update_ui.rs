@@ -109,8 +109,21 @@ impl<'sdk> ModeUi<'sdk> {
         }))
     }
 
-    pub fn paint(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool) -> Result<(), Error> {
-        self.with_parts(|board, parts| parts.paint(board, view, logical, radio_on))
+    pub fn paint(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool,
+        control: &input::UiControl<'_>,
+    ) -> Result<(), Error> {
+        self.displayed.invalidate_touch(control);
+        self.with_parts(|board, parts| parts.paint(board, view, logical, radio_on))?;
+        self.displayed.publish_touch(control);
+        Ok(())
+    }
+
+    pub fn suspend_touch(&mut self, control: &input::UiControl<'_>) {
+        self.displayed.suspend_touch(control);
+    }
+
+    pub fn resume_touch(&mut self, control: &input::UiControl<'_>) {
+        self.displayed.resume_touch(control);
     }
     pub fn poll(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
         self.with_parts(|board, parts| parts.poll(board, view, logical, events))
@@ -157,6 +170,14 @@ impl<'sdk> ModeUi<'sdk> {
             return Ok(Some((action, button == 4 || button == 5)));
         }
         Ok(None)
+    }
+
+    pub(crate) fn take_panel_action(&mut self, events: &mut Events<'_, '_>) -> Option<input::ResolvedTap> {
+        let touch = self.displayed.touch.get()?;
+        let tap = touch.take(|| events.queue.try_receive_panel())?;
+        #[cfg(feature = "dev-usb")]
+        self.bridge.physical_input();
+        Some(tap)
     }
 
     #[cfg(feature = "dev-usb")]
@@ -231,23 +252,48 @@ impl Parts<'_, '_> {
     }
     pub fn paint(&mut self, board: &mut Board<'_>, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool) -> Result<(), Error> {
         let percent = view.percent;
-        self.paint_body(board, logical, percent, radio_on, &mut |bar, frame| {
-            update::render_update(view, bar, Some(frame));
-            let password = view.page == UpdatePage::Password;
-            let erase = view.password_on_panel && !password;
-            view.password_on_panel = password;
-            erase
-        })
+        if frame::INPUT_CAPS.touch.is_some() {
+            self.paint_body_with(board, logical, percent, radio_on, |bar, frame, displayed| {
+                let scanning = view.page == UpdatePage::Networks && view.scan == update::WifiScan::Scanning;
+                if !scanning && let Some(touch) = displayed.touch.get() {
+                    update::render_update_to(view, bar, Some(frame), touch.stage(frame::SCREEN));
+                } else {
+                    update::render_update(view, bar, Some(frame));
+                }
+                Self::password_repaint(view)
+            })
+        } else {
+            self.paint_body(board, logical, percent, radio_on, &mut |bar, frame| {
+                update::render_update(view, bar, Some(frame));
+                Self::password_repaint(view)
+            })
+        }
     }
+
+    fn password_repaint(view: &mut UpdateView<'_>) -> bool {
+        let password = view.page == UpdatePage::Password;
+        let erase = view.password_on_panel && !password;
+        view.password_on_panel = password;
+        erase
+    }
+
     #[inline(never)]
     fn paint_body(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
         draw: &mut dyn FnMut(&newt_system_ui::SystemBar, &mut Frame) -> bool,
     ) -> Result<(), Error> {
+        self.paint_body_with(board, logical, percent, radio_on, |bar, frame, _| draw(bar, frame))
+    }
+
+    #[inline(always)]
+    fn paint_body_with(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
+        draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame, &mut DisplayReceipt) -> bool,
+    ) -> Result<(), Error> {
+        if let Some(touch) = self.displayed.touch.get() { touch.invalidate(); }
         let started = display::refresh_start(board);
         let full = if let Some(logical) = logical {
             let bar = self.clock.with_context(read_clock, |clock| clock.read_system_bar(
                 &mut Bus { board, log: self.log }, self.info, radio_on));
-            let erase = draw(&bar, logical);
+            let erase = draw(&bar, logical, self.displayed);
             let full = !self.displayed.valid || self.budget.needs_full() || erase;
             frame::to_native_frame(logical, board.frame()?.try_into().map_err(|_| Error::Length)?, Orientation::Portrait);
             full

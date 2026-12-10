@@ -65,6 +65,7 @@ impl Runtime {
         }, &ui.info, binding.settings, true, Some(logical));
         ui.home_cover.release();
         let orientation = binding.settings.orientation;
+        ui.displayed.invalidate_touch(control);
         let inverse = ui.displayed.valid && ui.displayed.overlay;
         let full = !ui.displayed.valid || ui.displayed.grayscale
             || orientation != ui.displayed.orientation()

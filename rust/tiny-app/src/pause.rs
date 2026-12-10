@@ -47,20 +47,28 @@ pub fn render(
     bar: &SystemBar,
     frame: Option<&mut Frame>,
 ) {
+    render_to(definition, state, writable, bar, frame, &mut ());
+}
+
+fn render_to(
+    definition: &Definition, state: &model::State, writable: bool, bar: &SystemBar,
+    frame: Option<&mut Frame>, targets: &mut impl newt_system_ui::HitTargetSink,
+) {
     let Some(frame) = frame else {
         return;
     };
     if !is_pocket_pause(definition) {
-        render_unavailable(
+        crate::render_unavailable_to(
             Some(b"These pause prompts could not be loaded."),
             bar,
             Some(frame),
+            targets,
         );
         return;
     }
     if state.view == model::View::Settings {
         let on_save = state.settings_focus == model::PROMPT_COUNT;
-        let mut page = SystemPage::new(
+        let mut page = SystemPage::collect(
             Some(frame),
             bar,
             SystemButtons {
@@ -70,6 +78,7 @@ pub fn render(
                 next: Some(b"Down"),
             },
             Some(b"Your pauses"),
+            targets,
         );
         page.canvas().paragraph(
             LEFT,
@@ -93,14 +102,15 @@ pub fn render(
                 b"Off"
             };
             label[n + 2..n + 2 + suffix.len()].copy_from_slice(suffix);
-            page.row(
+            page.selectable_row(
                 SETTINGS_TOP,
                 index,
                 Some(&label),
                 state.settings_focus == index,
+                index as u8,
             );
         }
-        page.row(
+        page.selectable_row(
             SETTINGS_TOP,
             model::PROMPT_COUNT,
             Some(if writable {
@@ -109,6 +119,7 @@ pub fn render(
                 b"Save unavailable"
             }),
             on_save,
+            model::PROMPT_COUNT as u8,
         );
         let note_top = SETTINGS_TOP + (model::PROMPT_COUNT as i32 + 1) * SYSTEM_ROW_PITCH + 26;
         if !writable {
@@ -134,7 +145,7 @@ pub fn render(
     }
     let other = (writable && state.can_pick_other()).then_some(b"Other".as_slice());
     let failed = {
-        let mut page = SystemPage::new(
+        let mut page = SystemPage::collect(
             Some(&mut *frame),
             bar,
             SystemButtons {
@@ -144,6 +155,7 @@ pub fn render(
                 next: other,
             },
             Some(&definition.title),
+            targets,
         );
         let selected = u32::from(state.selected_prompt.0);
         if writable
@@ -300,6 +312,20 @@ impl PocketPause {
             || before.draft_mask != self.state.draft_mask
             || before.save_unconfirmed != self.state.save_unconfirmed
             || before.enabled_mask != self.state.enabled_mask
+    }
+
+    pub fn select_row(&mut self, index: u8) -> bool {
+        if self.state.view != model::View::Settings || u32::from(index) > model::PROMPT_COUNT {
+            return false;
+        }
+        self.state.settings_focus = u32::from(index);
+        true
+    }
+
+    pub fn render_to(&self, definition: &Definition, bar: &SystemBar, frame: Option<&mut Frame>,
+        targets: &mut impl newt_system_ui::HitTargetSink,
+    ) {
+        render_to(definition, &self.state, self.writable, bar, frame, targets);
     }
 
     pub fn render(&self, definition: &Definition, bar: &SystemBar, frame: Option<&mut Frame>) {

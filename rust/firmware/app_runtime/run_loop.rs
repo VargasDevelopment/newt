@@ -14,7 +14,7 @@ use crate::{
 };
 use core::{convert::Infallible, fmt::Write};
 use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError};
-use newt_core::{app::{self, Action, Screen}, update_confirm};
+use newt_core::{app::{self, Action, Screen}, frame::INPUT_CAPS, update_confirm};
 use newt_input_policy::{self as input, Consumption, native::QueueItem};
 use newt_native_input_owner::{InputStart, StartFailure, TaskNotRunning};
 use newt_ui_canvas::Frame;
@@ -169,70 +169,96 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         // A timed-out action's Home is on the panel by now, so this drain is the
         // last that can hold a press made before it.
         let home_painted = ui.home_unseen;
-        while let Some(item) = events.queue.try_receive() {
-            let button = match &item {
-                QueueItem::Physical(event) => event.queue_code(),
-                QueueItem::Synthetic { button, .. } => *button,
-            };
-            let stale = ui.home_unseen && button != input::Button::Power as u8;
-            // Frozen noteCoverInput precedes ticket admission and navigation.
-            if !stale { reader.note_input(home.bus.board.millis()); }
-            let physical = matches!(&item, QueueItem::Physical(_));
-            if ui.setup.holds_usb() && !physical { continue; }
-            #[cfg(feature = "dev-usb")]
-            match &item {
-                QueueItem::Physical(_) => ui.bridge.physical_input(),
-                QueueItem::Synthetic { ticket, .. } => {
-                    let clock = home.bus.board.monotonic_clock();
-                    let connected = home.bus.log.dev_channel(clock, &mut ui.usb_link.watch).connected();
-                    let now = clock.millis();
-                    let accepted = events.task.gate().with_pending(|pending| {
-                        ui.bridge.consume_pending(pending, *ticket, connected, now)
-                    });
-                    if !accepted || !acknowledge(home, ui, reader, logical, events, *ticket, receive)? { continue; }
-                    synthetic_consumed = true;
-                }
-            }
-            // A press made before that Home shows is only consumed, except
-            // Power: any other effect could reach a later press (#199).
-            if stale {
-                if let QueueItem::Physical(event) = item {
-                    let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
-                }
-                continue;
-            }
+        loop {
             #[cfg(feature = "dev-usb")]
             let mut cancellation = false;
-            let action = match item {
-                QueueItem::Physical(event) => {
-                    ui.begin_press(reader);
-                    match events.control.consume_physical(event, input_screen(ui.app.screen)) {
-                        Consumption::Action(action) => Some(action),
-                        Consumption::CancelBack { dispatch_back } => {
-                            #[cfg(feature = "dev-usb")]
-                            { cancellation = true; }
-                            changed = true;
-                            dispatch_back.then_some(input::Action::Back)
-                        }
-                        Consumption::Ignored => None,
+            let (action, physical, button, index) = if let Some(item) = events.queue.try_receive() {
+                let button = match &item {
+                    QueueItem::Physical(event) => event.queue_code(),
+                    QueueItem::Synthetic { button, .. } => *button,
+                };
+                let stale = ui.home_unseen && button != input::Button::Power as u8;
+                // Frozen noteCoverInput precedes ticket admission and navigation.
+                if !stale { reader.note_input(home.bus.board.millis()); }
+                let physical = matches!(&item, QueueItem::Physical(_));
+                if ui.setup.holds_usb() && !physical { continue; }
+                #[cfg(feature = "dev-usb")]
+                match &item {
+                    QueueItem::Physical(_) => ui.bridge.physical_input(),
+                    QueueItem::Synthetic { ticket, .. } => {
+                        let clock = home.bus.board.monotonic_clock();
+                        let connected = home.bus.log.dev_channel(clock, &mut ui.usb_link.watch).connected();
+                        let now = clock.millis();
+                        let accepted = events.task.gate().with_pending(|pending| {
+                            ui.bridge.consume_pending(pending, *ticket, connected, now)
+                        });
+                        if !accepted || !acknowledge(home, ui, reader, logical, events, *ticket, receive)? { continue; }
+                        synthetic_consumed = true;
                     }
                 }
-                QueueItem::Synthetic { button, .. } => {
-                    #[cfg(feature = "dev-usb")]
-                    {
-                        ui.begin_press(reader);
-                        if button == dev_usb::PURGE_CACHE_BUTTON {
-                            changed |= reader.purge_cache(home, ui);
-                            continue;
-                        }
-                        synthetic_action(button, ui.app.screen)
+                // A press made before that Home shows is only consumed, except
+                // Power: any other effect could reach a later press (#199).
+                if stale {
+                    if let QueueItem::Physical(event) = item {
+                        let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
                     }
-                    #[cfg(not(feature = "dev-usb"))]
-                    { let _ = button; None }
+                    continue;
                 }
+                if physical || cfg!(feature = "dev-usb") { ui.begin_press(reader); }
+                let action = match item {
+                    QueueItem::Physical(event) => {
+                        match events.control.consume_physical(event, input_screen(ui.app.screen)) {
+                            Consumption::Action(action) => Some(action),
+                            Consumption::CancelBack { dispatch_back } => {
+                                #[cfg(feature = "dev-usb")]
+                                { cancellation = true; }
+                                changed = true;
+                                dispatch_back.then_some(input::Action::Back)
+                            }
+                            Consumption::Ignored => None,
+                        }
+                    }
+                    QueueItem::Synthetic { button, .. } => {
+                        #[cfg(feature = "dev-usb")]
+                        {
+                            if button == dev_usb::PURGE_CACHE_BUTTON {
+                                changed |= reader.purge_cache(home, ui);
+                                continue;
+                            }
+                            synthetic_action(button, ui.app.screen)
+                        }
+                        #[cfg(not(feature = "dev-usb"))]
+                        { let _ = button; None }
+                    }
+                };
+                let Some(action) = action else { continue; };
+                let action = newt_input_policy::facing(core_action(action), button, ui.app.screen, ui.displayed.orientation());
+                (action, physical, Some(button), None)
+            } else if INPUT_CAPS.touch.is_some() && let Some(tap) = ui.displayed.touch.get().and_then(|touch| {
+                touch.take(|| events.queue.try_receive_panel())
+            }) {
+                if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books) { continue; }
+                reader.note_input(home.bus.board.millis());
+                #[cfg(feature = "dev-usb")]
+                ui.bridge.physical_input();
+                ui.begin_press(reader);
+                (tap.action, true, None, tap.index)
+            } else {
+                break;
             };
-            let Some(action) = action else { continue; };
-            let action = newt_input_policy::facing(core_action(action), button, ui.app.screen, ui.displayed.orientation());
+            #[cfg(not(feature = "dev-usb"))]
+            let _ = button;
+            if INPUT_CAPS.touch.is_some() {
+                ui.displayed.suspend_touch(events.control);
+                if let Some(index) = index {
+                    let tap = input::ResolvedTap { action, index: Some(index) };
+                    if input::touch_dispatch::action_with_selection(tap, |index| super::touch_selection::select(ui, reader, index)).is_none() {
+                        if !changed && !moved { ui.displayed.resume_touch(events.control); }
+                        continue;
+                    }
+                    changed = true;
+                }
+            }
             #[cfg(feature = "dev-usb")]
             let before = (ui.app.screen, reader.facts().opened, home.bus.board.millis());
             events.action.begin();
@@ -247,6 +273,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     }
                     _ => {
                         changed |= computer_setup::press(home, ui, reader, action, physical);
+                        if INPUT_CAPS.touch.is_some() && !changed && !moved { ui.displayed.resume_touch(events.control); }
                         continue;
                     }
                 }
@@ -264,14 +291,16 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             changed |= work_changed || ui.press_answered();
             sync_back_button(ui, events.control);
             #[cfg(feature = "dev-usb")]
-            if !cancellation {
+            if !cancellation && let Some(button) = button {
                 reader.consumed_input(physical, button, action, before.2, before.0, ui.app.screen, before.1);
             }
+            if INPUT_CAPS.touch.is_some() && !changed && !moved { ui.displayed.resume_touch(events.control); }
             if left_updated || ui.app.screen == Screen::Sleeping { break; }
         }
         if let Some(request) = receive.take()
             && ui.app.screen == Screen::QuickStart && ui.setup.phase == Phase::Idle
         {
+            if INPUT_CAPS.touch.is_some() { ui.displayed.invalidate_touch(events.control); }
             ui.quick_start.notice = newt_core::quick_start::Notice::None;
             ui.setup.start(request, home.bus.board.millis());
             changed = true;
@@ -399,6 +428,7 @@ fn finish_first_paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mu
     let loaded = home.load_seen_build();
     if loaded == newt_core::durable::Load::Loaded(running) { return Ok(()); }
     if matches!(loaded, newt_core::durable::Load::Loaded(_)) {
+        if INPUT_CAPS.touch.is_some() { ui.displayed.invalidate_touch(events.control); }
         ui.app.screen = Screen::Device;
         ui.app.about = app::AboutView::Updated;
         if ui.paint_system(home, logical, crate::app_dev::build_identity(), true, events.control, events.action)? {

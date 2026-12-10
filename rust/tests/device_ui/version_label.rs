@@ -42,7 +42,7 @@ fn switch_firmware_unknown_copy_fits_above_switch_note() {
 #[test]
 fn missing_firmware_hint_fits_with_an_extra_settings_row() {
     use super::{
-        FirmwareSwitch, ROWS, SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_ROW_PITCH, SystemBar,
+        FirmwareSwitch, SettingsRow, SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_ROW_PITCH, SystemBar,
         SystemButtons, SystemPage, cstr, switch_note,
     };
 
@@ -53,7 +53,7 @@ fn missing_firmware_hint_fits_with_an_extra_settings_row() {
     assert!(note.ends_with(b"open Update."));
 
     // The layout that exposed the clipping had one more row than public Settings.
-    let top = SYSTEM_BODY_TOP + (ROWS.len() as i32 + 1) * SYSTEM_ROW_PITCH + 26;
+    let top = SYSTEM_BODY_TOP + (SettingsRow::ALL.len() as i32 + 1) * SYSTEM_ROW_PITCH + 26;
     let mut page = SystemPage::new(None, &SystemBar::default(), SystemButtons::none(), None);
     assert!(
         page.canvas().paragraph(SYSTEM_CONTENT_LEFT, top, Some(note), 21, SYSTEM_CONTENT_WIDTH, top + 129),

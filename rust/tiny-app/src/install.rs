@@ -95,6 +95,12 @@ pub fn contract(page: &Page<'_>) -> ButtonContract<'static> {
 
 /// `running` is the app Apps shows now, None while it is unavailable.
 pub fn render(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar, frame: Option<&mut Frame>) {
+    render_to(page, running, bar, frame, &mut ());
+}
+
+pub fn render_to(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar, frame: Option<&mut Frame>,
+    targets: &mut impl newt_system_ui::HitTargetSink,
+) {
     let Some(frame) = frame else {
         return;
     };
@@ -104,7 +110,7 @@ pub fn render(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar, fr
         Page::Refused(_) => b"Can't install this app",
         Page::Unconfirmed(_) => b"Install not confirmed",
     };
-    let mut page_frame = SystemPage::new(Some(frame), bar, buttons(page), Some(title));
+    let mut page_frame = SystemPage::collect(Some(frame), bar, buttons(page), Some(title), targets);
     let c = page_frame.canvas();
     let current = running.map(|app| cstr(&app.title));
     match *page {

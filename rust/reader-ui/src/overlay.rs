@@ -207,9 +207,8 @@ pub fn render_reader_overlay(
 /// `MenuInfo::first`). Off the card goes Back, and so does the whole failure
 /// page shown in place of an unavailable panel.
 ///
-/// The Back strips sit flush with the card, so a resolver slop reaches into
-/// the card's margins: resolve overlay taps without slop until targets can
-/// shield the card.
+/// The Back strips sit flush with the card. The runtime resolves painted
+/// rectangles exactly so the card's margins remain inert.
 pub fn reader_hit_targets<const N: usize>(
     ui: &ReaderUiState,
     ready: bool,
@@ -250,6 +249,24 @@ pub fn reader_hit_targets<const N: usize>(
     ] {
         push(rect, Action::Back, None);
     }
+}
+
+/// Apply only a row the current overlay can emit.
+pub fn select_overlay_row(
+    ui: &mut ReaderUiState, ready: bool, chapters: Option<&ChapterMenuView<'_>>, index: u8,
+) -> bool {
+    let selected = match ui.panel {
+        ReaderPanel::Menu if menu_rows(ui, ready).any(|(_, id)| index == id) => u32::from(index),
+        ReaderPanel::Settings if usize::from(index) < SettingsRow::ALL.len() => u32::from(index),
+        ReaderPanel::Chapters => {
+            let Some(chapters) = chapters.filter(|view| chapters_listed(ready, view.info())) else { return false; };
+            if !chapter_slots(chapters).any(|slot| slot == i32::from(index)) { return false; }
+            chapters.info().first + u32::from(index)
+        }
+        _ => return false,
+    };
+    ui.selected = selected;
+    true
 }
 
 /// A page's tap zones, in thirds of the safe area of `targets.screen()`: the

@@ -207,6 +207,23 @@ impl<'a> SystemPage<'a> {
         SystemPage { canvas, targets }
     }
 
+    /// The same page composition with a caller-selected target sink.
+    #[inline]
+    pub fn collect<'t, T: HitTargetSink>(
+        frame: Option<&'a mut Frame>,
+        bar: &SystemBar,
+        buttons: SystemButtons<'_>,
+        title: Option<&[u8]>,
+        targets: &'t mut T,
+    ) -> SystemPage<'a, &'t mut T> {
+        let canvas = if T::COLLECTS_TARGETS {
+            Self::draw(frame, bar, buttons, title, buttons.shows(ButtonSlot::Back), targets)
+        } else {
+            Self::new(frame, bar, buttons, title).canvas
+        };
+        SystemPage { canvas, targets }
+    }
+
     /// Draw a page with a Back action declared independently of its rail label.
     pub fn with_contract_and_targets<'t, T: HitTargetSink>(
         frame: &'a mut Frame,
@@ -255,6 +272,10 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         );
     }
 
+    pub fn record_target(&mut self, rect: Card, action: Action, index: Option<u8>) {
+        self.targets.record(SYSTEM_CARD, rect, action, index);
+    }
+
     /// Draw an indexed row and append its target. Use `row` for non-interactive rows.
     /// `index` is its position on the page and `focus_index` is the action's focus index.
     pub fn selectable_row(
@@ -265,11 +286,23 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         focused: bool,
         focus_index: u8,
     ) {
-        let row = row_rect(SYSTEM_CONTENT_LEFT, top, index, SYSTEM_CONTENT_WIDTH);
+        if Targets::COLLECTS_TARGETS {
+            self.selectable_row_width(top, index, SYSTEM_CONTENT_WIDTH, label, focused, focus_index);
+        } else {
+            self.row(top, index, label, focused);
+        }
+    }
+
+    pub fn selectable_row_width(
+        &mut self, top: i32, index: u32, width: i32, label: Option<&[u8]>, focused: bool, focus_index: u8,
+    ) {
+        let row = row_rect(SYSTEM_CONTENT_LEFT, top, index, width);
         draw_selectable_row(&mut self.canvas, SYSTEM_CARD, row, label, focused, focus_index, &mut self.targets);
     }
 }
 
+// Share the same row setup across the system painters on X3.
+#[inline(never)]
 pub fn draw_system_row(
     c: &mut UiCanvas<'_>,
     left: i32,
@@ -301,10 +334,12 @@ fn draw_row(canvas: &mut UiCanvas<'_>, row: Card, label: Option<&[u8]>, focused:
 
 /// A paint can collect the rectangles it draws or use the zero-sized `()` sink.
 pub trait HitTargetSink {
+    const COLLECTS_TARGETS: bool = true;
     fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>);
 }
 
 impl HitTargetSink for () {
+    const COLLECTS_TARGETS: bool = false;
     fn record(&mut self, _: Card, _: Card, _: Action, _: Option<u8>) {}
 }
 
@@ -317,6 +352,7 @@ impl<const N: usize> HitTargetSink for HitTargets<N> {
 }
 
 impl<T: HitTargetSink + ?Sized> HitTargetSink for &mut T {
+    const COLLECTS_TARGETS: bool = T::COLLECTS_TARGETS;
     fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>) {
         (**self).record(clip, rect, action, index);
     }
@@ -422,6 +458,13 @@ pub fn render_list_overlay(
     backdrop: Option<&Frame>,
     frame: Option<&mut Frame>,
 ) {
+    render_list_overlay_to(list, focus, backdrop, frame, &mut ());
+}
+
+pub fn render_list_overlay_to(
+    list: &ListOverlay<'_>, focus: u8, backdrop: Option<&Frame>, frame: Option<&mut Frame>,
+    targets: &mut impl HitTargetSink,
+) {
     let Some(frame) = frame else { return };
     frost_sleep_backdrop(
         backdrop,
@@ -444,15 +487,19 @@ pub fn render_list_overlay(
     c.panel(card.x, card.y, card.width, card.height);
     c.text(62, card.y + 24, list.title, 24, true, 404, true);
     for i in 0..shown {
-        draw_system_row(
-            &mut c,
-            62,
-            card.y + 76,
-            i.into(),
-            382,
-            list.labels[(first + i) as usize],
-            first + i == focus,
-        );
+        let row = row_rect(62, card.y + 76, i.into(), 382);
+        draw_selectable_row(&mut c, card, row, list.labels[(first + i) as usize], first + i == focus, first + i, targets);
+    }
+    let screen = Card { x: 0, y: 0, width: WIDTH as i32, height: HEIGHT as i32 };
+    let bottom = card.y + card.height;
+    let right = card.x + card.width;
+    for rect in [
+        Card { height: card.y, ..screen },
+        Card { y: bottom, height: screen.height - bottom, ..screen },
+        Card { x: 0, y: card.y, width: card.x, height: card.height },
+        Card { x: right, y: card.y, width: screen.width - right, height: card.height },
+    ] {
+        targets.record(screen, rect, Action::Back, None);
     }
     if list.count() > shown {
         let track = i32::from(shown) * SYSTEM_ROW_PITCH - 8;

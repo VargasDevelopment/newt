@@ -25,6 +25,23 @@ pub struct State {
 }
 const _: () = assert!(core::mem::size_of::<State>() == 5);
 
+impl State {
+    fn row_count(&self) -> u8 {
+        if self.zone_list_open { return TIME_ZONE_COUNT as u8; }
+        match self.step {
+            Step::Reading => Orientation::ALL.len() as u8 + 1,
+            Step::Books | Step::Done => 1,
+            _ => 2,
+        }
+    }
+
+    pub fn select_visible_row(&mut self, index: u8) -> bool {
+        if index >= self.row_count() { return false; }
+        self.focus = index;
+        true
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Facts {
     pub orientation: Orientation,
@@ -94,11 +111,7 @@ pub fn dispatch(state: &mut State, facts: &Facts, action: Action) -> Intent {
             _ => Intent::None,
         };
     }
-    let count = match state.step {
-        Step::Reading => 4,
-        Step::Books | Step::Done => 1,
-        _ => 2,
-    };
+    let count = u16::from(state.row_count());
     match action {
         Action::Previous if state.focus > 0 => { state.focus -= 1; return Intent::Repaint; }
         Action::Next if u16::from(state.focus) + 1 < count => { state.focus += 1; return Intent::Repaint; }
