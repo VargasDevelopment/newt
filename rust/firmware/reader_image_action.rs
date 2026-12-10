@@ -126,12 +126,11 @@ impl Runtime {
     }
 
     /// A timeout that stopped an owner which still holds progress keeps that
-    /// progress savable on exit, whether the owner closed (a strict source
-    /// under a Contents load or jump) or stayed open (any timed-out turn,
-    /// #228). A later action without a timeout that ends with the book live,
-    /// or that closed it, clears this, as a failure does (open_failed). A
-    /// timeout that kept the book live also owes the next operation one
-    /// receipt reload (#228).
+    /// progress savable on exit, whether the owner closed (a timed-out
+    /// Contents load) or stayed open (a timed-out jump or turn, #228). A later
+    /// action without a timeout that ends with the book live, or that closed
+    /// it, clears this, as a failure does (open_failed). A timeout that kept
+    /// the book live also owes the next operation one receipt reload (#228).
     fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool, was_live: bool) {
         let timed_out = had_progress && events.control.timed_out() && self.has_progress();
         let live = self.book_live();
