@@ -3,6 +3,7 @@
 //! acknowledgement left storage unchanged unless the actual Core issue does.
 use super::*;
 use crate::Buffer;
+use crate::device_copy::*;
 use core::fmt::Write;
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, UiCanvas};
@@ -11,10 +12,10 @@ fn result_text(issue: InstallIssue, other: bool) -> &'static [u8] {
     match issue {
         InstallIssue::None => "Installed. Restarting…",
         InstallIssue::Unreadable => "Nothing was changed. The card could not be read.",
-        InstallIssue::Size => if other { "Nothing was changed. The file is too large for this X3, or it changed after Newt listed it." }
+        InstallIssue::Size => if other { named_copy!(TOO_LARGE, DEVICE_SHORT_NAME) }
             else { "Nothing was changed. The file's size does not match its manifest." },
         InstallIssue::Digest => "Nothing was changed. The file does not match its manifest.",
-        InstallIssue::Image => "Nothing was changed. The file is not a complete X3 app.",
+        InstallIssue::Image => named_copy!(NOT_AN_APP, DEVICE_SHORT_NAME),
         InstallIssue::Identity => if other { "Nothing was changed. The file changed after Newt listed it." }
             else { "Nothing was changed. The file is not the version its manifest names." },
         InstallIssue::Older => "Nothing was changed. Newt's updater does not install older versions.",
@@ -35,14 +36,14 @@ fn progress_bar(c: &mut UiCanvas<'_>, percent: u32) {
     let p = update_bar(percent);
     c.outline(p.left, p.top, p.width, p.height);
     if p.filled > 0 { c.rect(p.left, p.top, p.filled, p.height, true); }
-    c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 116, Some(b"Do not turn off the X3 or remove the card."), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 214);
+    c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 116, Some(named_copy!(KEEP_POWERED, DEVICE_SHORT_NAME).as_bytes()), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 214);
 }
 fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
     if view.committing { return if view.forgetting { b"Forgetting..." } else { b"Saving..." }; }
     match view.commit {
         WifiCommit::Saved => if view.forgetting { b"Network forgotten." } else { b"Network saved." },
         WifiCommit::NotSaved => b"Not saved. Nothing was changed.",
-        WifiCommit::Unconfirmed => b"Not confirmed. After restart the X3 may use the old or the new setting.",
+        WifiCommit::Unconfirmed => named_copy!(WIFI_UNCONFIRMED, DEVICE_SHORT_NAME).as_bytes(),
     }
 }
 fn join_result(join: WifiJoin) -> &'static [u8] {
@@ -71,9 +72,9 @@ fn online_text<'a>(view: &OnlineStatus<'_>, line: &'a mut [u8; 96]) -> &'a [u8] 
         OnlineCheck::ReturnIncompatible => b"This official release is too old for your saved books and settings, so Newt can't return to it.",
         OnlineCheck::Ready => b"Downloaded to the card.",
         OnlineCheck::Latest => {
-            let prefix = b"No newer Newt on GitHub. This X3 has ";
+            let prefix = named_copy!(LATEST_RUNNING, DEVICE_SHORT_NAME).as_bytes();
             let mut used = 0;
-            for part in [prefix.as_slice(), view.running.to_bytes(), b"."] {
+            for part in [prefix, view.running.to_bytes(), b".".as_slice()] {
                 let n = part.len().min(line.len() - 1 - used);
                 line[used..used + n].copy_from_slice(&part[..n]); used += n;
             }

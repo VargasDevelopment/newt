@@ -5,6 +5,7 @@
 mod assets;
 mod buttons;
 mod developer;
+pub mod device_copy;
 mod first_newt;
 mod holiday_outfits;
 pub mod home_clock;
@@ -179,7 +180,7 @@ impl Default for DeviceInfo<'_> {
             other_firmware: FirmwareName::Unknown,
             hat: HolidayHat::None,
             free_heap: 0,
-            panel: Some(b"X3 / unverified"),
+            panel: Some(named_copy!(device_copy::PANEL_UNVERIFIED, device_copy::DEVICE_SHORT_NAME).as_bytes()),
             wake: Some(b"cold boot"),
             #[cfg(feature = "dev-usb")]
             wake_evidence: None,

@@ -1,5 +1,6 @@
 use crate::*;
 use crate::{Buffer, cstr, para, text, width};
+use crate::device_copy::*;
 use core::fmt::Write;
 use newt_core::clock_format::clock_format_label;
 use newt_core::settings_contract::{SLEEP_SCREEN, TIME_FORMAT, TIME_ZONE, WIFI};
@@ -200,9 +201,10 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
         frame,
         bar,
         crate::buttons::about_buttons(view),
-        Some(b"About your X3"),
+        Some(named_copy!(ABOUT_TITLE, DEVICE_SHORT_NAME).as_bytes()),
     );
-    text(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, b"Newt for Xteink X3", 24, true, SYSTEM_CONTENT_WIDTH);
+    let heading = named_copy!(ABOUT_HEADING, DEVICE_NAME).as_bytes();
+    text(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, heading, 24, true, SYSTEM_CONTENT_WIDTH);
     text(
         page.canvas(),
         SYSTEM_CONTENT_LEFT,
@@ -232,9 +234,9 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
 #[inline]
 fn switch_stays(name: FirmwareName) -> &'static [u8] {
     match name {
-        FirmwareName::Unknown => b"Newt stays on this X3 unless the other firmware replaces it. To return to Newt, visit readnewt.com/install.",
-        _ => b"Newt stays on this X3 unless that firmware updates over it. To come back, install newt.bin from that firmware or a computer.",
-    }
+        FirmwareName::Unknown => named_copy!(STAYS_UNLESS_REPLACED, DEVICE_SHORT_NAME),
+        _ => named_copy!(STAYS_UNLESS_UPDATED, DEVICE_SHORT_NAME),
+    }.as_bytes()
 }
 fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, name: FirmwareName) {
     let mut page = SystemPage::new(

@@ -1,5 +1,6 @@
 use crate::*;
 use core::fmt::Write;
+use newt_core::frame::{INPUT_CAPS, InputCaps};
 use newt_core::progress::Progress;
 use newt_core::settings_contract::{FONT, FULL_REFRESH, Lookup, ORIENTATION, SLIM_PROGRESS_BAR, TEXT_SIZE, on_off};
 use newt_phased_reader::ChapterMenuView;
@@ -204,7 +205,7 @@ pub fn render_reader_overlay(
             b"Still opening this book. Try again soon."
         }
         (ReaderPanel::Settings, _) => settings_note(ui, &mut scratch),
-        _ => CHOOSE_HINT,
+        _ => choose_hint(&INPUT_CAPS),
     };
     text(&mut c, x + 22, y + h - 32, hint, 17, false, w - 44);
     drop(c);
@@ -213,7 +214,10 @@ pub fn render_reader_overlay(
     }
 }
 
-const CHOOSE_HINT: &[u8] = b"Prev/Next: choose / Select / Back";
+/// The menus' key legend. A touch-first device has no keys to name.
+fn choose_hint(input: &InputCaps) -> &'static [u8] {
+    if input.touch_first() { b"" } else { b"Prev/Next: choose / Select / Back" }
+}
 
 /// Full refresh's labels. Its value is a page count, not a typed choice.
 const REFRESH: Lookup<3> = FULL_REFRESH.labels();
@@ -240,7 +244,7 @@ fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
             joined(out, ui.draft.orientation.pages_line(), " ", "Home stays in portrait.")
         }
         (true, _, SettingsRow::TextSize | SettingsRow::Font) => b"Book text only. Pages reflow when saved.",
-        _ => CHOOSE_HINT,
+        _ => choose_hint(&INPUT_CAPS),
     }
 }
 
@@ -266,6 +270,12 @@ mod tests {
     use newt_reader_navigation::{Section, metadata::Metadata};
     use newt_core::{package_parsers::{ManifestItem, PackageResult, TocEntry}, zip_window::arena::Arena};
     use std::boxed::Box;
+
+    #[test]
+    fn key_legend_names_keys_only_on_a_button_led_device() {
+        assert_eq!(choose_hint(&INPUT_CAPS), b"Prev/Next: choose / Select / Back");
+        assert_eq!(choose_hint(&salamander_device::a4_fixture::INPUT_CAPS), b"");
+    }
 
     #[test]
     fn orientation_hint_names_the_pages_and_the_device_note() {

@@ -1,6 +1,7 @@
 use crate::{cstr, span::Span};
 use core::ffi::CStr;
 use newt_core::clock_format::{self, CLOCK_TEXT_BYTES, ClockFormat};
+use newt_core::frame::{INPUT_CAPS, InputCaps};
 use newt_ui_canvas::{atlas::Face, text};
 pub const SAMPLE_TITLE: &[u8] = b"The Small Lantern";
 pub const ESTIMATE: u8 = 1;
@@ -217,6 +218,25 @@ pub fn chapter_progress(data: &HomeData<'_>, out: &mut [u8; 128], fits: impl Fn(
         w.put(b"% read");
     }
 }
+/// The prompt under Home's book.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BookPrompt {
+    /// Drawn after a Read key cap.
+    AfterReadKey(&'static [u8]),
+    /// The whole line: a touch-first device has no key cap to draw.
+    Line(&'static [u8]),
+}
+pub(crate) fn book_prompt(input: &InputCaps, begin: bool) -> BookPrompt {
+    match (input.touch_first(), begin) {
+        (false, true) => BookPrompt::AfterReadKey(b"to begin"),
+        (false, false) => BookPrompt::AfterReadKey(b"to carry on"),
+        (true, true) => BookPrompt::Line(b"Tap to begin"),
+        (true, false) => BookPrompt::Line(b"Tap to carry on"),
+    }
+}
+fn resume_hint(input: &InputCaps) -> &'static [u8] {
+    if input.touch_first() { b"Tap to carry on." } else { b"Press Read to carry on." }
+}
 pub fn home_text(data: &HomeData<'_>) -> HomeText {
     let no_card = data.flags & NO_CARD != 0;
     let mut words = HomeText {
@@ -227,7 +247,7 @@ pub fn home_text(data: &HomeData<'_>) -> HomeText {
         } else if data.flags & SAMPLE_CHOSEN != 0 {
             b"No SD card. Read opens the sample."
         } else {
-            b"Press Read to carry on."
+            resume_hint(&INPUT_CAPS)
         },
     };
     if data.flags & SAVE_WARNING != 0 {
@@ -285,4 +305,20 @@ fn fixed_b24_width(t: &[u8]) -> i32 {
         return 15731;
     }
     Span::plain(t).width(Face::B24)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_names_the_read_button_only_on_a_button_led_device() {
+        assert_eq!(book_prompt(&INPUT_CAPS, false), BookPrompt::AfterReadKey(b"to carry on"));
+        assert_eq!(book_prompt(&INPUT_CAPS, true), BookPrompt::AfterReadKey(b"to begin"));
+        assert_eq!(resume_hint(&INPUT_CAPS), b"Press Read to carry on.");
+        let touch = salamander_device::a4_fixture::INPUT_CAPS;
+        assert_eq!(book_prompt(&touch, false), BookPrompt::Line(b"Tap to carry on"));
+        assert_eq!(book_prompt(&touch, true), BookPrompt::Line(b"Tap to begin"));
+        assert_eq!(resume_hint(&touch), b"Tap to carry on.");
+    }
 }

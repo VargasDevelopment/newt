@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crate::{BACKDROP_HEIGHT, BACKDROP_WIDTH};
-use newt_core::frame::{FooterPolicy, LayoutRect, NativeRegion, SCREEN, Screen};
+use newt_core::frame::{INPUT_CAPS, InputCaps, LayoutRect, NativeRegion, SCREEN, Screen};
 
 pub(crate) const TILE_WIDTH: i32 = 128;
 pub(crate) const TILE_HEIGHT: i32 = 132;
@@ -15,7 +15,7 @@ pub(crate) const BOOK_BOTTOM: i32 =
 const TILE_STEP: i32 = 164;
 pub(crate) const SECTION_COUNT: usize = 3;
 
-pub(crate) const LAYOUT: StageLayout = StageLayout::new(SCREEN);
+pub(crate) const LAYOUT: StageLayout = StageLayout::new(SCREEN, INPUT_CAPS);
 
 pub(crate) struct StageLayout {
     pub screen: Screen,
@@ -24,10 +24,20 @@ pub(crate) struct StageLayout {
     pub top: i32,
     pub title_width: i32,
     pub dock_top: i32,
+    /// None without a rail the device's buttons line up with.
+    pub rail: Option<StageRail>,
+}
+
+/// Home's button-hint rail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StageRail {
+    pub top: i32,
+    /// Pill centres, in Back, Activate, Previous, Next order.
+    pub centres: [i16; 4],
 }
 
 impl StageLayout {
-    pub const fn new(screen: Screen) -> Self {
+    pub const fn new(screen: Screen, input: InputCaps) -> Self {
         let body = screen.content_rect();
         let width = body.right as i32 - body.left as i32;
         let top = body.top as i32;
@@ -53,6 +63,10 @@ impl StageLayout {
             top,
             title_width: max(0, width - 88),
             dock_top,
+            rail: match input.rail_centres(screen) {
+                Some(centres) => Some(StageRail { top: screen.footer_top() as i32 + 1, centres }),
+                None => None,
+            },
         }
     }
 
@@ -87,18 +101,6 @@ impl StageLayout {
             width: focus.bottom - focus.top,
             height: focus.right - focus.left,
         }
-    }
-
-    pub const fn rail_top(&self) -> Option<i32> {
-        match self.screen.footer {
-            FooterPolicy::ButtonHints => Some(self.screen.footer_top() as i32 + 1),
-            FooterPolicy::None => None,
-        }
-    }
-
-    pub const fn rail_centre(&self, index: usize) -> i32 {
-        // The approved rail sits 2 px right of Home's centre.
-        self.centre + 2 + [-171, -65, 65, 171][index]
     }
 
     pub const fn backdrop_left(&self) -> i32 {

@@ -2,6 +2,7 @@ use crate::*;
 use core::fmt::Write;
 use newt_core::{
     app::{StatsGraphPosition, StatsGraphView, stats_graph_position},
+    frame::{INPUT_CAPS, InputCaps},
     progress::Progress,
     reading_stats::BookFacts,
     stats_graph_data::{StatsGraphs, stats_unknown_seconds},
@@ -251,12 +252,38 @@ pub fn render_book_stats_panel(
             draw_stats_periods(&mut c, box_, &v.graphs.periods);
         }
     }
-    let hint: &[u8] = if !v.ready || shown.view == StatsGraphView::Summary {
+    let hint = key_legend(&INPUT_CAPS, v.ready, shown.view);
+    text(&mut c, left, y + h - 32, hint, 17, false, right - left);
+}
+
+/// The views' key legend. A touch-first device has no keys to name.
+fn key_legend(input: &InputCaps, ready: bool, view: StatsGraphView) -> &'static [u8] {
+    if input.touch_first() {
+        b""
+    } else if !ready || view == StatsGraphView::Summary {
         "Next: days read · Back: menu".as_bytes()
-    } else if shown.view == StatsGraphView::Days {
+    } else if view == StatsGraphView::Days {
         "Prev/Next: views · Select: earlier · Back: menu".as_bytes()
     } else {
         "Prev: days read · Back: menu".as_bytes()
-    };
-    text(&mut c, left, y + h - 32, hint, 17, false, right - left);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_legend_names_keys_only_on_a_button_led_device() {
+        let touch = salamander_device::a4_fixture::INPUT_CAPS;
+        for (ready, view, x3) in [
+            (false, StatsGraphView::Days, "Next: days read · Back: menu"),
+            (true, StatsGraphView::Summary, "Next: days read · Back: menu"),
+            (true, StatsGraphView::Days, "Prev/Next: views · Select: earlier · Back: menu"),
+            (true, StatsGraphView::Periods, "Prev: days read · Back: menu"),
+        ] {
+            assert_eq!(key_legend(&INPUT_CAPS, ready, view), x3.as_bytes());
+            assert_eq!(key_legend(&touch, ready, view), b"");
+        }
+    }
 }

@@ -1,13 +1,15 @@
 use crate::{
     canvas::{Anchor::*, Paper::*, StageCanvas},
     layout::{
-        LAYOUT, READ_HINT_HEIGHT, READ_HINT_TOP, SECTION_COUNT, TILE_HEIGHT,
+        LAYOUT, READ_HINT_HEIGHT, StageRail, READ_HINT_TOP, SECTION_COUNT, TILE_HEIGHT,
         TILE_WIDTH, TITLE_LINE_HEIGHT, TITLE_LINES, TITLE_Y,
     },
     span::{Span, wrap},
     *,
 };
 use newt_core::app::{HomeSection, home_section, home_section_title};
+use newt_core::frame::INPUT_CAPS;
+use crate::words::{BookPrompt, book_prompt};
 use newt_ui_canvas::atlas::Face::{self, *};
 fn text(
     c: &mut StageCanvas<'_>,
@@ -105,10 +107,12 @@ fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool) 
         text(c, centre, y + 68, w.hint, R24, title_width, Middle);
         return;
     }
-    let tail: &[u8] = if d.ready_to_begin() {
-        b"to begin"
-    } else {
-        b"to carry on"
+    let tail = match book_prompt(&INPUT_CAPS, d.ready_to_begin()) {
+        BookPrompt::AfterReadKey(tail) => tail,
+        BookPrompt::Line(line) => {
+            text(c, centre, y + 68, line, R24, title_width, Middle);
+            return;
+        }
     };
     let key = ceil(b"Read", R21) + 20;
     let left = centre - (key + 10 + ceil(tail, R24)) / 2;
@@ -206,11 +210,11 @@ fn dock(c: &mut StageCanvas<'_>, focused: HomeSection, focus: HomeFocusStyle) {
     }
 }
 fn rail(c: &mut StageCanvas<'_>, read: bool) {
-    let Some(top) = LAYOUT.rail_top() else {
+    let Some(StageRail { top, centres }) = LAYOUT.rail else {
         return;
     };
-    for i in 0..4 {
-        let cx = LAYOUT.rail_centre(i);
+    for (i, cx) in centres.into_iter().enumerate() {
+        let cx = i32::from(cx);
         if i == 0 && !read {
             continue;
         }

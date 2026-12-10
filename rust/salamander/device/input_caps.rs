@@ -49,6 +49,12 @@ impl InputCaps {
         matches!(self.touch, Some(TouchCaps { contacts: 1.., .. }))
     }
 
+    /// Whether copy should teach touch instead of naming buttons: the device
+    /// has a touch panel and no hint rail pointing at its buttons.
+    pub const fn touch_first(&self) -> bool {
+        self.has_touch() && matches!(self.hints, HintPlacement::None)
+    }
+
     pub const fn is_valid(&self) -> bool {
         if matches!(self.touch, Some(TouchCaps { contacts: 0, .. })) {
             return false;
@@ -114,20 +120,18 @@ mod tests {
         assert_eq!(INPUT_CAPS.rail_centres(SCREEN), Some([95, 201, 331, 437]));
         assert_eq!(INPUT_CAPS.touch, None);
         assert!(!INPUT_CAPS.home_key);
+        assert!(!INPUT_CAPS.touch_first());
     }
 
     #[test]
     fn a4_has_touch_and_side_buttons_without_a_rail() {
-        let caps = InputCaps {
-            buttons: ButtonSet::PREVIOUS.union(ButtonSet::NEXT).union(ButtonSet::SLEEP),
-            hints: HintPlacement::None,
-            touch: Some(TouchCaps { contacts: 1, wake: false }),
-            home_key: true,
-        };
-        let screen = Screen { width: 552, height: 768, footer: FooterPolicy::None, ..SCREEN };
+        let (caps, screen) = (crate::a4_fixture::INPUT_CAPS, crate::a4_fixture::SCREEN);
         assert!(caps.is_valid_for(screen));
         assert!(!caps.buttons.contains(ButtonSet::BACK));
         assert_eq!(caps.rail_centres(screen), None);
+        assert!(caps.touch_first());
+        // Touch alongside a hint rail still teaches the buttons the rail labels.
+        assert!(!InputCaps { touch: caps.touch, ..INPUT_CAPS }.touch_first());
     }
 
     #[test]

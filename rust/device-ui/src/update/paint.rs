@@ -3,7 +3,9 @@ use super::*;
 use super::dispatch::{can_check, connect_focused, firmware, forget_focused, network_rows, order, present_count,
     returning, sets_up_wifi};
 use crate::{Buffer, TEXT_BOTTOM, cstr};
+use crate::device_copy::*;
 use core::fmt::Write;
+use newt_core::frame::{INPUT_CAPS, InputCaps};
 use newt_core::update_card::FILE_BYTES;
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, folded_name, paragraph_rows, text_width};
@@ -39,12 +41,12 @@ fn offer_note<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, note: &mut
             joined(note, &[b"Version ", &offer.manifest.version[..31], b". Newt stays installed beside it."]);
         } else if offer.image == SlotImage::Newt {
             joined(note, &[b"This file is Newt. Newt updates need newt.bin with its newt.manifest."]);
-        } else { joined(note, &[b"This file is not X3 firmware."]); }
+        } else { joined(note, &[named_copy!(NOT_FIRMWARE, DEVICE_SHORT_NAME).as_bytes()]); }
         return;
     }
     if !offer.readable { joined(note, &[b"Its manifest is not a Newt update file."]); return; }
     let newer = order(view, offer);
-    joined(note, &[b"Build ", &offer.manifest.build, b". This X3 has ", view.running.to_bytes(), b".",
+    joined(note, &[b"Build ", &offer.manifest.build, named_copy!(BUILD_RUNNING, DEVICE_SHORT_NAME).as_bytes(), view.running.to_bytes(), b".",
         if newer < 0 && newt_core::update_manifest::semver2_is_nightly(Some(view.running)) { b" Turn Test builds Off, then Check again." } else if newer < 0 { b" Newt's updater does not install older versions." } else if newer == 0 { b" It is installed." } else { b"" }]);
 }
 pub(super) fn list_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
@@ -145,6 +147,10 @@ pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> S
     });
     SystemButtons::explicit(Some(b"Back"), confirm, Some(b"Left"), Some(b"Right"))
 }
+/// Buttons move the keyboard's focus; a touch-first device has no buttons to name.
+fn row_hint(caps: &InputCaps) -> Option<&'static [u8]> {
+    (!caps.touch_first()).then_some(b"The side buttons move between rows.")
+}
 fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
     let complete = view.password.size() >= PASSWORD_MINIMUM;
@@ -159,8 +165,9 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
     let _ = write!(Buffer::new(&mut text), "{} {}.{}", typed, if typed == 1 { "character" } else { "characters" },
         if complete { "" } else { " At least 8." });
     c.text(SYSTEM_CONTENT_LEFT, FIELD_TOP + 72, Some(&text), 21, false, SYSTEM_CONTENT_WIDTH, true);
-    c.paragraph(SYSTEM_CONTENT_LEFT, FIELD_TOP + 110, Some(b"The side buttons move between rows."), 21, SYSTEM_CONTENT_WIDTH,
-        FIELD_TOP + 170);
+    if let Some(hint) = row_hint(&INPUT_CAPS) {
+        c.paragraph(SYSTEM_CONTENT_LEFT, FIELD_TOP + 110, Some(hint), 21, SYSTEM_CONTENT_WIDTH, FIELD_TOP + 170);
+    }
     const UNIT: i32 = SYSTEM_CONTENT_WIDTH / 20;
     // The keyboard's last row ends 12 px above the card's bottom edge.
     const KEYS_TOP: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 12 - 4 * 54 - 50;
@@ -192,7 +199,7 @@ pub(super) fn confirm_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButton
 #[inline]
 fn confirm_return_note(name: FirmwareName, out: &mut [u8; 160]) {
     // Unnamed firmware (such as the X3's own) has no card picker; readnewt.com/install covers card and USB.
-    joined(out, &[b"Newt stays installed. The X3 then restarts into the new firmware. ",
+    joined(out, &[named_copy!(THEN_RESTARTS, DEVICE_SHORT_NAME).as_bytes(),
         if name == FirmwareName::Unknown { b"To return to Newt, visit readnewt.com/install." }
         else { b"To come back to Newt, install newt.bin from that firmware or a computer." }]);
 }
@@ -212,22 +219,22 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
             joined(&mut text, &[b"Return to the official release? ", view.running.to_bytes(), b" to ", &offer.manifest.version, b". This version is older. Back keeps this version."]);
             paragraph(&text, 24);
             if view.target == SlotImage::Other {
-                joined(&mut text, &[b"This replaces ", other, b" on this X3."]); paragraph(&text, 21);
+                joined(&mut text, &[b"This replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]); paragraph(&text, 21);
             }
             return;
         }
         if view.target == SlotImage::Other { joined(&mut text, &[b"This replaces ", other,
-            b" on this X3. To install it again later, copy its .bin file to /Newt/Update/."]); }
+            named_copy!(ON_THIS_UNTIL_COPIED, DEVICE_SHORT_NAME).as_bytes()]); }
         else { joined(&mut text, &[b"This version is already installed. Install it again?"]); }
         paragraph(&text, 24); return;
     }
     let mut label = [0; 48]; offer_label(offer, &mut label);
     joined(&mut text, &[b"Install ", &label, b"?"]); paragraph(&text, 24);
     match view.target {
-        SlotImage::Other => joined(&mut text, &[b"It replaces ", other, b" on this X3."]),
-        SlotImage::Newt => joined(&mut text, &[b"It replaces the spare copy of Newt on this X3."]),
+        SlotImage::Other => joined(&mut text, &[b"It replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]),
+        SlotImage::Newt => joined(&mut text, &[named_copy!(REPLACES_SPARE_NEWT, DEVICE_SHORT_NAME).as_bytes()]),
         SlotImage::Empty => joined(&mut text, &[b"No other firmware is installed, so nothing is replaced."]),
-        SlotImage::Invalid => joined(&mut text, &[b"It replaces the damaged spare firmware on this X3."]),
+        SlotImage::Invalid => joined(&mut text, &[named_copy!(REPLACES_DAMAGED, DEVICE_SHORT_NAME).as_bytes()]),
     }
     paragraph(&text, 21);
     confirm_return_note(offer.name, &mut text);
@@ -300,6 +307,12 @@ mod tests {
             offer_note(&view, &offer, &mut note);
             assert!(cstr(&note).ends_with(suffix), "running={running:?}");
         }
+    }
+
+    #[test]
+    fn only_button_led_devices_name_the_side_buttons() {
+        assert_eq!(row_hint(&INPUT_CAPS), Some(b"The side buttons move between rows.".as_slice()));
+        assert_eq!(row_hint(&salamander_device::a4_fixture::INPUT_CAPS), None);
     }
 
     #[test]
