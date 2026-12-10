@@ -98,6 +98,23 @@ class ControlSelectionTests(unittest.TestCase):
                 self.assertCountEqual(parts, ['--part=1/2', '--part=2/2'] if included else [])
                 self.assertEqual(len(phases), 1 + len(parts))
 
+    def test_reading_state_fat_shards_keep_selected_controls(self):
+        root = gate_plan.ROOT
+        script = 'reading_state_fat_test.py'
+        owners = gate_tier.changed_tests(root, ['rust/tests/fat_harness/reading_state_main.c'])
+        self.assertEqual(owners, ('fat_sector_harness_test.py', script))
+        for included in ('all', '', ','.join(owners)):
+            with self.subTest(included=included):
+                phases = [
+                    phase.name for index in range(7)
+                    for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                    if any(Path(arg).name == script for arg in phase.command)
+                ]
+                expected = [f'{script} --matrix-only']
+                if included:
+                    expected.append(f'{script} --controls-only')
+                self.assertCountEqual(phases, expected)
+
     def test_real_rust_packets_are_path_owned(self):
         root = gate_plan.ROOT
         for path, owners in (

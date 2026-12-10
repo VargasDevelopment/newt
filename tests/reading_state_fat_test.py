@@ -5,6 +5,7 @@ unsynced drop, reorder, recovery cut and live sync failure. The negative
 controls break a durability rule in a copy of the owners and expect the matrix
 to catch it.
 """
+import argparse
 from pathlib import Path
 import resource
 import shutil
@@ -122,8 +123,8 @@ def build(rust: Path, rust_env: dict[str, str], workspace: Path, stage: Path,
     return binary
 
 
-def run_controls(rust: Path, rust_env: dict[str, str], objects: list[Path], env: dict[str, str]) -> None:
-    stage = owned_directory(ROOT, BUILD / "controls", create=True)
+def run_controls(rust: Path, rust_env: dict[str, str], env: dict[str, str], stage: Path) -> None:
+    objects = compile_objects(stage, env)
     workspace = stage / "workspace"
     if workspace.exists():
         shutil.rmtree(workspace)
@@ -149,13 +150,7 @@ def run_controls(rust: Path, rust_env: dict[str, str], objects: list[Path], env:
               flush=True)
 
 
-def main() -> None:
-    controls = negative_controls(__file__) or "--negative-controls" in sys.argv[1:]
-    stage = owned_directory(ROOT, BUILD, create=True)
-    env = compiler_environment(ROOT)
-    rust = verify_toolchain(ROOT)
-    rust_env = build_environment(ROOT, rust, {})
-    rust_env["RUSTFLAGS"] = "-Dwarnings"
+def run_matrix(rust: Path, rust_env: dict[str, str], env: dict[str, str], stage: Path) -> None:
     objects = compile_objects(stage, env)
     binary = build(rust, rust_env, ROOT / "rust", stage, objects, env, "reading-state-fat")
 
@@ -168,10 +163,26 @@ def main() -> None:
         raise SystemExit(f"reading-state-fat exited with {result.returncode}")
     assert "PASS reading-state matrix:" in result.stdout, result.stdout
 
-    if controls:
-        run_controls(rust, rust_env, objects, env)
     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-    print(f"PASS reading_state_fat_test.py (matrix CPU {cpu:.1f}s, controls={controls})", flush=True)
+    print(f"PASS reading_state_fat_test.py (matrix CPU {cpu:.1f}s)", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    phase = parser.add_mutually_exclusive_group()
+    phase.add_argument("--matrix-only", action="store_true", help="run the full FAT32/FAT16 matrix")
+    phase.add_argument("--controls-only", action="store_true", help="run the compiled negative controls")
+    phase.add_argument("--negative-controls", action="store_true", help="run both phases regardless of tier")
+    args = parser.parse_args()
+
+    env = compiler_environment(ROOT)
+    rust = verify_toolchain(ROOT)
+    rust_env = build_environment(ROOT, rust, {})
+    rust_env["RUSTFLAGS"] = "-Dwarnings"
+    if not args.controls_only:
+        run_matrix(rust, rust_env, env, owned_directory(ROOT, BUILD / "matrix", create=True))
+    if not args.matrix_only and (args.controls_only or args.negative_controls or negative_controls(__file__)):
+        run_controls(rust, rust_env, env, owned_directory(ROOT, BUILD / "controls", create=True))
 
 
 if __name__ == "__main__":
