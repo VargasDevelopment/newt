@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "task_owner.h"
 #include "atomic_bridge.h"
+#if FREEINK_DEVICE_EEGO_A4
+#include "a4_input_compile_contract.h"
+#include "../../board/native/a4_i2c.h"
+#else
 #include "x3_input_compile_contract.h"
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -71,12 +76,23 @@ uint8_t np_owner_start(void *p, np_task_entry entry, void *context) noexcept {
     if (value.task) abort();
     // ESP-IDF's retained xTaskCreate takes BYTES, not upstream stack words.
     // task/context may be accessed before this call returns; publish first.
+#if FREEINK_DEVICE_EEGO_A4
+    // Suspending input for sleep must stop the producer before UI powers off
+    // panel peripherals. Keep it on the same core as the boot/UI task.
+    return xTaskCreatePinnedToCore(entry, "newt_buttons", 4096, context, 2,
+                                   &value.task, xPortGetCoreID()) == pdPASS;
+#else
     return xTaskCreate(entry, "newt_buttons", 4096, context, 2, &value.task) == pdPASS;
+#endif
 }
 uint8_t np_owner_suspend(void *p) noexcept {
     auto& value = owner(p);
     if (!value.task) return 0;
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4_i2c::suspend_panel_task(value.task);
+#else
     vTaskSuspend(value.task);
+#endif
     return 1;
 }
 void np_owner_resume(void *p) noexcept {

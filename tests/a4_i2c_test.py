@@ -22,6 +22,10 @@ C3 = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
 CONTROLS = (
     ("serialize", "    if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;",
      "    xSemaphoreTake(mutex, LockTicks);", "two transactions overlapped"),
+    ("suspend-bus", "    xSemaphoreTake(mutex, portMAX_DELAY);", "",
+     "panel suspended without bus exclusion"),
+    ("sleep-teardown", "ready_bus.exchange(nullptr, std::memory_order_acq_rel)",
+     "ready_bus.load(std::memory_order_acquire)", "sleep kept the bus published"),
     ("timeout", "constexpr int TransferMs = 4;", "constexpr int TransferMs = 5;",
      "driver wait budget changed"),
     ("recovery", "            reset(bus);", "            needs_reset = false;", "resets == 1 && damaged"),
@@ -56,10 +60,10 @@ def main():
             assert wrong_target.returncode and "A4 I2C port requires an A4 build" in wrong_target.stderr
         print("PASS A4 sources excluded from X3 and rejected if compiled there", flush=True)
 
-        def run(source, name, clients=CLIENTS):
+        def run(source, name, clients=CLIENTS, overrides=()):
             program = scratch / name
             subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1",
-                            "-I", FIXTURE / "fakes", "-I", PORT.parent,
+                            *("-I" + str(path) for path in overrides), "-I", FIXTURE / "fakes", "-I", PORT.parent,
                             "-I", GSL_INCLUDE, source, *clients, FIXTURE / "owner_test.cpp",
                             FIXTURE / "panel_fakes.cpp", "-o", program],
                            cwd=ROOT, env=environment, check=True)
@@ -76,6 +80,20 @@ def main():
                 mutant = scratch / f"{name}.cpp"
                 mutant.write_text(source.replace(before, after, 1))
                 result = run(mutant, name)
+                assert result.returncode != 0 and witness in result.stderr, result.stderr
+                print(f"PASS {name} negative control", flush=True)
+            for name, header, before, after, witness in (
+                ("board-bus", "a4_startup.h", "if (a4_i2c::begin() != ESP_OK) return;",
+                 "a4_i2c::begin();", "started a client before bus"),
+                ("board-panel", "frame_check.h", "(size_t)96 * 552",
+                 "(size_t)99 * 528", "rejected A4 panel"),
+            ):
+                directory = scratch / name
+                directory.mkdir()
+                original = (PORT.parent / header).read_text()
+                assert original.count(before) == 1, name
+                (directory / header).write_text(original.replace(before, after))
+                result = run(PORT, f"{name}-test", overrides=(directory,))
                 assert result.returncode != 0 and witness in result.stderr, result.stderr
                 print(f"PASS {name} negative control", flush=True)
             for index, name, before, after, witness in (

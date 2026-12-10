@@ -10,6 +10,7 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
+salamander-device = { path = "../device" }
 newt-core = { path = "../../core" }
 newt-input-policy = { path = "../input" }
 newt-native-io = { path = "../native_io" }
@@ -19,6 +20,7 @@ newt-phased-sink = { path = "../../phased-sink" }
 newt-sdk-heap = { path = "../sdk-heap" }
 
 [features]
+a4 = ["salamander-device/a4", "newt-input-policy/a4"]
 default = ["rust-app"]
 rust-app = []
 embedded-sample = []

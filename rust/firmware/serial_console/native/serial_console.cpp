@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The SDK side of serial_console.h. Built only inside the firmware's Arduino
 // build with its USB flags.
+#include "../../../salamander/device/native/target_contract.h"
 #include "serial_console.h"
 #include "serial_bridge.h"
 #include <Arduino.h>
@@ -18,13 +19,15 @@ size_t nsc_write(const uint8_t *data, size_t len) { return nsc_port_write(Serial
 #pragma GCC diagnostic ignored "-Wvolatile"
 #endif
 #include "hal/usb_serial_jtag_ll.h"
-#if !CONFIG_IDF_TARGET_ESP32C3
-#error "Scoped PUT receive requires the single-core ESP32-C3"
+#if !(FREEINK_DEVICE_EEGO_A4 && CONFIG_IDF_TARGET_ESP32S3) && !CONFIG_IDF_TARGET_ESP32C3
+#error "Scoped PUT receive requires ESP32-C3 or A4 ESP32-S3"
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
-// The C3 has one core. Only these mask RMWs need a critical section;
+// The firmware loop task calls both HWCDC::begin and the scoped PUT
+// operations. On S3 esp_intr_alloc binds HWCDC's ISR to that same core.
+// Only these mask RMWs need a critical section;
 // hw_cdc_isr_handler reads INT_ST (masked), so its RX branch cannot touch
 // the FIFO while this loan owns RX. Its TX and reset branches stay enabled.
 uint32_t nsc_put_rx_begin(void) {

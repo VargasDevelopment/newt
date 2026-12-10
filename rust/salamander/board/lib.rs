@@ -101,7 +101,7 @@ impl Boot {
     /// Mirrored pinned IDF enum values, asserted by board.cpp when linked.
     pub const POWER_ON_RESET: u32 = 1;
     pub const SOFTWARE_RESET: u32 = 3;
-    pub const GPIO_WAKE: u32 = 7;
+    pub const GPIO_WAKE: u32 = salamander_device::POWER_WAKE_CAUSE;
 }
 /// One bounded DS3231 read, undecoded. Only `complete` makes `raw` a clock
 /// value; after a failed read `raw` holds the bytes that read initialized and

@@ -28,8 +28,12 @@ pub fn set(board: &mut Board<'_>, time: NetworkTime, floor: u32, now_ms: u32) ->
     if !network_clock::trusted_network_time(report.utc, floor) { return report; }
     report.result = Result::Unread;
     let snapshot = board.clock_snapshot();
+    #[cfg(not(feature = "a4"))]
     if !snapshot.complete { return report; }
-    report.osf = i32::from(snapshot.raw[15] & 0x80 != 0);
+    #[cfg(feature = "a4")]
+    if snapshot.complete { report.osf = 0; }
+    #[cfg(not(feature = "a4"))]
+    { report.osf = i32::from(snapshot.raw[15] & 0x80 != 0); }
     if report.osf == 0 {
         if let Some(chip) = clock_seconds(&snapshot.raw) {
             report.chip_valid = true;
@@ -41,12 +45,17 @@ pub fn set(board: &mut Board<'_>, time: NetworkTime, floor: u32, now_ms: u32) ->
     let mut registers = [0; 7];
     network_clock::encode_clock_registers(report.utc, &mut registers);
     report.result = Result::NotWritten;
+    #[cfg(feature = "a4")]
+    if !board.write_clock_registers(0, &registers) { return report; }
+    #[cfg(not(feature = "a4"))]
     let pending = [0, registers[6]];
+    #[cfg(not(feature = "a4"))]
     if !board.write_clock_registers(5, &pending) || !board.write_clock_registers(0, &registers[..5])
         || !board.write_clock_registers(5, &registers[5..6]) { return report; }
     report.result = Result::Mismatch;
     let snapshot = board.clock_snapshot();
     if !snapshot.complete || !clock_matches(&snapshot.raw, report.utc) { return report; }
+    #[cfg(not(feature = "a4"))]
     if snapshot.raw[15] & 0x80 != 0 {
         let status = (snapshot.raw[15] & 0x7c) | 3;
         report.result = Result::OsfKept;

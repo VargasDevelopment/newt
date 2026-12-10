@@ -4,9 +4,12 @@
 #if !defined(FREEINK_DEVICE_EEGO_A4) || !FREEINK_DEVICE_EEGO_A4 || (defined(FREEINK_DEVICE_X3) && FREEINK_DEVICE_X3)
 #error "Salamander's A4 I2C port requires an A4 build"
 #endif
+#include "../../device/native/target_contract.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <esp_err.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 namespace salamander::a4_i2c {
 
@@ -15,6 +18,12 @@ enum class Peripheral : uint8_t { Touch, Clock, Frontlight };
 // Call on the boot task before starting clients. All A4 traffic on this
 // controller goes through this port, including SDK driver register accesses.
 esp_err_t begin();
+
+// The UI task must not park the panel producer while it owns the bus.
+void suspend_panel_task(TaskHandle_t task);
+
+// Committed sleep only. All clients are retired or suspended.
+void end_for_sleep();
 
 // Task-only calls. ESP_ERR_TIMEOUT can mean the bus was occupied by another
 // client. A read with valid storage clears its output on error. Writes are never replayed.

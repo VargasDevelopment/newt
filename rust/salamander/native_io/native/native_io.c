@@ -2,6 +2,7 @@
 #ifndef ESP_PLATFORM
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "../../device/native/target_contract.h"
 #include "native_io.h"
 #include <dirent.h>
 #include <errno.h>
@@ -163,9 +164,15 @@ int32_t newt_io_closedir(void *dir) { return status(closedir((DIR *)dir)); }
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if FREEINK_DEVICE_EEGO_A4 && CONFIG_IDF_TARGET_ESP32S3
+static portMUX_TYPE nonce_lock = portMUX_INITIALIZER_UNLOCKED;
+void newt_io_nonce_enter(void) { taskENTER_CRITICAL(&nonce_lock); }
+void newt_io_nonce_exit(void) { taskEXIT_CRITICAL(&nonce_lock); }
+#else
 #if !CONFIG_IDF_TARGET_ESP32C3 || !CONFIG_FREERTOS_UNICORE
 #error "Nonce exclusion is reviewed only for single-core ESP32-C3"
 #endif
 void newt_io_nonce_enter(void) { taskENTER_CRITICAL(NULL); }
 void newt_io_nonce_exit(void) { taskEXIT_CRITICAL(NULL); }
+#endif
 #endif

@@ -38,5 +38,6 @@ def adapter(run, ws, triple, deps, libraries, *, panic='abort', output=None):
     run.run([*common(run, triple, deps, libraries, panic, output=output), '--crate-type=rlib',
              '--crate-name=newt_c3_board', '--extern', 'newt_native_io=' + str(native),
              '--extern', 'newt_input_policy=' + str(policy),
+             '--extern', 'salamander_device=' + str(libraries['salamander_device']),
              BOARD / 'lib.rs', '-o', library], ws)
     return library

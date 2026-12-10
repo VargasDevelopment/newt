@@ -114,6 +114,25 @@ esp_err_t begin() {
     return ESP_OK;
 }
 
+void end_for_sleep() {
+    const auto bus = ready_bus.exchange(nullptr, std::memory_order_acq_rel);
+    if (!bus) return;
+    for (auto device : devices) i2c_master_bus_rm_device(device);
+    i2c_del_master_bus(bus);
+}
+
+void suspend_panel_task(TaskHandle_t task) {
+    if (!ready_bus.load(std::memory_order_acquire)) {
+        vTaskSuspend(task);
+        return;
+    }
+    // Hold the mutex across suspension so the producer cannot be parked in
+    // a transfer or recovery. The existing owner finishes before we take it.
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    vTaskSuspend(task);
+    xSemaphoreGive(mutex);
+}
+
 esp_err_t probe(Peripheral peripheral) {
     return transact(peripheral, [](i2c_master_bus_handle_t bus, i2c_master_dev_handle_t, uint8_t address) {
         return i2c_master_probe(bus, address, TransferMs);

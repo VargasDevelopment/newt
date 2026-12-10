@@ -2,9 +2,15 @@
 //! The one frozen readDeviceInfo body, shared by the selected boot mode.
 #![forbid(unsafe_code)]
 use newt_c3_board::{MonotonicClock, Probe, hardware::{HardwareError, HardwareReader}};
-use newt_device_ui::{DeviceInfo, device_copy::*};
+use newt_device_ui::DeviceInfo;
+#[cfg(not(feature = "a4"))]
+use newt_device_ui::device_copy::*;
 
 /// The Diagnostics panel line for this boot's display-controller probe.
+#[cfg(feature = "a4")]
+pub fn panel_label(_: &Probe) -> &'static [u8] { b"A4 / UC8279C" }
+
+#[cfg(not(feature = "a4"))]
 pub fn panel_label(probe: &Probe) -> &'static [u8] {
     if probe.verdict == 2 { named_copy!(PANEL_INCONCLUSIVE, DEVICE_SHORT_NAME) }
     else if probe.promoted != 0 { named_copy!(PANEL_UC8279, DEVICE_SHORT_NAME) }

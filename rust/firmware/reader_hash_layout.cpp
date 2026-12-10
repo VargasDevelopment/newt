@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Compile with the actual X3 SDK flags before linking reader_hash.rs.
+#include "../salamander/device/native/target_contract.h"
 #include <mbedtls/sha256.h>
 #include <soc/soc_caps.h>
 #include <cstddef>
 #include <type_traits>
 
-#if !defined(CONFIG_IDF_TARGET_ESP32C3) || !CONFIG_IDF_TARGET_ESP32C3
-#error "reader_hash is specific to the pinned X3 ESP32-C3 SDK"
+#if !(FREEINK_DEVICE_EEGO_A4 && CONFIG_IDF_TARGET_ESP32S3) && !CONFIG_IDF_TARGET_ESP32C3
+#error "reader_hash requires the pinned X3 ESP32-C3 or A4 ESP32-S3 SDK"
 #endif
 #if !defined(MBEDTLS_SHA256_ALT) || SOC_SHA_SUPPORT_PARALLEL_ENG || !(SOC_SHA_SUPPORT_DMA || SOC_SHA_SUPPORT_RESUME)
 #error "reader_hash requires the reviewed SHA-256 DMA/resume context"
