@@ -4,6 +4,9 @@
 
 mod facing;
 pub use facing::facing;
+mod resolve;
+pub use resolve::{ResolvedTap, resolve};
+pub mod touch;
 use core::{cell::Cell, marker::PhantomData, sync::atomic::Ordering::SeqCst};
 use backend::Counter;
 

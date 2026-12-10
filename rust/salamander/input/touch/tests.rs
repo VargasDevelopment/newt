@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use newt_core::frame::{FooterPolicy, Insets};
+
+const PORTRAIT: Screen = Screen {
+    width: 552,
+    height: 768,
+    safe: Insets::ZERO,
+    footer: FooterPolicy::None,
+};
+const START: Point = Point { x: 100, y: 100 };
+
+#[test]
+fn normalization_follows_packed_frame_orientation_and_clamps_native_axes() {
+    for (orientation, interior, low_high, high_low) in [
+        (Orientation::Portrait, Point { x: 529, y: 40 }, Point { x: 0, y: 0 }, Point { x: 551, y: 767 }),
+        (Orientation::LandscapeCcw, Point { x: 40, y: 22 }, Point { x: 0, y: 551 }, Point { x: 767, y: 0 }),
+        (Orientation::LandscapeCw, Point { x: 727, y: 529 }, Point { x: 767, y: 0 }, Point { x: 0, y: 551 }),
+    ] {
+        let screen = orientation.screen(PORTRAIT);
+        for (x, y, expected) in [
+            (40, 22, interior),
+            (i32::MIN, i32::MAX, low_high),
+            (i32::MAX, i32::MIN, high_low),
+        ] {
+            assert_eq!(normalize_touch(x, y, PORTRAIT, orientation), Some(expected));
+            assert!((0..screen.width).contains(&(expected.x as u16)));
+            assert!((0..screen.height).contains(&(expected.y as u16)));
+        }
+    }
+    for width in [0, u16::MAX] {
+        let portrait = Screen { width, ..PORTRAIT };
+        assert_eq!(normalize_touch(0, 0, portrait, Orientation::Portrait), None);
+    }
+}
+
+fn sample(tracker: &mut TouchTracker, at_ms: u32, point: Option<Point>) -> TouchOutcome {
+    tracker.sample(TouchSample { at_ms, point, generation: 0 }, 0)
+}
+
+#[test]
+fn tap_commits_at_lift_only_and_uses_the_contact_start() {
+    let mut tracker = TouchTracker::new(TouchThresholds::default());
+    assert_eq!(sample(&mut tracker, 0, Some(START)), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 20, Some(Point { x: 112, y: 100 })), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 40, None), TouchOutcome::Tap(START));
+    assert_eq!(sample(&mut tracker, 50, None), TouchOutcome::None);
+}
+
+#[test]
+fn swipe_or_left_edge_back_commits_once_and_suppresses_tap_and_hold() {
+    for (start, end, outcome) in [
+        (START, Point { x: 44, y: 100 }, TouchOutcome::Swipe(Direction::Left)),
+        (START, Point { x: 156, y: 100 }, TouchOutcome::Swipe(Direction::Right)),
+        (START, Point { x: 100, y: 44 }, TouchOutcome::Swipe(Direction::Up)),
+        (START, Point { x: 100, y: 156 }, TouchOutcome::Swipe(Direction::Down)),
+        (Point { x: 23, y: 100 }, Point { x: 79, y: 100 }, TouchOutcome::LeftEdgeBack),
+        (Point { x: 24, y: 100 }, Point { x: 80, y: 100 }, TouchOutcome::Swipe(Direction::Right)),
+        (Point { x: 23, y: 100 }, Point { x: 23, y: 156 }, TouchOutcome::Swipe(Direction::Down)),
+    ] {
+        let mut tracker = TouchTracker::new(TouchThresholds::default());
+        assert_eq!(sample(&mut tracker, 0, Some(start)), TouchOutcome::None);
+        assert_eq!(sample(&mut tracker, 30, Some(end)), outcome);
+        assert_eq!(sample(&mut tracker, 800, Some(start)), TouchOutcome::None);
+        assert_eq!(sample(&mut tracker, 900, None), TouchOutcome::None);
+    }
+}
+
+#[test]
+fn long_press_commits_across_clock_wrap_and_suppresses_swipe_and_tap() {
+    for point_at_threshold in [Some(START), None] {
+        let mut tracker = TouchTracker::new(TouchThresholds::default());
+        assert_eq!(sample(&mut tracker, u32::MAX - 649, Some(START)), TouchOutcome::None);
+        assert_eq!(sample(&mut tracker, u32::MAX, Some(START)), TouchOutcome::None);
+        assert_eq!(sample(&mut tracker, 0, point_at_threshold), TouchOutcome::LongPress(START));
+        if point_at_threshold.is_some() {
+            assert_eq!(sample(&mut tracker, 10, Some(Point { x: 200, y: 100 })), TouchOutcome::None);
+        }
+        assert_eq!(sample(&mut tracker, 20, None), TouchOutcome::None);
+    }
+}
+
+#[test]
+fn dragging_past_tap_slop_disqualifies_stationary_gestures_even_after_returning() {
+    let mut tracker = TouchTracker::new(TouchThresholds::default());
+    assert_eq!(sample(&mut tracker, 0, Some(START)), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 20, Some(Point { x: 113, y: 100 })), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 800, Some(START)), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 900, None), TouchOutcome::None);
+}
+
+#[test]
+fn stale_in_flight_or_queued_contacts_cannot_commit_in_the_new_generation() {
+    for generation_at_first_delivery in [0, 1] {
+        let mut tracker = TouchTracker::new(TouchThresholds::default());
+        let down = TouchSample { at_ms: 0, point: Some(START), generation: 0 };
+        assert_eq!(tracker.sample(down, generation_at_first_delivery), TouchOutcome::None);
+        // The held finger may now produce samples stamped with the new generation.
+        let next = TouchSample { at_ms: 800, point: Some(Point { x: 200, y: 100 }), generation: 1 };
+        assert_eq!(tracker.sample(next, 1), TouchOutcome::None);
+        let lift = TouchSample { point: None, ..next };
+        assert_eq!(tracker.sample(lift, 1), TouchOutcome::None);
+        let fresh = TouchSample { at_ms: 900, point: Some(START), ..next };
+        assert_eq!(tracker.sample(fresh, 1), TouchOutcome::None);
+        assert_eq!(tracker.sample(TouchSample { point: None, ..fresh }, 1), TouchOutcome::Tap(START));
+    }
+}
+
+#[test]
+fn stale_lift_does_not_commit_a_queued_tap() {
+    let mut tracker = TouchTracker::new(TouchThresholds::default());
+    let down = TouchSample { at_ms: 0, point: Some(START), generation: 0 };
+    assert_eq!(tracker.sample(down, 0), TouchOutcome::None);
+    let lift = TouchSample { at_ms: 40, point: None, ..down };
+    assert_eq!(tracker.sample(lift, 1), TouchOutcome::None);
+}
