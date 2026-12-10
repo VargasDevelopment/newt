@@ -5,6 +5,11 @@ use crate::{app_image::{Application, Events, Home}, reader_book::{BookExit, Book
 use newt_core::{app::{Action, Screen}, frame::Frame};
 use newt_reader_ui::{ReaderPanel, ReaderUiIntent, ReaderUiNotice};
 
+enum ActionOutcome {
+    Repaint(bool),
+    SaveSettings(u32),
+}
+
 impl Runtime {
     /// Keep reader-action locals out of the shared work dispatch frame.
     #[inline(never)]
@@ -21,7 +26,14 @@ impl Runtime {
             let Events { queue, control, task, action: trace } = &mut *events;
             let (repaint, timed_out) = control.with_open(millis(), |control, _owned| {
                 let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-                let repaint = self.reader_action_armed(home, ui, logical, &mut events, action, left, &mut pending);
+                let repaint = match self.reader_action_armed(home, ui, logical, &mut events, action, left, &mut pending) {
+                    ActionOutcome::Repaint(repaint) => repaint,
+                    ActionOutcome::SaveSettings(at) => {
+                        self.save_reader_settings_image(home, ui, logical, &mut events, at);
+                        self.publish_notice_image(ui);
+                        true
+                    }
+                };
                 // A waiting Back or Power (snapshot reason bit 0) exits by itself.
                 (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
@@ -189,10 +201,12 @@ impl Runtime {
         repaint
     }
 
+    // Release the action's page and exit workspace before a Settings Save reopens.
+    #[inline(never)]
     fn reader_action_armed(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
         retry_exit: bool, pending: &mut bool,
-    ) -> bool {
+    ) -> ActionOutcome {
         let action_at = millis();
         let before = self.book().map(|book| book.reader.info());
         let had_progress = self.has_progress();
@@ -202,7 +216,7 @@ impl Runtime {
         #[cfg(not(feature = "embedded-sample"))]
         let sample_result: Option<(Option<ReaderUiIntent>, u32)> = None;
         let (intent, at) = if let Some(result) = sample_result {
-            if result.0 == Some(ReaderUiIntent::None) { return false; }
+            if result.0 == Some(ReaderUiIntent::None) { return ActionOutcome::Repaint(false); }
             result
         } else if self.closed_exit == ClosedExit::Cancelled {
             // A live turn/jump was cancelled by Back or Power. Ignore any older
@@ -236,13 +250,13 @@ impl Runtime {
                     if events.control.cancelled() && !events.control.timed_out()
                         && (!self.opened() || before == after) {
                         self.finish_cancelled_action_image(home, ui, events, had_progress, action_at);
-                        return true;
+                        return ActionOutcome::Repaint(true);
                     }
                     self.note_closed_exit_image(events, had_progress, was_live);
                     if (index_removed || exit.index_removed) && had_progress && !events.control.cancelled()
                         && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))
                         && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
-                        return self.reopen_after_index_damage(home, ui, logical, events);
+                        return ActionOutcome::Repaint(self.reopen_after_index_damage(home, ui, logical, events));
                     }
                     self.finish_pending_mark_image(home, ui, logical, events, &mut exit);
                     self.observe_operation(&exit);
@@ -265,19 +279,17 @@ impl Runtime {
                 Err(error) => {
                     if events.control.cancelled() && !events.control.timed_out() {
                         self.finish_cancelled_action_image(home, ui, events, had_progress, action_at);
-                        return true;
+                        return ActionOutcome::Repaint(true);
                     }
                     self.open_failed(error);
                     self.note_closed_exit_image(events, had_progress, was_live);
                     self.publish_notice_image(ui);
-                    return true;
+                    return ActionOutcome::Repaint(true);
                 }
             }
         };
         match intent {
-            Some(ReaderUiIntent::SaveSettings) => {
-                self.save_reader_settings_image(home, ui, logical, events, at);
-            }
+            Some(ReaderUiIntent::SaveSettings) => return ActionOutcome::SaveSettings(at),
             Some(ReaderUiIntent::Home) => {
                 self.reflow_anchor = None;
                 let home_exit_owed = self.recovery.as_mut()
@@ -328,7 +340,7 @@ impl Runtime {
             _ => {}
         }
         self.publish_notice_image(ui);
-        true
+        ActionOutcome::Repaint(true)
     }
 
     fn finish_slow_turn_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,

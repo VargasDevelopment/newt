@@ -428,6 +428,7 @@ impl Runtime {
             Ok(exit) => {
                 self.clear_exit_metadata();
                 self.restore_failure = newt_reader_ui::RestoreFailure::None;
+                self.accept_open = exit.accept_open;
                 self.observe_operation(&exit);
                 self.saves.set_reader(newt_core::save_notice::ReaderIssue::None);
                 self.saves.set_source(newt_core::save_notice::SourceIssue::None);

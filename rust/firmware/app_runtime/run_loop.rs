@@ -297,6 +297,9 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),
             };
+            // Release the open's stack before leasing statistics and committing progress.
+            // Complete the pair before another input can change the acknowledged page.
+            reader.publish_accepted_open(home, ui, logical, events);
             if zone_move { moved |= dispatched.changed; } else { changed |= dispatched.changed; }
             if INPUT_CAPS.touch.is_some() {
                 // Quick Start (and its computer setup) steps back one page per Back, so a hold sends it one.
@@ -366,6 +369,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         if ui.home_unseen { continue; }
         if ui.setup.holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);
+        reader.publish_accepted_open(home, ui, logical, events);
         if repaint && !continues_reopen(ui, reader) {
             paint(home, ui, reader, logical, events, false, false)?;
         }

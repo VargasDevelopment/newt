@@ -209,6 +209,7 @@ pub struct BookExit {
     /// assertion that the durable record stayed unchanged.
     pub preferences_unavailable: bool,
     pub index_removed: bool,
+    pub accept_open: bool,
 }
 
 #[path = "reader_book_resources.rs"]
@@ -284,7 +285,7 @@ enum StatsOperation<'a> {
 }
 
 impl<N: nvs::Native> MountedCheckpoint<'_, N> {
-    fn publish_open<'io, P: CardPort>(
+    fn restore_open<'io, P: CardPort>(
         &mut self,
         io: &'io UiIo,
         card: &mut P,
@@ -299,8 +300,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         runtime: &mut ReadingStatsRuntime,
         opened_at: u32,
         accepted_save: bool,
-        session_present: bool,
-    ) -> (bool, Option<u32>)
+    ) -> bool
     where
         P::Port<'io>: Directory,
     {
@@ -334,66 +334,12 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         if owner.saved_place_fallback.is_some() {
             resources.recovery = None;
             self.checkpoint.keep_loaded_place(digest);
-            return (false, None);
+            return false;
         }
-        let mut saved_at = None;
-        if accepted_save && source_verified {
-            // The lease sees the loaded acknowledgement before the accepted-open
-            // checkpoint changes it. An accepted open does not close live time.
-            self.stats(
-                io,
-                card,
-                resources,
-                reader,
-                owner,
-                ui,
-                digest,
-                source_verified,
-                request,
-                stats_sha256,
-                runtime,
-                opened_at,
-                StatsOperation::Lease { idle: false },
-            );
-            let mut peers = newt_core::progress_store::PeerLocators::default();
-            let at = (request.now)();
-            saved_at = Some(at);
-            let candidate = *owner.tracker.snapshot(at);
-            self.save_admitted_core(
-                io,
-                card,
-                resources,
-                digest,
-                candidate,
-                false,
-                true,
-                owner.state.opened() && source_verified,
-                Some(&mut peers),
-                request,
-                None,
-            );
-            if self.checkpoint.result().progress == checkpoint::Outcome::Verified {
-                if let Some(saved) = self.checkpoint.acknowledged_for(digest)
-                    && crate::reader_metadata::invalidate_home_cache(&mut card.port(io))
-                {
-                    metadata::publish(resources.pages, reader, digest, &saved, &peers,
-                        source_verified, false, session_present, false, false, &|| false);
-                }
-                self.destination(io, card, resources.pages, digest, resources.settings,
-                    true, false, source_verified, request);
-            }
-            PendingRecovery::complete_checkpoint(&mut resources.recovery, self.checkpoint,
-                candidate, resources.settings, digest);
-        }
-        if checkpoint_verified(self.checkpoint) && self.checkpoint.notice().is_none() {
+        if !accepted_save && self.checkpoint.notice().is_none() {
             resources.recovery = None;
         }
-        if !accepted_save {
-            // A recovery open does not invent an accepted-open save debt.
-            // acceptOpen retires its pending page only when uncertainty cleared.
-            if self.checkpoint.notice().is_none() { resources.recovery = None; }
-            (false, saved_at)
-        } else { (!source_verified || !checkpoint_verified(self.checkpoint), saved_at) }
+        accepted_save
     }
 
     /// Every operation constructs a short State loan after parser/frame loans
