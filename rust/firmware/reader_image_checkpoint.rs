@@ -156,13 +156,26 @@ impl Runtime {
         }
     }
 
+    /// The Home exit can outlive the reader backing that saved the page.
+    #[inline(never)]
+    pub(super) fn finish_saved_home_image(&mut self, home: &mut Home<'_>, home_exit_owed: bool) {
+        if !home_exit_owed || !self.saves.checkpoint_saved() || self.saves.page_unconfirmed() {
+            return;
+        }
+        if self.selection.active() || self.selection.selection_blocked() {
+            let destination = self.with_store(home, |_, store|
+                ReaderCheckpoint::save_destination(store, SleepResumeIntent::default()))
+                .unwrap_or(SaveOutcome::Unconfirmed);
+            self.observe_destination(false, destination);
+        } else {
+            self.recovery = None;
+        }
+    }
+
     fn observe_destination(&mut self, reading: bool, destination: SaveOutcome) {
-        let previous = self.checkpoint.result();
-        self.checkpoint.observe(CheckpointResult { progress: previous.progress,
-            destination });
-        self.apply_checkpoint(reading, CheckpointResult {
-            progress: Outcome::Unchanged, destination,
-        });
+        let result = CheckpointResult { progress: Outcome::Unchanged, destination };
+        self.checkpoint.observe(result);
+        self.apply_checkpoint(reading, result);
         if destination == SaveOutcome::Verified && self.saves.checkpoint_saved()
             && !self.saves.unconfirmed() { self.recovery = None; }
     }

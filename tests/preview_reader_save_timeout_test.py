@@ -8,6 +8,8 @@ settings saved, and Read opens the page under them.
   time ran out before the write, the card refused the write, or both.
 
 A Save begun on an already closed reader stays there, as after a failed open.
+Back during a reopen after a verified save publishes Home (#251). Power
+during the same reopen keeps the reading destination.
 """
 from pathlib import Path
 import shutil
@@ -16,7 +18,7 @@ import tempfile
 
 from preview_reader_cancel_test import (
     ACTION_TOTAL, BACK, BUDGET_US, CONFIRM, DOWN, HOME, LIBRARY, POWER, QUEUED, READER, RIGHT, TO_OTHER_BOOK,
-    check, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run, rust_preview, screen_of,
+    check, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, run, rust_preview, screen_of,
 )
 from gate_tier import negative_controls
 from preview_driver import WAIT_MINUTE
@@ -64,6 +66,14 @@ class Saves:
         seed = self.directory / 'seed-card/Newt/State' / self.record.name
         return self.record.read_bytes() != seed.read_bytes()
 
+    def cold_home_problem(self):
+        cold = run(self.binary, self.directory, (), from_seed=False)
+        if screen_of(cold) != HOME or diag_of(cold).get('reader_open') == '1':
+            return f'cold boot did not start on Home (screen {screen_of(cold)})'
+        read = run(self.binary, self.directory, (BACK,), from_seed=False)
+        if problem := read_problem(read, self.book, self.want):
+            return f'cold Read lost the saved page or settings: {problem}'
+
     def home_problem(self, keys, faults):
         log = self.play(keys, faults)
         assert max(map(int, ACTION_TOTAL.findall(log))) >= BUDGET_US, f'a Save of {self.what} did not run out of time'
@@ -98,12 +108,63 @@ def saved_page_frees_books(saves):
     if problem := saves.home_problem(keys, stall):
         return problem
     assert saves.wrote_page(), 'the page was not on the card'
-    if reopened(saves.binary, saves.directory) != (saves.book, *saves.want):
-        return f'after a Save of {saves.what}, a cold boot did not reopen {saves.want}'
+    if problem := saves.cold_home_problem():
+        return f'after a timed-out Save of {saves.what}, {problem}'
     if problem := read_problem(saves.play(keys + (BACK,), stall), saves.book, saves.want):
         return f'after a Save of {saves.what}, Read opened {problem}'
     if problem := other_book_problem(saves.play(keys + TO_OTHER_BOOK, stall), saves.book):
         return f'after a Save of {saves.what}, Books opened {problem}'
+
+
+@each_change
+def back_during_saved_reopen(saves):
+    keys = saves.verified
+    back = {'card.back': '/Books/', 'card.after_press': str(len(keys))}
+    log = saves.play(keys, back)
+    if screen_of(log) != HOME or diag_of(log).get('reader_open') == '1':
+        return f'Back during {saves.what} reopen did not reach Home'
+    assert saves.wrote_page(), 'Back arrived before the page checkpoint'
+
+    problems = []
+    if problem := saves.cold_home_problem():
+        problems.append(problem)
+
+    if problem := other_book_problem(saves.play(keys + TO_OTHER_BOOK, back), saves.book):
+        problems.append(f'Books could not switch: {problem}')
+    if problems:
+        return f'after Back during {saves.what} reopen, ' + '; '.join(problems)
+
+
+@each_change
+def power_during_saved_reopen(saves):
+    keys = saves.verified
+    power = {'card.back': '/Books/', 'card.after_press': str(len(keys)), 'card.button': str(POWER)}
+    log = saves.play(keys + (rust_preview.WAKE,), power)
+    assert saves.wrote_page(), 'Power arrived before the page checkpoint'
+    if problem := read_problem(log, saves.book, saves.want):
+        return f'Power during {saves.what} reopen did not wake at the saved page: {problem}'
+    saves.play(keys, power)
+    assert (saves.directory / 'exit.txt').read_text().strip() == 'sleep'
+    cold = run(saves.binary, saves.directory, (), from_seed=False)
+    if problem := read_problem(cold, saves.book, saves.want):
+        return f'cold boot after Power during {saves.what} reopen lost the reading destination: {problem}'
+
+
+@each_change
+def back_during_reopen_with_refused_writes(saves):
+    keys = saves.verified
+    # Refuse page writes from the first press so idle cannot first save the turn.
+    for refuse, after, page_written in (
+        (saves.refuse_page, '1', False),
+        ('card-write:/newt-sd/Newt/State/newt-resume.nrs', str(len(keys)), True),
+    ):
+        back = {'card.back': '/Books/', 'card.after_press': str(len(keys)),
+                'store.refuse': refuse, 'store.refuse.after': after}
+        if screen_of(saves.play(keys, back)) != HOME:
+            return f'Back during {saves.what} reopen with {refuse} did not reach Home'
+        assert saves.wrote_page() == page_written, refuse
+        if problem := saves.pending_problem(keys, back):
+            return f'{refuse}: {problem}'
 
 
 def early_timeout(saves, refuse='', *, sleep=False):
@@ -213,23 +274,21 @@ CLOSED_LEAVES = (
     'self.reader_ui.panel != ReaderPanel::Page && self.opened();',
     'self.reader_ui.panel != ReaderPanel::Page && self.has_progress();',
 )
-# A page that is surely saved stays pending too.
-ALWAYS_PENDING = (
-    'reader_image_action.rs',
-    'pending |= !self.has_progress()\n',
-    'pending |= true || !self.has_progress()\n',
-)
 # A page the Save didn't write is dropped with its closed book.
 UNSAVED_DROPPED = (
-    'reader_image_action.rs',
-    '(!self.saves.checkpoint_saved() || self.saves.unconfirmed())',
-    'false',
+    'reader_image_checkpoint.rs',
+    'if !home_exit_owed || !self.saves.checkpoint_saved() || self.saves.page_unconfirmed() {\n'
+    '            return;',
+    'if !home_exit_owed || !self.saves.checkpoint_saved() || self.saves.page_unconfirmed() {\n'
+    '            self.recovery = None;\n'
+    '            return;',
 )
 # A written page whose save is unconfirmed is dropped.
 UNCONFIRMED_DROPPED = (
-    'reader_image_action.rs',
-    ' || self.saves.unconfirmed())',
-    ')',
+    'reader_image_checkpoint.rs',
+    '            self.observe_destination(false, destination);',
+    '            self.observe_destination(false, destination);\n'
+    '            self.recovery = None;',
 )
 # A Save out of time before its page write skips the reflow.
 REFLOW_SKIPPED = (
@@ -238,11 +297,19 @@ REFLOW_SKIPPED = (
     '            if !saved && events.control.timed_out() { return; }\n'
     '            self.arm_reader_reopen(applied, at, saved, true);\n',
 )
+# Back used to leave the recovery and the reading destination in place.
+SKIP_SAVED_HOME = (
+    'reader_image_action.rs',
+    '                    self.finish_saved_home_image(home, home_exit_owed);\n',
+    '                    let _ = home_exit_owed;\n',
+)
 
 
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    for case in (saved_page_frees_books, early_timeout_stays_pending, early_timeout_with_refused_writes_stays_pending,
+    for case in (back_during_saved_reopen, power_during_saved_reopen, back_during_reopen_with_refused_writes,
+                 saved_page_frees_books,
+                 early_timeout_stays_pending, early_timeout_with_refused_writes_stays_pending,
                  early_timeout_with_back_keeps_settings, refused_page_stays_pending, unconfirmed_save_stays_pending,
                  closed_sample_stays_in_reader):
         check(case, binary)
@@ -250,7 +317,7 @@ def main():
         return
     for case, edit, label in (
         (saved_page_frees_books, STAYS_IN_READER, 'stays-in-reader'),
-        (saved_page_frees_books, ALWAYS_PENDING, 'always-pending'),
+        (saved_page_frees_books, SKIP_SAVED_HOME, 'timeout-keeps-reading-destination'),
         (early_timeout_stays_pending, UNSAVED_DROPPED, 'early-page-dropped'),
         (early_timeout_with_refused_writes_stays_pending, UNSAVED_DROPPED, 'refused-early-page-dropped'),
         (early_timeout_with_back_keeps_settings, REFLOW_SKIPPED, 'reflow-skipped'),
@@ -262,6 +329,10 @@ def main():
         if not problem:
             raise SystemExit(f'FAIL control {label}: {case.__name__} did not notice')
         print(f'PASS control {label}: {problem}')
+    problem = back_during_saved_reopen(rust_preview.control([SKIP_SAVED_HOME], optimize=False))
+    if not problem or 'cold boot did not start on Home' not in problem or 'Books could not switch' not in problem:
+        raise SystemExit(f'FAIL control skip-saved-home: {problem}')
+    print(f'PASS control skip-saved-home: {problem}')
 
 
 if __name__ == '__main__':
