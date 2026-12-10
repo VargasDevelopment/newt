@@ -601,6 +601,41 @@ fn attempt_exhaustion_cannot_revoke_a_healthy_index() {
     });
     card.boot();
     with_store(&mut card, |store| assert!(read(store, &BOOK, |_, _| ()).is_some()));
+    // A producer that runs out of reads fails its policy, which stops its
+    // further I/O and reports the attempt as failed, not clean.
+    with_store(&mut card, |store| {
+        let policy = ProducerPolicy::new(&Never);
+        store.produce(&policy, |access| {
+            assert!(access.begin_cache_read(false, 4));
+            let (value, _) = access.query_index(name.as_bytes(), &BOOK.digest, false, &mut [0; 8256],
+                &mut || true, |verified| Reader::open(verified, &BOOK).and_then(|index| index.spine(verified, 0)))
+                .expect("the query attached");
+            assert!(value.is_none());
+            access.finish_cache_read();
+        }).unwrap();
+        assert!(policy.failed());
+    });
+}
+
+/// Unlike an index, a page a producer finds is adopted as complete, so the
+/// producer proves the whole page while a foreground lookup takes a hint.
+#[test]
+fn a_producer_refuses_a_damaged_page_that_a_foreground_hint_finds() {
+    let name = format!("{}.fibp", "ab".repeat(32));
+    let mut card = Card::new();
+    with_store(&mut card, |store| {
+        let mut access = store.access();
+        assert!(access.begin_write(name.as_bytes()) && access.write(&[7; 5000]) && access.end_write());
+    });
+    let producer_finds = |card: &mut Card| with_store(card, |store|
+        store.produce(&ProducerPolicy::new(&Never), |access| access.exists(name.as_bytes())).unwrap());
+    assert!(producer_finds(&mut card));
+    let path = card.model.files.keys().find(|path| path.ends_with(&name)).unwrap().clone();
+    let file = card.model.files.get_mut(&path).unwrap();
+    file.readable[4100] ^= 1;
+    file.durable[4100] ^= 1;
+    assert!(with_store(&mut card, |store| store.access().exists(name.as_bytes())));
+    assert!(!producer_finds(&mut card));
 }
 
 /// Drop only the reservation hint to measure allocation independently of batching.
@@ -674,3 +709,63 @@ fn reserved_index_retries_short_io_and_refuses_failed_allocation() {
 
 #[path = "index_store/trim.rs"]
 mod trim;
+
+/// An index whose last spine entry names the last member, in its final block.
+fn large_index(members: u32) -> Card {
+    let mut card = Card::new();
+    let mut title = [0; TITLE_BYTES]; title[0] = b'T';
+    let header = Header { stylesheets: false, navigation_declared: false, identity: BOOK, members,
+        spine: 2, spine_bytes: 2, nav: NONE, ncx: NONE, cover: NONE, language: BookLanguage::Default, title };
+    with_store(&mut card, |store| {
+        let mut access = store.access();
+        let mut buffer = [0; 4096];
+        let mut writer = Writer::begin(&mut access, header, &mut buffer)?;
+        for i in 0..members {
+            writer = writer.member(&mut access, Member { hash: u64::from(i) + 1, ..Member::default() })?;
+        }
+        writer = writer.spine(&mut access, SpineItem { member: 0, before: 0 })?;
+        writer = writer.spine(&mut access, SpineItem { member: members - 1, before: 1 })?;
+        writer.finish(&mut access, &mut || true)
+    }).unwrap();
+    card
+}
+/// Next-chapter preparation's read: a producer loan's checked index query.
+/// The member, and whether the scope exited fresh.
+fn producer_last_member(card: &mut Card) -> (Option<Member>, bool) {
+    use newt_core::page_cache::ReadScope;
+    let name = leaf(&BOOK.digest);
+    with_store(card, |store| store.produce(&ProducerPolicy::new(&Never), |access| {
+        access.query_index(name.as_bytes(), &BOOK.digest, false, &mut [0; 8256], &mut || true, |verified| {
+            let index = Reader::open(verified, &BOOK)?;
+            let last = index.spine(verified, 1)?;
+            index.member(verified, last.member)
+        }).unwrap()
+    })).unwrap()
+}
+
+/// A producer proves the blocks it reads, not the whole index, so one read
+/// scope reaches the last block of any index. Damage in a block it reads
+/// still refuses the query.
+#[test]
+fn next_chapter_preparation_reads_large_indexes_in_one_scope() {
+    use newt_core::page_envelope::blocks;
+    let bytes = |members: u32| book_index::HEADER_BYTES + members * book_index::MEMBER_BYTES + 2 * book_index::SPINE_BYTES;
+    for want in [61, 62, 128] {
+        let members = ((want - 1) * 4096 - book_index::HEADER_BYTES) / book_index::MEMBER_BYTES + 1;
+        assert_eq!(blocks(bytes(members)), want);
+        let mut card = large_index(members);
+        let (member, fresh) = producer_last_member(&mut card);
+        assert!(fresh && member.is_some_and(|m| m.hash == u64::from(members)), "{want} blocks");
+        // Damage the last member's offset, not its hash, so only the block
+        // check can refuse it.
+        let path = format!("{ROOT}/Index/{}", leaf(&BOOK.digest));
+        let at = (book_index::HEADER_BYTES + (members - 1) * book_index::MEMBER_BYTES + 8) as usize;
+        let file = card.model.files.get_mut(&path).unwrap();
+        file.readable[at] ^= 1;
+        file.durable[at] ^= 1;
+        assert_eq!(producer_last_member(&mut card).0, None, "{want} blocks, damaged");
+    }
+    let mut card = large_index(book_index::MAX_MEMBERS);
+    let (member, fresh) = producer_last_member(&mut card);
+    assert!(fresh && member.is_some_and(|m| m.hash == u64::from(book_index::MAX_MEMBERS)));
+}
