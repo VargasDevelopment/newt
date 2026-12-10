@@ -199,6 +199,7 @@ impl Runtime {
                 policy: boot_restore_policy(durable_checkpoint,
                     report.restored.then_some(&boot.record), self.settings),
                 reflow_fallback: None,
+                home_exit_owed: false,
             });
         }
         self.wake.available = true;

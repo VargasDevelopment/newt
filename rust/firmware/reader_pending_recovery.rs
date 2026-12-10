@@ -13,6 +13,8 @@ pub(crate) struct PendingRecovery {
     pub(crate) settings: ViewSettings,
     pub(crate) policy: RestorePolicy,
     pub(crate) reflow_fallback: Option<newt_reader_ui::SavedPlaceFallback>,
+    /// The live reopen owns one chance to settle its checkpoint on Home.
+    pub(crate) home_exit_owed: bool,
 }
 impl PendingRecovery {
     /// Frozen armCheckpoint after a confirmed preference: failed progress
@@ -25,7 +27,8 @@ impl PendingRecovery {
         } else {
             (candidate, attempted_sequence)
         };
-        Self { progress, attempted_sequence, settings, policy: RestorePolicy::Validated, reflow_fallback: None }
+        Self { progress, attempted_sequence, settings, policy: RestorePolicy::Validated,
+            reflow_fallback: None, home_exit_owed: true }
     }
     pub(crate) fn progress(&self) -> &Progress { &self.progress }
     pub(crate) fn attempted_sequence(&self) -> u32 { self.attempted_sequence }
@@ -38,17 +41,21 @@ impl PendingRecovery {
         if self.reflow_fallback.is_some() { return false; }
         // A boot read can miss the card even though a later reload finds the
         // exact snapshot named by RTC. Its model comes from the durable copy.
-        if durable.same_checkpoint(&self.progress) {
+        let same_checkpoint = durable.same_checkpoint(&self.progress);
+        if same_checkpoint {
             self.progress.counting_model = durable.counting_model;
-            return durable.supersedes(&self.progress, checkpoint_saved, self.attempted_sequence);
         }
         if !durable.supersedes(&self.progress, checkpoint_saved, self.attempted_sequence) {
             return false;
         }
-        self.progress = durable;
-        self.attempted_sequence = durable.sequence;
-        if self.policy == RestorePolicy::ExactPage {
-            self.policy = RestorePolicy::ColdCheckpoint;
+        // Reconciliation restores a durable position independently of the live reopen.
+        self.home_exit_owed = false;
+        if !same_checkpoint {
+            self.progress = durable;
+            self.attempted_sequence = durable.sequence;
+            if self.policy == RestorePolicy::ExactPage {
+                self.policy = RestorePolicy::ColdCheckpoint;
+            }
         }
         true
     }
@@ -85,6 +92,7 @@ impl PendingRecovery {
                 settings,
                 policy: RestorePolicy::ExactPage,
                 reflow_fallback: None,
+                home_exit_owed: false,
             });
         } else {
             *pending = None;

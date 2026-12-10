@@ -43,10 +43,6 @@ impl Runtime {
             // A panel action that ran out of time leaves as Back does, under
             // its own budget (#199). A Save's reopen cleared the exit (#238).
             self.closed_exit = ClosedExit::TimedOut;
-            // A Save whose book closed before its page was surely saved: the
-            // position stays pending for Read.
-            pending |= !self.has_progress()
-                && (!self.saves.checkpoint_saved() || self.saves.unconfirmed());
             self.reader_ui.panel = ReaderPanel::Page;
             action = Action::Back;
             left = true;
@@ -273,6 +269,8 @@ impl Runtime {
             }
             Some(ReaderUiIntent::Home) => {
                 self.reflow_anchor = None;
+                let home_exit_owed = self.recovery.as_mut()
+                    .is_some_and(|pending| core::mem::take(&mut pending.home_exit_owed));
                 events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
                 let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
                 if self.has_progress() {
@@ -289,6 +287,10 @@ impl Runtime {
                         }
                         super::exit::ExitOutcome::Complete { picture: false } => {}
                     }
+                } else {
+                    self.finish_saved_home_image(home, home_exit_owed);
+                    // The closed exit already settled recovery, including on timeout.
+                    *pending = true;
                 }
                 self.publish_notice_image(ui);
                 let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);

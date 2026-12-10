@@ -241,8 +241,10 @@ def card_returns_after_wake_open(binary):
         kept.mkdir()
         projection_seed(binary, kept)
         shutil.copytree(kept, pulled)
+        resume = Path('card/Newt/State/newt-resume.nrs')
+        reading = (kept / resume).read_bytes()
         keys = (BACK, RIGHT, LEFT)
-        preview_driver.write_conf(kept, {'open.eio': '/Books/'})
+        preview_driver.write_conf(kept, {'open.eio': '/Books/', 'open.after_refresh': '0'})
         expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
         preview_driver.write_conf(pulled, {'card.remove.read': '/Books/', 'card.return.press': '1',
                                            'card.trace': '/newt-sd'})
@@ -250,6 +252,8 @@ def card_returns_after_wake_open(binary):
         assert 'removed /newt-sd/Newt/Books/' in (pulled / 'card-trace.txt').read_text()
         if frames[-1] != expected[-1]:
             return 'a card pulled during the wake and put back leaves Home without its book details'
+        if any((world / resume).read_bytes() != reading for world in (kept, pulled)):
+            return 'Back after a failed wake rewrote the reading destination'
 
 
 def card_returns_after_home_lookup(binary):
@@ -736,6 +740,10 @@ CASES = [
          'loaded == Load::Loaded(())),',
          'Ok(_) => self.projection.defer(self.selection.book_id(), self.saved.locator, true),')]),
     (card_returns_after_wake_open, [
+        ('reader_image_action.rs',
+         'self.recovery.as_mut()\n'
+         '                    .is_some_and(|pending| core::mem::take(&mut pending.home_exit_owed))',
+         'self.recovery.is_some()'),
         ('reader_image_home.rs',
          '            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }\n',
          '            if io.port().stat("/newt-sd/Newt", false).is_err() { *pending = None; return; }\n')]),

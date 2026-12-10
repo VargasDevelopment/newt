@@ -134,6 +134,7 @@ fn newer_durable_progress_supersedes_stale_sleep_record_and_pending_recovery() {
         settings: settings(),
         policy: RestorePolicy::ExactPage,
         reflow_fallback: None,
+        home_exit_owed: false,
     };
     assert!(pending.reconcile_durable(newer_durable, false));
     assert_eq!(*pending.progress(), newer_durable);
@@ -146,6 +147,7 @@ fn newer_durable_progress_supersedes_stale_sleep_record_and_pending_recovery() {
         settings: settings(),
         policy: RestorePolicy::ExactPage,
         reflow_fallback: None,
+        home_exit_owed: false,
     };
     assert!(!unconfirmed.reconcile_durable(progress(10), false));
     assert_eq!(*unconfirmed.progress(), progress(29));
@@ -178,6 +180,7 @@ fn attempted_sequence_protects_later_unconfirmed_progress_after_lost_ack() {
             settings: settings(),
             policy: RestorePolicy::ExactPage,
             reflow_fallback: None,
+            home_exit_owed: false,
         };
         assert!(!pending.reconcile_durable(durable, false));
         assert_eq!(*pending.progress(), live);
@@ -224,6 +227,7 @@ fn successful_checkpoint_releases_old_retry_geometry() {
         settings: ViewSettings::default(),
         policy: RestorePolicy::Validated,
         reflow_fallback: None,
+        home_exit_owed: false,
     });
     PendingRecovery::complete_checkpoint(&mut pending, &checkpoint, candidate, settings(), &DIGEST);
     assert!(pending.is_none());
@@ -260,6 +264,7 @@ fn blocked_checkpoint_preserves_frozen_exceptions() {
                     settings: ViewSettings::default(),
                     policy: RestorePolicy::Validated,
                     reflow_fallback: None,
+                    home_exit_owed: false,
                 };
                 let mut pending = Some(previous);
                 let result = PendingRecovery::blocked_checkpoint(&mut pending, &mut state,
@@ -309,12 +314,21 @@ fn settings_reflow_keeps_the_attempts_position_and_new_geometry() {
         for orientation in [Orientation::Portrait, Orientation::LandscapeCcw] {
             let proposed = ViewSettings { orientation, refresh_pages: 10,
                 slim_progress_bar: false, ..ViewSettings::default() };
-            let pending = PendingRecovery::for_reflow(
+            let mut pending = PendingRecovery::for_reflow(
                 live, acknowledged, proposed, saved, live.sequence.wrapping_add(1));
             assert_eq!(*pending.progress(), if saved { acknowledged } else { live });
             assert_eq!(pending.attempted_sequence(), if saved { acknowledged.sequence } else { live.sequence.wrapping_add(1) });
             assert_eq!(pending.settings(), proposed);
             assert_eq!(pending.policy(), RestorePolicy::Validated);
+            assert!(pending.home_exit_owed);
+            if saved {
+                assert!(!pending.reconcile_durable(acknowledged, true));
+                assert!(pending.home_exit_owed);
+            } else {
+                let recovered = Progress { sequence: pending.attempted_sequence(), ..live };
+                assert!(pending.reconcile_durable(recovered, false));
+                assert!(!pending.home_exit_owed);
+            }
         }
     }
 }
