@@ -124,11 +124,11 @@ class FamilyDispatchTest(unittest.TestCase):
         import gate_plan
         registry = checker.foundation_registry()
         partition = checker.foundation_partition(registry)
-        planned = {arg.split('=', 1)[1] for phase in gate_plan.plan('linux', False)
-                   for arg in phase.command if arg.startswith('--foundation-controls=')}
-        self.assertEqual(planned, set(partition))
+        planned = [arg.removeprefix('--foundation-controls=') for phase in gate_plan.plan('linux', False)
+                   for arg in phase.command if arg.startswith('--foundation-controls=')]
+        self.assertCountEqual(planned, partition.keys())
         whole = [control for module in registry.values() for control in module]
-        actual = [control for campaign in partition.values() for control in campaign]
+        actual = [control for campaign in planned for control in partition[campaign]]
         self.assertCountEqual(actual, whole)
         for module, controls in registry.items():
             marker = ('new ' + module, 'synthetic.rs', 'before', 'after')
@@ -141,7 +141,12 @@ class FamilyDispatchTest(unittest.TestCase):
                 self.assertEqual(changed[name], partition[name])
             self.assertEqual(sum(c.count(marker) for c in changed.values()), 1)
 
-    def test_unassigned_or_doubly_assigned_foundation_controls_are_rejected(self):
+    def test_statistics_modules_stay_split_between_two_campaigns(self):
+        campaigns = checker.FOUNDATION_CAMPAIGNS
+        self.assertCountEqual(campaigns['statistics'], ('stats', 'sc'))
+        self.assertCountEqual(campaigns['statistics-graph'], ('tracker', 'book-graph'))
+
+    def test_invalid_foundation_partitions_are_rejected(self):
         registry = checker.foundation_registry()
         with self.assertRaisesRegex(ValueError, 'exactly one campaign'):
             checker.foundation_partition(dict(registry, unassigned=(('new', 'x', 'a', 'b'),)))
@@ -153,6 +158,8 @@ class FamilyDispatchTest(unittest.TestCase):
         overlapping['clock-frame'] = (*overlapping['clock-frame'], 'base')
         with self.assertRaisesRegex(ValueError, 'exactly one campaign'):
             checker.foundation_partition(registry, overlapping)
+        with self.assertRaisesRegex(ValueError, 'at least one control'):
+            checker.foundation_partition(registry, dict(checker.FOUNDATION_CAMPAIGNS, empty=()))
 
     def test_target_phase_runs_runner_regressions_and_target_checks_only(self):
         hooks, family, receipt = self.dispatch(checker.parse_args(['--target-probes']))
@@ -208,8 +215,9 @@ class FamilyDispatchTest(unittest.TestCase):
     def test_scoped_reruns_invalidate_old_receipts_before_input_validation(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(checker, 'BUILD', Path(directory)), \
                 patch.object(checker, 'source_hashes', side_effect=RuntimeError('bad inputs')):
-            for options, name in ((['--landing'], 'landing.json'), (['--family=css'], 'phase-css.json'),
-                                  (['--foundation-controls=records'], 'phase-foundation-controls-records.json'),
+            campaigns = ((['--foundation-controls=' + name], f'phase-foundation-controls-{name}.json')
+                         for name in checker.FOUNDATION_CAMPAIGNS)
+            for options, name in ((['--landing'], 'landing.json'), (['--family=css'], 'phase-css.json'), *campaigns,
                                   (['--target-probes'], 'phase-target-probes.json'), ([], 'evidence.json')):
                 output = checker.BUILD / name
                 output.write_text('previous')

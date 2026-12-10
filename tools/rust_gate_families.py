@@ -9,7 +9,9 @@ READER_ATLAS_CAMPAIGNS = ('1', '2', '3')
 FOUNDATION_CAMPAIGNS = {
     'records': ('base', 'identity', 'catalog', 'admission'),
     'clock-frame': ('clock', 'frame', 'prefix'),
-    'statistics': ('tracker', 'stats', 'sc', 'book-graph'),
+    # Split statistics so the mutation builds fit the per-phase CPU budget.
+    'statistics': ('stats', 'sc'),
+    'statistics-graph': ('tracker', 'book-graph'),
     'persistence': ('persistence', 'external', 'service'),
 }
 
@@ -22,8 +24,11 @@ def foundation_partition(registry, campaigns=FOUNDATION_CAMPAIGNS):
         raise ValueError('foundation modules need exactly one campaign')
     if len(controls) != len(set(controls)):
         raise ValueError('foundation control registered more than once')
-    return {name: tuple(control for module in modules for control in registry[module])
-            for name, modules in campaigns.items()}
+    partition = {name: tuple(control for module in modules for control in registry[module])
+                 for name, modules in campaigns.items()}
+    if not all(partition.values()):
+        raise ValueError('foundation campaigns need at least one control')
+    return partition
 
 
 # Whole positive suites moved by the Lead's measured CI-budget ruling.

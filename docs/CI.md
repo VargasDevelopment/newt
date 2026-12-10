@@ -58,9 +58,9 @@ CPU budget), the 15 other push-family
 positive suites, one synthetic RV32 target-probe build and its verifiers, and
 the read-only Rust health ratchet and its regression tests. Landing keeps the
 product `newt-app-image` RV32 archive and foundation positive corpus. Selected
-foundation mutations run as whole-module records, clock/frame, statistics and
-persistence campaigns, without repeating that
-corpus; each other
+foundation mutations run as whole-module `records`, `clock-frame`,
+`statistics`, `statistics-graph` and `persistence` campaigns without repeating
+that corpus; each other
 family runs its selected mutations alongside its own positives. The four full-only
 positive suites remain in the full plan with every control. Their product-source
 owners select positives locally without selecting mutations; changed test owners
