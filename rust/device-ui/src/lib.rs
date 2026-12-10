@@ -210,7 +210,7 @@ pub(crate) fn switch_note(slot: FirmwareSwitch, name: FirmwareName, out: &mut [u
     let title = name.title();
     let _ = match slot {
         FirmwareSwitch::Missing => b.write_str(
-            "No other firmware is on this X3. To add one, copy its .bin file to /Newt/Update/ and open Update."
+            "No other firmware. Copy a .bin to /Newt/Update/ and open Update."
         ),
         FirmwareSwitch::Failed => write!(b, "Could not switch to {title}. Newt stays open."),
         FirmwareSwitch::SaveUnconfirmed => b.write_str(
