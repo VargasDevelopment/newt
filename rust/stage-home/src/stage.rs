@@ -1,14 +1,15 @@
 use crate::{
     canvas::{Anchor::*, Paper::*, StageCanvas},
     layout::{
-        LAYOUT, READ_HINT_HEIGHT, StageRail, READ_HINT_TOP, SECTION_COUNT, TILE_HEIGHT,
-        TILE_WIDTH, TITLE_LINE_HEIGHT, TITLE_LINES, TITLE_Y,
+        BOOK_TOP, LAYOUT, READ_HINT_HEIGHT, StageLayout, StageRail, READ_HINT_TOP, SECTION_COUNT,
+        TITLE_LINE_HEIGHT, TITLE_LINES, TITLE_Y,
     },
     span::{Span, wrap},
     *,
 };
 use newt_core::app::{HomeSection, home_section, home_section_title};
 use newt_core::frame::INPUT_CAPS;
+use newt_core::hit_target::HitTargets;
 use crate::words::{BookPrompt, book_prompt};
 use newt_ui_canvas::atlas::Face::{self, *};
 fn text(
@@ -56,7 +57,7 @@ fn mat(c: &mut StageCanvas<'_>, x: i32, y: i32, w: i32, h: i32) {
     c.frame(x - 6, y - 6, w + 12, h + 12, 0, 1, 1);
 }
 fn empty_slot(c: &mut StageCanvas<'_>, label: Option<&[u8]>) {
-    c.rrect(LAYOUT.centre - 90, LAYOUT.top + 56, 180, 264, 0, 3);
+    c.rrect(LAYOUT.centre - 90, LAYOUT.top + BOOK_TOP, 180, 264, 0, 3);
     c.frame(LAYOUT.centre - 84, LAYOUT.top + 62, 168, 252, 0, 1, 1);
     if let Some(label) = label {
         white_text(c, LAYOUT.centre, LAYOUT.top + 196, label, R21, 168, Middle, 1);
@@ -177,17 +178,18 @@ fn icon(c: &mut StageCanvas<'_>, section: HomeSection, cx: i32, cy: i32) {
 }
 fn dock(c: &mut StageCanvas<'_>, focused: HomeSection, focus: HomeFocusStyle) {
     let quiet = focus == HomeFocusStyle::BinaryCursor;
-    let top = LAYOUT.dock_top;
     for i in 0..SECTION_COUNT {
-        let x = LAYOUT.tile_left(i);
-        let centre = x + TILE_WIDTH / 2;
+        let tile = LAYOUT.tile(i);
+        let (x, top) = (i32::from(tile.left), i32::from(tile.top));
+        let (w, h) = (i32::from(tile.right) - x, i32::from(tile.bottom) - top);
+        let centre = x + w / 2;
         let section = home_section(i as u32);
         let on = section == focused;
         if on && !quiet {
-            c.halo(x, top, TILE_WIDTH, TILE_HEIGHT);
+            c.halo(x, top, w, h);
         }
-        c.rrect(x, top, TILE_WIDTH, TILE_HEIGHT, 10, 3);
-        c.frame(x, top, TILE_WIDTH, TILE_HEIGHT, 10, if on && !quiet { 4 } else { 2 }, 0);
+        c.rrect(x, top, w, h, 10, 3);
+        c.frame(x, top, w, h, 10, if on && !quiet { 4 } else { 2 }, 0);
         if quiet && on {
             let mark = LAYOUT.focus(i);
             c.rrect(
@@ -236,6 +238,13 @@ fn rail(c: &mut StageCanvas<'_>, read: bool) {
             white_text(c, cx, top + 30, label, face, 90, Middle, 0);
         }
     }
+}
+/// Home's touch targets in `targets.screen()`, from the geometry Home draws
+/// with. The book reads on a tap only when Home shows one: not without the
+/// card, nor with no book.
+pub fn stage_home_hit_targets<const N: usize>(data: &HomeData<'_>, targets: &mut HitTargets<N>) {
+    let layout = StageLayout::new(targets.screen(), INPUT_CAPS);
+    layout.hit_targets(data.flags & NO_CARD == 0 && data.book_title.is_some(), targets);
 }
 /// None mirrors the null frame no-op. Full-sized mutable borrow excludes short/aliased frames.
 pub fn render_stage_home_focus(selected: u32, plane: HomePlane, frame: Option<&mut Frame>) -> bool {

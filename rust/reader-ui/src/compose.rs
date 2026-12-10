@@ -255,16 +255,11 @@ fn compose_reader_ui_with(
     book: Option<&BookStatsView>,
 ) {
     let ReaderPaintContext { ui, settings, info, progress, ready } = context;
-    let chapters = ui.panel == ReaderPanel::Chapters;
     let page = reader.as_ref().map_or_else(PageInfo::default, |reader| reader.page);
     let section = reader.as_ref().and_then(|reader| reader.section);
     let title = reader.as_ref().map(|reader| reader.title);
     let menu = reader.map(|reader| reader.menu);
-    let failed_jump = matches!(
-        ui.notice,
-        ReaderUiNotice::ChapterLocationUnresolved | ReaderUiNotice::ChapterJumpFailed
-    );
-    let retained = !chapters || !failed_jump || menu.as_ref().is_some_and(|menu| menu.info().valid);
+    let retained = contents_retained(ui, menu.as_ref());
     let label = if ui.notice == ReaderUiNotice::BookChanged && !ready {
         Some(b"Book changed. Reopen required.".as_slice())
     } else {
@@ -285,9 +280,7 @@ fn compose_reader_ui_with(
             render_chapter_failure(failure, info, settings, Some(frame));
         }
     }
-    if ui.panel != ReaderPanel::Page
-        && ((ready && retained) || matches!(ui.panel, ReaderPanel::Menu | ReaderPanel::Settings))
-    {
+    if painted_with(ui.panel, ready, retained) {
         let generic = ReaderChapterFailure {
             spine: 0,
             status: Status::Ok,
@@ -311,6 +304,24 @@ fn compose_reader_ui_with(
             },
         );
     }
+}
+/// Whether the overlay card covers the page, as `compose_reader_ui` paints it.
+pub(crate) fn overlay_painted(ui: &ReaderUiState, ready: bool, menu: Option<&ChapterMenuView<'_>>) -> bool {
+    painted_with(ui.panel, ready, contents_retained(ui, menu))
+}
+/// False only when a failed chapter jump left Chapters without a valid contents list.
+fn contents_retained(ui: &ReaderUiState, menu: Option<&ChapterMenuView<'_>>) -> bool {
+    let failed_jump = matches!(
+        ui.notice,
+        ReaderUiNotice::ChapterLocationUnresolved | ReaderUiNotice::ChapterJumpFailed
+    );
+    ui.panel != ReaderPanel::Chapters || !failed_jump || menu.is_some_and(|menu| menu.info().valid)
+}
+/// Without a ready book or a retained contents list, only Menu and Settings
+/// still paint their card.
+fn painted_with(panel: ReaderPanel, ready: bool, retained: bool) -> bool {
+    panel != ReaderPanel::Page
+        && ((ready && retained) || matches!(panel, ReaderPanel::Menu | ReaderPanel::Settings))
 }
 /// Pure resolution failure must not call discard_chapter_publication: it did
 /// not switch selection or consume the previous capture. Repaint failures do.
