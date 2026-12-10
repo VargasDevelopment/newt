@@ -15,6 +15,14 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.14.1
+
+### Fix
+- **ui**: fit the empty Other firmware hint (#392)
+- **home**: remove redundant SD reads from exit metadata publication (#398)
+- **home**: preserve chapter exit metadata across Home input and sleep (#394)
+- **home**: retry progress when the cache cannot supply it (#391)
+
 ## v0.14.0
 
 ### Feat
