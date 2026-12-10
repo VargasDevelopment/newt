@@ -1,4 +1,4 @@
-"""Render both frozen raster encodings on the real and two fixture panel sizes."""
+"""Render the frozen rasters and Stage Home on real and fixture screens."""
 import importlib.util
 from pathlib import Path
 import shutil
@@ -22,7 +22,8 @@ def main():
     original = support.SourceSeal(ROOT / 'rust')
     footer_reference = None
     try:
-        for width, height in ((792, 528), (768, 552), (800, 552)):
+        for width, height, footer in ((792, 528, None), (768, 552, None), (800, 552, None),
+                                      (768, 552, 'ButtonHints'), (768, 552, 'None')):
             with tempfile.TemporaryDirectory(prefix='panel-', dir=evidence) as name:
                 case = Path(name)
                 source = case / 'source'
@@ -33,7 +34,11 @@ def main():
                 text = device.read_text()
                 anchor = 'native_width: 792, native_height: 528'
                 support.require(text.count(anchor) == 1, 'one panel fixture anchor')
-                device.write_text(text.replace(anchor, f'native_width: {width}, native_height: {height}'))
+                text = text.replace(anchor, f'native_width: {width}, native_height: {height}')
+                if footer:
+                    text = text.replace('safe: Insets::ZERO,', 'safe: Insets { top: 24, right: 24, bottom: 8, left: 24 },')
+                    text = text.replace('footer: FooterPolicy::ButtonHints,', f'footer: FooterPolicy::{footer},')
+                device.write_text(text)
                 harness = source / 'raster.rs'
                 shutil.copyfile(ROOT / 'tests/frozen_raster.rs', harness)
                 sealed = support.SourceSeal(source)
@@ -57,6 +62,11 @@ def main():
                             command += ['--extern', crate + '=' + str(path)]
                         run.run([*command, harness, '-o', binary], workspace)
                         rendered = run.execute([binary], workspace)
+                        if footer:
+                            expected = f'PASS inset Stage Home on {height}x{width} with {footer}'
+                            support.require(rendered.strip() == expected, 'inset Stage Home render and footer policy')
+                            print(rendered.strip(), flush=True)
+                            continue
                         footers = [line for line in rendered.splitlines() if line.startswith('FOOTER ')]
                         support.require(len(footers) == 3, 'three footer planes')
                         if footer_reference is None:

@@ -2,6 +2,53 @@
 //! Thin synchronous SDK grayscale operations. Rendering and policy stay Rust.
 use super::{Board, Error, FRAME_BYTES, Refresh, status};
 use core::ffi::c_void;
+
+#[doc(hidden)]
+pub use newt_core::frame::NativeRegion;
+
+const _: () = {
+    assert!(core::mem::size_of::<NativeRegion>() == 8);
+    assert!(core::mem::align_of::<NativeRegion>() == 2);
+    assert!(core::mem::offset_of!(NativeRegion, x) == 0);
+    assert!(core::mem::offset_of!(NativeRegion, y) == 2);
+    assert!(core::mem::offset_of!(NativeRegion, width) == 4);
+    assert!(core::mem::offset_of!(NativeRegion, height) == 6);
+};
+
+/// Check the imported array before C++ binds it as one native vertical strip.
+#[doc(hidden)]
+pub const fn checked_stage_focus_regions(regions: [NativeRegion; 3]) -> [NativeRegion; 3] {
+    let first = regions[0];
+    assert!(first.width != 0 && first.x % 8 == 0 && first.width % 8 == 0);
+    assert!(first.x as usize + first.width as usize <= super::WIDTH);
+    let mut top = super::HEIGHT;
+    let mut i = 0;
+    while i < regions.len() {
+        let region = regions[i];
+        assert!(region.x == first.x && region.width == first.width);
+        assert!(region.height != 0 && region.y as usize + region.height as usize <= top);
+        top = region.y as usize;
+        i += 1;
+    }
+    // Disjoint regions and the intervening gaps must fit the SDK's strip buffer.
+    let rows = first.y as usize + first.height as usize - top;
+    assert!(rows * (first.width as usize / 8) <= 480);
+    regions
+}
+
+/// Bind the firmware's immutable Stage regions to the SDK plan at link time.
+/// The image supplies the geometry without a dependency from Salamander to Home.
+#[macro_export]
+macro_rules! export_stage_focus_regions {
+    ($regions:path) => {
+        // SAFETY: the firmware binds one immutable array using the layout
+        // declared by grayscale.cpp.
+        #[unsafe(no_mangle)]
+        static newt_stage_focus_regions: [$crate::grayscale::NativeRegion; 3] =
+            $crate::grayscale::checked_stage_focus_regions($regions);
+    };
+}
+
 #[repr(u32)]
 #[derive(Clone, Copy)]
 pub enum GrayMode { Overlay = 0, Absolute = 1, Direct = 2 }

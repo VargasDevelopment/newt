@@ -23,6 +23,7 @@ pub const fn is_frame_size(width: usize, height: usize) -> bool {
 }
 
 /// Native coordinates; each region must cover complete packed bytes.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeRegion {
     pub x: u16,

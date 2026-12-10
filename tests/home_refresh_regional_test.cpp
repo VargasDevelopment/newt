@@ -27,6 +27,7 @@ using freeink::BinaryGrayRegion;
 using freeink::BinaryGrayRegionPlan;
 constexpr BinaryGrayRegion kStageRegions[] = {
     {568,374,8,108}, {568,210,8,108}, {568,46,8,108}};
+extern "C" const BinaryGrayRegion newt_stage_focus_regions[3];
 [[maybe_unused]] constexpr BinaryGrayRegion kSameStageRegions[] = {
     {568,374,8,108}, {568,210,8,108}, {568,46,8,108}};
 void require(bool okay, const char* message) {
@@ -130,6 +131,13 @@ void salamanderDirectConditioning(bool uc8279);
 void salamanderDcLedger();
 void salamanderUc8253PowerPolicy();
 int main() {
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto& actual = newt_stage_focus_regions[i];
+    const auto& expected = kStageRegions[i];
+    require(actual.x == expected.x && actual.y == expected.y &&
+            actual.width == expected.width && actual.height == expected.height,
+            "Rust exports the exact X3 native focus regions");
+  }
 #if defined(TEST_UC8279) && TEST_UC8279
   BoardConfig::ACTIVE.displayController = BoardConfig::DisplayController::UC8279;
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX3Uc8279;

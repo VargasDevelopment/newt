@@ -8,7 +8,7 @@ use newt_sdk_heap::Bytes;
 use newt_c3_board::{Board, ReaderPanel, Error, Refresh, grayscale::{GrayEncoding, GrayMode, GrayPlane}};
 use newt_core::{
     app::home_section,
-    frame::{self, Frame, NativeRegion},
+    frame::{self, Frame},
     preferences::Orientation,
     refresh::UiRefresh,
     sd_resume::SdResumeRecord,
@@ -133,13 +133,7 @@ pub fn blocking_binary_panel(panel: &mut ReaderPanel<'_, '_>, panels: Option<&mu
     binary_panel(panel, panels, refresh, reason)
 }
 
-// Exact immutable native regions from home_display.h and the existing SDK
-// template. Only these byte-aligned interiors participate in focus changes.
-const FOCUS: [NativeRegion; 3] = [
-    NativeRegion { x: 568, y: 374, width: 8, height: 108 },
-    NativeRegion { x: 568, y: 210, width: 8, height: 108 },
-    NativeRegion { x: 568, y: 46, width: 8, height: 108 },
-];
+newt_c3_board::export_stage_focus_regions!(newt_stage_home::STAGE_FOCUS_REGIONS);
 
 /// Frozen book_open_display.h: a working frame owes its refresh credit to the
 /// eventual destination. It does not advance either existing paint budget.
@@ -219,11 +213,11 @@ pub fn home(
     let cleanup = force || budget.needs_full();
     let focus = !cleanup && policy.focus_only(runtime.rest.app, info, &data, home.clock.shown(marker));
     let quiet = style.focus == HomeFocusStyle::BinaryCursor;
-    if focus && quiet && policy.selected() < 3
+    if focus && quiet && usize::from(policy.selected()) < newt_stage_home::STAGE_FOCUS_REGIONS.len()
         && home.bus.board.gray_encoding(GrayMode::Direct)? == GrayEncoding::AbsolutePlanes {
         let next = home_section(runtime.rest.app.selected) as u32;
         if newt_stage_home::render_stage_home_focus(next, HomePlane::Msb, Some(logical)) {
-            let ready = frame::to_native_selector_regions(logical, frame(&mut home.bus.board)?, &FOCUS);
+            let ready = frame::to_native_selector_regions(logical, frame(&mut home.bus.board)?, &newt_stage_home::STAGE_FOCUS_REGIONS);
             if ready && panel(&mut home.bus.board, panels.as_deref_mut(), PanelCall::Focus((1 << policy.selected()) | (1 << next)), "home-stage-focus")? {
                 let data = HomeData { clock: home.clock.shown(marker), ..data };
                 policy.remember(runtime.rest.app, info, &data);

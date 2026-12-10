@@ -2,6 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 mod canvas;
+mod layout;
 mod span;
 mod stage;
 mod words;
@@ -9,6 +10,7 @@ mod words;
 pub mod host_probe;
 pub use newt_core::app::AppState;
 pub use newt_core::frame::{FRAME_BYTES, Frame};
+pub use layout::STAGE_FOCUS_REGIONS;
 pub use stage::*;
 pub use words::*;
 // The approved raster has its own dimensions, independent of the panel.

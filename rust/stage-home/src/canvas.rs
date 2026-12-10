@@ -1,13 +1,14 @@
 use crate::{
     Frame, HomePlane, StageBackdrop, cstr,
     BACKDROP_WIDTH, BACKDROP_HEIGHT, BACKDROP_PLANE_BYTES,
+    layout::{HALO_MARGIN, LAYOUT},
     span::{Span, fit},
 };
 use newt_ui_canvas::atlas::{self, Face};
 
 // The portrait frame, in the i32 pixel coordinates this canvas draws with.
-const WIDTH: i32 = newt_core::frame::WIDTH as i32;
-const HEIGHT: i32 = newt_core::frame::HEIGHT as i32;
+const WIDTH: i32 = LAYOUT.screen.width as i32;
+const HEIGHT: i32 = LAYOUT.screen.height as i32;
 #[derive(Clone, Copy)]
 pub(crate) enum Anchor {
     Start,
@@ -51,22 +52,22 @@ impl<'a> StageCanvas<'a> {
         } else {
             BACKDROP_PLANE_BYTES
         };
-        if WIDTH as usize == BACKDROP_WIDTH && HEIGHT as usize == BACKDROP_HEIGHT {
+        if WIDTH as usize == BACKDROP_WIDTH && HEIGHT as usize == BACKDROP_HEIGHT
+            && LAYOUT.backdrop_left() == 0 && LAYOUT.top == 0
+        {
             frame.copy_from_slice(&backdrop[offset..offset + BACKDROP_PLANE_BYTES]);
             if plane == HomePlane::Monochrome {
                 for b in frame.iter_mut() { *b = !*b; }
             }
         } else {
-            // Preserve source pixels and header placement; pad the paper with white.
             frame.fill(0);
-            for y in 0..HEIGHT as usize {
-                for x in 0..WIDTH as usize {
-                    let bit = if x < BACKDROP_WIDTH && y < BACKDROP_HEIGHT {
-                        let source = y * BACKDROP_WIDTH + x;
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let bit = LAYOUT.backdrop_pixel(x, y).is_none_or(|source| {
                         backdrop[offset + source / 8] & (0x80 >> (source % 8)) != 0
-                    } else { true }; // neutral white in both selector planes
+                    });
                     if bit != (plane == HomePlane::Monochrome) {
-                        let target = y * WIDTH as usize + x;
+                        let target = (y * WIDTH + x) as usize;
                         frame[target / 8] |= 0x80 >> (target % 8);
                     }
                 }
@@ -79,16 +80,18 @@ impl<'a> StageCanvas<'a> {
         }
     }
     fn backdrop_tone(&self, x: i32, y: i32) -> u32 {
-        if x < 0 || y < 0 || x as usize >= BACKDROP_WIDTH || y as usize >= BACKDROP_HEIGHT {
+        let Some(at) = LAYOUT.backdrop_pixel(x, y) else {
             return 3;
-        }
-        let at = y as usize * BACKDROP_WIDTH + x as usize;
+        };
         let mask = 0x80 >> (at % 8);
         u32::from(self.backdrop[at / 8] & mask != 0)
             | (u32::from(self.backdrop[BACKDROP_PLANE_BYTES + at / 8] & mask != 0) << 1)
     }
     pub fn pixel(&mut self, x: i32, y: i32, tone: u32) {
-        if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {
+        let safe = LAYOUT.screen.safe;
+        if !(i32::from(safe.left)..WIDTH - i32::from(safe.right)).contains(&x)
+            || !(i32::from(safe.top)..HEIGHT - i32::from(safe.bottom)).contains(&y)
+        {
             return;
         }
         let at = (y * WIDTH + x) as usize;
@@ -200,8 +203,8 @@ impl<'a> StageCanvas<'a> {
         }
     }
     pub fn halo(&mut self, x0: i32, y0: i32, w: i32, h: i32) {
-        for y in 0.max(y0 - 19)..HEIGHT.min(y0 + h + 19) {
-            for x in 0.max(x0 - 19)..WIDTH.min(x0 + w + 19) {
+        for y in 0.max(y0 - HALO_MARGIN)..HEIGHT.min(y0 + h + HALO_MARGIN) {
+            for x in 0.max(x0 - HALO_MARGIN)..WIDTH.min(x0 + w + HALO_MARGIN) {
                 let dx = 0.max((2 * x + 1 - (2 * x0 + w)).abs() - (w - 20));
                 let dy = 0.max((2 * y + 1 - (2 * y0 + h)).abs() - (h - 20));
                 let s = dx * dx + dy * dy;
