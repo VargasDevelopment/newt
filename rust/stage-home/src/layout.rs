@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 use crate::{BACKDROP_HEIGHT, BACKDROP_WIDTH};
+use newt_core::app::Action;
 use newt_core::frame::{INPUT_CAPS, InputCaps, LayoutRect, NativeRegion, SCREEN, Screen};
+use newt_core::hit_target::{HitTarget, HitTargets};
 
 pub(crate) const TILE_WIDTH: i32 = 128;
 pub(crate) const TILE_HEIGHT: i32 = 132;
 pub(crate) const HALO_MARGIN: i32 = 19;
+/// Top of the book's mat or empty slot, the highest thing the book draws.
+pub(crate) const BOOK_TOP: i32 = 56;
 pub(crate) const TITLE_Y: i32 = 364;
 pub(crate) const TITLE_LINES: usize = 2;
 pub(crate) const TITLE_LINE_HEIGHT: i32 = 38;
@@ -74,6 +78,41 @@ impl StageLayout {
         self.centre - TILE_WIDTH / 2 + (index as i32 - 1) * TILE_STEP
     }
 
+    /// A dock tile, as drawn and as tapped.
+    pub const fn tile(&self, index: usize) -> LayoutRect {
+        let left = self.tile_left(index);
+        self.clamped(left, self.dock_top, left + TILE_WIDTH, self.dock_top + TILE_HEIGHT)
+    }
+
+    /// The book's cover, title and prompt, which read the book when tapped.
+    pub const fn book(&self) -> LayoutRect {
+        let left = self.centre - self.title_width / 2;
+        self.clamped(left, self.top + BOOK_TOP, left + self.title_width, self.top + BOOK_BOTTOM)
+    }
+
+    /// Home's touch targets: the dock tiles, and the book when it can be read.
+    pub fn hit_targets<const N: usize>(&self, read: bool, targets: &mut HitTargets<N>) {
+        let book = read.then(|| HitTarget { rect: self.book(), action: Action::Read, index: None });
+        let tiles = (0..SECTION_COUNT).map(|i| HitTarget {
+            rect: self.tile(i),
+            action: Action::Activate,
+            index: Some(i as u8),
+        });
+        for target in book.into_iter().chain(tiles) {
+            // A rejected target is unreachable, never misplaced; overflow latches.
+            let _ = targets.push(target);
+        }
+    }
+
+    const fn clamped(&self, left: i32, top: i32, right: i32, bottom: i32) -> LayoutRect {
+        LayoutRect {
+            left: clamp(left, self.body.left, self.body.right),
+            top: clamp(top, self.body.top, self.body.bottom),
+            right: clamp(right, self.body.left, self.body.right),
+            bottom: clamp(bottom, self.body.top, self.body.bottom),
+        }
+    }
+
     pub const fn cover_origin(&self) -> (i32, i32) {
         (self.centre - 72, self.top + 94)
     }
@@ -84,12 +123,7 @@ impl StageLayout {
         // native byte even when the footer or safe area moves the dock.
         let top = (self.dock_top + 2 + 7) & !7;
         let bottom = if top + 8 <= self.body.bottom as i32 { top + 8 } else { top };
-        LayoutRect {
-            left: clamp(left, self.body.left, self.body.right),
-            right: clamp(left + TILE_WIDTH - 20, self.body.left, self.body.right),
-            top: clamp(top, self.body.top, self.body.bottom),
-            bottom: clamp(bottom, self.body.top, self.body.bottom),
-        }
+        self.clamped(left, top, left + TILE_WIDTH - 20, bottom)
     }
 
     pub const fn native_focus(&self, index: usize) -> NativeRegion {

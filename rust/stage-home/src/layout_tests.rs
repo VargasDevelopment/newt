@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+extern crate std;
 use super::*;
 use crate::{HomePlane, render_stage_home_focus};
 use newt_core::frame::{FRAME_BYTES, FooterPolicy, HintPlacement, Insets, WIDTH, to_native_selector_regions};
@@ -108,4 +109,128 @@ fn focus_pixels_match_the_native_table_exported_by_firmware() {
         assert_eq!(logical.iter().map(|byte| byte.count_ones()).sum::<u32>(), 8 * 108);
         assert_eq!(usize::from(target.y) + usize::from(LAYOUT.focus(selected).right), WIDTH);
     }
+}
+
+/// Pixels Home paints over the backdrop: they read the same over a black and
+/// a white backdrop, where the backdrop shows through they differ.
+fn painted(data: &crate::HomeData<'_>) -> std::boxed::Box<[bool]> {
+    use crate::{AppState, HeaderInfo, HomeFocusStyle, render_stage_home_focused};
+    let render = |fill| {
+        let backdrop = std::boxed::Box::new([fill; 2 * crate::BACKDROP_PLANE_BYTES]);
+        let mut frame = std::boxed::Box::new([0; FRAME_BYTES]);
+        render_stage_home_focused(&AppState::default(), &HeaderInfo::default(), data, HomePlane::Monochrome,
+            Some(&mut frame), &backdrop, None, HomeFocusStyle::BinaryCursor);
+        frame
+    };
+    let (black, white) = (render(0), render(0xff));
+    (0..FRAME_BYTES * 8).map(|at| (black[at / 8] ^ white[at / 8]) & (0x80 >> (at % 8)) == 0).collect()
+}
+
+/// The bounding box of painted pixels inside `area`.
+fn painted_bounds(painted: &[bool], area: LayoutRect) -> Option<LayoutRect> {
+    let mut bounds: Option<LayoutRect> = None;
+    for y in area.top..area.bottom {
+        for x in area.left..area.right {
+            if painted[usize::from(y) * WIDTH + usize::from(x)] {
+                let b = bounds.get_or_insert(LayoutRect { left: x, top: y, right: x + 1, bottom: y + 1 });
+                *b = LayoutRect { left: b.left.min(x), top: b.top.min(y), right: b.right.max(x + 1), bottom: b.bottom.max(y + 1) };
+            }
+        }
+    }
+    bounds
+}
+
+fn targets(data: &crate::HomeData<'_>) -> HitTargets {
+    let mut targets = HitTargets::new(LAYOUT.screen);
+    targets.clear(LAYOUT.screen, 7);
+    crate::stage_home_hit_targets(data, &mut targets);
+    targets
+}
+
+#[test]
+fn x3_targets_are_the_drawn_tiles_and_book() {
+    use crate::{HomeData, NO_CARD, SAMPLE_CHOSEN, SAVE_WARNING, card_flags};
+    let mut begin = HomeData::default();
+    begin.book_title = Some(b"A title long enough to wrap onto a second line of Home");
+    let sample = HomeData { flags: card_flags(true, true, false), ..HomeData::default() };
+    assert_eq!(sample.flags, SAMPLE_CHOSEN);
+    let warned = HomeData { flags: SAVE_WARNING, reading_available: false, ..HomeData::default() };
+    for (data, two_lines_and_key) in [(&begin, true), (&sample, false), (&warned, false)] {
+        let painted = painted(data);
+        let targets = targets(data);
+        let [book, tiles @ ..] = targets.as_slice() else { panic!("no targets") };
+        assert_eq!((book.action, book.index), (Action::Read, None));
+        assert_eq!(book.rect, LAYOUT.book());
+        // Everything between the header and the dock is the book, and its mat is the top.
+        let band = LayoutRect { top: book.rect.top - 8, bottom: LAYOUT.dock_top as u16, ..LAYOUT.body };
+        let drawn = painted_bounds(&painted, band).unwrap();
+        assert!(drawn.left >= book.rect.left && drawn.right <= book.rect.right, "{drawn:?}");
+        assert_eq!(drawn.top, book.rect.top);
+        if two_lines_and_key {
+            assert_eq!(drawn.bottom, book.rect.bottom, "the Read key ends the book");
+        } else {
+            assert!(drawn.bottom <= book.rect.bottom);
+        }
+        assert_eq!(tiles.len(), SECTION_COUNT);
+        for (i, tile) in tiles.iter().enumerate() {
+            assert_eq!((tile.action, tile.index), (Action::Activate, Some(i as u8)));
+            // Halfway into the gaps either side, and a halo's margin above and below.
+            let gap = (TILE_STEP - TILE_WIDTH) as u16 / 2;
+            let around = LayoutRect {
+                left: tile.rect.left - gap, right: tile.rect.right + gap,
+                top: tile.rect.top - HALO_MARGIN as u16, bottom: tile.rect.bottom + HALO_MARGIN as u16,
+            };
+            assert_eq!(painted_bounds(&painted, around), Some(tile.rect), "tile {i}");
+        }
+        assert!(!targets.overflowed());
+        assert_eq!(targets.generation(), 7);
+    }
+    // Home without the card, or with no book, offers nothing to read.
+    let no_card = HomeData { flags: NO_CARD, ..HomeData::default() };
+    let no_book = HomeData { book_title: None, ..HomeData::default() };
+    for data in [no_card, no_book] {
+        let targets = targets(&data);
+        assert_eq!(targets.as_slice().len(), SECTION_COUNT);
+        assert!(targets.as_slice().iter().all(|t| t.action == Action::Activate));
+    }
+}
+
+#[test]
+fn a4_targets_stay_inside_the_body_and_apart() {
+    let bezel = Insets { top: 24, right: 24, bottom: 8, left: 24 };
+    for safe in [Insets::ZERO, bezel] {
+        let screen = Screen { safe, ..a4_fixture::SCREEN };
+        let layout = StageLayout::new(screen, a4_fixture::INPUT_CAPS);
+        // The public entry point lays Home out for the targets' own screen.
+        let mut targets = HitTargets::<16>::new(screen);
+        crate::stage_home_hit_targets(&crate::HomeData::default(), &mut targets);
+        assert_eq!(targets.as_slice()[0].rect, layout.book());
+        let all = targets.as_slice();
+        assert_eq!(all.len(), 1 + SECTION_COUNT);
+        let body = screen.content_rect();
+        for (i, a) in all.iter().enumerate() {
+            let r = a.rect;
+            assert!(r.left >= body.left && r.right <= body.right && r.top >= body.top && r.bottom <= body.bottom);
+            for b in &all[i + 1..] {
+                let apart = r.right <= b.rect.left || b.rect.right <= r.left
+                    || r.bottom <= b.rect.top || b.rect.bottom <= r.top;
+                assert!(apart, "{r:?} overlaps {:?}", b.rect);
+            }
+        }
+        for (i, tile) in all[1..].iter().enumerate() {
+            let left = layout.tile_left(i) as u16;
+            let top = layout.dock_top as u16;
+            assert_eq!(tile.rect, LayoutRect {
+                left, top, right: left + TILE_WIDTH as u16, bottom: top + TILE_HEIGHT as u16,
+            });
+        }
+    }
+}
+
+#[test]
+fn a_full_target_list_latches_overflow() {
+    let mut targets = HitTargets::<2>::new(LAYOUT.screen);
+    LAYOUT.hit_targets(true, &mut targets);
+    assert!(targets.overflowed());
+    assert_eq!(targets.as_slice().len(), 2);
 }

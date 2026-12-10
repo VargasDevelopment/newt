@@ -1,9 +1,11 @@
 use crate::*;
 use core::fmt::Write;
-use newt_core::frame::{INPUT_CAPS, InputCaps};
+use newt_core::frame::{INPUT_CAPS, InputCaps, LayoutRect};
+use newt_core::hit_target::{HitTarget, HitTargets};
 use newt_core::progress::Progress;
 use newt_core::settings_contract::{FONT, FULL_REFRESH, Lookup, ORIENTATION, SLIM_PROGRESS_BAR, TEXT_SIZE, on_off};
 use newt_phased_reader::ChapterMenuView;
+use newt_reader_navigation::MenuInfo;
 /// The menu view borrows canonical navigation for this paint only.
 #[allow(clippy::too_many_arguments)]
 pub fn render_reader_overlay(
@@ -27,8 +29,8 @@ pub fn render_reader_overlay(
     let g = newt_core::preferences::geometry(settings);
     let mut c = UiCanvas::new(Some(&mut *frame), g.width.into(), g.height.into());
     let mut sample = None;
-    let OverlayGeometry { x, y, width: w, height } = overlay_geometry(settings);
-    let h = height + if ui.panel == ReaderPanel::Settings { SETTINGS_EXTRA_HEIGHT } else { 0 };
+    let card = overlay_geometry(settings).for_panel(ui.panel);
+    let OverlayGeometry { x, y, width: w, height: h } = card;
     c.clip(x, y, w, h);
     c.panel(x, y, w, h);
     let heading: &[u8] = match ui.panel {
@@ -44,7 +46,6 @@ pub fn render_reader_overlay(
         let _ = write!(Buffer::new(&mut shown), "Book unavailable");
     }
     para(&mut c, x + 22, y + 59, &shown, 21, w - 44, y + 89);
-    let row_y = y + 100;
     // One row's text, then the hint line, reuse this.
     let mut scratch = [0; 64];
     match ui.panel {
@@ -73,24 +74,14 @@ pub fn render_reader_overlay(
                     if id == 4 && hidden {
                         continue;
                     }
-                    c.focus(
-                        x + 18,
-                        row_y + shown * 43,
-                        w - 40,
-                        Some(label),
-                        id as u32 == focus,
-                    );
+                    let row = card.row(shown);
+                    c.focus(row.x, row.y, row.width, Some(label), id as u32 == focus);
                     shown += 1;
                 }
             } else {
-                c.focus(
-                    x + 18,
-                    row_y,
-                    w - 40,
-                    Some(b"Reading settings"),
-                    ui.selected != 5,
-                );
-                c.focus(x + 18, row_y + 43, w - 40, Some(b"Home"), ui.selected == 5);
+                let (settings, home) = (card.row(0), card.row(1));
+                c.focus(settings.x, settings.y, settings.width, Some(b"Reading settings"), ui.selected != 5);
+                c.focus(home.x, home.y, home.width, Some(b"Home"), ui.selected == 5);
             }
         }
         ReaderPanel::Chapters => {
@@ -100,7 +91,7 @@ pub fn render_reader_overlay(
                 text(
                     &mut c,
                     x + 22,
-                    row_y + 12,
+                    card.row(0).y + 12,
                     b"No chapters available",
                     21,
                     false,
@@ -119,7 +110,7 @@ pub fn render_reader_overlay(
                             chapter.spine,
                             &mut label,
                         );
-                        let top = row_y + i as i32 * 43;
+                        let row = card.row(i as i32);
                         let marker = if chapter.current {
                             width(b"/ current", 17, true) + 18
                         } else {
@@ -128,19 +119,13 @@ pub fn render_reader_overlay(
                         if chapter.current {
                             c.clip(x, y, w - 30 - marker, h);
                         }
-                        c.focus(
-                            x + 18,
-                            top,
-                            w - 40,
-                            Some(&label),
-                            chapter.index == info.focus,
-                        );
+                        c.focus(row.x, row.y, row.width, Some(&label), chapter.index == info.focus);
                         if chapter.current {
                             c.clip(x, y, w, h);
                             text(
                                 &mut c,
                                 x + w - 30 - marker,
-                                top + 10,
+                                row.y + 10,
                                 b"/ current",
                                 17,
                                 true,
@@ -186,11 +171,11 @@ pub fn render_reader_overlay(
                     (None, SettingsRow::Save) => b"Save unavailable",
                     (None, _) => b"Cancel",
                 };
-                let top = row_y + i as i32 * 43;
-                c.focus(x + 18, top, w - 40, Some(label), row == focus);
+                let bounds = card.row(i as i32);
+                c.focus(bounds.x, bounds.y, bounds.width, Some(label), row == focus);
                 if row == SettingsRow::Font {
                     // Right-aligned in the row, on a baseline above the focus underline.
-                    sample = Some((x + w - 30, top + 30));
+                    sample = Some((x + w - 30, bounds.y + 30));
                 }
             }
         }
@@ -212,6 +197,95 @@ pub fn render_reader_overlay(
     if let Some((right, baseline)) = sample {
         draw_font_sample(frame, settings.orientation.is_landscape(), right, baseline, ui.draft);
     }
+}
+
+/// The reading screen's touch targets in `targets.screen()`, the oriented
+/// logical screen it paints ([`reader_screen`] on this device), for what
+/// `compose_reader_ui` shows. A page splits into [`page_tap_targets`]. Overlay
+/// rows activate with the index that focuses them: the Menu's `selected` id,
+/// the Reading settings row, or the chapter's visible slot (add
+/// `MenuInfo::first`). Off the card goes Back, and so does the whole failure
+/// page shown in place of an unavailable panel.
+///
+/// The Back strips sit flush with the card, so a resolver slop reaches into
+/// the card's margins: resolve overlay taps without slop until targets can
+/// shield the card.
+pub fn reader_hit_targets<const N: usize>(
+    ui: &ReaderUiState,
+    ready: bool,
+    chapters: Option<&ChapterMenuView<'_>>,
+    targets: &mut HitTargets<N>,
+) {
+    if ui.panel == ReaderPanel::Page {
+        return page_tap_targets(targets);
+    }
+    let screen = targets.screen();
+    let whole = LayoutRect { left: 0, top: 0, right: screen.width, bottom: screen.height };
+    if !overlay_painted(ui, ready, chapters) {
+        let _ = targets.push(HitTarget { rect: whole, action: Action::Back, index: None });
+        return;
+    }
+    let card = overlay_in(screen).for_panel(ui.panel);
+    // A rejected target is unreachable, never misplaced; overflow latches.
+    let mut push = |rect, action, index| {
+        let _ = targets.push(HitTarget { rect, action, index });
+    };
+    let mut row = |slot: i32, id: u8| push(card.row(slot).rect_in(screen), Action::Activate, Some(id));
+    match ui.panel {
+        ReaderPanel::Menu => menu_rows(ui, ready).for_each(|(slot, id)| row(slot, id)),
+        ReaderPanel::Chapters => {
+            if let Some(chapters) = chapters.filter(|view| chapters_listed(ready, view.info())) {
+                chapter_slots(chapters).for_each(|slot| row(slot, slot as u8));
+            }
+        }
+        ReaderPanel::Settings => (0..SettingsRow::ALL.len()).for_each(|i| row(i as i32, i as u8)),
+        ReaderPanel::Page | ReaderPanel::Statistics => {}
+    }
+    let card = card.rect_in(screen);
+    for rect in [
+        LayoutRect { bottom: card.top, ..whole },
+        LayoutRect { top: card.bottom, ..whole },
+        LayoutRect { left: 0, right: card.left, ..card },
+        LayoutRect { left: card.right, right: whole.right, ..card },
+    ] {
+        push(rect, Action::Back, None);
+    }
+}
+
+/// A page's tap zones, in thirds of the safe area of `targets.screen()`: the
+/// left turns back, the middle opens the menu and the right turns forward.
+pub fn page_tap_targets<const N: usize>(targets: &mut HitTargets<N>) {
+    let body = targets.screen().content_rect();
+    // Rounded so the zones differ by at most a pixel.
+    let third = (body.right - body.left + 1) / 3;
+    let (first, second) = (body.left + third, body.right - third);
+    for (left, right, action) in [
+        (body.left, first, Action::Previous),
+        (first, second, Action::Activate),
+        (second, body.right, Action::Next),
+    ] {
+        let _ = targets.push(HitTarget { rect: LayoutRect { left, right, ..body }, action, index: None });
+    }
+}
+
+/// Menu rows, top to bottom, as `(slot, id)`; `id` is the `selected` value
+/// that focuses the row. Until the book is ready only settings and Home show.
+fn menu_rows(ui: &ReaderUiState, ready: bool) -> impl Iterator<Item = (i32, u8)> {
+    let ids: &[u8] = if ready { &[0, 1, 2, 3, 4, 5] } else { &[2, 5] };
+    let hidden = ui.finish == ReaderFinishRow::Hidden;
+    (0..).zip(ids.iter().copied().filter(move |&id| !(hidden && id == 4)))
+}
+
+/// Whether Chapters lists rows rather than saying none are available. The
+/// overlay spells this condition out: through this call it costs X3 flash.
+fn chapters_listed(ready: bool, info: MenuInfo) -> bool {
+    ready && info.valid && info.count != 0
+}
+
+/// The visible slots holding a valid chapter; an invalid row leaves its slot empty.
+fn chapter_slots<'a>(chapters: &'a ChapterMenuView<'_>) -> impl Iterator<Item = i32> + 'a {
+    let info = chapters.info();
+    (0..u32::from(info.visible)).filter(move |&i| chapters.row(info.first + i).valid).map(|i| i as i32)
 }
 
 /// The menus' key legend. A touch-first device has no keys to name.
@@ -341,3 +415,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "overlay_targets_tests.rs"]
+mod targets_tests;

@@ -29,7 +29,7 @@ pub use compose::*;
 use core::fmt::{self, Write};
 pub use dispatch::*;
 pub use lifecycle::*;
-use newt_core::frame::{FooterPolicy, SCREEN, Screen};
+use newt_core::frame::{FooterPolicy, LayoutRect, SCREEN, Screen};
 pub use newt_core::{
     app::Action,
     frame::Frame,
@@ -91,10 +91,56 @@ const OVERLAY_MAX_WIDTH: i32 = 637;
 const OVERLAY_TOP: i32 = 180;
 /// Space kept under the tallest panel when the overlay rises on a short screen.
 const OVERLAY_BOTTOM_GAP: i32 = 19;
+/// Selectable rows start this far under the overlay's top, one per pitch.
+const ROW_TOP: i32 = 100;
+const ROW_PITCH: i32 = 43;
+/// `UiCanvas::focus` draws a row from its top down to its underline.
+const ROW_HEIGHT: i32 = 36;
+impl OverlayGeometry {
+    /// The card a panel draws: Reading settings adds a row under the overlay.
+    pub(crate) const fn for_panel(self, panel: ReaderPanel) -> Self {
+        let extra = if matches!(panel, ReaderPanel::Settings) { SETTINGS_EXTRA_HEIGHT } else { 0 };
+        Self { height: self.height + extra, ..self }
+    }
+    /// Row `slot` from the top, as drawn and as tapped.
+    pub(crate) const fn row(self, slot: i32) -> OverlayRow {
+        OverlayRow { x: self.x + 18, y: self.y + ROW_TOP + slot * ROW_PITCH, width: self.width - 40 }
+    }
+    pub(crate) fn rect_in(self, screen: Screen) -> LayoutRect {
+        rect_in(screen, self.x, self.y, self.x + self.width, self.y + self.height)
+    }
+}
+/// One selectable overlay row: where `UiCanvas::focus` draws it.
+#[derive(Clone, Copy)]
+pub(crate) struct OverlayRow {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+}
+impl OverlayRow {
+    pub(crate) fn rect_in(self, screen: Screen) -> LayoutRect {
+        rect_in(screen, self.x, self.y, self.x + self.width, self.y + ROW_HEIGHT)
+    }
+}
+/// Edges clamped to `screen`, so nothing beside an oversized card is lost.
+fn rect_in(screen: Screen, left: i32, top: i32, right: i32, bottom: i32) -> LayoutRect {
+    let clamp = |value: i32, limit: u16| value.clamp(0, i32::from(limit)) as u16;
+    LayoutRect {
+        left: clamp(left, screen.width),
+        top: clamp(top, screen.height),
+        right: clamp(right, screen.width),
+        bottom: clamp(bottom, screen.height),
+    }
+}
+/// The logical screen reading pages and their overlays paint, in `settings`'
+/// orientation. Pages have no button hints, so they may use the whole safe area.
+pub fn reader_screen(settings: ViewSettings) -> Screen {
+    settings.orientation.screen(Screen { footer: FooterPolicy::None, ..SCREEN })
+}
+// Kept out of line: inlined, it grows each caller more than the call costs.
+#[inline(never)]
 pub fn overlay_geometry(settings: ViewSettings) -> OverlayGeometry {
-    // Pages have no button hints, so the overlay may use the whole safe area.
-    let portrait = Screen { footer: FooterPolicy::None, ..SCREEN };
-    overlay_in(settings.orientation.screen(portrait))
+    overlay_in(reader_screen(settings))
 }
 /// The overlay sits inset from the safe area's left edge and 180 px down. It
 /// rises so the Reading settings panel stays clear of the safe bottom.
