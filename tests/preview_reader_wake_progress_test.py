@@ -638,6 +638,80 @@ def _chapter_boundary_seed(binary, directory):
     return turns_to_s1, expected_home, generic_chapter_home, unavailable_home
 
 
+def exact_reopen_repairs_home_estimate(binary):
+    """A previous-release-style card can have a saved place but no usable estimate."""
+    import shutil
+    from preview_reader_finish_test import seed_warm_home_multiblock
+    with tempfile.TemporaryDirectory(prefix='newt-exact-estimate-') as scratch:
+        root = Path(scratch)
+        turns, numeric, _, unavailable = _chapter_boundary_seed(binary, root / 'seed')
+        seed = root / 'seed'
+        original, = (seed / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        wrong_spine = original.read_bytes()
+        assert u32(wrong_spine, 12) == 0
+        rust_preview.run(binary, seed, (BACK, *(RIGHT,) * turns, BACK), boot_kind='power-on')
+        payload = bytearray(original.read_bytes()[:-12])
+        assert u32(payload, 12) == 1
+        # A valid, different total detects a rewrite even though save skips equal records.
+        struct.pack_into('<Q', payload, 72, struct.unpack_from('<Q', payload, 72)[0] * 2)
+        def seal(payload):
+            return payload + struct.pack('<II4s', binascii.crc32(payload), len(payload), b'NTCC')
+
+        valid = seal(payload)
+        struct.pack_into('<I', payload, 8, 1)
+        legacy = seal(payload)
+        for label, record in (('missing', None), ('wrong-spine', wrong_spine),
+                              ('corrupt', b'invalid'), ('valid', valid), ('legacy', legacy)):
+            world = root / label
+            shutil.copytree(seed, world)
+            card = world / 'card/Newt'
+            place, = (card / 'State').glob('nb*.nrs')
+            saved = place.read_bytes()
+            estimate = card / 'Cache/Meta' / original.name
+            if record is None:
+                estimate.unlink()
+            else:
+                estimate.write_bytes(record)
+            (card / 'Cache/home.nhp').unlink(missing_ok=True)
+            before = _cold_home_frame(binary, world)
+            usable = label in ('valid', 'legacy')
+            if (before == unavailable) == usable:
+                return f'{label}: unexpected Home frame before exact reopen'
+            preview_driver.write_conf(world, {'card.trace': '/newt-sd/Newt'})
+            _, log = rust_preview.run(binary, world, (BACK, BACK), boot_kind='power-on')
+            trace = (world / 'card-trace.txt').read_text().splitlines()
+            if place.read_bytes() != saved:
+                return f'{label}: exact reopen changed the saved place'
+            writes = [line for line in trace if line.startswith('open ')
+                      and line.endswith('.tmp') and ('.ntpe.' in line or '.ntci.' in line)]
+            if 'Reader page: spine=1 ' not in log:
+                return f'{label}: Read did not reopen the saved chapter'
+            if usable and (writes or estimate.read_bytes() != record):
+                return f'{label}: valid estimate triggered metadata writes: {writes}'
+            if not usable and (len(writes) != 1 or '.ntpe.' not in writes[0]):
+                return f'{label}: exact reopen should write only one estimate: {writes}'
+            if _cold_home_frame(binary, world) != (before if usable else numeric):
+                return f'{label}: cold Home still lacks numeric progress after exact reopen'
+
+        world = root / 'unverified'
+        seed_warm_home_multiblock(binary, world)
+        meta = world / 'card/Newt/Cache/Meta'
+        estimate, = meta.glob('*.ntpe')
+        estimate.unlink()
+        place, = (world / 'card/Newt/State').glob('nb*.nrs')
+        saved = place.read_bytes()
+        _cold_home_frame(binary, world)
+        preview_driver.write_conf(world, {'card.trace': '/newt-sd/Newt', 'card.trace.paint': '1',
+                                          'card.slow': '.epub', 'card.after_refresh': '2',
+                                          'card.slow.ms': '1', 'card.slow.eio': '1'})
+        _, log = rust_preview.run(binary, world, (BACK, BACK), boot_kind='power-on')
+        trace = (world / 'card-trace.txt').read_text().splitlines()
+        if 'Reader page: spine=0 ' not in log or not any(line.startswith('read-eio ') for line in trace):
+            return 'fault fixture did not open the saved chapter and fail its source read'
+        if estimate.exists() or place.read_bytes() != saved:
+            return 'failed source verification published an estimate or changed the saved place'
+
+
 def _cold_home_frame(binary, directory, keep_resume=False):
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
@@ -1137,6 +1211,10 @@ def exit_metadata_idle_interruption_and_refusal(binary):
 
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
+    (exact_reopen_repairs_home_estimate, [
+        ('reader_book_exit.rs',
+         '                    if !self.facts.barrier_owed() =>',
+         '                    if false && !self.facts.barrier_owed() =>')]),
     (chapter_boundary_home_sleep_preserves_progress, [
         ('reader_image_checkpoint.rs',
          '        if !book_open && self.exit_metadata.is_some() {\n'
@@ -1178,8 +1256,8 @@ CASES = [
          '            && self.sequence == sequence',
          '            && { let _ = sequence; true }'),
         ('reader_book_exit.rs',
-         '        if !kept && self.checkpoint.result().progress == checkpoint::Outcome::Verified',
-         '        if !kept && checkpoint_verified(self.checkpoint)'),
+         '        if self.checkpoint.result().progress == checkpoint::Outcome::Verified',
+         '        if checkpoint_verified(self.checkpoint)'),
         ('reader_image_work.rs',
          '        if self.exit_metadata.is_some()\n'
          '            && self.exit_metadata_idle_timeouts < 2\n'
