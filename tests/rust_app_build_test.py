@@ -260,6 +260,24 @@ class CheckoutSources(unittest.TestCase):
                                  for call in calls.call_args_list), 1)
 
 
+class ArchiveClean(unittest.TestCase):
+    def test_clean_removes_the_cross_build_output(self):
+        """--clean must leave no <triple>/release output for a build to reuse (#281)."""
+        toolchain = ROOT / '.toolchain/rust/toolchain/bin'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'rust').symlink_to(ROOT / 'rust')
+            target = root / '.build/rust-app/target'
+            for output in ('release/libnewt.a', f'{rust_app_archive.TARGET}/release/libnewt_app_image.a',
+                           f'{rust_app_archive.TARGET}/release/deps/newt.o'):
+                (target / output).parent.mkdir(parents=True, exist_ok=True)
+                (target / output).write_bytes(b'stale')
+            rust_app_archive.clean_archive(
+                root, toolchain, rust_app_archive.build_environment(root, toolchain, {}))
+            self.assertFalse((target / rust_app_archive.TARGET / 'release').exists())
+            self.assertFalse((target / 'release').exists())
+
+
 class DailyConfiguration(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

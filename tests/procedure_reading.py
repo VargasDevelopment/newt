@@ -31,9 +31,9 @@ ALLOWED = {
         ['tools/rust-toolchain.py'], 'shared bench/daily helper runs only the checkout\'s pinned verifier'),
     ('tools/rust_app_archive.py', 11, "subprocess.run([sys.executable, '-B', str(root / 'tools/rust-toolchain.py'), '--verify'], cwd=root, check=True)"): (
         ['tools/rust-toolchain.py'], 'same exact cross-module verifier call; its root is the caller\'s checkout'),
-    ('tools/rust_app_archive.py', 38, "subprocess.run([str(toolchain / 'cargo'), 'clean', '--offline', '--release', '--manifest-path', str(manifest), '--target', TARGET, '--target-dir', str(target)], cwd=root, env=environment, check=True)"): (
+    ('tools/rust_app_archive.py', 38, "subprocess.run([str(toolchain / 'cargo'), 'clean', '--offline', '--manifest-path', str(root / 'rust/Cargo.toml'), '--target', TARGET, '--target-dir', str(root / '.build/rust-app/target')], cwd=root, env=environment, check=True)"): (
         [], 'Cargo from the identity-verified local Rust toolchain cleans its fixed project-local target'),
-    ('tools/rust_app_archive.py', 41, "subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--locked', '--release', '--manifest-path', str(manifest), '--target', TARGET, '--target-dir', str(target), '-p', package, '--lib', '--jobs', '2', *(['--features', features] if features else [])], cwd=root, env=environment, check=True)"): (
+    ('tools/rust_app_archive.py', 50, "subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--locked', '--release', '--manifest-path', str(manifest), '--target', TARGET, '--target-dir', str(target), '-p', package, '--lib', '--jobs', '2', *(['--features', features] if features else [])], cwd=root, env=environment, check=True)"): (
         [], 'identity-verified local Cargo builds the fixed workspace offline/locked; daily features are fixed'),
     ('tools/rust-toolchain.py', 65, "subprocess.run([str(base / 'toolchain/bin/rustc'), '--version', '--verbose'], capture_output=True, text=True, check=True)"): (
         [], 'the verifier probes rustc only after checking every installed byte against the approved lock'),
