@@ -70,6 +70,7 @@ name = "newt-input-policy"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "salamander-device",
 ]
 
 [[package]]

@@ -155,6 +155,10 @@ impl TouchDispatch {
 
     pub fn resolve(&mut self, event: PanelEvent) -> Option<PanelAction> {
         match event {
+            PanelEvent::Cancel => {
+                self.tracker = TouchTracker::new(TouchThresholds::default());
+                None
+            }
             PanelEvent::Touch(sample) => {
                 // Consume lifts even in invalid frames, but never start a contact there.
                 let active = if self.phase == Phase::Published { self.generation } else { sample.generation.wrapping_add(1) };

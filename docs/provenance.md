@@ -120,6 +120,7 @@ archive. "§" is the `NOTICES.txt` section that covers it.
 | --- | --- | --- | --- |
 | `rust/firmware/native/`, `rust/firmware/nvs/`, `rust/firmware/serial_console/`, `rust/salamander/`, `rust/target-expat/` | Newt native C/C++ wiring, with the embedded Mozilla CA list (`update_https.cpp.o`) | MIT; MPL-2.0 | LICENSE; §12, §15 |
 | FreeInkDisplay, BatteryMonitor, InputManager, PowerManager, XteinkDetect (and header-only BoardConfig) | FreeInk SDK | MIT | §1 |
+| Salamander A4 GSLX680 upload and calibration, PCF8563 and LM3630A register settings | Pinned FreeInk SDK InputManager, Rtc and FrontlightManager | MIT | §1 |
 | FreeInkBook `vendor/` | Expat (`expat_xmlparse.c.o`, `expat_xmlrole.c.o`, `expat_xmltok.c.o`), libunibreak (`unibreak_impl.c.o`, with Unicode data); FreeInkBook's C++ objects, miniz, TJpgDec and pngle add 0 bytes | MIT, zlib-style and Unicode-3.0 | §2, §4, §6 |
 | FS, SD, SPI, Wire libraries | Arduino-ESP32 3.3.7 | LGPL-2.1-or-later (`FS.cpp`, `SPI.cpp`, `Wire.cpp`), Apache-2.0 (`vfs_api.cpp`, `SD.cpp`, `sd_diskio.cpp`, `sd_diskio_crc.c`) | §8, §13, §14 |
 

@@ -2,12 +2,15 @@
 use super::wire::SETTINGS;
 use newt_core::app::Action;
 use newt_system_ui::{ActionSet, ButtonContract, SystemBar, SystemButtons, SystemPage, SYSTEM_BODY_TOP,
-    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP, clamped_list_buttons};
+    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP};
+#[cfg(not(feature = "a4"))]
+use newt_system_ui::clamped_list_buttons;
 use newt_ui_canvas::Frame;
 use super::{Phase, ResultWord, Setup};
 
 const TITLE: &[u8] = b"Set up from your computer?";
 
+#[cfg(not(feature = "a4"))]
 const fn buttons(phase: Phase, not_now: bool) -> SystemButtons<'static> {
     match phase {
         Phase::Consent => clamped_list_buttons(Some(b"Back"), Some(b"Choose"), not_now as u32, 2),
@@ -15,6 +18,11 @@ const fn buttons(phase: Phase, not_now: bool) -> SystemButtons<'static> {
         Phase::Summary => SystemButtons::confirm_only(b"Next"),
         Phase::Idle | Phase::Books => SystemButtons::none(),
     }
+}
+
+#[cfg(feature = "a4")]
+const fn buttons(_phase: Phase, _not_now: bool) -> SystemButtons<'static> {
+    SystemButtons::none()
 }
 
 const fn contract(phase: Phase, not_now: bool) -> ButtonContract<'static> {
@@ -31,6 +39,9 @@ const fn contract(phase: Phase, not_now: bool) -> ButtonContract<'static> {
         }
         i += 1;
     }
+    #[cfg(feature = "a4")]
+    let unlabeled = handled;
+    #[cfg(not(feature = "a4"))]
     let unlabeled = if super::accepts_sleep(phase) {
         ActionSet::SYSTEM_SLEEP
     } else {

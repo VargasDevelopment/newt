@@ -16,6 +16,8 @@ from host_objects import compiler_environment
 
 FIXTURE = ROOT / "tests/a4_i2c"
 PORT = ROOT / "rust/salamander/board/native/a4_i2c.cpp"
+CLIENTS = tuple(PORT.with_name(f"a4_{name}.cpp") for name in ("touch", "clock", "frontlight", "panel"))
+GSL_INCLUDE = ROOT / "vendor/freeink-sdk/libs/hardware/InputManager/src"
 C3 = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
 CONTROLS = (
     ("serialize", "    if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;",
@@ -45,19 +47,21 @@ def main():
         config = configparser.ConfigParser()
         config.read(ROOT / "platformio-rust-app.ini")
         filters = config["env:newt_x3"]["build_src_filter"].split()
-        path = PORT.relative_to(ROOT).as_posix()
-        assert not any(fnmatch.fnmatchcase(path, rule[2:-1]) for rule in filters if rule.startswith("+<"))
-        wrong_target = subprocess.run([C3 / "riscv32-esp-elf-g++", "-std=c++17", "-DFREEINK_DEVICE_X3=1",
-                                       "-c", PORT, "-o", scratch / "x3.o"],
-                                      cwd=ROOT, env=environment, capture_output=True, text=True)
-        assert wrong_target.returncode and "A4 I2C port requires an A4 build" in wrong_target.stderr
-        print("PASS A4 I2C source excluded from X3 and rejected if compiled there", flush=True)
+        for source in (PORT, *CLIENTS):
+            path = source.relative_to(ROOT).as_posix()
+            assert not any(fnmatch.fnmatchcase(path, rule[2:-1]) for rule in filters if rule.startswith("+<"))
+            wrong_target = subprocess.run([C3 / "riscv32-esp-elf-g++", "-std=c++17", "-DFREEINK_DEVICE_X3=1",
+                                           "-c", source, "-o", scratch / "x3.o"],
+                                          cwd=ROOT, env=environment, capture_output=True, text=True)
+            assert wrong_target.returncode and "A4 I2C port requires an A4 build" in wrong_target.stderr
+        print("PASS A4 sources excluded from X3 and rejected if compiled there", flush=True)
 
-        def run(source, name):
+        def run(source, name, clients=CLIENTS):
             program = scratch / name
             subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1",
                             "-I", FIXTURE / "fakes", "-I", PORT.parent,
-                            source, FIXTURE / "owner_test.cpp", "-o", program],
+                            "-I", GSL_INCLUDE, source, *clients, FIXTURE / "owner_test.cpp",
+                            FIXTURE / "panel_fakes.cpp", "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
                                   capture_output=True, text=True)
@@ -72,6 +76,26 @@ def main():
                 mutant = scratch / f"{name}.cpp"
                 mutant.write_text(source.replace(before, after, 1))
                 result = run(mutant, name)
+                assert result.returncode != 0 and witness in result.stderr, result.stderr
+                print(f"PASS {name} negative control", flush=True)
+            for index, name, before, after, witness in (
+                (0, "reset-unverified", "    if (!ready) digitalWrite(ResetPin, LOW);", "", "touch left out of reset"),
+                (0, "poll-unverified", "    if (!ready) return Contact::Invalid;", "", "unverified touch used bus"),
+                (0, "sample", "!= ESP_OK) return Contact::Invalid;", "!= ESP_OK) return Contact::Lift;", "wrong panel event"),
+                (0, "multitouch", "frame[0] != 1", "frame[0] > 5", "expected a panel event"),
+                (1, "voltage-low", "(raw[0] & VoltageLow)", "(false && VoltageLow)", "accepted VL"),
+                (1, "bcd", "if ((bcd >> 4) > 9 || (bcd & 15) > 9) return false;", "", "accepted invalid BCD"),
+                (2, "absence", "result == ESP_ERR_NOT_FOUND ? ESP_OK : result", "result", "optional absence was an error"),
+                (2, "brightness", "if (percent > 100) return ESP_ERR_INVALID_ARG;", "", "brightness outside bounds"),
+                (3, "stale-contact", "(contact_active && !same_frame(captured, before))", "false", "phantom panel event"),
+                (3, "overflow", "    xQueueReset(queue);", "", "wrong panel event"),
+                (3, "hold", "HomeHoldMs = 700", "HomeHoldMs = 690", "phantom panel event"),
+            ):
+                candidate = CLIENTS[index].read_text()
+                assert candidate.count(before) == 1, name
+                mutant = scratch / f"{name}.cpp"
+                mutant.write_text(candidate.replace(before, after, 1))
+                result = run(PORT, name, CLIENTS[:index] + (mutant,) + CLIENTS[index + 1:])
                 assert result.returncode != 0 and witness in result.stderr, result.stderr
                 print(f"PASS {name} negative control", flush=True)
 

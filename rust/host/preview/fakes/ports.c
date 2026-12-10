@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include "native_io.h"
 #include "fixture.h"
+#include "display_dimensions.h"
 
 #define SETTLE_MS 4000u
 /* Fake time a step may take to settle before the run is a fake bug. */
@@ -120,28 +121,27 @@ static uint8_t reversed_bits(uint8_t byte) {
     return out;
 }
 static void write_frame(const uint8_t *panel) {
-    static uint8_t logical[99 * 528];
-    const char *header;
+    static uint8_t logical[PREVIEW_FRAME_BYTES];
+    unsigned width = PREVIEW_NATIVE_WIDTH, height = PREVIEW_NATIVE_HEIGHT;
     if (shown == LANDSCAPE_CCW) {
-        header = "P4\n792 528\n";
         for (size_t i = 0; i < sizeof logical; ++i) logical[i] = (uint8_t)~panel[i];
     } else if (shown == LANDSCAPE_CW) {
         /* frame.rs: clockwise is the native raster turned half a turn. */
-        header = "P4\n792 528\n";
         for (size_t i = 0; i < sizeof logical; ++i) logical[i] = (uint8_t)~reversed_bits(panel[sizeof logical - 1 - i]);
     } else {
-        header = "P4\n528 792\n";
+        width = PREVIEW_NATIVE_HEIGHT;
+        height = PREVIEW_NATIVE_WIDTH;
         memset(logical, 0, sizeof logical);
-        /* frame.rs to_native_frame: logical (x, y) is native (y, 527 - x). */
-        for (size_t row = 0; row < 528; ++row)
-            for (size_t column = 0; column < 792; ++column)
-                if (!(panel[row * 99 + column / 8] & (0x80 >> (column % 8)))) {
-                    size_t at = column * 528 + (527 - row);
+        /* frame.rs to_native_frame: logical (x, y) is native (y, height - 1 - x). */
+        for (size_t row = 0; row < PREVIEW_NATIVE_HEIGHT; ++row)
+            for (size_t column = 0; column < PREVIEW_NATIVE_WIDTH; ++column)
+                if (!(panel[row * PREVIEW_STRIDE + column / 8] & (0x80 >> (column % 8)))) {
+                    size_t at = column * width + (width - 1 - row);
                     logical[at / 8] |= (uint8_t)(0x80 >> (at % 8));
                 }
     }
     FILE *file = fopen(preview_path("frame.pbm"), "wb");
-    if (!file || fputs(header, file) < 0 || fwrite(logical, 1, sizeof logical, file) != sizeof logical || fclose(file) != 0) {
+    if (!file || fprintf(file, "P4\n%u %u\n", width, height) < 0 || fwrite(logical, 1, sizeof logical, file) != sizeof logical || fclose(file) != 0) {
         perror("frame.pbm");
         exit(70);
     }
@@ -149,7 +149,7 @@ static void write_frame(const uint8_t *panel) {
 void preview_finish(int code, const char *reason) {
     int valid;
     const uint8_t *panel = preview_panel(&valid);
-    if (valid) { write_file("panel.bin", panel, 99 * 528); write_frame(panel); }
+    if (valid) { write_file("panel.bin", panel, PREVIEW_FRAME_BYTES); write_frame(panel); }
     preview_save_retained();
     trace_work();
     FILE *rest = fopen(preview_path("script.txt"), "w");
@@ -507,6 +507,38 @@ static void press(uint8_t button) {
     swapcontext(&ui_context, &task_context);
     held = -1;
 }
+#ifdef NEWT_PREVIEW_A4
+static void preview_a4_step(uint8_t code, unsigned step) {
+    extern void preview_a4_sample(unsigned count, unsigned raw_x, unsigned raw_y);
+    int valid;
+    const uint8_t *panel = preview_panel(&valid);
+    if (!valid) fixture_unexpected("A4 touch before first paint");
+    char name[32];
+    snprintf(name, sizeof name, "before-touch-%u.bin", step);
+    write_file(name, panel, PREVIEW_FRAME_BYTES);
+
+    unsigned x, y, duration;
+    FILE *file = fopen(preview_path("touch.txt"), "r");
+    if (!file) fixture_unexpected("A4 touch script missing");
+    for (unsigned index = 10; index <= code; ++index)
+        if (fscanf(file, "%u %u %u", &x, &y, &duration) != 3)
+            fixture_unexpected("A4 touch script short");
+    fclose(file);
+
+    preview_advance(8);
+    preview_a4_sample(0, 0, 0);
+    press(UINT8_MAX);
+    preview_a4_sample(1, x, y);
+    for (unsigned elapsed = 0; elapsed < duration; elapsed += 8) {
+        preview_advance(8);
+        press(UINT8_MAX);
+    }
+    preview_advance(8);
+    preview_a4_sample(0, 0, 0);
+    press(UINT8_MAX);
+}
+#endif
+
 static uint32_t step_at;
 void nb_delay_ms(uint32_t ms) {
     if (ms > 1 && cover_input_pending()) cover_trace("cover-input-delay.txt");
@@ -536,7 +568,7 @@ void nb_delay_ms(uint32_t ms) {
         if (cut_ms >= 0 && nb_millis() - final_press_paint_at >= (uint32_t)cut_ms) {
             int valid;
             const uint8_t *panel = preview_panel(&valid);
-            if (valid) write_file("panel.bin", panel, 99 * 528);
+            if (valid) write_file("panel.bin", panel, PREVIEW_FRAME_BYTES);
             write_file("script.txt", "", 0);
             write_file("exit.txt", "power-cut", sizeof("power-cut") - 1);
             _Exit(76);
@@ -579,6 +611,13 @@ void nb_delay_ms(uint32_t ms) {
             if (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0)
                 fixture_unexpected("card return");
         }
+#ifdef NEWT_PREVIEW_A4
+        if (script[script_next] >= 10) {
+            const uint8_t code = script[script_next++];
+            preview_a4_step(code, (unsigned)script_next);
+            return;
+        }
+#endif
         press(script[script_next++]);
         /* A queued press joins this one before the UI runs, so one input drain
          * sees both, as when a reader presses faster than the panel redraws. */

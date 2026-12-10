@@ -138,6 +138,9 @@ struct PollIo {
 }
 impl InputIo for PollIo {
     fn update(&mut self) {
+        #[cfg(feature = "a4")]
+        // SAFETY: the native task binding gives this producer sole polling ownership.
+        unsafe { super::a4_panel::poll() };
         unsafe { np_update(self.input.as_ptr()) }
     }
     fn power_physically_pressed(&mut self) -> bool {
