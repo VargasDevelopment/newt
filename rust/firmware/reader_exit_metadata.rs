@@ -55,9 +55,10 @@ impl ExitMetadata {
         self.estimated = true;
     }
 
+    /// A stored capture always has a step left: capture sets `identified`, and
+    /// publication keeps it only while a step remains.
     pub(crate) fn matches_saved(&self, active: bool, digest: &[u8; 32], locator: Locator, sequence: u32) -> bool {
-        (self.identified || self.estimated)
-            && active
+        active
             && self.digest == *digest
             && self.locator == locator
             && self.sequence == sequence

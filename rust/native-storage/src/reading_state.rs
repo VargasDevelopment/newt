@@ -85,25 +85,10 @@ struct Io<'s, N> {
     // None: no card, so no native I/O authority. The no-card medium never
     // mounts, so no call gets here; one that did would fail as a missing medium.
     native: Option<&'s mut N>,
-    cancel: Option<&'s dyn crate::Authority>,
-    read_only: bool,
     errno: Option<Error>,
 }
 
-#[inline(never)]
-fn is_cancelled(read_only: bool, cancel: Option<&dyn crate::Authority>, errno: &mut Option<Error>) -> bool {
-    if read_only && cancel.is_some_and(|cancel| cancel.cancelled()) {
-        *errno = Some(Error::Cancelled);
-        return true;
-    }
-    false
-}
-
 impl<N> Io<'_, N> {
-    fn cancelled(&mut self) -> bool {
-        is_cancelled(self.read_only, self.cancel, &mut self.errno)
-    }
-
     fn call<T>(&mut self, call: impl FnOnce(&mut N) -> Result<T>) -> Result<T> {
         let result = match self.native.as_deref_mut() {
             Some(native) => call(native),
@@ -226,19 +211,12 @@ impl Record {
     }
 
     fn open<N: Native>(&mut self, io: &mut Io<'_, N>, mode: Open, name: &str) -> Found {
-        if io.cancelled() {
-            return Found::Failed;
-        }
         let fd = match io.call(|n| n.open(&self.file, mode)) {
             Ok(fd) => fd,
             Err(Error::Missing) => return Found::Absent,
             Err(_) => return Found::Failed,
         };
         self.fd = fd;
-        if io.cancelled() {
-            self.close(io);
-            return Found::Failed;
-        }
         let mut found = [0; RECORD_BYTES];
         let Ok(info) = io.call(|n| n.fstat(fd)) else {
             return Found::Failed;
@@ -262,14 +240,13 @@ impl Record {
         record: &mut [u8; RECORD_BYTES],
     ) -> bool {
         let fd = self.fd;
-        if fd < 0 || io.cancelled() { return false; }
+        if fd < 0 { return false; }
         if io.call(|n| n.seek(fd, offset)) != Ok(u64::from(offset)) {
             return false;
         }
         let mut interrupted = Interrupted(0);
         let mut got = 0;
         while got < RECORD_BYTES {
-            if io.cancelled() { return false; }
             let n = io.call(|n| n.read(fd, &mut record[got..]));
             if interrupted.retry(&n) {
                 continue;
@@ -709,15 +686,6 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
                 StorageOpen::Failed
             };
         }
-        // Scope cancellation strictly to read-only transactions; writable
-        // transactions always clear it so durable writes stay uncancellable.
-        self.io.read_only = readonly;
-        // Optional cancellable read-only checks never open O_RDWR or run the
-        // write/sync recovery barrier while a prior sync failure is owed.
-        if readonly && self.facts.sync_failed && self.io.cancel.is_some() {
-            self.io.read_only = false;
-            return StorageOpen::Failed;
-        }
         self.active = Record::allocate::<N, M>(name);
         let Some((active, io, facts)) = self.parts() else {
             return StorageOpen::Failed;
@@ -759,7 +727,6 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
     }
 
     fn end(&mut self) {
-        self.io.read_only = false;
         let Some(mut slot) = self.active.take() else {
             return;
         };
@@ -937,13 +904,6 @@ impl<'s, L: Backend, N: Native, M: StateMedium<N>> ReadingStateRouter<'s, L, N, 
         Self::with(nvs, facts, medium, Some(native))
     }
 
-    /// Cancel further non-cleanup native calls during read-only transactions;
-    /// writable transactions always ignore it.
-    pub fn with_cancel(mut self, cancel: &'s dyn crate::Authority) -> Self {
-        self.state.io.cancel = Some(cancel);
-        self
-    }
-
     /// No card, so no native I/O: `medium` must answer every mount false.
     /// Reading state and statistics then fail as the original's unmounted
     /// store does; other namespaces stay plain NVS. Nothing reads or writes
@@ -965,8 +925,6 @@ impl<'s, L: Backend, N: Native, M: StateMedium<N>> ReadingStateRouter<'s, L, N, 
                 medium,
                 io: Io {
                     native,
-                    cancel: None,
-                    read_only: false,
                     errno: None,
                 },
                 active: None,
