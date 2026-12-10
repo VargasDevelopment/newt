@@ -211,7 +211,7 @@ impl ExternalOwner {
     where
         F: FnMut(&mut PhasedReader<'_, '_>, &mut S, PageRequest, &mut Frame) -> PageWork,
     {
-        self.turn_with(reader, source, action, now, &mut DisjointPages { frame, page })
+        self.turn_with(reader, source, action, now, &mut DisjointPages { frame, page }, &|| false)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn jump<S: BookSource, F>(
@@ -422,6 +422,7 @@ impl ExternalOwner {
         action: Action,
         now: u32,
         pages: &mut P,
+        stopped: &dyn Fn() -> bool,
     ) -> bool {
         if !matches!(action, Action::Previous | Action::Next) {
             return false;
@@ -469,6 +470,11 @@ impl ExternalOwner {
                 &mut route,
             )
         };
+        if result != Status::Ok && reader.opened() && stopped() {
+            // The turn's own stop (Back, Power or its time budget), not the
+            // book, failed it: keep the shown page for the next press (#228).
+            return false;
+        }
         if boundary {
             if !next || failed.is_some() || self.state.readable_spines() <= old.spine + 1 {
                 return false;
@@ -758,7 +764,7 @@ impl ExternalOwner {
         F: FnMut(&mut PhasedReader<'_, '_>, &mut S, PageRequest, &mut Frame) -> PageWork,
     {
         self.complete_ui_with(reader, source, ui, result, now,
-            &mut DisjointPages { frame, page })
+            &mut DisjointPages { frame, page }, &|| false)
     }
     pub(crate) fn complete_ui_with<S: BookSource, P: OwnerPages<S>>(
         &mut self,
@@ -768,11 +774,12 @@ impl ExternalOwner {
         mut result: ReaderUiResult,
         now: u32,
         pages: &mut P,
+        stopped: &dyn Fn() -> bool,
     ) -> ReaderUiResult {
         match result.work {
             ReaderUiWork::Turn(action) => {
                 let recovering = self.chapter_failure().is_some();
-                let changed = self.turn_with(reader, source, action, now, pages);
+                let changed = self.turn_with(reader, source, action, now, pages, stopped);
                 result.work =
                     ReaderUiWork::Intent(if changed || (!recovering && !self.state.opened()) {
                         ReaderUiIntent::Repaint

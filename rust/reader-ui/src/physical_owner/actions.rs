@@ -55,7 +55,7 @@ impl ExternalOwner {
         now: u32,
         resources: &mut PhysicalOwner<'_, '_, '_, B, L, C>,
     ) -> bool {
-        self.turn_with(reader, revision, action, now, resources)
+        self.turn_with(reader, revision, action, now, resources, &|| false)
     }
     pub fn jump_physical<
         B: ParserBackend + ?Sized,
@@ -99,8 +99,9 @@ impl ExternalOwner {
         result: ReaderUiResult,
         now: u32,
         resources: &mut PhysicalOwner<'_, '_, '_, B, L, C>,
+        stopped: &dyn Fn() -> bool,
     ) -> ReaderUiResult {
-        self.complete_ui_with(reader, revision, ui, result, now, resources)
+        self.complete_ui_with(reader, revision, ui, result, now, resources, stopped)
     }
     pub fn handle_ui_physical<
         B: ParserBackend + ?Sized,

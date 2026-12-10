@@ -68,6 +68,7 @@ def cold_boot(directory, conf=None):
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
     preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.back': '', 'card.slow': '',
+                                          'card.slow.ms': '', 'card.slow.eio': '',
                                           'card.after_refresh': '', 'card.after_press': '', 'card.button': '', 'card.back.close': '',
                                           'refresh.press': '', 'work.trace': '', 'store.refuse': '',
                                           'store.refuse.after': '', 'card.trace': '',

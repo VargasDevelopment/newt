@@ -185,6 +185,10 @@ impl<'a> ImportedRevision<'a> {
             false
         }
     }
+    /// False once a failed read or check has invalidated this receipt.
+    pub fn receipt_valid(&self) -> bool {
+        self.core.valid
+    }
     /// Retain the source handle across a closed receipt for reopen. This confers
     /// no receipt or page authority: reopen must reselect and compare the full digest.
     pub fn retain_source_for_reopen(&mut self, retain: bool) {
