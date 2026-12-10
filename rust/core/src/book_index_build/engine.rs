@@ -33,14 +33,16 @@ impl<'a> Engine<'a> {
             members: 0, items: 0, references: 0, disk: false })
     }
     fn spill<W: WorkFile + ?Sized>(&mut self, work: &mut W) -> Result<(), Error> {
-        for (kind, start, bytes) in [(0, 0, self.members), (1, self.members, self.items),
-            (2, self.run_bytes - self.references, self.references)] {
+        // One layout at a time: an array of all three widened this frame by 48 B.
+        for stream in 0..3 {
+            let (layout, start, bytes) = match stream {
+                0 => (Member::LAYOUT, 0, self.members),
+                1 => (Item::LAYOUT, self.members, self.items),
+                _ => (Reference::LAYOUT, self.run_bytes - self.references, self.references),
+            };
             let b = &mut self.buffer[start..start + bytes];
-            match kind {
-                0 => { sort::<Member>(b, false); self.io.known::<Member, W>(work, &mut self.streams[0].list, b)?; }
-                1 => { sort::<Item>(b, false); self.io.known::<Item, W>(work, &mut self.streams[1].list, b)?; }
-                _ => { sort::<Reference>(b, false); self.io.known::<Reference, W>(work, &mut self.streams[2].list, b)?; }
-            }
+            sort(b, layout.wire);
+            self.io.known(work, &mut self.streams[stream].list, b, layout)?;
         }
         self.members = 0; self.items = 0; self.references = 0; self.disk = true;
         Ok(())
@@ -67,9 +69,9 @@ impl<'a> Engine<'a> {
             let m = Region { start: 0, bytes: self.members };
             let i = Region { start: self.members, bytes: self.items };
             let r = Region { start: self.run_bytes - self.references, bytes: self.references };
-            sort::<Member>(&mut self.buffer[m.start..][..m.bytes], true);
-            sort::<Item>(&mut self.buffer[i.start..][..i.bytes], true);
-            sort::<Reference>(&mut self.buffer[r.start..][..r.bytes], true);
+            sort(&mut self.buffer[m.start..][..m.bytes], Member::LAYOUT.memory);
+            sort(&mut self.buffer[i.start..][..i.bytes], Item::LAYOUT.memory);
+            sort(&mut self.buffer[r.start..][..r.bytes], Reference::LAYOUT.memory);
             for (stream, region) in self.streams.iter_mut().zip([m, i, r]) { stream.memory = Some(region); }
         }
         Ok(())
@@ -92,9 +94,9 @@ impl<'a> Engine<'a> {
         cursors: &mut [Cursor; CURSORS], progress: &mut dyn FnMut(Progress) -> bool) -> Result<(), Error> {
         let fan = (self.buffer.len() - Joined::BYTES) / self.min_read;
         let right = self.streams[2].slots().min(fan / 2).max(1);
-        reduce::<Item, W>(&mut self.streams[1], fan - right, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
+        reduce(Item::LAYOUT, &mut self.streams[1], fan - right, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
         let left = self.streams[1].slots();
-        reduce::<Reference, W>(&mut self.streams[2], fan - left, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
+        reduce(Reference::LAYOUT, &mut self.streams[2], fan - left, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
         let mut pool = Pool::new(&mut *cursors, 0, self.min_read);
         let mut items = pool.attach::<Item, W>(work, &mut self.io, self.streams[1])?;
         let mut refs = pool.attach::<Reference, W>(work, &mut self.io, self.streams[2])?;
@@ -135,11 +137,11 @@ impl<'a> Engine<'a> {
         cursors: &mut [Cursor; CURSORS], progress: &mut dyn FnMut(Progress) -> bool,
     ) -> Result<(), Error> {
         if let Some(region) = self.streams[1].memory {
-            sort::<StyleItem>(&mut self.buffer[region.start..][..region.bytes], true);
+            sort(&mut self.buffer[region.start..][..region.bytes], StyleItem::LAYOUT.memory);
             return Ok(());
         }
         let fan = (self.buffer.len() - Item::BYTES) / self.min_read;
-        reduce::<Item, W>(&mut self.streams[1], (fan / 2).max(1), self.buffer,
+        reduce(Item::LAYOUT, &mut self.streams[1], (fan / 2).max(1), self.buffer,
             &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
         let mut pool = Pool::new(cursors, 0, self.min_read);
         let mut input = pool.attach::<Item, W>(work, &mut self.io, self.streams[1])?;
@@ -157,10 +159,10 @@ impl<'a> Engine<'a> {
         progress: &mut dyn FnMut(Progress) -> bool) -> Result<(), Error> {
         let f_bytes = self.min_read;
         let max_slots = (self.buffer.len() - f_bytes - 2 * Spine::BYTES) / self.min_read;
-        reduce::<Member, W>(&mut self.streams[0], if header.stylesheets { (max_slots / 3).max(1) } else { max_slots - 1 }, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
+        reduce(Member::LAYOUT, &mut self.streams[0], if header.stylesheets { (max_slots / 3).max(1) } else { max_slots - 1 }, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
         let m_slots = if self.disk { self.streams[0].slots() } else { 0 };
         if header.stylesheets {
-            reduce::<StyleItem, W>(&mut self.streams[1], (max_slots / 3).max(1), self.buffer,
+            reduce(StyleItem::LAYOUT, &mut self.streams[1], (max_slots / 3).max(1), self.buffer,
                 &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
         }
         let style_stream = if header.stylesheets { self.streams[1] } else { Stream::default() };
@@ -168,7 +170,7 @@ impl<'a> Engine<'a> {
         let available = self.buffer.len() - (m_slots + style_slots) * self.min_read - f_bytes;
         let reserve = (self.buffer.len() / 4).min(available - self.min_read);
         let j_slots = (available - reserve) / self.min_read;
-        reduce::<Joined, W>(&mut self.streams[3], j_slots, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
+        reduce(Joined::LAYOUT, &mut self.streams[3], j_slots, self.buffer, &mut Pool::new(&mut *cursors, 0, self.min_read), work, &mut self.io, progress)?;
         let mut pool = Pool::new(&mut *cursors, 0, self.min_read);
         let mut members = pool.attach::<Member, W>(work, &mut self.io, self.streams[0])?;
         let mut styles = pool.attach::<StyleItem, W>(work, &mut self.io, style_stream)?;
@@ -251,8 +253,8 @@ impl<'a> Engine<'a> {
         use crate::book_index::{Writer, SpineItem};
         let reserve = if state.saved.len() > WRITER_PREFIX { 0 } else { WRITER_PREFIX };
         let fan = (self.buffer.len() - reserve) / self.min_read;
-        reduce::<Member, W>(&mut self.streams[0], fan - 1, self.buffer, &mut Pool::new(&mut *state.cursors, 0, self.min_read), store, &mut self.io, progress)?;
-        reduce::<Spine, W>(&mut self.streams[5], fan, self.buffer, &mut Pool::new(&mut *state.cursors, 0, self.min_read), store, &mut self.io, progress)?;
+        reduce(Member::LAYOUT, &mut self.streams[0], fan - 1, self.buffer, &mut Pool::new(&mut *state.cursors, 0, self.min_read), store, &mut self.io, progress)?;
+        reduce(Spine::LAYOUT, &mut self.streams[5], fan, self.buffer, &mut Pool::new(&mut *state.cursors, 0, self.min_read), store, &mut self.io, progress)?;
         if self.disk && !store.sync_work() { return Err(io()); }
         let JoinState { cursors, saved, .. } = state;
         let (write_buffer, prefix, tail): (&mut [u8], &[u8], &mut [u8]) = if reserve == 0 {
@@ -299,7 +301,7 @@ impl<'a> Engine<'a> {
 pub(super) const JOIN_STACK_BYTES: usize = {
     use core::mem::size_of;
     size_of::<Engine<'static>>() + 2 * size_of::<Header>() + size_of::<Pool<'static>>()
-        + 3 * size_of::<runs::Group>() + size_of::<Output<Spine>>() + size_of::<Output<First>>()
+        + 3 * size_of::<runs::Group<Member>>() + size_of::<Output<Spine>>() + size_of::<Output<First>>()
         + size_of::<View<'static>>() + size_of::<crate::book_index::Writer<'static>>()
         // Writer::begin encodes the header in a local before copying it out.
         + crate::book_index::HEADER_BYTES as usize

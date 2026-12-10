@@ -203,3 +203,44 @@ fn publish_batches_in_dead_scan_storage_without_changing_records() {
         std::println!("PUBLISH buffer={buffer_bytes} legacy_calls={} batched_calls={} join_bytes={JOIN_STATE_BYTES} stack_state={STACK_BYTES}", calls[0], calls[1]);
     }
 }
+
+#[test]
+fn layouts_order_each_form_by_its_record_fields() {
+    use core::cmp::Ordering::{self, Equal, Less};
+    use records::{Record, Item, StyleItem, Reference, Joined, First, Spine};
+    // Both forms of `a` against `b`, through the byte layouts sort and merge use.
+    fn order<T: Record>(a: T, b: T) -> [Ordering; 2] {
+        let mut forms = [[0; 48]; 2];
+        a.encode(&mut forms[0][..T::BYTES]); b.encode(&mut forms[0][24..][..T::BYTES]);
+        let memory = T::LAYOUT.memory.bytes;
+        a.memory_encode(&mut forms[1][..memory]); b.memory_encode(&mut forms[1][24..][..memory]);
+        [(T::LAYOUT.wire, &forms[0]), (T::LAYOUT.memory, &forms[1])]
+            .map(|(shape, b)| shape.key(&b[..shape.bytes]).cmp(&shape.key(&b[24..][..shape.bytes])))
+    }
+    // Each primary differs only above bit 31, so a 32-bit read would tie.
+    let (low, high) = (0x1_0000_0000, 0x2_0000_0000);
+    let member = Member { hash: low, local_offset: 9, compressed: 9, uncompressed: 9, method: 9, flags: 9, contents_spine: NONE };
+    assert_eq!(order(member, Member { hash: high, local_offset: 0, ..member }), [Less; 2]);
+    assert_eq!(order(member, Member { local_offset: 0, compressed: 0, uncompressed: 0, method: 0, flags: 0, ..member }), [Equal; 2]);
+    let item = Item { id: low, href: high, sequence: 9, flags: 9 };
+    assert_eq!(order(item, Item { id: high, href: low, sequence: 0, ..item }), [Less; 2]);
+    assert_eq!(order(item, Item { sequence: 10, flags: 0, ..item }), [Less; 2]);
+    assert_eq!(order(item, Item { flags: 0, ..item }), [Equal; 2]);
+    let style = Item { href: low, id: high, ..item };
+    assert_eq!(order(StyleItem(style), StyleItem(Item { href: high, id: low, sequence: 0, ..style })), [Less; 2]);
+    assert_eq!(order(StyleItem(style), StyleItem(Item { sequence: 10, ..style })), [Less; 2]);
+    let reference = Reference { id: low, position: 9 };
+    assert_eq!(order(reference, Reference { id: high, position: 0 }), [Less; 2]);
+    assert_eq!(order(reference, Reference { position: 10, ..reference }), [Less; 2]);
+    let joined = Joined { href: low, position: 9, text: true };
+    assert_eq!(order(joined, Joined { href: high, position: 0, text: false }), [Less; 2]);
+    assert_eq!(order(joined, Joined { position: 10, text: false, ..joined }), [Less; 2]);
+    // The resident text bit shares the position word but never orders records.
+    assert_eq!(order(joined, Joined { text: false, ..joined }), [Equal; 2]);
+    let first = First { rank: 1, position: 9 };
+    assert_eq!(order(first, First { rank: 2, position: 0 }), [Less; 2]);
+    assert_eq!(order(first, First { position: 0, ..first }), [Equal; 2]);
+    let spine = Spine { position: 1, member: 9, weight: 9 };
+    assert_eq!(order(spine, Spine { position: 2, member: 0, weight: 0 }), [Less; 2]);
+    assert_eq!(order(spine, Spine { member: 0, weight: 0, ..spine }), [Equal; 2]);
+}
