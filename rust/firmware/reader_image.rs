@@ -209,7 +209,7 @@ pub struct Runtime {
     progress_ready: bool,
     index_trim_owed: bool,
     closed_exit: ClosedExit,
-    /// A turn timed out over an open owner: the next operation reloads the
+    /// An action timed out over a live book: the next operation reloads the
     /// receipt its refused reads invalidated (#228).
     receipt_reload_owed: bool,
     exit_metadata_idle_timeouts: u8,

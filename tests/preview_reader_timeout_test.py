@@ -12,7 +12,7 @@ from pathlib import Path
 
 from preview_reader_cancel_test import (
     BACK, CONFIRM, CROSS_CHAPTER_TURN, HOME, LEFT, LIBRARY, NO_SESSION, POWER, READER, RIGHT,
-    TIMED_OUT_CLEARED_WHILE_OPEN, TIMED_OUT_EXIT_REFUSED, TIMED_OUT_EXIT_TAKES_LOAN, TO_CHAPTER_END, TO_OTHER_BOOK,
+    TO_CHAPTER_END, TO_OTHER_BOOK,
     check, check_controls, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run,
     rust_preview, screen_of, seed, timeout_stall,
 )
@@ -154,6 +154,24 @@ STOP_LATCHES_TURN = (
     'if result != Status::Ok && reader.opened() && stopped() {',
     'if false {',
 )
+# #199: a timed-out exit takes the live-reader loan.
+TIMED_OUT_EXIT_TAKES_LOAN = (
+    'reader_image_action.rs',
+    '|| (self.closed_exit == ClosedExit::TimedOut && matches!(action, Action::Back | Action::Sleep)) {',
+    '|| false {',
+)
+# #199: a timed-out exit loses the save a cancelled exit keeps.
+TIMED_OUT_EXIT_REFUSED = (
+    'reader_image_exit.rs',
+    'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;',
+    'core::mem::replace(&mut self.closed_exit, ClosedExit::None) == ClosedExit::Cancelled;',
+)
+# An open owner's timeout clears the exit state, as before #199.
+TIMED_OUT_CLEARED_WHILE_OPEN = (
+    'reader_image_action.rs',
+    '        if timed_out {\n            self.closed_exit = ClosedExit::TimedOut;',
+    '        if timed_out && !live {\n            self.closed_exit = ClosedExit::TimedOut;',
+)
 # Power's own work reads no card in the preview, so this stands in for a stall
 # there: it runs the action out of time.
 POWER_TIMES_OUT = (
@@ -210,7 +228,7 @@ def main():
         (timed_out_action_goes_home, [NO_SESSION, TIMED_OUT_EXIT_TAKES_LOAN], 'timed-out-exit-takes-loan'),
         (timed_out_action_goes_home, [NO_SESSION, TIMED_OUT_EXIT_REFUSED], 'timed-out-exit-refused'),
         # A timed-out turn's reload lets its live exit save (#228), but a
-        # Contents load that times out over an open owner still leaves.
+        # Contents jump that times out over an open owner still leaves.
         (timed_out_action_goes_home, [TIMED_OUT_CLEARED_WHILE_OPEN], 'timed-out-cleared-while-open'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
         (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),

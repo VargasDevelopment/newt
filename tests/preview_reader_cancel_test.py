@@ -290,28 +290,12 @@ EARLY_CLEARED_CANCEL = (
     '                self.reflow_anchor = None;\n'
     '                self.closed_exit = ClosedExit::None;',
 )
-TIMED_OUT_EXIT_TAKES_LOAN = (
-    'reader_image_action.rs',
-    '|| (self.closed_exit == ClosedExit::TimedOut && matches!(action, Action::Back | Action::Sleep)) {',
-    '|| false {',
-)
-# An open owner's timeout clears the exit state, as before #199.
-TIMED_OUT_CLEARED_WHILE_OPEN = (
-    'reader_image_action.rs',
-    '        if timed_out {\n            self.closed_exit = ClosedExit::TimedOut;',
-    '        if timed_out && !live {\n            self.closed_exit = ClosedExit::TimedOut;',
-)
 # The exit after a stopped action skips its checkpoint.
 STOPPED_EXIT_SKIPS_CHECKPOINT = (
     'reader_image_exit.rs',
     'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;',
     'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;\n'
     '        if allow_cancelled { return ExitOutcome::Complete { picture: true }; }',
-)
-TIMED_OUT_EXIT_REFUSED = (
-    'reader_image_exit.rs',
-    'core::mem::replace(&mut self.closed_exit, ClosedExit::None) != ClosedExit::None;',
-    'core::mem::replace(&mut self.closed_exit, ClosedExit::None) == ClosedExit::Cancelled;',
 )
 # Every screen but Home dispatches a cancel Back, as before the fix.
 CANCEL_BACK_EVERYWHERE = (
