@@ -24,6 +24,9 @@ pub use screen::{FooterPolicy, Insets, LayoutRect, Screen};
 /// Reader-facing name of the device.
 pub const DEVICE_NAME: &str = "Xteink X3";
 
+/// The device's name in running copy: "Do not turn off the X3".
+pub const DEVICE_SHORT_NAME: &str = "X3";
+
 /// The Xteink X3's logical screen in portrait.
 pub const SCREEN: Screen = Screen {
     width: DISPLAY.native_height as u16,
@@ -31,6 +34,23 @@ pub const SCREEN: Screen = Screen {
     safe: Insets::ZERO,
     footer: FooterPolicy::ButtonHints,
 };
+
+/// A touch-first second device for host tests of shared UI. Not a device
+/// Newt runs on; nothing outside tests may read it.
+#[doc(hidden)]
+pub mod a4_fixture {
+    use crate::{ButtonSet, FooterPolicy, HintPlacement, InputCaps, Insets, Screen, TouchCaps};
+
+    pub const DEVICE_NAME: &str = "EEGO A4";
+    pub const DEVICE_SHORT_NAME: &str = "A4";
+    pub const SCREEN: Screen = Screen { width: 552, height: 768, safe: Insets::ZERO, footer: FooterPolicy::None };
+    pub const INPUT_CAPS: InputCaps = InputCaps {
+        buttons: ButtonSet::PREVIOUS.union(ButtonSet::NEXT).union(ButtonSet::SLEEP),
+        hints: HintPlacement::None,
+        touch: Some(TouchCaps { contacts: 1, wake: false }),
+        home_key: true,
+    };
+}
 
 const _: () = assert!(
     DISPLAY.native_height <= u16::MAX as usize

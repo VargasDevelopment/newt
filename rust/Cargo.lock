@@ -62,6 +62,7 @@ dependencies = [
  "newt-system-ui",
  "newt-ui-canvas",
  "newt-wake-evidence",
+ "salamander-device",
 ]
 
 [[package]]
@@ -184,6 +185,7 @@ dependencies = [
  "newt-system-ui",
  "newt-target-expat",
  "newt-ui-canvas",
+ "salamander-device",
 ]
 
 [[package]]
@@ -196,6 +198,7 @@ version = "0.0.0"
 dependencies = [
  "newt-core",
  "newt-ui-canvas",
+ "salamander-device",
 ]
 
 [[package]]

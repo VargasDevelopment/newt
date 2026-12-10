@@ -10,5 +10,8 @@ publish = false
 newt-core = { path = "../core" }
 newt-ui-canvas = { path = "../ui-canvas" }
 
+[dev-dependencies]
+salamander-device = { path = "../salamander/device" }
+
 [features]
 host-probe = []

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use core::fmt::Write;
 use newt_core::{add_books::{Outcome, SummaryGroup, summary_active, summary_overflow}, frame::Frame};
-use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
+use newt_device_ui::{UiCanvas, device_copy::*};
+use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SystemBar, SystemButtons, SystemPage};
 use super::{Attempt, ORIGIN};
 use newt_native_io::add_books_network::Join;
 
@@ -89,8 +90,13 @@ pub fn receiving(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt,
         line.length = 0;
         let _ = write!(line, "Added so far: {added}");
         c.text(50, 403, Some(&line.bytes[..line.length]), 21, true, 428, true);
-        c.paragraph(50, 552, Some(b"Do not turn off the X3 or remove the card."), 21, 428, 705);
+        keep_powered(c);
     }
+}
+
+fn keep_powered(c: &mut UiCanvas<'_>) {
+    let line = named_copy!(KEEP_POWERED, DEVICE_SHORT_NAME).as_bytes();
+    c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 406, Some(line), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 559);
 }
 
 pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
@@ -100,7 +106,7 @@ pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
     let mut line = crate::serial_console::Row::new(&mut bytes);
     let _ = write!(line, "Finishing {}…", core::str::from_utf8(title(attempt)).unwrap_or(""));
     c.paragraph(50, 148, Some(&line.bytes[..line.length]), 28, 428, 350);
-    c.paragraph(50, 552, Some(b"Do not turn off the X3 or remove the card."), 21, 428, 705);
+    keep_powered(c);
 }
 
 pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: bool, failed: bool) {

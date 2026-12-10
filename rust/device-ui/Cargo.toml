@@ -14,6 +14,7 @@ dev-usb = ["dep:newt-wake-evidence"]
 [dependencies]
 newt-wake-evidence = { path = "../wake-evidence", optional = true }
 newt-core = { path = "../core" }
+salamander-device = { path = "../salamander/device" }
 newt-ui-canvas = { path = "../ui-canvas" }
 newt-system-ui = { path = "../system-ui" }
 newt-stage-home = { path = "../stage-home" }

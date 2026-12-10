@@ -16,6 +16,9 @@ newt-device-ui = { path = "../device-ui" }
 newt-phased-sink = { path = "../phased-sink" }
 newt-target-expat = { path = "../target-expat" }
 
+[dev-dependencies]
+salamander-device = { path = "../salamander/device" }
+
 [features]
 default = []
 native-host = []
