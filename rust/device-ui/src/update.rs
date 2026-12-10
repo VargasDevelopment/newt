@@ -136,7 +136,7 @@ pub fn update_frame_private<P, S>(view: &UpdateView<'_, P, S>) -> bool {
 #[derive(Clone, Copy)]
 pub struct UpdateBar { pub left: i32, pub top: i32, pub width: i32, pub height: i32, pub filled: i32 }
 pub fn update_bar(percent: u32) -> UpdateBar {
-    UpdateBar { left: newt_system_ui::SYSTEM_CONTENT_LEFT, top: 214,
+    UpdateBar { left: newt_system_ui::SYSTEM_CONTENT_LEFT, top: newt_system_ui::SYSTEM_BODY_TOP + 68,
         width: newt_system_ui::SYSTEM_CONTENT_WIDTH, height: 18,
         filled: newt_system_ui::SYSTEM_CONTENT_WIDTH * percent.min(100) as i32 / 100 }
 }

@@ -29,6 +29,7 @@ pub use compose::*;
 use core::fmt::{self, Write};
 pub use dispatch::*;
 pub use lifecycle::*;
+use newt_core::frame::{FooterPolicy, SCREEN, Screen};
 pub use newt_core::{
     app::Action,
     frame::Frame,
@@ -81,18 +82,85 @@ pub struct OverlayGeometry {
     pub width: i32,
     pub height: i32,
 }
+/// Rows the Reading settings panel adds under the overlay.
+pub(crate) const SETTINGS_EXTRA_HEIGHT: i32 = 43;
+const OVERLAY_HEIGHT: i32 = 402;
+const OVERLAY_INSET: i32 = 27;
+/// Wide enough for the menu's rows; a wider screen keeps the extra space.
+const OVERLAY_MAX_WIDTH: i32 = 637;
+const OVERLAY_TOP: i32 = 180;
+/// Space kept under the tallest panel when the overlay rises on a short screen.
+const OVERLAY_BOTTOM_GAP: i32 = 19;
 pub fn overlay_geometry(settings: ViewSettings) -> OverlayGeometry {
-    let g = newt_core::preferences::geometry(settings);
-    let landscape = g.width > g.height;
+    // Pages have no button hints, so the overlay may use the whole safe area.
+    let portrait = Screen { footer: FooterPolicy::None, ..SCREEN };
+    overlay_in(settings.orientation.screen(portrait))
+}
+/// The overlay sits inset from the safe area's left edge and 180 px down. It
+/// rises so the Reading settings panel stays clear of the safe bottom.
+fn overlay_in(screen: Screen) -> OverlayGeometry {
+    let safe = screen.content_rect();
+    let (left, top) = (i32::from(safe.left), i32::from(safe.top));
+    let width = i32::from(safe.right) - left;
+    let height = i32::from(safe.bottom) - top;
+    let tallest = OVERLAY_HEIGHT + SETTINGS_EXTRA_HEIGHT + OVERLAY_BOTTOM_GAP;
     OverlayGeometry {
-        x: 27,
-        y: if landscape { 64 } else { 180 },
-        width: if landscape {
-            637
-        } else {
-            i32::from(g.width) - 54
-        },
-        height: 402,
+        x: left + OVERLAY_INSET,
+        y: top + OVERLAY_TOP.min(height - tallest).max(0),
+        width: OVERLAY_MAX_WIDTH.min(width - 2 * OVERLAY_INSET).max(0),
+        height: OVERLAY_HEIGHT,
+    }
+}
+
+#[cfg(test)]
+mod overlay_layout_tests {
+    use super::*;
+    use newt_core::frame::Insets;
+
+    fn screen(width: u16, height: u16, safe: Insets) -> Screen {
+        Screen { width, height, safe, footer: FooterPolicy::None }
+    }
+
+    #[test]
+    fn x3_overlay_keeps_its_coordinates() {
+        for (orientation, y, width) in
+            [(Orientation::Portrait, 180, 474), (Orientation::LandscapeCcw, 64, 637), (Orientation::LandscapeCw, 64, 637)]
+        {
+            let settings = ViewSettings { orientation, ..ViewSettings::default() };
+            assert_eq!(overlay_geometry(settings), OverlayGeometry { x: 27, y, width, height: 402 }, "{orientation:?}");
+        }
+    }
+
+    #[test]
+    fn a4_overlay_centres_and_fits_the_safe_area() {
+        let bezel = Insets { top: 24, right: 24, bottom: 8, left: 24 };
+        let a4 = screen(552, 768, Insets::ZERO);
+        assert_eq!(overlay_in(a4), OverlayGeometry { x: 27, y: 180, width: 498, height: 402 });
+        assert_eq!(
+            overlay_in(Orientation::LandscapeCw.screen(a4)),
+            OverlayGeometry { x: 27, y: 88, width: 637, height: 402 }
+        );
+        for portrait in [a4, screen(552, 768, bezel)] {
+            for orientation in Orientation::ALL {
+                let oriented = orientation.screen(portrait);
+                let safe = oriented.content_rect();
+                let g = overlay_in(oriented);
+                assert!(g.x >= i32::from(safe.left) && g.x + g.width <= i32::from(safe.right), "{orientation:?}");
+                assert!(g.y >= i32::from(safe.top), "{orientation:?}");
+                assert!(g.y + g.height + SETTINGS_EXTRA_HEIGHT <= i32::from(safe.bottom), "{orientation:?}");
+                if orientation == Orientation::Portrait {
+                    assert_eq!(2 * g.x + g.width, i32::from(safe.left + safe.right), "portrait centres");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_screens_never_give_a_negative_overlay() {
+        for (width, height, y, overlay_width) in [(1, 1, 0, 0), (40, 900, 180, 0), (900, 40, 0, 637)] {
+            let g = overlay_in(screen(width, height, Insets::ZERO));
+            assert_eq!((g.x, g.y, g.width), (27, y, overlay_width), "{width}x{height}");
+        }
     }
 }
 

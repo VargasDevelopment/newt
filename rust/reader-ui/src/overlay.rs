@@ -27,7 +27,7 @@ pub fn render_reader_overlay(
     let mut c = UiCanvas::new(Some(&mut *frame), g.width.into(), g.height.into());
     let mut sample = None;
     let OverlayGeometry { x, y, width: w, height } = overlay_geometry(settings);
-    let h = height + if ui.panel == ReaderPanel::Settings { 43 } else { 0 };
+    let h = height + if ui.panel == ReaderPanel::Settings { SETTINGS_EXTRA_HEIGHT } else { 0 };
     c.clip(x, y, w, h);
     c.panel(x, y, w, h);
     let heading: &[u8] = match ui.panel {

@@ -169,7 +169,7 @@ fn settings(
         };
     }
     let note_top = SYSTEM_BODY_TOP + ROWS.len() as i32 * SYSTEM_ROW_PITCH + 26;
-    para(page.canvas(), 50, note_top, &note, 21, 428, note_top + 129);
+    para(page.canvas(), SYSTEM_CONTENT_LEFT, note_top, &note, 21, SYSTEM_CONTENT_WIDTH, note_top + 129);
 }
 // Leave room for the longest prefix and all 23 version bytes.
 fn version_label<'a>(line: &'a mut [u8; 34], prefix: &[u8], version: &[u8]) -> &'a [u8] {
@@ -202,31 +202,31 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
         crate::buttons::about_buttons(view),
         Some(b"About your X3"),
     );
-    text(page.canvas(), 50, 160, b"Newt for Xteink X3", 24, true, 428);
+    text(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, b"Newt for Xteink X3", 24, true, SYSTEM_CONTENT_WIDTH);
     text(
         page.canvas(),
-        50,
-        211,
+        SYSTEM_CONTENT_LEFT,
+        SYSTEM_BODY_TOP + 65,
         b"Offline reading. Little apps.",
         21,
         false,
-        428,
+        SYSTEM_CONTENT_WIDTH,
     );
     let mut version = [0; 34];
-    page.row(284, 0, Some(version_label(&mut version, b"Version: ", build.version)), !selected);
+    page.row(SYSTEM_BODY_TOP + 138, 0, Some(version_label(&mut version, b"Version: ", build.version)), !selected);
     let mut line = [0; 48];
     if format_build_line(build, &mut line) {
-        text(page.canvas(), 72, 331, &line, 21, false, 406);
+        text(page.canvas(), SYSTEM_CONTENT_LEFT + INDENT, SYSTEM_BODY_TOP + 185, &line, 21, false, SYSTEM_CONTENT_WIDTH - INDENT);
     }
-    page.row(284, 2, Some(b"What's new"), selected);
+    page.row(SYSTEM_BODY_TOP + 138, 2, Some(b"What's new"), selected);
     para(
         page.canvas(),
-        50,
-        459,
+        SYSTEM_CONTENT_LEFT,
+        SYSTEM_BODY_TOP + 313,
         b"Built on official FreeInk. Third-party source and font licenses are preserved.",
         21,
-        428,
-        699,
+        SYSTEM_CONTENT_WIDTH,
+        TEXT_BOTTOM,
     );
 }
 #[inline]
@@ -247,7 +247,7 @@ fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, na
     let mut b = Buffer::new(&mut buf);
     if slot == FirmwareSwitch::Switching {
         let _ = write!(b, "Switching to {}…", name.title());
-        para(page.canvas(), 50, 160, &buf, 24, 428, 300);
+        para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, &buf, 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 154);
         return;
     }
     let _ = write!(
@@ -255,13 +255,13 @@ fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, na
         "Newt saves your place, then restarts into {}.",
         name.title()
     );
-    para(page.canvas(), 50, 160, &buf, 24, 428, 240);
+    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, &buf, 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 94);
     // Unnamed firmware (such as the X3's own) has no card picker; readnewt.com/install covers card and USB.
     // Whole strings, not a write!: a format call costs more flash than the repeated words.
-    para(page.canvas(), 50, 256, switch_stays(name), 21, 428, 400);
+    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 110, switch_stays(name), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
     if slot != FirmwareSwitch::Available {
         switch_note(slot, name, &mut buf);
-        para(page.canvas(), 50, 416, &buf, 21, 428, 540);
+        para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 270, &buf, 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 394);
     }
 }
 pub struct WhatsNewUpdate<'a> {
@@ -276,28 +276,28 @@ pub fn draw_whats_new(c: &mut UiCanvas<'_>, updates: &[WhatsNewUpdate<'_>], mut 
         let mut rows = [0; 6];
         let mut bottom = top + 34;
         let Some(date) = u.date else { return false };
-        if u.changes[0].is_none() || width(date, 21, true) > 428 {
+        if u.changes[0].is_none() || width(date, 21, true) > SYSTEM_CONTENT_WIDTH {
             return false;
         }
         for (i, s) in u.changes.iter().enumerate() {
             let Some(s) = s else { break };
-            rows[i] = newt_ui_canvas::paragraph_rows(Some(s), 21, 406);
+            rows[i] = newt_ui_canvas::paragraph_rows(Some(s), 21, SYSTEM_CONTENT_WIDTH - INDENT);
             if rows[i] <= 0 {
                 return false;
             }
             bottom += rows[i] * 30 + 6;
         }
-        if bottom - 10 > 699 {
+        if bottom - 10 > TEXT_BOTTOM {
             return false;
         }
-        text(c, 50, top, date, 21, true, 428);
+        text(c, SYSTEM_CONTENT_LEFT, top, date, 21, true, SYSTEM_CONTENT_WIDTH);
         top += 34;
         for (i, s) in u.changes.iter().enumerate() {
             let Some(s) = s else { break };
-            c.rect(56, top + 11, 4, 1, true);
-            c.rect(55, top + 12, 6, 4, true);
-            c.rect(56, top + 16, 4, 1, true);
-            para(c, 72, top, s, 21, 406, 699);
+            c.rect(SYSTEM_CONTENT_LEFT + 6, top + 11, 4, 1, true);
+            c.rect(SYSTEM_CONTENT_LEFT + 5, top + 12, 6, 4, true);
+            c.rect(SYSTEM_CONTENT_LEFT + 6, top + 16, 4, 1, true);
+            para(c, SYSTEM_CONTENT_LEFT + INDENT, top, s, 21, SYSTEM_CONTENT_WIDTH - INDENT, TEXT_BOTTOM);
             top += rows[i] * 30 + 6;
         }
         top += 14;
@@ -315,30 +315,30 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
     #[cfg(feature = "dev-usb")]
     if let Some(evidence) = info.wake_evidence.filter(|e| e.available) {
         c.text(
-            50,
-            139,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP - 7,
             Some(b"Wake details (this boot)"),
             21,
             true,
-            428,
+            SYSTEM_CONTENT_WIDTH,
             true,
         );
         let mut line_text = [0; 64];
         for line in 0..newt_wake_evidence::LINES {
             crate::format_wake_evidence_line(evidence, line, &mut line_text);
             c.text(
-                50,
-                176 + line as i32 * 30,
+                SYSTEM_CONTENT_LEFT,
+                SYSTEM_BODY_TOP + 30 + line as i32 * 30,
                 Some(cstr(&line_text)),
                 21,
                 false,
-                428,
+                SYSTEM_CONTENT_WIDTH,
                 true,
             );
         }
         c.text(
-            50,
-            585,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 439,
             Some(if info.storage().is_some() {
                 b"Storage"
             } else {
@@ -346,44 +346,42 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
             }),
             17,
             true,
-            428,
+            SYSTEM_CONTENT_WIDTH,
             true,
         );
-        c.paragraph(50, 611, info.storage().or(info.wake), 21, 428, 699);
+        c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 465, info.storage().or(info.wake), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
         return;
     }
     let mut value = [0; 64];
-    for (y, label) in [
-        (153, b"Battery".as_slice()),
-        (236, b"Voltage"),
-        (319, b"Charging"),
-        (402, b"Display"),
-        (485, b"Memory"),
-    ] {
+    for (row, label) in [b"Battery".as_slice(), b"Voltage", b"Charging", b"Display", b"Memory"]
+        .into_iter()
+        .enumerate()
+    {
+        let y = SYSTEM_BODY_TOP + 7 + row as i32 * 83;
         let mut b = Buffer::new(&mut value);
-        let _ = match y {
-            153 => {
+        let _ = match row {
+            0 => {
                 if info.battery_known {
                     write!(b, "{}%", info.battery_percent.min(100))
                 } else {
                     b.write_str("Not measured yet")
                 }
             }
-            236 => {
+            1 => {
                 if info.millivolts_known {
                     write!(b, "{} mV", info.millivolts)
                 } else {
                     b.write_str("Not reported")
                 }
             }
-            319 => b.write_str(if !info.charging_known {
+            2 => b.write_str(if !info.charging_known {
                 "Not reported"
             } else if info.charging {
                 "Yes"
             } else {
                 "No"
             }),
-            485 => {
+            4 => {
                 if info.free_heap != 0 {
                     write!(b, "{} bytes free", info.free_heap)
                 } else {
@@ -392,25 +390,25 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
             }
             _ => Ok(()),
         };
-        text(c, 50, y, label, 17, true, 428);
+        text(c, SYSTEM_CONTENT_LEFT, y, label, 17, true, SYSTEM_CONTENT_WIDTH);
         text(
             c,
-            50,
+            SYSTEM_CONTENT_LEFT,
             y + 26,
-            if y == 402 {
+            if row == 3 {
                 info.panel.unwrap_or(b"Not reported")
             } else {
                 &value
             },
             24,
             false,
-            428,
+            SYSTEM_CONTENT_WIDTH,
         );
     }
     text(
         c,
-        50,
-        568,
+        SYSTEM_CONTENT_LEFT,
+        SYSTEM_BODY_TOP + 422,
         if info.storage().is_some() {
             b"Storage"
         } else {
@@ -418,16 +416,16 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
         },
         17,
         true,
-        428,
+        SYSTEM_CONTENT_WIDTH,
     );
     para(
         c,
-        50,
-        594,
+        SYSTEM_CONTENT_LEFT,
+        SYSTEM_BODY_TOP + 448,
         info.storage().or(info.wake).unwrap_or(b""),
         21,
-        428,
-        699,
+        SYSTEM_CONTENT_WIDTH,
+        TEXT_BOTTOM,
     );
 }
 /// Callback is called once only on ReadingStats, even with a null frame.
@@ -510,7 +508,7 @@ pub fn render_device_ui(
             let view = shown.view;
             let data = stats
                 .as_mut()
-                .map(|source| source(shown, stats::stats_graph_days(428)))
+                .map(|source| source(shown, stats::stats_graph_days(SYSTEM_CONTENT_WIDTH)))
                 .unwrap_or_default();
             stats::render_stats_graph_view(page.canvas(), view, &data);
         }

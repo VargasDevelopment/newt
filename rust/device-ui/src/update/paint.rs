@@ -2,7 +2,7 @@
 use super::*;
 use super::dispatch::{can_check, connect_focused, firmware, forget_focused, network_rows, order, present_count,
     returning, sets_up_wifi};
-use crate::{Buffer, cstr};
+use crate::{Buffer, TEXT_BOTTOM, cstr};
 use core::fmt::Write;
 use newt_core::update_card::FILE_BYTES;
 use newt_system_ui::*;
@@ -77,7 +77,7 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
     let c = page.canvas();
     let mut paragraph = |text: &[u8]| {
         let rows = paragraph_rows(Some(text), 21, SYSTEM_CONTENT_WIDTH);
-        c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), 21, SYSTEM_CONTENT_WIDTH, 699);
+        c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
         top += rows.max(1) * 30 + 16;
     };
     if returning {
@@ -130,7 +130,7 @@ fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Op
         WifiScan::Failed => Some(b"Newt could not look for networks.".as_slice()),
         WifiScan::Done if view.network_count == 0 => Some(b"No networks found.".as_slice()), _ => None };
     if let Some(note) = note { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + (row + 1) as i32 * SYSTEM_ROW_PITCH + 26,
-        Some(note), 21, SYSTEM_CONTENT_WIDTH, 699); }
+        Some(note), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM); }
 }
 pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
@@ -152,15 +152,19 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
     let c = page.canvas(); let mut text = [0; PASSWORD_BYTES + 1];
     folded_name(Some(&view.joining.name), b"Unnamed network", &mut text);
     c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, Some(&text), 24, true, SYSTEM_CONTENT_WIDTH, true);
-    c.outline(SYSTEM_CONTENT_LEFT, 190, SYSTEM_CONTENT_WIDTH, 52);
+    const FIELD_TOP: i32 = SYSTEM_BODY_TOP + 44;
+    c.outline(SYSTEM_CONTENT_LEFT, FIELD_TOP, SYSTEM_CONTENT_WIDTH, 52);
     let typed = view.password.size(); text[..typed].fill(b'*'); text[typed] = 0;
-    c.text(SYSTEM_CONTENT_LEFT + 12, 203, Some(&text), 24, false, SYSTEM_CONTENT_WIDTH - 24, true);
+    c.text(SYSTEM_CONTENT_LEFT + 12, FIELD_TOP + 13, Some(&text), 24, false, SYSTEM_CONTENT_WIDTH - 24, true);
     let _ = write!(Buffer::new(&mut text), "{} {}.{}", typed, if typed == 1 { "character" } else { "characters" },
         if complete { "" } else { " At least 8." });
-    c.text(SYSTEM_CONTENT_LEFT, 262, Some(&text), 21, false, SYSTEM_CONTENT_WIDTH, true);
-    c.paragraph(SYSTEM_CONTENT_LEFT, 300, Some(b"The side buttons move between rows."), 21, SYSTEM_CONTENT_WIDTH, 360);
+    c.text(SYSTEM_CONTENT_LEFT, FIELD_TOP + 72, Some(&text), 21, false, SYSTEM_CONTENT_WIDTH, true);
+    c.paragraph(SYSTEM_CONTENT_LEFT, FIELD_TOP + 110, Some(b"The side buttons move between rows."), 21, SYSTEM_CONTENT_WIDTH,
+        FIELD_TOP + 170);
     const UNIT: i32 = SYSTEM_CONTENT_WIDTH / 20;
-    const KEYS_TOP: i32 = 64 + 654 - 12 - 4 * 54 - 50;
+    // The keyboard's last row ends 12 px above the card's bottom edge.
+    const KEYS_TOP: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 12 - 4 * 54 - 50;
+    const _: () = assert!(KEYS_TOP >= FIELD_TOP + 170, "the keys clear the hint text");
     for r in 0..keyboard::rows(view.symbols) {
         let count = keyboard::columns(view.symbols, view.shifted, r);
         let units: i32 = (0..count).filter_map(|k| keyboard::key(view.symbols, view.shifted, r, k)).map(|key| key.width).sum();
@@ -196,10 +200,10 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
     let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
     let mut page = SystemPage::new(frame, bar, confirm_buttons(view), Some(b"Update"));
     let Some(index) = focused_offer(view) else { return; };
-    let offer = &view.offers[index]; let c = page.canvas(); let mut top = 160;
+    let offer = &view.offers[index]; let c = page.canvas(); let mut top = SYSTEM_BODY_TOP + 14;
     let mut paragraph = |text: &[u8], size: u32| {
         let rows = paragraph_rows(Some(text), size, SYSTEM_CONTENT_WIDTH);
-        c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), size, SYSTEM_CONTENT_WIDTH, 699);
+        c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), size, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
         top += rows.max(1) * (size as i32 + 9) + 16;
     };
     let mut text = [0; 160]; let other = firmware_title(view.target_name);
