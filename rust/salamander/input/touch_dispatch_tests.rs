@@ -9,8 +9,17 @@ const ROW_POINT: Point = Point { x: 65, y: 55 };
 const ACTIVATE: HitTarget = HitTarget { rect: ROW, action: Action::Activate, index: Some(2) };
 
 fn sample(touch: &mut TouchDispatch, generation: u32, point: Option<Point>) -> Option<ResolvedTap> {
-    touch.resolve(PanelEvent::Touch(TouchSample { at_ms: 30, generation, point }))
+    touch.resolve(PanelEvent::Touch(TouchSample { at_ms: 30, generation, point })).map(|action| match action {
+        PanelAction::Tap(tap) => tap,
+        PanelAction::Home => panic!("a panel touch cannot return Home"),
+    })
 }
+
+fn home_key(touch: &mut TouchDispatch, hold: bool, generation: u32) -> Option<PanelAction> {
+    touch.resolve(PanelEvent::HomeKey { hold, generation })
+}
+
+const BACK: PanelAction = PanelAction::Tap(ResolvedTap { action: Action::Back, index: None });
 
 fn tap(touch: &mut TouchDispatch, generation: u32, point: Point) -> Option<ResolvedTap> {
     assert_eq!(sample(touch, generation, Some(point)), None);
@@ -54,7 +63,8 @@ fn transient_paint_and_overflow_cannot_publish_partial_targets() {
     touch.completed(Orientation::Portrait);
     let transient = touch.capture_frame().generation;
     assert_eq!(tap(&mut touch, transient, ROW_POINT), None);
-    assert_eq!(touch.resolve(PanelEvent::HomeKey { generation: transient }), None);
+    assert_eq!(home_key(&mut touch, false, transient), None);
+    assert_eq!(home_key(&mut touch, true, transient), None);
 
     let targets = touch.stage(SCREEN);
     for _ in 0..16 { assert!(targets.push(ACTIVATE)); }
@@ -92,8 +102,72 @@ fn focus_only_repaint_retains_rectangles_and_retires_queued_samples() {
     touch.resume();
     let after = touch.capture_frame().generation;
     assert!(tap(&mut touch, after, ROW_POINT).is_some());
-    assert_eq!(touch.resolve(PanelEvent::HomeKey { generation: after }),
-        Some(ResolvedTap { action: Action::Back, index: None }));
+    assert_eq!(home_key(&mut touch, false, after), Some(BACK));
+}
+
+#[test]
+fn home_key_tap_is_back_and_hold_returns_home_only_from_its_frame() {
+    let mut touch = TouchDispatch::default();
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    let before = touch.capture_frame().generation;
+    // Pressed while the next screen was still refreshing.
+    stage(&mut touch);
+    let blocking = touch.capture_frame().generation;
+    touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    for stale in [before, blocking] {
+        assert_eq!(home_key(&mut touch, false, stale), None, "stale tap {stale}");
+        assert_eq!(home_key(&mut touch, true, stale), None, "stale hold {stale}");
+    }
+    assert_eq!(home_key(&mut touch, false, shown), Some(BACK));
+    assert_eq!(home_key(&mut touch, true, shown), Some(PanelAction::Home));
+    let mut queued = [PanelEvent::HomeKey { hold: true, generation: before },
+        PanelEvent::HomeKey { hold: true, generation: shown }].into_iter();
+    assert_eq!(touch.take(|| queued.next()), Some(PanelAction::Home), "a stale hold cannot hide the next one");
+    touch.suspend();
+    assert_eq!(home_key(&mut touch, true, shown), None, "dispatch retired the frame");
+}
+
+/// The Backs a hold sends, given whether each one changed something and
+/// the screen it left showing.
+fn home_return(screens: &[(bool, app::Screen)]) -> usize {
+    let mut home = HomeReturn::default();
+    home.start();
+    let mut backs = 0;
+    for &(changed, screen) in screens {
+        if !home.take() { break; }
+        backs += 1;
+        home.settle(changed, !matches!(screen, app::Screen::Home));
+    }
+    backs
+}
+
+#[test]
+fn home_return_backs_out_until_home_and_stops_at_a_refusal() {
+    use app::Screen::{Device, EpubReading, Home};
+    // The deepest chain today: What's New, About, Settings, then Home.
+    let mut state = AppState { screen: Device, about: app::AboutView::WhatsNew, ..AppState::default() };
+    let mut home = HomeReturn::default();
+    home.start();
+    let mut backs = 0;
+    while home.take() {
+        backs += 1;
+        let changed = app::dispatch(&mut state, Action::Back);
+        home.settle(changed, state.screen != Home);
+    }
+    assert_eq!((state.screen, backs), (Home, 3));
+    assert_eq!(home_return(&[(true, EpubReading), (false, EpubReading), (true, Device)]), 2, "a refused Back ends the return");
+    assert_eq!(home_return(&[(true, Device); 20]), 8, "a Back that never leaves is bounded");
+
+    // A Back diverted before `settle`, then an unrelated press that changes a screen.
+    let mut home = HomeReturn::default();
+    home.start();
+    assert!(home.take());
+    assert!(!home.take(), "the diverted Back ended the return");
+    home.settle(true, true);
+    assert!(!home.take(), "an unrelated press cannot restart it");
+    assert!(!HomeReturn::default().take(), "no Back without a hold");
 }
 
 #[test]

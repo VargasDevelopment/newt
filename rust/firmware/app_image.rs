@@ -160,8 +160,7 @@ impl<'sdk> Application<'sdk> {
         info.firmware_switch = if crate::firmware_switch::found(board, &mut info.other_firmware) {
             newt_device_ui::FirmwareSwitch::Available
         } else { newt_device_ui::FirmwareSwitch::Missing };
-        info.panel = Some(if probe.verdict == 2 { b"X3 / panel probe inconclusive".as_slice() }
-            else if probe.promoted != 0 { b"X3 / UC8279 detected" } else { b"X3 / UC8253 assumed" });
+        info.panel = Some(crate::app_runtime::info::panel_label(probe));
         Ok(Self {
             app: AppState::default(), library: LibraryUiState::default(), catalog: None,
             tiny: TinyState::default(), pause, quick_start: quick_start::State::default(),

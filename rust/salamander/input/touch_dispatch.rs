@@ -6,6 +6,49 @@ use crate::{ResolvedTap, resolve, touch::{PanelEvent, TouchFrame, TouchOutcome,
 
 pub type Targets = HitTargets<16>;
 
+/// What one accepted panel event asks of the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelAction {
+    Tap(ResolvedTap),
+    /// A Home-key hold. The runtime returns Home through `HomeReturn`.
+    Home,
+}
+
+/// Back presses one Home-key hold may send, the first included. The deepest
+/// chain today is three; the margin covers a page added later.
+const HOME_BACKS: u8 = 8;
+
+/// A Home-key hold returns Home through ordinary Back presses, so each screen
+/// keeps its own exit (overlays close, reading progress saves) and may refuse.
+/// Power stays Sleep only.
+#[derive(Default)]
+pub struct HomeReturn {
+    /// Backs left, armed only between `start`/`settle` and the next `take`.
+    armed: u8,
+    /// Backs left including the one being dispatched; zero for other presses.
+    current: u8,
+}
+
+impl HomeReturn {
+    pub fn start(&mut self) {
+        self.armed = HOME_BACKS;
+    }
+
+    /// Call once before every press. Whether that press is the return's next
+    /// Back. A Back that never reaches `settle` ends the return.
+    pub fn take(&mut self) -> bool {
+        self.current = core::mem::take(&mut self.armed);
+        self.current != 0
+    }
+
+    /// After a dispatched press: continue only after a Back that changed
+    /// something, while a screen it can leave is still showing.
+    pub fn settle(&mut self, changed: bool, leavable: bool) {
+        let current = core::mem::take(&mut self.current);
+        self.armed = if changed && leavable { current.saturating_sub(1) } else { 0 };
+    }
+}
+
 /// The zero-length array keeps the controller out of devices without touch.
 #[derive(Default)]
 pub struct DeviceTouch([TouchDispatch; INPUT_CAPS.touch.is_some() as usize]);
@@ -102,15 +145,15 @@ impl TouchDispatch {
         }
     }
 
-    pub fn take(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>) -> Option<ResolvedTap> {
+    pub fn take(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>) -> Option<PanelAction> {
         // Rejected contacts still need to consume their lift.
         while let Some(event) = receive() {
-            if let Some(tap) = self.resolve(event) { return Some(tap); }
+            if let Some(action) = self.resolve(event) { return Some(action); }
         }
         None
     }
 
-    pub fn resolve(&mut self, event: PanelEvent) -> Option<ResolvedTap> {
+    pub fn resolve(&mut self, event: PanelEvent) -> Option<PanelAction> {
         match event {
             PanelEvent::Touch(sample) => {
                 // Consume lifts even in invalid frames, but never start a contact there.
@@ -120,10 +163,10 @@ impl TouchDispatch {
                 };
                 // Painted rectangles are exact: Back stops at the card edge,
                 // and Books captions outside cover rectangles are inert.
-                resolve(point, &self.targets, sample.generation, 0)
+                resolve(point, &self.targets, sample.generation, 0).map(PanelAction::Tap)
             }
-            PanelEvent::HomeKey { generation } if self.phase == Phase::Published && generation == self.generation =>
-                Some(ResolvedTap { action: Action::Back, index: None }),
+            PanelEvent::HomeKey { hold, generation } if self.phase == Phase::Published && generation == self.generation =>
+                Some(if hold { PanelAction::Home } else { PanelAction::Tap(ResolvedTap { action: Action::Back, index: None }) }),
             PanelEvent::HomeKey { .. } => None,
         }
     }

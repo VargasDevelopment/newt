@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! The one frozen readDeviceInfo body, shared by the selected boot mode.
 #![forbid(unsafe_code)]
-use newt_c3_board::{MonotonicClock, hardware::{HardwareError, HardwareReader}};
-use newt_device_ui::DeviceInfo;
+use newt_c3_board::{MonotonicClock, Probe, hardware::{HardwareError, HardwareReader}};
+use newt_device_ui::{DeviceInfo, device_copy::*};
+
+/// The Diagnostics panel line for this boot's display-controller probe.
+pub fn panel_label(probe: &Probe) -> &'static [u8] {
+    if probe.verdict == 2 { named_copy!(PANEL_INCONCLUSIVE, DEVICE_SHORT_NAME) }
+    else if probe.promoted != 0 { named_copy!(PANEL_UC8279, DEVICE_SHORT_NAME) }
+    else { named_copy!(PANEL_UC8253, DEVICE_SHORT_NAME) }.as_bytes()
+}
 
 pub fn read_device_info(info: &mut DeviceInfo<'_>, hardware: &mut HardwareReader<'_>, clock: &MonotonicClock) -> Result<u32, HardwareError> {
     let status = hardware.battery_status()?;

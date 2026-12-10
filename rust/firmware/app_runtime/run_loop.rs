@@ -15,7 +15,7 @@ use crate::{
 use core::{convert::Infallible, fmt::Write};
 use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError};
 use newt_core::{app::{self, Action, Screen}, frame::INPUT_CAPS, update_confirm};
-use newt_input_policy::{self as input, Consumption, native::QueueItem};
+use newt_input_policy::{self as input, Consumption, native::QueueItem, touch_dispatch::{HomeReturn, PanelAction}};
 use newt_native_input_owner::{InputStart, StartFailure, TaskNotRunning};
 use newt_ui_canvas::Frame;
 
@@ -169,10 +169,16 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         // A timed-out action's Home is on the panel by now, so this drain is the
         // last that can hold a press made before it.
         let home_painted = ui.home_unseen;
+        let mut home_return = HomeReturn::default();
         loop {
             #[cfg(feature = "dev-usb")]
             let mut cancellation = false;
-            let (action, physical, button, index) = if let Some(item) = events.queue.try_receive() {
+            let (action, physical, button, index) = if INPUT_CAPS.touch.is_some() && home_return.take() {
+                // A Home-key hold's Backs go ahead of anything queued after it.
+                reader.note_input(home.bus.board.millis());
+                ui.begin_press(reader);
+                (Action::Back, true, None, None)
+            } else if let Some(item) = events.queue.try_receive() {
                 let button = match &item {
                     QueueItem::Physical(event) => event.queue_code(),
                     QueueItem::Synthetic { button, .. } => *button,
@@ -234,13 +240,17 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 let Some(action) = action else { continue; };
                 let action = newt_input_policy::facing(core_action(action), button, ui.app.screen, ui.displayed.orientation());
                 (action, physical, Some(button), None)
-            } else if INPUT_CAPS.touch.is_some() && let Some(tap) = ui.displayed.touch.get().and_then(|touch| {
+            } else if INPUT_CAPS.touch.is_some() && let Some(panel) = ui.displayed.touch.get().and_then(|touch| {
                 touch.take(|| events.queue.try_receive_panel())
             }) {
                 if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books) { continue; }
-                reader.note_input(home.bus.board.millis());
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
+                let PanelAction::Tap(tap) = panel else {
+                    home_return.start();
+                    continue;
+                };
+                reader.note_input(home.bus.board.millis());
                 ui.begin_press(reader);
                 (tap.action, true, None, tap.index)
             } else {
@@ -288,6 +298,11 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 work => reader.work(home, ui, work, logical, events),
             };
             if zone_move { moved |= dispatched.changed; } else { changed |= dispatched.changed; }
+            if INPUT_CAPS.touch.is_some() {
+                // Quick Start (and its computer setup) steps back one page per Back, so a hold sends it one.
+                let leavable = !matches!(ui.app.screen, Screen::Home | Screen::QuickStart);
+                home_return.settle(dispatched.changed || work_changed, leavable);
+            }
             changed |= work_changed || ui.press_answered();
             sync_back_button(ui, events.control);
             #[cfg(feature = "dev-usb")]
