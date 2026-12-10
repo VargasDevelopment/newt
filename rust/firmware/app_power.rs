@@ -3,7 +3,17 @@
 //! the required preparation callback while input remains suspended.
 use crate::{app_image::Home, retained_runtime::record::{SleepRecord, stamp_rejection}};
 use core::fmt::Write;
+use newt_c3_board::PowerPress;
 use newt_input_policy::native::QuiescedInput;
+
+pub struct SleepTail {
+    #[cfg(feature = "dev-usb")]
+    pub(crate) visible_us: u32,
+    #[cfg(feature = "dev-usb")]
+    pub(crate) request_us: u32,
+    #[cfg(feature = "dev-usb")]
+    pub(crate) timer_wake: bool,
+}
 
 pub fn delay_ms(ms: u32) {
     // SAFETY: the application's UI loop runs on the Arduino FreeRTOS task with
@@ -18,21 +28,48 @@ pub fn stop() -> ! { crate::stop() }
 /// derived I/O before returning the record. This fixed image boundary never
 /// resumes the task after rails or wake configuration have been committed.
 pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &QuiescedInput<'_>,
-    prepare: &mut dyn FnMut(&mut Home<'sdk>) -> SleepRecord,
+    power_press: Option<&mut PowerPress<'_>>,
+    queued_wake: bool,
+    mut tail: SleepTail,
+    prepare: &mut dyn FnMut(&mut Home<'sdk>, &mut SleepTail) -> SleepRecord,
 ) -> bool {
-    // SAFETY: the caller holds the actual suspended input task token. No
-    // frame, GPIO or parser loan exists at this application tail boundary.
+    let Some(power_press) = power_press else { return false; };
+    // SAFETY: the task is suspended and the scoped Power handler only samples
+    // the pin. No frame or parser loan reaches this boundary.
     unsafe { home.bus.board.wait_power_release(input); }
     // SAFETY: the same physical-input barrier remains live through reset.
     if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return false; }
-    let mut retained = prepare(home);
+    let mut retained = prepare(home, &mut tail);
     let _ = home.write_retained_sleep(&retained);
     let _ = home.bus.board.panel_sleep();
+    #[cfg(feature = "dev-usb")]
+    {
+        let pre_rails_us = home.bus.board.micros();
+        let _ = writeln!(home.bus.log, "Sleep tail us: {} {}",
+            tail.request_us.wrapping_sub(tail.visible_us), pre_rails_us.wrapping_sub(tail.request_us));
+    }
+    home.bus.log.flush();
+    if power_press.finish() || queued_wake {
+        restart_to_saved_route(home, &mut retained);
+    }
+    #[cfg(feature = "dev-usb")]
+    if tail.timer_wake && !newt_c3_board::arm_dev_sleep_timer(input) {
+        restart_to_saved_route(home, &mut retained);
+    }
     // SAFETY: the image's actual prepare callback closed every selected
     // file, optional session and storage/parse loan before this point.
     unsafe { home.bus.board.power_down_rails(input); }
-    home.bus.log.flush();
     enter_prepared_sleep(home, input, &mut retained)
+}
+
+/// Preparation closed the reader. Reuse the rejected-sleep boot path before
+/// cutting any rails or returning control to the input task.
+#[inline(never)]
+fn restart_to_saved_route(home: &mut Home<'_>, retained: &mut SleepRecord) -> ! {
+    stamp_rejection(retained);
+    let _ = home.write_retained_sleep(retained);
+    home.bus.board.restart();
+    stop()
 }
 
 /// Frozen enterDeepSleep's named, straight-line try/stamp/restart boundary.

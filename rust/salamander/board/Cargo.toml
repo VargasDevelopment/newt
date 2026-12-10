@@ -23,5 +23,6 @@ newt-sdk-heap = { path = "../sdk-heap" }
 a4 = ["salamander-device/a4", "newt-input-policy/a4"]
 default = ["rust-app"]
 rust-app = []
+dev-usb = []
 embedded-sample = []
 page-turn-trace = []

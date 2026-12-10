@@ -75,7 +75,7 @@ def start_failure_graph(run, workspace, support, target_name='start-failure-targ
     target = run.output / target_name
     run.cargo(workspace, target, 'build', '--release', '--lib', '-p', 'newt-native-input-owner',
               '-p', 'newt-device-ui', '-p', 'newt-tiny-app', '-p', 'newt-stage-home',
-              '--features', 'newt-device-ui/dev-usb',
+              '--features', 'newt-device-ui/dev-usb,newt-c3-board/dev-usb',
               '--target', 'x86_64-unknown-linux-gnu')
     return target, clock.rlibs(target / 'x86_64-unknown-linux-gnu/release/deps', support.require)
 

@@ -196,9 +196,9 @@ impl Reader for Runtime {
     }
 
     fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>, now: u32,
+        events: &mut Events<'_, '_>, tail: &mut crate::app_power::SleepTail,
     ) -> SleepRecord {
-        Runtime::prepare_sleep(self, home, ui, logical, events, now)
+        Runtime::prepare_sleep(self, home, ui, logical, events, tail)
     }
 
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32) { Runtime::cancel_sleep(self, home, now); }

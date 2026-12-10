@@ -189,6 +189,8 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     env.update(build.environment(env, 'host-preview'))
     dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
+    if dev_usb:
+        defines = (*defines, '-DNEWT_DEV_USB=1')
     build.dependencies(dependency_features, dev_usb=dev_usb)
     (work / 'expat_bridge.c').write_text(
         expat_bridge((ROOT / 'rust/target-expat/native/expat_bridge.c').read_text()))

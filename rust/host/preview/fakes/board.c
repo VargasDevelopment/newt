@@ -10,6 +10,7 @@
 #include "board.h"
 #include "hardware.h"
 #include "frame_check.h"
+#include "sleep_power_edge.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -216,15 +217,40 @@ void preview_save_retained(void) {
 }
 
 size_t nsc_write(const uint8_t *data, size_t length);
-void nb_wait_power_release(void) {}
+static uint32_t *power_capture;
+uint32_t nb_capture_power_press(uint32_t state[2]) {
+    power_capture = state;
+    return 1;
+}
+void nb_wait_power_release(void) {
+    if (!power_capture || !preview_conf("sleep.power_edge")) return;
+    nb_sample_power_edge(power_capture, 0, 10000);
+    nb_sample_power_edge(power_capture, 1, 10500);
+    nb_sample_power_edge(power_capture, 0, 11000);
+}
 uint32_t nb_arm_power_wake(void) {
     if (preview_conf_is("sleep.refuse_wake", "1")) {
         static const uint8_t line[] = "Preview wake arm: refused\n";
         nsc_write(line, sizeof(line) - 1);
         return 0;
     }
+    if (power_capture && preview_conf_is("sleep.power_edge", "tap")) {
+        nb_sample_power_edge(power_capture, 1, 50000);
+        nb_sample_power_edge(power_capture, 0, 100000);
+    }
     return 1;
 }
+uint32_t nb_finish_power_capture(uint32_t state[2]) {
+    power_capture = NULL;
+    return state[0] == NB_POWER_CAPTURED;
+}
+#if defined(NEWT_DEV_USB) && NEWT_DEV_USB
+int32_t nb_dev_sleep_timer(void) {
+    static const uint8_t line[] = "Preview sleep timer armed\n";
+    nsc_write(line, sizeof(line) - 1);
+    return 0;
+}
+#endif
 void nb_power_down_rails(void) {}
 /* Battery sleep is a power-off on the X3; the driver's "wake" is the next boot. */
 int32_t nb_try_sleep(void) { preview_finish(0, "sleep"); return 0; }

@@ -23,6 +23,8 @@ use text::Text;
 pub const CHUNK_BYTES: usize = 160;
 pub const FRAME_BYTES: usize = newt_core::frame::FRAME_BYTES;
 pub const PURGE_CACHE_BUTTON: u8 = 0x7e;
+#[cfg(feature = "dev-usb")]
+pub const SLEEP_TIMER_BUTTON: u8 = 0x7d;
 
 /// Sole UI-task protocol state. Physical-input exclusion is supplied by the
 /// existing input owner, not by a second bridge or a retained frame reference.
