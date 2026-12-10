@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod contract;
 mod data;
+mod layout;
 mod shell;
 mod sleep_frost;
 pub use contract::*;
@@ -125,19 +126,10 @@ pub const fn clamped_list_buttons<'a>(
     }
 }
 pub const SYSTEM_ROW_PITCH: i32 = 43;
-// The card sits under the 64 px system bar and above the footer, inset from
-// the frame's sides, so system pages follow the device's screen size.
-const SYSTEM_BAR_HEIGHT: i32 = 64;
-const CARD_SIDE_INSET: i32 = 28;
-/// The 44 px footer plus a 30 px gap above it.
-const CARD_BOTTOM_INSET: i32 = 74;
 const CONTENT_INSET: i32 = 22;
-pub const SYSTEM_CARD: Card = Card {
-    x: CARD_SIDE_INSET,
-    y: SYSTEM_BAR_HEIGHT,
-    width: WIDTH as i32 - 2 * CARD_SIDE_INSET,
-    height: HEIGHT as i32 - SYSTEM_BAR_HEIGHT - CARD_BOTTOM_INSET,
-};
+/// The card sits under the system bar and above the footer, inset from the
+/// safe sides, so system pages follow the device's `Screen`.
+pub const SYSTEM_CARD: Card = layout::SHELL.card;
 pub const SYSTEM_CONTENT_LEFT: i32 = SYSTEM_CARD.x + CONTENT_INSET;
 pub const SYSTEM_CONTENT_WIDTH: i32 = SYSTEM_CARD.width - 2 * CONTENT_INSET;
 pub const SYSTEM_TITLE_TOP: i32 = SYSTEM_CARD.y + 20;
@@ -146,9 +138,9 @@ pub const SYSTEM_BODY_TOP: i32 = SYSTEM_TITLE_TOP + 62;
 // Keep the content inside the card and the card clear of the bar and footer.
 const _: () = assert!(
     SYSTEM_CARD.x >= 0
-        && SYSTEM_CARD.y >= SYSTEM_BAR_HEIGHT
+        && SYSTEM_CARD.y >= layout::SHELL.bar_bottom
         && SYSTEM_CARD.x + SYSTEM_CARD.width <= WIDTH as i32
-        && SYSTEM_CARD.y + SYSTEM_CARD.height <= HEIGHT as i32 - CARD_BOTTOM_INSET
+        && SYSTEM_CARD.y + SYSTEM_CARD.height < layout::SHELL.footer_top
         && SYSTEM_CONTENT_LEFT >= SYSTEM_CARD.x
         && SYSTEM_CONTENT_WIDTH > 0
         && SYSTEM_CONTENT_LEFT + SYSTEM_CONTENT_WIDTH <= SYSTEM_CARD.x + SYSTEM_CARD.width
