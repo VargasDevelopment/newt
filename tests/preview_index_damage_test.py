@@ -10,6 +10,7 @@ from preview_index_budget_test import (
     BACK, CONFIRM, INDEX_OUTCOME, INDEX_PATH, RIGHT, TO_CONTENTS, assert_open, control,
     diag_of, negative_controls, page_turn_fixtures, preview_driver, reopened, rust_preview, seed_styles, traced,
 )
+from preview_index_look_ahead_test import NEXT, PREPARED
 from preview_reader_cancel_test import ACTION_TOTAL, BUDGET_US, DOWN, GENERATION, HOME, LEFT, NO_SESSION, POWER, screen_of, selected_book
 
 OPEN = (BACK, 7)
@@ -29,6 +30,7 @@ COLD_CHECKPOINT = 'cold boot lost the acknowledged checkpoint'
 SESSION_CREDIT = 'reopening lost credit from the same reading session'
 WAKE_READING = 'Power during the reopen did not request reading on wake'
 OPENING_FRAME = 'index recovery did not paint the Opening frame'
+UNREAD_BLOCK = 'look-ahead read an index block it does not consume'
 
 SLOW_TURN = '                    self.finish_slow_turn_image(home, ui, logical, events, action, before, cache_first, &mut exit);'
 EXIT_GUARD = '                        && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))\n'
@@ -118,15 +120,39 @@ def truncated_index(binary):
         print('PASS a truncated index reopens at the saved page')
 
 
+def prepared_next(log):
+    """Statuses of the look-ahead runs from the first next=1 start on."""
+    start = NEXT.search(log)
+    return [status for status, _ in PREPARED.findall(log[start.end():])] if start else []
+
+
 def read_error(binary):
     with tempfile.TemporaryDirectory(prefix='newt-index-eio-') as tmp:
         directory = Path(tmp)
         index, expected = seed_styles(binary, directory, 12, extra_members=550)
-        fault = {'card.index.error': index.name, 'card.index.error.offset': '8192',
-                 'card.index.error.kind': 'read-eio'}
-        before, _ = traced(binary, directory, JUMP[:-1], **fault)
+        eio = f'read-eio {index_path(index, directory)}'
+        clean, _ = traced(binary, directory, JUMP, **{'card.index.error': ''})
+        assert diag_of(clean)['actual_spine'] != '0'
+        # Look-ahead's first index query reads block 0; producer=1 spares the
+        # foreground, so the same boot's jump must still use the index.
+        fault = {'card.index.error': index.name, 'card.index.error.offset': '0',
+                 'card.index.error.kind': 'read-eio', 'card.index.error.producer': '1'}
         log, trace = traced(binary, directory, JUMP, **fault)
-        assert trace.count(f'read-eio {index_path(index, directory)}') >= 2
+        statuses = prepared_next(log)
+        assert statuses and statuses[0] != '0' and eio in trace
+        assert INDEX_OUTCOME.findall(log) == ['0']
+        assert_open(log)
+        assert index.read_bytes() == expected and position(log) == position(clean)
+        # Look-ahead reads only the blocks it consumes, so it prepares past an
+        # unread bad block (#249), and the jump that needs that block fails.
+        fault = {'card.index.error': index.name, 'card.index.error.offset': '8192',
+                 'card.index.error.kind': 'read-eio', 'card.index.error.producer': ''}
+        before, prefix = traced(binary, directory, JUMP[:-1], **fault)
+        log, trace = traced(binary, directory, JUMP, **fault)
+        statuses = prepared_next(log)
+        assert statuses and all(status == '0' for status in statuses), UNREAD_BLOCK
+        # Only the final Confirm's jump reads the bad block.
+        assert eio not in prefix and eio in trace
         assert INDEX_OUTCOME.findall(log) == ['0']
         assert index.read_bytes() == expected and position(log) == position(before)
         print('PASS read errors during look-ahead and navigation preserve the index without a reopen')
@@ -382,6 +408,10 @@ def main():
         control([('reader_image_action.rs',
                   'memory.owner_mut().state.note_index_reopen();',
                   'let _ = memory;')], one_reopen, REOPENED_TWICE)
+        control([], read_error, UNREAD_BLOCK,
+                dependencies=[('native-storage/src/chapter_cache.rs',
+                               'if complete || (page && self.file.producing()) {',
+                               'if complete || self.file.producing() {')])
 
 
 if __name__ == '__main__':

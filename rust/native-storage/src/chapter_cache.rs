@@ -3,7 +3,7 @@
 //! Pages/ holds block-envelope pages; every other record is footered in Meta/.
 use super::{Authority, IndexRead, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
 use newt_sdk_heap::Bytes;
-use newt_core::cache_names::namespace::{PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, envelope_kind, hex};
+use newt_core::cache_names::namespace::{Kind, PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, envelope_kind, hex};
 use newt_core::page_cache::CacheStorage;
 use newt_core::page_envelope::{self as envelope, BLOCK_BYTES, MANIFEST_BYTES, MAX_EXTENT, Query};
 
@@ -416,8 +416,12 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.state.payload = bytes;
         true
     }
-    /// Foreground: a presence and extent hint only. Every producer admission,
-    /// including a retained lease, proves the complete candidate first.
+    /// Foreground: a presence and extent hint only. Under a producer, a page
+    /// descriptor proves the complete candidate first, because `exists()` and
+    /// `file_size()` later accept the retained descriptor as an adoptable
+    /// page. A producer only reads an index, so it gets the hint too: the
+    /// query proves each block it consumes, and a whole-index proof would
+    /// spend two of the scope's 128 reads per block.
     fn page_hint(&mut self, complete: bool, cancel: Option<&dyn Authority>) -> bool {
         self.state.lookup = Lookup::Unknown;
         let mut route = [0; 32];
@@ -436,7 +440,8 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if !envelope::inspect_for(self.envelope_name(), &manifest, extent, &route, &mut payload) {
             return self.invalid_payload();
         }
-        if complete || self.file.producing() {
+        let page = envelope_kind(self.file.suffix().as_bytes()) == Some(Kind::Page);
+        if complete || (page && self.file.producing()) {
             let Some(mut scratch) = Self::scratch() else {
                 return false;
             };
