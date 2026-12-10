@@ -8,7 +8,6 @@ use newt_system_ui::{
     SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH,
     SYSTEM_TITLE_TOP, SystemBar, SystemButtons, SystemPage, clamped_list_buttons,
     draw_frosted_system_header, draw_system_footer, list_overlay_buttons, list_overlay_contract,
-    render_list_overlay,
 };
 use newt_ui_canvas::{Frame, HomePlane, UiCanvas, paragraph_rows, text_width};
 
@@ -121,7 +120,8 @@ fn option(c: &mut UiCanvas<'_>, top: i32, orientation: Orientation, focused: boo
     c.paragraph(LEFT + OPTION_TEXT, top + 56, Some(orientation.pages_line().as_bytes()), 21,
         WIDTH - OPTION_TEXT - 16, top + OPTION_HEIGHT - 4);
 }
-fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
+fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, state: &State, facts: &Facts) -> i32 {
+    let c = page.canvas();
     match state.step {
         Step::Welcome => {
             // Reuse Sleep's existing asset and brand-only paint, not its scene.
@@ -135,7 +135,9 @@ fn step_text(c: &mut UiCanvas<'_>, state: &State, facts: &Facts) -> i32 {
             let next = paragraph(c, SYSTEM_BODY_TOP, b"Books rotate; Home stays in portrait.") + 16;
             let mut top = next;
             for orientation in Orientation::ALL {
-                option(c, top, orientation, state.focus == orientation as u8);
+                option(page.canvas(), top, orientation, state.focus == orientation as u8);
+                page.record_target(newt_system_ui::Card { x: LEFT, y: top, width: WIDTH, height: OPTION_HEIGHT },
+                    newt_core::app::Action::Activate, Some(orientation as u8));
                 top += OPTION_HEIGHT + OPTION_GAP;
             }
             top + 4
@@ -216,18 +218,20 @@ pub fn contract(state: &State, facts: &Facts) -> ButtonContract<'static> {
     ButtonContract::from_buttons(step_buttons(state, facts), ActionSet::SYSTEM_SLEEP)
 }
 
-fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut Frame>) {
+fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut Frame>,
+    targets: &mut impl newt_system_ui::HitTargetSink,
+) {
     let rows = rows(state.step, facts);
     let focus = if usize::from(state.focus) < rows.len() { usize::from(state.focus) } else { 0 };
     let row = rows[focus];
-    let mut page = SystemPage::new(frame, bar, step_buttons(state, facts), title(state.step));
+    let mut page = SystemPage::collect(frame, bar, step_buttons(state, facts), title(state.step), targets);
     counter(page.canvas(), state.step);
-    let mut top = step_text(page.canvas(), state, facts);
+    let mut top = step_text(&mut page, state, facts);
     let mut label_scratch = [0; 48];
     let mut note_scratch = [0; 128];
     let first = if state.step == Step::Reading { CARDS } else { 0 };
     for (index, &row) in rows.iter().enumerate().skip(first) {
-        page.row(top, (index - first) as u32, Some(label(row, facts, &mut label_scratch)), index == focus);
+        page.selectable_row(top, (index - first) as u32, Some(label(row, facts, &mut label_scratch)), index == focus, index as u8);
     }
     top += (rows.len() - first) as i32 * SYSTEM_ROW_PITCH + 20;
     if let Some(text) = note(state, facts, row, &mut note_scratch) {
@@ -238,21 +242,27 @@ fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut
 /// With a list, repaint the ENTIRE scratch behind it before the frost reads it.
 /// No frame reference escapes, no refresh/capture occurs and no buffer is owned.
 pub fn render(state: &State, facts: &Facts, bar: &SystemBar,
-              mut frame: Option<&mut Frame>, scratch: Option<&mut Frame>) {
+              frame: Option<&mut Frame>, scratch: Option<&mut Frame>) {
+    render_to(state, facts, bar, frame, scratch, &mut ());
+}
+
+pub fn render_to(state: &State, facts: &Facts, bar: &SystemBar,
+    mut frame: Option<&mut Frame>, scratch: Option<&mut Frame>, targets: &mut impl newt_system_ui::HitTargetSink,
+) {
     if state.zone_list_open {
         if let Some(scratch) = scratch {
             let behind = State { zone_list_open: false, focus: 0, ..*state };
-            render_step(&behind, facts, bar, Some(scratch));
+            render_step(&behind, facts, bar, Some(scratch), &mut ());
             let labels = TIME_ZONE_LABELS.map(|label| Some(label.as_bytes()));
             // The fixed 15-row source list satisfies ListOverlay's bound.
             let Some(list) = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels) else { return; };
-            render_list_overlay(&list, state.focus, Some(scratch), frame.as_deref_mut());
+            newt_system_ui::render_list_overlay_to(&list, state.focus, Some(scratch), frame.as_deref_mut(), targets);
             draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());
             draw_system_footer(frame, list_overlay_buttons(&list, state.focus), HomePlane::Monochrome);
             return;
         }
     }
-    render_step(state, facts, bar, frame);
+    render_step(state, facts, bar, frame, targets);
 }
 
 #[cfg(test)]

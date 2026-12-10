@@ -73,6 +73,7 @@ pub trait Reader {
         events: &mut Events<'_, '_>, force: bool) -> Result<bool, Error>;
     fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_>;
     fn facts(&self) -> ReaderFacts;
+    fn select_touch_row(&mut self, index: u8) -> bool;
     fn has_saved_place(&self) -> bool;
     fn diagnostics(&self, out: &mut Diagnostics);
     fn idle(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
@@ -243,6 +244,8 @@ impl<'sdk> Application<'sdk> {
         Ok(true)
     }
 
+    // Keep action work out of the input-drain frame on X3.
+    #[inline(never)]
     pub fn dispatch(
         &mut self, home: &mut Home<'sdk>, reader: &mut impl Reader, logical: &mut Frame, action: Action, physical: bool,
         events: &mut Events<'_, '_>,
@@ -315,6 +318,7 @@ impl<'sdk> Application<'sdk> {
         control: &UiControl<'_>, trace: Trace<'_>,
     ) -> Result<bool, Error> {
         if self.app.screen != Screen::Reading { return Ok(false); }
+        self.displayed.invalidate_touch(control);
         let started = display::refresh_start(&mut home.bus.board);
         self.home_refresh.invalidate();
         self.home_cover.release();
@@ -345,8 +349,20 @@ impl<'sdk> Application<'sdk> {
         let stats = runtime.rest.app.screen == Screen::Device
             && app::device_page(runtime.rest.app) == app::DevicePage::ReadingStats;
         let painted = if matches!(setup.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary) {
+            if let Some(touch) = displayed.touch.get() { touch.invalidate(); }
             crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical);
             true
+        } else if let Some(touch) = displayed.touch.get() {
+            let targets = touch.stage(newt_core::frame::SCREEN);
+            if stats {
+                runtime.paint_system_ready_to(prepared, info, Some(logical), None,
+                    Some(&mut |shown, count| home.read_stats_screen(shown, count)), build, app_unavailable, targets)
+            } else {
+                home.bus.board.with_build_storage(|scratch| {
+                    let scratch: &mut Frame = scratch.try_into().map_err(|_| Error::Length)?;
+                    Ok::<_, Error>(runtime.paint_system_ready_to(prepared, info, Some(logical), Some(scratch), None, build, app_unavailable, targets))
+                })??
+            }
         } else if stats {
             runtime.paint_system_ready(prepared, info, Some(logical), None,
                 Some(&mut |shown, count| home.read_stats_screen(shown, count)), build, app_unavailable)
@@ -361,6 +377,7 @@ impl<'sdk> Application<'sdk> {
             let panels = Some(&mut *self.panels);
             #[cfg(not(feature = "dev-usb"))]
             let panels = None;
+            displayed.publish_touch(control);
             displayed.binary(&mut home.bus.board, logical, ui_refresh, panels, force, started, composition, control)?;
             #[cfg(feature = "dev-usb")]
             self.runtime_lows.painted(self.app.screen);

@@ -50,6 +50,20 @@ pub struct TouchSample {
     pub generation: u32,
 }
 
+/// Orientation and generation supplied together to the panel input source.
+/// Queued events retain the stamp at capture, including while refresh blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchFrame {
+    pub generation: u32,
+    pub orientation: Orientation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelEvent {
+    Touch(TouchSample),
+    HomeKey { generation: u32 },
+}
+
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchOutcome {

@@ -60,6 +60,21 @@ impl Reader for Runtime {
         self.home_facts()
     }
 
+    fn select_touch_row(&mut self, index: u8) -> bool {
+        let ready = self.opened();
+        if self.reader_ui.panel != newt_reader_ui::ReaderPanel::Chapters {
+            return newt_reader_ui::select_overlay_row(&mut self.reader_ui, ready, None, index);
+        }
+        let mut selected = self.reader_ui;
+        if self.with_touch_chapters(|menu| newt_reader_ui::select_overlay_row(&mut selected, ready, Some(&menu), index))
+            != Some(true)
+        {
+            return false;
+        }
+        self.reader_ui.selected = selected.selected;
+        true
+    }
+
     fn has_saved_place(&self) -> bool { self.saved.book != 0 }
 
     fn facts(&self) -> ReaderFacts {

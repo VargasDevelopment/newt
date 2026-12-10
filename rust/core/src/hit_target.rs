@@ -44,6 +44,11 @@ impl<const N: usize> HitTargets<N> {
         self.overflowed = false;
     }
 
+    /// Bind retained rectangles to a newly published frame.
+    pub fn retag(&mut self, generation: u32) {
+        self.generation = generation;
+    }
+
     /// Reject empty rectangles and rectangles outside the logical screen.
     /// Capacity overflow latches until the next render.
     #[must_use]

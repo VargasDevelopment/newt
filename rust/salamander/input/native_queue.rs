@@ -5,6 +5,13 @@ use super::{Button, Event, PhysicalEvent, QueueItem, UiQueue, np_pending, np_rec
 use super::np_send_ticket;
 
 impl UiQueue<'_> {
+    /// Panel transport hook. The input source must stamp at capture time and
+    /// preserve the stamp when dequeuing, even if the UI is now on a new frame.
+    /// The current transport has no panel event source.
+    pub fn try_receive_panel(&mut self) -> Option<crate::touch::PanelEvent> {
+        None
+    }
+
     /// Observe the existing queue without taking its next event.
     pub fn pending(&self) -> bool {
         // SAFETY: the live endpoint holds the same synchronized FreeRTOS queue;

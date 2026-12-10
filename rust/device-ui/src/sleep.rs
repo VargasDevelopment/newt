@@ -483,12 +483,24 @@ pub fn render_sleep_screen_settings(
     choices: SleepScreenChoices,
     notice: SettingsNotice,
 ) {
+    render_sleep_screen_settings_to(frame, bar, focus, choices, notice, &mut ());
+}
+
+pub(crate) fn render_sleep_screen_settings_to(
+    frame: Option<&mut Frame>,
+    bar: &SystemBar,
+    focus: u32,
+    choices: SleepScreenChoices,
+    notice: SettingsNotice,
+    targets: &mut impl newt_system_ui::HitTargetSink,
+) {
     let pos = focus.min(3);
-    let mut page = SystemPage::new(
+    let mut page = SystemPage::collect(
         frame,
         bar,
         crate::buttons::sleep_screen_buttons(pos),
         Some(SLEEP_SCREEN.name.as_bytes()),
+        targets,
     );
     // In SLEEP_SCREEN's order: progress, week, habit.
     let on = [choices.progress, choices.week, choices.habit];
@@ -496,9 +508,9 @@ pub fn render_sleep_screen_settings(
     let mut buf = [0; 96];
     for i in 0..3 {
         let _ = write!(Buffer::new(&mut buf), "{}: {}", names[i], on_off(on[i]));
-        page.row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos);
+        page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos, i as u8);
     }
-    page.row(SYSTEM_BODY_TOP, 3, Some(HOLIDAY_OUTFITS.name.as_bytes()), pos == 3);
+    page.selectable_row(SYSTEM_BODY_TOP, 3, Some(HOLIDAY_OUTFITS.name.as_bytes()), pos == 3, 3);
     let notes = [
         "Shows your book's title and progress. Anyone who sees the device can read it.",
         "Dots for the last 7 days, filled on days you read. A full week also shows your streak.",

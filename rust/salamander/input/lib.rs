@@ -7,6 +7,7 @@ pub use facing::facing;
 mod resolve;
 pub use resolve::{ResolvedTap, resolve};
 pub mod touch;
+pub mod touch_dispatch;
 use core::{cell::Cell, marker::PhantomData, sync::atomic::Ordering::SeqCst};
 use backend::Counter;
 
@@ -283,6 +284,11 @@ impl Drop for FinishOpen<'_, '_> {
     }
 }
 impl UiControl<'_> {
+    /// Publish capture metadata to the native panel producer. The current
+    /// transport has no panel producer. A panel implementation must publish
+    /// both fields together and stamp each event before enqueueing.
+    pub fn publish_touch_frame(&self, _frame: touch::TouchFrame) {}
+
     /// Nested scopes borrow the outer open without resetting or finishing it.
     pub fn with_open<R>(&mut self, now: u32, body: impl FnOnce(&mut Self, bool) -> R) -> R {
         self.with_open_flags(now, 0, body)

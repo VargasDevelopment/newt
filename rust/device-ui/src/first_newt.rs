@@ -21,8 +21,8 @@ const EYES: [[i32; 2]; 2] = [[22, 30], [38, 31]];
 
 /// The original page as a system page: its title, drawing and caption. Its
 /// centred "Back to About" hint is the rail's Back button here.
-pub(crate) fn first_newt(frame: Option<&mut Frame>, bar: &SystemBar) {
-    let mut page = SystemPage::new(frame, bar, crate::buttons::first_newt_buttons(), Some(b"The first Newt"));
+pub(crate) fn first_newt(frame: Option<&mut Frame>, bar: &SystemBar, targets: &mut impl newt_system_ui::HitTargetSink) {
+    let mut page = SystemPage::collect(frame, bar, crate::buttons::first_newt_buttons(), Some(b"The first Newt"), targets);
     draw_first_newt(page.canvas());
     page.canvas().center(565, Some(b"A little device. A little friend."), 21, false);
 }

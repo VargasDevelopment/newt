@@ -229,3 +229,44 @@ fn render_replaces_targets_for_short_pages_and_statuses() {
     assert!(!small.overflowed());
     assert_eq!(no_card.painted_focus, 0);
 }
+
+#[test]
+fn direct_selection_translates_visible_slots_and_skips_focus_paint() {
+    use crate::{Action, Catalog, LibraryIntent, LibraryUiState, LibraryStatus, SystemBar, dispatch, paint_with_targets};
+    use newt_core::{frame::{FRAME_BYTES, SCREEN}, hit_target::HitTargets};
+
+    let mut catalog = Catalog::default();
+    for name in [b"a.epub\0", b"b.epub\0", b"c.epub\0", b"d.epub\0", b"e.epub\0"] {
+        catalog.add(name, 1024, None, false);
+    }
+    assert_eq!(catalog.finish(), LibraryStatus::Ok);
+    let count = catalog.size();
+    let mut state = LibraryUiState { add_books_available: true, ..LibraryUiState::default() };
+    let mut targets = HitTargets::<16>::new(SCREEN);
+    let mut frame = [0; FRAME_BYTES];
+    let bar = SystemBar::default();
+
+    assert!(paint_with_targets(Some(&mut catalog), &mut NoFiles, &mut state, Some(&mut frame), &bar, None, &mut targets, 1));
+    let frame_before = frame;
+    assert!(state.select_slot(count, targets.as_slice()[0].index.unwrap()));
+    assert_eq!(dispatch(&mut state, count, Action::Activate), LibraryIntent::AddBooks);
+    assert_eq!(frame, frame_before);
+    assert!(!state.focus_pending);
+
+    state.selected = 3;
+    state.add_books_focused = false;
+    assert!(paint_with_targets(Some(&mut catalog), &mut NoFiles, &mut state, Some(&mut frame), &bar, None, &mut targets, 2));
+    assert_eq!(targets.as_slice().len(), 2);
+    assert!(!state.select_slot(count, 2));
+    assert_eq!(dispatch(&mut state, count, Action::Next), LibraryIntent::Repaint);
+    assert!(!paint_with_targets(Some(&mut catalog), &mut NoFiles, &mut state, Some(&mut frame), &bar, None, &mut targets, 3));
+    assert_eq!(targets.generation(), 2);
+    let frame_before = frame;
+    assert!(state.select_slot(count, targets.as_slice()[0].index.unwrap()));
+    assert_eq!(dispatch(&mut state, count, Action::Activate), LibraryIntent::Open);
+    assert_eq!(state.selected, 3);
+    assert_eq!(frame, frame_before);
+
+    state.no_card = true;
+    assert!(!state.select_slot(count, 0));
+}

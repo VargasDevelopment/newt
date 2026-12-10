@@ -3,12 +3,18 @@ use crate::{AddBooksPage, Frame, SystemBar, SystemButtons, SystemPage};
 use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH};
 
 pub fn render_add_books(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar) {
+    render_add_books_to(page, frame, bar, &mut ());
+}
+
+pub fn render_add_books_to(page: AddBooksPage, frame: &mut Frame, bar: &SystemBar,
+    targets: &mut impl newt_system_ui::HitTargetSink,
+) {
     let confirm = match page {
         AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed => Some(b"Start".as_slice()),
         AddBooksPage::Paused | AddBooksPage::Charge => Some(b"Try again".as_slice()),
     };
     let buttons = SystemButtons::back_confirm(b"Back", confirm);
-    let mut page_ui = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
+    let mut page_ui = SystemPage::collect(Some(frame), bar, buttons, Some(b"Add books"), targets);
     let c = page_ui.canvas();
     match page {
         AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed => {

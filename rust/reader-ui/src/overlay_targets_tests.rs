@@ -216,6 +216,11 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
             let listed = rows(&chapter_targets(true, Some(&view), screen));
             slots = listed.iter().map(|t| t.rect).collect();
             assert_eq!(listed.iter().map(|t| t.index).collect::<Vec<_>>(), (0..5).map(Some).collect::<Vec<_>>());
+            let mut ui = ReaderUiState { panel: ReaderPanel::Chapters, ..ReaderUiState::default() };
+            assert!(select_overlay_row(&mut ui, true, Some(&view), 0));
+            assert_eq!(ui.selected, info.first);
+            assert!(!select_overlay_row(&mut ui, false, Some(&view), 0));
+            assert!(!select_overlay_row(&mut ui, true, Some(&view), info.visible));
             // Unready, Chapters shows its failure page, so only Back remains.
             let unready = chapter_targets(false, Some(&view), screen);
             assert_eq!(unready.as_slice(), [HitTarget { rect: whole(screen), action: Action::Back, index: None }]);
@@ -275,4 +280,30 @@ fn a_card_taller_than_the_screen_keeps_back_beside_it() {
     assert_eq!((card.top, card.bottom), (0, 300));
     assert_back_surrounds(&targets, card);
     assert_eq!(targets.as_slice().iter().filter(|t| t.action == Action::Back).count(), 2);
+}
+
+#[test]
+fn menu_and_settings_targets_activate_the_tapped_row_directly() {
+    use crate::{ReaderUiIntent, SettingsRow, dispatch::dispatch_reader_ui_with_availability};
+    let settings = ViewSettings::default();
+    let mut ui = ReaderUiState { panel: ReaderPanel::Menu, selected: 0, ..ReaderUiState::default() };
+    let mut targets = HitTargets::<16>::new(reader_screen(settings));
+    reader_hit_targets(&ui, true, None, &mut targets);
+    let statistics = targets.as_slice().iter().find(|target| target.index == Some(3)).unwrap();
+    assert!(!select_overlay_row(&mut ui, true, None, 4));
+    assert!(!select_overlay_row(&mut ui, false, None, statistics.index.unwrap()));
+    assert!(select_overlay_row(&mut ui, true, None, statistics.index.unwrap()));
+    assert_eq!(dispatch_reader_ui_with_availability(&mut ui, settings, statistics.action, 0, true), ReaderUiIntent::Repaint);
+    assert_eq!(ui.panel, ReaderPanel::Statistics);
+    assert_eq!(dispatch_reader_ui_with_availability(&mut ui, settings, Action::Back, 0, true), ReaderUiIntent::Repaint);
+    assert_eq!(ui.panel, ReaderPanel::Menu);
+
+    ui.panel = ReaderPanel::Settings;
+    ui.draft = settings;
+    targets.clear(reader_screen(settings), 1);
+    reader_hit_targets(&ui, true, None, &mut targets);
+    let cancel = targets.as_slice().iter().find(|target| target.index == Some(SettingsRow::Cancel as u8)).unwrap();
+    assert!(select_overlay_row(&mut ui, true, None, cancel.index.unwrap()));
+    assert_eq!(dispatch_reader_ui_with_availability(&mut ui, settings, cancel.action, 0, true), ReaderUiIntent::Repaint);
+    assert_eq!(ui.panel, ReaderPanel::Menu);
 }

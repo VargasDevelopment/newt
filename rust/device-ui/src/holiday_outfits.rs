@@ -13,13 +13,15 @@ pub(crate) fn holiday_outfits(
     focus: u32,
     choices: HolidayOutfits,
     notice: SettingsNotice,
+    targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let pos = focus.min(2);
-    let mut page = SystemPage::new(
+    let mut page = SystemPage::collect(
         frame,
         bar,
         crate::buttons::holiday_outfits_buttons(pos),
         Some(HOLIDAY_OUTFITS.name.as_bytes()),
+        targets,
     );
     // In HOLIDAY_OUTFITS' order.
     let on = [choices.halloween, choices.thanksgiving, choices.christmas];
@@ -27,7 +29,7 @@ pub(crate) fn holiday_outfits(
     let mut buf = [0; 104];
     for i in 0..3 {
         let _ = write!(Buffer::new(&mut buf), "{}: {}", names[i], on_off(on[i]));
-        page.row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos);
+        page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos, i as u8);
     }
     let notes = [
         "Witch hat on October 31, when the clock is set.",

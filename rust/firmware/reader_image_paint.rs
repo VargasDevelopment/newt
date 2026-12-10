@@ -8,9 +8,21 @@ use newt_c3_board::{Error, Refresh, grayscale::{GrayEncoding, GrayMode, GrayPlan
 use newt_device_ui::{HomePlane, HomeStyle, SleepExtras};
 
 impl Runtime {
+    pub(super) fn with_touch_chapters<T>(&self, read: impl FnOnce(newt_phased_reader::ChapterMenuView<'_>) -> T) -> Option<T> {
+        if let Some(book) = self.book() {
+            return Some(read(book.reader.chapter_menu()));
+        }
+        #[cfg(feature = "embedded-sample")]
+        if let Some(sample) = self.memory.sample() {
+            return Some(read(sample.view().reader.chapter_menu()));
+        }
+        None
+    }
+
     pub(super) fn paint_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
+        ui.displayed.invalidate_touch(events.control);
         let composed = core::mem::take(&mut ui.displayed.composed);
         if ui.app.screen == Screen::Sleeping { return self.paint_sleep_image(home, ui, logical, events); }
         if !matches!(ui.app.screen, Screen::EpubReading | Screen::Reading) { return Ok(false); }
@@ -49,6 +61,18 @@ impl Runtime {
         let full = force || !ui.displayed.valid || ui.displayed.grayscale
             || ui.displayed.orientation() != orientation
             || self.reading_refresh.needs_full(u32::from(self.settings.refresh_pages));
+        if let Some(touch) = ui.displayed.touch.get() {
+            let targets = touch.stage(newt_reader_ui::reader_screen(self.settings));
+            let ready = self.opened();
+            if self.reader_ui.panel != newt_reader_ui::ReaderPanel::Chapters
+                || self.with_touch_chapters(|menu| {
+                    newt_reader_ui::reader_hit_targets(&self.reader_ui, ready, Some(&menu), targets);
+                }).is_none()
+            {
+                newt_reader_ui::reader_hit_targets(&self.reader_ui, ready, None, targets);
+            }
+        }
+        ui.displayed.publish_touch(events.control);
         let native = home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?;
         frame::to_native_frame(logical, native, orientation);
         drop(composition);

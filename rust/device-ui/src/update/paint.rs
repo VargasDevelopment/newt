@@ -60,20 +60,20 @@ pub(super) fn list_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'
         else if check && wifi { Some(b"Open".as_slice()) } else { None };
     clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.focus), count + 1)
 }
-fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let offer = focused_offer(view);
     let count = present_count(view);
     let check = check_focused(view);
     let wifi = sets_up_wifi(view);
     let returning = offer.is_some_and(|index| returning(view, &view.offers[index]));
-    let mut page = SystemPage::new(frame, bar, list_buttons(view), Some(b"Update"));
+    let mut page = SystemPage::collect(frame, bar, list_buttons(view), Some(b"Update"), targets);
     let mut label = [0; 48]; let mut note = [0; 160]; let mut row = 0;
     for each in &view.offers {
         if !each.present { continue; }
         offer_label(each, &mut label);
-        page.row(SYSTEM_BODY_TOP, row, Some(&label), row == u32::from(view.focus)); row += 1;
+        page.selectable_row(SYSTEM_BODY_TOP, row, Some(&label), row == u32::from(view.focus), row as u8); row += 1;
     }
-    page.row(SYSTEM_BODY_TOP, row, Some(if wifi { b"Set up Wi-Fi".as_slice() } else { b"Check GitHub for updates" }), check);
+    page.selectable_row(SYSTEM_BODY_TOP, row, Some(if wifi { b"Set up Wi-Fi".as_slice() } else { b"Check GitHub for updates" }), check, row as u8);
     row += 1;
     let mut top = SYSTEM_BODY_TOP + row as i32 * SYSTEM_ROW_PITCH + 26;
     let c = page.canvas();
@@ -106,16 +106,16 @@ pub(super) fn networks_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButto
         else { Some(if forget_focused(view) { b"Forget".as_slice() } else if connect_focused(view) { b"Test" } else { b"Pick" }) };
     clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.network_focus), network_rows(view))
 }
-fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
-    let mut page = SystemPage::new(frame, bar, networks_buttons(view), Some(b"Wi-Fi networks"));
-    let c = page.canvas();
+fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
+    let mut page = SystemPage::collect(frame, bar, networks_buttons(view), Some(b"Wi-Fi networks"), targets);
     let mut name = [0; 64]; let mut label = [0; 80]; let mut row = 0;
-    draw_system_row(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, row, SYSTEM_CONTENT_WIDTH, Some(b"Scan again"), view.network_focus == 0);
+    page.selectable_row(SYSTEM_BODY_TOP, row, Some(b"Scan again"), view.network_focus == 0, 0);
     for network in view.networks.iter().take(usize::from(view.network_count)) {
         row += 1;
         folded_name(Some(&network.name), b"Unnamed network", &mut name);
-        draw_system_row(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, row, SYSTEM_CONTENT_WIDTH - 96,
-            Some(&name), u32::from(view.network_focus) == row);
+        page.selectable_row_width(SYSTEM_BODY_TOP, row, SYSTEM_CONTENT_WIDTH - 96,
+            Some(&name), u32::from(view.network_focus) == row, row as u8);
+        let c = page.canvas();
         let signal = if network.rssi >= -60 { b"Strong".as_slice() } else if network.rssi >= -70 { b"Good" } else { b"Weak" };
         c.text(SYSTEM_CONTENT_LEFT + SYSTEM_CONTENT_WIDTH - text_width(Some(signal), 21, false),
             SYSTEM_BODY_TOP + row as i32 * SYSTEM_ROW_PITCH + 2, Some(signal), 21, false, 96, true);
@@ -124,14 +124,13 @@ fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Op
         folded_name(Some(&view.saved.name), b"Unnamed network", &mut name);
         for verb in [b"Test".as_slice(), b"Forget"] {
             row += 1; joined(&mut label, &[verb, b" ", &name]);
-            draw_system_row(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, row, SYSTEM_CONTENT_WIDTH,
-                Some(&label), u32::from(view.network_focus) == row);
+            page.selectable_row(SYSTEM_BODY_TOP, row, Some(&label), u32::from(view.network_focus) == row, row as u8);
         }
     }
     let note = match view.scan { WifiScan::Scanning => Some(b"Looking for networks...".as_slice()),
         WifiScan::Failed => Some(b"Newt could not look for networks.".as_slice()),
         WifiScan::Done if view.network_count == 0 => Some(b"No networks found.".as_slice()), _ => None };
-    if let Some(note) = note { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + (row + 1) as i32 * SYSTEM_ROW_PITCH + 26,
+    if let Some(note) = note { page.canvas().paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + (row + 1) as i32 * SYSTEM_ROW_PITCH + 26,
         Some(note), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM); }
 }
 pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
@@ -151,10 +150,10 @@ pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> S
 fn row_hint(caps: &InputCaps) -> Option<&'static [u8]> {
     (!caps.touch_first()).then_some(b"The side buttons move between rows.")
 }
-fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
     let complete = view.password.size() >= PASSWORD_MINIMUM;
-    let mut page = SystemPage::new(frame, bar, password_buttons(view), Some(b"Wi-Fi password"));
+    let mut page = SystemPage::collect(frame, bar, password_buttons(view), Some(b"Wi-Fi password"), targets);
     let c = page.canvas(); let mut text = [0; PASSWORD_BYTES + 1];
     folded_name(Some(&view.joining.name), b"Unnamed network", &mut text);
     c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, Some(&text), 24, true, SYSTEM_CONTENT_WIDTH, true);
@@ -203,9 +202,9 @@ fn confirm_return_note(name: FirmwareName, out: &mut [u8; 160]) {
         if name == FirmwareName::Unknown { b"To return to Newt, visit readnewt.com/install." }
         else { b"To come back to Newt, install newt.bin from that firmware or a computer." }]);
 }
-fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
-    let mut page = SystemPage::new(frame, bar, confirm_buttons(view), Some(b"Update"));
+    let mut page = SystemPage::collect(frame, bar, confirm_buttons(view), Some(b"Update"), targets);
     let Some(index) = focused_offer(view) else { return; };
     let offer = &view.offers[index]; let c = page.canvas(); let mut top = SYSTEM_BODY_TOP + 14;
     let mut paragraph = |text: &[u8], size: u32| {
@@ -266,10 +265,18 @@ pub fn update_contract<P: Password, S>(view: &UpdateView<'_, P, S>) -> ButtonCon
     ButtonContract::from_buttons(update_buttons(view), unlabeled)
 }
 pub fn render_update<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>) {
+    render_update_to(view, bar, frame, &mut ());
+}
+
+pub fn render_update_to<P: Password, S>(
+    view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink,
+) {
     match view.page {
-        UpdatePage::List => render_list(view, bar, frame), UpdatePage::Confirm => render_confirm(view, bar, frame),
-        UpdatePage::Networks => render_networks(view, bar, frame), UpdatePage::Password => render_password(view, bar, frame),
-        _ => status::render(view, bar, frame),
+        UpdatePage::List => render_list(view, bar, frame, targets),
+        UpdatePage::Confirm => render_confirm(view, bar, frame, targets),
+        UpdatePage::Networks => render_networks(view, bar, frame, targets),
+        UpdatePage::Password => render_password(view, bar, frame, targets),
+        _ => status::render(view, bar, frame, targets),
     }
 }
 const _: () = assert!(b"CrossPoint ".len() + 32 + 1 <= 48 && FILE_BYTES <= 48);

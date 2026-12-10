@@ -22,7 +22,7 @@ impl update_mode::Online for Online {
     fn check(&mut self, ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
         sdk: &mut Sdk, events: &mut Events<'_, '_>,
     ) -> Result<(), ImageError> {
-        ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi())?;
+        ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
         ui.trace_heap("online-before")?;
         let mut outcome = Outcome { result: OnlineCheck::NoJoin, manifest: UpdateManifest::default(),
             time: NetworkTime { seconds: 0, at_ms: 0 }, frame_kept: false };
@@ -95,7 +95,7 @@ impl update_mode::Online for Online {
             if outcome.result == OnlineCheck::Ready { view.page = UpdatePage::List; view.focus = 0; }
             http.with_frame(|frame| {
                 let frame = frame.ok_or(Error::Mode)?;
-                ui.paint(view, Some(frame), sdk.flash_fenced_for_wifi()).map_err(ImageError::from)
+                ui.paint(view, Some(frame), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from)
             })
         })
     }

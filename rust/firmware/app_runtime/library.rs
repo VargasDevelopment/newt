@@ -27,6 +27,7 @@ impl Application<'_> {
     pub fn scan_library(&mut self, home: &mut Home<'_>, reader: &mut impl Reader, logical: &mut Frame,
         control: &UiControl<'_>, trace: Trace<'_>,
     ) -> Result<(), Error> {
+        self.displayed.invalidate_touch(control);
         self.library.message = None;
         self.library.no_card = false;
         self.library.add_books_available = false;
@@ -99,15 +100,26 @@ impl Application<'_> {
         self.home_cover.release();
         let bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
         let painted = if let Some(page) = self.library.add_books_page {
-            newt_library_current_ui::render_add_books(page, logical, &bar);
+            if let Some(touch) = self.displayed.touch.get() {
+                newt_library_current_ui::render_add_books_to(page, logical, &bar, touch.stage(newt_core::frame::SCREEN));
+            } else {
+                newt_library_current_ui::render_add_books(page, logical, &bar);
+            }
             LibraryPaint { includes_cover: false, view: 0, any_making: false }
         } else if self.library.loading || self.library.no_card || self.catalog.is_none() {
-            if !newt_library_current_ui::paint_without_files(&mut self.library, Some(logical), &bar) {
+            let full = if let Some(touch) = self.displayed.touch.get().filter(|_| !self.library.loading) {
+                let targets = touch.stage(newt_core::frame::SCREEN);
+                let epoch = targets.generation();
+                newt_library_current_ui::paint_without_files_with_targets(&mut self.library, Some(logical), &bar, targets, epoch)
+            } else {
+                newt_library_current_ui::paint_without_files(&mut self.library, Some(logical), &bar)
+            };
+            if !full {
                 return Ok(None);
             }
             LibraryPaint { includes_cover: true, view: 0, any_making: false }
         } else {
-            let Self { app, library, tiny, pause, installed, prompt, quick_start, catalog, .. } = self;
+            let Self { app, library, tiny, pause, installed, prompt, quick_start, catalog, displayed, .. } = self;
             let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, definition: installed.running(), prompt }, quick_start };
             let Some(painted) = home.with_storage_io(|_, io| {
                 let mut files = LibraryFiles::new(io);
@@ -119,7 +131,14 @@ impl Application<'_> {
                     });
                 let mut native = io.port();
                 let mut covers = PreparedCovers::for_library(&mut native, shelf_state, view);
-                let includes_cover = runtime.paint_library(&bar, catalog.as_deref_mut(), &mut files, Some(logical), Some(&mut covers))?;
+                let includes_cover = if let Some(touch) = displayed.touch.get() {
+                    let (targets, epoch, retain) = touch.stage_shelf();
+                    if !retain { newt_library_current_ui::invalidate_frame(runtime.rest.library); }
+                    newt_library_current_ui::paint_with_targets(catalog.as_deref_mut(), &mut files,
+                        runtime.rest.library, Some(logical), &bar, Some(&mut covers), targets, epoch)
+                } else {
+                    runtime.paint_library(&bar, catalog.as_deref_mut(), &mut files, Some(logical), Some(&mut covers))?
+                };
                 Some(LibraryPaint { includes_cover, view, any_making: covers.any_making() })
             })? else { return Ok(None); };
             painted
@@ -128,6 +147,7 @@ impl Application<'_> {
         let panels = Some(&mut *self.panels);
         #[cfg(not(feature = "dev-usb"))]
         let panels = None;
+        self.displayed.publish_touch(control);
         self.displayed.binary(&mut home.bus.board, logical, &mut self.ui_refresh, panels, force, started, composition, control)?;
         #[cfg(feature = "dev-usb")]
         self.runtime_lows.painted(self.app.screen);
@@ -149,6 +169,7 @@ impl<R: Reader> PaceNative for ScanPace<'_, '_, '_, '_, R> {
     fn milliseconds(&mut self) -> u32 { self.clock.millis() }
     fn delay_one_millisecond(&mut self) { crate::app_power::delay_ms(1); }
     fn loading(&mut self) {
+        if let Some(touch) = self.ui.displayed.touch.get() { touch.invalidate(); }
         self.ui.app.screen = Screen::Library;
         self.ui.library.loading = true;
         self.ui.press = crate::app_image::PressState::Idle;
