@@ -82,3 +82,150 @@ fn any_card_keeps_the_rule_under_the_grid() {
         assert!(s.width >= 0, "{card:?}");
     }
 }
+
+#[test]
+fn cover_targets_match_the_drawn_tile_bounds() {
+    use crate::{Frame, HitTargetSink, UiCanvas, draw_cover_panel};
+    use newt_core::frame::{FRAME_BYTES, FooterPolicy, Insets, SCREEN, Screen};
+    use newt_core::hit_target::{HitTarget, HitTargets};
+
+    let a4 = Screen { width: 552, height: 768, ..SCREEN };
+    let inset = Screen { safe: Insets { top: 24, right: 24, bottom: 8, left: 24 }, ..a4 };
+    for (screen, card) in [
+        (SCREEN, SYSTEM_CARD),
+        (a4, A4_CARDS[0].1),
+        (Screen { footer: FooterPolicy::None, ..a4 }, A4_CARDS[1].1),
+        (Screen { footer: FooterPolicy::None, ..inset }, A4_CARDS[2].1),
+        (inset, Card { x: 52, y: 88, width: 448, height: 598 }),
+    ] {
+        let shelf = ShelfLayout::new(card);
+        let width = usize::from(screen.width);
+        // Every tile fits in the portion of the raster that fits in a host Frame.
+        let height = (FRAME_BYTES * 8 / width).min(usize::from(screen.height));
+        let mut targets = HitTargets::<4>::new(screen);
+        for slot in 0..4 {
+            let mut frame: Frame = [0; FRAME_BYTES];
+            let mut canvas = UiCanvas::new(Some(&mut frame), width as i32, height as i32);
+            canvas.clip(card.x, card.y, card.width, card.height);
+            let tile = shelf.tile(slot);
+            draw_cover_panel(&mut canvas, tile);
+            targets.record(card, tile, crate::Action::Activate, Some(slot as u8));
+
+            let bounds = targets.as_slice()[slot].rect;
+            let ink = (0..height as u16).flat_map(|y| (0..screen.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| frame[(usize::from(y) * width + usize::from(x)) / 8] & (0x80 >> (x % 8)) != 0);
+            let (left, top, right, bottom) = ink.fold(
+                (u16::MAX, u16::MAX, 0, 0),
+                |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)),
+            );
+            assert!(left < right && top < bottom);
+            assert_eq!((bounds.left, bounds.top, bounds.right, bounds.bottom), (left, top, right, bottom));
+            assert_eq!(targets.as_slice()[slot], HitTarget {
+                rect: bounds, action: crate::Action::Activate, index: Some(slot as u8),
+            });
+        }
+    }
+}
+
+struct NoFiles;
+
+impl crate::Files for NoFiles {
+    fn open(&mut self, _: &[u8], _: bool) -> i32 { -1 }
+    fn read(&mut self, _: i32, _: u32, _: &mut [u8]) -> bool { false }
+    fn write(&mut self, _: i32, _: u32, _: &[u8]) -> bool { false }
+    fn size(&mut self, _: i32) -> i64 { -1 }
+    fn close(&mut self, _: i32) -> bool { false }
+    fn make_folder(&mut self, _: &[u8]) -> bool { false }
+    fn remove(&mut self, _: &[u8]) -> bool { false }
+}
+
+#[test]
+fn render_replaces_targets_for_short_pages_and_statuses() {
+    use crate::{
+        Catalog, Frame, LibraryStatus, LibraryUiState, SystemBar,
+        paint_without_files_with_targets, render_with_targets,
+    };
+    use newt_core::{
+        frame::{FRAME_BYTES, LayoutRect, SCREEN},
+        hit_target::{HitTarget, HitTargets},
+    };
+    use newt_library_current::Added;
+
+    let mut catalog = Catalog::default();
+    for name in [b"a.epub\0", b"b.epub\0", b"c.epub\0", b"d.epub\0", b"e.epub\0"] {
+        assert_eq!(catalog.add(name, 1024, None, false), Added::Listed);
+    }
+    assert_eq!(catalog.finish(), LibraryStatus::Ok);
+    let mut empty = Catalog::default();
+    assert_eq!(empty.finish(), LibraryStatus::Ok);
+    let mut frame: Frame = [0; FRAME_BYTES];
+    let bar = SystemBar::default();
+    let mut targets = HitTargets::<4>::new(SCREEN);
+    let expected = [0, 1, 2, 3].map(|slot| {
+        let (x, y) = SHELF.origin(usize::from(slot));
+        HitTarget {
+            action: crate::Action::Activate,
+            index: Some(slot),
+            rect: LayoutRect {
+                left: x as u16,
+                top: y as u16,
+                right: (x + crate::COVER_WIDTH) as u16,
+                bottom: (y + crate::COVER_HEIGHT) as u16,
+            },
+        }
+    });
+
+    for (generation, selected, add_books_available, count) in [
+        (1, 0, false, 4), (2, 4, false, 1), (3, 0, true, 4), (4, 4, true, 2),
+    ] {
+        let state = LibraryUiState { selected, add_books_available, ..LibraryUiState::default() };
+        render_with_targets(
+            Some(&mut catalog), &mut NoFiles, &state, Some(&mut frame), &bar, None, &mut targets, generation,
+        );
+        assert_eq!(targets.generation(), generation);
+        assert_eq!(targets.as_slice(), &expected[..count]);
+        assert!(!targets.overflowed());
+    }
+
+    for (state, has_frame, has_catalog) in [
+        (LibraryUiState { no_card: true, ..LibraryUiState::default() }, true, true),
+        (LibraryUiState { loading: true, ..LibraryUiState::default() }, true, true),
+        (LibraryUiState::default(), false, true),
+        (LibraryUiState::default(), true, false),
+    ] {
+        let generation = targets.generation() + 1;
+        render_with_targets(
+            Some(&mut catalog), &mut NoFiles, &LibraryUiState::default(), Some(&mut frame),
+            &bar, None, &mut targets, generation,
+        );
+        render_with_targets(
+            has_catalog.then_some(&mut catalog), &mut NoFiles, &state, has_frame.then_some(&mut frame),
+            &bar, None, &mut targets, generation + 1,
+        );
+        assert_eq!(targets.generation(), generation + 1);
+        assert!(targets.as_slice().is_empty());
+    }
+
+    for add_books_available in [true, false] {
+        let generation = targets.generation() + 1;
+        let state = LibraryUiState { add_books_available, ..LibraryUiState::default() };
+        render_with_targets(
+            Some(&mut empty), &mut NoFiles, &state, Some(&mut frame), &bar, None, &mut targets, generation,
+        );
+        assert_eq!(targets.as_slice(), &expected[..usize::from(add_books_available)]);
+    }
+
+    let mut small = HitTargets::<2>::new(SCREEN);
+    render_with_targets(
+        Some(&mut catalog), &mut NoFiles, &LibraryUiState::default(), Some(&mut frame),
+        &bar, None, &mut small, 20,
+    );
+    assert!(small.overflowed());
+    assert_eq!(small.as_slice(), &expected[..2]);
+    let mut no_card = LibraryUiState { no_card: true, painted_focus: 3, ..LibraryUiState::default() };
+    assert!(paint_without_files_with_targets(&mut no_card, Some(&mut frame), &bar, &mut small, 21));
+    assert_eq!(small.generation(), 21);
+    assert!(small.as_slice().is_empty());
+    assert!(!small.overflowed());
+    assert_eq!(no_card.painted_focus, 0);
+}

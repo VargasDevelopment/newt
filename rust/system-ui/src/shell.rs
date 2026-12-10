@@ -1,5 +1,5 @@
 use crate::{
-    ButtonSlot, CLOCK_TEXT_BYTES, CONTENT_INSET, Frame, Geometry, HEIGHT, HomePlane, SystemBar,
+    Action, ButtonSlot, Card, CLOCK_TEXT_BYTES, HitTargetSink, CONTENT_INSET, Frame, Geometry, HEIGHT, HomePlane, SystemBar,
     SystemButtons, TITLE_TOP_OFFSET, UiCanvas, WIDTH, data, format_clock_text,
     layout::{Rail, SHELL, ShellLayout},
 };
@@ -306,16 +306,19 @@ pub(crate) fn draw_page_title(
     layout: &ShellLayout,
     title: Option<&[u8]>,
     has_back: bool,
+    targets: &mut impl HitTargetSink,
 ) {
     let mut left = layout.card.x + CONTENT_INSET;
     let mut width = layout.card.width - 2 * CONTENT_INSET;
     let top = layout.card.y + TITLE_TOP_OFFSET;
     if layout.touch_back && has_back && width >= BACK_WIDTH {
-        canvas.outline(left, top, BACK_WIDTH, 38);
+        let back = Card { x: left, y: top, width: BACK_WIDTH, height: 38 };
+        canvas.outline(back.x, back.y, back.width, back.height);
         canvas.text(
-            left + BACK_PADDING, top + 6, Some(b"Back"), BACK_FONT, false,
-            BACK_WIDTH - 2 * BACK_PADDING, true,
+            back.x + BACK_PADDING, back.y + 6, Some(b"Back"), BACK_FONT, false,
+            back.width - 2 * BACK_PADDING, true,
         );
+        targets.record(layout.card, back, Action::Back, None);
         left += BACK_WIDTH + BACK_GAP;
         width -= BACK_WIDTH + BACK_GAP;
     }
@@ -361,7 +364,7 @@ mod tests {
             let layout = ShellLayout::new(screen, caps);
             let mut frame = [0; crate::FRAME_BYTES];
             let mut canvas = UiCanvas::portrait(Some(&mut frame));
-            draw_page_title(&mut canvas, &layout, title, has_back);
+            draw_page_title(&mut canvas, &layout, title, has_back, &mut ());
             frame
         };
         let title = Some(b"Settings" as &[u8]);
@@ -392,6 +395,7 @@ mod tests {
         let narrow = Screen { safe: Insets { left: 168, right: 168, ..Insets::ZERO }, ..no_footer };
         assert!(render(narrow, A4_CAPS, title, true) == render(narrow, A4_CAPS, None, true));
     }
+
 }
 /// Disjoint borrows forbid aliasing `source` and `frame`. Absent source/dest
 /// and unsupported geometries retain the destination. Scratch: one landscape
