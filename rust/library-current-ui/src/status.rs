@@ -3,13 +3,13 @@
 use crate::*;
 use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH};
 pub(crate) fn render_status(catalog: Option<&Catalog>, state: &LibraryUiState<'_>,
-    frame: &mut Frame, bar: &SystemBar,
+    frame: &mut Frame, bar: &SystemBar, targets: &mut impl HitTargetSink,
 ) -> bool {
     let count = catalog.map_or(0, Catalog::size);
     if !state.loading && !state.no_card && catalog.is_some_and(|c| c.status() == LibraryStatus::Ok) && (count != 0 || state.add_books_available) {
         return false;
     }
-    drop(SystemPage::new(Some(frame), bar, buttons(catalog, state), Some(b"Books")));
+    drop(SystemPage::new_with_targets(frame, bar, buttons(catalog, state), Some(b"Books"), targets));
     if state.loading {
         let c = &mut shelf_canvas(frame);
         c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 24, Some(b"Loading your library"), 28, true, SYSTEM_CONTENT_WIDTH, true);

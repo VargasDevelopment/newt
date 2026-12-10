@@ -78,10 +78,18 @@ impl ShelfLayout {
 
     /// Top left of a slot's cover, row by row.
     pub const fn origin(self, slot: usize) -> (i32, i32) {
-        (
-            self.grid_left + (slot % 2) as i32 * COLUMN_PITCH,
-            self.grid_top + (slot / 2) as i32 * ROW_PITCH,
-        )
+        let tile = self.tile(slot);
+        (tile.x, tile.y)
+    }
+
+    /// Artwork and its placeholder occupy this same rectangle.
+    pub const fn tile(self, slot: usize) -> Card {
+        Card {
+            x: self.grid_left + (slot % 2) as i32 * COLUMN_PITCH,
+            y: self.grid_top + (slot / 2) as i32 * ROW_PITCH,
+            width: crate::COVER_WIDTH,
+            height: crate::COVER_HEIGHT,
+        }
     }
 
     pub const fn right(self) -> i32 {

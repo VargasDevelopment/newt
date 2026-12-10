@@ -8,6 +8,9 @@ mod shell;
 mod sleep_frost;
 
 #[cfg(test)]
+mod target_tests;
+
+#[cfg(test)]
 mod test_device {
     use newt_core::frame::{ButtonSet, FooterPolicy, HintPlacement, InputCaps, SCREEN, Screen, TouchCaps};
 
@@ -22,6 +25,7 @@ mod test_device {
 pub use contract::*;
 pub use sleep_frost::{SLEEP_FROST_SCRATCH_BYTES, SleepFrostError, frost_sleep_backdrop_in_place};
 use core::ffi::CStr;
+use newt_core::{frame::{LayoutRect, Screen as LayoutScreen}, hit_target::{HitTarget, HitTargets}};
 pub use newt_core::{
     app::{Action, AppState, Screen},
     clock_format::{CLOCK_TEXT_BYTES, ClockFormat, format_clock_text},
@@ -141,6 +145,7 @@ pub const fn clamped_list_buttons<'a>(
 pub const SYSTEM_ROW_PITCH: i32 = 43;
 const CONTENT_INSET: i32 = 22;
 const TITLE_TOP_OFFSET: i32 = 20;
+const BODY_TOP_OFFSET: i32 = TITLE_TOP_OFFSET + 62;
 /// The card sits under the system bar and above the footer, inset from the
 /// safe sides, so system pages follow the device's `Screen`.
 pub const SYSTEM_CARD: Card = layout::SHELL.card;
@@ -148,7 +153,7 @@ pub const SYSTEM_CONTENT_LEFT: i32 = SYSTEM_CARD.x + CONTENT_INSET;
 pub const SYSTEM_CONTENT_WIDTH: i32 = SYSTEM_CARD.width - 2 * CONTENT_INSET;
 pub const SYSTEM_TITLE_TOP: i32 = SYSTEM_CARD.y + TITLE_TOP_OFFSET;
 /// Where a page's rows or text start under its one-line title.
-pub const SYSTEM_BODY_TOP: i32 = SYSTEM_TITLE_TOP + 62;
+pub const SYSTEM_BODY_TOP: i32 = SYSTEM_CARD.y + BODY_TOP_OFFSET;
 // Keep the content inside the card and the card clear of the bar and footer.
 const _: () = assert!(
     SYSTEM_CARD.x >= 0
@@ -162,8 +167,9 @@ const _: () = assert!(
         && SYSTEM_BODY_TOP > SYSTEM_TITLE_TOP
         && SYSTEM_BODY_TOP < SYSTEM_CARD.y + SYSTEM_CARD.height
 );
-pub struct SystemPage<'a> {
+pub struct SystemPage<'a, Targets = ()> {
     canvas: UiCanvas<'a>,
+    targets: Targets,
 }
 impl<'a> SystemPage<'a> {
     pub fn new(
@@ -172,7 +178,8 @@ impl<'a> SystemPage<'a> {
         buttons: SystemButtons<'_>,
         title: Option<&[u8]>,
     ) -> Self {
-        Self::draw(frame, bar, buttons, title, buttons.shows(ButtonSlot::Back))
+        let canvas = Self::draw(frame, bar, buttons, title, buttons.shows(ButtonSlot::Back), &mut ());
+        Self { canvas, targets: () }
     }
 
     /// Draw a page whose Back action is declared independently of its rail label.
@@ -182,25 +189,57 @@ impl<'a> SystemPage<'a> {
         contract: ButtonContract<'_>,
         title: Option<&[u8]>,
     ) -> Self {
-        Self::draw(frame, bar, contract.buttons, title, contract.handled.contains(Action::Back))
+        let canvas = Self::draw(
+            frame, bar, contract.buttons, title, contract.handled.contains(Action::Back), &mut (),
+        );
+        Self { canvas, targets: () }
     }
 
+    /// Draw a page and append its visible header Back target. The caller starts the generation.
+    pub fn new_with_targets<'t, T: HitTargetSink>(
+        frame: &'a mut Frame,
+        bar: &SystemBar,
+        buttons: SystemButtons<'_>,
+        title: Option<&[u8]>,
+        targets: &'t mut T,
+    ) -> SystemPage<'a, &'t mut T> {
+        let canvas = Self::draw(Some(frame), bar, buttons, title, buttons.shows(ButtonSlot::Back), targets);
+        SystemPage { canvas, targets }
+    }
+
+    /// Draw a page with a Back action declared independently of its rail label.
+    pub fn with_contract_and_targets<'t, T: HitTargetSink>(
+        frame: &'a mut Frame,
+        bar: &SystemBar,
+        contract: ButtonContract<'_>,
+        title: Option<&[u8]>,
+        targets: &'t mut T,
+    ) -> SystemPage<'a, &'t mut T> {
+        let canvas = Self::draw(
+            Some(frame), bar, contract.buttons, title, contract.handled.contains(Action::Back), targets,
+        );
+        SystemPage { canvas, targets }
+    }
     fn draw(
         mut frame: Option<&'a mut Frame>,
         bar: &SystemBar,
         buttons: SystemButtons<'_>,
         title: Option<&[u8]>,
         has_back: bool,
-    ) -> Self {
+        targets: &mut impl HitTargetSink,
+    ) -> UiCanvas<'a> {
         draw_frosted_system_base(bar, HomePlane::Monochrome, frame.as_deref_mut());
         draw_system_footer(frame.as_deref_mut(), buttons, HomePlane::Monochrome);
         let mut canvas = UiCanvas::portrait(frame);
         let c = SYSTEM_CARD;
         canvas.panel(c.x, c.y, c.width, c.height);
         canvas.clip(c.x, c.y, c.width, c.height);
-        shell::draw_page_title(&mut canvas, &layout::SHELL, title, has_back);
-        Self { canvas }
+        shell::draw_page_title(&mut canvas, &layout::SHELL, title, has_back, targets);
+        canvas
     }
+}
+
+impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
     pub fn canvas(&mut self) -> &mut UiCanvas<'a> {
         &mut self.canvas
     }
@@ -215,7 +254,22 @@ impl<'a> SystemPage<'a> {
             focused,
         );
     }
+
+    /// Draw an indexed row and append its target. Use `row` for non-interactive rows.
+    /// `index` is its position on the page and `focus_index` is the action's focus index.
+    pub fn selectable_row(
+        &mut self,
+        top: i32,
+        index: u32,
+        label: Option<&[u8]>,
+        focused: bool,
+        focus_index: u8,
+    ) {
+        let row = row_rect(SYSTEM_CONTENT_LEFT, top, index, SYSTEM_CONTENT_WIDTH);
+        draw_selectable_row(&mut self.canvas, SYSTEM_CARD, row, label, focused, focus_index, &mut self.targets);
+    }
 }
+
 pub fn draw_system_row(
     c: &mut UiCanvas<'_>,
     left: i32,
@@ -225,20 +279,76 @@ pub fn draw_system_row(
     label: Option<&[u8]>,
     focused: bool,
 ) {
-    c.focus(
-        left,
-        top + index as i32 * SYSTEM_ROW_PITCH,
-        width,
-        label,
-        focused,
-    );
+    draw_row(c, row_rect(left, top, index, width), label, focused);
 }
+
+fn draw_selectable_row(
+    canvas: &mut UiCanvas<'_>, card: Card, row: Card,
+    label: Option<&[u8]>, focused: bool, focus_index: u8, targets: &mut impl HitTargetSink,
+) {
+    draw_row(canvas, row, label, focused);
+    targets.record(card, row, Action::Activate, Some(focus_index));
+}
+
+fn row_rect(left: i32, top: i32, index: u32, width: i32) -> Card {
+    // The focus underline covers rows 34 and 35 from the text origin.
+    Card { x: left, y: top + index as i32 * SYSTEM_ROW_PITCH, width, height: 36 }
+}
+
+fn draw_row(canvas: &mut UiCanvas<'_>, row: Card, label: Option<&[u8]>, focused: bool) {
+    canvas.focus(row.x, row.y, row.width, label, focused);
+}
+
+/// A paint can collect the rectangles it draws or use the zero-sized `()` sink.
+pub trait HitTargetSink {
+    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>);
+}
+
+impl HitTargetSink for () {
+    fn record(&mut self, _: Card, _: Card, _: Action, _: Option<u8>) {}
+}
+
+impl<const N: usize> HitTargetSink for HitTargets<N> {
+    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>) {
+        if let Some(rect) = clip.visible_rect(rect, self.screen()) {
+            let _ = self.push(HitTarget { rect, action, index });
+        }
+    }
+}
+
+impl<T: HitTargetSink + ?Sized> HitTargetSink for &mut T {
+    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>) {
+        (**self).record(clip, rect, action, index);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card {
     pub x: i32,
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+impl Card {
+    fn visible_rect(self, rect: Self, screen: LayoutScreen) -> Option<LayoutRect> {
+        let left = self.x.max(rect.x).max(0);
+        let top = self.y.max(rect.y).max(0);
+        let right = self.x.saturating_add(self.width)
+            .min(rect.x.saturating_add(rect.width))
+            .min(i32::from(screen.width));
+        let bottom = self.y.saturating_add(self.height)
+            .min(rect.y.saturating_add(rect.height))
+            .min(i32::from(screen.height));
+        if left >= right || top >= bottom {
+            return None;
+        }
+        Some(LayoutRect {
+            left: left as u16,
+            top: top as u16,
+            right: right as u16,
+            bottom: bottom as u16,
+        })
+    }
 }
 /// Constructor enforces the original template's 1..=255 row invariant.
 pub struct ListOverlay<'a> {
