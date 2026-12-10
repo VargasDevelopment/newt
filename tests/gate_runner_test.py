@@ -382,10 +382,10 @@ class PlanTests(unittest.TestCase):
                 if name == 'reader_atlas':
                     selected = any(arg.startswith('--reader-atlas-campaign=') for arg in phase.command)
                 self.assertIn('--control-family=' + (name if selected else 'none'), phase.command)
-            campaigns = {arg.split('=', 1)[1] for phase in phases for arg in phase.command
-                         if arg.startswith('--foundation-controls=')}
-            self.assertEqual(campaigns, set(gate_plan.FOUNDATION_CAMPAIGNS)
-                             if chosen is None or 'rust:foundation' in chosen else set())
+            campaigns = [arg.removeprefix('--foundation-controls=') for phase in phases for arg in phase.command
+                         if arg.startswith('--foundation-controls=')]
+            self.assertCountEqual(campaigns, gate_plan.FOUNDATION_CAMPAIGNS.keys()
+                                  if chosen is None or 'rust:foundation' in chosen else ())
             self.assertEqual(sum('--target-probes' in phase.command for phase in phases), 1)
             for script in ('rust_health.py', 'rust_health_test.py', 'family_dispatch_test.py'):
                 self.assertEqual(sum(any(Path(arg).name == script for arg in phase.command) for phase in plan), 1)
@@ -403,7 +403,8 @@ class PlanTests(unittest.TestCase):
         rust = [phase for phase in plan if str(gate_plan.ROOT / 'rust/check.py') in phase.command
                 or phase.name in ('reader_startup_test.py', 'reader_recovery_test.py',
                                   'salamander_board_leaves_test.py', 'salamander_update_https_test.py')]
-        self.assertEqual(len(rust), 29 + len(gate_plan.READER_ATLAS_CAMPAIGNS))
+        self.assertEqual(len(rust), 25 + len(gate_plan.FOUNDATION_CAMPAIGNS)
+                         + len(gate_plan.READER_ATLAS_CAMPAIGNS))
         serial = {'check.py --landing', 'check.py --target-probes'}
         self.assertIn('check.py --landing', before('check.py --target-probes'))
         for phase in rust:

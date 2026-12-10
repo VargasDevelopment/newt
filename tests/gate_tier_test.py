@@ -115,6 +115,20 @@ class ControlSelectionTests(unittest.TestCase):
                     expected.append(f'{script} --controls-only')
                 self.assertCountEqual(phases, expected)
 
+    def test_foundation_shards_keep_each_selected_campaign_once(self):
+        root = gate_plan.ROOT
+        owners = gate_tier.changed_tests(root, ['rust/tests/stats_controls.py'])
+        self.assertIn('rust:foundation', owners)
+        for included in ('all', '', ','.join(owners)):
+            with self.subTest(included=included):
+                campaigns = [
+                    arg.removeprefix('--foundation-controls=')
+                    for index in range(7)
+                    for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                    for arg in phase.command if arg.startswith('--foundation-controls=')
+                ]
+                self.assertCountEqual(campaigns, gate_plan.FOUNDATION_CAMPAIGNS.keys() if included else ())
+
     def test_real_rust_packets_are_path_owned(self):
         root = gate_plan.ROOT
         for path, owners in (
@@ -175,10 +189,10 @@ class ControlSelectionTests(unittest.TestCase):
                 self.assertIn('rust:foundation', selected)
                 self.assertTrue({'rust:' + family for family in
                     ('foundation', *gate_plan.ADAPTER_FAMILIES)} <= selected)
-                planned = {arg.split('=', 1)[1] for phase in
+                planned = [arg.removeprefix('--foundation-controls=') for phase in
                            gate_plan.plan('linux', False, selected.__contains__)
-                           for arg in phase.command if arg.startswith('--foundation-controls=')}
-                self.assertEqual(planned, set(gate_plan.FOUNDATION_CAMPAIGNS))
+                           for arg in phase.command if arg.startswith('--foundation-controls=')]
+                self.assertCountEqual(planned, gate_plan.FOUNDATION_CAMPAIGNS.keys())
         require_shared_walk()
         # Without shared walk roots, incidental owners still match, hiding the
         # missing foundation campaigns from the unowned-input fallback.
