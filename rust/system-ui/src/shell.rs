@@ -1,6 +1,6 @@
 use crate::{
     CLOCK_TEXT_BYTES, Frame, Geometry, HEIGHT, HomePlane, SystemBar, SystemButtons, WIDTH, data,
-    format_clock_text,
+    format_clock_text, layout::SHELL,
 };
 use core::ffi::CStr;
 use newt_ui_canvas::atlas::{self, Face, Stamp};
@@ -9,23 +9,14 @@ fn cstr(t: Option<&[u8]>) -> &[u8] {
     let t = t.unwrap_or_default();
     &t[..t.iter().position(|&b| b == 0).unwrap_or(t.len())]
 }
+/// Frost tone at a screen pixel, white where the raster has none. The same
+/// mapping serves both the raster and glyph background blending.
 fn base_tone(x: i32, y: i32) -> u32 {
-    if x < 0 || y < 0 || x as usize >= data::BASE_WIDTH || y as usize >= HEIGHT {
+    let Some((x, y)) = SHELL.frost_source(x, y) else {
         return 3;
-    }
-    // Body pixels stay fixed; the source's footer is one bottom-anchored cutout.
-    // The same mapping serves both the raster and glyph background blending.
-    let y = if HEIGHT == data::BASE_HEIGHT {
-        y
-    } else {
-        let footer = HEIGHT as i32 - 44;
-        let source_footer = data::BASE_HEIGHT as i32 - 44;
-        if y >= footer { source_footer + y - footer }
-        else if y < source_footer { y }
-        else { return 3; }
     };
-    let tile = (y / 8 * (data::BASE_WIDTH as i32 / 8) + x / 8) as usize;
-    let byte = data::BASE_MAP[tile] as usize * 16 + (y % 8) as usize * 2 + (x % 8) as usize / 4;
+    let tile = y / 8 * (data::BASE_WIDTH / 8) + x / 8;
+    let byte = data::BASE_MAP[tile] as usize * 16 + y % 8 * 2 + x % 8 / 4;
     u32::from((data::BASE_TILES[byte] >> (6 - 2 * (x % 4))) & 3)
 }
 fn pixel(frame: &mut Frame, plane: HomePlane, x: i32, y: i32, tone: u32) {
@@ -46,7 +37,7 @@ fn pixel(frame: &mut Frame, plane: HomePlane, x: i32, y: i32, tone: u32) {
     }
 }
 fn base_rows(frame: &mut Frame, plane: HomePlane, first: i32, end: i32, left: usize, right: usize) {
-    if WIDTH != data::BASE_WIDTH || HEIGHT != data::BASE_HEIGHT {
+    if !SHELL.frost_is_identity {
         // Preserve frozen source pixels; pad the paper with white.
         for y in first..end {
             for x in left * 8..right * 8 {
@@ -214,15 +205,15 @@ pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Opti
     let Some(frame) = frame else {
         return;
     };
-    base_rows(frame, plane, 0, 64, 0, WIDTH / 8);
+    base_rows(frame, plane, 0, SHELL.bar_bottom, 0, WIDTH / 8);
     let clock = CStr::from_bytes_until_nul(&bar.clock).unwrap_or(c"--:--");
     let mut formatted = [0; CLOCK_TEXT_BYTES];
     let clock = format_clock_text(Some(clock), bar.format, &mut formatted);
     home_text(
         frame,
         plane,
-        264,
-        31,
+        SHELL.clock_x,
+        SHELL.bar_baseline,
         clock.map(CStr::to_bytes),
         Face::R24,
         112,
@@ -232,8 +223,8 @@ pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Opti
     home_text(
         frame,
         plane,
-        500,
-        31,
+        SHELL.status_right,
+        SHELL.bar_baseline,
         Some(format_system_status(
             &mut value,
             bar.radio_on,
@@ -249,15 +240,16 @@ pub fn draw_frosted_system_base(bar: &SystemBar, plane: HomePlane, frame: Option
     let Some(frame) = frame else {
         return;
     };
-    base_rows(frame, plane, 64, HEIGHT as i32, 0, WIDTH / 8);
+    base_rows(frame, plane, SHELL.bar_bottom, HEIGHT as i32, 0, WIDTH / 8);
     draw_frosted_system_header(bar, plane, Some(frame));
 }
 pub fn draw_canonical_wordmark(frame: Option<&mut Frame>, plane: HomePlane) {
     let Some(frame) = frame else {
         return;
     };
-    for y in 12..40 {
-        for x in 28..122 {
+    // The wordmark is part of the frost raster, so it moves with it.
+    for y in SHELL.frost_top + 12..SHELL.frost_top + 40 {
+        for x in SHELL.frost_left + 28..SHELL.frost_left + 122 {
             pixel(frame, plane, x, y, base_tone(x, y));
         }
     }
@@ -266,13 +258,14 @@ pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>,
     let Some(frame) = frame else {
         return;
     };
-    let top = HEIGHT - 44;
-    frame[top * (WIDTH / 8)..].fill(if plane == HomePlane::Monochrome {
-        0
-    } else {
-        255
-    });
-    for (x, label) in [95, 201, 331, 437].into_iter().zip([
+    let (top, bottom) = (SHELL.footer_top, SHELL.footer_bottom);
+    if top == bottom {
+        return;
+    }
+    frame[top as usize * (WIDTH / 8)..bottom as usize * (WIDTH / 8)].fill(
+        if plane == HomePlane::Monochrome { 0 } else { 255 },
+    );
+    for (pill, label) in SHELL.pills.into_iter().zip([
         buttons.back,
         buttons.confirm,
         buttons.previous,
@@ -281,20 +274,20 @@ pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>,
         if cstr(label).is_empty() {
             continue;
         }
-        let left = (x - 49) as usize / 8;
-        let right = (x + 49) as usize / 8 + 1;
-        base_rows(frame, plane, top as i32, HEIGHT as i32, left, right);
+        let (left, right) = pill.bytes;
+        base_rows(frame, plane, top, bottom, left, right);
         // Keep the setup prompt's full action in the standard button cell.
         let face = if label == Some(b"Choose") { Face::R24 } else { Face::R28 };
-        home_text(frame, plane, x, HEIGHT as i32 - 13, label, face, 94, 1);
+        home_text(frame, plane, pill.centre, bottom - 13, label, face, 94, 1);
     }
 }
 pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
-    let (Some(frame), Some(&x)) = (frame, [95usize, 201, 331, 437].get(slot)) else {
+    let (Some(frame), Some(pill)) = (frame, SHELL.pills.get(slot)) else {
         return false;
     };
-    (HEIGHT - 44..HEIGHT)
-        .any(|y| ((x - 49) / 8..=(x + 49) / 8).any(|byte| frame[y * (WIDTH / 8) + byte] != 0))
+    let (left, right) = pill.bytes;
+    (SHELL.footer_top as usize..SHELL.footer_bottom as usize)
+        .any(|y| (left..right).any(|byte| frame[y * (WIDTH / 8) + byte] != 0))
 }
 /// Disjoint borrows forbid aliasing `source` and `frame`. Absent source/dest
 /// and unsupported geometries retain the destination. Scratch: one landscape

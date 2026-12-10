@@ -3,12 +3,18 @@ use newt_core::frame::{Frame, HEIGHT, WIDTH};
 use newt_stage_home::{AppState, HeaderInfo, HomeData, HomePlane, HomeStyle};
 use newt_system_ui::{SystemBar, SystemButtons};
 
+// The 528-wide system frost is centred on the panel; these fixtures have no
+// safe insets, so its left edge is the panel centre less 264.
+const FROST_LEFT: usize = WIDTH / 2 - 264;
+fn ink(frame: &Frame, x: usize, y: usize) -> bool {
+    frame[(y * WIDTH + x) / 8] & (0x80 >> (x % 8)) != 0
+}
 fn padding_is_white(frame: &Frame, plane: HomePlane) {
-    let white = if plane == HomePlane::Monochrome { 0 } else { 255 };
+    let white = plane != HomePlane::Monochrome;
     for y in 0..HEIGHT {
-        for x in 0..WIDTH / 8 {
-            if x >= 528 / 8 || (y >= 748 && y < HEIGHT - 44) {
-                assert_eq!(frame[y * (WIDTH / 8) + x], white, "source padding at {x},{y}");
+        for x in 0..WIDTH {
+            if x < FROST_LEFT || x >= FROST_LEFT + 528 || (y >= 748 && y < HEIGHT - 44) {
+                assert_eq!(ink(frame, x, y), white, "source padding at {x},{y}");
             }
         }
     }
@@ -25,10 +31,16 @@ fn main() {
         padding_is_white(&frame, plane);
         newt_system_ui::draw_system_footer(Some(&mut frame), SystemButtons::confirm_only(b"Select"), plane);
         footer_is_visible(&frame, plane);
+        // The footer moves with the panel centre: its 528 px band matches the
+        // X3's pixels exactly, and the paper either side stays white.
         print!("FOOTER ");
         for y in HEIGHT - 44..HEIGHT {
-            for byte in &frame[y * (WIDTH / 8)..y * (WIDTH / 8) + 528 / 8] {
-                print!("{byte:02x}");
+            for x in 0..WIDTH {
+                if x < FROST_LEFT || x >= FROST_LEFT + 528 {
+                    assert_eq!(ink(&frame, x, y), plane != HomePlane::Monochrome, "footer padding at {x},{y}");
+                } else {
+                    print!("{}", u8::from(ink(&frame, x, y)));
+                }
             }
         }
         println!();

@@ -1,0 +1,275 @@
+//! Where the system shell draws, derived from the device's `Screen`. Pure
+//! geometry: drawing reads `SHELL` (this device); tests pass other screens.
+use crate::{Card, data};
+use newt_core::frame::{HEIGHT, LayoutRect, SCREEN, Screen, WIDTH};
+
+/// The header band at the top of the safe area.
+const BAR_HEIGHT: i32 = 64;
+/// Clock and status baseline within the header band.
+const BAR_BASELINE: i32 = 31;
+/// The card's inset from the safe sides; the status text ends on its edge.
+const CARD_SIDE_INSET: i32 = 28;
+/// Gap between the card and the footer (or the safe bottom without one).
+const CARD_FOOTER_GAP: i32 = 30;
+/// Footer pill centres from the safe-area centre, in Back, Confirm, Previous,
+/// Next order. The pills sit 2 px right of centre, as on the reviewed X3 frames.
+const PILL_OFFSETS: [i32; 4] = [-169, -63, 67, 173];
+const PILL_HALF_WIDTH: i32 = 49;
+
+/// One footer pill: its label centre and the byte columns its cell repaints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pill {
+    pub centre: i32,
+    pub bytes: (usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShellLayout {
+    /// Horizontal centre of the clock.
+    pub clock_x: i32,
+    /// Right edge of the status text.
+    pub status_right: i32,
+    /// Clock and status baseline.
+    pub bar_baseline: i32,
+    /// Exclusive bottom of the header band.
+    pub bar_bottom: i32,
+    pub card: Card,
+    /// Footer rows `footer_top..footer_bottom`; empty without a footer.
+    pub footer_top: i32,
+    pub footer_bottom: i32,
+    pub pills: [Pill; 4],
+    /// Screen position of the frost raster's top-left pixel. The raster is
+    /// centred, so it crops or pads equally on both sides, and starts at the
+    /// safe top so its wordmark stays in the header band.
+    pub frost_left: i32,
+    pub frost_top: i32,
+    /// The only pixels frost may paint: the safe area, through the footer.
+    pub frost_clip: LayoutRect,
+    /// Every frost pixel lands where it sits in the source, so rows can be
+    /// copied byte for byte.
+    pub frost_is_identity: bool,
+}
+
+impl ShellLayout {
+    pub(crate) const fn new(screen: Screen) -> Self {
+        let content = screen.content_rect();
+        let (left, right) = (content.left as i32, content.right as i32);
+        let centre = screen.centre_x() as i32;
+        let bar_bottom = content.top as i32 + BAR_HEIGHT;
+        let footer_top = screen.footer_top() as i32;
+        // A screen too short for its footer collapses it rather than overrun.
+        let safe_bottom = screen.height as i32 - screen.safe.bottom as i32;
+        let footer_bottom = footer_top + screen.footer.height() as i32;
+        let footer_bottom = if footer_bottom > safe_bottom { footer_top } else { footer_bottom };
+        let card_x = left + CARD_SIDE_INSET;
+        let card = Card {
+            x: card_x,
+            y: bar_bottom,
+            width: max0(right - CARD_SIDE_INSET - card_x),
+            height: max0(footer_top - CARD_FOOTER_GAP - bar_bottom),
+        };
+        // Cells clip to whole bytes inside the safe area, so narrow screens
+        // never index outside a row.
+        let end_byte = content.right as usize / 8;
+        let first_byte = min((content.left as usize).div_ceil(8), end_byte);
+        let mut pills = [Pill { centre: 0, bytes: (0, 0) }; 4];
+        let mut slot = 0;
+        while slot < pills.len() {
+            let x = centre + PILL_OFFSETS[slot];
+            let start = clamp_byte((x - PILL_HALF_WIDTH).div_euclid(8), first_byte, end_byte);
+            let end = clamp_byte((x + PILL_HALF_WIDTH).div_euclid(8) + 1, first_byte, end_byte);
+            pills[slot] = Pill { centre: x, bytes: (start, end) };
+            slot += 1;
+        }
+        let frost_left = centre - (data::BASE_WIDTH / 2) as i32;
+        let frost_top = content.top as i32;
+        let frost_clip = LayoutRect { bottom: footer_bottom as u16, ..content };
+        Self {
+            clock_x: centre,
+            status_right: card.x + card.width,
+            bar_baseline: content.top as i32 + BAR_BASELINE,
+            bar_bottom,
+            card,
+            footer_top,
+            footer_bottom,
+            pills,
+            frost_left,
+            frost_top,
+            frost_clip,
+            // A source-sized clip covering the whole screen puts the frost
+            // origin at 0,0, so only the footer anchor remains to check.
+            frost_is_identity: screen.width as usize == data::BASE_WIDTH
+                && screen.height as usize == data::BASE_HEIGHT
+                && frost_clip.left == 0
+                && frost_clip.top == 0
+                && frost_clip.right == screen.width
+                && frost_clip.bottom == screen.height
+                && footer_top == data::BASE_FOOTER_TOP,
+        }
+    }
+
+    /// Source pixel for screen `(x, y)`, or `None` where the raster has none.
+    /// Body rows follow the frost origin; the source footer is one cutout
+    /// drawn only in this screen's footer rows, so a shorter or taller body
+    /// keeps the source rows and a screen without a footer shows none of it.
+    pub(crate) const fn frost_source(self, x: i32, y: i32) -> Option<(usize, usize)> {
+        let clip = self.frost_clip;
+        if x < clip.left as i32 || x >= clip.right as i32 || y < clip.top as i32 || y >= clip.bottom as i32 {
+            return None;
+        }
+        let x = x - self.frost_left;
+        let y = if y >= self.footer_top {
+            data::BASE_FOOTER_TOP + y - self.footer_top
+        } else if y - self.frost_top < data::BASE_FOOTER_TOP {
+            y - self.frost_top
+        } else {
+            return None;
+        };
+        if x < 0 || y < 0 || x >= data::BASE_WIDTH as i32 || y >= data::BASE_HEIGHT as i32 {
+            return None;
+        }
+        Some((x as usize, y as usize))
+    }
+}
+
+const fn min(a: usize, b: usize) -> usize {
+    if a < b { a } else { b }
+}
+
+const fn max0(value: i32) -> i32 {
+    if value < 0 { 0 } else { value }
+}
+
+const fn clamp_byte(byte: i32, low: usize, high: usize) -> usize {
+    if byte < low as i32 {
+        low
+    } else if byte > high as i32 {
+        high
+    } else {
+        byte as usize
+    }
+}
+
+/// This device's shell. Drawing indexes the frame by `WIDTH`/`HEIGHT`.
+pub(crate) const SHELL: ShellLayout = ShellLayout::new(SCREEN);
+const _: () = assert!(SCREEN.width as usize == WIDTH && SCREEN.height as usize == HEIGHT);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use newt_core::frame::{FooterPolicy, Insets};
+
+    const fn a4(safe: Insets, footer: FooterPolicy) -> ShellLayout {
+        ShellLayout::new(Screen { width: 552, height: 768, safe, footer })
+    }
+    fn centres(layout: ShellLayout) -> [i32; 4] {
+        layout.pills.map(|pill| pill.centre)
+    }
+
+    #[test]
+    fn x3_keeps_the_reviewed_pixels() {
+        assert_eq!((SCREEN.width, SCREEN.height), (528, 792));
+        assert_eq!((SHELL.clock_x, SHELL.status_right, SHELL.bar_baseline, SHELL.bar_bottom), (264, 500, 31, 64));
+        assert_eq!(SHELL.card, Card { x: 28, y: 64, width: 472, height: 654 });
+        assert_eq!((SHELL.footer_top, SHELL.footer_bottom), (748, 792));
+        assert_eq!(centres(SHELL), [95, 201, 331, 437]);
+        assert_eq!(SHELL.pills.map(|pill| pill.bytes), [(5, 19), (19, 32), (35, 48), (48, 61)]);
+        assert_eq!((SHELL.frost_left, SHELL.frost_top), (0, 0));
+        assert!(SHELL.frost_is_identity);
+    }
+
+    #[test]
+    fn a4_centres_on_its_own_width() {
+        let shell = a4(Insets::ZERO, FooterPolicy::ButtonHints);
+        assert_eq!((shell.clock_x, shell.status_right), (276, 524));
+        assert_eq!(shell.card, Card { x: 28, y: 64, width: 496, height: 630 });
+        assert_eq!((shell.footer_top, shell.footer_bottom), (724, 768));
+        assert_eq!(centres(shell), [107, 213, 343, 449]);
+        // The raster is centred: 12 px of white each side, footer bottom-anchored.
+        assert_eq!(shell.frost_left, 12);
+        assert!(!shell.frost_is_identity);
+        assert_eq!(shell.frost_source(11, 0), None);
+        assert_eq!(shell.frost_source(12, 0), Some((0, 0)));
+        assert_eq!(shell.frost_source(539, 723), Some((527, 723)));
+        assert_eq!(shell.frost_source(540, 0), None);
+        assert_eq!(shell.frost_source(12, 724), Some((0, 748)));
+        assert_eq!(shell.frost_source(12, 767), Some((0, 791)));
+    }
+
+    #[test]
+    fn no_footer_reclaims_its_rows_for_the_card() {
+        let hints = a4(Insets::ZERO, FooterPolicy::ButtonHints);
+        let none = a4(Insets::ZERO, FooterPolicy::None);
+        assert_eq!((none.footer_top, none.footer_bottom), (768, 768));
+        assert_eq!(none.card.height, hints.card.height + 44);
+        assert_eq!(none.card.y + none.card.height, 768 - 30);
+        // Without a footer, no row shows the source's button-hint cutout.
+        for y in 0..768 {
+            assert!(!matches!(none.frost_source(12, y), Some((_, sy)) if sy >= 748));
+        }
+    }
+
+    #[test]
+    fn safe_insets_move_header_card_footer_and_frost() {
+        // The A4 fixture's insets (rust/core/tests/screen_geometry.rs).
+        let safe = Insets { top: 24, right: 24, bottom: 8, left: 24 };
+        let shell = a4(safe, FooterPolicy::ButtonHints);
+        assert_eq!((shell.clock_x, shell.status_right), (276, 500));
+        assert_eq!((shell.bar_baseline, shell.bar_bottom), (55, 88));
+        assert_eq!(shell.card, Card { x: 52, y: 88, width: 448, height: 598 });
+        assert_eq!((shell.footer_top, shell.footer_bottom), (716, 760));
+        assert_eq!(centres(shell), [107, 213, 343, 449]);
+        // The raster stays centred and starts at the safe top, so its wordmark
+        // stays in the header band; insets clip it on every side.
+        assert_eq!((shell.frost_left, shell.frost_top), (12, 24));
+        assert_eq!(shell.frost_source(24, 23), None);
+        assert_eq!(shell.frost_source(23, 24), None);
+        assert_eq!(shell.frost_source(24, 24), Some((12, 0)));
+        assert_eq!(shell.frost_source(527, 24), Some((515, 0)));
+        assert_eq!(shell.frost_source(528, 24), None);
+        assert_eq!(shell.frost_source(24, 716), Some((12, 748)));
+        assert_eq!(shell.frost_source(24, 760), None);
+        // Without a footer the card gains 44 px and the bottom inset stays white.
+        let none = a4(safe, FooterPolicy::None);
+        assert_eq!(none.card.height, shell.card.height + 44);
+        assert_eq!((none.footer_top, none.footer_bottom), (760, 760));
+        assert_eq!(none.frost_source(24, 759), Some((12, 735)));
+        assert_eq!(none.frost_source(24, 760), None);
+    }
+
+    #[test]
+    fn any_screen_stays_in_bounds() {
+        let insets = [
+            Insets::ZERO,
+            Insets { top: 24, right: 24, bottom: 8, left: 24 },
+            Insets { top: 1, right: 1, bottom: 1, left: 1 },
+            Insets { top: 0, right: 274, bottom: 0, left: 274 },
+            Insets { top: 300, right: 0, bottom: 300, left: 0 },
+        ];
+        for (width, height) in [(480, 640), (200, 300), (40, 40), (4, 100), (1, 1), (800, 1200)] {
+            for safe in insets {
+                for footer in [FooterPolicy::ButtonHints, FooterPolicy::None] {
+                    let screen = Screen { width, height, safe, footer };
+                    let shell = ShellLayout::new(screen);
+                    let content = screen.content_rect();
+                    assert!(shell.card.width >= 0 && shell.card.height >= 0);
+                    assert!(shell.footer_top <= shell.footer_bottom && shell.footer_bottom <= i32::from(height));
+                    for pill in shell.pills {
+                        let (start, end) = pill.bytes;
+                        assert!(start <= end && end <= usize::from(width) / 8);
+                    }
+                    for y in -1..=i32::from(height) {
+                        for x in -1..=i32::from(width) {
+                            let Some((sx, sy)) = shell.frost_source(x, y) else { continue };
+                            assert!(sx < data::BASE_WIDTH && sy < data::BASE_HEIGHT);
+                            // Frost stays in the safe area, and only footer rows show the source footer.
+                            assert!((i32::from(content.left)..i32::from(content.right)).contains(&x));
+                            assert!(i32::from(content.top) <= y && y < shell.footer_bottom);
+                            assert!(sy < 748 || (shell.footer_top..shell.footer_bottom).contains(&y));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

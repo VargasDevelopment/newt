@@ -2,6 +2,8 @@
 use newt_ui_canvas::atlas::Stamp;
 pub(crate) const BASE_WIDTH: usize = 528;
 pub(crate) const BASE_HEIGHT: usize = 792;
+/// First row of the raster's 44 px footer.
+pub(crate) const BASE_FOOTER_TOP: i32 = BASE_HEIGHT as i32 - 44;
 const _: () = assert!(BASE_MAP.len() == BASE_WIDTH / 8 * (BASE_HEIGHT / 8));
 pub struct Label {
     pub text: &'static [u8],
