@@ -12,9 +12,9 @@ from pathlib import Path
 
 from preview_reader_cancel_test import (
     BACK, CONFIRM, CROSS_CHAPTER_TURN, HOME, LEFT, LIBRARY, NO_SESSION, POWER, READER, RIGHT,
-    TIMED_OUT_EXIT_REFUSED, TIMED_OUT_EXIT_TAKES_LOAN, TO_CHAPTER_END, TO_OTHER_BOOK, check, check_controls, diag_of,
-    jump_setup, other_book_problem, preview_driver, read_problem, reopened, run, rust_preview, screen_of, seed,
-    timeout_stall,
+    TIMED_OUT_CLEARED_WHILE_OPEN, TIMED_OUT_EXIT_REFUSED, TIMED_OUT_EXIT_TAKES_LOAN, TO_CHAPTER_END, TO_OTHER_BOOK,
+    check, check_controls, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run,
+    rust_preview, screen_of, seed, timeout_stall,
 )
 from preview_reader_stale_press_test import IDLE_BEFORE_DRAIN
 from gate_tier import negative_controls
@@ -209,6 +209,9 @@ def main():
         # still closes it, so its exit must refuse the live loan yet save.
         (timed_out_action_goes_home, [NO_SESSION, TIMED_OUT_EXIT_TAKES_LOAN], 'timed-out-exit-takes-loan'),
         (timed_out_action_goes_home, [NO_SESSION, TIMED_OUT_EXIT_REFUSED], 'timed-out-exit-refused'),
+        # A timed-out turn's reload lets its live exit save (#228), but a
+        # Contents load that times out over an open owner still leaves.
+        (timed_out_action_goes_home, [TIMED_OUT_CLEARED_WHILE_OPEN], 'timed-out-cleared-while-open'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
         (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),
         (unsaved_page_is_dropped, [PENDING_DROPPED], 'pending-dropped'),

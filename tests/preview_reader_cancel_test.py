@@ -295,11 +295,11 @@ TIMED_OUT_EXIT_TAKES_LOAN = (
     '|| (self.closed_exit == ClosedExit::TimedOut && matches!(action, Action::Back | Action::Sleep)) {',
     '|| false {',
 )
-# An open owner's timeout clears the exit state, as before the fix.
+# An open owner's timeout clears the exit state, as before #199.
 TIMED_OUT_CLEARED_WHILE_OPEN = (
     'reader_image_action.rs',
-    'if had_progress && events.control.timed_out() && self.has_progress() {',
-    'if !self.opened() && had_progress && events.control.timed_out() && self.has_progress() {',
+    '        if timed_out {\n            self.closed_exit = ClosedExit::TimedOut;',
+    '        if timed_out && !live {\n            self.closed_exit = ClosedExit::TimedOut;',
 )
 # The exit after a stopped action skips its checkpoint.
 STOPPED_EXIT_SKIPS_CHECKPOINT = (
@@ -367,7 +367,6 @@ def main():
         (back_cancels_live_turn_and_saves, [EARLY_CLEARED_CANCEL], 'early-cleared-cancel'),
         (stalled_turn_exits_and_saves, [STOPPED_EXIT_SKIPS_CHECKPOINT], 'session-exit-skips-checkpoint'),
         (stalled_turn_exits_and_saves, [NO_SESSION, STOPPED_EXIT_SKIPS_CHECKPOINT], 'strict-exit-skips-checkpoint'),
-        (stalled_turn_exits_and_saves, [TIMED_OUT_CLEARED_WHILE_OPEN], 'timed-out-cleared-while-open'),
         (library_cancel_goes_home_and_keeps_book, [LIBRARY_KEEPS_CANCEL_BACK], 'library-keeps-cancel-back'),
         (library_cancel_queue_keeps_later_screen, [CANCEL_BACK_EVERYWHERE], 'cancel-back-everywhere'),
         (short_cached_chapter_turns_without_loading, [LOADING_EVERY_CROSS_CHAPTER_TURN],
