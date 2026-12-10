@@ -72,6 +72,10 @@ pub const WIFI_UNCONFIRMED: NamedCopy =
     line("Not confirmed. After restart the ", " may use the old or the new setting.");
 pub const LATEST_RUNNING: NamedCopy = line("No newer Newt on GitHub. This ", " has ");
 pub const PANEL_UNVERIFIED: NamedCopy = line("", " / unverified");
+pub const PANEL_INCONCLUSIVE: NamedCopy = line("", " / panel probe inconclusive");
+pub const PANEL_UC8279: NamedCopy = line("", " / UC8279 detected");
+pub const PANEL_UC8253: NamedCopy = line("", " / UC8253 assumed");
+pub const VISIT_ENDED: NamedCopy = line("Your Newt ended this visit. Check Books on your ", ".");
 pub const NOT_FIRMWARE: NamedCopy = line("This file is not ", " firmware.");
 pub const BUILD_RUNNING: NamedCopy = line(". This ", " has ");
 pub const THEN_RESTARTS: NamedCopy = line("Newt stays installed. The ", " then restarts into the new firmware. ");
@@ -88,9 +92,10 @@ mod tests {
     use super::*;
     use std::format;
 
-    const SHORT_LINES: [NamedCopy; 16] = [
+    const SHORT_LINES: [NamedCopy; 20] = [
         ABOUT_TITLE, STAYS_UNLESS_REPLACED, STAYS_UNLESS_UPDATED, TOO_LARGE,
         NOT_AN_APP, KEEP_POWERED, WIFI_UNCONFIRMED, LATEST_RUNNING, PANEL_UNVERIFIED,
+        PANEL_INCONCLUSIVE, PANEL_UC8279, PANEL_UC8253, VISIT_ENDED,
         NOT_FIRMWARE, BUILD_RUNNING, THEN_RESTARTS, ON_THIS, ON_THIS_UNTIL_COPIED,
         REPLACES_SPARE_NEWT, REPLACES_DAMAGED,
     ];
@@ -119,6 +124,13 @@ mod tests {
         );
         assert_eq!(named_copy!(LATEST_RUNNING, DEVICE_SHORT_NAME), "No newer Newt on GitHub. This X3 has ");
         assert_eq!(named_copy!(PANEL_UNVERIFIED, DEVICE_SHORT_NAME), "X3 / unverified");
+        assert_eq!(named_copy!(PANEL_INCONCLUSIVE, DEVICE_SHORT_NAME), "X3 / panel probe inconclusive");
+        assert_eq!(named_copy!(PANEL_UC8279, DEVICE_SHORT_NAME), "X3 / UC8279 detected");
+        assert_eq!(named_copy!(PANEL_UC8253, DEVICE_SHORT_NAME), "X3 / UC8253 assumed");
+        assert_eq!(
+            named_copy!(VISIT_ENDED, DEVICE_SHORT_NAME),
+            "Your Newt ended this visit. Check Books on your X3."
+        );
         assert_eq!(named_copy!(NOT_FIRMWARE, DEVICE_SHORT_NAME), "This file is not X3 firmware.");
         assert_eq!(named_copy!(BUILD_RUNNING, DEVICE_SHORT_NAME), ". This X3 has ");
         assert_eq!(

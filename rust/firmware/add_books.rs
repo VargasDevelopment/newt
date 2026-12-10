@@ -9,6 +9,7 @@ use newt_core::{
 };
 use newt_native_io::{add_books::{FatCard, disk_retries}, add_books_network as http};
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
+use newt_device_ui::device_copy;
 use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::ModeUi, wifi_secrets::Wipe};
 mod screens;
 use http::{Network, Received, Request};
@@ -16,6 +17,7 @@ use http::{Network, Received, Request};
 const HOST: &[u8] = b"192.168.4.1";
 const ORIGIN: &[u8] = b"http://192.168.4.1";
 const TOKEN_BYTES: usize = 32;
+const GONE: &str = newt_device_ui::named_copy!(device_copy::VISIT_ENDED, device_copy::DEVICE_SHORT_NAME);
 const PAGE: &[u8] = include_bytes!("add_books/page.html");
 const TOKEN_OFFSET: usize = {
     let marker = b"00000000000000000000000000000000";
@@ -260,7 +262,7 @@ impl Session {
             return false;
         }
         let Some(index) = request_index(path, b"/books/", self.count) else {
-            request.reply(c"410 Gone", c"text/plain", b"Your Newt ended this visit. Check Books on your X3.");
+            request.reply(c"410 Gone", c"text/plain", GONE.as_bytes());
             return false;
         };
         let attempt = self.attempts[index];

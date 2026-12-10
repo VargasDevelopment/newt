@@ -7,7 +7,7 @@ use crate::{app_image::Events, app_runtime::{display::{self, DisplayReceipt}, ru
     update_runtime::UpdateView};
 use newt_c3_board::{Board, Error, Probe, Refresh, hardware::{HardwareError, HardwareReader}};
 use newt_core::{app::Action, frame::{self, Frame}, preferences::Orientation, refresh::UiRefresh};
-use newt_device_ui::{DeviceInfo, device_copy::*, home_clock::{ClockReason, HomeClockSource}, update::{self, UpdatePage}};
+use newt_device_ui::{DeviceInfo, home_clock::{ClockReason, HomeClockSource}, update::{self, UpdatePage}};
 use newt_input_policy::{self as input, native::QueueItem};
 #[cfg(feature = "dev-usb")]
 use crate::dev_usb::{Bridge, Diagnostics, PanelRing, Status};
@@ -42,12 +42,7 @@ impl<'sdk> ModeUi<'sdk> {
         #[cfg(feature = "dev-usb")]
         let fingerprint = crate::app_dev::fingerprint(&mut hardware);
         let mut info = DeviceInfo::default();
-        const INCONCLUSIVE: NamedCopy = NamedCopy { before: "", after: " / panel probe inconclusive" };
-        const UC8279: NamedCopy = NamedCopy { before: "", after: " / UC8279 detected" };
-        const UC8253: NamedCopy = NamedCopy { before: "", after: " / UC8253 assumed" };
-        info.panel = Some(if probe.verdict == 2 { named_copy!(INCONCLUSIVE, DEVICE_SHORT_NAME) }
-            else if probe.promoted != 0 { named_copy!(UC8279, DEVICE_SHORT_NAME) }
-            else { named_copy!(UC8253, DEVICE_SHORT_NAME) }.as_bytes());
+        info.panel = Some(crate::app_runtime::info::panel_label(probe));
         Self { bus: BoardBus { board, log }, clock: HomeClockSource::new(), info,
             displayed: DisplayReceipt::default(), budget: UiRefresh::default(), hardware,
             #[cfg(feature = "dev-usb")] bridge: Bridge::new(boot),
@@ -172,12 +167,12 @@ impl<'sdk> ModeUi<'sdk> {
         Ok(None)
     }
 
-    pub(crate) fn take_panel_action(&mut self, events: &mut Events<'_, '_>) -> Option<input::ResolvedTap> {
+    pub(crate) fn take_panel_action(&mut self, events: &mut Events<'_, '_>) -> Option<input::touch_dispatch::PanelAction> {
         let touch = self.displayed.touch.get()?;
-        let tap = touch.take(|| events.queue.try_receive_panel())?;
+        let action = touch.take(|| events.queue.try_receive_panel())?;
         #[cfg(feature = "dev-usb")]
         self.bridge.physical_input();
-        Some(tap)
+        Some(action)
     }
 
     #[cfg(feature = "dev-usb")]

@@ -48,13 +48,21 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             let action = match ui.next_action(view, Some(logical), events, &mut synthetic) {
                 Ok(Some(action)) => action,
                 Ok(None) => {
-                    let Some(tap) = ui.take_panel_action(events) else { break; };
-                    let Some(action) = newt_input_policy::touch_dispatch::action_with_selection(tap, |index| {
-                        let before = (view.focus, view.network_focus);
-                        let accepted = update::select_update_row(view, index);
-                        touched_row = before != (view.focus, view.network_focus);
-                        accepted
-                    }) else { continue; };
+                    use newt_input_policy::touch_dispatch::{PanelAction, action_with_selection};
+                    let action = match ui.take_panel_action(events) {
+                        // Update leaves by restarting, so a Home-key hold is a single Back here.
+                        Some(PanelAction::Home) => newt_core::app::Action::Back,
+                        Some(PanelAction::Tap(tap)) => {
+                            let Some(action) = action_with_selection(tap, |index| {
+                                let before = (view.focus, view.network_focus);
+                                let accepted = update::select_update_row(view, index);
+                                touched_row = before != (view.focus, view.network_focus);
+                                accepted
+                            }) else { continue; };
+                            action
+                        }
+                        None => break,
+                    };
                     (action, false)
                 }
                 Err(_) => leave(ui, view, Some(logical), sdk, events, "Newt"),
