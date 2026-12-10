@@ -2,7 +2,7 @@ use crate::*;
 use crate::{Buffer, assets::*, cstr, para, valid_geometry, width};
 use core::fmt::Write;
 use newt_core::settings_contract::{HOLIDAY_OUTFITS, SLEEP_SCREEN, on_off};
-use newt_system_ui::SYSTEM_BODY_TOP;
+use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SYSTEM_ROW_PITCH};
 use newt_ui_canvas::{book_title, fold_text};
 pub fn sleep_inverted(e: &SleepExtras) -> bool {
     e.habit == ReadingHabit::Night
@@ -522,5 +522,5 @@ pub fn render_sleep_screen_settings(
     } else {
         notes[i].as_bytes()
     };
-    para(page.canvas(), 50, 344, note, 21, 428, 473);
+    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 4 * SYSTEM_ROW_PITCH + 26, note, 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 327);
 }

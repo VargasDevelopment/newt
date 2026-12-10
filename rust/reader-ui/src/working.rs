@@ -1,5 +1,8 @@
 use crate::*;
-use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
+use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SystemBar, SystemButtons, SystemPage};
+// The opening page's column sits 4 px inside the system content column.
+const LEFT: i32 = SYSTEM_CONTENT_LEFT + 4;
+const WIDTH: i32 = SYSTEM_CONTENT_WIDTH - 8;
 #[derive(Clone, Copy)]
 pub enum SlowWork {
     FirstOpen,
@@ -19,25 +22,25 @@ pub fn render_book_opening_ui(bar: &SystemBar, frame: Option<&mut Frame>) {
         None,
     );
     let c = page.canvas();
-    text(c, 54, 214, b"Opening your book", 32, true, 420);
+    text(c, LEFT, SYSTEM_BODY_TOP + 68, b"Opening your book", 32, true, WIDTH);
     para(
         c,
-        54,
-        282,
+        LEFT,
+        SYSTEM_BODY_TOP + 136,
         b"Getting your page ready. A book's first open takes a little longer.",
         24,
-        420,
-        398,
+        WIDTH,
+        SYSTEM_BODY_TOP + 252,
     );
-    c.rect(54, 423, 420, 1, true);
+    c.rect(LEFT, SYSTEM_BODY_TOP + 277, WIDTH, 1, true);
     para(
         c,
-        54,
-        453,
+        LEFT,
+        SYSTEM_BODY_TOP + 307,
         b"Press Back to cancel. Your saved position is kept.",
         21,
-        420,
-        544,
+        WIDTH,
+        SYSTEM_BODY_TOP + 398,
     );
 }
 pub fn render_reader_working_ui(work: SlowWork, settings: ViewSettings, frame: Option<&mut Frame>) {

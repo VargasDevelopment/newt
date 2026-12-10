@@ -4,7 +4,7 @@ use crate::{Buffer, HolidayOutfits, para};
 use core::fmt::Write;
 use newt_core::app::SettingsNotice;
 use newt_core::settings_contract::{HOLIDAY_OUTFITS, on_off};
-use newt_system_ui::{SYSTEM_BODY_TOP, SystemBar, SystemPage};
+use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SYSTEM_ROW_PITCH, SystemBar, SystemPage};
 use newt_ui_canvas::Frame;
 
 pub(crate) fn holiday_outfits(
@@ -51,5 +51,5 @@ pub(crate) fn holiday_outfits(
     } else {
         notes[i].as_bytes()
     };
-    para(page.canvas(), 50, 301, note, 21, 428, 430);
+    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 3 * SYSTEM_ROW_PITCH + 26, note, 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 284);
 }

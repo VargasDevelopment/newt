@@ -9,13 +9,16 @@ use newt_core::{
 };
 pub use newt_system_ui::SystemBar;
 use newt_system_ui::{
-    SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
+    SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
 };
 use newt_ui_canvas::{HomePlane, UiCanvas, text_width};
 pub const SHELF_BOOKS: usize = 4;
 pub const COVER_WIDTH: i32 = 144;
 pub const COVER_HEIGHT: i32 = 188;
 pub const COVER_ROW_BYTES: usize = 18;
+#[path = "../../library-current-ui/src/shelf_layout.rs"]
+mod shelf_layout;
+use shelf_layout::{COUNTER_HEIGHT, COUNTER_WIDTH, SHELF, TITLE_BAND_BOTTOM, TITLE_BAND_TOP};
 /// A scanline is borrowed for each call. End runs even when begin fails.
 pub trait LibraryCoverSource {
     fn begin(&mut self, filename: Option<&[u8]>) -> bool;
@@ -105,9 +108,6 @@ fn display_name(filename: Option<&[u8]>) -> [u8; FILENAME_BYTES] {
     }
     title
 }
-fn origin(slot: usize) -> (i32, i32) {
-    (74 + (slot % 2) as i32 * 236, 138 + (slot / 2) as i32 * 232)
-}
 fn draw_cover(
     c: &mut UiCanvas<'_>,
     x: i32,
@@ -139,7 +139,7 @@ fn draw_cover(
     complete
 }
 fn cover_focus(c: &mut UiCanvas<'_>, title: &[u8], slot: usize, focused: bool) {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     if focused {
         for inset in 0..3 {
             c.outline(
@@ -159,7 +159,7 @@ fn cover_focus(c: &mut UiCanvas<'_>, title: &[u8], slot: usize, focused: bool) {
             );
         }
     }
-    c.text(x - 24, y + 196, Some(title), 21, focused, 192, true);
+    c.text(x - 24, y + TITLE_BAND_TOP, Some(title), 21, focused, 192, true);
 }
 fn cover_slot(
     c: &mut UiCanvas<'_>,
@@ -169,7 +169,7 @@ fn cover_slot(
     focused: bool,
     source: Option<&mut dyn LibraryCoverSource>,
 ) {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     if !draw_cover(c, x, y, filename, source) {
         c.panel(x, y, COVER_WIDTH, COVER_HEIGHT);
         c.text(x + 16, y + 32, Some(title), 21, false, 112, true);
@@ -192,19 +192,19 @@ impl Write for Counter {
     }
 }
 fn shelf_counter(c: &mut UiCanvas<'_>, selected: usize, count: usize) {
-    c.rect(298, 90, 180, 32, false);
+    c.rect(SHELF.right() - COUNTER_WIDTH, SHELF.counter_top, COUNTER_WIDTH, COUNTER_HEIGHT, false);
     let mut label = Counter {
         bytes: [0; 48],
         used: 0,
     };
     let _ = write!(label, "{} of {}", selected + 1, count);
     c.text(
-        478 - text_width(Some(&label.bytes), 21, false),
-        95,
+        SHELF.right() - text_width(Some(&label.bytes), 21, false),
+        SHELF.counter_top + 5,
         Some(&label.bytes),
         21,
         false,
-        180,
+        COUNTER_WIDTH,
         true,
     );
 }
@@ -237,10 +237,10 @@ fn note<'a>(catalog: Option<&LibraryCatalog>, state: &LibraryUiState<'a>) -> Opt
 }
 fn selected_title(c: &mut UiCanvas<'_>, filename: Option<&[u8]>, bottom: i32) {
     let mut title = display_name(filename);
-    if c.fixed_complete_paragraph(50, 616, Some(&title), 24, 428, bottom) >= 0 {
+    if c.fixed_complete_paragraph(SHELF.left, SHELF.title_top, Some(&title), 24, SHELF.width, bottom) >= 0 {
         return;
     }
-    if c.fixed_complete_paragraph(50, 616, Some(&title), 21, 428, bottom) >= 0 {
+    if c.fixed_complete_paragraph(SHELF.left, SHELF.title_top, Some(&title), 21, SHELF.width, bottom) >= 0 {
         return;
     }
     let mut length = title.iter().position(|&b| b == 0).unwrap_or(title.len());
@@ -254,7 +254,7 @@ fn selected_title(c: &mut UiCanvas<'_>, filename: Option<&[u8]>, bottom: i32) {
             continue;
         }
         title[length..length + 4].copy_from_slice(b"\xe2\x80\xa6\0");
-        if c.fixed_complete_paragraph(50, 616, Some(&title), 21, 428, bottom) >= 0 {
+        if c.fixed_complete_paragraph(SHELF.left, SHELF.title_top, Some(&title), 21, SHELF.width, bottom) >= 0 {
             return;
         }
     }
@@ -273,38 +273,38 @@ pub fn render(
     let c = page.canvas();
     let count = catalog.map_or(0, LibraryCatalog::size);
     if state.loading {
-        c.text(50, 170, Some(b"Loading your library"), 28, true, 428, true);
+        c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 24, Some(b"Loading your library"), 28, true, SYSTEM_CONTENT_WIDTH, true);
         c.paragraph(
-            50,
-            224,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 78,
             Some(b"Looking for books on your spare card."),
             24,
-            428,
-            370,
+            SYSTEM_CONTENT_WIDTH,
+            SYSTEM_BODY_TOP + 224,
         );
     } else if state.no_card {
-        c.text(50, 170, Some(b"No SD card"), 28, true, 428, true);
+        c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 24, Some(b"No SD card"), 28, true, SYSTEM_CONTENT_WIDTH, true);
         c.paragraph(
-            50,
-            224,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 78,
             Some(b"Insert the card to see your books."),
             24,
-            428,
-            370,
+            SYSTEM_CONTENT_WIDTH,
+            SYSTEM_BODY_TOP + 224,
         );
         c.paragraph(
-            50,
-            417,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 271,
             Some(b"Open reads the built-in sample instead."),
             21,
-            428,
-            570,
+            SYSTEM_CONTENT_WIDTH,
+            SYSTEM_BODY_TOP + 424,
         );
     } else if catalog.is_none_or(|c| c.status() != LibraryStatus::Ok) || count == 0 {
         let empty = catalog.is_some_and(|c| c.status() == LibraryStatus::Ok);
         c.text(
-            50,
-            170,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 24,
             Some(if empty {
                 b"Your shelf is empty"
             } else {
@@ -312,32 +312,32 @@ pub fn render(
             }),
             28,
             true,
-            428,
+            SYSTEM_CONTENT_WIDTH,
             true,
         );
         c.paragraph(
-            50,
-            224,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 78,
             Some(if empty {
                 b"Add EPUB books anywhere on your card."
             } else {
                 b"The card could not be read."
             }),
             24,
-            428,
-            370,
+            SYSTEM_CONTENT_WIDTH,
+            SYSTEM_BODY_TOP + 224,
         );
         c.paragraph(
-            50,
-            417,
+            SYSTEM_CONTENT_LEFT,
+            SYSTEM_BODY_TOP + 271,
             Some(if empty {
                 b"Back returns to Home."
             } else {
                 b"Original books have not been changed."
             }),
             21,
-            428,
-            570,
+            SYSTEM_CONTENT_WIDTH,
+            SYSTEM_BODY_TOP + 424,
         );
     } else if let Some(catalog) = catalog {
         let selected = state.selected.min(count - 1);
@@ -353,29 +353,29 @@ pub fn render(
             };
             cover_slot(c, filename, &title, slot, first + slot == selected, source);
         }
-        c.rect(50, 604, 428, 1, true);
+        c.rect(SHELF.left, SHELF.rule_top, SHELF.width, 1, true);
         selected_title(
             c,
             catalog.filename(selected),
             if note(Some(catalog), state).is_some() {
-                673
+                SHELF.noted_title_bottom
             } else {
-                704
+                SHELF.title_bottom
             },
         );
     }
     if let Some(note) = note(catalog, state) {
-        c.text(50, 679, Some(note), 18, false, 428, true);
+        c.text(SHELF.left, SHELF.note_top, Some(note), 18, false, SHELF.width, true);
     }
 }
 fn clear_focus(c: &mut UiCanvas<'_>, slot: usize) {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     c.rect(x - 5, y - 5, COVER_WIDTH + 10, 5, false);
     c.rect(x - 5, y + COVER_HEIGHT, COVER_WIDTH + 10, 5, false);
     c.rect(x - 5, y, 5, COVER_HEIGHT, false);
     c.rect(x + COVER_WIDTH, y, 5, COVER_HEIGHT, false);
     c.rect(x - 24, y + COVER_HEIGHT / 2 - 7, 8, 15, false);
-    c.rect(x - 24, y + 196, 192, 30, false);
+    c.rect(x - 24, y + TITLE_BAND_TOP, 192, TITLE_BAND_BOTTOM - TITLE_BAND_TOP, false);
 }
 #[inline(never)]
 fn paint_focus(
@@ -399,15 +399,15 @@ fn paint_focus(
             );
         }
         shelf_counter(&mut c, state.selected, catalog.size());
-        c.rect(50, 616, 428, 89, false);
+        c.rect(SHELF.left, SHELF.title_top, SHELF.width, SHELF.details_clear(), false);
         let note = note(Some(catalog), state);
         selected_title(
             &mut c,
             catalog.filename(state.selected),
-            if note.is_some() { 673 } else { 704 },
+            if note.is_some() { SHELF.noted_title_bottom } else { SHELF.title_bottom },
         );
         if let Some(note) = note {
-            c.text(50, 679, Some(note), 18, false, 428, true);
+            c.text(SHELF.left, SHELF.note_top, Some(note), 18, false, SHELF.width, true);
         }
     }
     draw_system_footer(

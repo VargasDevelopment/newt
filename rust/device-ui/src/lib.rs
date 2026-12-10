@@ -23,6 +23,11 @@ pub use newt_system_ui::{SystemBar, SystemButtons, SystemPage};
 pub use newt_ui_canvas::{Frame, UiCanvas};
 pub use screens::*;
 pub use sleep::*;
+/// Body text on system pages stops 19 px above the card's bottom edge.
+pub(crate) const TEXT_BOTTOM: i32 =
+    newt_system_ui::SYSTEM_CARD.y + newt_system_ui::SYSTEM_CARD.height - 19;
+/// Bulleted and indented lines start this far into the content column.
+pub(crate) const INDENT: i32 = 22;
 pub(crate) fn cstr(s: &[u8]) -> &[u8] {
     &s[..s.iter().position(|&v| v == 0).unwrap_or(s.len())]
 }

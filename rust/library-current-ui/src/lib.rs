@@ -158,9 +158,6 @@ fn display_name(filename: Option<&[u8]>) -> [u8; FILENAME_BYTES] {
     }
     title
 }
-fn origin(slot: usize) -> (i32, i32) {
-    (74 + (slot % 2) as i32 * 236, 138 + (slot / 2) as i32 * 232)
-}
 fn draw_cover(
     frame: &mut Frame,
     files: &mut dyn Files,
@@ -194,7 +191,7 @@ fn draw_cover(
     complete
 }
 fn cover_focus(c: &mut UiCanvas<'_>, title: &[u8], slot: usize, focused: bool) {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     if focused {
         for inset in 0..3 {
             c.outline(
@@ -214,7 +211,7 @@ fn cover_focus(c: &mut UiCanvas<'_>, title: &[u8], slot: usize, focused: bool) {
             );
         }
     }
-    c.text(x - 24, y + 196, Some(title), 21, focused, 192, true);
+    c.text(x - 24, y + TITLE_BAND_TOP, Some(title), 21, focused, 192, true);
 }
 fn cover_slot(
     frame: &mut Frame,
@@ -226,7 +223,7 @@ fn cover_slot(
     focused: bool,
     mut source: Option<&mut dyn LibraryCoverSource>,
 ) -> CoverSlotStatus {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     let complete = draw_cover(
         frame,
         files,
@@ -271,19 +268,19 @@ impl Write for Counter {
     }
 }
 fn shelf_counter(c: &mut UiCanvas<'_>, selected: usize, count: usize) {
-    c.rect(298, 90, 180, 32, false);
+    c.rect(SHELF.right() - COUNTER_WIDTH, SHELF.counter_top, COUNTER_WIDTH, COUNTER_HEIGHT, false);
     let mut label = Counter {
         bytes: [0; 48],
         used: 0,
     };
     let _ = write!(label, "{} of {}", selected + 1, count);
     c.text(
-        478 - text_width(Some(&label.bytes), 21, false),
-        95,
+        SHELF.right() - text_width(Some(&label.bytes), 21, false),
+        SHELF.counter_top + 5,
         Some(&label.bytes),
         21,
         false,
-        180,
+        COUNTER_WIDTH,
         true,
     );
 }
@@ -308,10 +305,10 @@ fn note<'a>(catalog: Option<&Catalog>, state: &LibraryUiState<'a>) -> Option<&'a
 }
 fn selected_title(c: &mut UiCanvas<'_>, filename: Option<&[u8]>, bottom: i32) {
     let mut title = display_name(filename);
-    if c.fixed_complete_paragraph(50, 616, Some(&title), 24, 428, bottom) >= 0 {
+    if c.fixed_complete_paragraph(SHELF.left, SHELF.title_top, Some(&title), 24, SHELF.width, bottom) >= 0 {
         return;
     }
-    if c.fixed_complete_paragraph(50, 616, Some(&title), 21, 428, bottom) >= 0 {
+    if c.fixed_complete_paragraph(SHELF.left, SHELF.title_top, Some(&title), 21, SHELF.width, bottom) >= 0 {
         return;
     }
     let mut length = title.iter().position(|&b| b == 0).unwrap_or(title.len());
@@ -325,13 +322,13 @@ fn selected_title(c: &mut UiCanvas<'_>, filename: Option<&[u8]>, bottom: i32) {
             continue;
         }
         title[length..length + 4].copy_from_slice(b"\xe2\x80\xa6\0");
-        if c.fixed_complete_paragraph(50, 616, Some(&title), 21, 428, bottom) >= 0 {
+        if c.fixed_complete_paragraph(SHELF.left, SHELF.title_top, Some(&title), 21, SHELF.width, bottom) >= 0 {
             return;
         }
     }
 }
 fn add_books_tile(frame: &mut Frame, slot: usize, focused: bool) {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     let c = &mut shelf_canvas(frame);
     c.panel(x, y, COVER_WIDTH, COVER_HEIGHT);
     c.rect(x + 48, y + 91, 48, 6, true);
@@ -344,20 +341,21 @@ fn selected_details(
     selected_cover_note: Option<&[u8]>,
 ) {
     let c = &mut shelf_canvas(frame);
-    c.rect(50, 604, 428, 1, true);
+    let s = SHELF;
+    c.rect(s.left, s.rule_top, s.width, 1, true);
     if state.add_books_focused {
         if catalog.size() == 0 {
-            c.text(50, 616, Some(b"Your shelf is empty"), 24, true, 428, true);
-            c.paragraph(50, 655, Some(b"Copy EPUB books anywhere on your card, or use Add books."), 21, 428, 718);
+            c.text(s.left, s.title_top, Some(b"Your shelf is empty"), 24, true, s.width, true);
+            c.paragraph(s.left, s.body_top, Some(b"Copy EPUB books anywhere on your card, or use Add books."), 21, s.width, s.text_bottom);
         } else {
-            c.paragraph(50, 616, Some(b"Send books from a phone or computer."), 21, 428, 704);
+            c.paragraph(s.left, s.title_top, Some(b"Send books from a phone or computer."), 21, s.width, s.title_bottom);
         }
     } else {
         shelf_counter(c, state.selected, catalog.size());
         let line = note(Some(catalog), state).or(selected_cover_note);
         let filename = catalog.filename(files, state.selected);
-        selected_title(c, filename, if line.is_some() { 673 } else { 704 });
-        if let Some(line) = line { c.text(50, 679, Some(line), 18, false, 428, true); }
+        selected_title(c, filename, if line.is_some() { s.noted_title_bottom } else { s.title_bottom });
+        if let Some(line) = line { c.text(s.left, s.note_top, Some(line), 18, false, s.width, true); }
     }
 }
 
@@ -412,13 +410,13 @@ pub fn render(
 }
 
 fn clear_focus(c: &mut UiCanvas<'_>, slot: usize) {
-    let (x, y) = origin(slot);
+    let (x, y) = SHELF.origin(slot);
     c.rect(x - 5, y - 5, COVER_WIDTH + 10, 5, false);
     c.rect(x - 5, y + COVER_HEIGHT, COVER_WIDTH + 10, 5, false);
     c.rect(x - 5, y, 5, COVER_HEIGHT, false);
     c.rect(x + COVER_WIDTH, y, 5, COVER_HEIGHT, false);
     c.rect(x - 24, y + COVER_HEIGHT / 2 - 7, 8, 15, false);
-    c.rect(x - 24, y + 196, 192, 30, false);
+    c.rect(x - 24, y + TITLE_BAND_TOP, 192, TITLE_BAND_BOTTOM - TITLE_BAND_TOP, false);
 }
 #[inline(never)]
 fn paint_focus(
@@ -445,8 +443,9 @@ fn paint_focus(
         }
     }
     let canvas = &mut UiCanvas::portrait(Some(frame));
-    canvas.rect(298, 90, 180, 32, false);
-    canvas.rect(50, 616, 428, 100, false);
+    let s = SHELF;
+    canvas.rect(s.right() - COUNTER_WIDTH, s.counter_top, COUNTER_WIDTH, COUNTER_HEIGHT, false);
+    canvas.rect(s.left, s.title_top, s.width, s.details_clear(), false);
     let cover_note = if state.add_books_focused || note(Some(catalog), state).is_some() { None } else {
         let filename = catalog.filename(files, state.selected);
         covers.and_then(|c| c.inspect(files, filename,
@@ -501,6 +500,10 @@ fn shelf_canvas(frame: &mut Frame) -> UiCanvas<'_> {
     c
 }
 
+mod shelf_layout;
+#[cfg(test)]
+mod shelf_layout_tests;
+use shelf_layout::{COUNTER_HEIGHT, COUNTER_WIDTH, SHELF, TITLE_BAND_BOTTOM, TITLE_BAND_TOP};
 mod borrowed;
 pub use borrowed::alpha15_library_ui_borrowed;
 
