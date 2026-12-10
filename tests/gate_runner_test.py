@@ -557,6 +557,7 @@ class PlanTests(unittest.TestCase):
         corpus_controls = {name for name in control_renamed
                            if name.startswith('large_epub_corpus_test.py --negative-controls ')}
         control_renamed -= corpus_controls
+        fat_controls = 'reading_state_fat_test.py --controls-only'
         for chosen in ((), ('bench_flash_test.py', 'installer_test.py'), (full_reader,)):
             with self.subTest(chosen=chosen):
                 push = [phase for phase in gate_plan.plan('linux', False, lambda script: script in chosen)
@@ -565,12 +566,47 @@ class PlanTests(unittest.TestCase):
                 dropped = {phase.name for phase in complete} - {phase.name for phase in push}
                 kept = {name for name in control_renamed if name.split()[0] in chosen}
                 expected_dropped = (control_renamed - kept) | full_renamed
-                full_only = ({full_reader} - set(chosen)) | corpus_controls
+                full_only = ({full_reader} - set(chosen)) | corpus_controls | {fat_controls}
                 self.assertEqual(dropped, expected_dropped | full_only)
                 # A renamed phase still runs, without its dropped tier flags.
                 for name in expected_dropped:
                     self.assertIn(' '.join(part for part in name.split() if part not in tier_flags),
                                   {phase.name for phase in push})
+
+    def test_reading_state_fat_phases_are_independent(self):
+        import reading_state_fat_test as fat
+
+        phases = [phase for phase in gate_plan.plan('linux', False)
+                  if phase.name.startswith('reading_state_fat_test.py ')]
+        self.assertEqual([phase.name for phase in phases],
+                         ['reading_state_fat_test.py --matrix-only', 'reading_state_fat_test.py --controls-only'])
+        self.assertFalse(any(gate_runner.prerequisites(phases).values()))
+        for selection, flags, expected in (
+            ('all', [], [0, 1]),
+            ('', [], [0]),
+            ('', ['--negative-controls'], [0, 1]),
+            ('all', phases[0].command[3:], [0]),
+            ('', phases[1].command[3:], [1]),
+        ):
+            with (
+                self.subTest(selection=selection, flags=flags),
+                patch.dict(os.environ, {gate_tier.CONTROLS: selection}),
+                patch.object(sys, 'argv', [fat.__file__, *flags]),
+                patch.object(fat, 'compiler_environment'),
+                patch.object(fat, 'verify_toolchain'),
+                patch.object(fat, 'build_environment', return_value={}),
+                patch.object(fat, 'owned_directory', side_effect=lambda root, path, **kw: path),
+                patch.object(fat, 'run_matrix') as matrix,
+                patch.object(fat, 'run_controls') as controls,
+            ):
+                fat.main()
+                stages = (fat.BUILD / 'matrix', fat.BUILD / 'controls')
+                for index, run in enumerate((matrix, controls)):
+                    if index in expected:
+                        self.assertEqual(run.call_count, 1)
+                        self.assertEqual(run.call_args.args[-1], stages[index])
+                    else:
+                        run.assert_not_called()
 
     def test_large_epub_controls_partition_matches_full_run(self):
         import large_epub_corpus_test as corpus_test
