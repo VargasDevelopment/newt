@@ -16,6 +16,23 @@ pub struct Display {
 /// The Xteink X3 panel. Newt draws it portrait, a quarter turn from native.
 pub const DISPLAY: Display = Display { native_width: 792, native_height: 528 };
 
+mod screen;
+pub use screen::{FooterPolicy, Insets, LayoutRect, Screen};
+
+/// The Xteink X3's logical screen in portrait.
+pub const SCREEN: Screen = Screen {
+    width: DISPLAY.native_height as u16,
+    height: DISPLAY.native_width as u16,
+    safe: Insets::ZERO,
+    footer: FooterPolicy::ButtonHints,
+};
+
+const _: () = assert!(
+    DISPLAY.native_height <= u16::MAX as usize
+        && DISPLAY.native_width <= u16::MAX as usize
+        && SCREEN.is_valid()
+);
+
 // Orientations are named by the settings contract's ids
 // (`newt_core::settings_contract`). Shared code knows only those ids and their
 // names; what an orientation means on this device lives here.
