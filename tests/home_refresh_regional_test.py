@@ -1,4 +1,5 @@
 """Compile the patched facade and both X3 controllers with recording buses."""
+import json
 from pathlib import Path
 import os
 import shutil
@@ -17,8 +18,51 @@ BUILD_ROOT = ROOT / '.build'
 SDK = LIB = BUILD = None
 
 
+def compile_focus_table():
+    """Link the native shim against the Rust data used by the actual preview build."""
+    link = json.loads(rust_preview.LINK.read_text())
+    command = link['command']
+    crates = [next(arg for arg in command if arg.startswith(name + '='))
+              for name in ('newt_c3_board', 'newt_stage_home')]
+    dependencies = Path(crates[0].split('=', 1)[1]).parent / 'deps'
+    obj = BUILD / 'stage-focus.o'
+    rustc = [link['environment']['RUSTC'], '--edition=2024', '--crate-type=lib',
+             '--crate-name=stage_focus_test', '-Cpanic=abort', '--emit=obj',
+             '-L', f'dependency={dependencies}',
+             *[word for crate in crates for word in ('--extern', crate)], '-o', str(obj), '-']
+    prefix = '#![no_std]\nuse newt_stage_home::STAGE_FOCUS_REGIONS;\n'
+    source = prefix + 'newt_c3_board::export_stage_focus_regions!(STAGE_FOCUS_REGIONS);\n'
+    if negative_controls(__file__):
+        rejected = {
+            'unaligned column': ('regions[0].x += 1;', 'first.x % 8'),
+            'unaligned width': ('regions[0].width += 1;', 'first.width % 8'),
+            'empty region': ('regions[1].height = 0;', 'region.height'),
+            'wrong strip': ('regions[1].x += 8;', 'region.x == first.x'),
+            'overlap': ('regions[1].y = regions[0].y;', 'region.height'),
+            'out of bounds': ('regions[0].x = u16::MAX - 7;', 'super::WIDTH'),
+            'oversized strip': ('regions[0].width = 16; regions[1].width = 16; regions[2].width = 16;',
+                                '<= 480'),
+        }
+        for name, (edit, reason) in rejected.items():
+            invalid = prefix + f'''
+const INVALID: [newt_c3_board::grayscale::NativeRegion; 3] = {{
+    let mut regions = STAGE_FOCUS_REGIONS;
+    {edit}
+    regions
+}};
+newt_c3_board::export_stage_focus_regions!(INVALID);
+'''
+            result = subprocess.run(rustc, input=invalid, text=True, capture_output=True, cwd=ROOT)
+            if result.returncode == 0 or 'error[E0080]' not in result.stderr or reason not in result.stderr:
+                raise AssertionError(f'{name} must fail its Rust const check:\n{result.stderr}')
+        print('PASS: the linked Rust focus export rejects invalid plans at compile time', flush=True)
+    subprocess.run(rustc, input=source, text=True, check=True, cwd=ROOT)
+    return obj
+
+
 def run_suite():
     BUILD.mkdir(exist_ok=True)
+    focus_table = compile_focus_table()
     for folder in ('src/driver', 'src/lut', 'src/bus', 'include', 'salamander'):
         (BUILD / folder).mkdir(parents=True, exist_ok=True)
     for name in ('board.h', 'grayscale.cpp'):
@@ -205,7 +249,7 @@ void use(FreeInkDisplay& display) {
                 command += [str(ROOT / 'tests/home_refresh_regional_test.cpp'),
                             str(ROOT / 'tests/home_refresh_regional_conditioning.cpp'),
                             str(ROOT / 'tests/home_refresh_regional_ledger.cpp'), str(update),
-                            str(BUILD / 'salamander/grayscale.cpp'), str(busy),
+                            str(BUILD / 'salamander/grayscale.cpp'), str(focus_table), str(busy),
                             str(BUILD / 'src/FreeInkDisplay.cpp'), str(BUILD / 'src/driver/Uc8253X3Driver.cpp'),
                             str(BUILD / 'src/driver/Uc8279Driver.cpp'),
                             '-o', str(binary)]
@@ -351,6 +395,8 @@ def check_caller_recovery(binary):
 
 def main():
     global SDK, LIB, BUILD
+    # Use the exact Rust dependencies of the shared real-firmware preview.
+    preview = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
     BUILD_ROOT.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='freeink-regional-', dir=BUILD_ROOT) as temporary:
         work = Path(temporary)
@@ -366,9 +412,7 @@ def main():
         LIB = SDK / 'libs/display/FreeInkDisplay'
         BUILD = work / 'build'
         run_suite()
-    # The gate passes the shared preview it compiled; rebuilding it here would
-    # relink the binary under the preview phases running beside this one.
-    check_caller_recovery(rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build())
+    check_caller_recovery(preview)
 
 
 if __name__ == '__main__':

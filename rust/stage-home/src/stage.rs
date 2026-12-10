@@ -1,5 +1,9 @@
 use crate::{
     canvas::{Anchor::*, Paper::*, StageCanvas},
+    layout::{
+        LAYOUT, READ_HINT_HEIGHT, READ_HINT_TOP, SECTION_COUNT, TILE_HEIGHT,
+        TILE_WIDTH, TITLE_LINE_HEIGHT, TITLE_LINES, TITLE_Y,
+    },
     span::{Span, wrap},
     *,
 };
@@ -33,7 +37,7 @@ fn ceil(t: &[u8], f: Face) -> i32 {
 }
 fn header(c: &mut StageCanvas<'_>, info: &HeaderInfo, d: &HomeData<'_>) {
     let mut clock = [0; newt_core::clock_format::CLOCK_TEXT_BYTES];
-    text(c, 264, 31, d.clock_text(&mut clock), R24, 112, Middle);
+    text(c, LAYOUT.centre, LAYOUT.top + 31, d.clock_text(&mut clock), R24, 112, Middle);
     let mut value = [0; 32];
     let mut w = crate::words::LineWriter::new(&mut value, 0);
     w.put("Offline · ".as_bytes());
@@ -43,56 +47,62 @@ fn header(c: &mut StageCanvas<'_>, info: &HeaderInfo, d: &HomeData<'_>) {
         w.put(b"--");
     }
     w.put(b"%");
-    text(c, 500, 31, &value, R21, 180, End);
+    text(c, i32::from(LAYOUT.body.right) - 28, LAYOUT.top + 31, &value, R21, 180, End);
 }
 fn mat(c: &mut StageCanvas<'_>, x: i32, y: i32, w: i32, h: i32) {
     c.rrect(x - 6, y - 6, w + 12, h + 12, 0, 3);
     c.frame(x - 6, y - 6, w + 12, h + 12, 0, 1, 1);
 }
 fn empty_slot(c: &mut StageCanvas<'_>, label: Option<&[u8]>) {
-    c.rrect(174, 56, 180, 264, 0, 3);
-    c.frame(180, 62, 168, 252, 0, 1, 1);
+    c.rrect(LAYOUT.centre - 90, LAYOUT.top + 56, 180, 264, 0, 3);
+    c.frame(LAYOUT.centre - 84, LAYOUT.top + 62, 168, 252, 0, 1, 1);
     if let Some(label) = label {
-        white_text(c, 264, 196, label, R21, 168, Middle, 1);
+        white_text(c, LAYOUT.centre, LAYOUT.top + 196, label, R21, 168, Middle, 1);
     }
 }
 fn cover(c: &mut StageCanvas<'_>, cover: &PreparedHomeCover<'_>) {
-    mat(c, 192, 94, 144, 188);
+    let (left, top) = LAYOUT.cover_origin();
+    mat(c, left, top, 144, 188);
     for y in 0..188 {
         for x in 0..144 {
             let bits = cover.pixels[y * 18 + x / 8];
             c.pixel(
-                192 + x as i32,
-                94 + y as i32,
+                left + x as i32,
+                top + y as i32,
                 if bits & (0x80 >> (x % 8)) != 0 { 0 } else { 3 },
             );
         }
     }
 }
 fn missing_cover(c: &mut StageCanvas<'_>, title: &[u8]) {
-    mat(c, 180, 62, 168, 252);
-    c.frame(180, 62, 168, 252, 0, 1, 0);
+    let left = LAYOUT.centre - 72;
+    mat(c, LAYOUT.centre - 84, LAYOUT.top + 62, 168, 252);
+    c.frame(LAYOUT.centre - 84, LAYOUT.top + 62, 168, 252, 0, 1, 0);
     let (lines, n) = wrap::<4>(title, B24, 144);
     for (i, line) in lines[..n].iter().enumerate() {
-        c.text(192, 96 + i as i32 * 26, *line, B24, 144, Start, 0, White);
+        c.text(left, LAYOUT.top + 96 + i as i32 * 26, *line, B24, 144, Start, 0, White);
     }
-    white_text(c, 192, 300, b"No cover", R21, 144, Start, 1);
+    white_text(c, left, LAYOUT.top + 300, b"No cover", R21, 144, Start, 1);
 }
 fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool) {
-    let (lines, n) = wrap::<2>(&w.title, B32, 440);
-    let mut y = 364;
+    let centre = LAYOUT.centre;
+    let title_width = LAYOUT.title_width;
+    let (lines, n) = wrap::<TITLE_LINES>(&w.title, B32, title_width);
+    let mut y = LAYOUT.top + TITLE_Y;
     for line in &lines[..n] {
-        c.text(264, y, *line, B32, 440, Middle, 0, Backdrop);
-        y += 38;
+        c.text(centre, y, *line, B32, title_width, Middle, 0, Backdrop);
+        y += TITLE_LINE_HEIGHT;
     }
-    text(c, 264, y + 4, &w.progress, R24, 440, Middle);
+    text(c, centre, y + 4, &w.progress, R24, title_width, Middle);
     let percent = d.shown_percent();
     if !no_card && d.reading_available && !d.progress_unavailable && (0..=100).contains(&percent) {
-        c.frame(154, y + 18, 220, 6, 2, 1, 0);
-        c.rrect(154, y + 18, (220 * percent + 50) / 100, 6, 2, 0);
+        let width = 220.min(title_width);
+        let left = centre - width / 2;
+        c.frame(left, y + 18, width, 6, 2, 1, 0);
+        c.rrect(left, y + 18, (width * percent + 50) / 100, 6, 2, 0);
     }
     if d.flags & (CARD_FLAGS | SAVE_WARNING) != 0 {
-        text(c, 264, y + 68, w.hint, R24, 440, Middle);
+        text(c, centre, y + 68, w.hint, R24, title_width, Middle);
         return;
     }
     let tail: &[u8] = if d.ready_to_begin() {
@@ -101,10 +111,10 @@ fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool) 
         b"to carry on"
     };
     let key = ceil(b"Read", R21) + 20;
-    let left = 264 - (key + 10 + ceil(tail, R24)) / 2;
-    c.frame(left, y + 46, key, 30, 6, 2, 0);
-    text(c, left + key / 2, y + 68, b"Read", R21, 1056, Middle);
-    text(c, left + key + 10, y + 68, tail, R24, 1056, Start);
+    let left = centre - (key + 10 + ceil(tail, R24)) / 2;
+    c.frame(left, y + READ_HINT_TOP, key, READ_HINT_HEIGHT, 6, 2, 0);
+    text(c, left + key / 2, y + 68, b"Read", R21, i32::from(LAYOUT.screen.width) * 2, Middle);
+    text(c, left + key + 10, y + 68, tail, R24, i32::from(LAYOUT.screen.width) * 2, Start);
 }
 #[inline(never)]
 fn stage_book(
@@ -163,23 +173,30 @@ fn icon(c: &mut StageCanvas<'_>, section: HomeSection, cx: i32, cy: i32) {
 }
 fn dock(c: &mut StageCanvas<'_>, focused: HomeSection, focus: HomeFocusStyle) {
     let quiet = focus == HomeFocusStyle::BinaryCursor;
-    for i in 0..3 {
-        let x = 36 + i * 164;
+    let top = LAYOUT.dock_top;
+    for i in 0..SECTION_COUNT {
+        let x = LAYOUT.tile_left(i);
+        let centre = x + TILE_WIDTH / 2;
         let section = home_section(i as u32);
         let on = section == focused;
         if on && !quiet {
-            c.halo(x, 566, 128, 132);
+            c.halo(x, top, TILE_WIDTH, TILE_HEIGHT);
         }
-        c.rrect(x, 566, 128, 132, 10, 3);
-        c.frame(x, 566, 128, 132, 10, if on && !quiet { 4 } else { 2 }, 0);
+        c.rrect(x, top, TILE_WIDTH, TILE_HEIGHT, 10, 3);
+        c.frame(x, top, TILE_WIDTH, TILE_HEIGHT, 10, if on && !quiet { 4 } else { 2 }, 0);
         if quiet && on {
-            c.rrect(x + 10, 568, 108, 8, 0, 0);
+            let mark = LAYOUT.focus(i);
+            c.rrect(
+                i32::from(mark.left), i32::from(mark.top),
+                i32::from(mark.right - mark.left), i32::from(mark.bottom - mark.top),
+                0, 0,
+            );
         }
-        icon(c, section, x + 64, 620);
+        icon(c, section, centre, top + 54);
         white_text(
             c,
-            x + 64,
-            676,
+            centre,
+            top + 110,
             home_section_title(section).as_bytes(),
             if on && !quiet { B24 } else { R24 },
             116,
@@ -189,8 +206,11 @@ fn dock(c: &mut StageCanvas<'_>, focused: HomeSection, focus: HomeFocusStyle) {
     }
 }
 fn rail(c: &mut StageCanvas<'_>, read: bool) {
-    let top = newt_core::frame::HEIGHT as i32 - 43;
-    for (i, cx) in [95, 201, 331, 437].into_iter().enumerate() {
+    let Some(top) = LAYOUT.rail_top() else {
+        return;
+    };
+    for i in 0..4 {
+        let cx = LAYOUT.rail_centre(i);
         if i == 0 && !read {
             continue;
         }
@@ -213,26 +233,21 @@ fn rail(c: &mut StageCanvas<'_>, read: bool) {
         }
     }
 }
-pub const STAGE_FOCUS_X: i32 = 46;
-pub const STAGE_FOCUS_Y: i32 = 568;
-pub const STAGE_FOCUS_STEP: i32 = 164;
-pub const STAGE_FOCUS_WIDTH: i32 = 108;
-pub const STAGE_FOCUS_HEIGHT: i32 = 8;
 /// None mirrors the null frame no-op. Full-sized mutable borrow excludes short/aliased frames.
 pub fn render_stage_home_focus(selected: u32, plane: HomePlane, frame: Option<&mut Frame>) -> bool {
-    let Some(frame) = frame.filter(|_| selected < 3) else {
+    let Some(frame) = frame.filter(|_| (selected as usize) < SECTION_COUNT) else {
         return false;
     };
-    for i in 0..3 {
+    for i in 0..SECTION_COUNT {
         let set = if plane == HomePlane::Monochrome {
-            i == selected
+            i as u32 == selected
         } else {
-            i != selected
+            i as u32 != selected
         };
-        let left = 46 + i as usize * 164;
-        for y in 568..576 {
-            for x in left..left + 108 {
-                let at = y * newt_core::frame::WIDTH + x;
+        let mark = LAYOUT.focus(i);
+        for y in mark.top..mark.bottom {
+            for x in mark.left..mark.right {
+                let at = usize::from(y) * usize::from(LAYOUT.screen.width) + usize::from(x);
                 let mask = 0x80 >> (at % 8);
                 if set {
                     frame[at / 8] |= mask;
@@ -263,14 +278,17 @@ pub fn render_stage_home_focused(
     let no_book = !no_card && data.book_title.is_none();
     if no_book {
         empty_slot(&mut c, Some(b"No book"));
-        text(&mut c, 264, 380, b"Nothing to resume", B32, 440, Middle);
+        text(
+            &mut c, LAYOUT.centre, LAYOUT.top + 380, b"Nothing to resume", B32,
+            LAYOUT.title_width, Middle,
+        );
         text(
             &mut c,
-            264,
-            420,
+            LAYOUT.centre,
+            LAYOUT.top + 420,
             b"Choose a book in Books.",
             R24,
-            440,
+            LAYOUT.title_width,
             Middle,
         );
     } else {

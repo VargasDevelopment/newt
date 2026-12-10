@@ -2,21 +2,25 @@
 // Existing SDK operations only. Rust selects planes, refreshes and fallbacks.
 #include "board.h"
 #include <FreeInkDisplay.h>
-namespace newt {
-// The panel width and Stage Home's focus marks (rust/stage-home STAGE_FOCUS_*).
-inline constexpr int kWidth = 528;
-inline constexpr int kStageFocusX = 46, kStageFocusY = 568;
-inline constexpr int kStageFocusStep = 164, kStageFocusWidth = 108, kStageFocusHeight = 8;
-}  // namespace newt
+extern "C" const freeink::BinaryGrayRegion newt_stage_focus_regions[3];
 namespace {
 using Display = freeink::FreeInkDisplay;
-constexpr freeink::BinaryGrayRegion regions[] = {
-    {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth},
-    {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-newt::kStageFocusStep-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth},
-    {newt::kStageFocusY, newt::kWidth-newt::kStageFocusX-2*newt::kStageFocusStep-newt::kStageFocusWidth, newt::kStageFocusHeight, newt::kStageFocusWidth}};
+using Region = freeink::BinaryGrayRegion;
+static_assert(sizeof(Region) == 8 && alignof(Region) == 2);
+static_assert(offsetof(Region, x) == 0 && offsetof(Region, y) == 2 &&
+              offsetof(Region, width) == 4 && offsetof(Region, height) == 6);
 // Refresh both bars together with the driver's neutral WW waveform in the gap.
 constexpr bool kStageFocusNeutralGaps = true;
+constexpr auto kStageFocusCount = sizeof(newt_stage_focus_regions) / sizeof(Region);
 }
+
+// Rust checks the immutable array in its const initializer. The SDK cannot
+// inspect imported values at compile time and still validates before use.
+template<>
+struct freeink::BinaryGrayPlanBinding<newt_stage_focus_regions, kStageFocusCount, kStageFocusNeutralGaps> {
+    inline static constexpr freeink::BinaryGrayRegionPlan plan{
+        newt_stage_focus_regions, kStageFocusCount, kStageFocusNeutralGaps};
+};
 extern "C" {
 int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out) {
     if (!pointer || !out) return NB_NULL;
@@ -39,7 +43,7 @@ int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t ref
     const auto fallback = static_cast<Display::RefreshMode>(refresh);
     // A failed controller transaction needs the caller's B/W repaint path.
     *accepted = display.displayCommitted() &&
-        (binary ? display.displayGrayscaleBaseWithBinaryRegions<regions,3,kStageFocusNeutralGaps>(selected, fallback, off != 0)
+        (binary ? display.displayGrayscaleBaseWithBinaryRegions<newt_stage_focus_regions, kStageFocusCount, kStageFocusNeutralGaps>(selected, fallback, off != 0)
                 : display.displayGrayscaleBase(selected, fallback, off != 0));
     return NB_OK;
 }
@@ -48,7 +52,7 @@ int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t
     if (plane > 1) return NB_MODE;
     auto& display = *static_cast<Display*>(pointer);
     if (!bytes) { bytes = display.getFrameBuffer(); length = display.getBufferSize(); }
-    if (!bytes || length != 52272) return NB_LENGTH;
+    if (!bytes || !length || length != display.getBufferSize()) return NB_LENGTH;
     if (plane == 0) display.copyGrayscaleLsbBuffers(bytes);
     else display.copyGrayscaleMsbBuffers(bytes);
     return display.displayCommitted() ? NB_OK : NB_IO;
@@ -62,7 +66,7 @@ int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_
     if (!pointer || !accepted) return NB_NULL;
     if (off > 1) return NB_MODE;
     auto& display = *static_cast<Display*>(pointer);
-    *accepted = display.displayBinaryGrayRegions<regions,3,kStageFocusNeutralGaps>(display.getFrameBuffer(), mask, off != 0);
+    *accepted = display.displayBinaryGrayRegions<newt_stage_focus_regions, kStageFocusCount, kStageFocusNeutralGaps>(display.getFrameBuffer(), mask, off != 0);
     return NB_OK;
 }
 int32_t nb_gray_cleanup_frame(void* pointer) {
