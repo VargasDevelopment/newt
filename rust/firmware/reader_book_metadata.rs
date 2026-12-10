@@ -67,6 +67,30 @@ pub(crate) enum ExitCapture<'a> {
     Peers(&'a mut Option<PeerLocators>),
 }
 
+fn estimate_at(reader: &dyn MetadataReader, saved: Locator) -> Option<Estimate> {
+    if !reader.overall_estimated() { return None; }
+    let estimate = reader.progress_estimate();
+    (estimate.spine == saved.spine && saved.character <= estimate.chapter_chars).then_some(estimate)
+}
+
+/// Repair Home's estimate record without publishing a new place.
+#[inline(never)]
+pub(crate) fn repair_estimate<S: IdentityStorage>(pages: &mut S, reader: &dyn MetadataReader,
+    digest: &Digest, saved: Locator, stop: &dyn Fn() -> bool,
+) {
+    use newt_core::{book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION},
+        durable::RecordReadError::MissingOrInvalid};
+    if stop() { return; }
+    let Some(estimate) = estimate_at(reader, saved) else { return; };
+    if [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION].into_iter().all(|policy| {
+        matches!(reader_metadata::estimate::load_for_home(
+            pages, digest, saved.spine, saved.character, policy), Err(MissingOrInvalid))
+    }) {
+        let _ = reader_metadata::estimate::save(pages, digest, estimate, stop);
+    }
+    pages.close_checkpoint_storage();
+}
+
 /// Take Home's optional capture at the saved place from the live reader. Its
 /// heap is taken only after the place and destination are saved, so on a
 /// tight heap it cannot cost either.
@@ -77,10 +101,7 @@ pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, reader: &dyn 
     let Some(capture) = slot.as_deref_mut() else { return; };
     capture.keep_identity(digest, saved, sequence, Some(reader.section_at(saved).label), peers,
         |at| reader.section_at(at));
-    if reader.overall_estimated() {
-        let estimate = reader.progress_estimate();
-        if estimate.spine == saved.spine && saved.character <= estimate.chapter_chars {
-            capture.keep_estimate(estimate);
-        }
+    if let Some(estimate) = estimate_at(reader, saved) {
+        capture.keep_estimate(estimate);
     }
 }

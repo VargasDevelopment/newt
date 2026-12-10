@@ -87,14 +87,21 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         // Capture whenever the reading checkpoint itself is verified, even if
         // Back's destination sync remained unconfirmed (Power or a later commit
         // can clear the barrier and still flush Home's .ntpe/.ntci).
-        if !kept && self.checkpoint.result().progress == checkpoint::Outcome::Verified
+        if self.checkpoint.result().progress == checkpoint::Outcome::Verified
             && let Some(saved) = self.checkpoint.acknowledged_for(&opened_digest)
         {
-            match capture {
-                Some(metadata::ExitCapture::Now(slot)) =>
+            match (owner.saved_place_fallback, capture) {
+                (None, Some(metadata::ExitCapture::Now(slot))) =>
                     metadata::capture_exit(slot, reader, &opened_digest, saved.locator, saved.sequence, &peers),
-                Some(metadata::ExitCapture::Peers(kept)) => *kept = Some(peers),
-                None => {}
+                (None, Some(metadata::ExitCapture::Peers(kept))) => *kept = Some(peers),
+                // Sleep keeps optional metadata off the path to its picture.
+                (Some(newt_reader_ui::SavedPlaceFallback::Exact), Some(metadata::ExitCapture::Now(_)))
+                    if !self.facts.barrier_owed() =>
+                {
+                    metadata::repair_estimate(resources.pages, reader, &opened_digest, saved.locator,
+                        &|| request.cancelled());
+                }
+                _ => {}
             }
         }
         Ok(())
