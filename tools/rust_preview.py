@@ -175,22 +175,24 @@ def posix_directory(text: str) -> str:
                         '    *name=entry ? entry->d_name : NULL;')
 
 
-def build(edits=None, *, dev_usb=True) -> Path:
+def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     """The firmware host binary. With `edits` ([(firmware file under
     rust/firmware, exact old text, new text)]), a control relinked from the
     last build's generated copy; each old text must occur exactly once."""
     if edits:
         return control(edits)
-    work = WORK if dev_usb else WORK / 'without-dev-usb'
+    work = WORK / 'a4' if a4 else WORK if dev_usb else WORK / 'without-dev-usb'
     work.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    build.dependencies(DEPENDENCY_FEATURES, dev_usb=dev_usb)
+    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
+    defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
+    build.dependencies(dependency_features, dev_usb=dev_usb)
     (work / 'expat_bridge.c').write_text(
         expat_bridge((ROOT / 'rust/target-expat/native/expat_bridge.c').read_text()))
-    build.parser_objects(PREVIEW / 'fakes/board.c', bridge=work / 'expat_bridge.c')
+    build.parser_objects(PREVIEW / 'fakes/board.c', bridge=work / 'expat_bridge.c', defines=defines)
     build.generate_sources()
     build.wire_sources()
     (work / 'download.c').write_text(download((host_build.SALAMANDER / 'native_io/native/download.c').read_text()))
@@ -201,18 +203,36 @@ def build(edits=None, *, dev_usb=True) -> Path:
     directory.write_text(posix_directory(
         (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
     build.posix_objects(build.native_io(native_io), PREVIEW / 'fakes/ports.c',
-                        extra=[('download', work / 'download.c'), *others], directory=directory)
+                        extra=[('download', work / 'download.c'), *others], directory=directory, defines=defines)
+    if a4:
+        build_a4_panel(build)
     features = FEATURES if dev_usb else tuple(f for f in FEATURES if f != 'dev-usb')
+    if a4:
+        features = (*features, 'a4')
     firmware = work / 'firmware'
     build.root(None, features=features)
     build.link(firmware)
-    if not dev_usb:
+    if a4 or not dev_usb:
         return firmware
     # Controls in later processes relink with this exact command and root.
     LINK.write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')
     cli(FIRMWARE, BINARY)
     return FIRMWARE
+
+
+def build_a4_panel(build):
+    """Link the production panel and bus against the focused host driver fakes."""
+    native = host_build.SALAMANDER / 'board/native'
+    fixture = ROOT / 'tests/a4_i2c'
+    gsl = ROOT / 'vendor/freeink-sdk/libs/hardware/InputManager/src'
+    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel')),
+                   fixture / 'owner_test.cpp', fixture / 'panel_fakes.cpp'):
+        obj = build.out / (source.stem + '.o')
+        build.run([build.clang, '--no-default-config', '-std=c++17', '-O1',
+                   '-DFREEINK_DEVICE_EEGO_A4=1', '-DNEWT_PREVIEW_A4=1',
+                   '-I', fixture / 'fakes', '-I', native, '-I', gsl, '-c', source, '-o', obj])
+        build.objects.append(obj)
 
 
 def cli(firmware: Path, path: Path | None = None) -> Path:

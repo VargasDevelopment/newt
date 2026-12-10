@@ -7,13 +7,17 @@ use super::np_send_ticket;
 impl UiQueue<'_> {
     /// Panel transport hook. The input source must stamp at capture time and
     /// preserve the stamp when dequeuing, even if the UI is now on a new frame.
-    /// The current transport has no panel event source.
     pub fn try_receive_panel(&mut self) -> Option<crate::touch::PanelEvent> {
+        #[cfg(feature = "a4")]
+        return crate::a4_panel::receive();
+        #[cfg(not(feature = "a4"))]
         None
     }
 
-    /// Observe the existing queue without taking its next event.
+    /// Observe pending input without taking an event.
     pub fn pending(&self) -> bool {
+        #[cfg(feature = "a4")]
+        if crate::a4_panel::pending() { return true; }
         // SAFETY: the live endpoint holds the same synchronized FreeRTOS queue;
         // this scalar query neither removes an event nor retains a loan.
         unsafe { np_pending(self.queue.as_ptr()) != 0 }

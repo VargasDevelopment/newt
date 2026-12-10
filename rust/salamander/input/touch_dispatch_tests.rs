@@ -209,3 +209,15 @@ fn indexed_tap_yields_one_activate_after_selecting_the_tapped_tile() {
     assert_eq!(state.screen, app::Screen::Device);
     assert_eq!(action_with_selection(tap, |_| false), None);
 }
+
+#[test]
+fn cancelled_contact_cannot_tap_on_lift() {
+    let mut touch = TouchDispatch::default();
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    let generation = touch.capture_frame().generation;
+    assert_eq!(sample(&mut touch, generation, Some(ROW_POINT)), None);
+    assert_eq!(touch.resolve(PanelEvent::Cancel), None);
+    assert_eq!(sample(&mut touch, generation, None), None);
+    assert!(tap(&mut touch, generation, ROW_POINT).is_some());
+}

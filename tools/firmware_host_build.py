@@ -109,7 +109,7 @@ class Build:
         return [v for p in (sdk / 'include', sdk / 'third_party/expat',
                 sdk / 'third_party/miniz', sdk / 'third_party/libunibreak') for v in ('-I', p)]
 
-    def parser_objects(self, board, *, bridge=None):
+    def parser_objects(self, board, *, bridge=None, defines=()):
         """The pinned Expat/libunibreak/XML bridge natives plus `board`, the
         caller's Board fake source. The SDK bytes must match the Rust gate's pins."""
         # The phased reader gate's own pin file, read directly: importing its
@@ -122,7 +122,8 @@ class Build:
         for name in (*NATIVE, 'bridge', 'board'):
             source = ((bridge or ROOT / 'rust/target-expat/native/expat_bridge.c') if name == 'bridge'
                       else board if name == 'board' else sdk / 'src/vendor' / (name + '.c'))
-            self.c99(name, source, *self.book_includes(), '-I', SALAMANDER / 'board/native')
+            self.c99(name, source, *self.book_includes(), '-I', SALAMANDER / 'board/native',
+                     defines=defines if name == 'board' else ())
 
     def c99(self, name, source, *flags, defines=()):
         obj = self.out / (name + '.o')
@@ -171,13 +172,13 @@ class Build:
         (self.out / 'io.c').write_text(native)
         return self.out / 'io.c'
 
-    def posix_objects(self, io, ports, extra=(), *, directory=None):
+    def posix_objects(self, io, ports, extra=(), *, directory=None, defines=()):
         """Compile the POSIX sources and the caller's fakes."""
         if directory is None:
             directory = SALAMANDER / 'native_io/native/posix_directory.c'
         for name, source in [('io', io), ('ports', ports),
                              ('directory', directory), *extra]:
-            self.c99(name, source, '-I', SALAMANDER / 'native_io/native', defines=('-D_DEFAULT_SOURCE',))
+            self.c99(name, source, '-I', SALAMANDER / 'native_io/native', defines=('-D_DEFAULT_SOURCE', *defines))
         obj = self.out / 'hash.o'
         self.run([self.clang, '--no-default-config', '-std=c++17', '-O1',
                   '-I', ROOT / 'rust/tests/reader_providers/fake', '-I', ROOT / 'rust/tests/include',

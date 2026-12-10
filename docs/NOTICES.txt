@@ -40,7 +40,9 @@ XteinkDetect and PowerManager libraries, plus Expat and libunibreak from
 FreeInkBook's vendored sources. Newt's Rust image also includes translations
 of code from FreeInkBook, FreeInkFont (FontArena.h) and FreeInkUI (keyboard
 layout and navigator); FreeInkFont's and FreeInkUI's C++ objects add no kept
-bytes.
+bytes. Salamander's A4 clients use FreeInk's GSLX680 firmware table, boot
+sequence and coordinate calibration, PCF8563 register layout, and LM3630A
+register settings.
 
 MIT License
 

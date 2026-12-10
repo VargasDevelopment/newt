@@ -11,9 +11,11 @@ path = "lib.rs"
 
 [dependencies]
 newt-core = { path = "../../core" }
+salamander-device = { path = "../device" }
 
 [features]
 default = ["rust-app", "dev-usb"]
+a4 = ["salamander-device/a4"]
 native-atomics = []
 rust-app = []
 dev-usb = []

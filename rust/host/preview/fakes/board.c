@@ -15,14 +15,15 @@
 #include <string.h>
 
 #include "fixture.h"
+#include "display_dimensions.h"
 
 /* ports.c */
 void preview_settle_reset(void);
 void preview_trace_panel(const char *operation);
 void preview_finish(int code, const char *reason);
 
-static uint8_t pixels[99 * 528]; /* The panel's native frame buffer. */
-static uint8_t shown[99 * 528];  /* What the last refresh put on glass. */
+static uint8_t pixels[PREVIEW_FRAME_BYTES]; /* The panel's native frame buffer. */
+static uint8_t shown[PREVIEW_FRAME_BYTES];  /* What the last refresh put on glass. */
 static int lent, refreshed, gray_failed;
 static uint32_t millis_value = 1000;
 
@@ -49,13 +50,20 @@ int32_t nb_mount_sd(void) {
     }
     return preview_conf_is("card.absent", "1") ? NB_IO : NB_OK;
 }
-int32_t nb_input_begin(void *i) { return i ? NB_OK : NB_NULL; }
+int32_t nb_input_begin(void *i) {
+    if (!i) return NB_NULL;
+#ifdef NEWT_PREVIEW_A4
+    extern int preview_a4_begin(void);
+    if (preview_a4_begin() != 0) return NB_IO;
+#endif
+    return NB_OK;
+}
 int32_t nb_frame(void *d, struct nb_frame *out) {
     if (!out) return NB_NULL;
     *out = (struct nb_frame){0};
     if (!d || lent) return NB_NULL;
     preview_trace_panel("frame");
-    *out = (struct nb_frame){pixels, sizeof pixels, 792, 528, 99};
+    *out = (struct nb_frame){pixels, sizeof pixels, PREVIEW_NATIVE_WIDTH, PREVIEW_NATIVE_HEIGHT, PREVIEW_STRIDE};
     return NB_OK;
 }
 int32_t nb_lend_build(void *d, struct nb_storage *out) {

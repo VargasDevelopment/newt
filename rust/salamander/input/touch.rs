@@ -61,6 +61,8 @@ pub struct TouchFrame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelEvent {
     Touch(TouchSample),
+    /// The transport lost contact continuity or dropped samples.
+    Cancel,
     /// The capacitive Home key: a tap is Back, a hold returns Home.
     HomeKey { hold: bool, generation: u32 },
 }

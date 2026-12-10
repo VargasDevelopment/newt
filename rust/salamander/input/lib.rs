@@ -11,6 +11,8 @@ pub mod touch_dispatch;
 use core::{cell::Cell, marker::PhantomData, sync::atomic::Ordering::SeqCst};
 use backend::Counter;
 
+#[cfg(feature = "a4")]
+pub mod a4_panel;
 pub mod native;
 const OPENING: u32 = 0x8000_0000;
 const TIMED_OUT: u32 = 0x4000_0000;
@@ -284,10 +286,11 @@ impl Drop for FinishOpen<'_, '_> {
     }
 }
 impl UiControl<'_> {
-    /// Publish capture metadata to the native panel producer. The current
-    /// transport has no panel producer. A panel implementation must publish
-    /// both fields together and stamp each event before enqueueing.
-    pub fn publish_touch_frame(&self, _frame: touch::TouchFrame) {}
+    /// Publish orientation and generation together for the panel producer.
+    pub fn publish_touch_frame(&self, _frame: touch::TouchFrame) {
+        #[cfg(feature = "a4")]
+        a4_panel::publish(_frame);
+    }
 
     /// Nested scopes borrow the outer open without resetting or finishing it.
     pub fn with_open<R>(&mut self, now: u32, body: impl FnOnce(&mut Self, bool) -> R) -> R {

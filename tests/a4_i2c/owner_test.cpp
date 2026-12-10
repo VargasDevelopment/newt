@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "../../rust/salamander/board/native/a4_i2c.h"
+#include "a4_peripherals.h"
+#include "a4_panel.h"
+#include "gsl/EegoA4GslFirmware.h"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +14,9 @@
 #include "BoardConfig.h"
 
 using namespace salamander::a4_i2c;
+using namespace salamander::a4;
+extern bool light_on;
+extern bool touch_released;
 
 struct FakeBus {};
 struct FakeDevice { uint8_t address; };
@@ -30,6 +35,13 @@ unsigned time_us;
 bool in_transfer;
 bool in_isr;
 bool damaged;
+bool clients;
+std::array<uint8_t, 24> touch_frame;
+std::array<uint8_t, 7> clock_frame{0x59, 0x58, 0x23, 0x29, 4, 2, 0x24};
+uint8_t brightness_written;
+std::array<uint8_t, 256> light_registers{};
+unsigned bad_firmware_checks;
+unsigned firmware_writes;
 esp_err_t next_result = ESP_OK;
 esp_err_t reset_result = ESP_OK;
 void (*during_operation)();
@@ -52,6 +64,7 @@ esp_err_t transfer(unsigned us, int budget_ms) {
     return result;
 }
 
+#ifndef NEWT_PREVIEW_A4
 void touch_during_busy_bus() {
     uint8_t sample[24]{};
     const auto started = time_us;
@@ -66,6 +79,7 @@ void read_touch() {
     assert(read_register(Peripheral::Touch, TouchReg, sample, sizeof(sample)) == ESP_OK);
     assert(time_us - started == 630 && sample[0] == 0x40 && sample[23] == 0x40);
 }
+#endif
 
 }  // namespace
 
@@ -132,12 +146,26 @@ esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t handle) {
 }
 
 esp_err_t i2c_master_probe(i2c_master_bus_handle_t handle, uint16_t address, int budget_ms) {
-    assert(handle == &bus && address == 0x36);
+    assert(handle == &bus && (address == 0x36 || (clients && address == 0x40)));
     return transfer(48, budget_ms);
 }
 
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* bytes, size_t count, int budget_ms) {
-    assert(device->address == 0x36 && bytes[0] == 0x03 && count == 2);
+    if (!clients) {
+        assert(device->address == 0x36 && bytes[0] == 0x03 && count == 2);
+    } else if (device->address == 0x40) {
+        assert(count == 2 || count == 5);
+        ++firmware_writes;
+    } else if (device->address == 0x51) {
+        assert(bytes[0] == ClockReg && count == 8);
+        std::copy_n(bytes + 1, clock_frame.size(), clock_frame.begin());
+    } else {
+        assert(device->address == 0x36 && count == 2);
+        if (next_result == ESP_OK) {
+            light_registers[bytes[0]] = bytes[1];
+            if (bytes[0] == 0x03) brightness_written = bytes[1];
+        }
+    }
     return transfer(70, budget_ms);
 }
 
@@ -145,18 +173,247 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
                                     uint8_t* data, size_t received, int budget_ms) {
     assert(sent == 1);
     if (device->address == 0x40) {
-        assert(*reg == TouchReg && received == 24);
+        assert((*reg == TouchReg && received == 24) || (clients && *reg == 0xb0 && received == 4));
+    } else if (clients && device->address == 0x36) {
+        assert(received == 1);
     } else {
         assert(device->address == 0x51 && *reg == ClockReg && received == 7);
     }
     const auto result = transfer(received == 24 ? 630 : 235, budget_ms);
     if (result == ESP_OK) {
-        std::fill_n(data, received, device->address);
+        if (!clients) {
+            std::fill_n(data, received, device->address);
+        } else if (*reg == 0xb0) {
+            assert(firmware_writes >= freeink::EEGO_A4_GSL_FIRMWARE_LEN + 22);
+            std::fill_n(data, received, bad_firmware_checks ? 0 : 0x5a);
+            if (bad_firmware_checks) --bad_firmware_checks;
+        } else if (device->address == 0x40) {
+            std::copy(touch_frame.begin(), touch_frame.end(), data);
+        } else if (device->address == 0x36) {
+            *data = light_registers[*reg];
+        } else {
+            std::copy(clock_frame.begin(), clock_frame.end(), data);
+        }
     } else {
         data[0] = 0xff;  // The real driver can write part of a failed read.
     }
     return result;
 }
+
+#ifdef NEWT_PREVIEW_A4
+extern "C" int preview_a4_begin() {
+    clients = true;
+    add_failure_at = devices.size();
+    return np_a4_panel_begin();
+}
+
+extern "C" void preview_a4_sample(unsigned count, unsigned raw_x, unsigned raw_y) {
+    touch_frame = {uint8_t(count), 0, 0, 0, uint8_t(raw_y), uint8_t(raw_y >> 8),
+                   uint8_t(raw_x), uint8_t(raw_x >> 8)};
+}
+#else
+namespace {
+
+void expect(A4PanelKind kind, uint32_t generation = 7) {
+    A4PanelEvent event{};
+    assert(np_a4_panel_receive(&event) && "expected a panel event");
+    assert(event.kind == kind && event.generation == generation && "wrong panel event");
+    if (kind == A4PanelKind::Down) assert(event.x == 767 && event.y == 551);
+}
+
+void empty() {
+    A4PanelEvent event{};
+    assert(!np_a4_panel_receive(&event) && "phantom panel event");
+}
+
+void clients_test() {
+    clients = true;
+    bad_firmware_checks = 2;
+    assert(np_a4_panel_begin() == ESP_ERR_INVALID_RESPONSE && !np_a4_panel_pending());
+    assert(!touch_released && "touch left out of reset");
+    const auto after_failure = transfers;
+    TouchPoint unavailable{1, 1};
+    assert(poll_touch(unavailable) == Contact::Invalid && transfers == after_failure &&
+           unavailable.x == 0 && unavailable.y == 0 && "unverified touch used bus");
+    const auto failed_upload = firmware_writes;
+    assert(failed_upload == freeink::EEGO_A4_GSL_FIRMWARE_LEN + 26);
+    bad_firmware_checks = 1;
+    assert(np_a4_panel_begin() == ESP_OK && touch_released);
+    const auto uploaded = firmware_writes;
+    assert(uploaded - failed_upload == freeink::EEGO_A4_GSL_FIRMWARE_LEN + 26);
+    assert(np_a4_panel_begin() == ESP_ERR_INVALID_STATE && firmware_writes == uploaded);
+    np_a4_panel_publish(7, 0);
+
+    ClockTime clock{};
+    assert(read_clock(clock) == ESP_OK && clock.year == 2024 && clock.month == 2 && clock.day == 29);
+    clock_frame[0] = 0xd9;
+    assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted VL");
+    clock_frame[0] = 0x0a;
+    assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted invalid BCD");
+    const ClockTime valid{1996, 2, 29, 4, 23, 58, 59};
+    assert(write_clock(valid) == ESP_OK && clock_frame[5] == 0x82 && clock_frame[6] == 0x96);
+    assert(read_clock(clock) == ESP_OK && clock.year == valid.year);
+    clock.year = 1900;
+    assert(write_clock(clock) == ESP_ERR_INVALID_ARG);
+
+    bool present = true;
+    next_result = ESP_ERR_NOT_FOUND;
+    const auto reset_count = resets;
+    assert(probe_frontlight(present) == ESP_OK && !present && !light_on && resets == reset_count
+           && "optional absence was an error");
+    const auto before_absent = transfers;
+    assert(set_frontlight(50) == ESP_ERR_NOT_FOUND && transfers == before_absent && !light_on);
+    assert(probe_frontlight(present) == ESP_OK && present && !light_on);
+    assert(set_frontlight(101) == ESP_ERR_INVALID_ARG && !light_on && "brightness outside bounds");
+    next_result = ESP_ERR_TIMEOUT;
+    const auto before_failure = resets;
+    assert(set_frontlight(1) == ESP_ERR_TIMEOUT && !light_on && resets == before_failure + 1);
+    light_registers[0x01] = 0x1f;
+    light_registers[0x00] = 0xc0;
+    light_registers[0x05] = 0xe0;
+    assert(set_frontlight(1) == ESP_OK && brightness_written == 4 && light_on);
+    assert(light_registers[0x01] == 0x18 && light_registers[0x00] == 0x44 && light_registers[0x05] == 0xf0);
+    assert(light_registers[0x50] == 3 && light_registers[0x02] == 0x38 && light_registers[0x04] == 0);
+    assert(set_frontlight(100) == ESP_OK && brightness_written == 255);
+    during_operation = [] {
+        assert(set_frontlight(50) == ESP_ERR_TIMEOUT && light_on && brightness_written == 255);
+    };
+    TouchPoint point{};
+    assert(poll_touch(point) == Contact::Lift);
+    assert(set_frontlight(0) == ESP_OK && !light_on);
+
+    np_a4_panel_poll(0);  // establish a clean lift
+    touch_frame[0] = 1;
+    during_operation = [] { np_a4_panel_poll(8); empty(); };
+    const auto time_before_clock = time_us;
+    assert(read_clock(clock) == ESP_OK);
+    assert(time_us - time_before_clock == 2235);
+    during_operation = [] { np_a4_panel_poll(16); empty(); };
+    assert(probe_frontlight(present) == ESP_OK && present);
+    during_operation = [] { np_a4_panel_poll(24); empty(); };
+    assert(set_frontlight(100) == ESP_OK);
+    // Failed polls fence an in-progress contact until a valid lift.
+    touch_frame[0] = 0;
+    np_a4_panel_poll(32);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(40);
+    assert(np_a4_panel_pending());
+    expect(A4PanelKind::Down);
+    assert(!np_a4_panel_pending());
+    touch_frame[0] = 0;
+    np_a4_panel_poll(48);
+    expect(A4PanelKind::Up);
+    empty();
+
+    touch_frame[0] = 1;
+    np_a4_panel_poll(56);
+    expect(A4PanelKind::Down);
+    touch_frame[0] = 2;
+    np_a4_panel_poll(64);
+    expect(A4PanelKind::Cancel);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(72);
+    empty();
+    touch_frame[0] = 0;
+    np_a4_panel_poll(80);
+    empty();
+
+    touch_frame[0] = 1;
+    np_a4_panel_poll(88);
+    expect(A4PanelKind::Down);
+    during_operation = [] { np_a4_panel_poll(96); };
+    assert(read_clock(clock) == ESP_OK);
+    expect(A4PanelKind::Cancel);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(104);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(112);
+    expect(A4PanelKind::Down);
+    next_result = ESP_ERR_TIMEOUT;
+    reset_result = ESP_ERR_TIMEOUT;
+    np_a4_panel_poll(120);
+    expect(A4PanelKind::Cancel);
+    const auto before_cooldown = transfers;
+    np_a4_panel_poll(128);
+    assert(transfers == before_cooldown);
+    empty();
+    reset_result = ESP_OK;
+    time_us += 250000;
+    touch_frame[0] = 0;
+    np_a4_panel_poll(136);
+    empty();
+
+    touch_frame = {1, 0, 0, 0, 0x20, 0x10, 0xa0, 0x03};
+    np_a4_panel_poll(144);
+    empty();
+    touch_frame[0] = 0;
+    np_a4_panel_poll(152);
+    expect(A4PanelKind::HomeTap);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(200);
+    np_a4_panel_poll(892);
+    empty();
+    np_a4_panel_poll(900);
+    expect(A4PanelKind::HomeHold);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(908);
+    empty();
+
+    touch_frame[0] = 1;
+    np_a4_panel_poll(916);
+    np_a4_panel_publish(8, 1);
+    np_a4_panel_poll(1620);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(1628);
+    empty();
+
+    touch_frame = {1};
+    for (unsigned i = 0; i < 18; ++i) {
+        touch_frame[4] = i * 8;
+        np_a4_panel_poll(1636 + 8 * i);
+    }
+    expect(A4PanelKind::Cancel, 8);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(1800);
+    empty();
+    touch_frame = {1};
+    np_a4_panel_poll(1808);
+    assert(!np_a4_panel_receive(nullptr));
+    expect(A4PanelKind::Down, 8);
+
+    touch_frame = {1, 0, 0, 0, 0x20, 0x10, 0xa0, 0x03};
+    np_a4_panel_poll(1816);
+    expect(A4PanelKind::Cancel, 8);
+    np_a4_panel_poll(2520);
+    empty();
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2528);
+    np_a4_panel_publish(9, 1);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(2536);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2544);
+    empty();
+
+    touch_frame = {1};
+    during_operation = [] { np_a4_panel_publish(10, 1); };
+    np_a4_panel_poll(2552);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2560);
+    empty();
+
+    touch_frame = {1, 0, 0, 0, 0xad, 0x02, 0x9e, 0x03};
+    np_a4_panel_poll(2568);
+    A4PanelEvent edge{};
+    assert(np_a4_panel_receive(&edge) && edge.kind == A4PanelKind::Down && edge.x == 0 && edge.y == 0);
+    for (unsigned i = 1; i <= 20; ++i) np_a4_panel_poll(2568 + i * 8);
+    empty();
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2736);
+    expect(A4PanelKind::Up, 10);
+}
+
+}  // namespace
 
 int main() {
     const uint8_t brightness[] = {0x03, 0x88};
@@ -212,5 +469,8 @@ int main() {
            && "failed read leaked partial bytes");
     assert(resets == 4 && !damaged);
     read_touch();
-    std::puts("PASS A4 I2C ownership, competing touch polls, timeout and recovery");
+    clients_test();
+    std::puts("PASS A4 shared-bus ownership, client contention, clock, frontlight and panel transport");
 }
+
+#endif
