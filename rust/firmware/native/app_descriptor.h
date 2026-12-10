@@ -32,7 +32,11 @@ struct NewtAppMark {
   std::uint32_t format;
 };
 static_assert(sizeof(NewtAppMark) == 16);
+#if FREEINK_DEVICE_EEGO_A4
+inline constexpr NewtAppMark kNewtAppMark{"NEWT-A4-APP", 1};
+#else
 inline constexpr NewtAppMark kNewtAppMark{"NEWT-X3-APP", 1};
+#endif
 
 // Newt's identity block follows the mark in the same section, so the mark
 // and every tool that reads it stay unchanged (docs/UPDATES.md, "Slots"):
@@ -82,7 +86,13 @@ static_assert(identityTextLength(NEWT_FIRMWARE_VERSION)<sizeof(NewtAppIdentity::
 // Every Newt image carries this mark right after its app descriptor, where
 // classifySlot and tools/x3_slots.py look for it, then its
 // version and exact build (docs/UPDATES.md, "Slots").
+#if FREEINK_DEVICE_EEGO_A4
+// Xtensa GCC ignores retain. The A4 link roots this external symbol explicitly.
+extern "C" [[gnu::section(".rodata_custom_desc")]] const NewtImageDescriptor newt_a4_image_descriptor{
+    kNewtAppMark, newtAppIdentity(NEWT_FIRMWARE_VERSION, kNewtImageBuild)};
+#else
 [[gnu::used, gnu::retain, gnu::section(".rodata_custom_desc")]] const NewtImageDescriptor kNewtImageDescriptor{kNewtAppMark,newtAppIdentity(NEWT_FIRMWARE_VERSION,kNewtImageBuild)};
+#endif
 }  // namespace newt::firmware
 
 // Newt's ESP-IDF app descriptor, in place of the framework's weak one

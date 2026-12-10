@@ -5,7 +5,7 @@
 pub use newt_c3_board::wifi_memory::WifiLend;
 
 /// # Safety
-/// Upheld via [`newt_c3_board::wifi_memory::lend`]: call exactly once on a
+/// X3 only: upheld via [`newt_c3_board::wifi_memory::lend`]: call exactly once on a
 /// reading boot, before SD mount or input-task allocation, while
 /// `[_newt_wifi_start, _newt_wifi_end)` is unused and exclusively available to
 /// hand over (with the pinned linker symbols and `newt_wifi_lend_memory` live).
@@ -14,8 +14,11 @@ pub use newt_c3_board::wifi_memory::WifiLend;
 // SAFETY: the sole image entry chooses the exclusive boot-wide memory owner.
 #[inline(never)]
 pub unsafe fn lend() -> WifiLend {
-    // SAFETY: caller upholds the sole reading-boot lend contract; Salamander
-    // lends the pinned linker range once via `newt_wifi_lend_memory`.
+    // The offline A4 image links no Wi-Fi memory range.
+    #[cfg(feature = "a4")]
+    return WifiLend { bytes: 0, error: 0 };
+    #[cfg(not(feature = "a4"))]
+    // SAFETY: the caller upholds the X3 lending contract.
     unsafe { newt_c3_board::wifi_memory::lend() }
 }
 

@@ -84,6 +84,9 @@ fn read(parts: &mut ImagePartitions<'_, '_>, slot: usize, name: &mut FirmwareNam
 }
 fn locate(parts: &mut ImagePartitions<'_, '_>, name: &mut FirmwareName) -> Option<usize> {
     *name = FirmwareName::Unknown;
+    // The A4 development layout has no supported firmware-switch contract.
+    // The X3 classifier must never select a slot on A4.
+    if cfg!(feature = "a4") { return None; }
     let running = parts.running_slot();
     if !parts.app_present(0) || !parts.app_present(1) || running < 0 { return None; }
     let mut names = [FirmwareName::Unknown; 2];
