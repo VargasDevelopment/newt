@@ -92,11 +92,11 @@ impl<'a> ReaderSource<'a> {
     }
     /// A block read refused because its action ran out of time invalidates the
     /// receipt although the book is unchanged (#228). Reload it under the next
-    /// operation's fresh loan. A changed book still fails the reload or its
-    /// next block check; a failed reload leaves the receipt closed.
-    pub fn reload_stopped_receipt(&mut self) {
+    /// operation's fresh loan. Fails closed unless the stored receipt still
+    /// matches `expected`; a changed book also fails its next block check.
+    pub fn reload_stopped_receipt(&mut self, expected: Digest) {
         if matches!(self.mode, ReaderSourceMode::Revision) && !self.revision.receipt_valid()
-            && !self.revision.provisional() && !self.revision.reload_held_receipt(self.digest)
+            && !self.revision.provisional() && !self.revision.reload_held_receipt(expected)
         {
             self.mode = ReaderSourceMode::Closed;
         }

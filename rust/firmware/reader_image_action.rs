@@ -128,10 +128,12 @@ impl Runtime {
     /// A timeout that stopped an owner which still holds progress keeps that
     /// progress savable on exit, whether the owner closed (a strict source) or
     /// stayed open (a session whose probe stalled). A later action that ends
-    /// with the owner open and no timeout clears this.
+    /// with the owner open and no timeout clears this. An open owner also owes
+    /// its next operation one receipt reload (#228).
     fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool) {
         if had_progress && events.control.timed_out() && self.has_progress() {
             self.closed_exit = ClosedExit::TimedOut;
+            self.receipt_reload_owed = self.opened();
         } else if self.opened() {
             self.closed_exit = ClosedExit::None;
         }

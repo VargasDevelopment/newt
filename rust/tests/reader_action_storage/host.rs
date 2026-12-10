@@ -232,6 +232,7 @@ mod image {
         pub cadence: newt_core::reader_scheduler::YieldCadence, pub settings: ViewSettings,
         pub exit_metadata: Option<Fixed<reader_exit_metadata::ExitMetadata>>, pub metadata_at: u32,
         pub last_progress: Cell<u32>, pub saves: Saves, pub idle: Idle, pub index_trim_owed: bool,
+        pub receipt_reload_owed: bool,
     }
     impl Runtime {
         pub fn book(&self) -> Option<&newt_c3_board::reader_memory::Runtime<'static,'static>> { Some(&self.memory.runtime) }
@@ -405,7 +406,7 @@ fn main() {
         saved:Progress::default(), projection:image::Projection,
         source:Some(source), session:Some(session), checkpoint:ReaderCheckpoint::new(),
         statistics:ReadingStatsRuntime::default(), recovery:None, cadence:newt_core::reader_scheduler::YieldCadence::new(),
-        settings:ViewSettings::default(), exit_metadata:None, metadata_at:0, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false,
+        settings:ViewSettings::default(), exit_metadata:None, metadata_at:0, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false, receipt_reload_owed:false,
     };
     let mut ui=app_image::Application {
         info:newt_reader_ui::DeviceInfo::default(), app:newt_core::app::AppState::default(),

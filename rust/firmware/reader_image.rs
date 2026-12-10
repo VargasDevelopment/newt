@@ -209,6 +209,9 @@ pub struct Runtime {
     progress_ready: bool,
     index_trim_owed: bool,
     closed_exit: ClosedExit,
+    /// A turn timed out over an open owner: the next operation reloads the
+    /// receipt its refused reads invalidated (#228).
+    receipt_reload_owed: bool,
     exit_metadata_idle_timeouts: u8,
     exit_metadata: Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
     settings: newt_reader_ui::ViewSettings,
@@ -249,7 +252,7 @@ impl Runtime {
             cover_generation: 0, reading_refresh: newt_core::refresh::ReadingRefresh::default(),
             standalone_status: newt_core::zip_container::Status::NotFound,
             restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
-            closed_exit: ClosedExit::None,
+            closed_exit: ClosedExit::None, receipt_reload_owed: false,
             exit_metadata_idle_timeouts: 0,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
             last_progress: core::cell::Cell::new(0), metadata_at: 0,

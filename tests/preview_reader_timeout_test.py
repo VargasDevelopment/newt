@@ -13,7 +13,7 @@ from pathlib import Path
 from preview_reader_cancel_test import (
     BACK, CROSS_CHAPTER_TURN, HOME, LEFT, LIBRARY, NO_SESSION, POWER, READER, TO_CHAPTER_END, TO_OTHER_BOOK,
     check, check_controls, diag_of, jump_setup, other_book_problem, preview_driver, read_problem, reopened, run,
-    rust_preview, screen_of, seed, timeout_stall,
+    rust_preview, screen_of, seed, timeout_stall, TIMED_OUT_EXIT_REFUSED, TIMED_OUT_EXIT_TAKES_LOAN,
 )
 from preview_reader_stale_press_test import IDLE_BEFORE_DRAIN
 from gate_tier import negative_controls
@@ -125,7 +125,7 @@ STAYS_IN_READER = (
 # #228: the receipt a timed-out read invalidated stays invalid.
 RECEIPT_KEPT_INVALID = (
     'reader_image_operation.rs',
-    'if timed_out && memory.runtime.owner.state.opened() {',
+    'if reload_owed && memory.runtime.owner.state.opened() {',
     'if false {',
 )
 # #228: a turn its own timeout failed latches a book failure, which closes
@@ -186,6 +186,10 @@ def main():
         (timed_out_action_goes_home, [STAYS_IN_READER], 'stays-in-reader'),
         # Without its clear, skipping idle would loop instead of failing the test.
         (timed_out_action_goes_home, [NEVER_CLEARED, IDLE_BEFORE_DRAIN], 'never-cleared'),
+        # A timed-out turn keeps a strict owner open (#228); a timed-out load
+        # still closes it, so its exit must refuse the live loan yet save.
+        (timed_out_action_goes_home, [NO_SESSION, TIMED_OUT_EXIT_TAKES_LOAN], 'timed-out-exit-takes-loan'),
+        (timed_out_action_goes_home, [NO_SESSION, TIMED_OUT_EXIT_REFUSED], 'timed-out-exit-refused'),
         (power_timeout_sleeps, [POWER_TIMES_OUT, SLEEP_GOES_HOME], 'sleep-goes-home'),
         (unsaved_page_is_dropped, [UNSAVED_STAYS], 'unsaved-stays'),
         (unsaved_page_is_dropped, [PENDING_DROPPED], 'pending-dropped'),
