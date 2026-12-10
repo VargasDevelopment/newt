@@ -126,15 +126,25 @@ impl Runtime {
     }
 
     /// A timeout that stopped an owner which still holds progress keeps that
-    /// progress savable on exit, whether the owner closed (a strict source) or
-    /// stayed open (a session whose probe stalled). A later action that ends
-    /// with the owner open and no timeout clears this.
-    fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool) {
-        if had_progress && events.control.timed_out() && self.has_progress() {
+    /// progress savable on exit, whether the owner closed (a timed-out
+    /// Contents load) or stayed open (a timed-out jump or turn, #228). A later
+    /// action without a timeout that ends with the book live, or that closed
+    /// it, clears this, as a failure does (open_failed). A timeout that kept
+    /// the book live also owes the next operation one receipt reload (#228).
+    fn note_closed_exit_image(&mut self, events: &Events<'_, '_>, had_progress: bool, was_live: bool) {
+        let timed_out = had_progress && events.control.timed_out() && self.has_progress();
+        let live = self.book_live();
+        self.receipt_reload_owed = timed_out && live;
+        if timed_out {
             self.closed_exit = ClosedExit::TimedOut;
-        } else if self.opened() {
+        } else if live || was_live {
             self.closed_exit = ClosedExit::None;
         }
+    }
+
+    /// The owner shows a page or a chapter notice: what a stopped turn keeps.
+    fn book_live(&self) -> bool {
+        self.book().is_some_and(|book| book.owner.state.opened() || book.owner.chapter_failure().is_some())
     }
 
     #[inline(never)]
@@ -186,6 +196,7 @@ impl Runtime {
         let action_at = millis();
         let before = self.book().map(|book| book.reader.info());
         let had_progress = self.has_progress();
+        let was_live = self.book_live();
         #[cfg(feature = "embedded-sample")]
         let sample_result = self.memory.has_sample().then(|| self.sample_action_image(home, ui, logical, action));
         #[cfg(not(feature = "embedded-sample"))]
@@ -206,8 +217,8 @@ impl Runtime {
             || (self.closed_exit == ClosedExit::TimedOut && matches!(action, Action::Back | Action::Sleep)) {
             // SampleReader has no storage after failed admission, but main's
             // real menu/draft and Back/Sleep intents still exist. A timed-out
-            // live action left a closed owner that a strict source refuses to
-            // relend, so its exits must not take the live-reader loan.
+            // live action may have left a closed owner that a strict source
+            // refuses to relend, so its exits must not take the live-reader loan.
             (Some(newt_reader_ui::dispatch_unavailable_reader_ui(&mut self.reader_ui,
                 self.settings, action)), action_at)
         } else {
@@ -227,7 +238,7 @@ impl Runtime {
                         self.finish_cancelled_action_image(home, ui, events, had_progress, action_at);
                         return true;
                     }
-                    self.note_closed_exit_image(events, had_progress);
+                    self.note_closed_exit_image(events, had_progress, was_live);
                     if (index_removed || exit.index_removed) && had_progress && !events.control.cancelled()
                         && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))
                         && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
@@ -257,7 +268,7 @@ impl Runtime {
                         return true;
                     }
                     self.open_failed(error);
-                    self.note_closed_exit_image(events, had_progress);
+                    self.note_closed_exit_image(events, had_progress, was_live);
                     self.publish_notice_image(ui);
                     return true;
                 }

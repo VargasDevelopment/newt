@@ -348,7 +348,7 @@ pub fn check() {
                 &mut reader, &mut source, &mut ui, settings, Action::Next, 1_100, &mut ports,
             );
             let done = owner.complete_ui_physical(
-                &mut reader, &mut source, &mut ui, handled, 1_100, &mut ports,
+                &mut reader, &mut source, &mut ui, handled, 1_100, &mut ports, &|| false,
             );
             assert_eq!(
                 done.work,
@@ -372,7 +372,7 @@ pub fn check() {
                     &mut reader, &mut pending, &mut ui, settings, Action::Next, 1_200, &mut ports,
                 );
                 let done = owner.complete_ui_physical(
-                    &mut reader, &mut pending, &mut ui, handled, 1_200, &mut ports,
+                    &mut reader, &mut pending, &mut ui, handled, 1_200, &mut ports, &|| false,
                 );
                 assert_eq!(
                     done.work,
@@ -398,7 +398,7 @@ pub fn check() {
                     &mut reader, &mut strict, &mut ui, settings, Action::Next, 1_250, &mut ports,
                 );
                 let done = owner.complete_ui_physical(
-                    &mut reader, &mut strict, &mut ui, handled, 1_250, &mut ports,
+                    &mut reader, &mut strict, &mut ui, handled, 1_250, &mut ports, &|| false,
                 );
                 assert_eq!(
                     done.work,
@@ -452,7 +452,7 @@ pub fn check() {
                     &mut reader, &mut pending, &mut ui, settings, Action::Next, 1_300, &mut ports,
                 );
                 let done = owner.complete_ui_physical(
-                    &mut reader, &mut pending, &mut ui, handled, 1_300, &mut ports,
+                    &mut reader, &mut pending, &mut ui, handled, 1_300, &mut ports, &|| false,
                 );
                 assert_eq!(
                     done.work,
@@ -468,7 +468,7 @@ pub fn check() {
                 &mut reader, &mut source, &mut ui, settings, Action::Next, 1_400, &mut ports,
             );
             let done = owner.complete_ui_physical(
-                &mut reader, &mut source, &mut ui, handled, 1_400, &mut ports,
+                &mut reader, &mut source, &mut ui, handled, 1_400, &mut ports, &|| false,
             );
             assert_eq!(
                 done.work,
@@ -490,7 +490,7 @@ pub fn check() {
                 &mut reader, &mut source, &mut ui, settings, Action::Activate, 2_000, &mut ports,
             );
             let _ = owner.complete_ui_physical(
-                &mut reader, &mut source, &mut ui, handled, 2_000, &mut ports,
+                &mut reader, &mut source, &mut ui, handled, 2_000, &mut ports, &|| false,
             );
             assert_eq!(ui.panel, ReaderPanel::Chapters);
             assert!(reader.chapter_menu().info().count >= 2);
@@ -503,7 +503,7 @@ pub fn check() {
                 &mut reader, &mut source, &mut ui, settings, Action::Activate, 5_000, &mut ports,
             );
             let _ = owner.complete_ui_physical(
-                &mut reader, &mut source, &mut ui, handled, 5_000, &mut ports,
+                &mut reader, &mut source, &mut ui, handled, 5_000, &mut ports, &|| false,
             );
             assert!(cancel_flag.get(), "mid-jump cancel must fire");
             cancel_flag.set(false);
@@ -747,7 +747,7 @@ fn check_cross_chapter_cache_only(paragraphs: usize, corrupt: bool) {
                     &mut reader, &mut source, &mut ui, settings, Action::Next, 1_100, &mut ports,
                 );
                 let _ = owner.complete_ui_physical(
-                    &mut reader, &mut source, &mut ui, h, 1_100, &mut ports,
+                    &mut reader, &mut source, &mut ui, h, 1_100, &mut ports, &|| false,
                 );
             }
             assert_eq!(reader.info().spine, 1);
@@ -772,7 +772,7 @@ fn check_cross_chapter_cache_only(paragraphs: usize, corrupt: bool) {
                 &mut reader, &mut source, &mut ui, settings, Action::Previous, 1_200, &mut ports,
             );
             let _ = owner.complete_ui_physical(
-                &mut reader, &mut source, &mut ui, h, 1_200, &mut ports,
+                &mut reader, &mut source, &mut ui, h, 1_200, &mut ports, &|| false,
             );
             let last_ch0 = reader.info();
             assert_eq!(last_ch0.spine, 0);
@@ -792,7 +792,7 @@ fn check_cross_chapter_cache_only(paragraphs: usize, corrupt: bool) {
                     &mut reader, &mut source, &mut ui, settings, Action::Next, 1_250, &mut ports,
                 );
                 let refused = owner.complete_ui_physical(
-                    &mut reader, &mut source, &mut ui, h, 1_250, &mut ports,
+                    &mut reader, &mut source, &mut ui, h, 1_250, &mut ports, &|| false,
                 );
                 assert_ne!(refused.work, ReaderUiWork::Intent(ReaderUiIntent::Repaint),
                     "a corrupt short chapter must not publish from the probe");
@@ -804,7 +804,7 @@ fn check_cross_chapter_cache_only(paragraphs: usize, corrupt: bool) {
                     &mut reader, &mut source, &mut ui, settings, Action::Next, 1_300, &mut ports,
                 );
                 let probed = owner.complete_ui_physical(
-                    &mut reader, &mut source, &mut ui, h, 1_300, &mut ports,
+                    &mut reader, &mut source, &mut ui, h, 1_300, &mut ports, &|| false,
                 );
                 assert_eq!(reader.last_layout_pages(), 0, "a cache_only probe never lays out");
                 if !long {
@@ -828,7 +828,7 @@ fn check_cross_chapter_cache_only(paragraphs: usize, corrupt: bool) {
                         &mut reader, &mut source, &mut ui, settings, Action::Next, 1_400, &mut ports,
                     );
                     let published = owner.complete_ui_physical(
-                        &mut reader, &mut source, &mut ui, h, 1_400, &mut ports,
+                        &mut reader, &mut source, &mut ui, h, 1_400, &mut ports, &|| false,
                     );
                     assert_eq!(published.work, ReaderUiWork::Intent(ReaderUiIntent::Repaint),
                         "cross-chapter retry after Loading must publish chapter 1");

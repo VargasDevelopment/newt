@@ -306,6 +306,7 @@ where
                 handled,
                 at,
                 &mut resources.owner(),
+                &|| request.cancel.cancelled(),
             );
             match done.work {
                 ReaderUiWork::Intent(ReaderUiIntent::None) => {}

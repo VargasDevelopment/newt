@@ -105,6 +105,9 @@ impl Runtime {
             sleep_home.set_clock_format(home.clock.format());
             Some(reader_book::sleep::Scene { state: &app, home: &sleep_home, style: &sleep_style, extras })
         } else { None };
+        // Only the first operation after the timeout reloads, so a later
+        // genuine failure stays latched (#228).
+        let reload_owed = core::mem::take(&mut self.receipt_reload_owed);
         let Self { memory, reader_ui, source, session: context, checkpoint, statistics, recovery,
             cadence, selection, idle, saves, index_trim_owed, settings: current_settings, .. } = self;
         let (Some(memory), Some(source)) = (memory.external_mut(), source.as_mut()) else {
@@ -246,6 +249,7 @@ impl Runtime {
             source.with_source_observed(&mut source_native, Some(&cancel), file_observer, |source| {
                 session::with_source_lent(state, RevisionPorts { source: Some(source), store: &mut receipt,
                     whole: &mut whole, block: Some(&mut block), scratch }, action_storage, |revision| {
+                    if reload_owed { revision.reload_stopped_receipt(digest); }
                     let verified_now = indexed.is_some_and(|indexed| indexed.verified_now());
                     if verified_now || verification.state() == crate::reader_verification::Verification::Pending {
                         let mut finish = |raw: &mut dyn newt_core::zip_window::source::BookSource,

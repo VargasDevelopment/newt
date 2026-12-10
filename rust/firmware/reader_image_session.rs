@@ -136,6 +136,7 @@ impl super::Runtime {
         use crate::home_startup::CardPort;
         self.reflow_anchor = None;
         self.closed_exit = super::ClosedExit::None;
+        self.receipt_reload_owed = false;
         if let Some(memory) = self.memory.external_mut() {
             memory.lend(|memory| {
                 let book = &mut *memory.runtime;
