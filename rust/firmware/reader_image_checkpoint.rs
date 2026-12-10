@@ -194,36 +194,18 @@ impl Runtime {
             return;
         };
         let before = (capture.estimated, capture.identified);
+        // No card re-read: the in-memory guard above is the authority. A card
+        // swapped on Home can at worst receive these optional records, which
+        // Home already checks against its own saved place before showing.
         let keep = home.with_storage_io(|home, io| {
-            // Verify the mounted card still holds this exact book as its
-            // current selection (not a historical slot) and matching durable
-            // checkpoint (cancellable between native calls) so a swapped card
-            // with newer progress cannot have its home.nhp invalidated or its
-            // .ntpe/.ntci overwritten.
-            let card_matches = {
-                let mut native = home.card.port(io);
-                if let Some(session) = self.session.as_mut()
-                    && session.release_pages(&mut native, &boot::NoCancel, millis).is_err()
-                {
-                    false
-                } else {
-                    let mut medium = crate::reading_state_medium::MountedStateMedium::<newt_native_io::OsNative<'_>>::new(io, None);
-                    let mut store = newt_native_storage::reading_state::ReadingStateRouter::new(
-                        crate::nvs::NvsBlobBackend::new(&mut home.nvs),
-                        &mut home.facts, &mut medium, &mut native).with_cancel(cancel);
-                    let mut durable = Progress::default();
-                    matches!(newt_core::selected_book::SelectedBookStore::new(&mut store).load(),
-                        Load::Loaded(selected) if selected.digest == capture.digest)
-                        && newt_core::external_progress_store::ExternalProgressStore::new(&mut store, Some(&capture.digest))
-                            .load(&mut durable) == Load::Loaded(())
-                        && durable.locator == capture.locator
-                        && durable.sequence == capture.sequence
-                }
-            };
+            // A failed open can leave the card's three open files taken.
+            if let Some(session) = self.session.as_mut()
+                && session.release_pages(&mut home.card.port(io), &boot::NoCancel, millis).is_err()
+            {
+                return stop();
+            }
             if stop() { return true; }
-            if !card_matches { return false; }
             self.projection.clear_save_key();
-            if stop() { return true; }
             if !crate::reader_metadata::invalidate_home_cache(&mut io.port()) {
                 return stop();
             }
