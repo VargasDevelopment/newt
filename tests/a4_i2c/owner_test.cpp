@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "a4_peripherals.h"
 #include "a4_panel.h"
+#ifndef NEWT_PREVIEW_A4
+#include "a4_startup.h"
+#include "frame_check.h"
+#endif
 #include "gsl/EegoA4GslFirmware.h"
 
 #include <algorithm>
@@ -27,6 +31,7 @@ FakeBus bus;
 std::array<FakeDevice, 3> devices;
 SemaphoreHandle_t mutex;
 unsigned opened;
+unsigned open_attempts;
 unsigned registered;
 unsigned add_failure_at = 1;
 unsigned transfers;
@@ -92,7 +97,7 @@ SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t* storage) {
 }
 
 bool xSemaphoreTake(SemaphoreHandle_t handle, TickType_t ticks) {
-    assert(handle == mutex && ticks == 2 && "ownership wait budget changed");
+    assert(handle == mutex && (ticks == 2 || ticks == portMAX_DELAY) && "ownership wait budget changed");
     if (handle->held) {
         time_us += 1000 * ticks;
         return false;
@@ -105,7 +110,12 @@ void xSemaphoreGive(SemaphoreHandle_t handle) {
     handle->held = false;
 }
 
+void vTaskSuspend(TaskHandle_t task) {
+    assert(task == &bus && mutex->held && "panel suspended without bus exclusion");
+}
+
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config, i2c_master_bus_handle_t* out) {
+    ++open_attempts;
     assert(opened++ == 0);
     assert(config->i2c_port == 0 && config->sda_io_num == 2 && config->scl_io_num == 1);
     assert(config->trans_queue_depth == 0);
@@ -224,6 +234,14 @@ void expect(A4PanelKind kind, uint32_t generation = 7) {
 void empty() {
     A4PanelEvent event{};
     assert(!np_a4_panel_receive(&event) && "phantom panel event");
+}
+
+void board_frame_test() {
+    uint8_t data = 0;
+    const struct nb_frame frame{&data, 52992, 768, 552, 96};
+    assert(nb_check_frame(&frame) == NB_OK && "rejected A4 panel");
+    const struct nb_frame x3{&data, 52272, 792, 528, 99};
+    assert(nb_check_frame(&x3) == NB_FRAME && "accepted X3 geometry on A4");
 }
 
 void clients_test() {
@@ -419,10 +437,15 @@ int main() {
     const uint8_t brightness[] = {0x03, 0x88};
     uint8_t clock[7]{};
     assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE);
-    assert(begin() == ESP_ERR_NO_MEM && registered == 0 && opened == 0);
+    begin_board_bus();
+    assert(registered == 0 && opened == 0 && open_attempts == 1 && !light_on && "started a client before bus");
+    board_frame_test();
     add_failure_at = devices.size();
     assert(begin() == ESP_OK && registered == devices.size() && opened == 1);
     assert(begin() == ESP_OK && opened == 1);
+    suspend_panel_task(&bus);
+    assert(!mutex->held);
+
 
     in_isr = true;
     assert(probe(Peripheral::Frontlight) == ESP_ERR_INVALID_STATE);
@@ -470,6 +493,10 @@ int main() {
     assert(resets == 4 && !damaged);
     read_touch();
     clients_test();
+    end_for_sleep();
+    assert(opened == 0 && registered == 0 && "sleep kept I2C devices open");
+    assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE
+           && "sleep kept the bus published");
     std::puts("PASS A4 shared-bus ownership, client contention, clock, frontlight and panel transport");
 }
 

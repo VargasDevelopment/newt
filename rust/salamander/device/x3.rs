@@ -3,6 +3,8 @@
 use crate::{AddressRange, AppImage, ButtonSet, Display, FooterPolicy, HintPlacement, InputCaps, Insets, Screen};
 
 /// The Xteink X3 panel. Newt draws it portrait, a quarter turn from native.
+pub const POWER_WAKE_CAUSE: u32 = 7;
+
 pub const DISPLAY: Display = Display { native_width: 792, native_height: 528 };
 
 /// Reader-facing name of the device.

@@ -43,6 +43,7 @@ dependencies = [
  "newt-phased-sink",
  "newt-reader-ui",
  "newt-sdk-heap",
+ "salamander-device",
 ]
 
 [[package]]

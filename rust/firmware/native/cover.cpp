@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Thin pinned SDK primitives. Cover dispatch, ownership and publication are Rust.
+#include "../../salamander/device/native/target_contract.h"
 #include <cstddef>
 #include <cstdint>
 #include <cerrno>
@@ -77,7 +78,8 @@ extern "C" int newt_cover_fstat(int fd,CoverFacts* out) {
 }
 static constexpr auto caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
 extern "C" bool newt_cover_heap_supported() {
-#if ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5,5,2) && defined(CONFIG_IDF_TARGET_ESP32C3) && \
+#if ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5,5,2) && \
+    (defined(CONFIG_IDF_TARGET_ESP32C3) || (FREEINK_DEVICE_EEGO_A4 && CONFIG_IDF_TARGET_ESP32S3)) && \
     defined(CONFIG_HEAP_POISONING_LIGHT) && CONFIG_HEAP_POISONING_LIGHT && \
     defined(CONFIG_HEAP_TRACING_OFF) && CONFIG_HEAP_TRACING_OFF && \
     !defined(CONFIG_HEAP_TASK_TRACKING) && !defined(CONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS)

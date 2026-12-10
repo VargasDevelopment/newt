@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "input_bridge.h"
-#include <InputManager.h>
+#if FREEINK_DEVICE_EEGO_A4
+#include "a4_input_compile_contract.h"
+#else
 #include "x3_input_compile_contract.h"
+#include <InputManager.h>
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -12,6 +16,41 @@ using PressEvent = newt::dev::ButtonEvent;
 #else
 using PressEvent = uint8_t;
 #endif
+#if FREEINK_DEVICE_EEGO_A4
+#include "a4_buttons.h"
+#include <driver/rtc_io.h>
+using salamander::a4::Buttons;
+namespace {
+constexpr auto Pins = BoardConfig::EEGO_A4.input;
+}
+void Buttons::begin() {
+    pinMode(Pins.up, INPUT_PULLUP);
+    pinMode(Pins.down, INPUT_PULLUP);
+    const auto power = static_cast<gpio_num_t>(Pins.power);
+    // EXT1 can leave this pad held across both wake and rejected sleep.
+    rtc_gpio_hold_dis(power);
+    rtc_gpio_deinit(power);
+    pinMode(Pins.power, INPUT_PULLDOWN);
+}
+bool Buttons::physical_power() { return digitalRead(Pins.power) == HIGH; }
+void Buttons::update() {
+    const uint32_t now = millis();
+    const uint8_t sample = (digitalRead(Pins.up) == LOW ? 1 : 0) |
+        (digitalRead(Pins.down) == LOW ? 2 : 0) | (physical_power() ? Power : 0);
+    edges = 0;
+    if (sample != previous) {
+        previous = sample;
+        changed_at = now;
+    } else if (now - changed_at >= 10) {
+        edges = sample & ~stable;
+        stable = sample;
+    }
+}
+void np_update(void *input) { static_cast<Buttons*>(input)->update(); }
+uint8_t np_physical_power(void *) { return Buttons::physical_power(); }
+uint8_t np_logical_power(void *input) { return static_cast<Buttons*>(input)->power(); }
+uint8_t np_pressed(void *input, uint8_t button) { return static_cast<Buttons*>(input)->pressed(button); }
+#else
 static_assert(InputManager::BTN_BACK == 0 && InputManager::BTN_CONFIRM == 1 &&
     InputManager::BTN_LEFT == 2 && InputManager::BTN_RIGHT == 3 &&
     InputManager::BTN_UP == 4 && InputManager::BTN_DOWN == 5 && InputManager::BTN_POWER == 6);
@@ -25,6 +64,7 @@ uint8_t np_logical_power(void *input) {
 uint8_t np_pressed(void *input, uint8_t button) {
     return static_cast<InputManager*>(input)->wasPressed(button);
 }
+#endif
 #if NEWT_DEV_USB
 bool *np_gate_enter(void *pointer) {
     return np_port_gate_enter(*static_cast<np_dev_gate*>(pointer));

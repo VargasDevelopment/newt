@@ -7,6 +7,8 @@ use crate::{
 
 pub const DEVICE_NAME: &str = "EEGO A4";
 pub const DEVICE_SHORT_NAME: &str = "A4";
+pub const POWER_WAKE_CAUSE: u32 = 3;
+
 pub const DISPLAY: Display = Display { native_width: 768, native_height: 552 };
 
 // FreeInk's EEGO_A4 bezel insets in portrait.

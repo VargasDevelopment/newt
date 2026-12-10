@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Fixed ESP32-C3 single-core boundary; each Rust loan ends before native SDK.
+#include "../device/native/target_contract.h"
 #include "integration.h"
 #include "nvs_guard.h"
 #include <esp_partition.h>
@@ -13,12 +14,16 @@
 #if ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(5, 5, 2)
 #error "Reaudit guard ABI for changed IDF"
 #endif
+#if FREEINK_DEVICE_EEGO_A4 && CONFIG_IDF_TARGET_ESP32S3
+static_assert(configNUM_CORES == 2);
+#else
 #if !defined(CONFIG_IDF_TARGET_ESP32C3) || CONFIG_IDF_TARGET_ESP32C3 != 1 || \
     !defined(CONFIG_FREERTOS_UNICORE) || CONFIG_FREERTOS_UNICORE != 1 || \
     !defined(CONFIG_FREERTOS_NUMBER_OF_CORES) || CONFIG_FREERTOS_NUMBER_OF_CORES != 1
 #error "Guard ownership requires the pinned ESP32-C3 unicore port"
 #endif
 static_assert(configNUM_CORES == 1);
+#endif
 static_assert(ESP_OK == 0 && ESP_ERR_INVALID_STATE == 0x103);
 static_assert(ESP_ERR_NVS_NO_FREE_PAGES == 0x110d && ESP_ERR_NVS_NEW_VERSION_FOUND == 0x1110);
 static_assert(NVS_READONLY == 0 && ESP_PARTITION_TYPE_DATA == 1 && ESP_PARTITION_SUBTYPE_DATA_NVS == 2);
@@ -27,10 +32,18 @@ static_assert(sizeof(NewtGuardRefusals) == 2 && alignof(NewtGuardRefusals) == 1)
 namespace {
 // This port ignores the mux argument and supports nesting in task/ISR context.
 // Scope only one leaf: no native SDK call, allocation or blocking while held.
+#if FREEINK_DEVICE_EEGO_A4
+portMUX_TYPE guardLock = portMUX_INITIALIZER_UNLOCKED;
+#endif
 class GuardCritical final {
  public:
+#if FREEINK_DEVICE_EEGO_A4
+  GuardCritical() { portENTER_CRITICAL(&guardLock); }
+  ~GuardCritical() { portEXIT_CRITICAL(&guardLock); }
+#else
   GuardCritical() { portENTER_CRITICAL(nullptr); }
   ~GuardCritical() { portEXIT_CRITICAL(nullptr); }
+#endif
   GuardCritical(const GuardCritical&) = delete;
   GuardCritical& operator=(const GuardCritical&) = delete;
 };

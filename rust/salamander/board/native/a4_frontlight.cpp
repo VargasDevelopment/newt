@@ -53,6 +53,9 @@ esp_err_t probe_frontlight(bool& present) {
     present = false;
     const auto begun = a4_i2c::begin();
     if (begun != ESP_OK) return begun;
+#ifdef ESP_PLATFORM
+    gpio_hold_dis(static_cast<gpio_num_t>(Enable));
+#endif
     pinMode(Enable, OUTPUT);
     digitalWrite(Enable, HIGH);
     delay(2);
