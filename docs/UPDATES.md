@@ -22,8 +22,10 @@ bytes, never assumed:
   (magic `0xabcd5432` at `0x20`). An identity block follows: version (24
   bytes) and 12-hex build (16 bytes). The installer matches it against the
   manifest; no slot decision trusts it alone.
-- **Other:** any other valid app. **Empty:** all `0xff`. **Invalid:** a bad
-  image or descriptor magic.
+- **Other reader:** a `NEWT-*-APP` mark for another device. This also covers
+  marks for future readers that use the same chip.
+- **Other firmware:** an app without a Newt mark. **Empty:** all `0xff`.
+  **Invalid:** a bad image or descriptor magic, or an unsupported Newt mark format.
 
 Another firmware's name comes from its descriptor's project: `CrossInk`,
 `crosspoint-reader` ("CrossPoint"), else "the other firmware". The rule has
@@ -90,8 +92,13 @@ size=2414608
 sha256=<64 lowercase hex>
 ```
 
-The version is SemVer 2.0.0; the build is 12 lowercase hex digits. A
-missing, repeated or extra line is refused. `tools/update_publish.py` writes
+The X3 always accepts this format. Format 2 uses `format=newt-update-2` and
+adds `target=xteink-x3` after `kind=newt` for an X3 update. New firmware
+accepts a format-2 manifest only for its own target. The update tool defaults
+to format 1 for X3.
+
+The version is SemVer 2.0.0. The build is 12 lowercase hex digits. Newt
+refuses a missing, repeated or extra line. `tools/update_publish.py` writes
 the pair and refuses what the device would refuse. `newt.bin` must end
 exactly where its image ends. Another firmware installs from its own `.bin`,
 with no manifest: update mode lists up to three `*.bin` files other than

@@ -9,13 +9,12 @@ import re
 import struct
 
 import x3_slots
-from x3_slots import HEAD, SLOT_SIZE as CAPACITY, SLOTS
+from daily_firmware import A4_VARIANT, FIRMWARE_BUILD
+from device_profiles import X3
+from x3_slots import HEAD, SECTOR
 
-FLASH = 0x1000000
-SECTOR = 4096
-USABLE = CAPACITY - ((CAPACITY + 9) // 10 + SECTOR - 1) // SECTOR * SECTOR
-# The one firmware build; it always embeds and answers its DEV build ID.
-VARIANT = 'regional-dev-usb'
+FLASH, CAPACITY, SLOTS, USABLE = X3.flash_bytes, X3.slot_bytes, X3.slots, X3.usable_bytes
+VARIANT = FIRMWARE_BUILD
 
 
 def require(condition, message):
@@ -34,27 +33,30 @@ def json_bytes(data):
     return json.loads(data, object_pairs_hook=unique)
 
 
-def write_span(offset, length):
-    require(type(offset) is int and offset in SLOTS, 'Writes must start at an app slot')
-    require(type(length) is int and 0 < length <= USABLE, 'App exceeds usable slot')
+def write_span(offset, length, profile=X3):
+    require(type(offset) is int and offset in profile.slots, 'Writes must start at an app slot')
+    require(type(length) is int and 0 < length <= profile.usable_bytes, 'App exceeds usable slot')
     end = offset + (length + SECTOR - 1) // SECTOR * SECTOR
-    require(end <= offset + USABLE, 'Erase sectors exceed the usable app slot')
+    require(end <= offset + profile.usable_bytes, 'Erase sectors exceed the usable app slot')
     return end - offset
 
 
-def validate_image(image, build):
-    write_span(SLOTS[0], len(image))
+def validate_image(image, build, profile=X3):
+    write_span(profile.slots[0], len(image), profile)
     require(len(image) >= 24 and image[0] == 0xe9 and 0 < image[1] <= 16,
             'Invalid ESP app header')
-    require(image[2:4] == b'\x02\x4f' and struct.unpack_from('<H', image, 12)[0] == 5,
-            'Expected ESP32-C3 DIO/80MHz/16MB image')
+    if profile.legacy_release_alias:
+        require(image[2:4] == b'\x02\x4f' and struct.unpack_from('<H', image, 12)[0] == profile.chip_id,
+                'Expected ESP32-C3 DIO/80MHz/16MB image')
+    else:
+        x3_slots.require_flash_header(image, profile)
     require(image[23] == 1, 'App must include its SHA-256 digest')
     at, checksum = 24, 0xef
     for _ in range(image[1]):
         require(at + 8 <= len(image), 'Truncated app segment header')
         length = struct.unpack_from('<I', image, at + 4)[0]
         at += 8
-        require(length <= 0x1000000 and at + length <= len(image), 'Truncated app segment')
+        require(length <= profile.flash_bytes and at + length <= len(image), 'Truncated app segment')
         for byte in image[at:at + length]:
             checksum ^= byte
         at += length
@@ -86,7 +88,7 @@ def other_image(path, image_sha256):
     return image
 
 
-def partition_layout(table):
+def partition_layout(table, profile=X3):
     require(len(table) in (0xc00, SECTOR), 'Expected a generated partition table')
     entries = []
     for at in range(0, len(table), 32):
@@ -96,23 +98,24 @@ def partition_layout(table):
                     'Partition table checksum differs')
             require(table[at + 32:] == b'\xff' * (len(table) - at - 32), 'Partition table trailing data')
             break
-        require(magic == 0x50aa and size > 0 and offset + size <= FLASH and flags == 0,
+        require(magic == 0x50aa and size > 0 and offset + size <= profile.flash_bytes and flags == 0,
                 'Invalid/unsupported partition table')
         entries.append((kind, subtype, offset, size, label.rstrip(b'\0')))
     else:
         raise ValueError('Missing partition table MD5')
-    require(all(sum(e[:4] == (0, 0x10 + i, at, CAPACITY) and e[4] == b'app%d' % i for e in entries) == 1
-                for i, at in enumerate(SLOTS)), 'Candidate must use the reviewed app slots')
+    require(all(sum(e[:4] == (0, 0x10 + i, at, profile.slot_bytes) and e[4] == b'app%d' % i for e in entries) == 1
+                for i, at in enumerate(profile.slots)), 'Candidate must use the reviewed app slots')
     ota = [e for e in entries if e[:2] == (1, 0)]
     apps = sorted(e for e in entries if e[0] == 0)
-    require(len(ota) == 1 and ota[0][2:4] == (0xe000, 2 * SECTOR) and
+    require(len(ota) == 1 and ota[0][2:4] == (profile.otadata, 2 * SECTOR) and
             [e[1] for e in apps] == [0x10, 0x11], 'Unsupported OTA layout')
     spans = sorted((e[2], e[2] + e[3]) for e in entries)
     require(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), 'Overlapping partitions')
 
 
 class Candidate:
-    def __init__(self, directory, manifest_sha256):
+    def __init__(self, directory, manifest_sha256, profile=X3):
+        variant = VARIANT if profile.legacy_release_alias else A4_VARIANT
         directory = Path(directory)
         require(re.fullmatch('[0-9a-f]{64}', manifest_sha256) is not None, 'Invalid manifest SHA-256')
         raw = (directory / 'manifest.json').read_bytes()
@@ -130,7 +133,7 @@ class Candidate:
         identities = [n for n in contents if n.startswith('firmware-identity-') and n.endswith('.json')]
         require(len(identities) == 1, 'Expected exactly one firmware identity receipt')
         identity = json_bytes(contents[identities[0]])
-        require(identity['variant'] == VARIANT and identities[0] == f'firmware-identity-{VARIANT}.json' and
+        require(identity['variant'] == variant and identities[0] == f'firmware-identity-{variant}.json' and
                 identity['git_revision'] == revision and identity['dirty'] is False,
                 'Candidate lacks a clean matching identity receipt')
         self.image, self.table = contents['firmware.bin'], contents['partitions.bin']
@@ -138,12 +141,13 @@ class Candidate:
         gate = json_bytes(contents['gate-receipt.json'])
         require(gate['revision'] == revision and type(gate['exit']) is int and gate['exit'] == 0 and
                 gate['log_sha256'] == sha(contents['gate.log']), 'Missing/failing candidate gate receipt')
-        report = json_bytes(contents[f'code-health-{VARIANT}.json'])
-        require(report['flash_bytes'] == manifest['flash'][VARIANT], 'Resource report differs: ' + VARIANT)
+        report = json_bytes(contents[f'code-health-{variant}.json'])
+        require(report['flash_bytes'] == manifest['flash'][variant], 'Resource report differs: ' + variant)
         self.build = identity.get('build_id', revision[:12] + '-regional-experiment')
         require(self.build in (revision[:12], revision[:12] + '-regional-experiment'),
                 'Candidate build identity differs from its revision')
         self.manifest_sha256 = manifest_sha256
-        validate_image(self.image, self.build)
-        partition_layout(self.table)
+        self.identity = identity
+        validate_image(self.image, self.build, profile)
+        partition_layout(self.table, profile)
         self.table = self.table.ljust(SECTOR, b'\xff')

@@ -11,14 +11,16 @@ import subprocess
 import sys
 
 from a4_image import verify
-from daily_firmware import require_configuration
-from native_output import owned_directory, owned_file
+from daily_firmware import (A4_BUILD_DIRECTORY, A4_FEATURES, A4_IDENTITY_RECEIPT, A4_LANE, A4_VARIANT,
+                            IMAGE, require_configuration)
+from device_profiles import A4
+from native_output import owned_directory, owned_file, write_text
 import native_toolchain
 from release_tools import git_output, source_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = 'xtensa-esp32s3-none-elf'
-LANE = '.build/a4'
+LANE = A4_LANE
 PIO = ROOT / '.toolchain/platformio'
 
 
@@ -163,7 +165,7 @@ def main():
     run(sys.executable, '-B', 'tools/apply-freeink-patch.py', '--reader-lane', 'regional-dev-usb')
     run(store / 'rust/bin/cargo', 'build', '--offline', '--locked', '--ignore-rust-version',
         '--manifest-path', 'rust/Cargo.toml', '--lib', '--release', '--target', TARGET,
-        '--features', 'a4,embedded-sample', '-p', 'newt-app-image')
+        '--features', ','.join(A4_FEATURES), '-p', 'newt-app-image')
     path = owned_file(ROOT, out / 'platformio.ini')
     with path.open('w') as stream:
         configuration(core, build_id, date).write(stream)
@@ -174,10 +176,14 @@ def main():
 
     if source_identity(ROOT) != source:
         raise ValueError('A4 source identity changed during compilation')
-    directory = out / 'build/newt_a4'
+    directory = ROOT / A4_BUILD_DIRECTORY
     verify(directory, store / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm',
            source['firmware_version'], '' if source['dirty'] else build_id, PartitionTable,
            ROOT / 'rust/firmware/a4_partitions.csv')
+    receipt = {**source, 'variant': A4_VARIANT, 'image': IMAGE, 'features': list(A4_FEATURES),
+               'target': A4.id, 'build_id': build_id,
+               'binary_sha256': hashlib.sha256((directory / 'firmware.bin').read_bytes()).hexdigest()}
+    write_text(ROOT, ROOT / A4_IDENTITY_RECEIPT, json.dumps(receipt, indent=2, sort_keys=True) + '\n')
     print(f'PASS: ESP32-S3 image, Newt identity, partition table and no Wire linkage: {directory}')
 
 

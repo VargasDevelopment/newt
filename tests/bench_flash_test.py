@@ -653,7 +653,7 @@ CONTROLS = [
     ('bench_device.py', 'usb_identity(self.identity)  # Must pass before the port is opened.', 'pass', 'test_usb_guard_precedes_port_open'),
     ('bench_device.py', "require(':'.join(f'{n:02x}' for n in self.esp.read_mac()) == self.identity['mac'], 'MAC differs')", "require(True, 'MAC differs')", 'test_wrong_mac_value_refused'),
     ('bench_device.py', 'require(offset != layout.other_offset, "Never write the other firmware\'s slot")', 'pass', 'test_transport_refuses_writes_outside_newt_slot_and_selection'),
-    ('bench_device.py', 'require(offset in (OTADATA, OTADATA + SECTOR) and len(image) == SECTOR,', 'require(True,', 'test_transport_refuses_writes_outside_newt_slot_and_selection'),
+    ('bench_device.py', 'require(offset in (otadata, otadata + SECTOR) and len(image) == SECTOR,', 'require(True,', 'test_transport_refuses_writes_outside_newt_slot_and_selection'),
     ('bench_flash.py', 'if receipt_path.exists() and backup_path.exists():', 'if receipt_path.exists():', 'test_missing_backup_forces_full'),
 ]
 

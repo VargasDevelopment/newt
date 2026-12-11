@@ -1,0 +1,151 @@
+{
+  "baseImage": "e901024f00000042000000000500000000000000000000012000003c000200003254cdab000000000000000000000000302e352e300000000000000000000000000000000000000000000000000000004e6577740000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004e4557542d58332d4150500001000000302e352e3000000000000000000000000000000000000000303132333435363738396162000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e660ad8d7a6137c0e7aa28c7888030f83c46a4be81e5963653356bdec1388df09b",
+  "version": "0.5.0",
+  "build": "0123456789ab",
+  "manifests": [
+    {
+      "name": "legacy",
+      "target": null,
+      "accepted": [
+        "xteink-x3"
+      ]
+    },
+    {
+      "name": "tagged X3",
+      "target": "xteink-x3",
+      "accepted": [
+        "xteink-x3"
+      ]
+    },
+    {
+      "name": "tagged A4",
+      "target": "eego-a4",
+      "accepted": [
+        "eego-a4"
+      ]
+    },
+    {
+      "name": "future target",
+      "target": "future-reader",
+      "accepted": []
+    }
+  ],
+  "images": [
+    {
+      "name": "own mark",
+      "chip": "own",
+      "mark": "own",
+      "kind": "newt",
+      "pair": "ok",
+      "raw": "identity",
+      "chosen": "ok"
+    },
+    {
+      "name": "foreign target",
+      "chip": "foreign",
+      "mark": "foreign",
+      "kind": "wrong-device",
+      "pair": "wrong-device",
+      "raw": "wrong-device",
+      "chosen": "other-device-newt"
+    },
+    {
+      "name": "foreign mark, matching chip",
+      "chip": "own",
+      "mark": "foreign",
+      "kind": "wrong-device",
+      "pair": "wrong-device",
+      "raw": "wrong-device",
+      "chosen": "other-device-newt"
+    },
+    {
+      "name": "future mark, matching chip",
+      "chip": "own",
+      "mark": "NEWT-FUTURE-APP",
+      "kind": "wrong-device",
+      "pair": "wrong-device",
+      "raw": "wrong-device",
+      "chosen": "other-device-newt"
+    },
+    {
+      "name": "other chip",
+      "chip": "foreign",
+      "mark": "own",
+      "kind": "newt",
+      "pair": "image",
+      "raw": "image",
+      "chosen": "not-firmware"
+    },
+    {
+      "name": "unsupported own mark format",
+      "chip": "own",
+      "mark": "own",
+      "markFormat": 2,
+      "kind": "invalid",
+      "pair": "identity",
+      "raw": "identity",
+      "chosen": "not-firmware"
+    },
+    {
+      "name": "third-party firmware",
+      "chip": "own",
+      "mark": null,
+      "kind": "other",
+      "pair": "identity",
+      "raw": "consent",
+      "chosen": "ok"
+    }
+  ],
+  "invalidManifests": [
+    {
+      "name": "missing target",
+      "replace": "target=eego-a4\n",
+      "with": ""
+    },
+    {
+      "name": "repeated target",
+      "replace": "target=eego-a4\n",
+      "with": "target=eego-a4\ntarget=eego-a4\n"
+    },
+    {
+      "name": "target on format 1",
+      "replace": "newt-update-2",
+      "with": "newt-update-1"
+    },
+    {
+      "name": "uppercase target",
+      "replace": "eego-a4",
+      "with": "EEGO-A4"
+    },
+    {
+      "name": "empty target component",
+      "replace": "eego-a4",
+      "with": "eego--a4"
+    },
+    {
+      "name": "CRLF",
+      "replace": "kind=newt\n",
+      "with": "kind=newt\r\n"
+    },
+    {
+      "name": "invalid SemVer",
+      "replace": "version=0.5.0",
+      "with": "version=0.05.0"
+    },
+    {
+      "name": "size beyond u32",
+      "replace": "size=592",
+      "with": "size=4294967296"
+    },
+    {
+      "name": "extra LF",
+      "replace": "kind=newt\n",
+      "with": "kind=newt\n\n"
+    },
+    {
+      "name": "wrong field order",
+      "replace": "kind=newt\ntarget=eego-a4",
+      "with": "target=eego-a4\nkind=newt"
+    }
+  ]
+}

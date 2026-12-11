@@ -8,7 +8,7 @@ const _: () = assert!(CURRENT.app_image.is_valid());
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NewtAppIdentity { pub version: [u8;24], pub build: [u8;16] }
 pub fn exact_build_id(id: Option<&CStr>) -> bool {
-    id.is_some_and(|id| id.to_bytes().len() == 12 && id.to_bytes().iter().all(|&v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v)))
+    id.is_some_and(|id| crate::update_manifest::build_id_valid(id.to_bytes()))
 }
 pub fn newt_app_identity(version: &CStr, build: Option<&CStr>) -> NewtAppIdentity {
     let mut identity = NewtAppIdentity::default();

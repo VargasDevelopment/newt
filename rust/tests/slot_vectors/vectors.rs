@@ -191,6 +191,7 @@ fn image_check_matches_every_vector() {
 
 /// One card file in /Newt/Update/ and no Newt manifest.
 struct Card {
+    path: &'static CStr,
     data: Vec<u8>,
     at: usize,
     listed: bool,
@@ -200,7 +201,7 @@ const CARD_FILE: &CStr = c"/newt-sd/Newt/Update/vector.bin";
 
 impl Files for Card {
     fn open(&mut self, path: &CStr) -> i32 {
-        if path == CARD_FILE { 3 } else { -1 }
+        if path == self.path { 3 } else { -1 }
     }
     fn stat(&mut self, _: i32) -> Option<FileInfo> {
         Some(FileInfo { regular: true, size: self.data.len() as i64 })
@@ -241,8 +242,8 @@ impl Yield for NoYield {
 
 /// The card holding only `data`, and the offer read_card_offers makes of it.
 fn card_offer(data: &[u8]) -> (Card, UpdateOffer) {
-    let mut files = Card { data: data.to_vec(), at: 0, listed: false };
-    let mut directory = Card { data: Vec::new(), at: 0, listed: false };
+    let mut files = Card { path: CARD_FILE, data: data.to_vec(), at: 0, listed: false };
+    let mut directory = Card { path: CARD_FILE, data: Vec::new(), at: 0, listed: false };
     let mut offers = [UpdateOffer::default(); OFFERS];
     let (mut more, mut scratch) = (false, [0; MAX_BYTES + 1]);
     read_card_offers(&mut files, &mut directory, &mut offers, &mut more, &mut scratch);

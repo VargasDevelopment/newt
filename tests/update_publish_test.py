@@ -236,6 +236,10 @@ class DeviceParser(unittest.TestCase):
         cls.addClassCleanup(cls.scratch.cleanup)
         cls.root = Path(cls.scratch.name)
         cls.rustc = verify_toolchain(ROOT) / 'rustc'
+        cls.device_rlib = cls.root / 'libsalamander_device.rlib'
+        subprocess.run([str(cls.rustc), '--edition=2024', '--crate-name', 'salamander_device',
+                        '--crate-type=rlib', str(ROOT / 'rust/salamander/device/lib.rs'),
+                        '-o', str(cls.device_rlib)], check=True)
         cls.compile_rust('rust', ROOT / 'rust/core/src/update_manifest.rs')
 
     @classmethod
@@ -243,7 +247,7 @@ class DeviceParser(unittest.TestCase):
         harness = cls.root / f'{name}.rs'
         harness.write_text(RUST_HARNESS.replace('@MANIFEST@', json.dumps(str(source))))
         subprocess.run([str(cls.rustc), '--edition=2024', '-Dwarnings', '--crate-name', 'publish_parser',
-                        str(harness), '-o', str(cls.root / name)], check=True)
+                        '--extern', f'salamander_device={cls.device_rlib}', str(harness), '-o', str(cls.root / name)], check=True)
 
     def device(self, *arguments, parser='rust'):
         return subprocess.run([str(self.root / parser), *map(str, arguments)], check=True,
@@ -274,7 +278,7 @@ class DeviceParser(unittest.TestCase):
         (mutant / 'update_manifest').mkdir(parents=True)
         anchor = 'b"newt-update-1"'
         self.assertEqual(source.read_text().count(anchor), 1)
-        (mutant / source.name).write_text(source.read_text().replace(anchor, 'b"newt-update-2"'))
+        (mutant / source.name).write_text(source.read_text().replace(anchor, 'b"newt-update-9"'))
         (mutant / 'update_manifest/semver.rs').write_bytes((source.parent / 'update_manifest/semver.rs').read_bytes())
         self.compile_rust('rust-reject', mutant / source.name)
         manifest, _ = self.published('rust-reject-output', IMAGE, newt_manifest(IMAGE, receipt(IMAGE)))

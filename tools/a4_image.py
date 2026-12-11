@@ -3,8 +3,10 @@
 import hashlib
 from pathlib import Path
 import re
-import struct
 import subprocess
+
+from device_profiles import A4, NEWT_MARK_AT
+from x3_slots import NEWT_IDENTITY_AT, NEWT_BUILD_BYTES, NEWT_VERSION_BYTES, require_flash_header
 
 WIRE_SYMBOL = re.compile(
     r'\bTwoWire\b|\s(?:Wire\d*|i2c(?:Init|Deinit|Write|Read|WriteReadNonStop|BusHandle)'
@@ -19,20 +21,17 @@ def require_wire_free(symbols: str) -> None:
 
 
 def require_s3_header(data: bytes) -> None:
-    if len(data) < 24 or data[0] != 0xe9 or struct.unpack_from('<H', data, 12)[0] != 9:
-        raise ValueError('Expected an ESP32-S3 image (chip ID 9)')
-    if data[2] != 2 or data[3] >> 4 != 4:
-        raise ValueError('Expected a 16 MiB DIO flash image')
-
+    require_flash_header(data, A4)
 
 def require_descriptor(data: bytes, version: str, build_id: str, elf_digest: bytes) -> None:
     if len(data) < 0x158 or data[0x20:0x24] != b'\x32\x54\xcd\xab':
         raise ValueError('Missing ESP-IDF app descriptor')
     if data[0x30:0x50] != version.encode().ljust(32, b'\0') or data[0x50:0x70] != b'Newt'.ljust(32, b'\0'):
         raise ValueError('A4 app project or version differs from source')
-    if data[0x120:0x130] != struct.pack('<12sI', b'NEWT-A4-APP', 1):
+    if data[NEWT_MARK_AT:NEWT_IDENTITY_AT] != A4.mark:
         raise ValueError('Missing Newt A4 identity mark')
-    if data[0x130:0x148] != version.encode().ljust(24, b'\0') or data[0x148:0x158] != build_id.encode().ljust(16, b'\0'):
+    identity = version.encode().ljust(NEWT_VERSION_BYTES, b'\0') + build_id.encode().ljust(NEWT_BUILD_BYTES, b'\0')
+    if data[NEWT_IDENTITY_AT:NEWT_IDENTITY_AT + len(identity)] != identity:
         raise ValueError('A4 app identity differs from source')
     if data[0xb0:0xd0] != elf_digest:
         raise ValueError('A4 app image was generated from a different ELF')
@@ -42,8 +41,8 @@ def require_partitions(binary_table, expected, image_bytes):
     if binary_table != expected.to_binary():
         raise ValueError('Partition table differs from the A4 layout')
     app = next((part for part in expected if (part.type, part.subtype) == (0, 0x10)), None)
-    if app is None or app.offset != 0x10000 or image_bytes > app.size:
-        raise ValueError('A4 image does not fit the boot app partition at 0x10000')
+    if app is None or app.offset != A4.slots[0] or image_bytes > app.size:
+        raise ValueError(f'A4 image does not fit the boot app partition at {A4.slots[0]:#x}')
 
 
 def verify(directory: Path, nm: Path, version: str, build_id: str,
@@ -61,7 +60,7 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
     for name in ('bootloader.bin', 'firmware.bin'):
         data = (directory / name).read_bytes()
         require_s3_header(data)
-        image = LoadFirmwareImage('esp32s3', data)
+        image = LoadFirmwareImage(A4.soc.replace('-', ''), data)
         if (image.calculate_checksum() != image.checksum or
                 not image.append_digest or image.stored_digest != image.calc_digest):
             raise ValueError(f'Invalid checksum or digest in {name}')
@@ -70,5 +69,5 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
     binary_table = (directory / 'partitions.bin').read_bytes()
     expected = partition_table.from_csv(partition_csv.read_text())
     expected.verify()
-    expected.verify_size_fits(16 * 1024 * 1024)
+    expected.verify_size_fits(A4.flash_bytes)
     require_partitions(binary_table, expected, len(data))
