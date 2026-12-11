@@ -412,16 +412,20 @@ count. For each target in `tools/devices.json`:
 - `test` is the higher of `stable` and the highest nightly that carries the
   target, or `null`.
 
-**Checks.** The tool checks every stable release and nightly, for every
-target it carries, so any corrupt one blocks the catalog, however old. It
-refuses, and writes nothing, when a release has a manifest that differs from
-its asset's GitHub SHA-256 or size, does not parse (`tools/update_manifest.py`,
-at most 512 bytes), names another target, is for another version than the tag,
-does not fit the target's usable app slot, or differs from its image asset's
-size or SHA-256. It also refuses a release without `NOTICES.txt` or a
-publication time in GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, an asset name
-repeated in a release, and a tag repeated across releases that are not
-drafts.
+**Checks.** The tool reads only the releases its output names: each
+target's `stable` and `test` release and the releases in `releases`, with
+every target each one carries. CI keeps every nightly, so a release the output
+does not name is never read and cannot block the catalog. A named release
+that fails a check refuses the catalog, and nothing is written; the tool never
+falls back to an older release. The checks: the manifest matches its asset's
+GitHub SHA-256 and size, parses (`tools/update_manifest.py`, at most 512
+bytes), names the target, is for the tag's version, fits the target's usable
+app slot, and matches the image asset's size and SHA-256 as GitHub lists them
+(the image is not downloaded). The release has `NOTICES.txt` with a GitHub
+SHA-256, a publication time in GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, and no
+repeated asset name. Every release row needs GitHub's `draft` flag, and every
+row that is not a draft its `tag_name` and `prerelease` flag; a tag repeated
+across releases that are not drafts refuses the catalog.
 
 **`catalog.json`** (`newt-catalog-1`):
 

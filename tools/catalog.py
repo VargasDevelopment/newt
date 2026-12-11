@@ -24,7 +24,6 @@ output and refuses any missing, extra or different file in DIR.
 """
 from __future__ import annotations
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 import json
@@ -49,7 +48,6 @@ POINTERS = 'updates/1'
 NOTICES = 'NOTICES.txt'
 PUBLISHED = '%Y-%m-%dT%H:%M:%SZ'  # GitHub's published_at
 HISTORY = 20  # stable releases listed for What's new and per-target history
-READERS = 8  # parallel manifest downloads: one at a time, a live run took minutes
 DIGEST = re.compile('sha256:([0-9a-f]{64})')
 STABLE_TAG = re.compile('v' + CORE)
 NIGHTLY_TAG = re.compile('v' + ANY_NIGHTLY)
@@ -78,6 +76,19 @@ def digest(release, asset):
     return found[1]
 
 
+def pair(names, profile):
+    """(legacy, (image, manifest)): the release's complete pair for `profile`, or None. Its
+    target-named pair decides; only an X3 release with none of those falls back to the legacy pair."""
+    named = target_asset_names(profile.id)
+    legacy = profile.legacy_release_alias and not any(name in names for name in named)
+    chosen = LEGACY_ASSETS if legacy else named
+    return (legacy, chosen) if all(name in names for name in chosen) else None
+
+
+def carries(release, profile):
+    return pair({asset['name'] for asset in release['assets']}, profile) is not None
+
+
 def checked(release, read):
     """{target: Build} for every target the release carries, by target ID. Refuses a release with a
     repeated asset name, no NOTICES.txt or publication time, or a complete pair that disagrees with
@@ -95,20 +106,14 @@ def checked(release, read):
             f'{tag} has no publication time')
     shared = {'published': published.date().isoformat(),
               'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])}}
-    builds = {profile.id: verified(release, assets, profile, read, shared) for profile in PROFILES.values()}
-    return {target: build for target, build in builds.items() if build is not None}
+    return {profile.id: verified(release, assets, profile, read, shared, *found)
+            for profile in PROFILES.values() if (found := pair(assets, profile))}
 
 
-def verified(release, assets, profile, read, shared):
-    """The release's build for `profile`, or None when it has no complete pair for it. Its
-    target-named pair decides; only an X3 release with none of those falls back to the legacy pair."""
+def verified(release, assets, profile, read, shared, legacy, names):
+    """The release's build for `profile` from its complete pair `names`."""
     tag = release['tag_name']
-    named = target_asset_names(profile.id)
-    legacy = profile.legacy_release_alias and not any(name in assets for name in named)
-    pair = LEGACY_ASSETS if legacy else named
-    if not all(name in assets for name in pair):
-        return None
-    image, manifest = (assets[name] for name in pair)
+    image, manifest = (assets[name] for name in names)
     label = f'{tag}: {manifest["name"]}'
     data = read(release, manifest)
     require(sha(data) == digest(release, manifest) and len(data) == manifest['size'],
@@ -134,41 +139,49 @@ def verified(release, assets, profile, read, shared):
 
 def kind(release):
     """'stable' or 'nightly' (docs/RELEASING.md), or None for a draft or any other release, such as a
-    hand-published candidate, which no channel offers."""
-    if release.get('draft') is not False:
+    hand-published candidate, which no channel offers. Refuses a row GitHub would not send, which
+    would otherwise just count for nothing."""
+    require(isinstance(release, dict) and isinstance(release.get('draft'), bool),
+            f'A release row has no draft flag: {str(release)[:80]}')
+    if release['draft']:
         return None
-    tag = str(release.get('tag_name'))
-    if release.get('prerelease') is False and STABLE_TAG.fullmatch(tag):
+    tag, prerelease = release.get('tag_name'), release.get('prerelease')
+    require(isinstance(tag, str) and isinstance(prerelease, bool), f'Release {tag!r} has no tag or pre-release flag')
+    if not prerelease and STABLE_TAG.fullmatch(tag):
         return 'stable'
-    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):
+    if prerelease and NIGHTLY_TAG.fullmatch(tag):
         return 'nightly'
     return None
 
 
 def catalog_files(releases, read):
-    """{path: bytes} for catalog.json and every pointer. Checks every stable release and nightly,
-    so any corrupt one refuses the catalog."""
-    tags = [release['tag_name'] for release in releases if release.get('draft') is False]
+    """{path: bytes} for catalog.json and every pointer. Chooses releases by their asset names, then
+    checks every release the output names (each channel's and the history's), for every target it
+    carries; any failure refuses the catalog. CI keeps every nightly, so a release no output names
+    is never read and cannot block it."""
+    kinds = [kind(release) for release in releases]
+    tags = [release['tag_name'] for release in releases if not release['draft']]
     require(len(set(tags)) == len(tags), 'A tag has more than one release')
-    published = sorted((release for release in releases if kind(release)),
-                       key=lambda release: semver_key(release['tag_name'][1:]), reverse=True)
-    with ThreadPoolExecutor(READERS) as pool:  # map keeps release order, and raises the first refusal in it
-        carried = list(pool.map(lambda release: checked(release, read), published))
-    stables = [builds for release, builds in zip(published, carried) if kind(release) == 'stable']
-
-    def newest(candidates, profile):
-        return next((builds[profile.id] for builds in candidates if profile.id in builds), None)
+    counted = sorted(((release, found) for release, found in zip(releases, kinds) if found),
+                     key=lambda item: semver_key(item[0]['tag_name'][1:]), reverse=True)
+    stables = [release for release, found in counted if found == 'stable']
+    everything = [release for release, _ in counted]
+    chosen = {(profile.id, channel): next((release for release in candidates if carries(release, profile)), None)
+              for profile in PROFILES.values() for channel, candidates in (('stable', stables), ('test', everything))}
+    history = [release for release in stables
+               if any(carries(release, profile) for profile in PROFILES.values())][:HISTORY]
+    named = {release['tag_name']: release for release in [*chosen.values(), *history] if release}
+    builds = {tag: checked(release, read) for tag, release in named.items()}
 
     files, targets = {}, {}
-    for profile in PROFILES.values():
-        channels = {'stable': newest(stables, profile), 'test': newest(carried, profile)}
-        targets[profile.id] = {channel: found and found.entry for channel, found in channels.items()}
-        for channel, found in channels.items():
-            if found is not None:
-                files[f'{POINTERS}/{profile.id}/{channel}.manifest'] = found.pointer
-    history = [{'version': builds[next(iter(builds))].entry['version'], 'channel': 'stable', 'targets': list(builds)}
-               for builds in stables if builds][:HISTORY]
-    catalog = {'schema': SCHEMA, 'repository': REPOSITORY, 'targets': targets, 'releases': history}
+    for (target, channel), release in chosen.items():
+        found = release and builds[release['tag_name']][target]
+        targets.setdefault(target, {})[channel] = found and found.entry
+        if found:
+            files[f'{POINTERS}/{target}/{channel}.manifest'] = found.pointer
+    rows = [{'version': release['tag_name'][1:], 'channel': 'stable', 'targets': list(builds[release['tag_name']])}
+            for release in history]
+    catalog = {'schema': SCHEMA, 'repository': REPOSITORY, 'targets': targets, 'releases': rows}
     files[CATALOG] = (json.dumps(catalog, indent=2) + '\n').encode('ascii')
     return files
 
@@ -215,9 +228,7 @@ def gh(*arguments):
 
 def github_input():
     """Releases and a manifest reader from GitHub through gh (drafts are listed, then excluded)."""
-    rows = gh('--paginate', f'repos/{REPOSITORY}/releases?per_page=100', '--jq',
-              '.[] | {tag_name, draft, prerelease, published_at, assets: [.assets[] | {id, name, size, digest}]}'
-              ' | tojson')
+    rows = gh('--paginate', f'repos/{REPOSITORY}/releases?per_page=100', '--jq', '.[] | tojson')
     return ([json.loads(row) for row in rows.splitlines()],
             lambda release, asset: gh(f'repos/{REPOSITORY}/releases/assets/{asset["id"]}',
                                       '-H', 'Accept: application/octet-stream'))

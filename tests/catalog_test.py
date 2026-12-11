@@ -9,7 +9,6 @@ import io
 import json
 from pathlib import Path
 import random
-import re
 import subprocess
 import sys
 import tempfile
@@ -111,6 +110,13 @@ class CatalogTests(unittest.TestCase):
     def assertRefused(self, releases, message):
         with self.assertRaisesRegex(ValueError, message):
             releases.files_out()
+
+    def accepted(self, releases):
+        """The output; a refusal fails the test rather than erroring it."""
+        try:
+            return releases.files_out()
+        except ValueError as error:
+            self.fail(f'Catalog refused: {error}')
 
     def test_a_legacy_x3_release_points_at_its_format_2_view(self):
         releases = Releases()
@@ -223,8 +229,9 @@ class CatalogTests(unittest.TestCase):
                 catalog.write_tree(Path(scratch) / name, releases.files_out())
             self.assertEqual(catalog.drift(Path(scratch) / 'a', first), [])
             self.assertEqual(catalog.drift(Path(scratch) / 'b', first), [])
+            (Path(scratch) / 'empty').mkdir()  # a rename would replace it
             with self.assertRaisesRegex(ValueError, 'already exists'):
-                catalog.write_tree(Path(scratch) / 'a', first)
+                catalog.write_tree(Path(scratch) / 'empty', first)
 
     def test_a_failed_write_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -292,6 +299,7 @@ class CatalogTests(unittest.TestCase):
             ('no digest', lambda release: release['assets'][1].pop('digest'), 'has no SHA-256 digest'),
             ('version', lambda release: release.update(tag_name='v0.16.9'), 'is version 0.16.0'),
             ('notices', lambda release: release['assets'].pop(), 'has no NOTICES.txt'),
+            ('notices digest', lambda release: release['assets'][-1].pop('digest'), 'NOTICES.txt has no SHA-256'),
             ('manifest size', lambda release: release['assets'][1].update(size=1), 'differs from its release asset'),
             ('publication time', lambda release: release.update(published_at='2026-12-01T'), 'no publication time'),
             ('time offset', lambda release: release.update(published_at='2026-12-01T23:55:00-00:75'),
@@ -309,35 +317,38 @@ class CatalogTests(unittest.TestCase):
                 corrupt(release)
                 self.assertRefused(releases, message)
 
-    def test_every_stable_release_and_nightly_is_checked(self):
-        def stable_past_the_history(releases):
-            for minor in range(15, 36):
-                releases.add(f'0.{minor}.0', BOTH, legacy=True)
-            return 'v0.15.0', 'newt-xteink-x3.manifest'
-
-        def superseded_nightly(releases):
+    def test_every_release_the_output_names_is_checked(self):
+        def history(releases):  # every target of a release only the history names
+            releases.add('0.15.0', BOTH, legacy=True)
             releases.add('0.16.0', BOTH, legacy=True)
-            releases.add('0.16.1-dev.2612190900', BOTH, legacy=True)
-            releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
-            return 'v0.16.1-dev.2612190900', 'newt-eego-a4.manifest'
+            return 'v0.15.0', 'newt-eego-a4.manifest'
 
-        for case in (stable_past_the_history, superseded_nightly):
+        def test_channel(releases):
+            releases.add('0.16.0', [X3.id], legacy=True)
+            releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
+            return 'v0.16.1-dev.2612200900', 'newt-xteink-x3.manifest'
+
+        for case in (history, test_channel):
             with self.subTest(case.__name__):
                 releases = Releases()
                 tag, name = case(releases)
                 releases.replace(tag, name, releases.files[tag, name].replace(b'kind=newt', b'kind=other'))
                 self.assertRefused(releases, f'{tag}: {name} is not a valid Newt manifest')
 
-    def test_a_release_without_a_pair_is_still_checked(self):
-        for name, corrupt, message in (
-                ('notices', lambda release: release['assets'].clear(), ' has no NOTICES.txt'),
-                ('notices digest', lambda release: release['assets'][0].pop('digest'), ': NOTICES.txt has no SHA-256'),
-                ('publication time', lambda release: release.pop('published_at'), ' has no publication time')):
-            with self.subTest(name):
-                releases = Releases()
-                releases.add('0.16.0', [X3.id], legacy=True)
-                corrupt(releases.add('0.16.1-dev.2612190900'))
-                self.assertRefused(releases, 'v0.16.1-dev.2612190900' + message)
+    def test_a_release_no_output_names_is_not_read(self):
+        releases = Releases()
+        for minor in range(15, 36):
+            releases.add(f'0.{minor}.0', [X3.id], legacy=True)
+        releases.add('0.35.1-dev.2612190900', BOTH, legacy=True)
+        releases.add('0.35.1-dev.2612200900', BOTH, legacy=True)
+        pairless = releases.add('0.35.1-dev.2612210900')
+        pairless['assets'].clear()
+        del pairless['published_at']
+        expected = releases.files_out()
+        for tag, name in (('v0.15.0', 'newt-xteink-x3.manifest'),  # past the history
+                          ('v0.35.1-dev.2612190900', 'newt-eego-a4.manifest')):  # superseded
+            releases.replace(tag, name, b'corrupt')
+        self.assertEqual(self.accepted(releases), expected)
 
     def test_github_input_reads_every_page_and_the_asset_bytes(self):
         releases = Releases()
@@ -347,14 +358,14 @@ class CatalogTests(unittest.TestCase):
                                       for found in release['assets']]) for release in releases.releases]
 
         def fake_gh(*arguments):
-            """GitHub's answers: one page without --paginate, only the fields the --jq names, and JSON
-            metadata without the octet-stream header."""
-            if any('/releases?' in argument for argument in arguments):
-                named = set(re.findall(r'\w+', arguments[arguments.index('--jq') + 1]))
-                project = lambda row: {key: value for key, value in row.items() if key in named}
-                return ''.join(json.dumps(dict(project(row), assets=[project(found) for found in row['assets']])) + '\n'
-                               for row in rows[:None if '--paginate' in arguments else 1]).encode()
-            tag, name = arguments[0].rsplit('/', 1)[1].split(' ', 1)
+            """GitHub's answers for this repository: one page without --paginate, and JSON metadata
+            without the octet-stream header."""
+            endpoint = next(argument for argument in arguments if argument.startswith('repos/'))
+            self.assertTrue(endpoint.startswith('repos/VargasDevelopment/newt/releases'), endpoint)
+            if '/releases?' in endpoint:
+                self.assertEqual(arguments[arguments.index('--jq') + 1], '.[] | tojson')  # the one jq this fakes
+                return ''.join(json.dumps(row) + '\n' for row in rows[:None if '--paginate' in arguments else 1]).encode()
+            tag, name = endpoint.rsplit('/', 1)[1].split(' ', 1)
             if 'Accept: application/octet-stream' not in arguments:
                 return json.dumps({'name': name}).encode()
             return releases.files[tag, name]
@@ -369,6 +380,19 @@ class CatalogTests(unittest.TestCase):
             catalog.gh = real_gh
         self.assertEqual(written, releases.files_out())
 
+    def test_refuses_a_row_github_would_not_send(self):
+        for name, corrupt, message in (
+                ('not an object', lambda rows: rows.append([]), 'has no draft flag'),
+                ('no draft flag', lambda rows: rows[0].pop('draft'), 'has no draft flag'),
+                ('no pre-release flag', lambda rows: rows[0].pop('prerelease'), "'v0.16.0' has no tag"),
+                ('numeric pre-release flag', lambda rows: rows[0].update(prerelease=0), "'v0.16.0' has no tag"),
+                ('no tag', lambda rows: rows[0].pop('tag_name'), 'None has no tag')):
+            with self.subTest(name):
+                releases = Releases()
+                releases.add('0.16.0', [X3.id], legacy=True)
+                corrupt(releases.releases)
+                self.assertRefused(releases, message)
+
     def test_refuses_a_repeated_tag(self):
         releases = Releases()
         releases.add('0.16.0', [X3.id], legacy=True)
@@ -378,7 +402,7 @@ class CatalogTests(unittest.TestCase):
                                               published_at='2026-12-09T12:00:00Z')]
                 self.assertRefused(releases, 'A tag has more than one release')
         releases.releases[1:] = [dict(releases.releases[0], draft=True)]  # a draft may share a release's tag
-        self.assertEqual(releases.channel(X3.id, 'stable'), '0.16.0')
+        self.assertIn('updates/1/xteink-x3/stable.manifest', self.accepted(releases))
 
     def test_check_finds_every_drift(self):
         releases = Releases()
@@ -422,7 +446,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(sorted(reversed(ordered), key=catalog.semver_key), ordered)
 
 
-CONTROLS = (
+CONTROLS = (  # each removes one guard; its test must fail an assertion, not crash
     ("    require(parsed.target == (None if legacy else profile.id),", '    require(True,',
      'test_refuses_a_target_mismatch'),
     ("    require(parsed.size <= profile.usable_bytes,", '    require(True,', 'test_refuses_an_oversized_image_or_manifest'),
@@ -431,44 +455,34 @@ CONTROLS = (
     ("    require(sha(data) == digest(release, manifest) and len(data) == manifest['size'],", '    require(True,',
      'test_refuses_a_manifest_that_disagrees_with_its_release'),
     ("    require(parsed.version == tag[1:],", '    require(True,', 'test_refuses_a_manifest_that_disagrees_with_its_release'),
-    ("    if release.get('draft') is not False:\n        return None\n", '', 'test_drafts_are_excluded'),
-    ('    if not all(name in assets for name in pair):', '    if not any(name in assets for name in pair):',
+    ("    require(published is not None and published.strftime(PUBLISHED) == release['published_at'],",
+     '    require(published is not None,', 'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("    require(len(assets) == len(release['assets']),", '    require(True,',
+     'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("    if release['draft']:\n        return None\n", '', 'test_drafts_are_excluded'),
+    ("    legacy = profile.legacy_release_alias and not any(name in names for name in named)",
+     '    legacy = profile.legacy_release_alias and not all(name in names for name in named)',
      'test_incomplete_pairs_are_excluded'),
-    ("    legacy = profile.legacy_release_alias and not any(name in assets for name in named)",
-     '    legacy = profile.legacy_release_alias and not all(name in assets for name in named)',
-     'test_incomplete_pairs_are_excluded'),
-    ("    stables = [builds for release, builds in zip(published, carried) if kind(release) == 'stable']",
-     '    stables = carried', 'test_an_unreleased_target_has_no_stable_pointer'),
-    ('checked(release, read), published))', 'checked(release, read), published[:2]))',
-     'test_every_stable_release_and_nightly_is_checked'),
-    ("    require(NOTICES in assets, f'{tag} has no {NOTICES}')\n", '', 'test_a_release_without_a_pair_is_still_checked'),
+    ("    if not prerelease and STABLE_TAG.fullmatch(tag):", '    if STABLE_TAG.fullmatch(tag):',
+     'test_only_stable_releases_and_nightlies_count'),
+    ("    if prerelease and NIGHTLY_TAG.fullmatch(tag):", '    if prerelease:', 'test_only_stable_releases_and_nightlies_count'),
+    ("    require(isinstance(tag, str) and isinstance(prerelease, bool),", '    require(True,',
+     'test_refuses_a_row_github_would_not_send'),
+    ("    stables = [release for release, found in counted if found == 'stable']",
+     '    stables = [release for release, found in counted]', 'test_an_unreleased_target_has_no_stable_pointer'),
+    ('PROFILES.values())][:HISTORY]', 'PROFILES.values())]',
+     'test_a_release_no_output_names_is_not_read'),
+    ("    require(len(set(tags)) == len(tags),", '    require(True,', 'test_refuses_a_repeated_tag'),
+    ("    tags = [release['tag_name'] for release in releases if not release['draft']]",
+     "    tags = [release['tag_name'] for release in releases]", 'test_refuses_a_repeated_tag'),
     ("    rows = gh('--paginate', ", '    rows = gh(', 'test_github_input_reads_every_page_and_the_asset_bytes'),
     ("                                      '-H', 'Accept: application/octet-stream'))", '))',
      'test_github_input_reads_every_page_and_the_asset_bytes'),
-    ("    if release.get('prerelease') is False and STABLE_TAG.fullmatch(tag):", '    if STABLE_TAG.fullmatch(tag):',
-     'test_only_stable_releases_and_nightlies_count'),
-    ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",
-     "    if release.get('prerelease') is True:", 'test_only_stable_releases_and_nightlies_count'),
-    ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",
-     "    if NIGHTLY_TAG.fullmatch(tag):", 'test_only_stable_releases_and_nightlies_count'),
     (" if found[path].is_symlink() or found[path].read_bytes() != files[path]]",
      " if found[path].read_bytes() != files[path]]", 'test_check_finds_every_drift'),
     ("found[path].read_bytes() != files[path]]", 'False]', 'test_check_finds_every_drift'),
-    ("    tags = [release['tag_name'] for release in releases if release.get('draft') is False]",
-     "    tags = [release['tag_name'] for release in releases if kind(release)]", 'test_refuses_a_repeated_tag'),
-    ("    require(published is not None and published.strftime(PUBLISHED) == release['published_at'],",
-     '    require(published is not None,',
-     'test_refuses_a_manifest_that_disagrees_with_its_release'),
     ('             if path.is_symlink() or not path.is_dir()}', '             if not path.is_dir()}',
      'test_check_finds_every_drift'),
-    ("    require(len(set(tags)) == len(tags),", '    require(True,', 'test_refuses_a_repeated_tag'),
-    ("    require(len(assets) == len(release['assets']),", '    require(True,',
-     'test_refuses_a_manifest_that_disagrees_with_its_release'),
-    ("    tags = [release['tag_name'] for release in releases if release.get('draft') is False]",
-     "    tags = [release['tag_name'] for release in releases]", 'test_refuses_a_repeated_tag'),
-    ('{tag_name, draft, prerelease, published_at, ', '{tag_name, prerelease, published_at, ',
-     'test_github_input_reads_every_page_and_the_asset_bytes'),
-    ('{id, name, size, digest}', '{id, name, size}', 'test_github_input_reads_every_page_and_the_asset_bytes'),
     ("    except BaseException:\n        shutil.rmtree(staging)\n", '    except BaseException:\n',
      'test_a_failed_write_leaves_nothing'),
     ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
@@ -484,7 +498,7 @@ def negative_controls():
             (Path(scratch) / 'catalog.py').write_text(source.replace(old, new))
             result = subprocess.run([sys.executable, '-B', __file__, '--tool-root', scratch, '--single', test],
                                     capture_output=True, text=True)
-            if result.returncode == 0 or ('FAIL:' not in result.stderr and 'ERROR:' not in result.stderr):
+            if result.returncode == 0 or 'FAIL:' not in result.stderr:  # an assertion, not just a crash
                 raise RuntimeError('Guard removal was not caught: ' + test + '\n' + result.stderr)
             print('PASS guard-removal control: ' + test, flush=True)
 
