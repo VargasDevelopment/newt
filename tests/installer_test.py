@@ -50,7 +50,12 @@ CONTROLS = {
     'the write guard allows any write':
         ('src/slots.ts', 'if (!app && !selection) throw', 'if (false && !app && !selection) throw'),
     'a device with unverified flash size can reach the install survey':
-        ('src/session.ts', 'if (device.flashBytes !== FLASH_BYTES) return', 'if (false && device.flashBytes !== FLASH_BYTES) return'),
+        ('src/session.ts', 'if (device.flashBytes !== profile.flashBytes) return', 'if (false && device.flashBytes !== profile.flashBytes) return'),
+    'the survey ignores a firmware target mismatch':
+        ('src/session.ts', 'if ((firmware.target ?? X3.id) !== profile.id) return',
+         'if (false && (firmware.target ?? X3.id) !== profile.id) return'),
+    'foreign Newt files can be chosen as another firmware':
+        ('src/image.ts', "if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };", ''),
     'a selection may take the reserved sequence 0xffffffff':
         ('src/slots.ts', 'if (seq >= 0xffffffff) throw', 'if (false && seq >= 0xffffffff) throw'),
     'the firmware that stays is not checked whole':

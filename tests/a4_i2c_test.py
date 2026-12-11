@@ -64,7 +64,9 @@ def main():
             program = scratch / name
             subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1",
                             *("-I" + str(path) for path in overrides), "-I", FIXTURE / "fakes", "-I", PORT.parent,
-                            "-I", GSL_INCLUDE, source, *clients, FIXTURE / "owner_test.cpp",
+                            "-I", GSL_INCLUDE,
+                            "-I", ROOT / "vendor/freeink-sdk/libs/hardware/BoardConfig/include",
+                            "-I", ROOT / "vendor/freeink-sdk/libs/hardware/FrontlightManager/src", source, *clients, FIXTURE / "owner_test.cpp",
                             FIXTURE / "panel_fakes.cpp", "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
@@ -83,13 +85,15 @@ def main():
                 assert result.returncode != 0 and witness in result.stderr, result.stderr
                 print(f"PASS {name} negative control", flush=True)
             for name, header, before, after, witness in (
-                ("board-bus", "a4_startup.h", "if (a4_i2c::begin() != ESP_OK) return;",
+                ("board-bus", "a4_startup.h", "if (begun != ESP_OK) return;",
                  "a4_i2c::begin();", "started a client before bus"),
                 ("sleep-light", "a4_startup.h", "digitalWrite(profile.i2cFrontlight.enable, LOW);",
                  "digitalWrite(profile.i2cFrontlight.enable, HIGH);", "sleep left the light on"),
                 ("sleep-touch", "a4_startup.h", "{0xe0, 0x88}", "{0xe0, 0x00}", "sleep left touch awake"),
                 ("wake-route", "a4_startup.h", "    route_power_wake();\n", "",
                  "sleep routed the wake pad out of order"),
+                ("gpio6-polarity", "a4_startup.h", "board.sd.powerActiveHigh = false;",
+                 "board.sd.powerActiveHigh = true;", "CW2015 SD rail must be active-low"),
                 ("board-panel", "frame_check.h", "(size_t)96 * 552",
                  "(size_t)99 * 528", "rejected A4 panel"),
             ):
@@ -109,6 +113,8 @@ def main():
                 (1, "voltage-low", "(raw[0] & VoltageLow)", "(false && VoltageLow)", "accepted VL"),
                 (1, "bcd", "if ((bcd >> 4) > 9 || (bcd & 15) > 9) return false;", "", "accepted invalid BCD"),
                 (2, "absence", "result == ESP_ERR_NOT_FOUND ? ESP_OK : result", "result", "optional absence was an error"),
+                (2, "uid", "!(freeink::readEegoA4Uid(uid) && freeink::eegoA4UidHasNoFrontlight(uid));",
+                 "(static_cast<void>(uid), true);", "unlit UID enabled frontlight"),
                 (2, "brightness", "if (brightness > 100 || warmth > 100) return ESP_ERR_INVALID_ARG;", "",
                  "brightness outside bounds"),
                 (2, "dark-bank", "uint8_t((warm ? WarmEnable : 0) | (cool ? CoolEnable : 0))",

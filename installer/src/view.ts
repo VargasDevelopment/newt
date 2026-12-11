@@ -350,6 +350,7 @@ const FILE_PROBLEMS: Record<FileProblem, [title: string, body: string]> = {
   'not-firmware': ["That file isn't X3 firmware", 'Pick a .bin file made for the Xteink X3.'],
   'too-large': ['That file is too big', "It doesn't fit in the X3's spare."],
   damaged: ['That file is damaged', 'Download it again and pick the new copy.'],
+  'other-device-newt': ['This Newt file is for another reader', 'Pick a file made for the Xteink X3.'],
   'extra-data': ['That file holds more than one app', 'Pick the firmware file itself, not a full flash image.'],
 };
 

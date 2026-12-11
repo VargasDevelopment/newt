@@ -30,6 +30,8 @@ pub use sleep_press::{PowerPress, with_power_press};
 pub use sleep_press::arm_dev_sleep_timer;
 mod startup;
 mod acquisition;
+#[cfg(feature = "a4")]
+pub mod a4_vcom;
 mod clock_write;
 pub use startup::{PendingInput, allow_reading_crash_output, withhold_console};
 mod selection_init;

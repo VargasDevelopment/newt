@@ -41,6 +41,25 @@ int32_t nb_select_x3(void *d) {
     return NB_OK;
 }
 void nb_release_sd(void) {}
+#ifdef NEWT_PREVIEW_A4
+uint8_t nb_a4_sample_vcom(void *display) {
+    (void)display;
+    const uint8_t sample = (uint8_t)preview_conf_long("a4.vcom", 0);
+    if (preview_conf("a4.vcom")) {
+        FILE *file = fopen(preview_path("vcom.txt"), "a");
+        if (file) { fprintf(file, "sample %u\n", sample); fclose(file); }
+    }
+    return sample;
+}
+void nb_a4_set_vcom(void *display, uint8_t value) {
+    (void)display;
+    if (preview_conf("a4.vcom")) {
+        FILE *file = fopen(preview_path("vcom.txt"), "a");
+        if (file) { fprintf(file, "apply %u\n", value); fclose(file); }
+    }
+}
+void nb_a4_controller_idle(void) {}
+#endif
 /* E-ink keeps its picture without power: a boot starts with the last one. */
 int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
     if (!d || !p) return NB_NULL;

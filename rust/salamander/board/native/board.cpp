@@ -3,6 +3,7 @@
 #include "frame_check.h"
 #if FREEINK_DEVICE_EEGO_A4
 #include "../../input/native/a4_buttons.h"
+#include "a4_display.h"
 #include "a4_panel.h"
 #include "a4_startup.h"
 #include <cstring>
@@ -112,6 +113,9 @@ int32_t nb_lend_build(void *display, struct nb_storage *out) {
     const auto status = nb_frame(display, &before);
     if (status != NB_OK) return status;
     auto& d = *static_cast<Display*>(display);
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+#endif
     uint32_t bytes = 0; // Match SDK declaration, not host unsigned-long width.
     auto* data = d.lendBuildStorage(&bytes);
     if (!data) return NB_IO; // SDK failed acquisition; nothing to return.
@@ -129,7 +133,7 @@ int32_t nb_acquire_panel(void *display, struct nb_probe *out) {
     if (!display || !out) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
     *out = {};
-    static_cast<Display*>(display)->begin();
+    if (!salamander::a4::begin_display(*static_cast<Display*>(display))) return NB_IO;
 #else
     const bool promoted = freeink::applyXteinkDisplayController();
     const auto& probe = freeink::getXteinkDisplayProbeDiag();
@@ -161,7 +165,9 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
         Display::HALF_REFRESH, Display::FAST_REFRESH};
     auto& panel = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
-    panel.displayBuffer(modes[mode], true);
+    salamander::a4::DisplayLock lock;
+    panel.displayBuffer(modes[mode], false);
+    salamander::a4::schedule_idle();
 #else
     // Avoid holding UC8279d's booster on while a B/W screen idles.
     const bool turnOff = turn_off != 0 ||
@@ -172,10 +178,25 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
 }
 int32_t nb_panel_sleep(void *display) {
     if (!display) return NB_NULL;
+#if FREEINK_DEVICE_EEGO_A4
+    return salamander::a4::sleep_display() ? NB_OK : NB_IO;
+#else
     auto& panel = *static_cast<Display*>(display);
     panel.deepSleep();
     return panel.displayCommitted() ? NB_OK : NB_IO;
+#endif
 }
+#if FREEINK_DEVICE_EEGO_A4
+extern "C" void nb_a4_controller_idle() { salamander::a4::service_idle(); }
+extern "C" uint8_t nb_a4_sample_vcom(void* display) {
+    salamander::a4::DisplayLock lock;
+    return static_cast<Display*>(display)->measureA4Vcom();
+}
+extern "C" void nb_a4_set_vcom(void* display, uint8_t value) {
+    salamander::a4::DisplayLock lock;
+    static_cast<Display*>(display)->setA4Vcom(value);
+}
+#endif
 int32_t nb_input_begin(void *input) {
     if (!input) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
@@ -309,5 +330,10 @@ int32_t nb_try_sleep(void) {
     gpio_deep_sleep_hold_en();
     return esp_deep_sleep_try_to_start();
 }
-void nb_restart(void) { esp_restart(); }
+void nb_restart(void) {
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::sleep_display();
+#endif
+    esp_restart();
+}
 void nb_delay_ms(uint32_t ms) { delay(ms); }

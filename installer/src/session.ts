@@ -2,12 +2,14 @@
 // device, asks for consent, writes the spare slot, verifies it, selects it and
 // restarts. The browser wiring (main.ts) and the tests both drive it.
 import { md5Hex } from './digest.ts';
+import type { TargetProfile } from './device-registry.ts';
+import { romChip, X3 } from './devices.ts';
 import { type FileProblem, type Firmware, slotImageIntact } from './image.ts';
 import { knownLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
 import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason, SECTOR } from './slots.ts';
 
-export const X3_CHIP = 'ESP32-C3';
-export const FLASH_BYTES = 16 * 1024 * 1024;
+export const X3_CHIP = romChip(X3);
+export const FLASH_BYTES: number = X3.flashBytes;
 // Newt confirms its new slot at its first finished screen. Closing the port
 // earlier can reset the X3 before that, and the bootloader then returns to the
 // old firmware (tools/bench_device.py CONFIRM_SECONDS).
@@ -85,19 +87,20 @@ export type Screen = (
 // stays is read whole and checked as the bootloader checks it: when it fails,
 // the bootloader starts the other slot instead, so the "spare" would be the
 // firmware that really runs.
-async function survey(device: Device, firmware: Firmware, status: (screen: Screen) => void): Promise<Survey | Problem> {
-  if (device.chip !== X3_CHIP) return { code: 'not-x3' };
-  if (device.flashBytes !== FLASH_BYTES) return { code: 'flash-size-unverified', detectedBytes: device.flashBytes || null };
+async function survey(device: Device, firmware: Firmware, status: (screen: Screen) => void, profile: TargetProfile): Promise<Survey | Problem> {
+  if (device.chip !== romChip(profile)) return { code: 'not-x3' };
+  if (device.flashBytes !== profile.flashBytes) return { code: 'flash-size-unverified', detectedBytes: device.flashBytes || null };
+  if ((firmware.target ?? X3.id) !== profile.id) return { code: 'bad-file', problem: 'other-device-newt' };
   status({ kind: 'connecting', stage: 'layout' });
-  const layout = knownLayout(await device.read(TABLE_OFFSET, TABLE_BYTES));
+  const layout = knownLayout(await device.read(TABLE_OFFSET, TABLE_BYTES), profile);
   status({ kind: 'connecting', stage: 'records' });
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
-  const found = plan(layout, ota, heads);
+  const found = plan(layout, ota, heads, profile);
   if (firmware.image.length > layout.slots[found.target].size) return { code: 'bad-file', problem: 'too-large' };
   status({ kind: 'checking' });
   const kept = layout.slots[found.running];
-  if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running])))
+  if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running], profile)))
     throw new Refused('kept-damaged', `app${found.running}, the slot that boots, fails its whole-image check`);
   return { firmware, plan: found };
 }
@@ -131,6 +134,7 @@ export class Session<Port> {
   constructor(
     private readonly deps: Dependencies<Port>,
     serialSupported: boolean,
+    private readonly profile: TargetProfile = X3,
   ) {
     this.#screen = serialSupported ? { kind: 'start' } : { kind: 'unsupported' };
   }
@@ -224,7 +228,7 @@ export class Session<Port> {
       }
       let found: Survey | Problem;
       try {
-        found = await survey(this.#device, firmware, (screen) => this.#show(screen));
+        found = await survey(this.#device, firmware, (screen) => this.#show(screen), this.profile);
       } catch (error) {
         found = error instanceof Refused ? { code: 'refused', reason: error.reason } : noConnection(error);
       }

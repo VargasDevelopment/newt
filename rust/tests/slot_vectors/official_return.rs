@@ -53,7 +53,7 @@ fn only_a_confirmed_matching_return_can_erase() {
                 let encoded = bytes(&fixtures[3][3]);
                 assert!(parse_update_manifest(Some(&encoded), encoded.len(), &mut manifest));
             }
-            let mut card = Card { data: data.clone(), at: 0, listed: false };
+            let mut card = Card { path: CARD_FILE, data: data.clone(), at: 0, listed: false };
             let consent = InstallConsent { confirmed: case != "other-slot", official_return: permission, ..InstallConsent::default() };
             let issue = SlotInstaller::new(&mut flash, &mut card, &mut Sha256::default(),
                 &mut [0; SECTOR_BYTES], &mut [0; SECTOR_BYTES])

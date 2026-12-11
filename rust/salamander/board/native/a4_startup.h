@@ -8,9 +8,21 @@
 
 namespace salamander::a4 {
 
-// A degraded bus leaves the display, card and physical keys usable.
+// GPIO6 enables the panel/ADC on one revision and powers SD on the other.
+inline void select_gpio6(esp_err_t gauge) {
+    auto& board = BoardConfig::ACTIVE;
+    if (gauge == ESP_OK) {
+        board.sd.powerEnable = board.display.powerEnable;
+        board.sd.powerActiveHigh = false;
+    }
+    // A transport failure cannot identify which rail GPIO6 drives.
+    if (gauge != ESP_ERR_NOT_FOUND) board.display.powerEnable = BoardConfig::PIN_UNASSIGNED;
+}
+
 inline void begin_board_bus() {
-    if (a4_i2c::begin() != ESP_OK) return;
+    const auto begun = a4_i2c::begin();
+    select_gpio6(begun == ESP_OK ? a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) : begun);
+    if (begun != ESP_OK) return;
     bool present = false;
     probe_frontlight(present);
 }

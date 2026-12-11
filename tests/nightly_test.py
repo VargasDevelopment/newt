@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(args.tool_root))
 import nightly
+from device_profiles import A4
 import release_tag
 import release_tools as release
 from release_tools_test import fixture_version
@@ -83,7 +84,7 @@ class NightlyTests(unittest.TestCase):
         cls.addClassCleanup(cls.semver_scratch.cleanup)
         rustc = verify_toolchain(ROOT) / 'rustc'
         harness = Path(cls.semver_scratch.name) / 'semver.rs'
-        harness.write_text(RUST_SEMVER_HARNESS.replace('@MANIFEST@', json.dumps(str(ROOT / 'rust/core/src/update_manifest.rs'))))
+        harness.write_text(RUST_SEMVER_HARNESS.replace('@MANIFEST@', json.dumps(str(ROOT / 'rust/core/src/update_manifest/semver.rs'))))
         cls.semver_bin = Path(cls.semver_scratch.name) / 'semver'
         subprocess.run([str(rustc), '--edition=2024', '-Dwarnings', '--crate-name', 'nightly_semver',
                         str(harness), '-o', str(cls.semver_bin)], check=True)
@@ -280,6 +281,18 @@ class NightlyTests(unittest.TestCase):
         self.change('rust/a.rs', 'fix(core): firmware change after legacy')
         self.assertEqual(self.stamp(now=datetime(2026, 11, 22, 23, 59, tzinfo=timezone.utc)), '0.2.1-dev.2611222359')
 
+    def test_a4_only_counts_a_nightly_with_its_complete_pair(self):
+        version = self.stamp()
+        tag = 'v' + version
+        tags = [tag]
+        legacy = {'assets': [{'name': 'newt.bin'}, {'name': 'newt.manifest'}]}
+        self.assertEqual(nightly.last_source(self.root, tags, lambda _: legacy), self.main)
+        self.assertIsNone(nightly.last_source(self.root, tags, lambda _: legacy, A4))
+        partial = {'assets': [*legacy['assets'], {'name': 'newt-eego-a4.bin'}]}
+        self.assertIsNone(nightly.last_source(self.root, tags, lambda _: partial, A4))
+        full = {'assets': [*partial['assets'], {'name': 'newt-eego-a4.manifest'}]}
+        self.assertEqual(nightly.last_source(self.root, tags, lambda _: full, A4), self.main)
+
     def test_same_minute_collision_waits_once_rechecks_and_refuses_if_still_taken(self):
         # A declined draft (or remote tag) in the same UTC minute triggers one bounded wait until the next minute.
         self.change('rust/a.rs', 'fix(core): one')
@@ -452,7 +465,9 @@ CONTROLS = (
      'test_only_a_change_the_image_is_built_from_gets_a_nightly'),
     ('nightly.py', 'if IMAGE_DOCS.fullmatch(path) or not (', 'if not (',
      'test_only_a_change_the_image_is_built_from_gets_a_nightly'),
-    ('nightly.py', '        if published(tag) is not None:', '        if True:',
+    ('nightly.py', "            if not {f'newt-{profile.id}.bin', f'newt-{profile.id}.manifest'} <= names:",
+     '            if False:', 'test_a4_only_counts_a_nightly_with_its_complete_pair'),
+    ('nightly.py', '        if release is None:\n            continue', '        if False:\n            continue',
      'test_only_a_published_nightly_counts_as_the_last_one'),
     ('nightly.py', '    if newest is not None and int(stamp_id) == newest:', '    if False:',
      'test_same_minute_collision_waits_once_rechecks_and_refuses_if_still_taken'),

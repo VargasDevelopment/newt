@@ -14,13 +14,14 @@ namespace salamander::a4_i2c {
 namespace {
 
 constexpr auto& Board = BoardConfig::EEGO_A4;
-constexpr uint8_t Addresses[] = {Board.touch.i2cAddress, Board.sensors.rtcAddr, Board.i2cFrontlight.address};
+constexpr uint8_t Addresses[] = {Board.touch.i2cAddress, Board.sensors.rtcAddr,
+                                  Board.i2cFrontlight.address, Board.batteryGauge.gaugeAddr};
 constexpr size_t DeviceCount = sizeof(Addresses) / sizeof(Addresses[0]);
 static_assert(Board.touch.sda == Board.sensors.i2cSda && Board.touch.sda == Board.i2cFrontlight.sda);
 static_assert(Board.touch.scl == Board.sensors.i2cScl && Board.touch.scl == Board.i2cFrontlight.scl);
 static_assert(Board.sensors.i2cHz == Board.i2cFrontlight.i2cHz);
 static_assert(Board.sensors.i2cBus == 0 && Board.sensors.i2cHz == 400000);
-static_assert(Addresses[0] == 0x40 && Addresses[1] == 0x51 && Addresses[2] == 0x36);
+static_assert(Addresses[0] == 0x40 && Addresses[1] == 0x51 && Addresses[2] == 0x36 && Addresses[3] == 0x62);
 
 constexpr TickType_t LockTicks = pdMS_TO_TICKS(2);
 constexpr int TransferMs = 4;

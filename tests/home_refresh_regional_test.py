@@ -69,7 +69,10 @@ def run_suite():
         shutil.copy2(ROOT / 'rust/salamander/board/native' / name, BUILD / 'salamander' / name)
     for name in ('FreeInkDisplay.h', 'GrayscaleCapabilities.h'):
         shutil.copy2(LIB / 'include' / name, BUILD / 'include' / name)
-    shutil.copy2(LIB / 'src/FreeInkDisplay.cpp', BUILD / 'src/FreeInkDisplay.cpp')
+    facade = (LIB / 'src/FreeInkDisplay.cpp').read_text()
+    # The host sdkconfig disables PM, making the facade's RAII guard trivial.
+    (BUILD / 'src/FreeInkDisplay.cpp').write_text(
+        facade.replace('DisplayPmLock pmLock;', '[[maybe_unused]] DisplayPmLock pmLock;'))
     for name in ('PanelDriver.h', 'Uc8253X3Driver.h', 'Uc8253X3Driver.cpp', 'Uc8279Driver.h', 'Uc8279Driver.cpp'):
         shutil.copy2(LIB / 'src/driver' / name, BUILD / 'src/driver' / name)
     # Read the hardware receipts alongside the bus trace in the conditioning test.
@@ -77,7 +80,7 @@ def run_suite():
     driver_header.write_text(driver_header.read_text().replace(' private:', ' public:'))
     for name in ('Uc8253X3Luts.h', 'UltraChipDirectGrayLuts.h', 'Uc8279X3Luts.h'):
         shutil.copy2(LIB / 'src/lut' / name, BUILD / 'src/lut' / name)
-    for name in ('Arduino.h', 'SPI.h'):
+    for name in ('Arduino.h', 'SPI.h', 'sdkconfig.h'):
         shutil.copy2(STUBS / name, BUILD / name)
     arduino = BUILD / 'Arduino.h'
     arduino.write_text(arduino.read_text().split('inline unsigned long millis()')[0] + """
@@ -97,6 +100,7 @@ inline SerialRecorder Serial;
     board = board.replace('displayWidth=800, displayHeight=480', 'displayWidth=792, displayHeight=528')
     board = board.replace('MAX_FRAMEBUFFER_BYTES=48000', 'MAX_FRAMEBUFFER_BYTES=52272')
     board += '\n#define FREEINK_DRIVER_UC8253_X3 1\n#define FREEINK_DRIVER_UC8279 1\n#define FREEINK_FB_PSRAM 0\n'
+    board = board.replace('inline bool isX4Classic', 'inline bool isPicco() { return false; }\ninline bool isX4Classic')
     (BUILD / 'BoardConfig.h').write_text(board)
     bus = (LIB / 'test/host/pro_stubs/EpdBus.h').read_text()
     bus = bus.replace('namespace freeink {', '#include "Arduino.h"\nnamespace freeink {')
@@ -136,17 +140,17 @@ inline SerialRecorder Serial;
   inline static EpdBus* recording = nullptr;
   EpdBus() { recording = this; }
   void sendPlaneFlipped(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
-    cmd(c); beginTxn();
-    for (int y = h - 1; y >= 0; --y) rawWriteBytes(p + y * wb, wb);
-    endTxn();
+    cmd(c);
+    auto txn = beginTxn();
+    for (int y = h - 1; y >= 0; --y) txn.writeBytes(p + y * wb, wb);
   }
   void sendPlaneFlippedInverted(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
-    cmd(c); beginTxn();
+    cmd(c);
+    auto txn = beginTxn();
     for (int y = h - 1; y >= 0; --y) for (unsigned x = 0; x < wb; ++x) {
       const uint8_t value = static_cast<uint8_t>(~p[y * wb + x]);
-      rawWriteBytes(&value, 1);
+      txn.writeBytes(&value, 1);
     }
-    endTxn();
   }''')
     (BUILD / 'src/bus/EpdBus.h').write_text(bus)
     # Exercise the production BUSY algorithm with GPIO and clock fakes.
@@ -290,8 +294,8 @@ void use(FreeInkDisplay& display) {
                         ('if (unknownOld) writePlane(bus, CMD_DTM1, fb);',
                          'if (unknownOld) { bus.fillPlane(CMD_DTM1, 0xff, _h, _wb); bus.cmd(CMD_DATA_STOP); }',
                          'cold B/W GC balances an unknown old plane'),
-                        ('if (unknownOld) writePlane(bus, CMD_DTM1, fb);',
-                         'if (unknownOld && !paintDestination) writePlane(bus, CMD_DTM1, fb);',
+                        ('const bool unknownOld = _directGrayOnPanel || !_oldPlaneValid;',
+                         'const bool unknownOld = !_directGrayOnPanel && !_oldPlaneValid;',
                          'B/W over Direct is DC-neutral'),
                         ('_oldPlaneValid = false;\n  if (!_conditionDirect) return true;',
                          'if (!_conditionDirect) return true;',

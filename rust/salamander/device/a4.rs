@@ -5,8 +5,8 @@ use crate::{
     Screen, TouchCaps,
 };
 
-pub const DEVICE_NAME: &str = "EEGO A4";
-pub const DEVICE_SHORT_NAME: &str = "A4";
+pub const DEVICE_NAME: &str = crate::Target::A4.identity().name;
+pub const DEVICE_SHORT_NAME: &str = crate::Target::A4.identity().short_name;
 pub const POWER_WAKE_CAUSE: u32 = 3;
 
 pub const DISPLAY: Display = Display { native_width: 768, native_height: 552 };

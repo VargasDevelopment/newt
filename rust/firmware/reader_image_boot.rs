@@ -159,27 +159,27 @@ impl Runtime {
         let recovery_bits = if report.restored {
             if report.durable_progress { boot.record.recovery & !4 } else { boot.record.recovery }
         } else { 0 };
+        let retained_book = report.restored && boot.record.retains_book();
         self.saves.restore(recovery_bits,
             report.restored && ui.app.screen != Screen::EpubReading,
-            report.restored && self.saved.book != 0 && !report.checkpoint_saved);
+            retained_book && self.saved.book != 0 && !report.checkpoint_saved);
         self.checkpoint.restore_uncertainty(self.saves.page_unconfirmed(), self.saves.destination_unconfirmed());
         let checkpoint_saved = durable || report.checkpoint_saved;
         let durable_position = durable || report.durable_progress;
-        let restored_attempted = if durable_position || checkpoint_saved {
-            self.saved.sequence
-        } else {
+        let restored_attempted = if retained_book && !durable_position && !checkpoint_saved {
             boot.record.attempted_sequence()
+        } else {
+            self.saved.sequence
         };
-        if report.restored || durable {
+        if retained_book || durable {
             if durable_position || checkpoint_saved {
                 self.checkpoint.reset_attempted(self.saved.book, restored_attempted);
             } else {
                 self.checkpoint.restore_attempted(self.saved.book, restored_attempted);
             }
         }
-        let retained_recovery = boot.record.recovery_kind();
         if (report.restored || durable) && (ui.app.screen == Screen::EpubReading
-            || (!report.durable_progress && retained_recovery != Some(record::Recovery::Ordinary))) {
+            || (retained_book && !report.durable_progress)) {
             self.saves.set_checkpoint_saved(checkpoint_saved);
             let durable_checkpoint = if durable {
                 Some(DurableCheckpoint::of(&target))

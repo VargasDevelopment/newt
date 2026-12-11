@@ -2,7 +2,7 @@
 //! Online firmware release check and download policy. MIT. Only short loans over caller-supplied transient regions.
 #![forbid(unsafe_code)]
 use core::ffi::CStr;
-use crate::{update_manifest::{UpdateManifest, UpdateKind, parse_update_manifest, semver2_compare}, update_release::ReleaseJson};
+use crate::{update_manifest::{UpdateManifest, parse_update_manifest, semver2_compare}, update_release::ReleaseJson};
 #[path = "update_online/check.rs"]
 mod check;
 pub use check::{fetch_online_update, fetch_online_update_with_http};
@@ -18,7 +18,7 @@ pub const READ_BYTES: usize = 2048;
 pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/VargasDevelopment/newt/releases/latest";
 /// The newest published release, pre-release or stable, as a one-element list.
 pub const NEWEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/VargasDevelopment/newt/releases?per_page=1";
-pub const USABLE_SLOT_BYTES: u32 = 7016448;
+pub const USABLE_SLOT_BYTES: u32 = salamander_device::CURRENT.slots.usable_bytes;
 pub const SLOT_HEAD_BYTES: u32 = 512;
 
 /// The Developer page's Test builds choice. On, the check also offers test
@@ -34,8 +34,33 @@ impl TestBuilds {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum OnlineCheck { Joining, Looking, Downloading, Ready, Latest, NoNetwork, NoJoin, Unreachable, NoRelease, WrongFile, Interrupted, CardFailed, ReturnIncompatible, CheckAgain }
-impl OnlineCheck { pub fn running(self) -> bool { (self as u8) < Self::Ready as u8 } }
+pub enum OnlineCheck { Joining, Looking, Downloading, Ready, Latest, NoNetwork, NoJoin, Unreachable, NoRelease, WrongFile, Interrupted, CardFailed, ReturnIncompatible, CheckAgain, WrongDevice(Option<salamander_device::Target>) }
+impl OnlineCheck {
+    pub fn running(self) -> bool {
+        matches!(self, Self::Joining | Self::Looking | Self::Downloading)
+    }
+
+    /// Keep existing DEV USB result codes independent of the enum layout.
+    pub fn diagnostic_code(self) -> u8 {
+        match self {
+            Self::Joining => 0,
+            Self::Looking => 1,
+            Self::Downloading => 2,
+            Self::Ready => 3,
+            Self::Latest => 4,
+            Self::NoNetwork => 5,
+            Self::NoJoin => 6,
+            Self::Unreachable => 7,
+            Self::NoRelease => 8,
+            Self::WrongFile => 9,
+            Self::Interrupted => 10,
+            Self::CardFailed => 11,
+            Self::ReturnIncompatible => 12,
+            Self::CheckAgain => 13,
+            Self::WrongDevice(_) => 14,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct HttpHead { pub status: i32, pub length: i64, pub location_cut: bool, pub date: u32 }
 impl Default for HttpHead { fn default() -> Self { Self { status: 0, length: -1, location_cut: false, date: 0 } } }

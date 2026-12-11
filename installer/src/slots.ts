@@ -12,6 +12,9 @@
 // running firmware, so it always writes the slot that does not boot, and it
 // handles blank otadata (a unit whose first slot has never been switched).
 
+import { deviceRegistry, type TargetProfile } from './device-registry.ts';
+import { X3 } from './devices.ts';
+
 export const SECTOR = 4096;
 export const OTADATA_BYTES = 2 * SECTOR;
 export const HEAD_BYTES = 0x200; // image header, first segment header, app descriptor, Newt mark
@@ -19,9 +22,8 @@ export const HEAD_BYTES = 0x200; // image header, first segment header, app desc
 const APP_MAGIC = 0xe9;
 const DESC_AT = 0x20;
 const DESC_MAGIC = 0xabcd5432;
-const NEWT_MARK_AT = DESC_AT + 0x100;
-const NEWT_MARK = Uint8Array.from([...'NEWT-X3-APP\0'].map((c) => c.charCodeAt(0)).concat([1, 0, 0, 0]));
-const NEWT_IDENTITY_AT = NEWT_MARK_AT + NEWT_MARK.length;
+const NEWT_MARK_AT = deviceRegistry.markOffset;
+const NEWT_IDENTITY_AT = NEWT_MARK_AT + X3.mark.length + 4;
 const NEWT_VERSION_BYTES = 24;
 const NEWT_BUILD_BYTES = 16;
 // Another firmware's name as Newt's Settings shows it ("Restart into <name>"),
@@ -143,7 +145,7 @@ export function selectionRecord(
   return { into: current === 0 ? 1 : 0, sector: recordSector(seq) };
 }
 
-export type SlotKind = 'empty' | 'invalid' | 'other' | 'newt';
+export type SlotKind = 'empty' | 'invalid' | 'other' | 'newt' | 'wrong-device';
 
 export interface SlotImage {
   readonly kind: SlotKind;
@@ -160,16 +162,23 @@ function text(bytes: Uint8Array): string {
   return Array.from(end < 0 ? bytes : bytes.subarray(0, end), (byte) => (byte < 0x80 ? String.fromCharCode(byte) : '\ufffd')).join('');
 }
 
-// Newt by its fixed mark; any other valid app is another firmware.
-export function classify(head: Uint8Array): SlotImage {
+// A foreign Newt mark must never fall through to another firmware.
+export function classify(head: Uint8Array, profile: TargetProfile = X3): SlotImage {
   if (head.length < HEAD_BYTES) throw new Error('Incomplete slot header read');
   const none = { name: '', project: '', version: '', newtVersion: '', newtBuild: '' };
   if (head.subarray(0, HEAD_BYTES).every((byte) => byte === 0xff)) return { kind: 'empty', ...none };
   if (head[0] !== APP_MAGIC || view(head).getUint32(DESC_AT, true) !== DESC_MAGIC) return { kind: 'invalid', ...none };
   const project = text(head.subarray(DESC_AT + 48, DESC_AT + 80));
   const version = text(head.subarray(DESC_AT + 16, DESC_AT + 48));
-  const newt = NEWT_MARK.every((byte, i) => head[NEWT_MARK_AT + i] === byte);
-  if (!newt) return { kind: 'other', ...none, name: FIRMWARE_NAMES.get(project) ?? UNKNOWN_FIRMWARE, project, version };
+  const tail = head.subarray(NEWT_MARK_AT, HEAD_BYTES);
+  const ownMark = profile.mark.every((byte, i) => tail[i] === byte);
+  if (!ownMark) {
+    const label = text(tail);
+    if (tail.includes(0) && label.length > 'NEWT--APP'.length && label.startsWith('NEWT-') && label.endsWith('-APP'))
+      return { kind: 'wrong-device', ...none, project, version };
+    return { kind: 'other', ...none, name: FIRMWARE_NAMES.get(project) ?? UNKNOWN_FIRMWARE, project, version };
+  }
+  if (view(tail).getUint32(profile.mark.length, true) !== deviceRegistry.markFormat) return { kind: 'invalid', ...none };
   // As readNewtIdentity: both fields must end in NUL. Older Newt images carry other bytes here.
   const versionField = head.subarray(NEWT_IDENTITY_AT, NEWT_IDENTITY_AT + NEWT_VERSION_BYTES);
   const buildField = head.subarray(NEWT_IDENTITY_AT + NEWT_VERSION_BYTES, NEWT_IDENTITY_AT + NEWT_VERSION_BYTES + NEWT_BUILD_BYTES);
@@ -217,8 +226,8 @@ export interface Plan {
 // bootloader does without a factory app. The first record ESP-IDF writes then
 // goes into sector 0 with sequence slot + 1; a failed first boot aborts it and
 // the bootloader returns to app0.
-export function plan(layout: SlotLayout, ota: Uint8Array, heads: readonly [Uint8Array, Uint8Array]): Plan {
-  const images = [classify(heads[0]), classify(heads[1])] as const;
+export function plan(layout: SlotLayout, ota: Uint8Array, heads: readonly [Uint8Array, Uint8Array], profile: TargetProfile = X3): Plan {
+  const images = [classify(heads[0], profile), classify(heads[1], profile)] as const;
   const blank = ota.length === OTADATA_BYTES && ota.every((byte) => byte === 0xff);
   let running: 0 | 1;
   let selection: Plan['selection'];
@@ -239,7 +248,7 @@ export function plan(layout: SlotLayout, ota: Uint8Array, heads: readonly [Uint8
     selection = { offset: layout.otadata + record.into * SECTOR, sector: record.sector };
   }
   const kind = images[running].kind;
-  if (kind === 'empty' || kind === 'invalid')
+  if (kind === 'empty' || kind === 'invalid' || kind === 'wrong-device')
     throw new Refused('boot-slot-not-app', `app${running}, the slot that boots, holds no readable app`);
   return { layout, ota, images, running, target: running === 0 ? 1 : 0, selection };
 }

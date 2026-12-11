@@ -331,8 +331,8 @@ CONTROLS = [
      'test_in_place_install_returns_to_the_other_firmware_when_its_first_boot_fails'),
     ('x3_slots.py', '    if layout.boot == layout.newt:', '    if False:',
      'test_in_place_install_returns_to_the_other_firmware_when_its_first_boot_fails'),
-    ('x3_slots.py', "    return fallback, selection_record(ota, layout.newt)",
-     "    return fallback, None if layout.boot == layout.newt else selection_record(ota, layout.newt)",
+    ('x3_slots.py', "    return fallback, selection_record(ota, layout.newt, profile=layout.profile)",
+     "    return fallback, None if layout.boot == layout.newt else selection_record(ota, layout.newt, profile=layout.profile)",
      'test_in_place_install_returns_to_the_other_firmware_when_its_first_boot_fails'),
     ('bench_flash.py', "        step('fallback-md5', lambda: verify_md5(device, OTADATA, x3_slots.applied(ota, fallback)))",
      '        pass', 'test_in_place_install_writes_no_app_byte_before_its_fallback_is_proven'),
@@ -373,7 +373,7 @@ CONTROLS = [
      'test_install_other_proves_the_unit_before_and_the_slot_after_writing'),
     ('bench_flash.py', "    unit.outside_verified()\n    step('written-range-md5', lambda: verify_md5(device, start, payload))",
      '    unit.outside_verified()', 'test_install_other_proves_the_unit_before_and_the_slot_after_writing'),
-    ('bench_device.py', "        require(boot in (0, 1) and offset == SLOTS[1 - boot], 'Writes go only to the slot that does not boot')",
+    ('bench_device.py', "        require(boot in (0, 1) and offset == self.profile.slots[1 - boot], 'Writes go only to the slot that does not boot')",
      '        pass', 'test_transport_writes_only_the_slot_that_does_not_boot'),
 ]
 

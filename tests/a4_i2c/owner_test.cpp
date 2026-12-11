@@ -17,6 +17,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include "BoardConfig.h"
+#include <esp_mac.h>
 
 using namespace salamander::a4_i2c;
 using namespace salamander::a4;
@@ -30,7 +31,7 @@ struct FakeDevice { uint8_t address; };
 namespace {
 
 FakeBus bus;
-std::array<FakeDevice, 3> devices;
+std::array<FakeDevice, 4> devices;
 SemaphoreHandle_t mutex;
 unsigned opened;
 unsigned open_attempts;
@@ -56,6 +57,7 @@ int refused_register = -1;
 // Virtual A4: the LM3630A refuses this many writes after its probe.
 unsigned refused_light_writes;
 esp_err_t next_result = ESP_OK;
+esp_err_t frontlight_probe_result = ESP_OK;
 esp_err_t reset_result = ESP_OK;
 void (*during_operation)();
 
@@ -154,7 +156,7 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t handle, const i2c_de
                                    i2c_master_dev_handle_t* out) {
     assert(handle == &bus && config->scl_speed_hz == 400000 && config->scl_wait_us == 1000);
     if (registered == add_failure_at) return ESP_ERR_NO_MEM;
-    constexpr uint8_t Expected[] = {BoardConfig::EEGO_A4.touch.i2cAddress, 0x51, 0x36};
+    constexpr uint8_t Expected[] = {BoardConfig::EEGO_A4.touch.i2cAddress, 0x51, 0x36, 0x62};
     assert(registered < devices.size() && config->device_address == Expected[registered]);
     auto& device = devices[registered++];
     device.address = config->device_address;
@@ -177,7 +179,10 @@ esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t handle) {
 }
 
 esp_err_t i2c_master_probe(i2c_master_bus_handle_t handle, uint16_t address, int budget_ms) {
-    assert(handle == &bus && (address == 0x36 || (clients && address == 0x40)));
+    assert(handle == &bus && (address == 0x36 || address == 0x62 || (clients && address == 0x40)));
+    if (address == 0x36 && frontlight_probe_result != ESP_OK) {
+        next_result = std::exchange(frontlight_probe_result, ESP_OK);
+    }
     return transfer(48, budget_ms);
 }
 
@@ -255,8 +260,9 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
 extern "C" void preview_a4_select() {
     clients = true;
     add_failure_at = devices.size();
-    if (preview_conf_is("a4.frontlight", "absent")) next_result = ESP_ERR_NOT_FOUND;
-    if (preview_conf_is("a4.frontlight", "fault")) next_result = ESP_ERR_TIMEOUT;
+    frontlight_probe_result = ESP_OK;
+    if (preview_conf_is("a4.frontlight", "absent")) frontlight_probe_result = ESP_ERR_NOT_FOUND;
+    if (preview_conf_is("a4.frontlight", "fault")) frontlight_probe_result = ESP_ERR_TIMEOUT;
     if (preview_conf_is("a4.frontlight", "flaky")) refused_light_writes = 1;
     begin_board_bus();
 }
@@ -333,6 +339,12 @@ void clients_test() {
     const auto before_absent = transfers;
     assert(set_frontlight(true, 50, 50) == ESP_ERR_NOT_FOUND && set_frontlight(false, 50, 50) == ESP_OK
            && transfers == before_absent && !light_on && "absent light was written");
+    for (uint32_t uid : {0xBB0408u, 0xBB040Cu, 0xBB0418u}) {
+        fake_mac_uid = uid;
+        assert(probe_frontlight(present) == ESP_OK && !present && !light_on && "unlit UID enabled frontlight");
+        assert(frontlight_capability() == FrontlightCapability::None);
+    }
+    fake_mac_uid = 0xBB0409;
     assert(probe_frontlight(present) == ESP_OK && present && !light_on);
     assert(frontlight_capability() == FrontlightCapability::DualBankWarmth);
     assert(set_frontlight(true, 101, 0) == ESP_ERR_INVALID_ARG && !light_on && "brightness outside bounds");
@@ -537,6 +549,18 @@ int main() {
     begin_board_bus();
     assert(registered == 0 && opened == 0 && open_attempts == 1 && !light_on && "started a client before bus");
     board_frame_test();
+    auto& profile = BoardConfig::ACTIVE;
+    profile = BoardConfig::EEGO_A4;
+    select_gpio6(ESP_OK);
+    assert(profile.display.powerEnable == -1 && profile.sd.powerEnable == 6 &&
+           !profile.sd.powerActiveHigh && "CW2015 SD rail must be active-low");
+    profile = BoardConfig::EEGO_A4;
+    select_gpio6(ESP_ERR_NOT_FOUND);
+    assert(profile.display.powerEnable == 6 && profile.sd.powerEnable == -1 &&
+           "gauge-less hardware must retain display/ADC rail");
+    select_gpio6(ESP_ERR_TIMEOUT);
+    assert(profile.display.powerEnable == -1 && profile.sd.powerEnable == -1 &&
+           "indeterminate GPIO6 should remain unassigned");
     add_failure_at = devices.size();
     assert(begin() == ESP_OK && registered == devices.size() && opened == 1);
     assert(begin() == ESP_OK && opened == 1);

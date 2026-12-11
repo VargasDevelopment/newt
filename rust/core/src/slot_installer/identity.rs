@@ -1,14 +1,14 @@
 //! Missing pure app_slot_identity.h leaves; the existing card classifier stays the sole classifier.
 use core::ffi::CStr;
-use salamander_device::{APP_IMAGE, AppImage};
+use salamander_device::{AppImage, CURRENT};
 use super::{Hash, SlotImage};
 
-const _: () = assert!(APP_IMAGE.is_valid());
+const _: () = assert!(CURRENT.app_image.is_valid());
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NewtAppIdentity { pub version: [u8;24], pub build: [u8;16] }
 pub fn exact_build_id(id: Option<&CStr>) -> bool {
-    id.is_some_and(|id| id.to_bytes().len() == 12 && id.to_bytes().iter().all(|&v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v)))
+    id.is_some_and(|id| crate::update_manifest::build_id_valid(id.to_bytes()))
 }
 pub fn newt_app_identity(version: &CStr, build: Option<&CStr>) -> NewtAppIdentity {
     let mut identity = NewtAppIdentity::default();
@@ -107,7 +107,7 @@ trait ImageSpec {
 }
 struct DeviceImage;
 impl ImageSpec for DeviceImage {
-    const IMAGE: AppImage = APP_IMAGE;
+    const IMAGE: AppImage = CURRENT.app_image;
 }
 pub fn segment_placed(load: u32, data_at: u64, length: u32) -> bool {
     segment_placed_for::<DeviceImage>(load, data_at, length)
@@ -159,7 +159,7 @@ fn app_image_end_for<I: ImageSpec>(read: &mut dyn FnMut(u64, &mut [u8]) -> bool,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use salamander_device::AddressRange;
+    use salamander_device::{APP_IMAGE, AddressRange};
 
     struct NoopHash;
     impl Hash for NoopHash {

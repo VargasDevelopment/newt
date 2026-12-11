@@ -1,6 +1,6 @@
 {
-  "source_commit": "cd6f5b831c8fad899723b6d406586f00c575f021",
-  "patch_sha256": "aee12fff9e0cdf2d141bdfd650d91182552a98913abe8818dbedf08102aa4bd7",
+  "source_commit": "7f4a08f4dea9585d3ed441cc739c76d51e28a1c7",
+  "patch_sha256": "42ac6fdb3eba0d8423a58b651bddf0e291946526aacf32e6520e13ca78f1a1d2",
   "license": "FreeInk SDK MIT; original LICENSE, NOTICE and copyright headers retained",
   "purpose": "Opt-in producer XML processing, returned-result settlement and per-step feed limits; ordinary sources retain pinned behavior; no added object fields or global policy state.",
   "files": {
@@ -16,13 +16,13 @@
       "source_sha256": "f0567b9ad0322c6c44027faf7e7659e27e18b109ebe03b80e7c3a5a22eafeda6",
       "patched_sha256": "f2f98b2a510ebb8d00bb6c36d31a454d9c1ced5a6652902835f5abef4f47132b"
     },
-    "libs/book/FreeInkBook/src/layout/ChapterLayout.cpp": {
-      "source_sha256": "edc96c6ed010471a4f7fd692659c445fd2aed30c285b1523c027e72afb2ce1f1",
-      "patched_sha256": "42e5a5500881baa06413cc22b4e80d8ab4e4ba8f4e198fd739cf7bff594ec083"
-    },
     "libs/book/FreeInkBook/src/epub/XmlSax.cpp": {
       "source_sha256": "5b0d34961f3e8f69017c75b47e58ca7b683ee197bf45b27a552b11bce0cc7ee3",
       "patched_sha256": "e51c18feff05a6f6b0f948a342f2687c8884b55a0b8f0a3d97368bd9c54bc29d"
+    },
+    "libs/book/FreeInkBook/src/layout/ChapterLayout.cpp": {
+      "source_sha256": "89e35e375d32ce5e2ce2f53df416a7b9054fdeaaffde8cd4731ac1876d71e28f",
+      "patched_sha256": "b3fa77859b7ed8ee5432f9889e680200da7f2ae51b06a4871fc0d4f0cba51df9"
     }
   }
 }

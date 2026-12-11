@@ -1,4 +1,4 @@
-"""The one X3 app-slot identity rule: which slot a tool may write.
+"""The app-slot identity rule: which slot a tool may write.
 
 Slot identity is read from the device, never assumed: the two OTA selection
 records and each slot's first HEAD bytes (image header, ESP-IDF app
@@ -23,22 +23,22 @@ import hashlib
 import struct
 import zlib
 
+from device_profiles import NEWT_MARK_AT, Profile, X3
+
 SECTOR = 4096
-OTADATA, OTADATA_SIZE = 0xe000, 2 * SECTOR
-SLOTS = (0x10000, 0x780000)  # app0 (ota_0) and app1 (ota_1), same on both units
-SLOT_SIZE = 0x770000
+OTADATA, OTADATA_SIZE = X3.otadata, 2 * SECTOR
+SLOTS, SLOT_SIZE = X3.slots, X3.slot_bytes
 HEAD = 0x200  # image header, first segment header, app descriptor, Newt mark
 
 APP_MAGIC = 0xe9
 DESC_AT, DESC_MAGIC = 0x20, 0xabcd5432
 # Newt's .rodata_custom_desc follows the 256-byte descriptor at a fixed
 # offset (include/newt/app_slot_identity.h).
-NEWT_MARK_AT = DESC_AT + 0x100
-NEWT_MARK = b'NEWT-X3-APP\0' + struct.pack('<I', 1)
+NEWT_MARK = X3.mark
 # Newt's identity block follows the mark: version char[24], build char[16],
 # each NUL-padded (NewtAppIdentity). Reported only; no decision trusts it.
 NEWT_IDENTITY_AT, NEWT_VERSION_BYTES, NEWT_BUILD_BYTES = NEWT_MARK_AT + len(NEWT_MARK), 24, 16
-ESP32C3_CHIP_ID = 5
+ESP32C3_CHIP_ID = X3.chip_id
 # What people call another firmware, by its descriptor's project
 # descriptor project name. Stock X3 firmware reports arduino-lib-builder and
 # stays unknown.
@@ -126,8 +126,8 @@ def text(field):
     return field.split(b'\0', 1)[0].decode('ascii', 'replace')
 
 
-def classify(head):
-    """Newt by its fixed mark; any other valid app is another firmware."""
+def classify(head, profile=X3):
+    """Identify Newt and refuse a foreign Newt mark before the chip check."""
     refuse(len(head) >= HEAD, 'Incomplete slot header read')
     if head[:HEAD] == b'\xff' * HEAD:
         return Image('empty')
@@ -136,8 +136,14 @@ def classify(head):
     desc = head[DESC_AT:DESC_AT + 0x100]
     fields = dict(version=text(desc[16:48]), project=text(desc[48:80]), idf=text(desc[112:144]),
                   elf_sha256=desc[144:176].hex())
-    if head[NEWT_MARK_AT:NEWT_MARK_AT + len(NEWT_MARK)] != NEWT_MARK:
+    tail = head[NEWT_MARK_AT:HEAD]
+    if not tail.startswith(profile.mark[:-4]):
+        label, nul, _ = tail.partition(b'\0')
+        if nul and len(label) > len(b'NEWT--APP') and label.startswith(b'NEWT-') and label.endswith(b'-APP'):
+            return Image('wrong-device', **fields)
         return Image('other', name=FIRMWARE_NAMES.get(fields['project'], UNKNOWN_FIRMWARE), **fields)
+    if not tail.startswith(profile.mark):
+        return Image('invalid')
     # As readNewtIdentity: both fields must end in NUL. Older Newt images
     # carry other bytes here.
     version = head[NEWT_IDENTITY_AT:NEWT_IDENTITY_AT + NEWT_VERSION_BYTES]
@@ -147,21 +153,28 @@ def classify(head):
     return Image('newt', **fields)
 
 
-MMU_PAGE = 0x10000
+def require_flash_header(data, profile):
+    refuse(len(data) >= 24 and data[0] == APP_MAGIC and
+           struct.unpack_from('<H', data, 12)[0] == profile.chip_id,
+           f'Expected an {profile.rom_chip} image (chip ID {profile.chip_id})')
+    # ESP-IDF's high flash-size nibble encodes powers of two from 1 MiB.
+    mib = 1 << (data[3] >> 4)
+    refuse(data[2] == 2 and mib * 1024 * 1024 == profile.flash_bytes,
+           f'Expected a {profile.flash_bytes // (1024 * 1024)} MiB DIO flash image')
 
 
-def segment_placed(load, data_at, length):
+def segment_placed(load, data_at, length, profile=X3):
     """segmentPlaced: as the bootloader's verify_segment_header, a length
     that is a multiple of 4, and a segment the cache maps (DROM or IROM) at
     the same offset in its 64 KiB MMU page as its data. Both slots start on a
     page, so the offset in the slot counts."""
-    mapped = 0x3c000000 <= load < 0x3c800000 or 0x42000000 <= load < 0x42800000
-    return length % 4 == 0 and (not mapped or load % MMU_PAGE == data_at % MMU_PAGE)
+    mapped = any(start <= load < end for start, end in profile.mapped_ranges)
+    return length % 4 == 0 and (not mapped or load % profile.page_bytes == data_at % profile.page_bytes)
 
 
-def _walk(data, slot_bytes):
+def _walk(data, slot_bytes, profile):
     """(segments end, digest offset, XOR checksum, digest appended) of an
-    ESP32-C3 image with 1 to 16 segments inside the slot, else None. The
+    ESP app image with 1 to 16 segments inside the slot, else None. The
     digest offset ends the checksum's block. Reads past `data` fail, as the
     firmware's failed flash reads do."""
     def read(at, count):
@@ -169,7 +182,7 @@ def _walk(data, slot_bytes):
 
     header = read(0, 24) if slot_bytes >= 24 else None
     if (header is None or header[0] != APP_MAGIC or not 0 < header[1] <= 16 or
-            struct.unpack_from('<H', header, 12)[0] != ESP32C3_CHIP_ID or header[23] > 1):
+            struct.unpack_from('<H', header, 12)[0] != profile.chip_id or header[23] > 1):
         return None
     at, checksum = 24, 0xef
     for _ in range(header[1]):
@@ -178,7 +191,7 @@ def _walk(data, slot_bytes):
             return None
         at += 8
         load, length = struct.unpack_from('<II', entry)
-        if not segment_placed(load, at, length):
+        if not segment_placed(load, at, length, profile):
             return None
         segment = read(at, length) if at + length <= slot_bytes else None
         if segment is None:
@@ -190,12 +203,12 @@ def _walk(data, slot_bytes):
     return None if digest_at + 32 * appended > slot_bytes else (at, digest_at, checksum, appended)
 
 
-def image_intact(data, slot_bytes):
+def image_intact(data, slot_bytes, profile=X3):
     """appImageIntact (include/newt/app_slot_identity.h) on a slot's bytes:
     the structure _walk checks, the XOR checksum as the last byte of its
     16-byte block and, when appended, the SHA-256 of every byte before the
     digest."""
-    walked = _walk(data, slot_bytes)
+    walked = _walk(data, slot_bytes, profile)
     if walked is None or walked[1] + 32 * walked[3] > len(data):
         return False
     at, digest_at, checksum, appended = walked
@@ -203,21 +216,21 @@ def image_intact(data, slot_bytes):
         not appended or hashlib.sha256(data[:digest_at]).digest() == data[digest_at:digest_at + 32])
 
 
-def image_length(data):
+def image_length(data, profile=X3):
     """The bytes the image at the start of `data` (a slot or a file) occupies,
     through its appended SHA-256 when it has one, or None when its structure
     is not complete inside `data`."""
-    walked = _walk(data, len(data))
+    walked = _walk(data, len(data), profile)
     return None if walked is None else walked[1] + 32 * walked[3]
 
 
-def extra_data(data):
+def extra_data(data, profile=X3):
     """Whether a chosen firmware file holds bytes other than erased padding
     (0xff) after the image at its start. Only the image is installed, so
     padding is dropped; anything else means the file is not the image its
     digest describes (#368). The install page (checkFile) and the card install
     (check_update_image) apply this rule; a Newt release pair is exact."""
-    length = image_length(data)
+    length = image_length(data, profile)
     return length is not None and data[length:].strip(b'\xff') != b''
 
 
@@ -227,37 +240,39 @@ class Layout:
     newt: int  # the only slot a tool may write: Newt's beside another firmware, else the one that does not boot
     boot: int  # slot index the bootloader selects
     images: tuple
+    profile: Profile = X3
 
     @property
     def newt_offset(self):
-        return SLOTS[self.newt]
+        return self.profile.slots[self.newt]
 
     @property
     def other_offset(self):
-        return None if self.other is None else SLOTS[self.other]
+        return None if self.other is None else self.profile.slots[self.other]
 
     def report(self, ota):
         return {'boot': f'app{self.boot}', 'other': None if self.other is None else f'app{self.other}',
                 'newt': f'app{self.newt}',
                 'selection': [{'seq': r.seq, 'state': STATE_NAMES.get(r.state, hex(r.state)), 'usable': r.usable}
                               for r in selections(ota)],
-                'slots': [{'slot': f'app{i}', 'offset': hex(SLOTS[i]), **vars(image)}
+                'slots': [{'slot': f'app{i}', 'offset': hex(self.profile.slots[i]), **vars(image)}
                           for i, image in enumerate(self.images)]}
 
 
-def decide(ota, heads, repair=False):
+def decide(ota, heads, repair=False, profile=X3):
     """The layout, or Refused. `repair` allows only rewriting an unreadable
     slot beside the running, selected and confirmed Newt (docs/UPDATES.md, "Slots")."""
     refuse(len(heads) == 2, 'Expected both app slot headers')
-    images = tuple(classify(head) for head in heads)
+    images = tuple(classify(head, profile) for head in heads)
+    refuse(all(image.kind != 'wrong-device' for image in images), 'A slot holds Newt for another reader')
     other = [i for i, image in enumerate(images) if image.kind == 'other']
     if other:
         # Exactly one other firmware, kept: Newt's slot is the other one.
         refuse(len(other) == 1, 'Both slots hold another firmware; neither is Newt\'s')
         refuse(all(image.kind != 'invalid' for image in images), 'A slot holds an unreadable image')
-        layout = Layout(other[0], 1 - other[0], boot_slot(ota), images)
+        layout = Layout(other[0], 1 - other[0], boot_slot(ota), images, profile)
     else:
-        layout = Layout(None, *running_newt(ota, images), images)
+        layout = Layout(None, *running_newt(ota, images, profile), images, profile)
     if layout.images[layout.newt].kind == 'invalid':
         refuse(repair, f'app{layout.newt} holds an unreadable image; '
                        'pass --repair-invalid to rewrite only that slot')
@@ -266,7 +281,7 @@ def decide(ota, heads, repair=False):
     return layout
 
 
-def running_newt(ota, images):
+def running_newt(ota, images, profile=X3):
     """(the slot to write, the boot slot) without another firmware.
 
     The slot that boots must hold Newt, be what the highest record selects
@@ -280,7 +295,7 @@ def running_newt(ota, images):
     records = selections(ota)
     current = records[boot_record(ota)]
     refuse(current.seq == max(record.seq for record in records if record.usable),
-           'A newer selection is still pending; let the X3 boot once (slots does) and retry')
+           f'A newer selection is still pending; let the {profile.short_name} boot once (slots does) and retry')
     refuse(current.state in (STATE_VALID, STATE_UNDEFINED),
            f'The selection of app{boot} is not confirmed ({STATE_NAMES.get(current.state, hex(current.state))}); '
            'let Newt boot and confirm it, then retry')
@@ -293,10 +308,10 @@ def require_newt_write(layout, offset, length):
     refuse(offset == layout.newt_offset and offset != layout.other_offset,
            'Writes go only to the slot that does not hold the other firmware' if layout.other is not None else
            f'Writes go only to app{layout.newt}, the slot that does not boot')
-    refuse(type(length) is int and 0 < length <= SLOT_SIZE, 'Write exceeds the app slot')
+    refuse(type(length) is int and 0 < length <= layout.profile.slot_bytes, 'Write exceeds the app slot')
 
 
-def selection_record(ota, slot, state=STATE_NEW):
+def selection_record(ota, slot, state=STATE_NEW, profile=X3):
     """(offset, sector) of a record selecting `slot` in `state`, as ESP-IDF
     writes one: the smallest higher sequence for that slot, in the record the
     next boot does not follow. That record is older, or a pending one the
@@ -312,19 +327,19 @@ def selection_record(ota, slot, state=STATE_NEW):
     if seq >= 0xffffffff:
         raise SequenceExhausted(f'No OTA sequence above {above:#x} selects app{slot}')
     entry = struct.pack('<I', seq) + b'\xff' * 20 + struct.pack('<II', state, seq_crc(seq))
-    return OTADATA + (1 - current) * SECTOR, entry.ljust(SECTOR, b'\xff')
+    return profile.otadata + (1 - current) * SECTOR, entry.ljust(SECTOR, b'\xff')
 
 
-def applied(ota, write):
+def applied(ota, write, profile=X3):
     """The selection records after one (offset, sector) write."""
-    at = write[0] - OTADATA
+    at = write[0] - profile.otadata
     return ota[:at] + write[1] + ota[at + len(write[1]):]
 
 
 def selection_write(layout, ota, slot):
     """Boot-only: the record that makes the next boot select `slot`, or None
     when it already does."""
-    return None if layout.boot == slot else selection_record(ota, slot)
+    return None if layout.boot == slot else selection_record(ota, slot, profile=layout.profile)
 
 
 def install_selection(layout, ota):
@@ -343,9 +358,9 @@ def install_selection(layout, ota):
     """
     fallback = None
     if layout.boot == layout.newt:
-        fallback = selection_record(ota, layout.other, STATE_VALID)
-        ota = applied(ota, fallback)
-    return fallback, selection_record(ota, layout.newt)
+        fallback = selection_record(ota, layout.other, STATE_VALID, layout.profile)
+        ota = applied(ota, fallback, layout.profile)
+    return fallback, selection_record(ota, layout.newt, profile=layout.profile)
 
 
 def fallback_slot(ota):

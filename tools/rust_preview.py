@@ -235,7 +235,10 @@ def build_a4_panel(build):
         obj = build.out / (source.stem + '.o')
         build.run([build.clang, '--no-default-config', '-std=c++17', '-O1',
                    '-DFREEINK_DEVICE_EEGO_A4=1', '-DNEWT_PREVIEW_A4=1',
-                   '-I', fixture / 'fakes', '-I', native, '-I', gsl, '-c', source, '-o', obj])
+                   '-I', fixture / 'fakes', '-I', native, '-I', gsl,
+                   '-I', ROOT / 'vendor/freeink-sdk/libs/hardware/BoardConfig/include',
+                   '-I', ROOT / 'vendor/freeink-sdk/libs/hardware/FrontlightManager/src',
+                   '-c', source, '-o', obj])
         build.objects.append(obj)
     # The frontlight's current split uses libm.
     build.objects.append('-lm')

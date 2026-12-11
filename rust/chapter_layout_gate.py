@@ -48,10 +48,8 @@ def check(gate,snapshot,positive_only):
         require(provenance['sdk_commit']=='cd6f5b831c8fad899723b6d406586f00c575f021' and provenance['newt_commit']=='bc9ffda52b85f277e46c63718ac88d62fba5d368','source pins changed')
         patch_policy=json.loads((frozen/'tests/freeink-producer-policy.json').read_text())
         patch_receipt={'patch_sha256':patch_policy['patch_sha256'], 'authority':'archived producer policy; expected observations checked in'}
-        native_inputs=json.loads((candidate/'tests/phased_reader/native-inputs.json').read_text())
-        require(native_inputs['reference']==provenance['newt_commit'] and native_inputs['sdk']==provenance['sdk_commit'],'native product pins')
-        for relative,sha in native_inputs['sha256'].items():
-            require(support.digest(original/relative)==sha,'native product source: '+relative)
+        native=load(candidate/'tests/phased_reader/native.py','chapter_native_inputs')
+        native.verify_native_inputs(support, original)
         book_rel=Path('libs/book/FreeInkBook')
         book=original/book_rel
         flags=['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer']

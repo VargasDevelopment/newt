@@ -4,9 +4,9 @@ from pathlib import Path
 import signal
 import time
 
-from bench_candidate import FLASH, SECTOR, require, write_span
+from bench_candidate import SECTOR, require, write_span
 from bench_lease import usb_identity
-from x3_slots import OTADATA, SLOTS
+from device_profiles import X3
 
 CONFIRM_SECONDS = 30
 # An upper bound, not a measured boot time. Installs answered in 6.74-11.79 s,
@@ -18,7 +18,8 @@ HELLO_BUDGET = 60
 
 
 class Device:
-    def __init__(self, identity):
+    def __init__(self, identity, profile=X3):
+        self.profile = profile
         self.identity, self.esp = identity, None
         self.close_after = 0
         self.cancelled = None
@@ -29,7 +30,7 @@ class Device:
         require(esptool.__version__ == '5.1.2', 'Use the approved project esptool 5.1.2')
         usb_identity(self.identity)  # Must pass before the port is opened.
         self.esp = esptool.detect_chip(self.identity['port'], baud=460800, connect_attempts=1)
-        require(self.esp.CHIP_NAME == 'ESP32-C3', 'Expected ESP32-C3')
+        require(self.esp.CHIP_NAME == self.profile.rom_chip, f'Expected {self.profile.rom_chip}')
         esptool.cmds.read_mac(self.esp)
         require(':'.join(f'{n:02x}' for n in self.esp.read_mac()) == self.identity['mac'], 'MAC differs')
         security = self.esp.get_security_info()
@@ -38,8 +39,9 @@ class Device:
                 security['flash_crypt_cnt'].bit_count() % 2 == 0, 'Security enabled; no write')
         self.esp = self.esp.run_stub()
         esptool.cmds.attach_flash(self.esp)
-        require(esptool.cmds.detect_flash_size(self.esp) == '16MB', 'Expected 16 MiB flash')
-        self.esp.flash_set_parameters(FLASH)
+        mib = self.profile.flash_bytes // (1024 * 1024)
+        require(esptool.cmds.detect_flash_size(self.esp) == f'{mib}MB', f'Expected {mib} MiB flash')
+        self.esp.flash_set_parameters(self.profile.flash_bytes)
 
     def read(self, offset, length):
         return self.esp.read_flash(offset, length)
@@ -51,23 +53,26 @@ class Device:
         """The layout's writable app slot or one OTA selection sector; never
         the other firmware's slot, and without one never the Newt that boots."""
         # Defense at the transport boundary as well (x3_slots decides the layout).
+        require(layout.profile == self.profile, 'Layout and connected device profiles differ')
         require(offset != layout.other_offset, "Never write the other firmware's slot")
-        if offset in SLOTS:
+        if offset in self.profile.slots:
             require(offset == layout.newt_offset, 'Writes go only to the writable app slot')
-            write_span(offset, len(image))
+            write_span(offset, len(image), self.profile)
         else:
-            require(offset in (OTADATA, OTADATA + SECTOR) and len(image) == SECTOR,
+            otadata = self.profile.otadata
+            require(offset in (otadata, otadata + SECTOR) and len(image) == SECTOR,
                     'Writes go only to Newt\'s slot or one OTA selection sector')
         self.flash(offset, image)
 
     def write_spare(self, boot, offset, image):
         """install-other and restore-other: only the slot that does not boot,
         beside the running Newt in `boot` (x3_slots.running_newt), and nothing else."""
-        require(boot in (0, 1) and offset == SLOTS[1 - boot], 'Writes go only to the slot that does not boot')
-        write_span(offset, len(image))
+        require(boot in (0, 1) and offset == self.profile.slots[1 - boot], 'Writes go only to the slot that does not boot')
+        write_span(offset, len(image), self.profile)
         self.flash(offset, image)
 
     def flash(self, offset, image):
+        require(self.profile == X3, 'Bench writes require a qualified X3 profile')
         import esptool
         require(len(image) % SECTOR == 0, 'Payload must cover complete erase sectors')
         # Official esptool otherwise retries both blocks and whole writes.

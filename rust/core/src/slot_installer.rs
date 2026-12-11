@@ -2,6 +2,7 @@
 //! Alternate-slot firmware installer policy, registered as a child of `update_card` to reuse its classifier. MIT. Only caller-lent sector buffers are retained.
 #![forbid(unsafe_code)]
 use core::ffi::CStr;
+use salamander_device::Target;
 use super::{CardImage, SlotImage, classify};
 use crate::{update_manifest::{UpdateManifest, UpdateKind, semver2_compare}, update_online::Hash};
 #[path = "slot_installer/identity.rs"]
@@ -17,8 +18,12 @@ pub const SECTOR_BYTES: usize = super::WINDOW_BYTES;
 pub const ERASE_BYTES: u32 = 65536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub enum InstallIssue { None, Unreadable, Size, Digest, Image, Identity, Older, Same, TargetUnreadable, Unsettled, Consent, Write, Readback, Selection, Unconfirmed, CheckAgain }
-pub fn install_changed_nothing(issue: InstallIssue) -> bool { issue == InstallIssue::CheckAgain || issue != InstallIssue::None && issue != InstallIssue::Unsettled && (issue as u8) < InstallIssue::Write as u8 }
+pub enum InstallIssue { None, Unreadable, Size, Digest, Image, Identity, Older, Same, TargetUnreadable, Unsettled, Consent, Write, Readback, Selection, Unconfirmed, CheckAgain, WrongDevice(Option<Target>) }
+pub fn install_changed_nothing(issue: InstallIssue) -> bool {
+    matches!(issue, InstallIssue::Unreadable | InstallIssue::Size | InstallIssue::Digest | InstallIssue::Image
+        | InstallIssue::Identity | InstallIssue::Older | InstallIssue::Same | InstallIssue::TargetUnreadable
+        | InstallIssue::Consent | InstallIssue::CheckAgain | InstallIssue::WrongDevice(_))
+}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InstallConsent { pub confirmed: bool, pub reinstall: bool, pub official_return: Option<crate::official_return::ConfirmedReturn> }
 pub trait Source {
@@ -47,7 +52,9 @@ pub fn install_target_slot(running: i32) -> i32 { 1 - running }
 /// Expose the existing card classifier without copying its implementation.
 pub fn classify_slot(head: &[u8; 512]) -> SlotImage { classify(head) }
 pub fn head_matches_manifest(head: &[u8; 512], manifest: &UpdateManifest) -> bool {
-    let kind = classify(head);
+    matches_manifest(classify(head), head, manifest)
+}
+fn matches_manifest(kind: SlotImage, head: &[u8; 512], manifest: &UpdateManifest) -> bool {
     if manifest.kind == UpdateKind::Firmware {
         return kind == SlotImage::Other && head[48..80] == manifest.version && head[176..208] == manifest.elf_sha256;
     }
@@ -63,9 +70,17 @@ pub fn head_matches_manifest(head: &[u8; 512], manifest: &UpdateManifest) -> boo
 pub fn check_update_image(source: &mut dyn Source, manifest: &UpdateManifest, hash: &mut dyn Hash, slot_bytes: u32, running: Option<&CStr>, digest: &mut [u8; 32], order: &mut i32, image_bytes: &mut u32) -> InstallIssue {
     *order = 1;
     let newt = manifest.kind == UpdateKind::Newt;
+    if newt && !manifest.target.matches_current() {
+        return InstallIssue::WrongDevice(manifest.target.known());
+    }
     if source.size() != manifest.size { return InstallIssue::Size; }
     if (newt && manifest.size > USABLE_SLOT_BYTES) || manifest.size > slot_bytes || manifest.size < 512 { return InstallIssue::Size; }
     let size = manifest.size;
+    // A foreign mark is more specific than a chip mismatch.
+    let mut head = [0; 512];
+    if source.read(0, &mut head) && let SlotImage::WrongDevice(target) = classify(&head) {
+        return InstallIssue::WrongDevice(target);
+    }
     let Some(end) = app_image_end(&mut |at, bytes| at + bytes.len() as u64 <= u64::from(size) && source.read(at as u32, bytes), size, hash) else { return InstallIssue::Image; };
     // A Newt release pair is exact. Another firmware's file may end in erased
     // padding (0xff), dropped as the install page drops it; any other byte
@@ -86,9 +101,10 @@ pub fn check_update_image(source: &mut dyn Source, manifest: &UpdateManifest, ha
     if !hash.finish(digest) { return InstallIssue::Unreadable; }
     if newt && *digest != manifest.sha256 { return InstallIssue::Digest; }
     *image_bytes = end;
-    let mut head = [0; 512];
     if !source.read(0, &mut head) { return InstallIssue::Unreadable; }
-    if !head_matches_manifest(&head, manifest) { return InstallIssue::Identity; }
+    let kind = classify(&head);
+    if let SlotImage::WrongDevice(target) = kind { return InstallIssue::WrongDevice(target); }
+    if !matches_manifest(kind, &head, manifest) { return InstallIssue::Identity; }
     if newt { *order = semver2_compare(CStr::from_bytes_until_nul(&manifest.version).ok(), running); }
     InstallIssue::None
 }

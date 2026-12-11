@@ -19,6 +19,7 @@ import time
 
 from bench_candidate import FLASH, Candidate, json_bytes, other_image, partition_layout, require, sha, write_span
 from bench_device import Device
+from device_profiles import PROFILES, X3, target_argument
 from bench_lease import lease_unit, load_identity, save
 import x3_slots
 from x3_slots import HEAD, OTADATA, OTADATA_SIZE, SLOTS, SLOT_SIZE
@@ -301,16 +302,16 @@ def install_other(device, session, identity, image, step, unit, restore=None):
             'slot_after': vars(x3_slots.classify(payload[:HEAD])), 'replaced': vars(images[target])}
 
 
-def report_slots(device, step):
+def report_slots(device, step, profile=X3):
     """Read-only: partition table, selection records and both slot heads, then reset."""
     step('usb-mac-security-flash', device.connect)
-    partition_layout(step('partition-table', lambda: device.read(0x8000, 0x1000)))
-    ota = step('selection', lambda: device.read(OTADATA, OTADATA_SIZE))
-    heads = [step(f'app{i}-head', lambda offset=offset: device.read(offset, HEAD)) for i, offset in enumerate(SLOTS)]
-    result = {'images': [{'slot': f'app{i}', **vars(x3_slots.classify(head))} for i, head in enumerate(heads)],
+    partition_layout(step('partition-table', lambda: device.read(0x8000, 0x1000)), profile)
+    ota = step('selection', lambda: device.read(profile.otadata, OTADATA_SIZE))
+    heads = [step(f'app{i}-head', lambda offset=offset: device.read(offset, HEAD)) for i, offset in enumerate(profile.slots)]
+    result = {'images': [{'slot': f'app{i}', **vars(x3_slots.classify(head, profile))} for i, head in enumerate(heads)],
               'selection': [vars(record) for record in x3_slots.selections(ota)]}
     try:
-        result['decision'] = x3_slots.decide(ota, heads).report(ota)
+        result['decision'] = x3_slots.decide(ota, heads, profile=profile).report(ota)
     except x3_slots.Refused as refusal:
         result['refused'] = str(refusal)
     step('reset', device.reset)
@@ -324,6 +325,7 @@ def main():
                         help='install/restore write Newt\'s slot; boot-newt/boot-other only select; slots only reads; '
                              'install-other/restore-other write only the slot that does not boot')
     parser.add_argument('candidate', type=Path, nargs='?', help='Newt candidate directory, or install-other\'s image')
+    target_argument(parser)
     parser.add_argument('--manifest-sha256')
     parser.add_argument('--image-sha256', help='install-other: the pinned SHA-256 of the image')
     parser.add_argument('--from', dest='source', type=Path, help='restore-other: the install-other session')
@@ -341,6 +343,9 @@ def main():
                      'every other action a candidate and --manifest-sha256')
     if args.repair_invalid and args.action not in ('install', 'restore'):
         parser.error('--repair-invalid applies only to install and restore')
+    profile = PROFILES[args.target]
+    if profile != X3 and args.action != 'slots':
+        parser.error('This bench profile supports slot inspection only')
     os.umask(0o077)
     started = time.monotonic()
     identity = load_identity(args.identity_rule)
@@ -372,14 +377,14 @@ def main():
         with lease_unit(identity['mac']) as unit:
             unit.set_context(run, args.session)
             try:
-                device = Device(identity)
+                device = Device(identity) if profile == X3 else Device(identity, profile)
                 if candidate:
                     receipt['result'] = install(device, args.session, identity, candidate, step, unit,
                                                 args.action, args.repair_invalid)
                 elif image or restore:
                     receipt['result'] = install_other(device, args.session, identity, image, step, unit, restore)
                 else:
-                    receipt['result'] = report_slots(device, step)
+                    receipt['result'] = report_slots(device, step, profile)
                 device.close()  # Keep the lease through port closure and receipt publication.
                 receipt['status'] = 'PASS'
                 receipt['steps'] = step.results

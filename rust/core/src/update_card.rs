@@ -2,6 +2,7 @@
 //! Read-only SD-card firmware update offer classifier. MIT. Caller lends transient scratch and window regions; no filesystem owner or installer.
 #![forbid(unsafe_code)]
 use core::ffi::CStr;
+use salamander_device::{APP_MARK_FORMAT, APP_MARK_OFFSET, CURRENT, TARGETS, Target, newt_app_mark};
 use crate::update_manifest::{MAX_BYTES, UpdateKind, UpdateManifest, parse_update_manifest};
 #[path = "update_card/image.rs"]
 mod image;
@@ -15,11 +16,11 @@ pub const FIRMWARE_FILES: usize = 3;
 pub const OFFERS: usize = 4;
 pub const PATH_BYTES: usize = DIRECTORY.to_bytes_with_nul().len() + FILE_BYTES;
 pub const WINDOW_BYTES: usize = 4096;
-pub const APP_SLOT_BYTES: u32 = 0x770000;
+pub const APP_SLOT_BYTES: u32 = CURRENT.slots.bytes;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
-pub enum SlotImage { Empty = 0, #[default] Invalid = 1, Other = 2, Newt = 3 }
+pub enum SlotImage { Empty = 0, #[default] Invalid = 1, Other = 2, Newt = 3, WrongDevice(Option<Target>) }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum FirmwareName { #[default] Unknown, CrossInk, CrossPoint }
@@ -80,11 +81,21 @@ pub fn read_whole(files: &mut dyn Files, fd: i32, mut out: &mut [u8]) -> bool {
     true
 }
 
-/// The only identity operations the frozen offer needs, from app_slot_identity.h.
+/// Recognize Newt marks before an image can be offered as other firmware.
 fn classify(head: &[u8; 512]) -> SlotImage {
     if head.iter().all(|&v| v == 0xff) { return SlotImage::Empty; }
     if head[0] != 0xe9 || head[32..36] != 0xabcd5432u32.to_le_bytes() { return SlotImage::Invalid; }
-    if &head[288..304] == b"NEWT-X3-APP\0\x01\0\0\0" { SlotImage::Newt } else { SlotImage::Other }
+    let descriptor_tail = &head[APP_MARK_OFFSET..];
+    let own_mark = CURRENT.target.identity().mark;
+    if descriptor_tail.starts_with(&own_mark) {
+        return if descriptor_tail[own_mark.len()..][..4] == APP_MARK_FORMAT.to_le_bytes() {
+            SlotImage::Newt
+        } else {
+            SlotImage::Invalid
+        };
+    }
+    let Some(mark) = newt_app_mark(descriptor_tail) else { return SlotImage::Other };
+    SlotImage::WrongDevice(TARGETS.into_iter().find(|target| mark == target.identity().mark))
 }
 pub fn firmware_name(head: &[u8; 512]) -> FirmwareName {
     let project = &head[80..112];
@@ -93,10 +104,10 @@ pub fn firmware_name(head: &[u8; 512]) -> FirmwareName {
     else { FirmwareName::Unknown }
 }
 
-pub fn read_newt_offer(files: &mut dyn Files, scratch: &mut [u8; MAX_BYTES + 1]) -> UpdateOffer {
-    let mut offer = UpdateOffer::default();
+pub fn read_newt_offer(files: &mut dyn Files, scratch: &mut [u8; MAX_BYTES + 1], offer: &mut UpdateOffer) {
+    *offer = UpdateOffer::default();
     let fd = files.open(NEWT_MANIFEST);
-    if fd < 0 { return offer; }
+    if fd < 0 { return; }
     offer.present = true;
     let mut length = 0;
     let mut got = 0;
@@ -109,7 +120,10 @@ pub fn read_newt_offer(files: &mut dyn Files, scratch: &mut [u8; MAX_BYTES + 1])
     }
     files.close(fd);
     offer.readable = got >= 0 && length <= MAX_BYTES && parse_update_manifest(Some(scratch), length, &mut offer.manifest);
-    offer
+    if offer.readable && !offer.manifest.target.matches_current() {
+        offer.image = SlotImage::WrongDevice(offer.manifest.target.known());
+        offer.readable = false;
+    }
 }
 pub fn read_firmware_offer(files: &mut dyn Files, offer: &mut UpdateOffer, head: &mut [u8; 512]) {
     offer.present = true;
@@ -132,9 +146,9 @@ pub fn read_firmware_offer(files: &mut dyn Files, offer: &mut UpdateOffer, head:
     offer.readable = offer.image == SlotImage::Other;
 }
 pub fn read_card_offers(files: &mut dyn Files, directory: &mut dyn Directory, offers: &mut [UpdateOffer; OFFERS], more_files: &mut bool, scratch: &mut [u8; MAX_BYTES + 1]) {
-    offers.fill(UpdateOffer::default());
-    offers[0] = read_newt_offer(files, scratch);
-    let files_out = &mut offers[1..];
+    let [newt, files_out @ ..] = offers;
+    read_newt_offer(files, scratch, newt);
+    files_out.fill(UpdateOffer::default());
     let mut count = 0;
     *more_files = false;
     if directory.open(DIRECTORY) {

@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MIT
+// The SDK's wire bytes are the ledger. Decode each activated bank and each
+// plane independently of the SDK's LUT declarations.
+#include "driver/Uc8279cA4Driver.h"
+#include "driver/UcVcom.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+namespace {
+using freeink::EpdBus;
+using freeink::GrayscaleMode;
+using freeink::RefreshMode;
+using freeink::Uc8279cA4Driver;
+using Bytes = std::vector<uint8_t>;
+constexpr size_t Stride = 96;
+constexpr size_t Height = 552;
+constexpr size_t RamHeight = 600;
+constexpr uint8_t Pof = 0x02, Dslp = 0x07, Old = 0x10, Drf = 0x12, New = 0x13;
+
+struct Row {
+    int net = 0;
+    std::array<unsigned, 7> groups{};
+};
+
+Row decode(const Bytes& data) {
+    assert((data.size() == 49 || data.size() == 42) && "LUT record size");
+    Row row;
+    for (size_t at = 0; at < data.size(); at += 7) {
+        int net = 0;
+        unsigned frames = 0;
+        for (size_t phase = at + 1; phase < at + 5; ++phase) {
+            const unsigned rail = data[phase] >> 6;
+            const int ticks = data[phase] & 63;
+            assert(rail < 3 && "illegal source rail");
+            net += rail == 1 ? ticks : rail == 2 ? -ticks : 0;
+            frames += ticks;
+        }
+        if (frames) {
+            assert(data[at] == 1 && data[at + 5] == 1 && data[at + 6] == 1 &&
+                   "active seven-byte LUT framing");
+        }
+        row.groups[at / 7] = frames;
+        row.net += net;
+    }
+    return row;
+}
+
+struct Paint {
+    std::array<Row, 5> bank{};
+    Bytes old;
+    Bytes next;
+    size_t command;
+
+    int pixel(size_t byte, unsigned bit) const {
+        const bool was = (old[byte] >> bit) & 1;
+        const bool is = (next[byte] >> bit) & 1;
+        return bank[was ? (is ? 1 : 3) : (is ? 2 : 4)].net;
+    }
+};
+
+struct Fixture {
+    EpdBus bus;
+    Uc8279cA4Driver panel;
+    Bytes frame = Bytes(Stride * Height);
+    std::array<Bytes, 5> bank;
+    Bytes old;
+    Bytes next;
+    size_t scanned = 0;
+
+    Fixture() {
+        fakePowered = false;
+        for (size_t i = 0; i < frame.size(); ++i) {
+            frame[i] = uint8_t((i / Stride) ^ (i % Stride) ^ 0x55);
+        }
+        panel.begin(bus);
+    }
+
+    std::vector<Paint> paints() {
+        std::vector<Paint> result;
+        for (; scanned < bus.writes.size(); ++scanned) {
+            const auto& write = bus.writes[scanned];
+            const auto c = write.command;
+            if (c >= 0x20 && c <= 0x24) bank[c - 0x20] = write.bytes;
+            if (c == Old) old = write.bytes;
+            if (c == New) next = write.bytes;
+            if (c != Drf) continue;
+            Paint paint{{}, old, next, scanned};
+            assert(old.size() == RamHeight * Stride && next.size() == old.size());
+            for (size_t row = 0; row < bank.size(); ++row) {
+                paint.bank[row] = decode(bank[row]);
+                assert(paint.bank[row].groups == paint.bank[0].groups && "group differs from VCOM");
+            }
+            assert(paint.bank[0].net == 0 && "VCOM source drive");
+            result.push_back(std::move(paint));
+        }
+        return result;
+    }
+
+    Bytes wire(const Bytes& input) const {
+        Bytes result(RamHeight * Stride, 0xff);
+        for (size_t y = 0; y < Height; ++y) {
+            std::copy_n(input.data() + (Height - 1 - y) * Stride, Stride, result.data() + y * Stride);
+        }
+        return result;
+    }
+
+    void check_mirror(const Paint& paint) {
+        assert(paint.next == wire(frame) && "new plane wire order or white padding");
+        const auto& mirror = bus.writes[paint.command + 1];
+        assert(mirror.command == Old && mirror.bytes == paint.next && "missing post-DRF DTM1 mirror");
+    }
+
+    std::vector<Paint> bw(RefreshMode mode) {
+        panel.display(bus, frame.data(), nullptr, mode, false);
+        auto result = paints();
+        check_mirror(result.back());
+        return result;
+    }
+};
+
+void init_contract(const EpdBus& bus, uint8_t vcom) {
+    unsigned init_count = 0, rail_count = 0, vcom_count = 0, gate_count = 0;
+    for (const auto& w : bus.writes) {
+        if (w.command == 0) ++init_count;
+        if (w.command == 1) {
+            assert(w.bytes == Bytes({0x03, 0x00, 0x72, 0x72}) && "stock rails");
+            ++rail_count;
+        }
+        if (w.command == 0x65) {
+            assert(w.bytes == Bytes(4, 0) && "stock GSST");
+            ++gate_count;
+        }
+        if (w.command == 0x82) {
+            assert(w.bytes == Bytes({vcom}) && "restored VCOM");
+            ++vcom_count;
+        }
+    }
+    assert(init_count && rail_count == init_count && gate_count == init_count && vcom_count >= init_count);
+}
+
+void bw_ledger() {
+    Fixture f;
+    init_contract(f.bus, 0x32);
+    assert(!f.bus.powered && "boot leaves booster parked");
+    const auto cold = f.bw(RefreshMode::Fast);
+    assert(cold.size() == 2 && "cold B/W conditioning pair");
+    int cold_drive[2]{};
+    for (size_t byte = 0; byte < cold.back().next.size(); ++byte) {
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            const int total = cold[0].pixel(byte, bit) + cold[1].pixel(byte, bit);
+            assert(total == 0 && "cold B/W net charge");
+            cold_drive[(cold[1].next[byte] >> bit) & 1] += cold[1].pixel(byte, bit);
+        }
+    }
+    assert(cold_drive[0] > 0 && cold_drive[1] < 0 && "cold pair drives both polarities");
+    f.frame[0] ^= 0xff;
+    for (auto mode : {RefreshMode::Full, RefreshMode::Half}) {
+        const auto full = f.bw(mode);
+        assert(full.size() == 1 && full[0].old == full[0].next && "full refresh OLD = NEW");
+        assert(full[0].bank[1].net == 0 && full[0].bank[4].net == 0 && "full refresh bipolar rows");
+    }
+
+    f.panel.setReaderRefresh(true);
+    for (unsigned i = 0; i < 12; ++i) {
+        const auto paint = f.bw(RefreshMode::Fast);
+        const bool full = i % 5 == 4;
+        const auto& result = paint.front();
+        assert(paint.size() == 1 && result.old == result.next);
+        assert(result.bank[4].net == (full ? 0 : 36) && "stationary black Fast cadence");
+        assert(result.bank[1].net == 0);
+    }
+    f.panel.setBackgroundHint(true);
+    const auto dark = f.bw(RefreshMode::Fast);
+    assert(dark[0].bank[4].net == 8);
+}
+
+void gray_ledger() {
+    Fixture f;
+    f.panel.setVcom(f.bus, 0x3a);
+    f.bw(RefreshMode::Full);
+    f.bus.writes.clear();
+    f.scanned = 0;
+    auto lsb = f.frame;
+    std::reverse(lsb.begin(), lsb.end());
+    f.panel.beginGrayscale(f.bus, f.frame.data(), GrayscaleMode::Direct, RefreshMode::Full, false);
+    f.panel.copyGrayscaleLsb(f.bus, lsb.data());
+    f.panel.copyGrayscaleMsb(f.bus, f.frame.data());
+    f.panel.displayGray(f.bus, f.frame.data(), false, nullptr, true);
+    const auto gray = f.paints();
+    assert(gray.size() == 3);
+    assert(gray[0].bank[3].net == 12 && gray[1].bank[3].net == 12 && "half-full pre-clear");
+    assert(gray[2].old == f.wire(f.frame) && gray[2].next == f.wire(lsb) && "MSB/LSB selector order");
+    for (const auto& row : gray[2].bank) assert(row.net == 0 && "Factory B source balance");
+    assert(!f.bus.powered && "FourGray leaves booster off");
+    const auto restored = f.bw(RefreshMode::Fast);
+    assert(restored.size() == 1 && restored[0].old == restored[0].next &&
+           restored[0].bank[1].net == 0 && restored[0].bank[4].net == 0 &&
+           restored[0].bank[3].net == 24 && "gray-to-B/W is a full bipolar refresh");
+    init_contract(f.bus, 0x3a);
+}
+
+void idle_lifecycle() {
+    Fixture f;
+    f.bw(RefreshMode::Full);
+    const auto start = fakeMillis;
+    const auto writes = f.bus.writes.size();
+    fakeMillis = start + 499;
+    f.panel.controllerIdle(f.bus);
+    assert(f.bus.writes.size() == writes && "POF before idle deadline");
+    fakeMillis = start + 500;
+    f.panel.controllerIdle(f.bus);
+    assert(f.bus.writes.size() == writes + 1 && f.bus.writes.back().command == Pof && "missing idle POF");
+    f.panel.controllerIdle(f.bus);
+    assert(f.bus.writes.size() == writes + 1 && "parked controller was not idle");
+    const auto fast = f.bw(RefreshMode::Fast);
+    assert(fast[0].bank[4].net == 36 && f.bus.powered);
+    f.panel.begin(f.bus);  // Reset pin fake asserts rails are already off.
+    f.bw(RefreshMode::Full);
+    f.panel.deepSleep(f.bus);
+    const auto& entries = f.bus.writes;
+    assert(entries[entries.size() - 2].command == Pof && entries.back().command == Dslp &&
+           entries.back().bytes == Bytes({0xa5}) && "powered deep sleep order");
+}
+
+void measurement() {
+    using freeink::ucReadVcom;
+    for (const auto& sample : {std::array<unsigned, 3>{9400, 0x3a, 0x3a},
+                               {8000, 0x28, 0x28}, {11000, 0x46, 0x46},
+                               {7999, 0x39, 0}, {11001, 0x39, 0}, {0, 0x39, 0},
+                               {9400, 0x00, 0}, {9400, 0x04, 0}, {9400, 0xff, 0}}) {
+        Fixture f;
+        f.bus.measure_duration = sample[0];
+        f.bus.measure_value = uint8_t(sample[1]);
+        assert(ucReadVcom(f.bus) == sample[2] && "invalid AMV sample validated");
+        assert(f.bus.writes[f.bus.reads ? f.bus.writes.size() - 2 : f.bus.writes.size() - 1].bytes ==
+               Bytes({0x11}) && "AMV duration selection");
+    }
+    Fixture f;
+    f.bus.measure_duration = 9400;
+    f.bus.measure_value = 0x3a;
+    assert(f.panel.measureVcom(f.bus) == 0x3a && !f.bus.powered);
+}
+
+}  // namespace
+
+int main() {
+    bw_ledger();
+    gray_ledger();
+    idle_lifecycle();
+    measurement();
+    std::puts("PASS UC8279C rail, waveform, RAM, idle, sleep and AMV ledger");
+}

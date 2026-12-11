@@ -40,22 +40,27 @@ impl CardDownload for Card {
 
 #[test]
 fn latest_feed_only_issues_an_older_return_after_verified_staging() {
-    for (running, candidate, channel, saved, expected, granted) in [
-        (c"0.5.1-dev.2611251500", "0.5.0", TestBuilds::Off, true, OnlineCheck::Ready, true),
-        (c"0.5.1-dev.2611251500", "0.5.0", TestBuilds::Off, false, OnlineCheck::CheckAgain, true),
-        (c"0.5.1-dev.2611251500", "0.5.0", TestBuilds::On, true, OnlineCheck::Latest, false),
-        (c"0.5.1-dev.20261125.1", "0.5.0", TestBuilds::Off, true, OnlineCheck::Ready, true),
-        (c"0.5.1-dev.20261125.1", "0.5.0", TestBuilds::Off, false, OnlineCheck::CheckAgain, true),
-        (c"0.5.1-dev.20261125.1", "0.5.0", TestBuilds::On, true, OnlineCheck::Latest, false),
-        (c"0.5.1", "0.5.0", TestBuilds::Off, true, OnlineCheck::Latest, false),
-        (c"0.5.1-dev.20261125.1", "0.4.1", TestBuilds::Off, true, OnlineCheck::ReturnIncompatible, false),
-        (c"0.5.1-dev.20261125.1", "0.5.1-alpha", TestBuilds::Off, true, OnlineCheck::WrongFile, false),
-        (c"0.5.1-dev.20261125.1", "0.6.0", TestBuilds::Off, true, OnlineCheck::Ready, false),
+    for (running, candidate, channel, saved, expected, granted, target_id) in [
+        (c"0.5.1-dev.2611251500", "0.5.0", TestBuilds::Off, true, OnlineCheck::Ready, true, None),
+        (c"0.5.1-dev.2611251500", "0.5.0", TestBuilds::Off, false, OnlineCheck::CheckAgain, true, None),
+        (c"0.5.1-dev.2611251500", "0.5.0", TestBuilds::On, true, OnlineCheck::Latest, false, None),
+        (c"0.5.1-dev.20261125.1", "0.5.0", TestBuilds::Off, true, OnlineCheck::Ready, true, None),
+        (c"0.5.1-dev.20261125.1", "0.5.0", TestBuilds::Off, false, OnlineCheck::CheckAgain, true, None),
+        (c"0.5.1-dev.20261125.1", "0.5.0", TestBuilds::On, true, OnlineCheck::Latest, false, None),
+        (c"0.5.1", "0.5.0", TestBuilds::Off, true, OnlineCheck::Latest, false, None),
+        (c"0.5.1-dev.20261125.1", "0.4.1", TestBuilds::Off, true, OnlineCheck::ReturnIncompatible, false, None),
+        (c"0.5.1-dev.20261125.1", "0.5.1-alpha", TestBuilds::Off, true, OnlineCheck::WrongFile, false, None),
+        (c"0.5.1-dev.20261125.1", "0.6.0", TestBuilds::Off, true, OnlineCheck::Ready, false, None),
+        (c"0.5.1", "0.6.0", TestBuilds::Off, true, OnlineCheck::Ready, false, Some("xteink-x3")),
+        (c"0.5.1", "0.6.0", TestBuilds::Off, true, OnlineCheck::WrongDevice(Some(salamander_device::Target::A4)), false, Some("eego-a4")),
+        (c"0.5.1", "0.6.0", TestBuilds::Off, true, OnlineCheck::WrongDevice(None), false, Some("future-reader")),
     ] {
         let source = crate::update_card::slot_installer::identity::newt_app_identity(running, Some(c"0123456789ab"));
         let listing = format!("{{\"assets\":[{{\"name\":\"newt.manifest\",\"browser_download_url\":\"https://example.invalid/newt.manifest\"}},{{\"name\":\"newt.bin\",\"browser_download_url\":\"https://example.invalid/newt.bin\",\"size\":512}}]}}");
         let listing = if channel == TestBuilds::On { format!("[{listing}]") } else { listing };
-        let manifest = format!("format=newt-update-1\nkind=newt\nversion={candidate}\nbuild=0123456789ab\nsize=512\nsha256={}\n", "07".repeat(32));
+        let prefix = target_id.map_or_else(|| "format=newt-update-1\nkind=newt\n".into(),
+            |id| format!("format=newt-update-2\nkind=newt\ntarget={id}\n"));
+        let manifest = format!("{prefix}version={candidate}\nbuild=0123456789ab\nsize=512\nsha256={}\n", "07".repeat(32));
         let mut client = Client { replies: vec![listing.into_bytes(), manifest.into_bytes(), vec![0; 512]], current: Vec::new(), opens: 0 };
         let mut card = Card { saved, grant: None, regular: false };
         let mut work = OnlineWork { url: &mut [0; URL_BYTES], location: &mut [0; URL_BYTES],
