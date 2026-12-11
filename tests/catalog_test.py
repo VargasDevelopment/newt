@@ -46,7 +46,7 @@ class Releases:
         assets = []
 
         def pair(target, image_name, manifest_name, tagged):
-            image = f'{target} {version}'.encode()  # an image's identity; its size is the asset's
+            image = f'{target} {version}{"" if tagged else " legacy"}'.encode()  # its size is the asset's
             text = write_manifest(UpdateManifest(version, sha(image)[:12], 4_000_000 + len(image), sha(image),
                                                  target if tagged else None))
             assets.extend(({'name': image_name, 'size': 4_000_000 + len(image), 'digest': 'sha256:' + sha(image)},
@@ -76,6 +76,15 @@ class Releases:
     def drop(self, tag, name):
         release = next(release for release in self.releases if release['tag_name'] == tag)
         release['assets'] = [found for found in release['assets'] if found['name'] != name]
+
+    def snapshot(self, folder):
+        """Writes the releases as a --snapshot folder."""
+        (folder / 'assets').mkdir(parents=True)
+        (folder / 'releases.json').write_text(json.dumps(self.releases))
+        for (tag, name), text in self.files.items():
+            (folder / 'assets' / tag).mkdir(exist_ok=True)
+            (folder / 'assets' / tag / name).write_bytes(text)
+        return folder
 
     def files_out(self):
         return catalog.catalog_files(self.releases, self.read)
@@ -171,6 +180,8 @@ class CatalogTests(unittest.TestCase):
     def test_an_unreleased_target_has_no_stable_pointer(self):
         releases = Releases()
         releases.add('0.16.0', [X3.id], legacy=True)
+        self.assertEqual(releases.catalog()['targets'][A4.id], {'stable': None, 'test': None})
+        self.assertIsNone(pointer(releases.files_out(), A4.id, 'test'))
         releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
         files = releases.files_out()
         self.assertIsNone(releases.catalog()['targets'][A4.id]['stable'])
@@ -220,6 +231,15 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(TypeError):  # the second file is not bytes
                 catalog.write_tree(Path(scratch) / 'out', {'catalog.json': b'{}', 'updates/1/x/stable.manifest': None})
             self.assertEqual(list(Path(scratch).iterdir()), [])
+
+    def test_a_refused_catalog_writes_nothing(self):
+        releases = Releases()
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.releases[0]['assets'][1]['digest'] = 'sha256:' + '0' * 64  # newt-xteink-x3.manifest
+        with tempfile.TemporaryDirectory() as scratch:
+            snapshot = releases.snapshot(Path(scratch) / 'snapshot')
+            self.assertEqual(run('--snapshot', snapshot, '--out', Path(scratch) / 'out'), 1)
+            self.assertEqual(sorted(path.name for path in Path(scratch).iterdir()), ['snapshot'])
 
     def test_drafts_are_excluded(self):
         releases = Releases()
@@ -381,12 +401,7 @@ class CatalogTests(unittest.TestCase):
                     (pointers / 'xteink-x3/stable.manifest').rename(pointers.parents[2] / 'kept')),
         }
         with tempfile.TemporaryDirectory() as scratch:
-            snapshot = Path(scratch) / 'snapshot'
-            (snapshot / 'assets').mkdir(parents=True)
-            (snapshot / 'releases.json').write_text(json.dumps(releases.releases))
-            for (tag, name), text in releases.files.items():
-                (snapshot / 'assets' / tag).mkdir(exist_ok=True)
-                (snapshot / 'assets' / tag / name).write_bytes(text)
+            snapshot = releases.snapshot(Path(scratch) / 'snapshot')
             check = lambda out: run('--snapshot', snapshot, '--check', out)
             self.assertEqual(run('--snapshot', snapshot, '--out', Path(scratch) / 'out'), 0)
             self.assertEqual(check(Path(scratch) / 'out'), 0)
