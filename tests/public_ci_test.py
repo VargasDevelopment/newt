@@ -557,17 +557,23 @@ python3() {
         self.assertNotIn('a4-build', jobs['gate']['needs'])
         self.assertEqual(jobs['gate']['needs'], ['classify', 'check', 'docs'])
 
-        # Decoupled from unrelated X3 host prerequisites (LLVM, OpenSSL, C3 Rust, release venv).
+        # Decoupled from unrelated X3 host prerequisites (LLVM, OpenSSL, C3 Rust, release venv/locks).
+        self.assertEqual(job['timeout-minutes'], '70')
         self.assertNotIn('NEWT_RUST_ACQUISITION_APPROVED', job['env'])
         self.assertNotIn('ci_hosted.py', json.dumps(job))
+        self.assertNotIn('ci_environment.py', json.dumps(job))
         shared_env = {k: v for k, v in self.check['env'].items()
                       if k not in ('PART', 'NEWT_RUST_ACQUISITION_APPROVED')}
         self.assertEqual(job['env'], shared_env)
         steps = {step['name']: step for step in job['steps']}
         names = [step['name'] for step in job['steps']]
-        a4_start = names.index('Restore the A4 PlatformIO and S3 toolchains a fresh run made from these locks')
-        for name in names[:a4_start]:
+        preflight_idx = names.index('Reject unavailable A4 runtime or changed source before acquisition')
+        for name in names[:preflight_idx]:
             self.assertEqual(steps[name], self.step(name), name)
+        self.assertEqual(steps['Reject unavailable A4 runtime or changed source before acquisition']['run'],
+                         'python3 -B tools/ci_a4_toolchain.py --check-host')
+        self.assertEqual(steps['Which tier this run takes (tools/gate_tier.py)'],
+                         self.step('Which tier this run takes (tools/gate_tier.py)'))
 
         # Dedicated A4 + PlatformIO caches are keyed on their locks and saved only on non-PR runs before build.
         saves = [step for step in job['steps'] if step.get('uses', '').startswith('actions/cache/save@')]

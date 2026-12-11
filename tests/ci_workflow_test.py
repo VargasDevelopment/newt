@@ -807,10 +807,11 @@ class GateControls(unittest.TestCase):
             ('a4-wifi-update', [penv_python, '-B', str(self.root / 'tools/firmware-build-a4.py'), '--wifi-update']),
         ]
         self.assertEqual(gate.commands(self.root, sys.executable, 'push', 'eego-a4'), expected_cmds)
-        calls = []
+        calls, timeouts = [], []
 
         def execute(command, **kwargs):
             calls.append(command)
+            timeouts.append(kwargs.get('timeout'))
             return subprocess.CompletedProcess(command, 0)
 
         with patch.object(gate, 'committed_source', side_effect=[self.identity, self.identity]), \
@@ -822,6 +823,7 @@ class GateControls(unittest.TestCase):
                 patch.object(gate.subprocess, 'run', side_effect=execute), redirect_stdout(io.StringIO()):
             gate.run_gate(self.root, self.expected, store=self.root / 'store', part='eego-a4')
         self.assertEqual(calls, [cmd for _, cmd in expected_cmds])
+        self.assertTrue(all(isinstance(t, float) and 0 < t <= 1440 for t in timeouts), timeouts)
         validate_x3.assert_not_called()
         restore_objs.assert_not_called()
         save_objs.assert_not_called()
@@ -829,6 +831,25 @@ class GateControls(unittest.TestCase):
         report = json.loads((self.root / '.build/ci-gate/report.json').read_text())
         self.assertEqual(report['part'], 'eego-a4')
         self.assertNotIn('reviewed_ui_frames', report['coverage'])
+
+        # Negative control: a hung A4 build is stopped at its live deadline and writes no report.
+        def hang(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+
+        with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate.subprocess, 'run', side_effect=hang), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(gate.gate_tier.GateFailure, 'timed out during a4-offline'):
+                gate.run_gate(self.root, self.expected, part='eego-a4')
+        self.assertFalse((self.root / '.build/ci-gate/report.json').exists())
+
+        # Negative control: already-expired deadline stops before launching any A4 build.
+        with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate.subprocess, 'run') as never_run, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(gate.gate_tier.GateFailure, 'exceeded its budget before a4-offline'):
+                gate.run_gate(self.root, self.expected, started=gate.time.time() - 5000, part='eego-a4')
+            never_run.assert_not_called()
 
 
 if __name__ == '__main__':

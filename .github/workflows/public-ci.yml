@@ -288,7 +288,7 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     # The job's own per-target tier budget (tools/gate-time-budgets.json) stops it first.
-    timeout-minutes: 120
+    timeout-minutes: 70
     env:
       EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       PYTHONDONTWRITEBYTECODE: '1'
@@ -360,8 +360,8 @@ jobs:
           PYTHON
           test -x "$(dirname "$python_path")/python3"
           echo "$(dirname "$python_path")" >> "$GITHUB_PATH"
-      - name: Reject unavailable runtime or changed source before acquisition
-        run: python3 -B tools/ci_environment.py --check-host
+      - name: Reject unavailable A4 runtime or changed source before acquisition
+        run: python3 -B tools/ci_a4_toolchain.py --check-host
       - name: Which tier this run takes (tools/gate_tier.py)
         id: tier
         shell: bash

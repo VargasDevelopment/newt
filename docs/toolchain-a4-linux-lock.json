@@ -8,6 +8,23 @@
   "idf_version": "v5.5.2-729-g87912cd291",
   "derived_target_options": "rustc --edition 2024 --target xtensa-esp32s3-none-elf --crate-type rlib -Copt-level=s -Cpanic=abort from matching rust-src; compiler_builtins 0.1.160 features compiler-builtins,mem,no-f16-f128",
   "download_bytes": 778208965,
+  "tool_sha256": {
+    "rust/bin/rustc": "ea75f936653f9d91b3802eca6683d46ed4ad7e49f91dea27260fc3ae0617c6b9",
+    "rust/bin/cargo": "0240250a17979b0eba8e8d514bf928a7cffc5794e613c789f365d24aac7bd405",
+    "gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc": "6d1f2028fac63b319f5ae7cd56fe6719377a0a5cd30d2cac5e7bad7b93949566",
+    "gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm": "6d1f2028fac63b319f5ae7cd56fe6719377a0a5cd30d2cac5e7bad7b93949566",
+    "gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-size": "6d1f2028fac63b319f5ae7cd56fe6719377a0a5cd30d2cac5e7bad7b93949566",
+    "gcc/xtensa-esp-elf/bin/xtensa-esp-elf-gcc": "dba65dbea76ec929857c4137c6e896307c1571c249686ca38a572b861e2de16a",
+    "gcc/xtensa-esp-elf/bin/xtensa-esp-elf-nm": "abf3f68c8aa3351549f898ec9cd2249080fda2502db018cacfd028a4a75a8377",
+    "gcc/xtensa-esp-elf/bin/xtensa-esp-elf-size": "254398ce4aaad86baf4976e6b3aa774eb83a1e490baf6d263d5f1846aeec0c9b",
+    "idf/esp32-arduino-libs/esp32s3/pioarduino-build.py": "90360243255e7293c2b6ff7e5d1a09a4af2cc16419d6e20509c8fe3d106e27dc",
+    "idf/esp32-arduino-libs/esp32s3/flags/defines": "715137470dcbdddfb94e29e4039672d6eeda985110a4e6b62d91a011b66df8b4"
+  },
+  "derived_sysroot_sha256": {
+    "libcore.rlib": "f1254989ba96594b4bfd26c5b4f661bde7e8c0ae42376bb803e8bb199f2b07bc",
+    "libcompiler_builtins.rlib": "da65ab99b5429e08093fe8582e7f011117d241fa93f4fc12ed60d3a0ce455725",
+    "liballoc.rlib": "4f947adc1474a842d42b84798dffa8bde377d8b3671334697653d3062951fc6e"
+  },
   "artifacts": [
     {
       "role": "rust",

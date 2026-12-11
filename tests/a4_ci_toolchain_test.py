@@ -90,12 +90,16 @@ class A4CiToolchainTests(unittest.TestCase):
             ('xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc', fake_gcc, tarfile.REGTYPE, '', 0o755),
             ('xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm', fake_tool, tarfile.REGTYPE, '', 0o755),
             ('xtensa-esp-elf/bin/xtensa-esp32s3-elf-size', fake_tool, tarfile.REGTYPE, '', 0o755),
+            ('xtensa-esp-elf/bin/xtensa-esp-elf-gcc', fake_gcc, tarfile.REGTYPE, '', 0o755),
+            ('xtensa-esp-elf/bin/xtensa-esp-elf-nm', fake_tool, tarfile.REGTYPE, '', 0o755),
+            ('xtensa-esp-elf/bin/xtensa-esp-elf-size', fake_tool, tarfile.REGTYPE, '', 0o755),
             ('xtensa-esp-elf/bin/xtensa-esp-elf-cc', b'', tarfile.SYMTYPE, 'xtensa-esp32s3-elf-gcc', 0o777),
         ])
+        idf_build_py = b'# s3 build\n'
+        idf_defines = b'-DIDF_VER=\\"v5.5.2-729-g87912cd291\\" -DESP_PLATFORM\n'
         idf_tar = self.tar_gz(raw / 'idf-fixture.tar.gz', [
-            ('esp32-arduino-libs/esp32s3/pioarduino-build.py', b'# s3 build\n', tarfile.REGTYPE, '', 0o644),
-            ('esp32-arduino-libs/esp32s3/flags/defines',
-             b'-DIDF_VER=\\"v5.5.2-729-g87912cd291\\" -DESP_PLATFORM\n', tarfile.REGTYPE, '', 0o644),
+            ('esp32-arduino-libs/esp32s3/pioarduino-build.py', idf_build_py, tarfile.REGTYPE, '', 0o644),
+            ('esp32-arduino-libs/esp32s3/flags/defines', idf_defines, tarfile.REGTYPE, '', 0o644),
             ('esp32-arduino-libs/esp32c3/pioarduino-build.py', b'# other chip\n', tarfile.REGTYPE, '', 0o644),
         ])
         paths = {'rust': rust_tar, 'rust_src': rust_src_tar, 'gcc': gcc_tar, 'idf_libs': idf_tar}
@@ -109,6 +113,9 @@ class A4CiToolchainTests(unittest.TestCase):
             }
             for role, path in paths.items()
         ]
+        def h(data: bytes) -> str:
+            return hashlib.sha256(data).hexdigest()
+
         lock = {
             'schema': 1,
             'target': 'linux-x86_64',
@@ -119,6 +126,23 @@ class A4CiToolchainTests(unittest.TestCase):
             'idf_version': 'v5.5.2-729-g87912cd291',
             'derived_target_options': 'synthetic options',
             'download_bytes': sum(item['size'] for item in artifacts),
+            'tool_sha256': {
+                'rust/bin/rustc': h(fake_rustc),
+                'rust/bin/cargo': h(fake_cargo),
+                'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc': h(fake_gcc),
+                'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm': h(fake_tool),
+                'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-size': h(fake_tool),
+                'gcc/xtensa-esp-elf/bin/xtensa-esp-elf-gcc': h(fake_gcc),
+                'gcc/xtensa-esp-elf/bin/xtensa-esp-elf-nm': h(fake_tool),
+                'gcc/xtensa-esp-elf/bin/xtensa-esp-elf-size': h(fake_tool),
+                'idf/esp32-arduino-libs/esp32s3/pioarduino-build.py': h(idf_build_py),
+                'idf/esp32-arduino-libs/esp32s3/flags/defines': h(idf_defines),
+            },
+            'derived_sysroot_sha256': {
+                'libcore.rlib': h(b'synthetic-rlib:core\n'),
+                'libcompiler_builtins.rlib': h(b'synthetic-rlib:compiler_builtins\n'),
+                'liballoc.rlib': h(b'synthetic-rlib:alloc\n'),
+            },
             'artifacts': artifacts,
         }
         (root / a4_ci.LOCK_PATH).write_text(json.dumps(lock, indent=2) + '\n')
@@ -328,6 +352,68 @@ class A4CiToolchainTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         builder.require_store(store)
                     compiler_exec.assert_not_called()
+
+    def test_modified_cargo_build_script_or_paired_rlib_receipt_tamper_fail_closed(self):
+        """Independently committed digests reject modified cargo, pioarduino-build.py, and paired rlib+receipt."""
+        spec = importlib.util.spec_from_file_location('a4_builder_tamper_test', ROOT / 'tools/firmware-build-a4.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+
+        for target_rel in ('rust/bin/cargo', 'idf/esp32-arduino-libs/esp32s3/pioarduino-build.py'):
+            with self.subTest(modified=target_rel):
+                root = self.fixture_root()
+                lock, paths = self.make_synthetic_store_archives(root)
+                cache = self.seed_raw_cache(root, paths)
+                store = root / a4_ci.STORE_DIR
+                a4_ci.materialize_store(root, store, cache, lock)
+
+                victim = store / target_rel
+                mode = victim.stat().st_mode
+                victim.write_bytes(b'#!/bin/sh\necho tampered\n')
+                victim.chmod(mode)
+                with patch.object(a4_ci, 'read_lock', return_value=lock), \
+                        patch.object(a4_ci.subprocess, 'run') as compiler_exec:
+                    with self.assertRaisesRegex(RuntimeError, 'tool digest differs from committed lock'):
+                        builder.require_store(store)
+                    compiler_exec.assert_not_called()
+
+        # Modifying an rlib AND its RECEIPT.json entry together fails closed under strict_sysroot=True.
+        root = self.fixture_root()
+        lock, paths = self.make_synthetic_store_archives(root)
+        cache = self.seed_raw_cache(root, paths)
+        store = root / a4_ci.STORE_DIR
+        a4_ci.materialize_store(root, store, cache, lock)
+        libcore = store / 'rust/lib/rustlib/xtensa-esp32s3-none-elf/lib/libcore.rlib'
+        libcore.write_bytes(b'forged-core')
+        receipt_path = store / 'RECEIPT.json'
+        receipt = json.loads(receipt_path.read_text())
+        for key in list(receipt['derived_target_sysroot']):
+            if key.endswith('libcore.rlib'):
+                receipt['derived_target_sysroot'][key] = a4_ci.sha256_file(libcore)
+        receipt_path.write_text(json.dumps(receipt))
+        with patch.object(a4_ci.subprocess, 'run') as compiler_exec:
+            with self.assertRaisesRegex(RuntimeError, 'committed deterministic lock'):
+                a4_ci.verify_store(store, lock, strict_sysroot=True)
+            compiler_exec.assert_not_called()
+
+    def test_a4_host_preflight_requires_exact_runtime_without_release_or_openssl_inputs(self):
+        root = self.fixture_root()
+        self.make_synthetic_store_archives(root)
+        # No requirements-release.txt, no .github/ci-release-linux-lock.json, no /usr/bin/make or perl needed.
+        with patch.object(ci_toolchain, 'require_runner') as runner, \
+                patch.object(ci_toolchain, 'read_lock') as pio_lock, \
+                patch.object(Path, 'read_text', return_value='ID=ubuntu\n'), \
+                patch.object(a4_ci, 'read_lock') as a4_lock, \
+                patch('ci_gate.committed_source') as source:
+            a4_ci.check_host(root, 'a' * 40)
+            runner.assert_called_once_with('linux-x86_64')
+            a4_lock.assert_called_once_with(root)
+            pio_lock.assert_called_once_with(root, 'linux-x86_64')
+            source.assert_called_once_with(root, 'a' * 40)
+        with patch.object(ci_toolchain, 'require_runner'), \
+                patch.object(Path, 'read_text', return_value='ID=debian\n'):
+            with self.assertRaisesRegex(RuntimeError, 'Ubuntu'):
+                a4_ci.check_host(root, 'a' * 40)
 
     def test_failed_materialization_or_verification_leaves_final_store_and_record_absent(self):
         """Atomic publication: neither partial store nor manifest record appears on failure."""

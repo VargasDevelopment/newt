@@ -47,9 +47,16 @@ REQUIRED_TOOLS = (
     ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc', True),
     ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm', True),
     ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-size', True),
+    ('gcc/xtensa-esp-elf/bin/xtensa-esp-elf-gcc', True),
+    ('gcc/xtensa-esp-elf/bin/xtensa-esp-elf-nm', True),
+    ('gcc/xtensa-esp-elf/bin/xtensa-esp-elf-size', True),
     ('idf/esp32-arduino-libs/esp32s3/pioarduino-build.py', False),
     ('idf/esp32-arduino-libs/esp32s3/flags/defines', False),
 )
+
+
+def valid_sha256(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
 
 
 def sha256_file(path: Path) -> str:
@@ -87,6 +94,15 @@ def read_lock(root: Path = ROOT) -> dict:
         names.add(item['filename'])
     if roles != REQUIRED_ROLES or sum(item['size'] for item in artifacts) != lock.get('download_bytes'):
         raise RuntimeError('A4 toolchain lock inventory or download_bytes differs from the pinned archives')
+    tool_sha256 = lock.get('tool_sha256')
+    expected_tools = {rel for rel, _ in REQUIRED_TOOLS}
+    if (not isinstance(tool_sha256, dict) or set(tool_sha256) != expected_tools
+            or not all(valid_sha256(digest) for digest in tool_sha256.values())):
+        raise RuntimeError('A4 toolchain lock tool_sha256 pins are missing or malformed')
+    sysroot_sha256 = lock.get('derived_sysroot_sha256')
+    if (not isinstance(sysroot_sha256, dict) or set(sysroot_sha256) != set(SYSROOT_RLIBS)
+            or not all(valid_sha256(digest) for digest in sysroot_sha256.values())):
+        raise RuntimeError('A4 toolchain lock derived_sysroot_sha256 pins are missing or malformed')
     return lock
 
 
@@ -234,8 +250,14 @@ def verify_contained_tree(store: Path, subtree: str) -> None:
                 raise RuntimeError(f'Unsupported S3 toolchain entry: {entry.relative_to(store)}')
 
 
-def verify_store(store: Path, lock: dict | None = None) -> dict:
-    """Canonical fail-closed verifier for local and CI-materialized S3 toolchain stores."""
+def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool = False) -> dict:
+    """Canonical fail-closed verifier for local and CI-materialized S3 toolchain stores.
+
+    Always verifies every required compiler/tool binary and Arduino build script against
+    the independently committed lock (`tool_sha256`) and verifies tree containment BEFORE
+    executing either compiler. When `strict_sysroot=True` (CI materialization and cache
+    reuse), also requires exact byte match to the lock's deterministic `derived_sysroot_sha256`.
+    """
     lock = read_lock(ROOT) if lock is None else lock
     if not store.is_dir():
         raise RuntimeError(f'S3 toolchain store does not exist: {store}')
@@ -249,16 +271,29 @@ def verify_store(store: Path, lock: dict | None = None) -> dict:
             or lock['gcc_version_marker'] not in receipt.get('gcc_version', '')
             or lock['rustc_version_marker'] not in receipt.get('rustc_version', '')):
         raise RuntimeError('S3 toolchain receipt differs from the locked A4 toolchain pins')
+    receipt_archives = receipt.get('archives')
+    if not isinstance(receipt_archives, list):
+        raise RuntimeError('S3 toolchain receipt is missing archives provenance')
+    expected_archives = {item['filename']: (item['sha256'], item['size']) for item in lock['artifacts']}
+    actual_archives = {
+        entry.get('name'): (entry.get('sha256'), entry.get('size'))
+        for entry in receipt_archives if isinstance(entry, dict)
+    }
+    if len(receipt_archives) != len(expected_archives) or actual_archives != expected_archives:
+        raise RuntimeError('S3 toolchain receipt archives differ from the locked A4 toolchain pins')
 
-    # Check tree containment and executable/sysroot integrity BEFORE running either compiler.
+    # Check tree containment and independently pinned tool/script digests BEFORE running either compiler.
     for subtree in VERIFIED_SUBTREES:
         verify_contained_tree(resolved, subtree)
+    pinned_tools = lock['tool_sha256']
     for relative, executable in REQUIRED_TOOLS:
         tool = require_contained_path(resolved, relative)
         if not tool.is_file():
             raise RuntimeError(f'Missing required S3 toolchain tool or input: {relative}')
         if executable and not (tool.stat().st_mode & stat.S_IXUSR):
             raise RuntimeError(f'Required S3 toolchain binary is not executable: {relative}')
+        if sha256_file(tool) != pinned_tools[relative]:
+            raise RuntimeError(f'S3 toolchain tool digest differs from committed lock: {relative}')
 
     defines = (resolved / 'idf/esp32-arduino-libs/esp32s3/flags/defines').read_text()
     if f'-DIDF_VER=\\"{lock["idf_version"]}\\"' not in defines:
@@ -270,14 +305,18 @@ def verify_store(store: Path, lock: dict | None = None) -> dict:
     digests = {Path(entry).name: digest for entry, digest in sysroot_receipt.items()}
     if set(digests) != set(SYSROOT_RLIBS):
         raise RuntimeError('S3 toolchain receipt derived_target_sysroot does not match the three required rlibs')
+    pinned_sysroot = lock['derived_sysroot_sha256']
     sysroot_rel = f'rust/lib/rustlib/{lock["rust_target"]}/lib'
     require_contained_path(resolved, sysroot_rel)
     for name in SYSROOT_RLIBS:
         rlib = require_contained_path(resolved, f'{sysroot_rel}/{name}')
         if not rlib.is_file():
             raise RuntimeError(f'Missing S3 derived sysroot library: {name}')
-        if sha256_file(rlib) != digests[name]:
+        actual = sha256_file(rlib)
+        if actual != digests[name]:
             raise RuntimeError(f'S3 derived sysroot digest mismatch: {name}')
+        if strict_sysroot and actual != pinned_sysroot[name]:
+            raise RuntimeError(f'S3 derived sysroot differs from committed deterministic lock: {name}')
 
     rustc_out = subprocess.run([str(resolved / 'rust/bin/rustc'), '--version', '--verbose'],
                                capture_output=True, text=True, check=True).stdout
@@ -288,6 +327,22 @@ def verify_store(store: Path, lock: dict | None = None) -> dict:
     if lock['gcc_version_marker'] not in gcc_out:
         raise RuntimeError('S3 GCC version differs from the locked A4 toolchain pin')
     return receipt
+
+
+def check_host(root: Path, expected_commit: str) -> None:
+    """A4-specific CI preflight: exact Linux x86_64/Python/Ubuntu host and clean committed source.
+
+    Decoupled from release wheel locks and OpenSSL build tools (make/perl).
+    """
+    ci_toolchain.require_runner('linux-x86_64')
+    os_release = Path('/etc/os-release').read_text()
+    if 'ID=ubuntu\n' not in os_release:
+        raise RuntimeError('Linux CI requires the reviewed Ubuntu runner family')
+    read_lock(root)
+    ci_toolchain.read_lock(root, 'linux-x86_64')
+    from ci_gate import committed_source
+    committed_source(root, expected_commit)
+    print('PASS exact A4 hosted runtime and committed source before acquisition', flush=True)
 
 
 def verify_platformio(root: Path) -> None:
@@ -359,7 +414,7 @@ def reuse(root: Path, store: Path, lock: dict, *, with_platformio: bool = False)
     if tree_manifest(root, trees) != saved.get('manifest'):
         print('REJECTED cached A4 S3 toolchain: contents differ from recorded manifest', flush=True)
         return False
-    verify_store(store, lock)
+    verify_store(store, lock, strict_sysroot=True)
     if with_platformio:
         verify_platformio(root)
     print(f"REUSED cached A4 S3 toolchain: {len(saved['manifest'])} entries match their recorded manifest", flush=True)
@@ -424,8 +479,8 @@ def materialize_store(root: Path, store: Path, cache: Path, lock: dict, *, recor
             'derived_target_options': lock['derived_target_options'],
         }
         write_text(root, staged / 'RECEIPT.json', json.dumps(receipt, indent=2) + '\n')
-        # Verify the staged store completely BEFORE atomic publication.
-        verify_store(staged, lock)
+        # Verify the staged store completely (including deterministic sysroot pins) BEFORE atomic publication.
+        verify_store(staged, lock, strict_sysroot=True)
         if store.exists() or store.is_symlink():
             raise RuntimeError('A4 S3 toolchain destination appeared before publication')
         os.replace(staged, store)
@@ -479,9 +534,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--plan', action='store_true', help='read-only exact S3 toolchain inventory as JSON')
+    mode.add_argument('--check-host', action='store_true',
+                      help='A4-only CI host/source preflight without release or OpenSSL prerequisites')
     mode.add_argument('--prepare', action='store_true',
                       help='verify local A4_COMPILER_STORE or materialize locked S3 store on CI')
     mode.add_argument('--verify-store', metavar='PATH', help='verify an existing S3 toolchain store offline')
+    parser.add_argument('--strict-sysroot', action='store_true',
+                        help='require derived sysroot rlibs to match committed deterministic digests')
     parser.add_argument('--with-platformio', action='store_true',
                         help='also prepare and manifest-check the locked Linux PlatformIO view (CI A4 lane)')
     parser.add_argument('--expected-commit', help='commit SHA for CI tier selection (used with --prepare)')
@@ -489,9 +548,11 @@ def main():
     args = parser.parse_args()
     if args.plan:
         print(json.dumps(plan(ROOT), indent=2, sort_keys=True))
+    elif args.check_host:
+        check_host(ROOT, os.environ['EXPECTED_COMMIT'])
     elif args.verify_store:
         lock = read_lock(ROOT)
-        verify_store(Path(args.verify_store).resolve(strict=True), lock)
+        verify_store(Path(args.verify_store).resolve(strict=True), lock, strict_sysroot=args.strict_sysroot)
         print(f'PASS verified S3 toolchain store: {args.verify_store}')
     else:
         tier = args.tier or (gate_tier.ci_tier(ROOT, args.expected_commit) if args.expected_commit else 'full')

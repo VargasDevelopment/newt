@@ -159,16 +159,18 @@ def run_gate(root, expected, store=None, started=None, part='all'):
     before = committed_source(root, expected)
     # The host subprocess announces and enforces its own control selection.
     included = gate_tier.controls(tier, root, announce=False) if part not in ('native', 'eego-a4') else ''
+    # A part is one job, so its tier's whole-job budget applies to it; eego-a4 has its own per-target budget
+    # enforced as a live subprocess deadline so a hung build cannot run until the workflow timeout.
+    budget = gate_tier.time_budget(tier, 'ci', target='eego-a4' if part == 'eego-a4' else None)
+    deadline = (started + budget) if part == 'eego-a4' else None
     use_objects = store is not None and part != 'eego-a4'
     if use_objects:
         ci_persist.restore_objects(root, store, tier)
     try:
-        phases = run_phases(root, expected, tier, part)
+        phases = run_phases(root, expected, tier, part, deadline=deadline)
     finally:
         if use_objects:
             ci_persist.save_objects(root, store)
-    # A part is one job, so its tier's whole-job budget applies to it; eego-a4 has its own per-target budget.
-    budget = gate_tier.time_budget(tier, 'ci', target='eego-a4' if part == 'eego-a4' else None)
     gate_tier.check_time_budget(f'CI {tier} tier job' + ('' if part == 'all' else f' part {part}'),
                                 time.time() - started, budget,
                                 {phase['phase']: {'wall_seconds': phase['seconds']} for phase in phases})
@@ -188,7 +190,7 @@ def run_gate(root, expected, store=None, started=None, part='all'):
               'docs/CI.md#explicit-cover-coverage-boundary', flush=True)
 
 
-def run_phases(root, expected, tier, part='all'):
+def run_phases(root, expected, tier, part='all', *, deadline=None):
     phases = []
     for name, command in commands(root, sys.executable, tier, part):
         started = time.perf_counter()
@@ -196,7 +198,19 @@ def run_phases(root, expected, tier, part='all'):
         # UBSan recovers by default; a printed diagnostic must fail admission.
         environment = {**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1',
                        'ASAN_OPTIONS': 'halt_on_error=1:abort_on_error=1'}
-        result = subprocess.run(command, cwd=root, env=environment)
+        timeout = None
+        if deadline is not None:
+            timeout = deadline - time.time()
+            if timeout <= 0:
+                raise gate_tier.GateFailure(f'CI {tier} tier job part {part} exceeded its budget before {name}')
+        try:
+            result = subprocess.run(command, cwd=root, env=environment, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            seconds = round(time.perf_counter() - started, 3)
+            print(f'FAIL CI {name} (timeout after {seconds:.3f}s)', flush=True)
+            raise gate_tier.GateFailure(
+                f'CI {tier} tier job part {part} timed out during {name} after {seconds:.1f}s'
+            ) from error
         seconds = round(time.perf_counter() - started, 3)
         phases.append({'phase': name, 'command': command, 'returncode': result.returncode, 'seconds': seconds})
         print(f'{"PASS" if result.returncode == 0 else "FAIL"} CI {name} ({seconds:.3f}s)', flush=True)
