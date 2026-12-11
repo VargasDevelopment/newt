@@ -846,17 +846,38 @@ class GateControls(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             gate.run_command(spawn_grandchild, cwd=self.root, env=dict(os.environ), timeout=0.4)
         grandchild_pid = int(pid_file.read_text().strip())
-        # Process group SIGKILL reaps or terminates the grandchild immediately; poll briefly for kernel teardown.
-        deadline_wait = gate.time.monotonic() + 2.0
-        alive = True
-        while gate.time.monotonic() < deadline_wait:
+        # Process group SIGKILL terminates the grandchild; treat Linux zombie state as ended.
+        def process_alive(pid):
             try:
-                os.kill(grandchild_pid, 0)
-            except ProcessLookupError:
-                alive = False
-                break
+                proc_stat = Path(f'/proc/{pid}/stat')
+                if proc_stat.parent.parent.is_dir():
+                    return proc_stat.read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+                os.kill(pid, 0)
+                return True
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+
+        deadline_wait = gate.time.monotonic() + 2.0
+        while gate.time.monotonic() < deadline_wait and process_alive(grandchild_pid):
             gate.time.sleep(0.05)
-        self.assertFalse(alive, f'Grandchild process {grandchild_pid} survived process-group timeout kill')
+        self.assertFalse(process_alive(grandchild_pid),
+                         f'Grandchild process {grandchild_pid} survived process-group timeout kill')
+
+        # Advisory eego-a4 attempts both profiles even when offline fails, then still reports failure.
+        attempted = []
+
+        def fail_offline(command, **kwargs):
+            attempted.append(command)
+            return subprocess.CompletedProcess(command, 1 if len(attempted) == 1 else 0)
+
+        with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate, 'run_command', side_effect=fail_offline), redirect_stdout(io.StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                gate.run_gate(self.root, self.expected, part='eego-a4')
+        self.assertEqual(failure.exception.returncode, 1)
+        self.assertEqual(attempted, [cmd for _, cmd in expected_cmds])
+        self.assertFalse((self.root / '.build/ci-gate/report.json').exists())
 
         def hang(command, **kwargs):
             raise subprocess.TimeoutExpired(command, kwargs['timeout'])

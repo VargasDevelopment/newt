@@ -43,6 +43,7 @@ SYSROOT_RLIBS = ('libcore.rlib', 'libcompiler_builtins.rlib', 'liballoc.rlib')
 VERIFIED_SUBTREES = ('rust', 'gcc/xtensa-esp-elf', 'idf/esp32-arduino-libs/esp32s3')
 REQUIRED_TOOLS = (
     ('rust/bin/rustc', True),
+    ('rust/lib/librustc_driver-029b1ff45b150c7d.so', False),
     ('rust/bin/cargo', True),
     ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc', True),
     ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm', True),

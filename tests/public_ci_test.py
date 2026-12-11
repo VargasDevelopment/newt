@@ -597,7 +597,9 @@ python3() {
         self.assertLess(names.index('Save the fresh A4 PlatformIO and S3 toolchains'),
                         names.index('Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)'))
 
-        self.assertEqual(steps['Locked PlatformIO and EEGO A4 ESP32-S3 toolchains']['run'],
+        prepare = steps['Locked PlatformIO and EEGO A4 ESP32-S3 toolchains']
+        self.assertEqual(prepare['timeout-minutes'], '45')
+        self.assertEqual(prepare['run'],
                          'python3 -B tools/ci_a4_toolchain.py --prepare --with-platformio --expected-commit "$EXPECTED_COMMIT"')
         build = steps['Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)']
         self.assertEqual(build['env'], {'A4_COMPILER_STORE': '${{ github.workspace }}/' + ci_a4_toolchain.STORE_DIR})

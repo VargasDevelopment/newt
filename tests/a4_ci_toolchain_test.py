@@ -69,8 +69,10 @@ class A4CiToolchainTests(unittest.TestCase):
         )
         fake_tool = b'#!/bin/sh\nexit 0\n'
 
+        fake_driver = b'ELF-synthetic-rustc-driver\n'
         rust_tar = self.tar_gz(raw / 'rust-fixture.tar.gz', [
             ('rust-nightly/rustc/bin/rustc', fake_rustc, tarfile.REGTYPE, '', 0o755),
+            ('rust-nightly/rustc/lib/librustc_driver-029b1ff45b150c7d.so', fake_driver, tarfile.REGTYPE, '', 0o644),
             ('rust-nightly/rustc/manifest.in', b'ignored\n', tarfile.REGTYPE, '', 0o644),
             ('rust-nightly/cargo/bin/cargo', fake_cargo, tarfile.REGTYPE, '', 0o755),
             ('rust-nightly/rust-std-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd.rlib',
@@ -128,6 +130,7 @@ class A4CiToolchainTests(unittest.TestCase):
             'download_bytes': sum(item['size'] for item in artifacts),
             'tool_sha256': {
                 'rust/bin/rustc': h(fake_rustc),
+                'rust/lib/librustc_driver-029b1ff45b150c7d.so': h(fake_driver),
                 'rust/bin/cargo': h(fake_cargo),
                 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc': h(fake_gcc),
                 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm': h(fake_tool),
@@ -359,7 +362,9 @@ class A4CiToolchainTests(unittest.TestCase):
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
 
-        for target_rel in ('rust/bin/cargo', 'idf/esp32-arduino-libs/esp32s3/pioarduino-build.py'):
+        for target_rel in ('rust/bin/cargo',
+                           'rust/lib/librustc_driver-029b1ff45b150c7d.so',
+                           'idf/esp32-arduino-libs/esp32s3/pioarduino-build.py'):
             with self.subTest(modified=target_rel):
                 root = self.fixture_root()
                 lock, paths = self.make_synthetic_store_archives(root)

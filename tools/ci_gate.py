@@ -168,7 +168,8 @@ def run_gate(root, expected, store=None, started=None, part='all'):
     if use_objects:
         ci_persist.restore_objects(root, store, tier)
     try:
-        phases = run_phases(root, expected, tier, part, deadline=deadline)
+        phases = run_phases(root, expected, tier, part, deadline=deadline,
+                            continue_on_failure=(part == 'eego-a4'))
     finally:
         if use_objects:
             ci_persist.save_objects(root, store)
@@ -208,8 +209,9 @@ def run_command(command, *, cwd, env, timeout=None):
     return subprocess.CompletedProcess(command, returncode)
 
 
-def run_phases(root, expected, tier, part='all', *, deadline=None):
+def run_phases(root, expected, tier, part='all', *, deadline=None, continue_on_failure=False):
     phases = []
+    failure = None
     for name, command in commands(root, sys.executable, tier, part):
         started = time.perf_counter()
         print(f'START CI {name}', flush=True)
@@ -233,7 +235,13 @@ def run_phases(root, expected, tier, part='all', *, deadline=None):
         phases.append({'phase': name, 'command': command, 'returncode': result.returncode, 'seconds': seconds})
         print(f'{"PASS" if result.returncode == 0 else "FAIL"} CI {name} ({seconds:.3f}s)', flush=True)
         if result.returncode:
-            raise subprocess.CalledProcessError(result.returncode, command)
+            error = subprocess.CalledProcessError(result.returncode, command)
+            if not continue_on_failure:
+                raise error
+            if failure is None:
+                failure = error
+    if failure is not None:
+        raise failure
     return phases
 
 

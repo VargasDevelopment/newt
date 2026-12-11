@@ -389,6 +389,7 @@ jobs:
             .build/ci-a4-downloads
           key: a4-raw-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json') }}
       - name: Locked PlatformIO and EEGO A4 ESP32-S3 toolchains
+        timeout-minutes: 45
         run: python3 -B tools/ci_a4_toolchain.py --prepare --with-platformio --expected-commit "$EXPECTED_COMMIT"
       - name: Save the raw locked A4 and PlatformIO archives
         if: steps.a4_raw.outcome == 'success' && steps.a4_raw.outputs.cache-hit != 'true' && github.event_name != 'pull_request'

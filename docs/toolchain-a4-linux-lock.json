@@ -10,6 +10,7 @@
   "download_bytes": 778208965,
   "tool_sha256": {
     "rust/bin/rustc": "ea75f936653f9d91b3802eca6683d46ed4ad7e49f91dea27260fc3ae0617c6b9",
+    "rust/lib/librustc_driver-029b1ff45b150c7d.so": "e3445e15d6ab391bb6e257fa7fc4523c423e17ef72190f323779601bfffb15d0",
     "rust/bin/cargo": "0240250a17979b0eba8e8d514bf928a7cffc5794e613c789f365d24aac7bd405",
     "gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc": "6d1f2028fac63b319f5ae7cd56fe6719377a0a5cd30d2cac5e7bad7b93949566",
     "gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm": "6d1f2028fac63b319f5ae7cd56fe6719377a0a5cd30d2cac5e7bad7b93949566",
