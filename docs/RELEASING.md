@@ -295,7 +295,7 @@ reads: `LATEST_RELEASE_URL` in `rust/core/src/update_online.rs`, read at the
 release commit: this repository, `VargasDevelopment/newt`. Releases up to
 v0.2.0 also went to `VargasDevelopment/newt-releases`
 ([below](#newt-releases-releases-before-launch)).
-A device reads `GET /repos/<repository>/releases/latest`, then that release's
+The Xteink X3 reads `GET /repos/<repository>/releases/latest`, then that release's
 `newt.manifest` and `newt.bin`. `tools/release_publish.py` checks every rule
 below and publishes the release there. Only the owner or the engineering Lead
 explicitly designated by the owner runs it with `--publish`.
@@ -303,44 +303,57 @@ explicitly designated by the owner runs it with `--publish`.
 
 ### Rules
 
-1. Publish only a release merge that CI tagged `v<version>` on origin/main,
-   built clean from exactly that commit: its identity receipt is not dirty and
-   the image's SHA-256 matches the receipt. The tag marks the reviewed release
-   that passed its exact-source CI; nothing else has that identity.
-2. Publish only the one firmware build, `regional-dev-usb`. It is the build the
-   owner runs every day; plain and release variants are never shipped.
-3. One GitHub Release per version. Once published, it is never edited or
-   deleted; a mistake gets a new version. The tool never deletes a release. Devices and people may already hold
-   its files, so its version and SHA-256 must keep meaning those bytes.
-4. Names: the tag is `v<version>`, the same name as the source tag; the title
-   is `Newt <version>`; the assets are exactly `newt.bin`, `newt.manifest` and
-   `NOTICES.txt`, never others. Devices find the update by these names.
-5. GitHub's pre-release flag stays off, and each release is marked Latest.
-   `/releases/latest` skips pre-releases and drafts, so a flagged release would
-   be invisible to devices. A prerelease version's SemVer tag (`alpha.N`) states its maturity.
-   The tool refuses `--prerelease` for everything but a nightly test build,
-   and refuses a nightly without it
-   ([Nightly test builds](#nightly-test-builds)). Publishing goes through a draft, which is never public: the tool
-   creates the draft with its three assets, verifies them, then publishes it
-   with one request. (`gh release create` without `--draft` does those steps
-   itself, and deletes the release when the publish answer is lost, even if
-   GitHub published it.)
-6. The notes, in plain words: the What's new lines this update adds: those no
-   published release notes in the same repository have shown yet, so a first
-   release there lists them all. The standard "Various smaller enhancements."
-   line may repeat in an entry with a new line, or as the newest entry's only
-   line for a fixes-only update. An already published older entry cannot supply
-   it by itself. Then the build's identity: version, full
-   source commit, 12-hex build ID, `newt.bin` size and SHA-256. The CHANGELOG
-   stays out: it describes internal work. No links into the source
-   repository while it is private (they 404; the tool refuses them until the
-   firmware reads that repository), and no talk of the bench, the Lead,
-   records or ledgers. Strangers read them.
-7. `NOTICES.txt` is `docs/NOTICES.txt` at the release commit, shipped
-   unchanged: every third-party component linked into `newt.bin`, with its
-   license and notice text. The tool refuses while it contains
+1. Publish only a release merge that CI tagged `v<version>` on origin/main.
+   Every named target has its own clean build identity receipt for that
+   exact version and commit. The publisher checks the image against the
+   receipt and the registry in `tools/devices.json`. Its chip ID and Newt
+   mark must match the target. The image must fit the usable app slot.
+2. Select the devices with `--targets xteink-x3[,eego-a4]`. The default is
+   `xteink-x3`. Supply the bench and simulator journey receipts for each
+   named target. A missing or mismatched receipt stops the release. Keep
+   each device's exact qualified pair and identity receipt in the private
+   release candidates. X3 ships the `regional-dev-usb` build. A4 ships
+   the offline `a4` build.
+3. One GitHub Release per version. The source tag is `v<version>` and the
+   title is `Newt <version>`. Published releases are immutable. A target
+   qualified later ships at the next version, even when the code is the
+   same. A fix for a single target may ship on its own. Version gaps for
+   each device are expected.
+4. The release includes the following assets.
+
+   | Asset | When | Contents |
+   |---|---|---|
+   | `newt-<target>.bin` | Each qualified target | The complete firmware image |
+   | `newt-<target>.manifest` | Each qualified target | `newt-update-2` with its target ID, version, build, size and SHA-256 |
+   | `newt.bin` | Every release carrying `xteink-x3` | The same bytes as `newt-xteink-x3.bin` |
+   | `newt.manifest` | Every release carrying `xteink-x3` | The original `newt-update-1` manifest for those bytes |
+   | `NOTICES.txt` | Every release | Notices covering the shipped images |
+
+   The legacy pair is permanently reserved for X3. The names on the SD
+   card remain `newt.bin` and `newt.manifest` for either device. Use the
+   device's own image and manifest.
+5. A stable release carrying X3 is marked Latest. A stable release carrying
+   only A4 publishes with `make_latest=false` and the pre-release flag off.
+   GitHub Latest keeps serving the last X3 release. X3 devices with Test
+   builds on may briefly see no update if an A4-only release is newest.
+   The next nightly again carries X3. Only nightly test builds use the
+   pre-release flag ([Nightly test builds](#nightly-test-builds)).
+6. The notes list each included device, with its What's new lines and its
+   own identity (version, commit, build ID, image size and SHA-256). They
+   name any absent device and its latest stable version if one exists.
+   What's new includes lines that published notes for that target in the
+   same repository have yet to show. The standard “Various smaller
+   enhancements.” line may repeat alongside a new line or as the newest
+   entry's only line. `rust/device-ui/whats_new_notes.h` applies an unmarked
+   line to all devices. Add `// target=eego-a4` or `// target=xteink-x3` after
+   a device-specific change so only that device shows it. Show the owner
+   each target's rendered copy for approval. Keep internal changelog,
+   private links and qualification details out of the public notes.
+7. Ship `docs/NOTICES.txt` from the release commit as `NOTICES.txt`. It
+   lists the license and notice text for every third-party component in the
+   shipped images. The tool refuses while it contains
    `DRAFT: needs owner approval`, which marks any notice still awaiting the
-   owner. Shipping `newt.bin` is shipping those components, and their
+   owner. Shipping the images is shipping those components, and their
    licenses require the notices. For the LGPL-covered Arduino-ESP32 core the
    owner chose (2026-10-30) a written offer, valid at least three years: on
    request, the materials LGPL 2.1 section 6(a) names, so anyone can relink
@@ -352,87 +365,86 @@ explicitly designated by the owner runs it with `--publish`.
    repository an earlier release named keeps its issues open. Whoever answers
    sends the release's object files, build configuration, linker scripts and
    core source.
-8. Nothing about this computer leaves it. The tool scans `newt.bin` and the
+8. Nothing about this computer leaves it. The tool scans each firmware image and the
    notes for absolute paths under the home folder or the checkout, the user
    name, the host name, `.build/private`, `private-books` and e-mail addresses
    that are not in `NOTICES.txt`. It builds these patterns when it runs, so no
    private string is committed.
-9. Before publishing, check an update from the last official release with a
-   book in progress: Home still shows that book's title, progress and cover,
-   and Read lands on the saved page. Then the Lead installs the exact pair on
-   the bench X3 over the last official release (never an RC or nightly), with a
-   book in progress, and sees a VALID boot, Home, and Read landing on the saved
-   page. A public release reaches devices we cannot reach; ours goes first.
+9. Qualify each selected device from its own last official release, with a
+   book in progress. In its simulator, check Home still shows the same
+   title, progress and cover and Read opens the saved page. On its bench
+   unit, install the same candidate over its previous release, check a
+   VALID boot and Home, then confirm Read opens the saved page. Complete
+   any physical acceptance reserved for the owner. A first release for a
+   device uses the starting version approved for that device's rollout.
 
 ### Steps
 
+Use the tag CI made. These commands prepare an X3 release.
+
 ```sh
 git fetch origin
-git switch --detach vVERSION            # the tag CI made; no local changes
+git switch --detach vVERSION
 python3 tools/firmware-build.py --clean --health-report
-python3 -B tools/update_publish.py newt --out .build/release/bench-VERSION
-# The Lead: the bench install check, then its receipt (below).
-python3 -B tools/release_publish.py --bench-receipt .build/release/bench-VERSION.json
-python3 -B tools/release_publish.py --bench-receipt .build/release/bench-VERSION.json --publish
+python3 -B tools/update_publish.py newt --target xteink-x3 --out .build/release/bench-VERSION
+# Complete the simulator journey and bench install and record their receipts.
+python3 -B tools/release_publish.py --targets xteink-x3 \
+  --bench-receipt .build/release/bench-VERSION.json \
+  --simulator-receipt .build/release/simulator-VERSION.json
+# The owner or designated Lead repeats the command with --publish.
 ```
 
-Before the bench install, check an update from the last official release with a
-book in progress so Home still shows that book's title, progress and cover and
-Read lands on the saved page. For the bench install check, start from the last
-official release running on the bench X3 with a book in progress (never from a
-release candidate or a nightly), then install `newt.bin` and `newt.manifest`
-from `.build/release/bench-VERSION` (from the card, over Wi-Fi once it can, or
-with `tools/bench_flash.py`, which writes the exact `newt.bin`; Wi-Fi needs a
-published release). Let it boot, see that the running slot's state is VALID and
-Home is on the screen, then open Read and confirm it lands on the saved page.
-For the card install, the running build's bridge can put the pair into
-`Newt/Update` (docs/dev-usb-bridge.md, "Card write"), with Home open and no
-book open:
+For A4 use `tools/firmware-build-a4.py` and `update_publish.py newt --target
+eego-a4`. For two devices pass `--targets xteink-x3,eego-a4` and repeat each
+receipt option with `TARGET=PATH` (for example
+`--bench-receipt eego-a4=.build/release/bench-a4-VERSION.json`). The publisher
+finds clean firmware and identity receipts in the target build output by
+default. Override them with `--image [TARGET=]PATH` and `--receipt [TARGET=]PATH`.
+With more than one target, qualify every supplied path with its target ID.
 
-```sh
-.toolchain/platformio/penv/bin/python tools/dev-usb.py put \
-  --port /dev/BENCH_PORT --expect-build RUNNING_BUILD --folder update \
-  --file .build/release/bench-VERSION/newt.bin \
-  --file .build/release/bench-VERSION/newt.manifest
-```
+Install the pair for each target from its card or with the applicable bench
+procedure. On X3 the running build's bridge can stage the pair in
+`Newt/Update` from Home (see [Card write](dev-usb-bridge.md#card-write)).
+Both puts must report `"result": "written"` before continuing.
 
-Both files must report `"result": "written"`; then install from the card as
-usual. Record it as JSON in `.build/release/bench-VERSION.json`
-(private; never published):
+Keep the bench receipt in a private JSON file.
 
 ```json
-{"version": "0.9.0", "build": "0123456789ab",
- "newt_bin_sha256": "<as update_publish.py printed>",
- "newt_manifest_sha256": "<as update_publish.py printed>",
- "boot": "VALID", "home": true,
- "checked_at": "2026-11-02T10:15:00Z", "installed_by": "card"}
+{"target": "xteink-x3", "version": "0.16.0", "build": "0123456789ab",
+ "from_version": "0.15.0", "bin_sha256": "<as update_publish.py printed>",
+ "manifest_sha256": "<as update_publish.py printed>", "boot": "VALID", "home": true}
 ```
 
-The tool requires the version, build, both SHA-256s, `"boot": "VALID"` and
-`"home": true` to match; `checked_at` and `installed_by` (`"card"`, `"wifi"`
-or `"bench_flash"`) are the record.
+The simulator receipt has the same target, candidate identity, starting
+version and digests. In place of the bench outcomes it has
+`"home_matches": true` and `"saved_page_matches": true`. Both receipts cover
+the manifest used to qualify the device. X3 uses format 1 and A4 uses format 2.
 
-The dry run makes every check and prints the plan, the exact `gh` commands and
-the notes; it writes nothing. Read the notes as a stranger would. `--publish`
-repeats the checks, then:
+The dry run reads the inputs, prints the plan and renders the notes. Review
+the notes before adding `--publish`. The publisher stages the checked files in
+a new directory (default `.build/release/vVERSION`), then creates a private
+draft or resumes one whose title, notes, flag and assets match.
 
-1. writes the pair through `update_publish.py` (with its own checks) plus
-   `NOTICES.txt` and the notes into a new folder (`.build/release/vVERSION` by
-   default);
-2. creates a draft with `gh release create ... --draft` and the three files;
-3. reads the draft back by its id and checks it holds exactly `newt.bin`,
-   `newt.manifest` and `NOTICES.txt`, with the expected sizes and SHA-256s
-   (GitHub's digest, or the downloaded bytes);
-4. publishes it with one
-   `gh api -X PATCH repos/REPOSITORY/releases/ID -F draft=false -f make_latest=true`;
-5. reads the release back by id (published means success, even if the PATCH
-   answer was lost), then checks `/releases/latest` is this release with no
-   pre-release flag and exactly the three assets.
+The draft readback checks the exact asset set, including duplicate names,
+sizes and SHA-256s. It gives the original GitHub JSON to the parser source
+from X3 releases v0.12.0 through v0.14.1. Those parsers must bind only the two
+original names and accept the downloaded format-1 manifest when X3 is
+included. With an A4-only draft they must bind neither name. All target-named
+assets are at least 16 bytes in name length. The drafter checks the 512 KiB
+body limit, including the single-release list used by Test builds. The X3
+mark bytes and manifest format stay fixed, and the version fits the
+23-character identity field.
 
-A rerun that finds a draft for the tag resumes it only if its title, notes,
-pre-release flag and assets all match what this run would create, because
-publishing keeps the draft's own title and notes. It then publishes it without
-creating another. Any difference is refused like a partial draft.
+Once those checks pass, the publisher makes one PATCH with `draft=false` and
+the chosen `make_latest` value. It then reads the published release by ID and
+checks its tag, flag and assets. For a release carrying X3 it also checks
+`/releases/latest` serves that release and its exact assets. For a stable
+release without X3 it verifies the existing X3 release remains Latest.
+
+The first release with target-named assets is X3-only. Its release acceptance
+includes a bench X3 upgrading over Wi-Fi from v0.14.1 through GitHub.
+The install page still follows GitHub Latest. A4-only publication waits for
+the install site's target-aware rollout.
 
 ### When a step fails
 
@@ -441,25 +453,25 @@ creating another. Any difference is refused like a partial draft.
   from the tag itself.
 - Dirty build, or the image differs from its receipt: rebuild clean from the
   tag. Never edit a receipt.
-- A host detail in `newt.bin` or the notes: do not publish. Fix its source
-  (for example a `__FILE__` path, which the build should map with
-  `-ffile-prefix-map`) in a new version; a tagged build cannot change.
+- A host detail in a firmware image or the notes needs a fix in a new version.
+  For example, map a `__FILE__` path with `-ffile-prefix-map`. The tagged
+  build stays immutable.
 - `NOTICES.txt` missing or still a draft: resolve it in the source (the owner
   approves license text) and release a new version.
-- The bench check fails: do not publish; fix it in a new version. The failed
-  version's source tag stays.
+- Fix a failed bench or simulator check in a new version. Keep the failed
+  version's source tag.
 - A published release already exists in the repository, or the tag does in
   any repository other than `VargasDevelopment/newt` (where CI makes it): that
   version is taken for good. Release a new version. In
   `VargasDevelopment/newt` a missing tag, or one on another commit, is the
   first case above.
-- A draft for the tag holds other files than this pair: the tool refuses and
-  names them. A draft is never public, so the Lead deletes it by hand
+- The tool refuses a draft with the wrong assets and names the differences.
+  The Lead deletes the private draft by hand
   (`gh release delete vVERSION --repo REPOSITORY`, as the refusal prints, or
-  the web page), checks the pair, and reruns `--publish`.
-- Creating the draft fails: rerun `--publish` with a new `--out` folder. If a
-  draft with all three files was made, the rerun resumes it; a partial draft
-  is refused as above. (`gh` itself deletes a draft whose upload fails.)
+  the web page), checks the assets, and reruns `--publish`.
+- If draft creation fails, rerun `--publish` with a new `--out` folder.
+  The rerun resumes a matching draft and refuses a partial draft.
+  `gh` deletes a draft whose upload fails.
 - The draft's files differ after upload: the tool stops before publishing.
   Delete the draft by hand as above and rerun.
 - The publish PATCH fails or its answer is lost: the tool reads the release
@@ -482,12 +494,13 @@ its issues for at least three years, and archiving makes issues read-only.
 
 ## Nightly test builds
 
-Devices with the hidden Test builds setting on read
+X3 devices with the hidden Test builds setting on read
 `GET /repos/VargasDevelopment/newt/releases?per_page=1`, the newest release,
 pre-releases included, instead of `/releases/latest`. CI gives them a nightly
-test build of `main`: a GitHub pre-release with the same three assets as a
-release. Every other device never sees it, because `/releases/latest` skips
-pre-releases. A nightly has had no bench or hardware check.
+test build of `main` as a GitHub pre-release. It carries the X3 legacy pair,
+the files named for each included target, and `NOTICES.txt`. Devices with
+Test builds off see only stable releases. A nightly has had no bench or
+hardware check.
 
 **Saved-data compatibility for return.** Before changing a durable writer or
 the meaning of its payload, review `official_return::MINIMUM` in
@@ -545,10 +558,11 @@ every release rule except these:
 - It must be exactly a stamp of a commit on `origin/main`'s first-parent
   history, not itself on it, and it must carry the pre-release flag. Only a
   `-dev.` version may, and a nightly never goes to another repository.
-- It skips the bench check.
+- It must include X3 and requires a clean build receipt for every included target.
+  Bench and simulator receipts are required only for stable releases.
 - Its notes are short: a Test build heading, the source commit and its
   subject, and a compare link from the last release, then the build's
-  identity. No What's new.
+  identity for each included device and a line for each absent device. No What's new.
 - Its release state comes only from release objects addressed by tag or
   id, never a list position or `/releases/latest`. Every check, including
   the uploaded draft's assets, runs before the one step that cannot be
@@ -556,8 +570,7 @@ every release rule except these:
   still the stamp's source (otherwise it publishes nothing and the draft
   stays private). It publishes with `make_latest=false`,
   then reads back only the release it created, by id: its tag, the
-  pre-release flag (GitHub never makes a pre-release Latest) and exactly its
-  three assets.
+  pre-release flag (GitHub never makes a pre-release Latest) and exact assets.
 
 A stable release published while a nightly is in flight may sit below that
 nightly for devices with Test builds on, until the next nightly, built on the
@@ -600,7 +613,7 @@ run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
   bump). Only the owner or the explicitly designated engineering Lead may
   merge it once the required reviews, gates and merge acceptance pass. CI tags
   the release merge. Only the owner or designated Lead publishes after building
-  from that tag, passing the bench install check and meeting all publication
+  from that tag, passing each target's bench and simulator checks and meeting all publication
   requirements. The owner performs any physical acceptance reserved for them
   before the merge or publication it gates. CI publishes only nightly test
   builds ([Nightly test builds](#nightly-test-builds)).
@@ -615,8 +628,8 @@ run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
   signed or attested: a signing key would be one more credential to guard,
   and the notes, the manifest and the tag already name the exact source
   commit, build ID and image SHA-256, so anyone can rebuild and compare.
-- **What stays manual.** Preparing a release, the bench install check and its
-  receipt, publishing (`release_publish.py --publish`) and Pages settings. CI's only writes are the release tag, the
+- **What stays manual.** Preparing a release, the bench and simulator checks and their
+  receipts, publishing (`release_publish.py --publish`) and Pages settings. CI's only writes are the release tag, the
   nightly tag and its pre-release, and the Pages deployment; after a release
   it also starts readnewt.com's build. CI never publishes a release, and neither releases nor nightlies need a secret,
   token or credential: CI uses the job's own short-lived token. The one stored

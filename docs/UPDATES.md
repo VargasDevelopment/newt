@@ -339,10 +339,10 @@ copying an older image and manifest onto the card does not grant a return.
 The sidecar prevents accidental installs; it does not authenticate a card
 against someone who can replace its contents.
 
-**Assets.** A release has three: `newt.bin`, `newt.manifest` and
-`NOTICES.txt` (`tools/release_publish.py`;
-[RELEASING](RELEASING.md#publish-a-github-release)). The device reads only
-`newt.manifest` and `newt.bin` by exact name and refuses a repeated name.
+**Assets.** A release carrying X3 includes `newt.bin` and `newt.manifest`
+alongside the files named for each included target and `NOTICES.txt`.
+The X3 reads the two legacy files by exact name and refuses a repeated name.
+See [Publish a GitHub release](RELEASING.md#publish-a-github-release).
 The release JSON is parsed as a stream (`rust/core/src/update_release.rs`).
 
 **Checks** (`rust/core/src/update_online/check.rs`). The manifest must parse,

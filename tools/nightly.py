@@ -34,6 +34,7 @@ import time
 
 from bench_candidate import require
 from device_profiles import PROFILES, X3, target_argument
+from release_assets import target_asset_names
 from release_tools import (ANY_NIGHTLY, DESTINATION, NIGHTLY, NIGHTLY_STAMP, ROOT, VERSION_HEADER,
                            committed_release, declared_release, git_output, is_ancestor, resolve_commit)
 from x3_slots import NEWT_VERSION_BYTES
@@ -219,7 +220,7 @@ def last_source(root, tags, published, profile=X3):
         # counts for X3; another target needs its own complete artifact pair.
         if not profile.legacy_release_alias:
             names = {asset['name'] for asset in release.get('assets', [])}
-            if not {f'newt-{profile.id}.bin', f'newt-{profile.id}.manifest'} <= names:
+            if not set(target_asset_names(profile.id)) <= names:
                 continue
         return stamp_source(root, resolve_commit(root, 'refs/tags/' + tag), legacy=True)
     return None
