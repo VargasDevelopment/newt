@@ -42,8 +42,8 @@ NETWORKS = [(-71, 0, 'Lighthouse Reading Room'), (-48, 0, ''), (-58, 0, 'Harbour
 SAVE_OPEN_NETWORK = [5, 5, 1, *[5] * 7, 1, *[5] * 5, 1, 0]
 
 
-def image(project, version=None, newt=None, intact=True):
-    """One-segment ESP32-C3 app image: its descriptor (version, project) sits
+def image(project, version=None, newt=None, intact=True, a4=False):
+    """One-segment ESP32 app image: its descriptor (version, project) sits
     at the segment start, a Newt identity (version, build) at 288, then the
     checksum byte and the appended SHA-256 that app_image_intact checks."""
     data = bytearray(512)
@@ -51,10 +51,10 @@ def image(project, version=None, newt=None, intact=True):
     data[16:16 + len(version or '')] = (version or '').encode()
     data[48:48 + len(project)] = project.encode()
     if newt:
-        data[256:272] = b'NEWT-X3-APP\0\x01\0\0\0'
+        data[256:272] = b'NEWT-A4-APP\0\x01\0\0\0' if a4 else b'NEWT-X3-APP\0\x01\0\0\0'
         data[272:272 + len(newt)] = newt.encode()
         data[296:308] = BUILD.encode()
-    header = bytes([0xe9, 1, 2, 0x20]) + struct.pack('<I', 0x42000000) + bytes(4) + struct.pack('<H', 5) + bytes(9) + b'\1'
+    header = bytes([0xe9, 1, 2, 0x20]) + struct.pack('<I', 0x42000000) + bytes(4) + struct.pack('<H', 9 if a4 else 5) + bytes(9) + b'\1'
     body = header + struct.pack('<II', 0x3c000020, len(data)) + bytes(data)
     checksum = 0xef
     for byte in data:
@@ -66,12 +66,13 @@ def image(project, version=None, newt=None, intact=True):
     return body + (digest if intact else bytes(32))
 
 
-def newt_image(version):
-    return image('newt', version, newt=version)
+def newt_image(version, a4=False):
+    return image('newt', version, newt=version, a4=a4)
 
 
-def manifest(version, payload):
-    return (f'format=newt-update-1\nkind=newt\nversion={version}\nbuild={BUILD}\n'
+def manifest(version, payload, a4=False):
+    header = 'format=newt-update-2\nkind=newt\ntarget=eego-a4\n' if a4 else 'format=newt-update-1\nkind=newt\n'
+    return (f'{header}version={version}\nbuild={BUILD}\n'
             f'size={len(payload)}\nsha256={hashlib.sha256(payload).hexdigest()}\n').encode()
 
 
@@ -195,7 +196,7 @@ def http_name(url):
     return re.sub(r'[^A-Za-z0-9.-]', '_', url)
 
 
-def write(directory, update=None, other_firmware='crossink', run=None):
+def write(directory, update=None, other_firmware='crossink', run=None, a4=False):
     """Fill `directory` (NEWT_PREVIEW_DIR) for one preview world. Without an
     `update`, the card offers nothing and Wi-Fi hears the default networks."""
     directory = Path(directory)
@@ -209,7 +210,7 @@ def write(directory, update=None, other_firmware='crossink', run=None):
         conf['image.version'] = world['running']
     partitions = directory / 'partitions'
     partitions.mkdir(parents=True, exist_ok=True)
-    (partitions / 'app0.bin').write_bytes(newt_image(world.get('running', RUNNING)))
+    (partitions / 'app0.bin').write_bytes(newt_image(world.get('running', RUNNING), a4=a4))
     app1 = OTHERS[other_firmware] if world['app1'] == 'other' else world['app1']
     if app1:
         (partitions / 'app1.bin').write_bytes(app1)
@@ -217,9 +218,9 @@ def write(directory, update=None, other_firmware='crossink', run=None):
     folder = directory / 'card/Newt/Update'
     folder.mkdir(parents=True, exist_ok=True)
     if world['offer']:
-        payload = newt_image(world['offer'])
+        payload = newt_image(world['offer'], a4=a4)
         (folder / 'newt.bin').write_bytes(payload)
-        (folder / 'newt.manifest').write_bytes(world.get('manifest') or manifest(world['offer'], payload))
+        (folder / 'newt.manifest').write_bytes(world.get('manifest') or manifest(world['offer'], payload, a4=a4))
     for name, data in world['files'].items():
         (folder / name).write_bytes(data)
     (directory / 'card/Newt/State').mkdir(parents=True, exist_ok=True)

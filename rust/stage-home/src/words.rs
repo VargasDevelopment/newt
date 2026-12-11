@@ -226,8 +226,11 @@ pub(crate) enum BookPrompt {
     /// The whole line: a touch-first device has no key cap to draw.
     Line(&'static [u8]),
 }
-pub(crate) fn book_prompt(input: &InputCaps, begin: bool) -> BookPrompt {
-    match (input.touch_first(), begin) {
+pub(crate) fn book_prompt(input: &InputCaps, touch: bool, begin: bool) -> BookPrompt {
+    if !touch && !input.buttons.contains(newt_core::frame::ButtonSet::READ) {
+        return BookPrompt::Line(if begin { b"Ready to begin" } else { b"Your current book" });
+    }
+    match (touch, begin) {
         (false, true) => BookPrompt::AfterReadKey(b"to begin"),
         (false, false) => BookPrompt::AfterReadKey(b"to carry on"),
         (true, true) => BookPrompt::Line(b"Tap to begin"),
@@ -238,14 +241,22 @@ fn resume_hint(input: &InputCaps) -> &'static [u8] {
     if input.touch_first() { b"Tap to carry on." } else { b"Press Read to carry on." }
 }
 pub fn home_text(data: &HomeData<'_>) -> HomeText {
+    home_text_with_input(data, INPUT_CAPS.touch_first())
+}
+
+fn home_text_with_input(data: &HomeData<'_>, touch: bool) -> HomeText {
     let no_card = data.flags & NO_CARD != 0;
     let mut words = HomeText {
         title: [0; 128],
         progress: [0; 128],
         hint: if no_card {
-            b"Insert the card, then press Read."
+            if touch { b"Insert the card, then tap to carry on." }
+            else if INPUT_CAPS.buttons.contains(newt_core::frame::ButtonSet::READ) { b"Insert the card, then press Read." }
+            else { b"Insert the card to carry on." }
         } else if data.flags & SAMPLE_CHOSEN != 0 {
-            b"No SD card. Read opens the sample."
+            if touch { b"No SD card. Tap to open the sample." }
+            else if INPUT_CAPS.buttons.contains(newt_core::frame::ButtonSet::READ) { b"No SD card. Read opens the sample." }
+            else { b"No SD card. Sample is in Books." }
         } else {
             resume_hint(&INPUT_CAPS)
         },
@@ -285,7 +296,11 @@ pub fn home_text(data: &HomeData<'_>) -> HomeText {
     words
 }
 pub fn stage_text(data: &HomeData<'_>) -> HomeText {
-    let mut w = home_text(data);
+    stage_text_with_input(data, INPUT_CAPS.touch_first())
+}
+
+pub(crate) fn stage_text_with_input(data: &HomeData<'_>, touch: bool) -> HomeText {
+    let mut w = home_text_with_input(data, touch);
     if data.flags & NO_CARD == 0
         && data.reading_available
         && !data.progress_unavailable
@@ -313,12 +328,12 @@ mod tests {
 
     #[test]
     fn home_names_the_read_button_only_on_a_button_led_device() {
-        assert_eq!(book_prompt(&INPUT_CAPS, false), BookPrompt::AfterReadKey(b"to carry on"));
-        assert_eq!(book_prompt(&INPUT_CAPS, true), BookPrompt::AfterReadKey(b"to begin"));
+        assert_eq!(book_prompt(&salamander_device::x3::INPUT_CAPS, false, false), BookPrompt::AfterReadKey(b"to carry on"));
+        assert_eq!(book_prompt(&salamander_device::x3::INPUT_CAPS, false, true), BookPrompt::AfterReadKey(b"to begin"));
         assert_eq!(resume_hint(&INPUT_CAPS), b"Press Read to carry on.");
         let touch = salamander_device::a4::INPUT_CAPS;
-        assert_eq!(book_prompt(&touch, false), BookPrompt::Line(b"Tap to carry on"));
-        assert_eq!(book_prompt(&touch, true), BookPrompt::Line(b"Tap to begin"));
+        assert_eq!(book_prompt(&touch, true, false), BookPrompt::Line(b"Tap to carry on"));
+        assert_eq!(book_prompt(&touch, true, true), BookPrompt::Line(b"Tap to begin"));
         assert_eq!(resume_hint(&touch), b"Tap to carry on.");
     }
 }

@@ -41,7 +41,13 @@ pub(crate) fn holiday_outfits(
         SettingsNotice::HolidayThanksgivingSaveFailed,
         SettingsNotice::HolidayChristmasSaveFailed,
     ];
-    let i = pos as usize;
+    let i = if bar.modality.shows_navigation_focus() {
+        pos as usize
+    } else if let Some(i) = failed.iter().position(|&failure| failure == notice) {
+        i
+    } else {
+        return;
+    };
     let note = if notice == failed[i] {
         let _ = write!(
             Buffer::new(&mut buf),

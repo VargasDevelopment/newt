@@ -21,6 +21,7 @@ use newt_stage_home::{HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle
 pub struct DisplayReceipt {
     pub generation: u32,
     pub touch: newt_input_policy::touch_dispatch::DeviceTouch,
+    pub modality: newt_input_policy::touch_dispatch::ModalityTracker,
     orientation: Orientation,
     pub valid: bool,
     pub grayscale: bool,
@@ -243,8 +244,8 @@ pub fn home(
     shown.publish_touch(control);
     let cleanup = force || budget.needs_full();
     let focus = !cleanup && policy.focus_only(runtime.rest.app, info, &data, home.clock.shown(marker));
-    let quiet = style.focus == HomeFocusStyle::BinaryCursor;
-    if focus && quiet && usize::from(policy.selected()) < newt_stage_home::STAGE_FOCUS_REGIONS.len()
+    let quiet = style.focus != HomeFocusStyle::Approved;
+    if focus && style.focus == HomeFocusStyle::BinaryCursor && usize::from(policy.selected()) < newt_stage_home::STAGE_FOCUS_REGIONS.len()
         && home.bus.board.gray_encoding(GrayMode::Direct)? == GrayEncoding::AbsolutePlanes {
         let next = home_section(runtime.rest.app.selected) as u32;
         if newt_stage_home::render_stage_home_focus(next, HomePlane::Msb, Some(logical)) {

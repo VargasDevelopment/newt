@@ -5,7 +5,7 @@
 use newt_core::app::{self, Action, AppState, Screen};
 use newt_system_ui::{
     SystemBar, SystemButtons, SystemPage, SYSTEM_CARD, SYSTEM_CONTENT_LEFT as LEFT,
-    SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP as TOP,
+    SYSTEM_BODY_TOP, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP as TOP,
 };
 use newt_ui_canvas::{Frame, UiCanvas};
 pub const WIRE_BYTES: usize = 615;
@@ -214,6 +214,8 @@ pub fn apply_intent(state: &mut AppState, intent: Intent) -> bool {
     }
     state.screen != before
 }
+// Card apps draw their own wrapped title below the touch Back control.
+const CARD_APP_TOP: i32 = if newt_core::frame::INPUT_CAPS.touch_first() { SYSTEM_BODY_TOP } else { TOP };
 pub(crate) const BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 18;
 pub fn draw_note(canvas: &mut UiCanvas<'_>, app: &Definition, selected: u32, mut top: i32) -> i32 {
     let index = if selected < u32::from(app.card_count) {
@@ -273,18 +275,18 @@ pub fn render_unavailable_to(reason: Option<&[u8]>, bar: &SystemBar, frame: Opti
         targets,
     );
     let c = page.canvas();
-    c.rect(LEFT, 141, WIDTH, 1, true);
+    c.rect(LEFT, SYSTEM_BODY_TOP - 5, WIDTH, 1, true);
     c.paragraph(
         LEFT,
-        174,
+        SYSTEM_BODY_TOP + 28,
         Some(reason.unwrap_or(b"The app could not be loaded.")),
         BODY_PIXELS,
         WIDTH,
-        422,
+        SYSTEM_BODY_TOP + 276,
     );
     c.paragraph(
         LEFT,
-        462,
+        SYSTEM_BODY_TOP + 316,
         Some(b"Your offline book and device details are still here."),
         BODY_PIXELS,
         WIDTH,
@@ -328,12 +330,12 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
             targets,
         );
         let c = page.canvas();
-        let mut top = TOP;
+        let mut top = CARD_APP_TOP;
         if state.note_open {
             top = draw_note(c, app, selected as u32, top);
         } else {
             let card = &app.cards[selected];
-            top = c.fixed_complete_paragraph(LEFT, top, Some(&app.title), TITLE_PIXELS, WIDTH, 204);
+            top = c.fixed_complete_paragraph(LEFT, top, Some(&app.title), TITLE_PIXELS, WIDTH, CARD_APP_TOP + 120);
             if top >= 0 {
                 top = c.fixed_complete_paragraph(
                     LEFT,
@@ -341,7 +343,7 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
                     Some(&app.subtitle),
                     BODY_PIXELS,
                     WIDTH,
-                    386,
+                    SYSTEM_BODY_TOP + 240,
                 );
             }
             if top >= 0 {
@@ -357,7 +359,7 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
                     Some(&card.title),
                     HEADING_PIXELS,
                     WIDTH,
-                    554,
+                    SYSTEM_BODY_TOP + 408,
                 );
                 if top >= 0 {
                     top = c.fixed_complete_paragraph(

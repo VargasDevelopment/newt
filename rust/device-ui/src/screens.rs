@@ -106,6 +106,20 @@ fn settings(
         page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&label), *r == row, i as u8);
     }
     let notice = state.settings_notice;
+    let row = if bar.modality.shows_navigation_focus() {
+        row
+    } else {
+        match notice {
+            SettingsNotice::Saved | SettingsNotice::SaveFailed => SettingsRow::TimeZone,
+            SettingsNotice::FormatSaved | SettingsNotice::FormatSaveFailed => SettingsRow::TimeFormat,
+            SettingsNotice::UpdateNotStarted => SettingsRow::Update,
+            SettingsNotice::WifiNotStarted => SettingsRow::Wifi,
+            SettingsNotice::QuickStartSaveFailed => SettingsRow::QuickStart,
+            _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
+                | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => SettingsRow::FirmwareSwitch,
+            _ => return,
+        }
+    };
     if row == SettingsRow::FirmwareSwitch {
         switch_note(info.firmware_switch, info.other_firmware, &mut note);
     } else {
@@ -467,12 +481,14 @@ pub fn render_device_ui_to(
                 settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());
             }
             let labels = TIME_ZONE_LABELS.map(|v| Some(v.as_bytes()));
-            let list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
+            let mut list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
+            list.current = Some(zone as u8);
             newt_system_ui::render_list_overlay_to(
                 &list,
                 state.list_focus,
                 scratch.as_deref(),
                 frame.as_deref_mut(),
+                bar.modality,
                 targets,
             );
             draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());

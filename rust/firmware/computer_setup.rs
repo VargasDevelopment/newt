@@ -55,6 +55,12 @@ pub struct Setup {
 }
 
 impl Setup {
+    pub(crate) fn select_consent_row(&mut self, index: u8) -> bool {
+        if index >= 2 { return false; }
+        self.not_now = index == 1;
+        true
+    }
+
     pub fn holds_usb(&self) -> bool {
         matches!(self.phase, Phase::Consent | Phase::Saving)
     }
