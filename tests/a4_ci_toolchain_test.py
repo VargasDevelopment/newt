@@ -496,7 +496,7 @@ class A4CiToolchainTests(unittest.TestCase):
                 elif phase == 'sysroot':
                     ctx = patch.object(a4_ci, 'build_sysroot', side_effect=RuntimeError('boom-sysroot'))
                 else:
-                    ctx = patch.object(a4_ci, 'verify_store', side_effect=RuntimeError('boom-verify'))
+                    ctx = patch.object(a4_ci, 'verify_sysroot_output', side_effect=RuntimeError('boom-verify'))
                 with ctx, self.assertRaisesRegex(RuntimeError, f'boom-{phase}'):
                     a4_ci.materialize_store(root, store, cache, lock)
                 self.assertFalse(store.exists())

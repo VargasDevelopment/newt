@@ -273,18 +273,8 @@ def verify_staged_tools(resolved: Path, lock: dict) -> None:
         raise RuntimeError('S3 Arduino-ESP32 libraries differ from the locked IDF version')
 
 
-def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool = False) -> dict:
-    """Canonical fail-closed verifier for local and CI-materialized S3 toolchain stores.
-
-    Always verifies every required compiler/tool binary and Arduino build script against
-    the independently committed lock (`tool_sha256`) and verifies tree containment BEFORE
-    executing either compiler. When `strict_sysroot=True` (CI materialization and cache
-    reuse), also requires exact byte match to the lock's deterministic `derived_sysroot_sha256`.
-    """
-    lock = read_lock(ROOT) if lock is None else lock
-    if not store.is_dir():
-        raise RuntimeError(f'S3 toolchain store does not exist: {store}')
-    resolved = store.resolve(strict=True)
+def read_and_validate_receipt(resolved: Path, lock: dict) -> dict:
+    """Parse RECEIPT.json and validate its header and archive provenance against the committed lock."""
     receipt_path = require_contained_path(resolved, 'RECEIPT.json')
     if not receipt_path.is_file():
         raise RuntimeError(f'Missing S3 toolchain receipt: {receipt_path}')
@@ -304,28 +294,11 @@ def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool 
     }
     if len(receipt_archives) != len(expected_archives) or actual_archives != expected_archives:
         raise RuntimeError('S3 toolchain receipt archives differ from the locked A4 toolchain pins')
+    return receipt
 
-    verify_staged_tools(resolved, lock)
 
-    sysroot_receipt = receipt.get('derived_target_sysroot')
-    if not isinstance(sysroot_receipt, dict):
-        raise RuntimeError('S3 toolchain receipt is missing derived_target_sysroot')
-    digests = {Path(entry).name: digest for entry, digest in sysroot_receipt.items()}
-    if set(digests) != set(SYSROOT_RLIBS):
-        raise RuntimeError('S3 toolchain receipt derived_target_sysroot does not match the three required rlibs')
-    pinned_sysroot = lock['derived_sysroot_sha256']
-    sysroot_rel = f'rust/lib/rustlib/{lock["rust_target"]}/lib'
-    require_contained_path(resolved, sysroot_rel)
-    for name in SYSROOT_RLIBS:
-        rlib = require_contained_path(resolved, f'{sysroot_rel}/{name}')
-        if not rlib.is_file():
-            raise RuntimeError(f'Missing S3 derived sysroot library: {name}')
-        actual = sha256_file(rlib)
-        if actual != digests[name]:
-            raise RuntimeError(f'S3 derived sysroot digest mismatch: {name}')
-        if strict_sysroot and actual != pinned_sysroot[name]:
-            raise RuntimeError(f'S3 derived sysroot differs from committed deterministic lock: {name}')
-
+def verify_compiler_versions(resolved: Path, lock: dict) -> tuple[str, str]:
+    """Run rustc and xtensa-esp32s3-elf-gcc version probes and validate their pinned markers."""
     rustc_out = subprocess.run([str(resolved / 'rust/bin/rustc'), '--version', '--verbose'],
                                capture_output=True, text=True, check=True).stdout
     if lock['rustc_version_marker'] not in rustc_out:
@@ -334,6 +307,50 @@ def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool 
                              capture_output=True, text=True, check=True).stdout
     if lock['gcc_version_marker'] not in gcc_out:
         raise RuntimeError('S3 GCC version differs from the locked A4 toolchain pin')
+    return rustc_out, gcc_out
+
+
+def verify_sysroot_output(resolved: Path, lock: dict, *, strict_sysroot: bool,
+                          receipt: dict | None = None, digests: dict[str, str] | None = None) -> dict:
+    """Validate RECEIPT.json and verify the derived sysroot .rlib files on disk."""
+    receipt = read_and_validate_receipt(resolved, lock) if receipt is None else receipt
+    sysroot_receipt = receipt.get('derived_target_sysroot')
+    if not isinstance(sysroot_receipt, dict):
+        raise RuntimeError('S3 toolchain receipt is missing derived_target_sysroot')
+    receipt_digests = {Path(entry).name: digest for entry, digest in sysroot_receipt.items()}
+    if set(receipt_digests) != set(SYSROOT_RLIBS):
+        raise RuntimeError('S3 toolchain receipt derived_target_sysroot does not match the three required rlibs')
+    pinned_sysroot = lock['derived_sysroot_sha256']
+    sysroot_rel = f'rust/lib/rustlib/{lock["rust_target"]}/lib'
+    require_contained_path(resolved, sysroot_rel)
+    for name in SYSROOT_RLIBS:
+        rlib = require_contained_path(resolved, f'{sysroot_rel}/{name}')
+        if not rlib.is_file():
+            raise RuntimeError(f'Missing S3 derived sysroot library: {name}')
+        actual = digests[name] if digests is not None else sha256_file(rlib)
+        if actual != receipt_digests[name]:
+            raise RuntimeError(f'S3 derived sysroot digest mismatch: {name}')
+        if strict_sysroot and actual != pinned_sysroot[name]:
+            raise RuntimeError(f'S3 derived sysroot differs from committed deterministic lock: {name}')
+    return receipt
+
+
+def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool = False) -> dict:
+    """Canonical fail-closed verifier for local and CI-materialized S3 toolchain stores.
+
+    Always verifies every required compiler/tool binary and Arduino build script against
+    the independently committed lock (`tool_sha256`) and verifies tree containment BEFORE
+    executing either compiler. When `strict_sysroot=True` (CI materialization and cache
+    reuse), also requires exact byte match to the lock's deterministic `derived_sysroot_sha256`.
+    """
+    lock = read_lock(ROOT) if lock is None else lock
+    if not store.is_dir():
+        raise RuntimeError(f'S3 toolchain store does not exist: {store}')
+    resolved = store.resolve(strict=True)
+    receipt = read_and_validate_receipt(resolved, lock)
+    verify_staged_tools(resolved, lock)
+    verify_sysroot_output(resolved, lock, strict_sysroot=strict_sysroot, receipt=receipt)
+    verify_compiler_versions(resolved, lock)
     return receipt
 
 
@@ -456,15 +473,11 @@ def materialize_store(root: Path, store: Path, cache: Path, lock: dict, *, recor
         ci_toolchain.extract(root, by_role['gcc'], staged / 'gcc/xtensa-esp-elf')
         ci_toolchain.extract(root, by_role['idf_libs'], staged / 'idf/esp32-arduino-libs', select=s3_libs_member)
 
-        # Verify all independently pinned tool binaries and tree containment BEFORE executing rustc or gcc.
-        verify_staged_tools(staged.resolve(strict=True), lock)
+        # Input verification: check tree containment, pinned tool hashes, and compiler versions ONCE before compiling.
+        staged_resolved = staged.resolve(strict=True)
+        verify_staged_tools(staged_resolved, lock)
+        rustc_version, gcc_version = verify_compiler_versions(staged_resolved, lock)
         sysroot_digests = build_sysroot(root, staged / 'rust', lock['rust_target'])
-        staged_rustc = staged / 'rust/bin/rustc'
-        staged_gcc = staged / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc'
-        rustc_version = subprocess.run([str(staged_rustc), '--version', '--verbose'],
-                                       capture_output=True, text=True, check=True).stdout
-        gcc_version = subprocess.run([str(staged_gcc), '--version'],
-                                     capture_output=True, text=True, check=True).stdout
         final_sysroot = store / 'rust/lib/rustlib' / lock['rust_target'] / 'lib'
         receipt = {
             'archives': [
@@ -489,8 +502,8 @@ def materialize_store(root: Path, store: Path, cache: Path, lock: dict, *, recor
             'derived_target_options': lock['derived_target_options'],
         }
         write_text(root, staged / 'RECEIPT.json', json.dumps(receipt, indent=2) + '\n')
-        # Verify the staged store completely (including deterministic sysroot pins) BEFORE atomic publication.
-        verify_store(staged, lock, strict_sysroot=True)
+        # Output verification: validate written receipt and derived sysroot pins BEFORE atomic publication.
+        verify_sysroot_output(staged_resolved, lock, strict_sysroot=True, digests=sysroot_digests)
         if store.exists() or store.is_symlink():
             raise RuntimeError('A4 S3 toolchain destination appeared before publication')
         os.replace(staged, store)
