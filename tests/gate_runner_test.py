@@ -685,12 +685,20 @@ class TimeBudgetTests(unittest.TestCase):
         self.assertEqual(gate_tier.time_budget('push', 'ci'), 1440)
         self.assertEqual(gate_tier.time_budget('local', 'check'), gate_tier.time_budget('push', 'check'))
         self.assertGreater(gate_tier.time_budget('full', 'ci'), gate_tier.time_budget('push', 'ci'))
+        self.assertEqual(gate_tier.time_budget('local', 'ci', target='eego-a4'),
+                         gate_tier.time_budget('push', 'ci', target='eego-a4'))
+        self.assertGreater(gate_tier.time_budget('full', 'ci', target='eego-a4'),
+                           gate_tier.time_budget('push', 'ci', target='eego-a4'))
         with tempfile.TemporaryDirectory() as directory:
             for entry in ({'check_seconds': 0, 'reason': 'r'}, {'check_seconds': 9}, {'check_seconds': 'x', 'reason': 'r'}):
                 path = Path(directory, 'budgets.json')
                 path.write_text(json.dumps({'schema': 1, 'tiers': {'push': entry}}))
                 with self.subTest(entry=entry), self.assertRaises(ValueError):
                     gate_tier.time_budget('push', 'check', path)
+            path = Path(directory, 'budgets.json')
+            path.write_text(json.dumps({'schema': 1, 'tiers': {'push': {'ci_seconds': 10, 'reason': 'r'}}}))
+            with self.assertRaises(ValueError):
+                gate_tier.time_budget('push', 'ci', path, target='eego-a4')
 
     def setUp(self):
         # An idle 16-thread host, whatever the host running this test is doing.

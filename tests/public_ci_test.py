@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import check as host_check
+import ci_a4_toolchain
 import ci_environment as setup
 import ci_gate
 import ci_hosted
@@ -70,13 +71,18 @@ class PublicWorkflow(unittest.TestCase):
         self.assertEqual(len(self.workflow['on']['schedule']), 1)  # The nightly full tier.
         self.assertNotIn('pull_request_target', self.text)
         self.assertEqual(self.workflow['permissions'], {'contents': 'read'})
-        self.assertEqual(list(self.workflow['jobs']), ['classify', 'check', 'docs', 'gate', 'release-tag', 'nightly'])
+        self.assertEqual(list(self.workflow['jobs']),
+                         ['classify', 'check', 'a4-build', 'docs', 'gate', 'release-tag', 'nightly'])
         tokens = ('Tag the release if this run checked it', "Stamp main's tip with the nightly version",
                   'Push the nightly tag and publish its pre-release')
+        advisory = ('a4-build',)
         for name, job in self.workflow['jobs'].items():
             self.assertEqual(job['runs-on'], 'ubuntu-24.04', name)
             self.assertEqual('permissions' in job, name in ('release-tag', 'nightly'), name)
-            self.assertNotIn('continue-on-error', job, name)  # A job that may fail would pass the gate.
+            if name in advisory:
+                self.assertEqual(job.get('continue-on-error'), 'true', name)
+            else:
+                self.assertNotIn('continue-on-error', job, name)  # A required job that may fail would pass the gate.
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step)
                 text = json.dumps(step)
@@ -320,16 +326,18 @@ class PublicWorkflow(unittest.TestCase):
         self.assertFalse(passes({}))
 
     def test_each_lane_runs_only_its_own_jobs(self):
-        """check runs only in the full lane and docs only in the docs lane; a missing lane runs neither."""
+        """check and advisory a4-build run only in the full lane, docs only in the docs lane."""
         jobs = self.workflow['jobs']
         self.assertEqual(jobs['check']['needs'], 'classify')
+        self.assertEqual(jobs['a4-build']['needs'], 'classify')
         self.assertEqual(jobs['docs']['needs'], 'classify')
         self.assertEqual(jobs['classify']['outputs'], {'lane': '${{ steps.lane.outputs.lane }}'})
         state = {'success': True, 'cancelled': False, **where(PUBLIC, 'pull_request')}
         for lane in ('full', 'docs', None, ''):
-            for name in ('check', 'docs'):
+            for name in ('check', 'a4-build', 'docs'):
                 runs = trust_expression(jobs[name]['if'])({**state, 'needs.classify.outputs.lane': lane})
-                self.assertEqual(runs, lane == {'check': 'full', 'docs': 'docs'}[name], (name, lane))
+                self.assertEqual(runs, lane == {'check': 'full', 'a4-build': 'full', 'docs': 'docs'}[name],
+                                 (name, lane))
         classify = {step.get('name'): step for step in jobs['classify']['steps']}['Docs lane or full gate']
         self.assertEqual(classify['id'], 'lane')
         self.assertEqual(classify['env'], {'BASE': '${{ github.event.pull_request.base.sha }}',
@@ -536,6 +544,66 @@ python3() {
             label.write_text('const LABEL: &str = concat!("Version: ", env!("NEWT_FIRMWARE_VERSION"));\n')
             self.assertEqual(holders(Path(directory), ['rust/device-ui/src/about.rs']),
                              {'rust/device-ui/src/about.rs'})
+
+    def test_advisory_a4_build_job_is_non_blocking_locked_and_excluded_from_gate(self):
+        """Firmware build (eego-a4) runs in parallel with X3 as strictly advisory until A4's first stable release."""
+        jobs = self.workflow['jobs']
+        job = jobs['a4-build']
+        self.assertEqual(job['name'], 'Firmware build (eego-a4)')
+        self.assertEqual(job['needs'], 'classify')
+        self.assertEqual(job['if'], self.check['if'])
+        self.assertEqual(job['continue-on-error'], 'true')
+        self.assertNotIn('permissions', job)
+        self.assertNotIn('a4-build', jobs['gate']['needs'])
+        self.assertEqual(jobs['gate']['needs'], ['classify', 'check', 'docs'])
+
+        # Decoupled from unrelated X3 host prerequisites (LLVM, OpenSSL, C3 Rust, release venv/locks).
+        self.assertEqual(job['timeout-minutes'], '70')
+        self.assertNotIn('NEWT_RUST_ACQUISITION_APPROVED', job['env'])
+        self.assertNotIn('ci_hosted.py', json.dumps(job))
+        self.assertNotIn('ci_environment.py', json.dumps(job))
+        shared_env = {k: v for k, v in self.check['env'].items()
+                      if k not in ('PART', 'NEWT_RUST_ACQUISITION_APPROVED')}
+        self.assertEqual(job['env'], shared_env)
+        steps = {step['name']: step for step in job['steps']}
+        names = [step['name'] for step in job['steps']]
+        preflight_idx = names.index('Reject unavailable A4 runtime or changed source before acquisition')
+        for name in names[:preflight_idx]:
+            self.assertEqual(steps[name], self.step(name), name)
+        self.assertEqual(steps['Reject unavailable A4 runtime or changed source before acquisition']['run'],
+                         'python3 -B tools/ci_a4_toolchain.py --check-host')
+        self.assertEqual(steps['Which tier this run takes (tools/gate_tier.py)'],
+                         self.step('Which tier this run takes (tools/gate_tier.py)'))
+
+        # Dedicated A4 + PlatformIO caches are keyed on their locks and saved only on non-PR runs before build.
+        saves = [step for step in job['steps'] if step.get('uses', '').startswith('actions/cache/save@')]
+        self.assertEqual([step['name'] for step in saves], [
+            'Save the raw locked A4 and PlatformIO archives',
+            'Save the fresh A4 PlatformIO and S3 toolchains',
+        ])
+        for save in saves:
+            self.assertIn("github.event_name != 'pull_request'", save['if'], save['name'])
+        store_restore = steps['Restore the A4 PlatformIO and S3 toolchains a fresh run made from these locks']
+        self.assertEqual(store_restore['if'], "steps.tier.outputs.tier != 'full'")
+        self.assertEqual(store_restore['with']['path'].splitlines(),
+                         [ci_a4_toolchain.PIO_DIR, ci_a4_toolchain.STORE_DIR, ci_a4_toolchain.RECORD_PATH])
+        for locked in (*ci_a4_toolchain.STAMPED, *ci_a4_toolchain.PIO_LOCKS):
+            self.assertIn(f"'{locked}'", store_restore['with']['key'])
+        raw_restore = steps['Restore the raw locked A4 and PlatformIO archives']
+        self.assertEqual(raw_restore['with']['path'].splitlines(),
+                         [ci_a4_toolchain.PIO_RAW_CACHE, ci_a4_toolchain.RAW_CACHE])
+        for locked in (ci_a4_toolchain.LOCK_PATH, 'docs/toolchain-linux-lock.json'):
+            self.assertIn(f"'{locked}'", raw_restore['with']['key'])
+        self.assertLess(names.index('Save the fresh A4 PlatformIO and S3 toolchains'),
+                        names.index('Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)'))
+
+        prepare = steps['Locked PlatformIO and EEGO A4 ESP32-S3 toolchains']
+        self.assertEqual(prepare['timeout-minutes'], '45')
+        self.assertEqual(prepare['run'],
+                         'python3 -B tools/ci_a4_toolchain.py --prepare --with-platformio --expected-commit "$EXPECTED_COMMIT"')
+        build = steps['Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)']
+        self.assertEqual(build['env'], {'A4_COMPILER_STORE': '${{ github.workspace }}/' + ci_a4_toolchain.STORE_DIR})
+        self.assertEqual(build['run'], 'python3 -B tools/ci_gate.py --expected-commit "$EXPECTED_COMMIT" --part eego-a4')
 
     def test_the_release_tag_job_tags_like_fresh_gates(self):
         jobs, private = self.workflow['jobs'], self.private['jobs']
