@@ -46,8 +46,7 @@ impl Runtime {
     /// paint, once Root armed the physical wake source. Do not checkpoint twice.
     pub(crate) fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut newt_core::frame::Frame, events: &mut crate::app_image::Events<'_, '_>,
-        _tail: &mut crate::app_power::SleepTail,
-    ) -> SleepRecord {
+    ) -> crate::app_power::PreparedSleep {
         let shown = ui.info.storage();
         let has_progress = self.has_progress();
         let opened = self.opened();
@@ -112,7 +111,7 @@ impl Runtime {
         let expected = if self.selection.active() { self.selection.book_id() } else { self.unselected_book_id() };
         let status = record::validate(&retained, expected, self.selection.active());
         #[cfg(feature = "dev-usb")]
-        { _tail.request_us = home.bus.board.micros(); }
+        let request_us = home.bus.board.micros();
         let _ = writeln!(home.bus.log,
             "Newt sleep request: resume={}, record={}, progress-ready={}, storage-warning={}",
             retained.resume_screen, status.name(), u8::from(self.progress_ready),
@@ -131,7 +130,11 @@ impl Runtime {
         if !book_open {
             self.save_home_cache(home);
         }
-        retained
+        crate::app_power::PreparedSleep {
+            record: retained,
+            #[cfg(feature = "dev-usb")]
+            request_us,
+        }
     }
 
     pub(crate) fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32) {

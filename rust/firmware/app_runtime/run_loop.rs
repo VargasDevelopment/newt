@@ -531,25 +531,20 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
                 let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
             }
         }
-        let tail = {
+        #[cfg(feature = "dev-usb")]
+        let visible_us;
+        {
             let _exit = if ui.app.resume_screen == Screen::EpubReading {
                 events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
                 Some(events.action.scope(crate::reader_action::ActionStage::READER_EXIT))
             } else { None };
             paint(home, ui, reader, logical, &mut events, true, false)?;
-            let tail = crate::app_power::SleepTail {
-                #[cfg(feature = "dev-usb")]
-                visible_us: home.bus.board.micros(),
-                #[cfg(feature = "dev-usb")]
-                request_us: 0,
-                #[cfg(feature = "dev-usb")]
-                timer_wake: completion.as_ref().is_some_and(|completed| completed.timer_wake),
-            };
+            #[cfg(feature = "dev-usb")]
+            { visible_us = home.bus.board.micros(); }
             if reader.finish_sleep(home, ui, logical, &mut events, now) {
                 paint(home, ui, reader, logical, &mut events, true, false)?;
             }
-            tail
-        };
+        }
         finish_first_paint(home, ui, reader, logical, &events)?;
         events.action.complete(&mut home.bus.log, || {
             #[cfg(feature = "dev-usb")]
@@ -570,7 +565,12 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
         #[cfg(not(feature = "dev-usb"))]
         let _ = completion;
         let entered = crate::app_power::enter_sleep_quiesced(home, &input, power_press, queued_wake,
-            tail, &mut |home, tail| reader.prepare_sleep(home, ui, logical, &mut events, tail));
+            #[cfg(feature = "dev-usb")]
+            crate::app_power::SleepTail {
+                visible_us,
+                timer_wake: completion.as_ref().is_some_and(|completed| completed.timer_wake),
+            },
+            &mut |home| reader.prepare_sleep(home, ui, logical, &mut events));
         if !entered {
             app::wake(&mut ui.app);
             let now = home.bus.board.millis();

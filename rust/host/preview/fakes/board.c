@@ -234,8 +234,13 @@ uint32_t nb_arm_power_wake(void) {
         nsc_write(line, sizeof(line) - 1);
         return 0;
     }
-    if (power_capture && preview_conf_is("sleep.power_edge", "tap")) {
+    const int tap_bounce = preview_conf_is("sleep.power_edge", "tap-bounce");
+    if (power_capture && (tap_bounce || preview_conf_is("sleep.power_edge", "tap"))) {
         nb_sample_power_edge(power_capture, 1, 50000);
+        if (tap_bounce) {
+            nb_sample_power_edge(power_capture, 0, 50200);
+            nb_sample_power_edge(power_capture, 1, 50400);
+        }
         nb_sample_power_edge(power_capture, 0, 100000);
     }
     return 1;

@@ -1212,7 +1212,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
 def power_press_during_sleep_tail(binary):
     with tempfile.TemporaryDirectory(prefix='newt-sleep-tail-power-') as scratch:
         root = Path(scratch)
-        for scenario in ('none', 'release', 'tap'):
+        for scenario in ('none', 'release', 'tap', 'tap-bounce'):
             world = root / scenario
             preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
             conf = {'script.next-press-ms': '1500'}
@@ -1233,10 +1233,10 @@ def power_press_during_sleep_tail(binary):
                     return 'control did not save the second page'
             elif scenario == 'release' and (reason != 'sleep' or frames[-1] != sleep_frame):
                 return 'initiating Power release and contact bounce woke the device'
-            elif scenario == 'tap':
+            elif scenario in ('tap', 'tap-bounce'):
                 diag = diag_fields(log)
                 if reason != 'idle' or len(frames) != 2 or frames[0] != sleep_frame:
-                    return f'tail press did not wake exactly once after sleep presentation ({reason})'
+                    return f'{scenario}: tail press did not wake exactly once after sleep presentation ({reason})'
                 if (diag.get('reader_open'), diag.get('actual_character')) != ('1', expected_page):
                     return f'tail press did not reopen the saved page ({diag})'
                 _, cold = rust_preview.run(binary, world, (), boot_kind='power-on')

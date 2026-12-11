@@ -9,7 +9,7 @@ use crate::{
     reader_book::BookStep,
     reader_verification::Verification,
     rest_app::Work,
-    retained_runtime::record::{BootSnapshot, SleepRecord},
+    retained_runtime::record::BootSnapshot,
 };
 use newt_c3_board::Error;
 use newt_core::{
@@ -196,9 +196,9 @@ impl Reader for Runtime {
     }
 
     fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>, tail: &mut crate::app_power::SleepTail,
-    ) -> SleepRecord {
-        Runtime::prepare_sleep(self, home, ui, logical, events, tail)
+        events: &mut Events<'_, '_>,
+    ) -> crate::app_power::PreparedSleep {
+        Runtime::prepare_sleep(self, home, ui, logical, events)
     }
 
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32) { Runtime::cancel_sleep(self, home, now); }

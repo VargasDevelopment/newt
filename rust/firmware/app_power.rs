@@ -6,13 +6,17 @@ use core::fmt::Write;
 use newt_c3_board::PowerPress;
 use newt_input_policy::native::QuiescedInput;
 
-pub struct SleepTail {
-    #[cfg(feature = "dev-usb")]
+#[cfg(feature = "dev-usb")]
+pub(crate) struct SleepTail {
     pub(crate) visible_us: u32,
+    pub(crate) timer_wake: bool,
+}
+
+#[cfg_attr(not(feature = "dev-usb"), repr(transparent))]
+pub struct PreparedSleep {
+    pub(crate) record: SleepRecord,
     #[cfg(feature = "dev-usb")]
     pub(crate) request_us: u32,
-    #[cfg(feature = "dev-usb")]
-    pub(crate) timer_wake: bool,
 }
 
 pub fn delay_ms(ms: u32) {
@@ -30,8 +34,8 @@ pub fn stop() -> ! { crate::stop() }
 pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &QuiescedInput<'_>,
     power_press: Option<&mut PowerPress<'_>>,
     queued_wake: bool,
-    mut tail: SleepTail,
-    prepare: &mut dyn FnMut(&mut Home<'sdk>, &mut SleepTail) -> SleepRecord,
+    #[cfg(feature = "dev-usb")] tail: SleepTail,
+    prepare: &mut dyn FnMut(&mut Home<'sdk>) -> PreparedSleep,
 ) -> bool {
     let Some(power_press) = power_press else { return false; };
     // SAFETY: the task is suspended and the scoped Power handler only samples
@@ -39,14 +43,15 @@ pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &Quiesced
     unsafe { home.bus.board.wait_power_release(input); }
     // SAFETY: the same physical-input barrier remains live through reset.
     if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return false; }
-    let mut retained = prepare(home, &mut tail);
+    let prepared = prepare(home);
+    let mut retained = prepared.record;
     let _ = home.write_retained_sleep(&retained);
     let _ = home.bus.board.panel_sleep();
     #[cfg(feature = "dev-usb")]
     {
         let pre_rails_us = home.bus.board.micros();
         let _ = writeln!(home.bus.log, "Sleep tail us: {} {}",
-            tail.request_us.wrapping_sub(tail.visible_us), pre_rails_us.wrapping_sub(tail.request_us));
+            prepared.request_us.wrapping_sub(tail.visible_us), pre_rails_us.wrapping_sub(prepared.request_us));
     }
     home.bus.log.flush();
     if power_press.finish() || queued_wake {
