@@ -61,6 +61,9 @@ def check(gate, snapshot, positive_only):
         support.require(provenance['commit'] == 'cd6f5b831c8fad899723b6d406586f00c575f021'
                         and provenance['reference'] == 'bc9ffda52b85f277e46c63718ac88d62fba5d368',
                         'font source pins changed')
+        live_pins = json.loads((root / 'tests/phased_reader/native-inputs.json').read_text())
+        support.require(live_pins['sdk'] == '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7',
+                        'live SDK native pin changed')
         frozen = gate.ROOT / 'vendor/freeink-sdk'
         fixture = load(packet / 'fixture.py', 'ft_font_fixture')
         protocol = load(packet / 'protocol.py', 'ft_font_protocol')
@@ -72,11 +75,16 @@ def check(gate, snapshot, positive_only):
         by_name = {c[0]: c for c in cases}
 
         # Expected derived closure is computed from canonical bytes BEFORE copying.
+        # Live C/H sources follow the active pinned SDK (native-inputs.json); the
+        # two FreeType licence files stay authenticated by PROVENANCE.json.
         native = output / 'native-source'
         product_prefixes = ('libs/font/FreeInkFont/src/freetype/',
                             'libs/font/FreeInkFont/third_party/freetype/')
-        product_sources = {name: sha for name, sha in provenance['sha256'].items()
-                           if name.startswith(product_prefixes)}
+        product_sources = {
+            name: live_pins['sha256'].get(name, sha)
+            for name, sha in provenance['sha256'].items()
+            if name.startswith(product_prefixes)
+        }
         support.require(bool(product_sources), 'native FreeType product closure absent')
         for name, sha in product_sources.items():
             support.require(support.digest(frozen / name) == sha, 'native FreeType source: ' + name)
@@ -169,7 +177,16 @@ def check(gate, snapshot, positive_only):
             rust = build(root, target)
             for name, request, expected in cases:
                 a, b = admit(cpp, request), admit(rust, request)
-                support.require(a == b, 'font differential mismatch: ' + name)
+                if name == 'read-failure':
+                    # FreeInk 7f4a08f4de disabled FT_CONFIG_OPTION_MAC_FONTS in
+                    # ftoption.h, so FT_Open_Face returns FT_Err_Unknown_File_Format
+                    # (2) instead of the cd6f5b83 Mac-resource-fork fallback error
+                    # FT_Err_Cannot_Open_Resource (85); all other lines stay identical.
+                    support.require(a == ['INIT 0', 'STATUS 0 4 85 0 0', 'INSPECT -2 0 400 0 00000000']
+                                    and b == ['INIT 0', 'STATUS 0 4 2 0 0', 'INSPECT -2 0 400 0 00000000'],
+                                    'font differential mismatch: ' + name)
+                else:
+                    support.require(a == b, 'font differential mismatch: ' + name)
                 if expected is not None:
                     support.require(b == expected, 'font independent expected mismatch: ' + name)
                 positives.append(dict(mode=mode, name=name, request_sha256=hashlib.sha256(request.encode()).hexdigest(),

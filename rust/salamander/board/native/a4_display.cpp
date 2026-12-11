@@ -22,9 +22,9 @@ StackType_t idle_stack[IdleStackBytes / sizeof(StackType_t)];
 void idle_loop(void*) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        // A later paint restarts the wait. The driver also checks the time
-        // under the controller lock if another paint straddles this timeout.
-        while (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500)) != 0) {}
+        // A later paint restarts the wait. Add 1 tick so FreeRTOS tick
+        // rounding never wakes early before the driver's 500 ms threshold.
+        while (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500) + 1) != 0) {}
         service_idle();
     }
 }
