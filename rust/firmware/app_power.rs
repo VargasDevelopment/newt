@@ -35,7 +35,7 @@ pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &Quiesced
     power_press: Option<&mut PowerPress<'_>>,
     queued_wake: bool,
     #[cfg(feature = "dev-usb")] tail: SleepTail,
-    prepare: &mut dyn FnMut(&mut Home<'sdk>) -> PreparedSleep,
+    prepare: &mut dyn FnMut(&mut Home<'sdk>, &dyn Fn() -> bool) -> PreparedSleep,
 ) -> bool {
     let Some(power_press) = power_press else { return false; };
     // SAFETY: the task is suspended and the scoped Power handler only samples
@@ -43,7 +43,7 @@ pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &Quiesced
     unsafe { home.bus.board.wait_power_release(input); }
     // SAFETY: the same physical-input barrier remains live through reset.
     if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return false; }
-    let prepared = prepare(home);
+    let prepared = prepare(home, &|| queued_wake || power_press.requested());
     let mut retained = prepared.record;
     let _ = home.write_retained_sleep(&retained);
     let _ = home.bus.board.panel_sleep();

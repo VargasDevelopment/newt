@@ -767,7 +767,7 @@ CASES = [
          '            let hit = load_cache(&mut io.port(), &key, title, data);',
          '            let hit = false;'),
         ('reader_image_checkpoint.rs',
-         '        if !book_open {\n            self.save_home_cache(home);\n        }',
+         '        if !book_open {\n            self.save_home_cache(home, wake_requested);\n        }',
          '        let _ = book_open;'),
         ('reader_metadata.rs',
          '    fn begin_metadata_read(&mut self, attempts: u32) -> bool {\n'
@@ -793,7 +793,7 @@ CASES = [
          '    title.copy_from_slice(&pair[88..344]);\n'
          '    let percent = pair[85] as i32;'),
         ('reader_image_home.rs',
-         '                if !read_exact(native, fd, &mut pair) {\n'
+         '                if wake_requested() || !read_exact(native, fd, &mut pair) {\n'
          '                    let _ = native.close(fd);\n'
          '                    return false;\n'
          '                }\n'

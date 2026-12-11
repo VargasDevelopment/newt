@@ -63,6 +63,7 @@ int32_t nb_boot(struct nb_boot *out);
 /* Same pinned SDK GPIO release wait; caller has excluded input polling. */
 void nb_wait_power_release(void);
 uint32_t nb_capture_power_press(uint32_t state[2]);
+uint32_t nb_power_press_requested(uint32_t state[2]);
 uint32_t nb_finish_power_capture(uint32_t state[2]);
 #if defined(NEWT_DEV_USB) && NEWT_DEV_USB
 int32_t nb_dev_sleep_timer(void);

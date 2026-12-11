@@ -190,15 +190,15 @@ impl Reader for Runtime {
     fn settle_press(&mut self, cleanup: bool) { self.reading_refresh.painted(cleanup); }
 
     fn finish_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>, now: u32,
+        events: &mut Events<'_, '_>, now: u32, wake_requested: &dyn Fn() -> bool,
     ) -> bool {
-        self.finish_sleep_image(home, ui, logical, events, now)
+        self.finish_sleep_image(home, ui, logical, events, now, wake_requested)
     }
 
     fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>,
+        events: &mut Events<'_, '_>, wake_requested: &dyn Fn() -> bool,
     ) -> crate::app_power::PreparedSleep {
-        Runtime::prepare_sleep(self, home, ui, logical, events)
+        Runtime::prepare_sleep(self, home, ui, logical, events, wake_requested)
     }
 
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32) { Runtime::cancel_sleep(self, home, now); }

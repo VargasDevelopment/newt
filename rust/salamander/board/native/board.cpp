@@ -284,16 +284,25 @@ uint32_t nb_capture_power_press(uint32_t state[2]) {
     return 1;
 #endif
 }
-uint32_t nb_finish_power_capture(uint32_t state[2]) {
+uint32_t nb_power_press_requested(uint32_t state[2]) {
 #if FREEINK_DEVICE_EEGO_A4
     (void)state;
     return 0;
 #else
+    // A held tap can finish debouncing without another GPIO interrupt.
+    const auto mask = portSET_INTERRUPT_MASK_FROM_ISR();
+    capture_power_edge(state);
+    const bool requested = static_cast<volatile uint32_t *>(state)[0] == NB_POWER_CAPTURED;
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
+    return requested;
+#endif
+}
+uint32_t nb_finish_power_capture(uint32_t state[2]) {
+#if !FREEINK_DEVICE_EEGO_A4
     gpio_isr_handler_remove(power_pin);
     gpio_set_intr_type(power_pin, GPIO_INTR_DISABLE);
-    capture_power_edge(state);
-    return static_cast<volatile uint32_t *>(state)[0] == NB_POWER_CAPTURED;
 #endif
+    return nb_power_press_requested(state);
 }
 #if defined(NEWT_DEV_USB) && NEWT_DEV_USB
 int32_t nb_dev_sleep_timer(void) { return esp_sleep_enable_timer_wakeup(5'000'000); }

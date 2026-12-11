@@ -938,6 +938,12 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
 void preview_io_call(const char *operation, int32_t fd, const char *path) {
     if (!path) path = fd >= 0 && fd < 256 ? descriptors[fd] : "";
     if (preview_conf_is("card.trace.calls", "1")) trace_card(operation, path);
+    const char *wake_path = preview_conf("sleep.wake_on_path");
+    const char *wake_operation = preview_conf("sleep.wake_on_operation");
+    if (wake_path && *wake_path && wake_operation && strcmp(operation, wake_operation) == 0
+        && strstr(path, wake_path) && preview_sleep_wake_tap()) {
+        trace_card("wake-tap", path);
+    }
     if (strcmp(operation, "card-read") != 0) card_back(operation, fd, path);
 }
 size_t preview_script_step(void) { return script_next; }
