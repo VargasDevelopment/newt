@@ -221,8 +221,10 @@ fn a_refused_write_is_retried_and_a_failed_probe_writes_nothing() {
     light.refuse = true;
     assert_eq!(runtime.commit(&mut nvs, Frontlight::new(true, 20, 0), &mut light), Commit::Unconfirmed);
     light.refuse = false;
+    let refused = light.writes.len();
     runtime.poll(90, &mut light);
-    assert_eq!(light.writes.last(), Some(&WARM_80), "the unsaved draft stayed lit");
+    assert_eq!(light.writes[refused..], [WARM_80], "the unsaved draft stayed lit");
+    assert!(!runtime.pending());
     nvs.refuse_puts = false;
 
     // A refused live write is retried once the interval elapses.

@@ -26,6 +26,9 @@ bool available;
 bool configured;
 // Register 0x00 as last written while configured.
 uint8_t control;
+// Bank registers as last written: the higher candidate when a failed write
+// may or may not have landed.
+uint8_t warm_code = 255, cool_code = 255;
 
 void power_off() {
     digitalWrite(Enable, LOW);
@@ -35,6 +38,23 @@ void power_off() {
 esp_err_t write_register(uint8_t reg, uint8_t value) {
     const uint8_t packet[] = {reg, value};
     return a4_i2c::write(Frontlight, packet, sizeof(packet));
+}
+
+esp_err_t write_bank(uint8_t reg, uint8_t value, uint8_t& cached) {
+    const auto result = write_register(reg, value);
+    cached = result == ESP_OK || value > cached ? value : cached;
+    return result;
+}
+
+// Lower a bank before raising the other: a missed second write then leaves
+// less current than either setting, never both banks' peaks at once.
+esp_err_t write_banks(uint8_t warm, uint8_t cool) {
+    if (cool < cool_code) {
+        const auto result = write_bank(CoolBank, cool, cool_code);
+        return result == ESP_OK ? write_bank(WarmBank, warm, warm_code) : result;
+    }
+    const auto result = write_bank(WarmBank, warm, warm_code);
+    return result == ESP_OK ? write_bank(CoolBank, cool, cool_code) : result;
 }
 
 // The bank's share of the level's current, not of its code: a code split
@@ -114,8 +134,7 @@ esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
         configured = true;
     }
     // A missed update can be retried without extinguishing the current light.
-    auto result = write_register(WarmBank, warm);
-    if (result == ESP_OK) result = write_register(CoolBank, cool);
+    auto result = write_banks(warm, cool);
     const auto next = uint8_t((control & ~(WarmEnable | CoolEnable)) | enables);
     if (result == ESP_OK && next != control) {
         result = write_register(Control, next);

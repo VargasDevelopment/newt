@@ -51,6 +51,8 @@ unsigned firmware_writes;
 bool touch_asleep;
 // The next write to this LM3630A register lands, then reports a timeout.
 int landed_failure = -1;
+// The next write to this register fails without landing.
+int refused_register = -1;
 // Virtual A4: the LM3630A refuses this many writes after its probe.
 unsigned refused_light_writes;
 esp_err_t next_result = ESP_OK;
@@ -194,6 +196,10 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
         assert(light_on && "wrote a powered-down light");
         if (refused_light_writes) {
             --refused_light_writes;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+        if (bytes[0] == refused_register) {
+            refused_register = -1;
             next_result = ESP_ERR_TIMEOUT;
         }
         const bool landed = bytes[0] == landed_failure;
@@ -347,6 +353,17 @@ void clients_test() {
     // 40% and 60% of full current: 255 - 35.8 ln(2.5) and 255 - 35.8 ln(5/3).
     assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x03] == 222 &&
            light_registers[0x04] == 237 && light_registers[0x00] == 0x46 && "warmth dimmed the light");
+    // 1% to 99% warm swaps (90, 255) for (255, 90). A missed second write must
+    // not leave both banks at 255.
+    assert(set_frontlight(true, 100, 1) == ESP_OK && light_registers[0x03] == 90 && light_registers[0x04] == 255);
+    refused_register = 0x04;
+    assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
+           !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
+    // The refused bank still holds 255, so it is lowered first again.
+    refused_register = 0x04;
+    assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
+           !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
+    assert(set_frontlight(true, 100, 99) == ESP_OK && light_registers[0x03] == 255 && light_registers[0x04] == 90);
     landed_failure = 0x00;
     assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x44);
     assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46
