@@ -8,6 +8,7 @@ publish = false
 
 [features]
 default = []
+a4 = ["newt-core/a4"]
 host-probe = []
 dev-usb = ["dep:newt-wake-evidence"]
 

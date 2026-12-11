@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MIT
+//! A4 frontlight drawer, over the boot task's durable frontlight runtime.
+#[path = "frontlight/paint.rs"]
+mod paint;
+
+use crate::{app_image::{Application, Events, Home}, nvs::NvsBlobBackend};
+use newt_core::{
+    app::{self, Action, DevicePage, Screen, SettingsRow},
+    durable::Commit,
+    frame::{Frame, HEIGHT, WIDTH},
+    frontlight::{Capability, Frontlight, Runtime},
+    hit_target::Point,
+    preferences::Orientation,
+};
+use newt_input_policy::{touch::{PanelEvent, TouchThresholds}, touch_dispatch::PanelAction};
+use newt_ui_canvas::HomePlane;
+
+const TOP: i32 = 24;
+const ROW: i32 = 64;
+const STATUS: i32 = 84;
+const FOOT: i32 = 20;
+
+#[derive(Clone, Copy)]
+enum Level { Brightness, Warmth }
+
+#[derive(Clone, Copy)]
+struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+impl Rect {
+    const fn new(x: i32, y: i32, w: i32, h: i32) -> Self { Self { x, y, w, h } }
+
+    fn contains(self, point: Point) -> bool {
+        let (x, y) = (i32::from(point.x), i32::from(point.y));
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
+struct Layout { width: i32, height: i32, dual: bool }
+
+impl Layout {
+    fn new(orientation: Orientation, dual: bool) -> Self {
+        let (width, height) = if orientation.is_landscape() { (HEIGHT, WIDTH) } else { (WIDTH, HEIGHT) };
+        Self { width: width as i32, height: height as i32, dual }
+    }
+
+    fn right(&self) -> i32 { self.width - if self.width > self.height { 8 } else { 24 } }
+    fn status_top(&self) -> i32 { TOP + ROW * (2 + i32::from(self.dual)) }
+    fn sheet(&self, retry: bool) -> Rect {
+        Rect::new(24, TOP, self.right() - 24, self.status_top() - TOP + FOOT + STATUS * i32::from(retry))
+    }
+    fn grabber(&self) -> Rect { Rect::new(self.width / 2 - 60, 0, 120, TOP) }
+    fn toggle(&self) -> Rect { Rect::new(40, TOP, 222, ROW) }
+    fn close(&self) -> Rect { Rect::new(self.right() - 76, 0, 76, TOP + ROW) }
+    fn rail(&self, level: Level) -> Rect {
+        let y = TOP + ROW * match level { Level::Brightness => 1, Level::Warmth => 2 };
+        Rect::new(100, y, self.right() - 212, ROW)
+    }
+    fn slider(&self, level: Level) -> Rect {
+        let rail = self.rail(level);
+        Rect::new(rail.x - 12, rail.y, rail.w + 24, rail.h)
+    }
+    fn retry(&self) -> Rect { Rect::new(self.right() - 152, self.status_top() + 10, 136, ROW) }
+}
+
+enum Contact {
+    Tap { start: Point, last: Point, at: u32, moved: bool },
+    Slider { start: Point, level: Level, draft: Frontlight },
+    Dismiss,
+    Screen,
+}
+
+pub(super) enum Input { Pass, Consume, Repaint }
+
+pub(crate) struct Drawer {
+    dual: bool,
+    saved: Frontlight,
+    retry: Option<Frontlight>,
+    open: bool,
+    contact: Option<Contact>,
+}
+
+impl Drawer {
+    pub(super) fn from_runtime(runtime: &Runtime) -> Option<Self> {
+        let capability = runtime.capability();
+        (capability != Capability::None).then(|| Self {
+            dual: capability == Capability::DualBankWarmth,
+            saved: runtime.saved(),
+            retry: None,
+            open: false,
+            contact: None,
+        })
+    }
+
+    pub(super) fn open(&mut self) { self.open = true; }
+
+    pub(super) fn is_open(&self) -> bool { self.open }
+
+    pub(super) fn touching(&self) -> bool {
+        !matches!(self.contact, None | Some(Contact::Screen))
+    }
+
+    pub(super) fn close(&mut self, home: &mut Home<'_>) -> bool {
+        self.cancel_contact(home);
+        core::mem::replace(&mut self.open, false)
+    }
+
+    fn cancel_contact(&mut self, home: &mut Home<'_>) {
+        if matches!(self.contact.take(), Some(Contact::Slider { .. })) {
+            home.light.cancel(&mut home.bus.board);
+        }
+    }
+
+    fn save(&mut self, home: &mut Home<'_>, choice: Frontlight) {
+        let result = home.light.commit(&mut NvsBlobBackend::new(&mut home.nvs), choice, &mut home.bus.board);
+        self.saved = home.light.saved();
+        self.retry = (result == Commit::Unconfirmed).then_some(choice);
+    }
+
+    pub(super) fn input(&mut self, home: &mut Home<'_>, event: PanelEvent, orientation: Orientation) -> Input {
+        let layout = Layout::new(orientation, self.dual);
+        let PanelEvent::Touch(sample) = event else {
+            if event == PanelEvent::Cancel { self.cancel_contact(home); }
+            return Input::Pass;
+        };
+        let fallback = if self.open { Input::Consume } else { Input::Pass };
+        if let Some(point) = sample.point {
+            if !self.open && self.contact.is_none() && i32::from(point.y) >= TOP {
+                self.contact = Some(Contact::Screen);
+                return Input::Pass;
+            }
+            let level = match self.contact {
+                Some(Contact::Dismiss | Contact::Screen) => return fallback,
+                Some(Contact::Slider { start, level, .. }) => {
+                    let dx = i32::from(point.x) - i32::from(start.x);
+                    let up = i32::from(start.y) - i32::from(point.y);
+                    if up >= i32::from(TouchThresholds::default().swipe_distance) && up > dx.abs() {
+                        self.cancel_contact(home);
+                        self.contact = Some(Contact::Dismiss);
+                        return fallback;
+                    }
+                    Some((start, level))
+                }
+                None if self.open && self.saved.enabled() => {
+                    [Level::Brightness, Level::Warmth].into_iter().find(|&level| {
+                        (self.dual || matches!(level, Level::Brightness)) && layout.slider(level).contains(point)
+                    }).map(|level| (point, level))
+                }
+                _ => None,
+            };
+            if let Some((start, level)) = level {
+                let rail = layout.rail(level);
+                let x = (i32::from(point.x) - rail.x).clamp(0, rail.w);
+                let value = ((x * 100 + rail.w / 2) / rail.w) as u8;
+                let (brightness, warmth) = match level {
+                    Level::Brightness => (value, self.saved.warmth()),
+                    Level::Warmth => (self.saved.brightness(), value),
+                };
+                let draft = Frontlight::new(true, brightness, warmth);
+                home.light.preview(draft, sample.at_ms, &mut home.bus.board);
+                self.contact = Some(Contact::Slider { start, level, draft });
+            } else if let Some(Contact::Tap { start, last, moved, .. }) = &mut self.contact {
+                *last = point;
+                let dx = (i32::from(point.x) - i32::from(start.x)).abs();
+                let dy = (i32::from(point.y) - i32::from(start.y)).abs();
+                *moved |= dx.max(dy) > i32::from(TouchThresholds::default().tap_slop);
+            } else {
+                self.contact = Some(Contact::Tap { start: point, last: point, at: sample.at_ms, moved: false });
+            }
+            return fallback;
+        }
+
+        match self.contact.take() {
+            Some(Contact::Slider { draft, .. }) => self.save(home, draft),
+            Some(Contact::Dismiss) => { self.close(home); }
+            Some(Contact::Tap { start, last, at, moved }) => {
+                let thresholds = TouchThresholds::default();
+                let dx = i32::from(last.x) - i32::from(start.x);
+                let dy = i32::from(last.y) - i32::from(start.y);
+                let tap = !moved && sample.at_ms.wrapping_sub(at) < thresholds.long_press_ms;
+                let swipe = dy.abs() >= i32::from(thresholds.swipe_distance) && dy.abs() > dx.abs();
+                if !self.open {
+                    if (tap && layout.grabber().contains(start)) || (swipe && dy > 0) {
+                        self.open();
+                    } else { return Input::Pass; }
+                } else if swipe && dy < 0 {
+                    self.close(home);
+                } else if !tap {
+                    return fallback;
+                } else if layout.toggle().contains(start) {
+                    self.save(home, Frontlight::new(!self.saved.enabled(), self.saved.brightness(), self.saved.warmth()));
+                } else if let Some(choice) = self.retry.filter(|_| layout.retry().contains(start)) {
+                    self.save(home, choice);
+                } else if layout.close().contains(start) || !layout.sheet(self.retry.is_some()).contains(start) {
+                    self.close(home);
+                } else {
+                    return fallback;
+                }
+            }
+            Some(Contact::Screen) | None => return fallback,
+        }
+        Input::Repaint
+    }
+
+    pub(crate) fn compose(&self, frame: &mut Frame, orientation: Orientation) {
+        self.paint(frame, Layout::new(orientation, self.dual), HomePlane::Monochrome);
+    }
+
+    pub(super) fn compose_home(&self, frame: &mut Frame, plane: HomePlane) {
+        self.paint(frame, Layout::new(Orientation::Portrait, self.dual), plane);
+    }
+}
+
+impl Application<'_> {
+    pub(crate) fn frontlight_allowed(&self) -> bool {
+        self.app.frontlight && self.setup.phase == crate::computer_setup::Phase::Idle && match self.app.screen {
+            Screen::Home | Screen::Reading | Screen::EpubReading => true,
+            Screen::Library => !self.library.loading && self.library.add_books_page.is_none(),
+            Screen::TinyApp => self.prompt.page().is_none(),
+            Screen::Device => app::device_page(&self.app) == DevicePage::Settings && !self.app.zone_list_open,
+            _ => false,
+        }
+    }
+
+    pub(super) fn take_panel(&mut self, home: &mut Home<'_>, events: &mut Events<'_, '_>,
+        changed: &mut bool,
+    ) -> Option<PanelAction> {
+        let allowed = self.frontlight_allowed() && !self.home_unseen;
+        let orientation = self.displayed.orientation();
+        let touch = self.displayed.touch.get()?;
+        while let Some(event) = events.queue.try_receive_panel() {
+            if allowed && let Some(drawer) = &mut self.displayed.frontlight {
+                if let PanelEvent::Touch(sample) = event
+                    && !touch.accepts(sample.generation)
+                {
+                    drawer.cancel_contact(home);
+                } else {
+                    match drawer.input(home, event, orientation) {
+                        Input::Pass => {}
+                        Input::Consume => continue,
+                        Input::Repaint => {
+                            // Give the underlying tracker this lift as well. The
+                            // next contact must start against the new frame.
+                            touch.resolve(event);
+                            self.frontlight_paint_needed();
+                            #[cfg(feature = "dev-usb")]
+                            self.bridge.physical_input();
+                            *changed = true;
+                            return None;
+                        }
+                    }
+                }
+            }
+            if let Some(action) = touch.resolve(event) { return Some(action); }
+        }
+        None
+    }
+
+    pub(super) fn frontlight_paint_needed(&mut self) {
+        self.home_refresh.invalidate();
+        newt_library_current_ui::invalidate_frame(&mut self.library);
+    }
+
+    /// The drawer owns every press while open. Sleep still goes to its owner.
+    pub(super) fn frontlight_action(&mut self, home: &mut Home<'_>, action: Action) -> Input {
+        if let Some(drawer) = &mut self.displayed.frontlight
+            && drawer.is_open()
+        {
+            drawer.close(home);
+            if action != Action::Sleep { return Input::Repaint; }
+        } else if action == Action::Activate && self.frontlight_allowed()
+            && self.app.screen == Screen::Device && self.app.settings_row == SettingsRow::Frontlight
+            && let Some(drawer) = &mut self.displayed.frontlight
+        {
+            drawer.open();
+            return Input::Repaint;
+        }
+        Input::Pass
+    }
+}

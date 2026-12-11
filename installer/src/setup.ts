@@ -6,6 +6,8 @@ import { type Setting, settings } from './settings-contract.ts';
 // Keep this switch in sync with readnewt's public/choose/concierge.js.
 export const SETUP_FROM_COMPUTER = true;
 
+const setupSettings = settings.filter((setting) => setting.kind !== 'frontlight');
+
 type One = Extract<Setting, { kind: 'one' }>;
 type Switches = Extract<Setting, { kind: 'switches' }>;
 
@@ -23,7 +25,7 @@ export type Sent = Exclude<keyof Choices, 'wifi'>;
 export function readChoices(hash: string): Choices {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   const found: Record<string, string | string[]> = {};
-  for (const setting of settings) {
+  for (const setting of setupSettings) {
     const value = params.get(setting.id);
     if (value === null) continue;
     const known = new Set<string>(setting.choices.map((choice) => choice.id));
@@ -49,7 +51,7 @@ export function wantsSend(hash: string): boolean {
 // page writes uses it, so nothing else from the incoming link travels on.
 export function choicesHash(choices: Choices): string {
   const params = new URLSearchParams();
-  for (const setting of settings) {
+  for (const setting of setupSettings) {
     const value = choices[setting.id];
     if (value !== undefined) params.set(setting.id, typeof value === 'string' ? value : value.join(','));
   }
@@ -73,7 +75,7 @@ export function hasChoices(choices: Choices): boolean {
 
 // The setting ids a message carries, in the contract's order.
 export function sent(choices: Choices): Sent[] {
-  return settings.flatMap((setting) => (setting.kind !== 'network' && choices[setting.id] !== undefined ? [setting.id] : []));
+  return setupSettings.flatMap((setting) => (setting.kind !== 'network' && choices[setting.id] !== undefined ? [setting.id] : []));
 }
 
 // The one setup message, by contract id. Wi-Fi needs a separate request.

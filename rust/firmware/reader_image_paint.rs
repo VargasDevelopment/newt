@@ -74,6 +74,8 @@ impl Runtime {
         }
         ui.displayed.publish_touch(events.control);
         let native = home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?;
+        #[cfg(feature = "a4")]
+        ui.displayed.compose_reading_frontlight(logical, orientation);
         frame::to_native_frame(logical, native, orientation);
         drop(composition);
         let inverse = ui.displayed.valid && ui.displayed.overlay;

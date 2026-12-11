@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Apply a drawn focus index immediately before the ordinary Activate dispatch.
 use crate::app_image::{Application, Reader};
-use newt_core::app::{self, AboutView, DevicePage, Screen, SettingsRow};
+use newt_core::app::{self, AboutView, DevicePage, Screen};
 
 pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: u8) -> bool {
     match ui.app.screen {
@@ -15,7 +15,7 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
             match app::device_page(&ui.app) {
                 DevicePage::Settings if ui.app.zone_list_open && u32::from(index) < newt_core::time_zone::TIME_ZONE_COUNT => ui.app.list_focus = index,
                 DevicePage::Settings if !ui.app.zone_list_open => {
-                    let Some(row) = SettingsRow::ALL.get(usize::from(index)) else { return false; };
+                    let Some(row) = ui.app.settings_rows().get(usize::from(index)) else { return false; };
                     ui.app.settings_row = *row;
                 }
                 DevicePage::SleepScreen if index < 4 => ui.app.list_focus = index,

@@ -162,6 +162,12 @@ fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, stat
             if !facts.wifi_saved {
                 next = paragraph(c, next, b"Newt sets the clock when it checks for updates.") + 14;
             }
+            #[cfg(feature = "a4")]
+            if facts.frontlight {
+                let mut hint = [0; 64];
+                let name = newt_core::settings_contract::FRONTLIGHT.name;
+                next = paragraph(c, next, parts(&mut hint, &[b"Swipe down from the top edge for ", name.as_bytes(), b"."])) + 14;
+            }
             next + 6
         }
     }

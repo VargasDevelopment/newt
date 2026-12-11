@@ -38,6 +38,7 @@ fn render() -> String {
             Kind::One { .. } => "one",
             Kind::Switches { .. } => "switches",
             Kind::Network => "network",
+            Kind::Frontlight { .. } => "frontlight",
         };
         writeln!(out, "    kind: {},", quoted(kind)).unwrap();
         if setting.choices.is_empty() {
@@ -55,6 +56,11 @@ fn render() -> String {
                 writeln!(out, "    default: [{}],", on.join(", ")).unwrap();
             }
             Kind::Network => {}
+            Kind::Frontlight { default } => {
+                let toggle = quoted(id_of(&setting, u8::from(default.enabled())));
+                writeln!(out, "    default: {{ power: {toggle}, brightness: {}, warmth: {} }},",
+                    default.brightness(), default.warmth()).unwrap();
+            }
         }
         out.push_str("  },\n");
     }

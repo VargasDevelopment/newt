@@ -41,7 +41,17 @@ macro_rules! setting {
         }
     };
 }
-pub const COUNT: usize = contract::SETTINGS.len() - 1;
+pub const COUNT: usize = {
+    let mut count = 0;
+    let mut index = 0;
+    while index < contract::SETTINGS.len() {
+        if matches!(contract::SETTINGS[index].kind, Kind::One { .. } | Kind::Switches { .. }) {
+            count += 1;
+        }
+        index += 1;
+    }
+    count
+};
 pub static SETTINGS: [WireSetting; COUNT] = [
     setting!(Orientation, ORIENTATION), setting!(TextSize, TEXT_SIZE), setting!(Font, FONT),
     setting!(SlimBar, SLIM_PROGRESS_BAR), setting!(Refresh, FULL_REFRESH),

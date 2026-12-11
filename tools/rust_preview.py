@@ -187,7 +187,9 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4', 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
+    dependency_features = DEPENDENCY_FEATURES
+    if a4:
+        dependency_features += ('newt-input-policy/a4', 'newt-c3-board/a4', 'newt-device-ui/a4', 'newt-tiny-app/a4')
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')
@@ -395,7 +397,7 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
         if not path.exists():
             original = host_build.FIRMWARE / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(original, path)
+            path.write_text(host_build.resolve_paths(original.read_text(), original.parent))
             quoted = json.dumps(str(original))
             for module in copies.glob('*.rs'):
                 text = module.read_text()

@@ -70,6 +70,8 @@ impl Runtime {
         let full = !ui.displayed.valid || ui.displayed.grayscale
             || orientation != ui.displayed.orientation()
             || self.reading_refresh.needs_full(u32::from(binding.settings.refresh_pages));
+        #[cfg(feature = "a4")]
+        ui.displayed.compose_reading_frontlight(logical, orientation);
         frame::to_native_frame(logical,
             home.bus.board.frame()?.try_into().map_err(|_| BoardError::Length)?, orientation);
         {

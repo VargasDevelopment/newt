@@ -48,10 +48,15 @@ pub struct Facts {
     pub zone: TimeZone,
     pub wifi_saved: bool,
     pub clock_set: bool,
+    #[cfg(feature = "a4")]
+    pub frontlight: bool,
 }
 impl Default for Facts {
     fn default() -> Self {
-        Self { orientation: Orientation::Portrait, zone: TimeZone::Utc, wifi_saved: false, clock_set: false }
+        Self { orientation: Orientation::Portrait, zone: TimeZone::Utc, wifi_saved: false, clock_set: false,
+            #[cfg(feature = "a4")]
+            frontlight: false,
+        }
     }
 }
 
