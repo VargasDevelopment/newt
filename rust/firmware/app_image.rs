@@ -87,9 +87,9 @@ pub trait Reader {
     fn purge_cache(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>) -> bool;
     fn settle_press(&mut self, cleanup: bool);
     fn finish_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>, now: u32) -> bool;
+        events: &mut Events<'_, '_>, now: u32, wake_requested: &dyn Fn() -> bool) -> bool;
     fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>,
+        events: &mut Events<'_, '_>, wake_requested: &dyn Fn() -> bool,
     ) -> crate::app_power::PreparedSleep;
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32);
     fn note_input(&mut self, now: u32);

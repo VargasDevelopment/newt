@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! firmware/progress_estimate_record.h: exact NTPE0001 fields and publication.
+use super::IdentityStorage;
 use newt_core::{book_semantic_index::POLICY_VERSION, page_cache::CacheStorage,
     durable::RecordReadError::{self, MissingOrInvalid, Unreadable}, wire::{get32, put32}};
+use newt_native_storage::chapter_cache::CACHE_READ_ATTEMPTS;
 use newt_reader_navigation::Estimate;
 pub const BYTES: usize = 80;
 pub type Key = [u8; 73];
@@ -35,11 +37,17 @@ pub fn load_for_home<S: CacheStorage>(store: &mut S, digest: &[u8; 32], spine: u
             .ok_or(MissingOrInvalid)
     })
 }
-pub fn save<S: CacheStorage>(store: &mut S, digest: &[u8; 32], estimate: Estimate,
+pub fn save<S: IdentityStorage>(store: &mut S, digest: &[u8; 32], estimate: Estimate,
     stop: &dyn Fn() -> bool,
 ) -> bool {
     if !estimate.valid() { return false; }
-    match load(store, digest, POLICY_VERSION) {
+    // Check the existing record in one immutable scope. Recheck its name
+    // before using the comparison, then return to the ordinary write path.
+    if !store.begin_metadata_read(CACHE_READ_ATTEMPTS) { return false; }
+    let previous = load(store, digest, POLICY_VERSION);
+    let fresh = store.finish_metadata_read();
+    if !fresh { return false; }
+    match previous {
         Ok(previous) if previous == estimate => return true,
         Err(Unreadable) => return false,
         Ok(_) | Err(MissingOrInvalid) => {}

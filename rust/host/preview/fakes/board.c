@@ -245,6 +245,16 @@ uint32_t nb_arm_power_wake(void) {
     }
     return 1;
 }
+int preview_sleep_wake_tap(void) {
+    if (!power_capture || power_capture[0] == NB_POWER_CAPTURED) return 0;
+    nb_sample_power_edge(power_capture, 0, 10000);
+    nb_sample_power_edge(power_capture, 1, 20000);
+    nb_sample_power_edge(power_capture, 0, 30000);
+    return power_capture[0] == NB_POWER_CAPTURED;
+}
+uint32_t nb_power_press_requested(uint32_t state[2]) {
+    return state[0] == NB_POWER_CAPTURED;
+}
 uint32_t nb_finish_power_capture(uint32_t state[2]) {
     power_capture = NULL;
     return state[0] == NB_POWER_CAPTURED;

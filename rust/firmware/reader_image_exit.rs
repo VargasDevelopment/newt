@@ -31,6 +31,20 @@ impl Authority for ExitBudget {
     fn cancelled(&self) -> bool { self.expired() }
 }
 
+/// Only derived work may yield to a wake. Durable writes use ExitBudget alone.
+pub(super) struct SleepHousekeeping<'a> {
+    deadline: ExitBudget,
+    wake_requested: &'a dyn Fn() -> bool,
+}
+impl<'a> SleepHousekeeping<'a> {
+    pub(super) fn new(wake_requested: &'a dyn Fn() -> bool) -> Self {
+        Self { deadline: ExitBudget::new(false), wake_requested }
+    }
+}
+impl Authority for SleepHousekeeping<'_> {
+    fn cancelled(&self) -> bool { self.deadline.expired() || (self.wake_requested)() }
+}
+
 pub(super) enum ExitOutcome {
     Complete { picture: bool },
     Refused(reader_book::ExitRefusal),
@@ -55,24 +69,24 @@ impl Runtime {
 
     pub(crate) fn finish_sleep_image(&mut self, home: &mut Home<'_>,
         ui: &mut crate::app_image::Application<'_>, logical: &mut newt_core::frame::Frame,
-        events: &mut crate::app_image::Events<'_, '_>, now: u32,
+        events: &mut crate::app_image::Events<'_, '_>, now: u32, wake_requested: &dyn Fn() -> bool,
     ) -> bool {
         let before = (ui.info.storage(), ui.info.page_save_unconfirmed());
         let had_progress = self.has_progress();
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
-        let budget = ExitBudget::new(false);
+        let budget = SleepHousekeeping::new(wake_requested);
         let mut peers = None;
         if let ExitOutcome::Complete { picture: true } =
             self.finish_paused_exit_image(home, millis(), true, events.action, false, Keep::Peers(&mut peers))
         {
             self.save_picture_image(home, ui, logical, events);
             // Home's metadata is optional, so its capture and write come after
-            // the saved place and the picture, in the exit budget's time left.
+            // the saved place and the picture, unless the budget or wake stops it.
             // A refused write leaves the older records. Home shows their title
             // only at the exact saved place, and their estimate only in the
             // same chapter.
-            if let Some(peers) = peers && !budget.expired() {
+            if let Some(peers) = peers && !budget.cancelled() {
                 self.capture_exit_metadata(&peers);
                 self.publish_exit_metadata(home, &budget);
             }

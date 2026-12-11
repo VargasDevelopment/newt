@@ -45,7 +45,7 @@ impl Runtime {
     /// Called after the reader action's actual exit/save/fold and Sleeping
     /// paint, once Root armed the physical wake source. Do not checkpoint twice.
     pub(crate) fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut newt_core::frame::Frame, events: &mut crate::app_image::Events<'_, '_>,
+        logical: &mut newt_core::frame::Frame, events: &mut crate::app_image::Events<'_, '_>, wake_requested: &dyn Fn() -> bool,
     ) -> crate::app_power::PreparedSleep {
         let shown = ui.info.storage();
         let has_progress = self.has_progress();
@@ -123,12 +123,12 @@ impl Runtime {
             crate::app_power::stop();
         }
         if !book_open && self.exit_metadata.is_some() {
-            let budget = super::exit::ExitBudget::new(false);
+            let budget = super::exit::SleepHousekeeping::new(wake_requested);
             self.publish_exit_metadata(home, &budget);
             self.clear_exit_metadata();
         }
         if !book_open {
-            self.save_home_cache(home);
+            self.save_home_cache(home, wake_requested);
         }
         crate::app_power::PreparedSleep {
             record: retained,

@@ -23,4 +23,5 @@ int preview_boot_kind(void);
 int preview_store_fault(const char *what);
 int preview_store_fault_at(const char *what, size_t step);
 size_t preview_script_step(void);
+int preview_sleep_wake_tap(void);
 #endif

@@ -71,9 +71,9 @@ impl Projection {
 
     #[inline(never)]
     pub(super) fn save_cache(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority,
-        at: Locator, present: bool,
+        at: Locator, present: bool, wake_requested: &dyn Fn() -> bool,
     ) {
-        if !selection.active() || selection.selection_blocked()
+        if wake_requested() || !selection.active() || selection.selection_blocked()
             || selection.flags() & flag::TITLE_DEFERRED != 0
             || self.save_key != Some((selection.book_id(), at, present)) { return; }
         let Some(filename) = newt_core::library_name::name_bytes(&selection.identity().filename) else { return; };
@@ -83,7 +83,7 @@ impl Projection {
             chapter: &self.data.chapter_title,
             percent: if self.data.progress_unavailable { -1 } else { self.data.percent },
         };
-        if home.with_storage_io(|_, io| write_cache(&mut io.port(), &key, &value)).unwrap_or(false) {
+        if home.with_storage_io(|_, io| write_cache(&mut io.port(), &key, &value, wake_requested)).unwrap_or(false) {
             self.save_key = None;
         }
     }
@@ -206,16 +206,21 @@ fn load_cache(native: &mut impl Native, key: &Key, title: &mut [u8; 256], data: 
 }
 
 #[inline(never)]
-fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>) -> bool {
+fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>, wake_requested: &dyn Fn() -> bool) -> bool {
     enum Mode { Update(i32), Repair(i32), Create }
     let sdk = &newt_phased_reader::semantic_metadata::SDK;
     let _ = native.mkdir("/newt-sd/Newt/Cache");
+    if wake_requested() { return false; }
     let mut pair = [0u8; cache::FILE_BYTES];
     let mode = match native.open(CACHE_PATH, Open::ReadWrite) {
+        Ok(fd) if wake_requested() => {
+            let _ = native.close(fd);
+            return false;
+        }
         Ok(fd) => match native.fstat(fd) {
             Ok(info) if info.kind == Kind::Regular && info.size == cache::FILE_BYTES as i64 => {
                 // Never truncate an intact 1,024-byte pair on a transient read failure.
-                if !read_exact(native, fd, &mut pair) {
+                if wake_requested() || !read_exact(native, fd, &mut pair) {
                     let _ = native.close(fd);
                     return false;
                 }
@@ -233,20 +238,23 @@ fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>) -> bool {
     let (target, next_gen) = cache::next_slot(&pair);
     let (s0, s1) = pair.split_at_mut(cache::SLOT_BYTES);
     let slot = if target == 0 { s0 } else { s1 };
-    if !cache::encode_slot(key, value, sdk, next_gen, slot) {
+    if wake_requested() || !cache::encode_slot(key, value, sdk, next_gen, slot) {
         if let Mode::Update(fd) | Mode::Repair(fd) = mode { let _ = native.close(fd); }
         return false;
     }
+    // Finish write, sync and close together once a mutation starts.
     match mode {
         Mode::Update(fd) => {
             let at = (target * cache::SLOT_BYTES) as u32;
             let ok = native.seek(fd, at) == Ok(u64::from(at))
+                && !wake_requested()
                 && write_all(native, fd, slot)
                 && native.sync(fd).is_ok();
             native.close(fd).is_ok() && ok
         }
         Mode::Repair(fd) => {
             let ok = native.seek(fd, 0) == Ok(0)
+                && !wake_requested()
                 && native.truncate(fd, 0).is_ok()
                 && write_all(native, fd, &pair)
                 && native.sync(fd).is_ok();
@@ -265,11 +273,11 @@ impl Runtime {
         self.projection.resolve(home, &self.selection, self.session.as_deref_mut());
     }
 
-    pub(super) fn save_home_cache(&mut self, home: &mut Home<'_>) {
+    pub(super) fn save_home_cache(&mut self, home: &mut Home<'_>, wake_requested: &dyn Fn() -> bool) {
         // Warm Home wakes can carry a restored page-save notice even though
         // self.saved is the durable SD locator; save_key already binds to it.
         if !self.progress_ready || self.recovery.is_some() { return; }
         self.projection.save_cache(home, &self.selection, self.saved.locator,
-            self.selection.saved_progress_present());
+            self.selection.saved_progress_present(), wake_requested);
     }
 }

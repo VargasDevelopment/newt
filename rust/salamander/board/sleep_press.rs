@@ -6,6 +6,7 @@ use newt_input_policy::native::QuiescedInput;
 // SAFETY: the declarations match Salamander's board.h.
 unsafe extern "C" {
     fn nb_capture_power_press(state: *mut u32) -> u32;
+    fn nb_power_press_requested(state: *mut u32) -> u32;
     fn nb_finish_power_capture(state: *mut u32) -> u32;
     #[cfg(feature = "dev-usb")]
     fn nb_dev_sleep_timer() -> i32;
@@ -30,6 +31,13 @@ pub fn with_power_press<R>(_input: &QuiescedInput<'_>,
 }
 
 impl PowerPress<'_> {
+    /// Sample the debounced wake latch without consuming it or removing the ISR.
+    pub fn requested(&self) -> bool {
+        // SAFETY: the ISR's original state is still live. Native code owns
+        // all access to the words and excludes its interrupt while sampling.
+        self.0.is_some_and(|state| unsafe { nb_power_press_requested(state.get().cast()) != 0 })
+    }
+
     pub fn finish(&mut self) -> bool {
         let Some(state) = self.0.take() else { return false; };
         // SAFETY: the suspended task and ISR's original state are still live.

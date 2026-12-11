@@ -541,7 +541,9 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
             paint(home, ui, reader, logical, &mut events, true, false)?;
             #[cfg(feature = "dev-usb")]
             { visible_us = home.bus.board.micros(); }
-            if reader.finish_sleep(home, ui, logical, &mut events, now) {
+            let wake_requested = || queued_wake || power_press.as_deref()
+                .is_some_and(newt_c3_board::PowerPress::requested);
+            if reader.finish_sleep(home, ui, logical, &mut events, now, &wake_requested) {
                 paint(home, ui, reader, logical, &mut events, true, false)?;
             }
         }
@@ -570,7 +572,7 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
                 visible_us,
                 timer_wake: completion.as_ref().is_some_and(|completed| completed.timer_wake),
             },
-            &mut |home| reader.prepare_sleep(home, ui, logical, &mut events));
+            &mut |home, wake_requested| reader.prepare_sleep(home, ui, logical, &mut events, wake_requested));
         if !entered {
             app::wake(&mut ui.app);
             let now = home.bus.board.millis();

@@ -1244,6 +1244,154 @@ def power_press_during_sleep_tail(binary):
                     return 'tail press interrupted the durable checkpoint'
 
 
+def power_press_yields_optional_sleep_metadata(binary):
+    """A physical tap during estimate temp write leaves the durable route ready."""
+    import shutil
+    with tempfile.TemporaryDirectory(prefix='newt-sleep-tail-yield-', dir=ROOT / '.build') as scratch:
+        root = Path(scratch)
+        seed = root / 'seed'
+        turns, _, _, _ = _chapter_boundary_seed(binary, seed)
+        keys = (BACK, *(RIGHT,) * turns)
+        probe = root / 'probe'
+        shutil.copytree(seed, probe)
+        conf = {
+            'script.next-press-ms': '1500',
+            'card.trace': '/newt-sd/Newt', 'card.trace.calls': '1', 'card.trace.paint': '1',
+        }
+        preview_driver.write_conf(probe, conf)
+        _, reading = rust_preview.run(binary, probe, keys, boot_kind='power-on')
+        def locator(log):
+            diag = diag_fields(log)
+            return diag.get('actual_spine'), diag.get('actual_character')
+        expected = locator(reading)
+        assert expected[0] == '1' and expected[1] is not None
+        home_paint = 1 + sum(line.startswith('paint ')
+                             for line in (probe / 'card-trace.txt').read_text().splitlines())
+        for scenario in ('reading', 'home'):
+            world = root / scenario
+            shutil.copytree(seed, world)
+            metadata = world / 'card/Newt/Cache/Meta'
+            records_before = {path.name: path.read_bytes() for path in metadata.iterdir()}
+            wake_conf = conf | {'sleep.wake_on_path': '.ntpe.', 'sleep.wake_on_operation': 'card-write'}
+            if scenario == 'home':
+                wake_conf |= {'refresh.press': str(home_paint), 'card.button': str(POWER)}
+            preview_driver.write_conf(world, wake_conf)
+            _, log = rust_preview.run(binary, world, (*keys, BACK if scenario == 'home' else POWER),
+                                      boot_kind='power-on')
+            trace = (world / 'card-trace.txt').read_text().splitlines()
+            taps = [i for i, line in enumerate(trace) if 'wake-tap ' in line]
+            if len(taps) != 1:
+                return f'{scenario}: expected one physical tap during a metadata temp write ({len(taps)})'
+            later = trace[taps[0] + 1:]
+            if any(('card-write ' in line or 'card-rename ' in line)
+                   and '/Cache/Meta/' in line for line in later):
+                return f'{scenario}: later metadata writes continued after the physical wake tap'
+            records_after = {path.name: path.read_bytes() for path in metadata.iterdir()}
+            if records_before != records_after:
+                return f'{scenario}: cancelled publication changed a record or leaked a temp file'
+            resume = 0 if scenario == 'home' else 4
+            if log.count(f'Newt sleep request: resume={resume}, record=valid') != 1 \
+                    or (world / 'exit.txt').read_text() != 'idle':
+                return f'{scenario}: wake failed to restart once to the saved route ({log})'
+            intent = _newest_valid_resume_intent(world / 'card/Newt/State/newt-resume.nrs')
+            if intent is None or (intent[1:] == (0, 0, 0, 0)) != (scenario == 'home'):
+                return f'{scenario}: durable destination changed after wake yield ({intent})'
+            if scenario == 'reading' and locator(log) != expected:
+                return f'{scenario}: warm wake restored {locator(log)}, expected {expected}'
+            preview_driver.fresh(world)
+            (world / 'retained.bin').unlink(missing_ok=True)
+            preview_driver.write_conf(world, {})
+            _, cold = rust_preview.run(binary, world, (BACK,) if scenario == 'home' else (),
+                                       boot_kind='power-on')
+            if locator(cold) != expected:
+                return f'{scenario}: cold boot restored {locator(cold)}, expected {expected}'
+
+
+def power_press_yields_home_cache_save(binary):
+    """A wake while opening Home's cache for repair gives the descriptor back."""
+    with tempfile.TemporaryDirectory(prefix='newt-sleep-tail-cache-', dir=ROOT / '.build') as scratch:
+        root = Path(scratch)
+        world = root / 'seed'
+        _chapter_boundary_seed(binary, world)
+        path = world / 'card/Newt/Cache/home.nhp'
+        original = path.read_bytes()
+        damaged = bytes(len(original))
+        path.write_bytes(damaged)
+        preview_driver.write_conf(world, {
+            'card.trace': '/newt-sd/Newt', 'card.trace.calls': '1', 'card.trace.paint': '1',
+            'sleep.wake_on_path': 'home.nhp', 'sleep.wake_on_operation': 'card-open',
+        })
+        _, log = rust_preview.run(binary, world, (POWER,), boot_kind='power-on')
+        card_path = '/newt-sd/Newt/Cache/home.nhp'
+        trace = (world / 'card-trace.txt').read_text().splitlines()
+        tap = f'wake-tap {card_path}'
+        if trace.count(tap) != 1:
+            return 'did not tap Power during post-paint Home cache open'
+        after = trace[trace.index(tap) + 1:]
+        # Restart may open the same name before its first Home paint.
+        reopened = f'card-open {card_path}'
+        before_reopen = after[:after.index(reopened)] if reopened in after else after
+        if any(line.endswith(card_path) and line.startswith(('card-fstat ', 'card-read ', 'card-write '))
+               for line in before_reopen):
+            return 'Home cache inspected or mutated the file after the tap and before reopening'
+        if path.read_bytes() != damaged:
+            return 'wake during Home cache open changed its bytes'
+        if log.count('Newt sleep request: resume=0, record=valid') != 1 \
+                or (world / 'exit.txt').read_text() != 'idle':
+            return 'wake during Home cache open did not restart once to Home'
+
+
+def estimate_save_uses_checked_snapshot(binary):
+    """The update probe checks the opened name once more after reading its bytes."""
+    import shutil
+    with tempfile.TemporaryDirectory(prefix='newt-sleep-estimate-', dir=ROOT / '.build') as scratch:
+        root = Path(scratch)
+        seed = root / 'seed'
+        turns, _, _, _ = _chapter_boundary_seed(binary, seed)
+        estimate, = (seed / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        relative = estimate.relative_to(seed / 'card')
+        card_path = f'/newt-sd/{relative.as_posix()}'
+        keys = (BACK, *(RIGHT,) * turns, POWER)
+        for scenario in ('current', 'missing', 'bad-crc', 'unlinked', 'read-error'):
+            world = root / scenario
+            shutil.copytree(seed, world)
+            conf = {
+                'script.next-press-ms': '1500',
+                'card.trace': '/newt-sd/Newt', 'card.trace.calls': '1', 'card.trace.paint': '1',
+            }
+            path = world / 'card' / relative
+            if scenario == 'missing':
+                path.unlink()
+            elif scenario == 'bad-crc':
+                record = path.read_bytes()
+                path.write_bytes(record[:-12] + bytes([record[-12] ^ 1]) + record[-11:])
+            elif scenario == 'unlinked':
+                conf['card.unlink.on_read'] = card_path
+            elif scenario == 'read-error':
+                conf |= {'card.slow': card_path, 'card.slow.press': str(len(keys)),
+                         'card.slow.ms': '1', 'card.slow.eio': '1'}
+            preview_driver.write_conf(world, conf)
+            _, log = rust_preview.run(binary, world, keys, boot_kind='power-on')
+            if 'Newt sleep request: resume=4, record=valid' not in log:
+                return f'{scenario}: estimate probe changed the saved route'
+            trace = (world / 'card-trace.txt').read_text().splitlines()
+            tail = trace[len(trace) - trace[::-1].index('paint /newt-sd/Newt'):]
+            if scenario == 'current':
+                probes = tail.count(f'card-stat {card_path}')
+                if probes != 3:
+                    return f'expected three name checks for the estimate snapshot, observed {probes}'
+                if u32(path.read_bytes(), 12) != 1:
+                    return 'checked estimate update left the old chapter estimate'
+            elif scenario in ('missing', 'bad-crc'):
+                if u32(path.read_bytes(), 12) != 1:
+                    return f'{scenario}: a confirmed cache miss was not repaired'
+            elif scenario == 'unlinked':
+                if f'unlinked {card_path}' not in tail or path.exists():
+                    return 'a detached estimate descriptor authorized a new publication'
+            elif f'read-eio {card_path}' not in tail or path.read_bytes() != estimate.read_bytes():
+                return 'an unreadable estimate authorized a new publication'
+
+
 def dev_usb_sleep_timer_is_opt_in(binary):
     with tempfile.TemporaryDirectory(prefix='newt-sleep-tail-timer-') as scratch:
         for command in ('sleep', 'sleep-timer'):
@@ -1269,18 +1417,28 @@ CASES = [
         ('reader_book_exit.rs',
          '                    if !self.facts.barrier_owed() =>',
          '                    if false && !self.facts.barrier_owed() =>')]),
+    (power_press_yields_home_cache_save, [
+        ('reader_image_home.rs',
+         '        Ok(fd) if wake_requested() => {',
+         '        Ok(fd) if false && wake_requested() => {')]),
+    (estimate_save_uses_checked_snapshot, [
+        ('reader_metadata/estimate.rs',
+         '    if !store.begin_metadata_read(CACHE_READ_ATTEMPTS) { return false; }\n'
+         '    let previous = load(store, digest, POLICY_VERSION);\n'
+         '    let fresh = store.finish_metadata_read();\n'
+         '    if !fresh { return false; }',
+         '    let previous = load(store, digest, POLICY_VERSION);'),
+        ('reader_metadata/estimate.rs',
+         '    if !fresh { return false; }',
+         '    let _ = fresh;')]),
+    (power_press_yields_optional_sleep_metadata, [
+        ('reader_image_exit.rs',
+         'self.deadline.expired() || (self.wake_requested)()',
+         '{ let _ = self.wake_requested; self.deadline.expired() }')]),
     (chapter_boundary_home_sleep_preserves_progress, [
         ('reader_image_checkpoint.rs',
-         '        if !book_open && self.exit_metadata.is_some() {\n'
-         '            let budget = super::exit::ExitBudget::new(false);\n'
-         '            self.publish_exit_metadata(home, &budget);\n'
-         '            self.clear_exit_metadata();\n'
-         '        }',
-         '        if false && !book_open && self.exit_metadata.is_some() {\n'
-         '            let budget = super::exit::ExitBudget::new(false);\n'
-         '            self.publish_exit_metadata(home, &budget);\n'
-         '            self.clear_exit_metadata();\n'
-         '        }'),
+         '            self.publish_exit_metadata(home, &budget);',
+         '            let _ = &budget;'),
         ('reader_image_app.rs',
          '    fn note_input(&mut self, now: u32) {\n'
          '        self.note_idle_input(now);\n'
