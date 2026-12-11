@@ -2,13 +2,16 @@
 // screenshots and review. `?state=NAME` shows one; no parameter lists them.
 import './style.css';
 import { sha256Hex } from './digest.ts';
-import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from './fixtures.ts';
+import { pageDevice } from './device-presentation.ts';
+import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, type AppSpec } from './fixtures.ts';
 import { type Firmware, firmwareName } from './image.ts';
 import type { Problem, Screen, Survey } from './session.ts';
 import { readChoices, type SetupScreen } from './setup.ts';
+import { slotLayout } from './partitions.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from './slots.ts';
 import { type Actions, type Concierge, type NewtOffer, render, type View } from './view.ts';
 
+const device = pageDevice();
 const NEWT_NAME = 'Newt 0.1.0-alpha.11';
 // What Chrome on Linux says when the port would not open, for any reason.
 const OPEN_FAILED = "NetworkError: Failed to execute 'open' on 'SerialPort': Failed to open serial port.";
@@ -17,22 +20,22 @@ const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop,
 
 // A reader's choices from readnewt.com/choose, as its link carries them.
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
-const concierge: Concierge = { choices: readChoices(HASH) };
+const concierge: Concierge = { choices: readChoices(HASH, device) };
 
 async function firmware(spec: AppSpec): Promise<Firmware> {
   const image = await appImage({ ...spec, extra: 3_300_000 });
-  const identity = classify(image.subarray(0, HEAD_BYTES));
-  return { name: firmwareName(identity), image, identity };
+  const identity = classify(image.subarray(0, HEAD_BYTES), device);
+  return { name: firmwareName(identity), image, identity, target: device.id };
 }
 
 async function survey(running: AppSpec, spare: AppSpec | null, chosen: Firmware): Promise<Survey> {
   const head = async (spec: AppSpec | null) => (spec ? (await appImage(spec)).slice(0, HEAD_BYTES) : new Uint8Array(HEAD_BYTES).fill(0xff));
-  const found = plan(X3_LAYOUT, otadata([7, OtaState.Valid], [6, OtaState.Valid]), [await head(running), await head(spare)]);
+  const found = plan(slotLayout(device), otadata([7, OtaState.Valid], [6, OtaState.Valid]), [await head(running), await head(spare)], device);
   return { firmware: chosen, plan: found };
 }
 
 // Setup from the computer, after Newt starts: each step and each quiet end.
-function setupViews(done: Screen): [name: string, view: View][] {
+function setupViews(done: Screen): [name: string, view: Shown][] {
   const reading = { orientation: 'saved', 'text-size': 'saved', 'sleep-screen': 'saved', 'time-zone': 'saved', 'time-format': 'saved' } as const;
   const steps: [string, SetupScreen][] = [
     ['setup-allow', { kind: 'allow', wifi: false }],
@@ -55,7 +58,7 @@ function setupViews(done: Screen): [name: string, view: View][] {
   return steps.map(([name, setup]) => [name, { screen: done, setup, concierge }]);
 }
 
-async function screens(): Promise<[name: string, screen: Screen | View, offer?: NewtOffer][]> {
+async function screens(): Promise<[name: string, screen: Screen | Shown, offer?: NewtOffer][]> {
   const newt = await firmware(NEWT);
   const crossInk = await firmware(CROSSINK);
   const fresh = await survey(CROSSPOINT, null, newt);
@@ -122,8 +125,11 @@ async function screens(): Promise<[name: string, screen: Screen | View, offer?: 
   ];
 }
 
-function asView(entry: Screen | View): View {
-  return 'kind' in entry ? { screen: entry } : entry;
+// Every screen is the page's own device's.
+type Shown = Omit<View, 'device'>;
+
+function asView(entry: Screen | Shown): View {
+  return 'kind' in entry ? { device, screen: entry } : { device, ...entry };
 }
 
 async function main(): Promise<void> {

@@ -1,10 +1,10 @@
-// The device's partition table, read from 0x8000, and the X3 tables this page
-// knows. The page installs only on a known table and takes every address it
-// writes from it; it never writes the table itself.
+// The device's partition table, read from 0x8000, and each registered
+// device's own table. The page installs only on a table that is exactly its
+// device's (identify.ts) and takes every address it writes from that profile;
+// it never writes the table itself.
 import { fromHex, md5Hex, toHex } from './digest.ts';
-import { Refused, type SlotLayout } from './slots.ts';
+import type { SlotLayout } from './slots.ts';
 import type { TargetProfile } from './device-registry.ts';
-import { X3 } from './devices.ts';
 
 export const TABLE_OFFSET = 0x8000;
 export const TABLE_BYTES = 0xc00; // ESP-IDF's largest table
@@ -19,8 +19,6 @@ export interface Partition {
   readonly label: string;
   readonly flags: number;
 }
-
-export const X3_TABLE: readonly Partition[] = X3.partitions;
 
 // The entries of a well-formed table: 32-byte entries, then the MD5 entry
 // over them, then erased bytes. Anything else is null.
@@ -53,12 +51,14 @@ export function parseTable(bytes: Uint8Array): Partition[] | null {
   return null;
 }
 
-// The slots and otadata of a known table, or Refused('unknown-layout').
-export function knownLayout(bytes: Uint8Array, profile: TargetProfile = X3): SlotLayout {
+// Whether `bytes` is exactly the table `profile` ships with.
+export function isProfileTable(bytes: Uint8Array, profile: TargetProfile): boolean {
   const expected = tableBytes(profile.partitions);
-  if (bytes.length !== expected.length || !expected.every((byte, i) => byte === bytes[i])) {
-    throw new Refused('unknown-layout', `The partition table is not a known ${profile.shortName} table`);
-  }
+  return bytes.length === expected.length && expected.every((byte, i) => byte === bytes[i]);
+}
+
+// The slots and otadata of `profile`'s table.
+export function slotLayout(profile: TargetProfile): SlotLayout {
   const { otadata, bytes: size, offsets: [app0, app1] } = profile.slots;
   return { otadata, slots: [{ offset: app0, size }, { offset: app1, size }] };
 }

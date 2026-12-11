@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { md5Hex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { checkFile, type Firmware, firmwareName } from '../src/image.ts';
-import { TABLE_OFFSET, tableBytes, X3_TABLE } from '../src/partitions.ts';
+import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
 import { bootSlot, classify, HEAD_BYTES, OtaState, readRecords, SECTOR } from '../src/slots.ts';
-import { CONFIRM_SECONDS, FLASH_BYTES, PortNotOpened, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
+import { CONFIRM_SECONDS, PortNotOpened, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
 import { spareNote } from '../src/view.ts';
 import { FakeX3, x3 } from './fake-device.ts';
+import { X3 } from '../src/devices.ts';
 
 const { Invalid, PendingVerify, Valid } = OtaState;
 const isOtadata = (offset: number) => offset >= X3_LAYOUT.otadata && offset < X3_LAYOUT.otadata + 2 * SECTOR;
@@ -14,8 +15,8 @@ const NEXT_NEWT: AppSpec = { ...NEWT, version: 'abc1234', newt: { version: '0.1.
 
 async function newtFirmware(spec: AppSpec = NEXT_NEWT): Promise<Firmware> {
   const image = await appImage({ ...spec, extra: 9000 }); // three sectors
-  const identity = classify(image.subarray(0, HEAD_BYTES));
-  return { name: firmwareName(identity), image, identity, version: spec.newt!.version, build: spec.newt!.build };
+  const identity = classify(image.subarray(0, HEAD_BYTES), X3);
+  return { name: firmwareName(identity), image, identity, version: spec.newt!.version, build: spec.newt!.build, target: X3.id };
 }
 
 interface Harness {
@@ -38,7 +39,7 @@ function harness(device: FakeX3, newt: Promise<Firmware | null>, options: { port
       newt,
       wait: async (milliseconds) => void result.waits.push(milliseconds),
     },
-    true,
+    true, X3,
   );
   result.session.subscribe((screen) => result.screens.push(screen));
   return result;
@@ -124,7 +125,7 @@ describe('installing', () => {
         newt: new Promise((resolve) => (release = resolve)),
         wait: async () => {},
       },
-      true,
+      true, X3,
     );
     const running = session.installNewt();
     expect(requested).toBe(true); // still inside the click
@@ -138,7 +139,7 @@ describe('installing', () => {
     const ports: ('port' | null)[] = [null, 'port'];
     const session = new Session<'port'>(
       { requestPort: async () => ports.shift() ?? null, open: async () => device, newt: newtFirmware(), wait: async () => {} },
-      true,
+      true, X3,
     );
     await session.installNewt();
     expect(session.screen).toMatchObject({ kind: 'error', problem: { code: 'not-found' } });
@@ -152,7 +153,7 @@ describe('installing', () => {
     const device = await x3([NEWT, CROSSINK], [[5, Valid], [6, Valid]]);
     const h = harness(device, Promise.resolve(null));
     h.session.chooseOther();
-    const checked = await checkFile(await appImage(CROSSPOINT));
+    const checked = await checkFile(await appImage(CROSSPOINT), X3);
     h.session.chosen(checked);
     expect(h.session.screen).toMatchObject({ kind: 'choose', firmware: { name: 'CrossPoint 2.0.0' } });
     await toConsent(h, () => h.session.installChosen());
@@ -237,7 +238,7 @@ describe('installing', () => {
     const devices = [first, second];
     const session = new Session<'port'>(
       { requestPort: async () => 'port', open: async () => devices.shift()!, newt: newtFirmware(), wait: async () => {} },
-      true,
+      true, X3,
     );
     const late = session.installNewt(true); // waits on the first X3's MD5
     await vi.waitFor(() => expect(session.screen.kind).toBe('summary'));
@@ -308,7 +309,7 @@ describe('refusing before any write', () => {
   it('reopens and checks the X3 for the same chosen firmware on retry', async () => {
     const device = await x3([CROSSPOINT, null], [[7, Valid], null]);
     const h = harness(device, Promise.resolve(null));
-    const checked = await checkFile(await appImage(CROSSINK));
+    const checked = await checkFile(await appImage(CROSSINK), X3);
     if (!checked.ok) throw new Error('invalid firmware fixture');
     h.session.chooseOther();
     h.session.chosen(checked);
@@ -316,7 +317,7 @@ describe('refusing before any write', () => {
     await h.session.installChosen();
     expect(problem(h)).toEqual({ code: 'flash-size-unverified', detectedBytes: null });
 
-    device.flashBytes = FLASH_BYTES;
+    device.flashBytes = X3.flashBytes;
     await h.session.retry();
     expect(h.opened).toBe(2);
     expect(h.session.screen).toMatchObject({ kind: 'summary', survey: { firmware: checked.firmware } });
@@ -325,7 +326,7 @@ describe('refusing before any write', () => {
 
   it('an unknown partition table', async () => {
     const { problem: found, device } = await refused((d) => {
-      const table = X3_TABLE.map((p) => (p.label === 'app1' ? { ...p, offset: 0x790000 } : p));
+      const table = X3.partitions.map((p) => (p.label === 'app1' ? { ...p, offset: 0x790000 } : p));
       d.flash.set(tableBytes(table), TABLE_OFFSET);
     });
     expect(found).toEqual({ code: 'refused', reason: 'unknown-layout' });
@@ -517,7 +518,7 @@ describe('failures while installing', () => {
 
 describe('without Web Serial', () => {
   it('starts on the unsupported screen and stays there', async () => {
-    const session = new Session<'port'>({ requestPort: async () => 'port', open: async () => new FakeX3(), newt: Promise.resolve(null), wait: async () => {} }, false);
+    const session = new Session<'port'>({ requestPort: async () => 'port', open: async () => new FakeX3(), newt: Promise.resolve(null), wait: async () => {} }, false, X3);
     expect(session.screen.kind).toBe('unsupported');
     await session.installNewt();
     session.chooseOther();

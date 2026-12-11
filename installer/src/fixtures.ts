@@ -1,10 +1,11 @@
 // Synthetic images and otadata for the tests and the screenshot gallery,
 // shaped like tests/bench_flash_fixtures.py's app_bytes. Never shipped in the page.
 import { sha256Hex, fromHex } from './digest.ts';
-import { X3_TABLE, knownLayout, tableBytes } from './partitions.ts';
+import { X3 } from './devices.ts';
+import { slotLayout } from './partitions.ts';
 import { OTADATA_BYTES, SECTOR, seqCrc } from './slots.ts';
 
-export const X3_LAYOUT = knownLayout(tableBytes(X3_TABLE));
+export const X3_LAYOUT = slotLayout(X3);
 
 export interface AppSpec {
   readonly project: string;

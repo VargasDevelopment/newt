@@ -1,11 +1,14 @@
 // Setup from the computer: the choices a reader made on
 // readnewt.com/choose, the one message that carries them to Newt, what Newt
 // answers, and the page's steps after the install. No DOM or Web Serial.
+import type { TargetProfile } from './device-registry.ts';
+import { supported } from './devices.ts';
 import { type Setting, settings } from './settings-contract.ts';
 
 // Keep this switch in sync with readnewt's public/choose/concierge.js.
 export const SETUP_FROM_COMPUTER = true;
 
+// The settings a link can carry. Frontlight has no card on readnewt.com/choose.
 const setupSettings = settings.filter((setting) => setting.kind !== 'frontlight');
 
 type One = Extract<Setting, { kind: 'one' }>;
@@ -21,11 +24,13 @@ export type Sent = Exclude<keyof Choices, 'wifi'>;
 
 // The concierge puts choices in the page's link by contract id:
 // #orientation=portrait&sleep-screen=book-progress,last-7-days&wifi=set-up.
-// Anything that isn't a contract id is dropped, never guessed at.
-export function readChoices(hash: string): Choices {
+// Anything that isn't a contract id, or a setting `device` doesn't offer
+// (devices.ts supported), is dropped, never guessed at. Every Choices comes
+// from here, so nothing the device lacks reaches a card, a link or a message.
+export function readChoices(hash: string, device: TargetProfile): Choices {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   const found: Record<string, string | string[]> = {};
-  for (const setting of setupSettings) {
+  for (const setting of setupSettings.filter((each) => supported(each, device))) {
     const value = params.get(setting.id);
     if (value === null) continue;
     const known = new Set<string>(setting.choices.map((choice) => choice.id));

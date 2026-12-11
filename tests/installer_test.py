@@ -52,8 +52,24 @@ CONTROLS = {
     'a device with unverified flash size can reach the install survey':
         ('src/session.ts', 'if (device.flashBytes !== profile.flashBytes) return', 'if (false && device.flashBytes !== profile.flashBytes) return'),
     'the survey ignores a firmware target mismatch':
-        ('src/session.ts', 'if ((firmware.target ?? X3.id) !== profile.id) return',
-         'if (false && (firmware.target ?? X3.id) !== profile.id) return'),
+        ('src/session.ts', 'if (firmware.target !== profile.id) return', 'if (false && firmware.target !== profile.id) return'),
+    "another device's chip reaches the install survey":
+        ('src/session.ts', 'if (device.chip !== romChip(profile)) return', 'if (false && device.chip !== romChip(profile)) return'),
+    'the survey installs on a device it did not identify':
+        ('src/session.ts', 'if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)',
+         'if (false && identifyTarget(device.chip, device.flashBytes, table) !== profile.id)'),
+    "identification accepts another device's partition table":
+        ('src/identify.ts', 'isProfileTable(table, profile) &&', 'true &&'),
+    "identification ignores another device's Newt in the running slot":
+        ('src/identify.ts', "classify(runningHead, profile).kind !== 'wrong-device'", 'true'),
+    'a setting is offered on a device without what it requires':
+        ('src/devices.ts', 'return setting.requires === null || profile.capabilities[setting.requires];', 'return true;'),
+    'the public page offers an unreleased device':
+        ('src/device-presentation.ts', 'released: false,', 'released: true,'),
+    "the build bundles an unreleased device's firmware":
+        ('src/bundle.ts', 'if (release) throw', 'if (false && release) throw'),
+    'the page names the X3 whatever its device':
+        ('src/view.ts', "h('span', { class: 'for' }, `for ${device.name}`)", "h('span', { class: 'for' }, 'for Xteink X3')"),
     'foreign Newt files can be chosen as another firmware':
         ('src/image.ts', "if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };", ''),
     'a selection may take the reserved sequence 0xffffffff':

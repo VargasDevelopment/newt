@@ -3,31 +3,34 @@ import './style.css';
 import { observeCounts } from './counts.ts';
 import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
+import { pageDevice } from './device-presentation.ts';
 import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { createNewtOffer, revokeNewtOfferOnPageHide } from './offer.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
 import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
-import { type Concierge, desktopLinux, NEWT_BIN_URL, type NewtOffer, render, stopFeedback } from './view.ts';
+import { type Concierge, desktopLinux, type NewtOffer, render, stopFeedback } from './view.ts';
 
-const MANIFEST_URL = 'firmware/newt.manifest';
+const device = pageDevice();
+// The build bundles each device's release here (bundle.ts).
+const FIRMWARE = `firmware/${device.id}`;
 
 // The page's own copy of Newt (GitHub Release downloads send no CORS header),
 // checked against its manifest before anything can write it.
 async function loadNewt(): Promise<Firmware | null> {
   try {
     const [manifest, image] = await Promise.all([
-      fetch(MANIFEST_URL, { cache: 'no-cache' }).then((response) => (response.ok ? response.text() : Promise.reject(new Error(response.statusText)))),
-      fetch(NEWT_BIN_URL, { cache: 'no-cache' }).then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(response.statusText)))),
+      fetch(`${FIRMWARE}/newt.manifest`, { cache: 'no-cache' }).then((response) => (response.ok ? response.text() : Promise.reject(new Error(response.statusText)))),
+      fetch(`${FIRMWARE}/newt.bin`, { cache: 'no-cache' }).then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(response.statusText)))),
     ]);
-    return await checkNewt(manifest, new Uint8Array(image));
+    return await checkNewt(manifest, new Uint8Array(image), device);
   } catch {
     return null;
   }
 }
 
 // Choices from readnewt.com/choose, read only while Newt can take them.
-const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash) : {};
+const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash, device) : {};
 const concierge: Concierge | undefined = hasChoices(choices) ? { choices } : undefined;
 // Send to my Newt: the choices go to the Newt the X3 runs now, and nothing installs.
 let sending = concierge !== undefined && wantsSend(location.hash);
@@ -52,6 +55,7 @@ const session = new Session<SerialPort>(
     wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   },
   serial !== undefined && window.isSecureContext,
+  device,
 );
 
 const root = document.getElementById('app');
@@ -108,7 +112,7 @@ const actions = {
   pickFile: (file: File) =>
     void file
       .arrayBuffer()
-      .then((data) => checkFile(new Uint8Array(data)))
+      .then((data) => checkFile(new Uint8Array(data), device))
       .catch(() => ({ ok: false, problem: 'not-firmware' }) as const)
       .then((checked) => session.chosen(checked)),
   installChosen: () => void session.installChosen(),
@@ -143,7 +147,7 @@ const actions = {
 
 let optOutHref: string | undefined;
 const linux = desktopLinux(navigator.userAgent);
-const show = () => render(root, { screen: session.screen, setup: setup?.screen, concierge, sending, setupCancelled, linux }, actions, offer, optOutHref);
+const show = () => render(root, { device, screen: session.screen, setup: setup?.screen, concierge, sending, setupCancelled, linux }, actions, offer, optOutHref);
 if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
 // The browser's error stays on this computer: the console and the screen's Details, never the counts.
 session.subscribe((screen) => {

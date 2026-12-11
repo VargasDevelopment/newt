@@ -4,6 +4,7 @@ import type { Screen, Survey } from '../src/session.ts';
 import type { SetupScreen } from '../src/setup.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from '../src/slots.ts';
 import { Element } from './fake-dom.ts';
+import { X3 } from '../src/devices.ts';
 
 const page = vi.hoisted(() => {
   const observers: Array<(screen: Screen) => void> = [];
@@ -69,11 +70,11 @@ it('links home in the same tab and guards leaving only during install or setup w
 
   const image = await appImage(NEWT);
   const survey: Survey = {
-    firmware: { name: 'Newt', image, identity: classify(image.subarray(0, HEAD_BYTES)) },
+    firmware: { name: 'Newt', image, identity: classify(image.subarray(0, HEAD_BYTES), X3), target: X3.id },
     plan: plan(X3_LAYOUT, otadata([7, OtaState.Valid], [6, OtaState.Valid]), [
       (await appImage(CROSSPOINT)).slice(0, HEAD_BYTES),
       new Uint8Array(HEAD_BYTES).fill(0xff),
-    ]),
+    ], X3),
   };
   page.show({ kind: 'consent', survey });
   expect(confirmsLeaving()).toBe(false);

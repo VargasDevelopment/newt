@@ -3,7 +3,9 @@
 // session asks, and the session's guard decides every address.
 import { ESPError, ESPLoader, ESPRESSIF_VID, Transport, USB_JTAG_SERIAL_PID } from 'esptool-js';
 import { md5Hex, toHex } from './digest.ts';
-import { type Device, PortNotOpened, X3_CHIP } from './session.ts';
+import { deviceRegistry } from './device-registry.ts';
+import { romChip } from './devices.ts';
+import { type Device, PortNotOpened } from './session.ts';
 
 // The X3's ESP32-C3 talks over its own USB-Serial/JTAG unit, the only port
 // the browser's list offers.
@@ -323,7 +325,7 @@ export async function openX3(port: SerialPort, debug = false): Promise<Device> {
     await loader.detectChip('default_reset');
     const chip = loader.chip.CHIP_NAME;
     let flashSize: string | undefined;
-    if (chip === X3_CHIP && !loader.secureDownloadMode) {
+    if (deviceRegistry.devices.some((profile) => romChip(profile) === chip) && !loader.secureDownloadMode) {
       await loader.runStub();
       flashSize = await step('detect flash size', 0, () => loader.detectFlashSize()).catch(() => undefined);
     }

@@ -3,19 +3,18 @@
 // restarts. The browser wiring (main.ts) and the tests both drive it.
 import { md5Hex } from './digest.ts';
 import type { TargetProfile } from './device-registry.ts';
-import { romChip, X3 } from './devices.ts';
+import { romChip } from './devices.ts';
+import { identifyTarget } from './identify.ts';
 import { type FileProblem, type Firmware, slotImageIntact } from './image.ts';
-import { knownLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
+import { slotLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
 import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason, SECTOR } from './slots.ts';
 
-export const X3_CHIP = romChip(X3);
-export const FLASH_BYTES: number = X3.flashBytes;
 // Newt confirms its new slot at its first finished screen. Closing the port
-// earlier can reset the X3 before that, and the bootloader then returns to the
+// earlier can reset the device before that, and the bootloader then returns to the
 // old firmware (tools/bench_device.py CONFIRM_SECONDS).
 export const CONFIRM_SECONDS = 30;
 
-// One open connection to an X3 in its ROM download mode (esp.ts).
+// One open connection to a device in its ROM download mode (esp.ts).
 export interface Device {
   readonly chip: string; // 'ESP32-C3'
   readonly flashBytes: number; // 0 when the size could not be read
@@ -56,7 +55,7 @@ export type Problem =
   // `portOpened` is false when the port itself would not open (PortNotOpened).
   // `detail` is the browser's own error, shown only on this computer.
   | { readonly code: 'no-connection'; readonly portOpened: boolean; readonly detail?: string | undefined }
-  | { readonly code: 'not-x3' }
+  | { readonly code: 'not-x3' } // not the page's device (the code predates other devices; counts keep it)
   | { readonly code: 'flash-size-unverified'; readonly detectedBytes: number | null }
   | { readonly code: 'newt-file' } // the page's newt.bin is missing or does not match its manifest
   | { readonly code: 'bad-file'; readonly problem: FileProblem }
@@ -90,9 +89,13 @@ export type Screen = (
 async function survey(device: Device, firmware: Firmware, status: (screen: Screen) => void, profile: TargetProfile): Promise<Survey | Problem> {
   if (device.chip !== romChip(profile)) return { code: 'not-x3' };
   if (device.flashBytes !== profile.flashBytes) return { code: 'flash-size-unverified', detectedBytes: device.flashBytes || null };
-  if ((firmware.target ?? X3.id) !== profile.id) return { code: 'bad-file', problem: 'other-device-newt' };
+  if (firmware.target !== profile.id) return { code: 'bad-file', problem: 'other-device-newt' };
   status({ kind: 'connecting', stage: 'layout' });
-  const layout = knownLayout(await device.read(TABLE_OFFSET, TABLE_BYTES), profile);
+  const table = await device.read(TABLE_OFFSET, TABLE_BYTES);
+  // The running slot's mark is the plan's to judge: it refuses another device's Newt.
+  if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)
+    throw new Refused('unknown-layout', `The partition table is not a known ${profile.shortName} table`);
+  const layout = slotLayout(profile);
   status({ kind: 'connecting', stage: 'records' });
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
@@ -134,7 +137,7 @@ export class Session<Port> {
   constructor(
     private readonly deps: Dependencies<Port>,
     serialSupported: boolean,
-    private readonly profile: TargetProfile = X3,
+    private readonly profile: TargetProfile,
   ) {
     this.#screen = serialSupported ? { kind: 'start' } : { kind: 'unsupported' };
   }

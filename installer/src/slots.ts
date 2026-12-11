@@ -13,7 +13,6 @@
 // handles blank otadata (a unit whose first slot has never been switched).
 
 import { deviceRegistry, type TargetProfile } from './device-registry.ts';
-import { X3 } from './devices.ts';
 
 export const SECTOR = 4096;
 export const OTADATA_BYTES = 2 * SECTOR;
@@ -23,7 +22,6 @@ const APP_MAGIC = 0xe9;
 const DESC_AT = 0x20;
 const DESC_MAGIC = 0xabcd5432;
 const NEWT_MARK_AT = deviceRegistry.markOffset;
-const NEWT_IDENTITY_AT = NEWT_MARK_AT + X3.mark.length + 4;
 const NEWT_VERSION_BYTES = 24;
 const NEWT_BUILD_BYTES = 16;
 // Another firmware's name as Newt's Settings shows it ("Restart into <name>"),
@@ -163,7 +161,7 @@ function text(bytes: Uint8Array): string {
 }
 
 // A foreign Newt mark must never fall through to another firmware.
-export function classify(head: Uint8Array, profile: TargetProfile = X3): SlotImage {
+export function classify(head: Uint8Array, profile: TargetProfile): SlotImage {
   if (head.length < HEAD_BYTES) throw new Error('Incomplete slot header read');
   const none = { name: '', project: '', version: '', newtVersion: '', newtBuild: '' };
   if (head.subarray(0, HEAD_BYTES).every((byte) => byte === 0xff)) return { kind: 'empty', ...none };
@@ -180,8 +178,9 @@ export function classify(head: Uint8Array, profile: TargetProfile = X3): SlotIma
   }
   if (view(tail).getUint32(profile.mark.length, true) !== deviceRegistry.markFormat) return { kind: 'invalid', ...none };
   // As readNewtIdentity: both fields must end in NUL. Older Newt images carry other bytes here.
-  const versionField = head.subarray(NEWT_IDENTITY_AT, NEWT_IDENTITY_AT + NEWT_VERSION_BYTES);
-  const buildField = head.subarray(NEWT_IDENTITY_AT + NEWT_VERSION_BYTES, NEWT_IDENTITY_AT + NEWT_VERSION_BYTES + NEWT_BUILD_BYTES);
+  const identityAt = NEWT_MARK_AT + profile.mark.length + 4; // after the mark's 4-byte format
+  const versionField = head.subarray(identityAt, identityAt + NEWT_VERSION_BYTES);
+  const buildField = head.subarray(identityAt + NEWT_VERSION_BYTES, identityAt + NEWT_VERSION_BYTES + NEWT_BUILD_BYTES);
   const identified = versionField.at(-1) === 0 && buildField.at(-1) === 0;
   return {
     kind: 'newt',
@@ -226,7 +225,7 @@ export interface Plan {
 // bootloader does without a factory app. The first record ESP-IDF writes then
 // goes into sector 0 with sequence slot + 1; a failed first boot aborts it and
 // the bootloader returns to app0.
-export function plan(layout: SlotLayout, ota: Uint8Array, heads: readonly [Uint8Array, Uint8Array], profile: TargetProfile = X3): Plan {
+export function plan(layout: SlotLayout, ota: Uint8Array, heads: readonly [Uint8Array, Uint8Array], profile: TargetProfile): Plan {
   const images = [classify(heads[0], profile), classify(heads[1], profile)] as const;
   const blank = ota.length === OTADATA_BYTES && ota.every((byte) => byte === 0xff);
   let running: 0 | 1;

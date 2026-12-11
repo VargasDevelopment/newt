@@ -4,7 +4,7 @@ import { fromHex, sha256Hex } from '../src/digest.ts';
 import { A4, romChip, X3 } from '../src/devices.ts';
 import { checkFile, checkNewt } from '../src/image.ts';
 import { manifestMatches, parseManifest, writeManifest } from '../src/manifest.ts';
-import { knownLayout, TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
+import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
 import { Session } from '../src/session.ts';
 import { classify, HEAD_BYTES } from '../src/slots.ts';
 import { FakeX3 } from './fake-device.ts';
@@ -72,7 +72,7 @@ it('recognizes only the selected profile and leaves the app slots untouched on a
   reader.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
   reader.flash.set(await imageFor(vectors.images[0]!, A4), A4.slots.offsets[0]);
   const image = await imageFor(vectors.images[0]!, X3);
-  const verified = await checkNewt(await wireFor(X3.id, image), image);
+  const verified = await checkNewt(await wireFor(X3.id, image), image, X3);
   expect(verified).not.toBeNull();
   const session = new Session({
     requestPort: async () => 'port', open: async () => reader,
@@ -81,6 +81,52 @@ it('recognizes only the selected profile and leaves the app slots untouched on a
   await session.installNewt();
   expect(session.screen).toEqual({ kind: 'error', problem: { code: 'bad-file', problem: 'other-device-newt' } });
   expect(reader.writes).toEqual([]);
-  expect(knownLayout(tableBytes(A4.partitions), A4).otadata).toBe(A4.slots.otadata);
-  expect(() => knownLayout(tableBytes(X3.partitions), A4)).toThrow(/known A4 table/);
+});
+
+describe('a page for one device stops at another before any write', () => {
+  async function a4Reader(): Promise<FakeX3> {
+    const reader = new FakeX3();
+    reader.chip = romChip(A4);
+    reader.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
+    reader.flash.set(await imageFor(vectors.images[0]!, A4), A4.slots.offsets[0]);
+    return reader;
+  }
+
+  async function newtFor(profile: TargetProfile) {
+    const image = await imageFor(vectors.images[0]!, profile);
+    return checkNewt(await wireFor(profile.id, image), image, profile);
+  }
+
+  async function install(reader: FakeX3, profile: TargetProfile) {
+    const session = new Session({ requestPort: async () => 'port', open: async () => reader, newt: newtFor(profile), wait: async () => {} }, true, profile);
+    await session.installNewt();
+    return session.screen;
+  }
+
+  it('an X3 page and an A4', async () => {
+    const reader = await a4Reader();
+    expect(await install(reader, X3)).toEqual({ kind: 'error', problem: { code: 'not-x3' } });
+    expect([reader.reads, reader.writes]).toEqual([0, []]);
+  });
+
+  it('an A4 page and an X3', async () => {
+    const reader = new FakeX3();
+    reader.flash.set(tableBytes(X3.partitions), TABLE_OFFSET);
+    expect(await install(reader, A4)).toEqual({ kind: 'error', problem: { code: 'not-x3' } });
+    expect([reader.reads, reader.writes]).toEqual([0, []]);
+  });
+
+  it("an X3's chip with an A4's table", async () => {
+    const reader = await a4Reader();
+    reader.chip = romChip(X3);
+    expect(await install(reader, X3)).toEqual({ kind: 'error', problem: { code: 'refused', reason: 'unknown-layout' } });
+    expect(reader.writes).toEqual([]);
+  });
+
+  it('an A4 page reaches an A4 it identifies', async () => {
+    const reader = await a4Reader();
+    // The A4 already runs this exact Newt, so there is nothing to write.
+    expect((await install(reader, A4)).kind).toBe('already');
+    expect(reader.writes).toEqual([]);
+  });
 });

@@ -6,6 +6,7 @@ import { checkFile, checkNewt } from '../src/image.ts';
 import { PortNotOpened, type Screen, Session } from '../src/session.ts';
 import { OtaState } from '../src/slots.ts';
 import { FakeX3, type Faults, x3 } from './fake-device.ts';
+import { X3 } from '../src/devices.ts';
 
 const SPARE = X3_LAYOUT.slots[0].offset; // running() boots app1
 const SITE = 'https://readnewt.com/install/';
@@ -38,7 +39,7 @@ async function pageFile(identity = NEXT) {
   const image = await appImage({ ...SAME, newt: identity, extra: 8000 });
   return checkNewt(
     `format=newt-update-1\nkind=newt\nversion=${identity.version}\nbuild=${identity.build}\nsize=${image.length}\nsha256=${await sha256Hex(image)}\n`,
-    image,
+    image, X3,
   );
 }
 
@@ -55,7 +56,7 @@ function sessionFor(devices: FakeX3 | FakeX3[], ports: ('port' | null)[] = ['por
       newt,
       wait: async () => {},
     },
-    supported,
+    supported, X3,
   );
 }
 
@@ -157,7 +158,7 @@ describe('install counts', () => {
         newt: pageFile(),
         wait: async () => {},
       },
-      true,
+      true, X3,
     );
     observeCounts(session);
 
@@ -257,7 +258,7 @@ describe('install counts', () => {
     const { payloads } = browser();
     const device = Object.assign(await running(spec), { mac: 'test-mac', serial: 'test-serial', usb: { product: 'test-usb' } });
     const session = sessionFor(device);
-    const checked = await checkFile(await appImage({ ...CROSSPOINT, version: 'free text; serial=test-serial' }));
+    const checked = await checkFile(await appImage({ ...CROSSPOINT, version: 'free text; serial=test-serial' }), X3);
     if (!checked.ok) throw new Error(checked.problem);
     const firmware = {
       ...checked.firmware,
@@ -288,7 +289,7 @@ describe('install counts', () => {
     const session = sessionFor(await running());
     observeCounts(session);
     session.chooseOther();
-    session.chosen(await checkFile(await appImage(SAME)));
+    session.chosen(await checkFile(await appImage(SAME), X3));
 
     await session.installChosen();
 

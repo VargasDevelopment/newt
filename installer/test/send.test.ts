@@ -5,6 +5,7 @@ import type { Dependencies } from '../src/session.ts';
 import type { SetupLink } from '../src/setup.ts';
 import { x3 } from './fake-device.ts';
 import { Element } from './fake-dom.ts';
+import { X3 } from '../src/devices.ts';
 
 const { openX3, usbLink } = vi.hoisted(() => ({
   openX3: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock('../src/session.ts', async (importOriginal) => {
     ...real,
     Session: class extends real.Session<SerialPort> {
       constructor(deps: Dependencies<SerialPort>, serialSupported: boolean) {
-        super({ ...deps, wait: async () => {} }, serialSupported);
+        super({ ...deps, wait: async () => {} }, serialSupported, X3);
       }
     },
   };
