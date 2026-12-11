@@ -328,7 +328,12 @@ class CatalogTests(unittest.TestCase):
             releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
             return 'v0.16.1-dev.2612200900', 'newt-xteink-x3.manifest'
 
-        for case in (history, test_channel):
+        def other_target(releases):  # A4 names the older nightly, so its X3 pair is checked too
+            releases.add('0.16.1-dev.2612190900', BOTH, legacy=True)
+            releases.add('0.16.1-dev.2612200900', [X3.id], legacy=True)
+            return 'v0.16.1-dev.2612190900', 'newt-xteink-x3.manifest'
+
+        for case in (history, test_channel, other_target):
             with self.subTest(case.__name__):
                 releases = Releases()
                 tag, name = case(releases)

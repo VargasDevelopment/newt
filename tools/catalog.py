@@ -157,8 +157,8 @@ def kind(release):
 def catalog_files(releases, read):
     """{path: bytes} for catalog.json and every pointer. Chooses releases by their asset names, then
     checks every release the output names (each channel's and the history's), for every target it
-    carries; any failure refuses the catalog. CI keeps every nightly, so a release no output names
-    is never read and cannot block it."""
+    carries; any failure refuses the catalog. CI keeps every nightly, so the manifests of a release
+    no output names are never downloaded and cannot block it."""
     kinds = [kind(release) for release in releases]
     tags = [release['tag_name'] for release in releases if not release['draft']]
     require(len(set(tags)) == len(tags), 'A tag has more than one release')

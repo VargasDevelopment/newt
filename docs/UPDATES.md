@@ -414,8 +414,9 @@ count. For each target in `tools/devices.json`:
 
 **Checks.** The tool reads only the releases its output names: each
 target's `stable` and `test` release and the releases in `releases`, with
-every target each one carries. CI keeps every nightly, so a release the output
-does not name is never read and cannot block the catalog. A named release
+every target each one carries. CI keeps every nightly, so the manifests of a
+release the output does not name are never downloaded or checked, and cannot
+block the catalog. A named release
 that fails a check refuses the catalog, and nothing is written; the tool never
 falls back to an older release. The checks: the manifest matches its asset's
 GitHub SHA-256 and size, parses (`tools/update_manifest.py`, at most 512
