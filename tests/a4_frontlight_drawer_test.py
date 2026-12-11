@@ -177,6 +177,8 @@ def settings(firmware, world, *, present):
     if present:
         assert open_drawer(after), "Settings Frontlight row did not open the drawer"
     else:
+        assert not any(pixel(before, x, y) for y in range(606, 628) for x in range(60, 220)), \
+            "an absent light exposed a Settings target"
         assert before == after and not open_drawer(after), "an absent light exposed a Settings target"
         assert light(world) == (None, 0), "an absent light received a driver write"
 

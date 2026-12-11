@@ -57,6 +57,9 @@ mod app_image {
     }
     pub struct Displayed { pub valid: bool }
     impl Application<'_> {
+        pub fn modality(&self) -> newt_core::frame::RuntimeModality {
+            newt_core::frame::RuntimeModality::default()
+        }
         pub fn read_info_with_clock(&mut self, _: &newt_c3_board::MonotonicClock, _: reader_action::Trace) -> core::result::Result<(), ()> { panic!("no battery work in source-loan fixture") }
     }
     pub static TURN_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

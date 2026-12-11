@@ -14,7 +14,7 @@ use crate::{
 };
 use core::{convert::Infallible, fmt::Write};
 use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError};
-use newt_core::{app::{self, Action, Screen}, frame::INPUT_CAPS, update_confirm};
+use newt_core::{app::{self, Action, Screen}, frame::{INPUT_CAPS, InteractionModality}, update_confirm};
 use newt_input_policy::{self as input, Consumption, native::QueueItem, touch_dispatch::{HomeReturn, PanelAction}};
 use newt_native_input_owner::{InputStart, StartFailure, TaskNotRunning};
 use newt_ui_canvas::Frame;
@@ -93,6 +93,7 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
     logical: &mut Frame, events: &mut Events<'_, '_>, restored: bool, return_to_books: bool,
     #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
 ) -> Result<Infallible, ImageError> {
+    ui.displayed.modality.begin();
     ui.read_info(home, events.action)?;
     home.begin_clock();
     ui.begin_press(reader);
@@ -272,7 +273,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 #[cfg(not(feature = "a4"))]
                 { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
             } {
-                if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books) { continue; }
+                if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books | Phase::Consent) { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
@@ -295,6 +296,15 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                         if !changed && !moved { ui.displayed.resume_touch(events.control); }
                         continue;
                     }
+                }
+                // Physical queue presses have a button code. Panel taps and the
+                // Backs from a Home-key hold use the same touch modality.
+                if physical && ui.displayed.modality.observe(
+                    if button.is_some() { InteractionModality::ButtonNavigation } else { InteractionModality::TouchDirect },
+                    action, ui.app.screen == Screen::EpubReading && reader.on_page(),
+                ) {
+                    ui.home_refresh.invalidate();
+                    newt_library_current_ui::invalidate_frame(&mut ui.library);
                     changed = true;
                 }
             }

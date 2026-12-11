@@ -98,7 +98,8 @@ impl Application<'_> {
         let started = super::display::refresh_start(&mut home.bus.board);
         self.home_refresh.invalidate();
         self.home_cover.release();
-        let bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
+        let mut bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
+        bar.modality = self.displayed.modality.current();
         let painted = if let Some(page) = self.library.add_books_page {
             if let Some(touch) = self.displayed.touch.get() {
                 newt_library_current_ui::render_add_books_to(page, logical, &bar, touch.stage(newt_core::frame::SCREEN));

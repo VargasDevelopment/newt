@@ -44,6 +44,7 @@ BOOT_SECONDS = 60
 WAKE = 'wake'
 # The daily image's embedded sample reaches these two crates.
 DEPENDENCY_FEATURES = ('newt-c3-board/embedded-sample', 'newt-reader-ui/embedded-sample')
+A4_DEPENDENCY_FEATURES = ('newt-input-policy/a4', 'newt-c3-board/a4', 'newt-device-ui/a4', 'newt-tiny-app/a4')
 
 
 def relocate(text: str) -> str:
@@ -187,9 +188,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    dependency_features = DEPENDENCY_FEATURES
-    if a4:
-        dependency_features += ('newt-input-policy/a4', 'newt-c3-board/a4', 'newt-device-ui/a4', 'newt-tiny-app/a4')
+    dependency_features = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')
@@ -219,12 +218,10 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     if not dev_usb:
         return firmware
     # Controls in later processes relink with this exact command and root.
-    (work / 'link.json' if a4 else LINK).write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
+    (work / LINK.name).write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')
-    if a4:
-        return firmware
-    cli(FIRMWARE, BINARY)
-    return FIRMWARE
+    cli(firmware, None if a4 else BINARY)
+    return firmware
 
 
 def build_a4_panel(build):
@@ -322,9 +319,9 @@ def _remove_owned_controls() -> None:
 
 
 @contextmanager
-def dependency_control_batch():
+def dependency_control_batch(*, a4=False):
     """Give sequential controls one private Cargo workspace and target."""
-    controls = WORK / 'controls'
+    controls = (WORK / 'a4' if a4 else WORK) / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
     with tempfile.TemporaryDirectory(prefix=f'00000000-{os.getpid()}-', dir=controls) as directory:
@@ -332,7 +329,7 @@ def dependency_control_batch():
         _copy_control_workspace(batch)
 
         def build(edits, *, optimize=True, dependencies=()):
-            return control(edits, optimize=optimize, dependencies=dependencies, dependency_batch=batch)
+            return control(edits, optimize=optimize, dependencies=dependencies, dependency_batch=batch, a4=a4)
 
         yield build
 
@@ -371,12 +368,9 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
     Gate phases run at once and may ask for the same control, so each call
     links into a folder of its own that no other call touches; this process
     removes it on exit. Each variant is relinked. A serial batch lets Cargo
-    reuse unchanged dependency crates across variants. `a4` relinks the last
-    Virtual A4 build instead; it takes no dependency edits."""
-    if a4 and dependencies:
-        raise ValueError('A4 controls relink firmware edits only')
+    reuse unchanged dependency crates across variants."""
     work = WORK / 'a4' if a4 else WORK
-    link = json.loads((work / 'link.json' if a4 else LINK).read_text())
+    link = json.loads((work / LINK.name).read_text())
     command = _control_command(link['command'], optimize)
     key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies), default=bytes.hex).encode())
     controls = work / 'controls'
@@ -415,7 +409,8 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
         build = host_build.Build(dependency_batch or out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
         with _dependency_edits(workspace, dependencies):
-            build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
+            features = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
+            build.dependencies(features, manifest=workspace / 'Cargo.toml')
         for i, arg in enumerate(command):
             if arg.startswith('-Ldependency='):
                 command[i] = f'-Ldependency={build.deps}'

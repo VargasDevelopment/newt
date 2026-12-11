@@ -221,3 +221,25 @@ fn cancelled_contact_cannot_tap_on_lift() {
     assert_eq!(sample(&mut touch, generation, None), None);
     assert!(tap(&mut touch, generation, ROW_POINT).is_some());
 }
+
+#[test]
+fn modality_changes_only_for_admitted_navigation() {
+    use InteractionModality::{ButtonNavigation, TouchDirect};
+
+    let mut tracker = ModalityTracker::default();
+    assert_eq!(core::mem::size_of::<ModalityTracker>(), 2 * usize::from(INPUT_CAPS.touch_first()));
+    tracker.start(false);
+    assert!(!tracker.observe(TouchDirect, Action::Activate, false));
+    assert!(tracker.current().shows_navigation_focus());
+
+    tracker.start(true);
+    assert!(!tracker.observe(ButtonNavigation, Action::Sleep, false));
+    assert!(!tracker.observe(ButtonNavigation, Action::Next, true));
+    assert_eq!(tracker.current().shows_navigation_focus(), !INPUT_CAPS.touch_first());
+    assert_eq!(tracker.observe(ButtonNavigation, Action::Next, false), INPUT_CAPS.touch_first());
+    assert!(tracker.current().shows_navigation_focus());
+    assert!(!tracker.observe(ButtonNavigation, Action::Next, false));
+    assert!(!tracker.observe(TouchDirect, Action::Next, true));
+    assert_eq!(tracker.observe(TouchDirect, Action::Activate, false), INPUT_CAPS.touch_first());
+    assert!(!tracker.observe(TouchDirect, Action::Activate, false));
+}

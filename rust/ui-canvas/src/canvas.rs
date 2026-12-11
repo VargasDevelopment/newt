@@ -1,3 +1,5 @@
+use newt_core::frame::RuntimeModality;
+
 use crate::{
     Frame, HEIGHT, WIDTH, atlas, cstr,
     paint::{Clip, draw_text},
@@ -9,6 +11,7 @@ pub struct UiCanvas<'a> {
     width: i32,
     height: i32,
     clip: Clip,
+    modality: RuntimeModality,
     #[cfg(feature = "host-probe")]
     pub incomplete_paragraphs: u32,
 }
@@ -26,6 +29,7 @@ impl<'a> UiCanvas<'a> {
         }
         Self {
             frame,
+            modality: RuntimeModality::default(),
             width,
             height,
             clip: Clip {
@@ -37,6 +41,11 @@ impl<'a> UiCanvas<'a> {
             #[cfg(feature = "host-probe")]
             incomplete_paragraphs: 0,
         }
+    }
+    #[inline(always)]
+    pub fn with_modality(mut self, modality: RuntimeModality) -> Self {
+        self.modality = modality;
+        self
     }
     pub fn clip(&mut self, x: i32, y: i32, width: i32, height: i32) {
         self.clip = Clip {
@@ -244,6 +253,7 @@ impl<'a> UiCanvas<'a> {
         }
     }
     pub fn focus(&mut self, x: i32, top: i32, width: i32, value: Option<&[u8]>, selected: bool) {
+        let selected = selected && self.modality.shows_navigation_focus();
         if selected {
             for yy in 0..17 {
                 self.rect(x, top + 8 + yy, 1 + yy.min(16 - yy), 1, true);

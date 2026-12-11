@@ -361,9 +361,44 @@ fn add_books_tile(frame: &mut Frame, slot: usize, focused: bool) -> Card {
 fn selected_details(
     frame: &mut Frame, files: &mut dyn Files, catalog: &mut Catalog, state: &LibraryUiState<'_>,
     selected_cover_note: Option<&[u8]>,
+    modality: newt_core::frame::RuntimeModality,
 ) {
     let c = &mut shelf_canvas(frame);
     let s = SHELF;
+    if !modality.shows_navigation_focus() {
+        let count = catalog.size();
+        if count > 0 {
+            let mut label = Counter { bytes: [0; 48], used: 0 };
+            let pages = (count + state.tile_offset()).div_ceil(SHELF_BOOKS);
+            let _ = if pages > 1 {
+                write!(label, "Page {} of {pages}", shelf_first(state.visual_selection()) / SHELF_BOOKS + 1)
+            } else if count == 1 {
+                label.write_str("1 book")
+            } else {
+                write!(label, "{count} books")
+            };
+            let width = text_width(Some(&label.bytes), 18, false);
+            c.text(s.right() - width, s.counter_top + 5, Some(&label.bytes), 18, false, width, true);
+        }
+        let notice = note(Some(catalog), state);
+        if count == 0 || notice.is_some() {
+            c.rect(s.left, s.rule_top, s.width, 1, true);
+        }
+        if count == 0 {
+            c.text(s.left, s.title_top, Some(b"Your shelf is empty"), 24, true, s.width, true);
+            c.paragraph(s.left, s.body_top, Some(b"Copy EPUB books anywhere on your card, or use Add books."), 21, s.width, s.text_bottom);
+        }
+        if let Some(line) = notice {
+            let (left, top, bottom) = if count == 0 {
+                let tile = s.tile(1);
+                (tile.x, tile.y, tile.y + tile.height)
+            } else {
+                (s.left, s.title_top, s.text_bottom)
+            };
+            c.paragraph(left, top, Some(line), 18, s.right() - left, bottom);
+        }
+        return;
+    }
     c.rect(s.left, s.rule_top, s.width, 1, true);
     if state.add_books_focused {
         if catalog.size() == 0 {
@@ -435,7 +470,7 @@ fn render_shelf(
         for slot in 0..SHELF_BOOKS.min(total.saturating_sub(first)) {
             let visual = first + slot;
             if visual < state.tile_offset() {
-                let tile = add_books_tile(frame, slot, visual == selected);
+                let tile = add_books_tile(frame, slot, visual == selected && bar.modality.shows_navigation_focus());
                 targets.record(SYSTEM_CARD, tile, Action::Activate, Some(slot as u8));
                 continue;
             }
@@ -449,7 +484,7 @@ fn render_shelf(
             };
             let tile = SHELF.tile(slot);
             let status = cover_slot(frame, files, filename, &title, slot, tile,
-                slot - usize::from(first == 0) * state.tile_offset(), visual == selected, source);
+                slot - usize::from(first == 0) * state.tile_offset(), visual == selected && bar.modality.shows_navigation_focus(), source);
             targets.record(SYSTEM_CARD, tile, Action::Activate, Some(slot as u8));
             if status == CoverSlotStatus::Making {
                 any_making = true;
@@ -461,7 +496,7 @@ fn render_shelf(
         if let Some(ref mut source) = covers {
             source.shelf_painted(any_making);
         }
-        selected_details(frame, files, catalog, state, selected_cover_note);
+        selected_details(frame, files, catalog, state, selected_cover_note, bar.modality);
     }
 }
 
@@ -507,7 +542,7 @@ fn paint_focus(
         covers.and_then(|c| c.inspect(files, filename,
             slot - usize::from(first == 0) * state.tile_offset()).note())
     };
-    selected_details(frame, files, catalog, state, cover_note);
+    selected_details(frame, files, catalog, state, cover_note, bar.modality);
     draw_system_footer(Some(frame), buttons(Some(catalog), state), HomePlane::Monochrome);
 }
 /// Returns true when the full paint path ran, including blank/error shelves.
@@ -559,6 +594,7 @@ fn paint_with(
         && !state.no_card
         && state.message.is_none();
     let focus = shelf
+        && bar.modality.shows_navigation_focus()
         && state.focus_pending
         && state.painted_focus > 0
         && state.painted_focus <= SHELF_BOOKS as u8;
