@@ -107,6 +107,44 @@ pub struct TargetProfile {
     pub legacy_release_alias: bool,
 }
 
+impl TargetProfile {
+    pub const fn has(&self, capability: Capability) -> bool {
+        let caps = &self.capabilities;
+        match capability {
+            Capability::Touch => self.input.has_touch(),
+            Capability::Frontlight => caps.frontlight,
+            Capability::Rtc => caps.rtc,
+            Capability::WifiUpdate => caps.wifi_update,
+            Capability::Ota => caps.ota,
+        }
+    }
+}
+
+/// Optional hardware or features a setting can require. `key` names it in the
+/// generated copies, so a requirement and a profile's capabilities share one name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Capability {
+    Touch,
+    Frontlight,
+    Rtc,
+    WifiUpdate,
+    Ota,
+}
+
+impl Capability {
+    pub const ALL: [Self; 5] = [Self::Touch, Self::Frontlight, Self::Rtc, Self::WifiUpdate, Self::Ota];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Touch => "touch",
+            Self::Frontlight => "frontlight",
+            Self::Rtc => "rtc",
+            Self::WifiUpdate => "wifiUpdate",
+            Self::Ota => "ota",
+        }
+    }
+}
+
 /// Touch comes from InputCaps. The OTA slots exist on both targets, while
 /// wifi_update describes the update feature available in Newt.
 pub struct Capabilities {

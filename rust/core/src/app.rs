@@ -28,6 +28,8 @@ pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics
     #[cfg(feature = "a4")]
     Frontlight,
 }
+// The Frontlight row exists exactly where the shared settings rule offers it.
+const _: () = assert!(crate::settings_contract::supported_here(&crate::settings_contract::FRONTLIGHT) == cfg!(feature = "a4"));
 impl SettingsRow {
     pub const ALL: [Self; 10] = [Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics,
         Self::ReadingStats, Self::FirmwareSwitch, Self::Update, Self::Wifi, Self::About, Self::QuickStart];

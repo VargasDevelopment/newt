@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! From the repository root, run this example with --write to regenerate the device registry.
 use salamander_device::{
-    APP_MARK_FORMAT, ButtonSet, CATALOG_ORIGIN, RELEASE_SOURCE, TARGETS, Target, TargetProfile,
+    APP_MARK_FORMAT, ButtonSet, CATALOG_ORIGIN, Capability, RELEASE_SOURCE, TARGETS, Target, TargetProfile,
 };
 use std::{env, error::Error, ffi::CStr, fs, process::ExitCode};
 
@@ -63,7 +63,9 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
     let touch = input.touch.map_or_else(|| "null".into(), |touch| {
         format!("{{\"contacts\": {}, \"wake\": {}}}", touch.contacts, touch.wake)
     });
-    let caps = profile.capabilities;
+    let capabilities = Capability::ALL
+        .map(|capability| format!("{}: {}", quoted(capability.key()), profile.has(capability)))
+        .join(", ");
     let slots = profile.slots;
     let mapped = profile.app_image.mapped_ranges.map(|range| [range.start, range.end]);
     Ok(format!(r#"    {{
@@ -78,7 +80,7 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
       "display": {{"nativeWidth": {native_width}, "nativeHeight": {native_height}, "width": {width}, "height": {height},
                   "safe": {{"top": {top}, "right": {right}, "bottom": {bottom}, "left": {left}}}}},
       "input": {{"buttons": {buttons:?}, "hintRail": {rail}, "homeKey": {home_key}, "touch": {touch}}},
-      "capabilities": {{"touch": {has_touch}, "frontlight": {frontlight}, "rtc": {rtc}, "wifiUpdate": {wifi_update}, "ota": {ota}}},
+      "capabilities": {{{capabilities}}},
       "slots": {{"offsets": {offsets:?}, "bytes": {bytes}, "usableBytes": {usable_bytes}, "otadata": {otadata}}},
       "partitions": [
 {partitions}
@@ -91,8 +93,7 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
         native_width = display.native_width, native_height = display.native_height,
         width = screen.width, height = screen.height,
         top = safe.top, right = safe.right, bottom = safe.bottom, left = safe.left,
-        home_key = input.home_key, has_touch = input.has_touch(),
-        frontlight = caps.frontlight, rtc = caps.rtc, wifi_update = caps.wifi_update, ota = caps.ota,
+        home_key = input.home_key,
         offsets = slots.offsets, bytes = slots.bytes, usable_bytes = slots.usable_bytes,
         otadata = slots.otadata, alias = profile.legacy_release_alias,
         partitions = partitions_json(profile.partition_csv)?,
