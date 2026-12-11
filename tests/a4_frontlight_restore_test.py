@@ -16,6 +16,9 @@ POWER = 6
 RESTORE = ("home_startup.rs",
            "        #[cfg(feature = \"a4\")]\n        self.light.restore(&mut NvsBlobBackend::new(&mut self.nvs), &mut self.bus.board);\n",
            "")
+POLL = ("app_runtime/run_loop.rs",
+        "        #[cfg(feature = \"a4\")]\n        home.light.poll(home.bus.board.millis(), &mut home.bus.board);\n",
+        "")
 
 
 def fnv32(data):
@@ -77,6 +80,8 @@ def check(firmware, world):
     assert boot(firmware, world, [])[0] is None, "a missing record lit the light"
     assert boot(firmware, world, [nwtl(1, 80, 70, damaged=True)])[0] is None, "a damaged record lit the light"
     assert boot(firmware, world, [nwtl(1, 0, 70)])[0] is None, "a zero-level record lit the light"
+    if boot(firmware, world, [on], conf="flaky")[0] != WARM_80:
+        return "a refused restore write was never retried"
     for fault in ("absent", "fault"):
         assert boot(firmware, world, [on], conf=fault) == (None, 0), f"{fault} probe wrote the light"
 
@@ -88,8 +93,8 @@ def check(firmware, world):
     boot(firmware, world, [off], keys=(POWER,))
     assert boot(firmware, world, [on, nwtl(1, 80, 70, sequence=5)], kind="deep-sleep")[0] == WARM_80, \
         "wake did not restore a durable On"
-    print("PASS Virtual A4 frontlight: cold boot and wake follow newt_light; Off, missing, damaged "
-          "and failed probes stay dark")
+    print("PASS Virtual A4 frontlight: cold boot and wake follow newt_light; a refused write is "
+          "retried; Off, missing, damaged and failed probes stay dark")
 
 
 def main():
@@ -102,6 +107,10 @@ def main():
             control = rust_preview.build([RESTORE], a4=True)
             assert check(control, world) is not None, "removing the durable restore still lit the light"
             print("PASS restore negative control")
+            control = rust_preview.build([POLL], a4=True)
+            assert check(control, world) == "a refused restore write was never retried", \
+                "removing the run-loop retry still relit the light"
+            print("PASS retry negative control")
 
 
 if __name__ == "__main__":

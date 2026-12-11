@@ -114,9 +114,10 @@ impl FrontlightCodec {
 impl Codec<20> for FrontlightCodec {
     type Value = Frontlight;
     const NAMESPACE: &'static str = "newt_light";
-    // A damaged record already restored as the default; without this, no
-    // later choice could ever be saved.
+    // A slot this firmware cannot decode never blocks the light: restore
+    // falls back past it and the next choice overwrites it, as newt_font does.
     const REPLACE_DAMAGED: bool = true;
+    const IGNORE_UNKNOWN: bool = true;
 
     fn known(bytes: &[u8]) -> bool {
         scalar_known(bytes, MAGIC)
@@ -192,6 +193,8 @@ impl Runtime {
         }
     }
 
+    /// Write a draft held back by the limit, or retry a refused write. The
+    /// run loop calls this every pass.
     pub fn poll<L: Light>(&mut self, now_ms: u32, light: &mut L) {
         if let Some(draft) = self.pending {
             self.preview(draft, now_ms, light);
@@ -211,19 +214,19 @@ impl Runtime {
         self.write(self.saved, None, light);
     }
 
-    /// A refused live write stays pending, so `poll` retries it after the
-    /// interval instead of leaving the light on a stale draft.
+    /// A refused write stays pending, so `poll` retries it instead of
+    /// leaving the light on a stale or dark state.
     fn write<L: Light>(&mut self, state: Frontlight, now_ms: Option<u32>, light: &mut L) {
         self.pending = None;
         if self.capability == Capability::None || self.shown == Some(state) {
             return;
         }
         self.shown = light.apply(state).then_some(state);
+        if self.shown.is_none() {
+            self.pending = Some(state);
+        }
         if now_ms.is_some() {
             self.last_write_ms = now_ms;
-            if self.shown.is_none() {
-                self.pending = Some(state);
-            }
         }
     }
 }

@@ -49,6 +49,10 @@ std::array<uint8_t, 256> light_registers{};
 unsigned bad_firmware_checks;
 unsigned firmware_writes;
 bool touch_asleep;
+// The next write to this LM3630A register lands, then reports a timeout.
+int landed_failure = -1;
+// Virtual A4: the LM3630A refuses this many writes after its probe.
+unsigned refused_light_writes;
 esp_err_t next_result = ESP_OK;
 esp_err_t reset_result = ESP_OK;
 void (*during_operation)();
@@ -188,7 +192,16 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
     } else {
         assert(device->address == 0x36 && count == 2);
         assert(light_on && "wrote a powered-down light");
-        if (next_result == ESP_OK) {
+        if (refused_light_writes) {
+            --refused_light_writes;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+        const bool landed = bytes[0] == landed_failure;
+        if (landed) {
+            landed_failure = -1;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+        if (next_result == ESP_OK || landed) {
             light_registers[bytes[0]] = bytes[1];
 #ifdef NEWT_PREVIEW_A4
             trace_light("reg %02x %02x\n", bytes[0], bytes[1]);
@@ -230,14 +243,15 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
 }
 
 #ifdef NEWT_PREVIEW_A4
-// Virtual A4's LM3630A. Fixture a4.frontlight=absent NACKs its probe and
-// =fault times it out. frontlight.log records every enable-pin change and
+// Virtual A4's LM3630A. Fixture a4.frontlight=absent NACKs its probe,
+// =fault times it out and =flaky refuses its first write. frontlight.log records every enable-pin change and
 // accepted register write, in order.
 extern "C" void preview_a4_select() {
     clients = true;
     add_failure_at = devices.size();
     if (preview_conf_is("a4.frontlight", "absent")) next_result = ESP_ERR_NOT_FOUND;
     if (preview_conf_is("a4.frontlight", "fault")) next_result = ESP_ERR_TIMEOUT;
+    if (preview_conf_is("a4.frontlight", "flaky")) refused_light_writes = 1;
     begin_board_bus();
 }
 
@@ -332,6 +346,10 @@ void clients_test() {
     assert(light_registers[0x50] == 3 && light_registers[0x02] == 0x38);
     assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x03] == 102 &&
            light_registers[0x04] == 153 && light_registers[0x00] == 0x46);
+    landed_failure = 0x00;
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x44);
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46
+           && "a landed failed write left a bank disabled");
     assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x03] == 255 &&
            light_registers[0x04] == 0 && light_registers[0x00] == 0x44 && "dark bank enabled");
     during_operation = [] {

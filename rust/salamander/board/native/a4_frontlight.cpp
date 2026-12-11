@@ -111,7 +111,10 @@ esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
     const auto next = uint8_t((control & ~(WarmEnable | CoolEnable)) | enables);
     if (result == ESP_OK && next != control) {
         result = write_register(Control, next);
+        // A failed write may still have landed, so the cache is unknown:
+        // configure again on the next call.
         if (result == ESP_OK) control = next;
+        else configured = false;
     }
     return result;
 }

@@ -195,7 +195,11 @@ int32_t nb_boot(struct nb_boot *out) {
     if (!out) return NB_NULL;
     switch (preview_boot_kind()) {
     case 1: *out = (struct nb_boot){3, 0, 0, 0}; break;  /* ESP_RST_SW */
+#ifdef NEWT_PREVIEW_A4
+    case 2: *out = (struct nb_boot){8, 3, 0, 1}; break;  /* ESP_RST_DEEPSLEEP, EXT1 wake */
+#else
     case 2: *out = (struct nb_boot){8, 7, 0, 1}; break;  /* ESP_RST_DEEPSLEEP, GPIO wake */
+#endif
     default: *out = (struct nb_boot){1, 0, 1, 0}; break; /* ESP_RST_POWERON */
     }
     return NB_OK;

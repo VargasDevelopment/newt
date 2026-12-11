@@ -117,6 +117,8 @@ def main():
                  "1% stayed dark"),
                 (2, "absent-write", "    if (!available) return ESP_ERR_NOT_FOUND;\n", "",
                  "absent light was written"),
+                (2, "landed-control", "        else configured = false;\n", "",
+                 "a landed failed write left a bank disabled"),
                 (2, "missed-update", "    if (result == ESP_OK) result = write_register(CoolBank, cool);",
                  "    if (result != ESP_OK) power_off();\n    else result = write_register(CoolBank, cool);",
                  "a missed update changed the light"),

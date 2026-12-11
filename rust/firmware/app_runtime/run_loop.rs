@@ -368,6 +368,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 paint(home, ui, reader, logical, events, false, ui.app.screen == Screen::Home)?;
             }
         }
+        #[cfg(feature = "a4")]
+        home.light.poll(home.bus.board.millis(), &mut home.bus.board);
         // Frozen completeReaderHousekeeping/report precede action completion
         // and deferred metadata/idle work. Only the actual Runtime write arms
         // this one report; its own backpressure guard runs every pass.
