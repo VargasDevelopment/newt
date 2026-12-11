@@ -60,7 +60,7 @@ Before writing, the page reads and must accept:
   `src/identify.ts`). For the X3 that is an ESP32-C3 with 16 MiB and, byte
   for byte, the X3 factory table (`rust/firmware/x3_existing_partitions.csv`),
   its MD5 entry and erased filler included. Any disagreement is unknown, and
-  the page writes nothing.
+  the page writes nothing. Another chip does not even get the flasher stub.
 - **Which slot boots**, from otadata, by the ESP-IDF bootloader's rule as
   `tools/x3_slots.py` ports it. The followed record must be the newest usable
   one and settled (valid, or undefined without rollback). A pending change is
@@ -209,28 +209,28 @@ With `--negative-controls`, `tests/installer_test.py` runs its `CONTROLS`,
 each breaking one rule in a scratch copy and expecting vitest to fail: among
 them blank otadata selecting with sequence 1, a write guard that allows any
 write, the firmware that stays left unchecked, a device the page did not
-identify reaching the survey, and an unreleased device on the public page or
-in its build. Public CI installs the locked packages first, so it runs all of
+identify reaching the survey, an unreleased device on the public page, and
+another device's release in its build. Public CI installs the locked packages first, so it runs all of
 it. A CI runner without `installer/node_modules` (under `GITHUB_ACTIONS`)
 runs only the vector and wordmark checks and skips the rest with a loud line.
 Locally a missing `installer/node_modules` fails the gate.
 
 ## Build the page
 
-The page serves its own `newt.bin`, so a build needs a Newt release folder
-holding `newt.bin`, `newt.manifest` and the firmware's `NOTICES.txt` (as
-`tools/update_publish.py` writes them) for each released device. The build
-refuses a pair whose size, SHA-256 or identity disagree, a pair made for
-another device, and any unreleased device's release (`src/bundle.ts`).
+The page serves its own `newt.bin`, so a build needs the Newt release folder
+for the page's device, holding `newt.bin`, `newt.manifest` and the firmware's
+`NOTICES.txt` (as `tools/update_publish.py` writes them). The build refuses a
+pair whose size, SHA-256 or identity disagree, or one made for another device,
+and bundles no other device's release (`src/bundle.ts`).
 
 ```sh
-NEWT_RELEASE=/path/to/release/vVERSION pnpm build   # the page's device; writes dist/
-NEWT_RELEASES=/path/to/releases pnpm build          # one <device id>/ folder per released device
+NEWT_RELEASE=/path/to/release/vVERSION pnpm build   # writes dist/
+NEWT_RELEASES=/path/to/releases pnpm build          # takes <device id>/ from a folder of device folders
 ```
 
 `dist/` is the whole site: `index.html`, `assets/`, the page's `NOTICES.txt`
-and, for each released device, `firmware/<device id>/newt.bin`, `newt.manifest`
-and `NOTICES.txt`, which the page loads. The X3's files are also at
+and `firmware/<device id>/newt.bin`, `newt.manifest` and `NOTICES.txt`, which
+the page loads. The X3's files are also at
 `firmware/newt.bin`, `firmware/newt.manifest` and `firmware/NOTICES.txt`, the
 paths older links and readnewt.com's deploy check use.
 A browser cannot download GitHub Release assets (no CORS header), so the site

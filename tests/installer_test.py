@@ -59,15 +59,19 @@ CONTROLS = {
         ('src/session.ts', 'if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)',
          'if (false && identifyTarget(device.chip, device.flashBytes, table) !== profile.id)'),
     "identification accepts another device's partition table":
-        ('src/identify.ts', 'isProfileTable(table, profile) &&', 'true &&'),
-    "identification ignores another device's Newt in the running slot":
-        ('src/identify.ts', "classify(runningHead, profile).kind !== 'wrong-device'", 'true'),
+        ('src/identify.ts', '&& isProfileTable(table, profile),', '),'),
+    "the plan installs beside another device's Newt in the boot slot":
+        ('src/slots.ts', "kind === 'invalid' || kind === 'wrong-device')", "kind === 'invalid')"),
+    "the page starts the flasher stub on another device's chip":
+        ('src/esp.ts', 'if (chip === romChip(profile) && !loader.secureDownloadMode)', 'if (!loader.secureDownloadMode)'),
     'a setting is offered on a device without what it requires':
         ('src/devices.ts', 'return setting.requires === null || profile.capabilities[setting.requires];', 'return true;'),
+    'a setup link carries a setting the device cannot take':
+        ('src/setup.ts', 'setupSettings.filter((each) => supported(each, device))', 'setupSettings'),
     'the public page offers an unreleased device':
         ('src/device-presentation.ts', 'released: false,', 'released: true,'),
-    "the build bundles an unreleased device's firmware":
-        ('src/bundle.ts', 'if (release) throw', 'if (false && release) throw'),
+    "the build bundles a release made for another device":
+        ('src/bundle.ts', 'if (!firmware) throw', 'if (false && !firmware) throw'),
     'the page names the X3 whatever its device':
         ('src/view.ts', "h('span', { class: 'for' }, `for ${device.name}`)", "h('span', { class: 'for' }, 'for Xteink X3')"),
     'foreign Newt files can be chosen as another firmware':

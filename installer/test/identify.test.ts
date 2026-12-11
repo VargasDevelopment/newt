@@ -1,30 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { deviceRegistry } from '../src/device-registry.ts';
 import { A4, romChip, X3 } from '../src/devices.ts';
-import { appImage, CROSSPOINT, NEWT } from '../src/fixtures.ts';
 import { identifyTarget } from '../src/identify.ts';
 import { tableBytes } from '../src/partitions.ts';
-import { HEAD_BYTES } from '../src/slots.ts';
 
 const X3_TABLE = tableBytes(X3.partitions);
 const A4_TABLE = tableBytes(A4.partitions);
 const C3 = romChip(X3);
 const S3 = romChip(A4);
 
-// An X3 Newt head carrying another device's mark.
-async function headMarked(mark: readonly number[]): Promise<Uint8Array> {
-  const head = (await appImage(NEWT)).slice(0, HEAD_BYTES);
-  head.set(mark, deviceRegistry.markOffset);
-  return head;
-}
-
 describe('identifyTarget', () => {
-  it('names the device every reading agrees on', async () => {
+  it('names the device every reading agrees on', () => {
     expect(identifyTarget(C3, X3.flashBytes, X3_TABLE)).toBe('xteink-x3');
     expect(identifyTarget(S3, A4.flashBytes, A4_TABLE)).toBe('eego-a4');
-    expect(identifyTarget(C3, X3.flashBytes, X3_TABLE, (await appImage(NEWT)).slice(0, HEAD_BYTES))).toBe('xteink-x3');
-    expect(identifyTarget(C3, X3.flashBytes, X3_TABLE, (await appImage(CROSSPOINT)).slice(0, HEAD_BYTES))).toBe('xteink-x3');
-    expect(identifyTarget(S3, A4.flashBytes, A4_TABLE, await headMarked(A4.mark))).toBe('eego-a4');
   });
 
   it.each([
@@ -37,12 +25,6 @@ describe('identifyTarget', () => {
     ['a short table read', C3, X3.flashBytes, X3_TABLE.subarray(1)],
   ])('is unknown for %s', (_name, chip, flash, table) => {
     expect(identifyTarget(chip, flash, table)).toBe('unknown');
-  });
-
-  it("is unknown when the running slot holds another device's Newt, or too few bytes", async () => {
-    expect(identifyTarget(C3, X3.flashBytes, X3_TABLE, await headMarked(A4.mark))).toBe('unknown');
-    expect(identifyTarget(S3, A4.flashBytes, A4_TABLE, await headMarked(X3.mark))).toBe('unknown');
-    expect(identifyTarget(C3, X3.flashBytes, X3_TABLE, (await appImage(NEWT)).slice(0, HEAD_BYTES - 1))).toBe('unknown');
   });
 
   // Otherwise a device could match two profiles, and identifyTarget would refuse it.

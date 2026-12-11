@@ -42,12 +42,18 @@ export interface Concierge {
 // What the start screen knows about the page's own newt.bin.
 export type { NewtOffer } from './offer.ts';
 
+// "Get one from its maker, such as CrossPoint or CrossInk.", when the device has any.
+function otherFirmwareLinks(device: TargetProfile): Child {
+  const makers = presentations[device.id].otherFirmware;
+  if (makers.length === 0) return null;
+  const named = makers.flatMap(({ name, url }, i) => (i === 0 ? [link(name, url)] : [i === makers.length - 1 ? ' or ' : ', ', link(name, url)]));
+  return h('p', {}, 'Get one from its maker, such as ', ...named, '.');
+}
+
 // Points to the SD card install below, when the device has one.
 const usbFallbackHint = (device: TargetProfile): Child =>
   presentations[device.id].cardPath !== null &&
   h('p', { class: 'quiet card-hint' }, `Can't connect your ${device.shortName}? You may be able to install Newt from your SD card instead.`);
-const CROSSPOINT_URL = 'https://github.com/crosspoint-reader/crosspoint-reader/releases';
-const CROSSINK_URL = 'https://github.com/uxjulia/CrossInk/releases';
 const REPO_URL = 'https://github.com/VargasDevelopment/newt';
 const GUIDE_URL = `${REPO_URL}/blob/main/docs/INSTALL.md`;
 
@@ -269,7 +275,7 @@ function resultRows(choices: Choices, results: Results | undefined): HTMLElement
 function conciergeStart(device: TargetProfile, concierge: Concierge, actions: Actions, newt: NewtOffer): HTMLElement {
   return page(
     'Install Newt with your choices',
-    h('p', { class: 'lead' }, `Newt installs beside the firmware you have now. Then your ${device.shortName} asks to use these choices. Press Allow on it.`),
+    h('p', { class: 'lead' }, `Newt installs beside the firmware you have now. Then your ${device.shortName} asks to use these choices. ${presentations[device.id].press} Allow on it.`),
     resultRows(concierge.choices, undefined),
     h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices) }, 'Change your choices'), '. Your books and card stay as they are.'),
     h(
@@ -301,7 +307,7 @@ function sendStart(device: TargetProfile, concierge: Concierge, actions: Actions
       h('li', {}, `On your ${device.shortName}, open Settings, then Quick start.`),
       h('li', {}, `Connect your ${device.shortName} to this computer with its cable.`),
       h('li', {}, `Click Send choices, then pick your ${device.shortName} from the list.`),
-      h('li', {}, `Press Allow on your ${device.shortName}.`),
+      h('li', {}, `${presentations[device.id].press} Allow on your ${device.shortName}.`),
     ),
     buttons(button('Send choices', actions.sendSetup), button('Install Newt instead', actions.showInstall, 'secondary')),
     h('p', { class: 'quiet' }, quickStartOnly(device)),
@@ -316,7 +322,7 @@ const dismissSetupPrompt = (device: TargetProfile) => `If your ${device.shortNam
 const dismissWifiPrompt = (device: TargetProfile) => `If your ${device.shortName} already shows “Set up Wi-Fi from your computer?”, choose Not now on your ${device.shortName} before trying again.`;
 const setupReplyStatus = (device: TargetProfile) => ({
   silent: `Your ${device.shortName} hasn’t answered yet.`,
-  asking: `Waiting for you to press Allow on your ${device.shortName}…`,
+  asking: `Waiting for you to ${presentations[device.id].press.toLowerCase()} Allow on your ${device.shortName}…`,
 });
 const openQuickStart = (device: TargetProfile) => `Wake your ${device.shortName} and open Settings, then Quick start.`;
 const titles = (device: TargetProfile): Record<Exclude<Ending, 'incomplete'>, string> => ({
@@ -371,6 +377,7 @@ function setupPage(device: TargetProfile, screen: SetupScreen, choices: Choices,
       cancel.setAttribute('id', 'cancel-setup');
       cancel.disabled = Boolean(screen.cancelling);
       const silent = screen.reply === 'silent';
+      const { press } = presentations[device.id];
       const retry = silent ? button('Try again', actions.sendSetup) : null;
       if (retry) {
         retry.setAttribute('id', 'retry-setup');
@@ -378,13 +385,13 @@ function setupPage(device: TargetProfile, screen: SetupScreen, choices: Choices,
       }
       const status = screen.cancelling ? 'Cancelling…' : screen.reply ? setupReplyStatus(device)[screen.reply] : `Waiting for your ${device.shortName}…`;
       return page(
-        screen.wifi ? `Press Allow on your ${device.shortName} once more` : screen.reply === 'asking' ? `Press Allow on your ${device.shortName}` : `Set up your ${device.shortName}`,
+        screen.wifi ? `${press} Allow on your ${device.shortName} once more` : screen.reply === 'asking' ? `${press} Allow on your ${device.shortName}` : `Set up your ${device.shortName}`,
         h(
           'p',
           { class: 'lead' },
           screen.wifi
             ? `Your ${device.shortName} restarted to look for Wi-Fi. It asks “Set up Wi-Fi from your computer?” Each Allow covers one request.`
-            : silent ? `If your ${device.shortName} already shows the setup prompt, press Allow to continue.`
+            : silent ? `If your ${device.shortName} already shows the setup prompt, ${press.toLowerCase()} Allow to continue.`
             : `When your ${device.shortName} asks “Set up from your computer?”, ${presentations[device.id].allow}, or choose Not now to skip.`,
         ),
         h('p', { class: 'status' }, status),
@@ -456,7 +463,7 @@ function setupPage(device: TargetProfile, screen: SetupScreen, choices: Choices,
         unheard ? h('ol', { class: 'steps' },
           h('li', {}, openQuickStart(device)),
           h('li', {}, `Click Send again and pick your connected ${device.shortName} from the list.`),
-          h('li', {}, `Press Allow when your ${device.shortName} asks “Set up from your computer?”.`),
+          h('li', {}, `${presentations[device.id].press} Allow when your ${device.shortName} asks “Set up from your computer?”.`),
         ) : retry ? h('p', {}, `If your ${device.shortName} shows setup results, follow Next to finish. For another send, keep Quick start open on your ${device.shortName}. You can reopen it from Settings. Then pick your connected ${device.shortName} from the list.`) : null,
         unheard ? h('p', {}, 'No Quick start in Settings? Install Newt instead.') : null,
         retry ? buttons(button(direct ? 'Send again' : 'Try setup again', actions.sendSetup), unheard ? button('Install Newt instead', actions.showInstall, 'secondary') : null) : null,
@@ -508,7 +515,7 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
       return page(
         'Install another firmware',
         h('p', { class: 'lead' }, `Pick a firmware file (.bin) made for the ${device.name}. It goes in the spare; the firmware you run now stays.`),
-        h('p', {}, 'Get one from its maker, such as ', link('CrossPoint', CROSSPOINT_URL), ' or ', link('CrossInk', CROSSINK_URL), '.'),
+        otherFirmwareLinks(device),
         screen.firmware ? slotRow('Chosen', screen.firmware.name, `${(screen.firmware.image.length / 1e6).toFixed(1)} MB, checked`) : null,
         buttons(screen.firmware ? button(`Install ${screen.firmware.name}`, actions.installChosen) : null, chooser, button('Back', actions.cancel, 'secondary')),
       );
@@ -590,7 +597,7 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
             { class: 'steps' },
             h('li', {}, `On your ${device.shortName}, open Settings, then Quick start.`),
             h('li', {}, 'Click Send choices.'),
-            h('li', {}, `Press Allow on your ${device.shortName}.`),
+            h('li', {}, `${presentations[device.id].press} Allow on your ${device.shortName}.`),
           ),
           buttons(button('Send choices', actions.sendChoices), button('Start over', actions.restart, 'secondary')),
           h('p', { class: 'quiet' }, quickStartOnly(device)),

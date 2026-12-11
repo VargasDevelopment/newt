@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { endingWords } from '../src/view.ts';
 import { changeHref, choicesHash, debugWhere, type MockPlan, mockLink, readChoices, readyHref, Setup, type SetupLink, setupMessage, wantsSend } from '../src/setup.ts';
 import { A4, supported, X3 } from '../src/devices.ts';
@@ -19,6 +19,23 @@ describe('choices in the link', () => {
     const frontlight = settings.find((setting) => setting.id === 'frontlight')!;
     expect([supported(frontlight, X3), supported(frontlight, A4)]).toEqual([false, true]);
     for (const setting of settings.filter((each) => each.requires === null)) expect([supported(setting, X3), supported(setting, A4)]).toEqual([true, true]);
+  });
+
+  // No setting the link carries requires anything yet, so one is made to.
+  it("drops a linked setting the device lacks what it requires", async () => {
+    vi.resetModules();
+    vi.doMock('../src/settings-contract.ts', async (importOriginal) => {
+      const contract = await importOriginal<typeof import('../src/settings-contract.ts')>();
+      return { ...contract, settings: contract.settings.map((setting) => (setting.id === 'orientation' ? { ...setting, requires: 'touch' } : setting)) };
+    });
+    try {
+      const setup = await import('../src/setup.ts');
+      expect(setup.setupMessage(setup.readChoices('#orientation=portrait', X3)).choices).toEqual({});
+      expect(setup.setupMessage(setup.readChoices('#orientation=portrait', A4)).choices).toEqual({ orientation: 'portrait' });
+    } finally {
+      vi.doUnmock('../src/settings-contract.ts');
+      vi.resetModules();
+    }
   });
 
   it('keeps A4 Frontlight out of setup links and messages', () => {

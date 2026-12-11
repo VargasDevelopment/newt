@@ -3,7 +3,7 @@
 // session asks, and the session's guard decides every address.
 import { ESPError, ESPLoader, ESPRESSIF_VID, Transport, USB_JTAG_SERIAL_PID } from 'esptool-js';
 import { md5Hex, toHex } from './digest.ts';
-import { deviceRegistry } from './device-registry.ts';
+import type { TargetProfile } from './device-registry.ts';
 import { romChip } from './devices.ts';
 import { type Device, PortNotOpened } from './session.ts';
 
@@ -299,7 +299,7 @@ export async function readFlash(loader: FlashReader, offset: number, length: num
 
 // `debug` (the page's ?debug) logs esptool-js's own steps, every byte of the
 // connect and the small reads, and each operation's outcome and time.
-export async function openX3(port: SerialPort, debug = false): Promise<Device> {
+export async function openX3(port: SerialPort, profile: TargetProfile, debug = false): Promise<Device> {
   const transport = new X3Transport(port, debug);
   // USB-Serial/JTAG ignores the baud rate. One rate means esptool-js never
   // reopens the port, which would reset the X3 again.
@@ -325,7 +325,9 @@ export async function openX3(port: SerialPort, debug = false): Promise<Device> {
     await loader.detectChip('default_reset');
     const chip = loader.chip.CHIP_NAME;
     let flashSize: string | undefined;
-    if (deviceRegistry.devices.some((profile) => romChip(profile) === chip) && !loader.secureDownloadMode) {
+    // Only the page's own chip gets the stub: any other stops here, and the
+    // survey names it as the wrong device.
+    if (chip === romChip(profile) && !loader.secureDownloadMode) {
       await loader.runStub();
       flashSize = await step('detect flash size', 0, () => loader.detectFlashSize()).catch(() => undefined);
     }

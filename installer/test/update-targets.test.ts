@@ -123,10 +123,32 @@ describe('a page for one device stops at another before any write', () => {
     expect(reader.writes).toEqual([]);
   });
 
-  it('an A4 page reaches an A4 it identifies', async () => {
-    const reader = await a4Reader();
-    // The A4 already runs this exact Newt, so there is nothing to write.
-    expect((await install(reader, A4)).kind).toBe('already');
+  it("an X3 whose boot slot runs another device's Newt", async () => {
+    const reader = new FakeX3();
+    reader.flash.set(tableBytes(X3.partitions), TABLE_OFFSET);
+    reader.flash.set(await imageFor(vectors.images[2]!, X3), X3.slots.offsets[0]); // foreign mark, matching chip
+    expect(await install(reader, X3)).toEqual({ kind: 'error', problem: { code: 'refused', reason: 'boot-slot-not-app' } });
     expect(reader.writes).toEqual([]);
   });
+});
+
+// The A4 path end to end: Newt goes into the spare app slot and one otadata
+// sector, and the partition table is never written.
+it('an A4 page installs on an A4 it identifies, writing only the spare and one selection sector', async () => {
+  const reader = new FakeX3();
+  reader.chip = romChip(A4);
+  const table = tableBytes(A4.partitions);
+  reader.flash.set(table, TABLE_OFFSET);
+  reader.flash.set(await imageFor(vectors.images[6]!, A4), A4.slots.offsets[0]); // third-party firmware boots
+  const image = await imageFor(vectors.images[0]!, A4);
+  const session = new Session({
+    requestPort: async () => 'port', open: async () => reader,
+    newt: checkNewt(await wireFor(A4.id, image), image, A4), wait: async () => {},
+  }, true, A4);
+  await session.installNewt();
+  session.next();
+  await session.install();
+  expect(session.screen.kind).toBe('done');
+  expect(reader.writes).toEqual([[A4.slots.offsets[1], image.length], [A4.slots.otadata, 4096]]);
+  expect(reader.flash.subarray(TABLE_OFFSET, TABLE_OFFSET + table.length)).toEqual(table);
 });

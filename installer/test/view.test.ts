@@ -403,5 +403,12 @@ describe('the device the page is for', () => {
       for (const other of others) expect(text, view.screen.kind).not.toMatch(new RegExp(`\\b(${other.shortName}|${other.name})`));
     }
     expect(renderView({ device, screen: { kind: 'start' } }).querySelector('.card-path') !== null).toBe(presentations[device.id].cardPath !== null);
+    // The screens' own instructions, where the header's device name cannot answer for them.
+    const { press, otherFirmware } = presentations[device.id];
+    const chooser = renderView({ device, screen: { kind: 'choose' } }).textContent;
+    for (const maker of Object.values(presentations).flatMap((each) => each.otherFirmware)) expect(chooser.includes(maker.name), maker.name).toBe(otherFirmware.includes(maker));
+    const asking = renderView({ device, screen: { kind: 'start' }, setup: { kind: 'allow', wifi: false, reply: 'asking' }, concierge: { choices: readChoices('#orientation=portrait', device) } }).textContent;
+    expect(asking).toContain(`${press} Allow on your ${device.shortName}`);
+    expect(asking).not.toMatch(press === 'Press' ? /tap Allow/i : /press Allow/i);
   });
 });

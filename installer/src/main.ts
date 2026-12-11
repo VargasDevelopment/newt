@@ -12,7 +12,7 @@ import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPU
 import { type Concierge, desktopLinux, type NewtOffer, render, stopFeedback } from './view.ts';
 
 const device = pageDevice();
-// The build bundles each device's release here (bundle.ts).
+// The build bundles the page device's release here (bundle.ts).
 const FIRMWARE = `firmware/${device.id}`;
 
 // The page's own copy of Newt (GitHub Release downloads send no CORS header),
@@ -47,9 +47,9 @@ const session = new Session<SerialPort>(
   {
     requestPort,
     open: async (port) => {
-      const device = await openX3(port, debugEnabled);
+      const opened = await openX3(port, device, debugEnabled);
       installedPort = port;
-      return device;
+      return opened;
     },
     newt,
     wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),

@@ -6,11 +6,15 @@ import { deviceRegistry, type TargetId, type TargetProfile } from './device-regi
 import type { NewtOffer } from './offer.ts';
 
 export interface Presentation {
-  // Only a released device gets a public page. The build refuses to bundle
-  // firmware for any other (bundle.ts).
+  // Only a released device gets a public page, and only the page's device's
+  // firmware is bundled (bundle.ts).
   readonly released: boolean;
   // The words for Allow on the device's consent prompt, after "When your X3 asks …,".
   readonly allow: string;
+  // How Allow is chosen elsewhere in the steps: "Press Allow on your X3."
+  readonly press: 'Press' | 'Tap';
+  // Other firmware the device's readers install, linked from "Install another firmware".
+  readonly otherFirmware: readonly { readonly name: string; readonly url: string }[];
   // The SD card install beside USB, when the device's own firmware offers one.
   readonly cardPath: ((open: boolean, newt: NewtOffer, options?: { readonly concierge?: boolean }) => HTMLElement) | null;
 }
@@ -19,6 +23,11 @@ export const presentations: Record<TargetId, Presentation> = {
   'xteink-x3': {
     released: true,
     allow: 'press the second button along the bottom to Allow',
+    press: 'Press',
+    otherFirmware: [
+      { name: 'CrossPoint', url: 'https://github.com/crosspoint-reader/crosspoint-reader/releases' },
+      { name: 'CrossInk', url: 'https://github.com/uxjulia/CrossInk/releases' },
+    ],
     cardPath: x3CardPath,
   },
   // Unreleased: the registry holds Newt's development partition table, and the
@@ -27,6 +36,8 @@ export const presentations: Record<TargetId, Presentation> = {
   'eego-a4': {
     released: false,
     allow: 'tap Allow',
+    press: 'Tap',
+    otherFirmware: [],
     cardPath: null,
   },
 };
