@@ -10,20 +10,28 @@ import { classify, HEAD_BYTES } from '../src/slots.ts';
 import { FakeX3 } from './fake-device.ts';
 import vectors from './update-target-vectors.json';
 
-// The A4 shares the X3's slot geometry. Here its otadata and app slots move,
-// so an A4 install that wrote at the X3's addresses would fail these tests.
+// The A4 shares the X3's flash size and slot geometry. Here they all differ,
+// so an A4 install that followed the X3's numbers would fail these tests.
 vi.mock('../src/device-registry.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/device-registry.ts')>();
   const [x3, a4] = real.deviceRegistry.devices;
+  const slotBytes = 0x700000;
   const moved: Record<string, { offset: number; size?: number }> = {
-    nvs: { offset: 0x9000, size: 0x3000 }, otadata: { offset: 0xc000 }, app0: { offset: 0x20000 }, app1: { offset: 0x790000 },
+    nvs: { offset: 0x9000, size: 0x3000 }, otadata: { offset: 0xc000 },
+    app0: { offset: 0x20000, size: slotBytes }, app1: { offset: 0x720000, size: slotBytes },
   };
   const a4Moved = {
     ...a4,
-    slots: { ...a4.slots, otadata: 0xc000, offsets: [0x20000, 0x790000] },
+    flashBytes: 32 << 20,
+    slots: { offsets: [0x20000, 0x720000], bytes: slotBytes, usableBytes: slotBytes - 0x10000, otadata: 0xc000 },
     partitions: a4.partitions.map((entry) => ({ ...entry, ...moved[entry.label] })),
   };
   return { ...real, deviceRegistry: { ...real.deviceRegistry, devices: [x3, a4Moved] } };
+});
+
+it("the A4 here shares no flash size or geometry with the X3", () => {
+  expect(A4.flashBytes).not.toBe(X3.flashBytes);
+  for (const key of ['offsets', 'bytes', 'usableBytes', 'otadata'] as const) expect(A4.slots[key], key).not.toEqual(X3.slots[key]);
 });
 
 async function imageFor(vector: (typeof vectors.images)[number], profile: TargetProfile): Promise<Uint8Array> {
@@ -82,11 +90,18 @@ it('rejects malformed target manifests', async () => {
   expect(parseManifest(good.slice(0, -1))).toBeNull();
 });
 
-it('recognizes only the selected profile and leaves the app slots untouched on a mismatch', async () => {
+// An A4 with its table, booting `running` (by default this exact Newt) from app0.
+async function a4Reader(running = vectors.images[0]!): Promise<FakeX3> {
   const reader = new FakeX3();
   reader.chip = romChip(A4);
+  reader.flashBytes = A4.flashBytes;
   reader.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
-  reader.flash.set(await imageFor(vectors.images[0]!, A4), A4.slots.offsets[0]);
+  reader.flash.set(await imageFor(running, A4), A4.slots.offsets[0]);
+  return reader;
+}
+
+it('recognizes only the selected profile and leaves the app slots untouched on a mismatch', async () => {
+  const reader = await a4Reader();
   const image = await imageFor(vectors.images[0]!, X3);
   const verified = await checkNewt(await wireFor(X3.id, image), image, X3);
   expect(verified).not.toBeNull();
@@ -100,14 +115,6 @@ it('recognizes only the selected profile and leaves the app slots untouched on a
 });
 
 describe('a page for one device stops at another before any write', () => {
-  async function a4Reader(): Promise<FakeX3> {
-    const reader = new FakeX3();
-    reader.chip = romChip(A4);
-    reader.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
-    reader.flash.set(await imageFor(vectors.images[0]!, A4), A4.slots.offsets[0]);
-    return reader;
-  }
-
   async function newtFor(profile: TargetProfile) {
     const image = await imageFor(vectors.images[0]!, profile);
     return checkNewt(await wireFor(profile.id, image), image, profile);
@@ -135,6 +142,7 @@ describe('a page for one device stops at another before any write', () => {
   it("an X3's chip with an A4's table", async () => {
     const reader = await a4Reader();
     reader.chip = romChip(X3);
+    reader.flashBytes = X3.flashBytes;
     expect(await install(reader, X3)).toEqual({ kind: 'error', problem: { code: 'refused', reason: 'unknown-layout' } });
     expect(reader.writes).toEqual([]);
   });
@@ -151,11 +159,8 @@ describe('a page for one device stops at another before any write', () => {
 // The A4 path end to end: Newt goes into the spare app slot and one otadata
 // sector, and the partition table is never written.
 it('an A4 page installs on an A4 it identifies, writing only the spare and one selection sector', async () => {
-  const reader = new FakeX3();
-  reader.chip = romChip(A4);
+  const reader = await a4Reader(vectors.images[6]!); // third-party firmware boots
   const table = tableBytes(A4.partitions);
-  reader.flash.set(table, TABLE_OFFSET);
-  reader.flash.set(await imageFor(vectors.images[6]!, A4), A4.slots.offsets[0]); // third-party firmware boots
   const image = await imageFor(vectors.images[0]!, A4);
   const session = new Session({
     requestPort: async () => 'port', open: async () => reader,
@@ -165,6 +170,6 @@ it('an A4 page installs on an A4 it identifies, writing only the spare and one s
   session.next();
   await session.install();
   expect(session.screen.kind).toBe('done');
-  expect(reader.writes).toEqual([[0x790000, image.length], [0xc000, 4096]]);
+  expect(reader.writes).toEqual([[0x720000, image.length], [0xc000, 4096]]);
   expect(reader.flash.subarray(TABLE_OFFSET, TABLE_OFFSET + table.length)).toEqual(table);
 });
