@@ -267,6 +267,8 @@ class CatalogTests(unittest.TestCase):
             ('notices', lambda release: release['assets'].pop(), 'has no NOTICES.txt'),
             ('manifest size', lambda release: release['assets'][1].update(size=1), 'differs from its release asset'),
             ('publication time', lambda release: release.update(published_at='2026-12-01T'), 'no publication time'),
+            ('time offset', lambda release: release.update(published_at='2026-12-01T23:55:00-00:75'),
+             'no publication time'),
             ('repeated asset', lambda release: release['assets'].append(dict(release['assets'][0], digest='x')),
              'repeats an asset name'),
         )
@@ -278,16 +280,50 @@ class CatalogTests(unittest.TestCase):
                 corrupt(release)
                 self.assertRefused(releases, message)
 
-    def test_every_target_of_a_release_it_reads_is_checked(self):
+    def test_every_stable_release_and_nightly_is_checked(self):
         releases = Releases()
+        releases.add('0.15.0', [X3.id], legacy=True)
         releases.add('0.16.0', BOTH, legacy=True)
         releases.add('0.16.1-dev.2612190900', BOTH, legacy=True)
-        releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
-        corrupt = releases.files['v0.16.1-dev.2612190900', 'newt-xteink-x3.manifest'].replace(b'kind=newt', b'kind=other')
-        releases.replace('v0.16.1-dev.2612190900', 'newt-xteink-x3.manifest', corrupt)
-        self.assertEqual(releases.channel(A4.id, 'test'), '0.16.1-dev.2612200900')  # never reached
-        releases.drop('v0.16.1-dev.2612200900', 'newt-eego-a4.bin')  # A4's test is now the corrupt release
-        self.assertRefused(releases, 'v0.16.1-dev.2612190900: newt-xteink-x3.manifest is not a valid Newt manifest')
+        corrupt = releases.files['v0.15.0', 'newt-xteink-x3.manifest'].replace(b'kind=newt', b'kind=other')
+        releases.replace('v0.15.0', 'newt-xteink-x3.manifest', corrupt)  # older than every channel's release
+        self.assertRefused(releases, 'v0.15.0: newt-xteink-x3.manifest is not a valid Newt manifest')
+
+    def test_a_release_without_a_pair_is_still_checked(self):
+        for name, corrupt, message in (
+                ('notices', lambda release: release['assets'].clear(), 'has no NOTICES.txt'),
+                ('publication time', lambda release: release.pop('published_at'), 'has no publication time')):
+            with self.subTest(name):
+                releases = Releases()
+                releases.add('0.16.0', [X3.id], legacy=True)
+                corrupt(releases.add('0.16.1-dev.2612190900'))
+                self.assertRefused(releases, 'v0.16.1-dev.2612190900 ' + message)
+
+    def test_github_input_reads_every_page_and_the_asset_bytes(self):
+        releases = Releases()
+        releases.add('0.15.0', [X3.id], legacy=True)
+        releases.add('0.16.0', BOTH, legacy=True)  # on the second page
+        rows = [dict(release, assets=[dict(found, id=f'{release["tag_name"]} {found["name"]}')
+                                      for found in release['assets']]) for release in releases.releases]
+
+        def fake_gh(*arguments):
+            """GitHub's answers: one page without --paginate, JSON metadata without the octet-stream header."""
+            if any('/releases?' in argument for argument in arguments):
+                return ''.join(json.dumps(row) + '\n' for row in rows[:None if '--paginate' in arguments else 1]).encode()
+            tag, name = arguments[0].rsplit('/', 1)[1].split(' ', 1)
+            if 'Accept: application/octet-stream' not in arguments:
+                return json.dumps({'name': name}).encode()
+            return releases.files[tag, name]
+
+        real_gh, catalog.gh = catalog.gh, fake_gh
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                self.assertEqual(run('--github', '--out', Path(scratch) / 'out'), 0)
+                written = {path.relative_to(Path(scratch) / 'out').as_posix(): path.read_bytes()
+                           for path in (Path(scratch) / 'out').rglob('*') if path.is_file()}
+        finally:
+            catalog.gh = real_gh
+        self.assertEqual(written, releases.files_out())
 
     def test_refuses_a_repeated_tag(self):
         releases = Releases()
@@ -354,8 +390,16 @@ CONTROLS = (
     ("    legacy = profile.legacy_release_alias and not any(name in assets for name in named)",
      '    legacy = profile.legacy_release_alias and not all(name in assets for name in named)',
      'test_incomplete_pairs_are_excluded'),
-    ("    stables = [release for release in published if kind(release) == 'stable']", '    stables = published',
-     'test_an_unreleased_target_has_no_stable_pointer'),
+    ("    stables = [builds for release, builds in zip(published, carried) if kind(release) == 'stable']",
+     '    stables = carried', 'test_an_unreleased_target_has_no_stable_pointer'),
+    ('checked(release, read), published))', 'checked(release, read), published[:2]))',
+     'test_every_stable_release_and_nightly_is_checked'),
+    ("    require(NOTICES in assets, f'{tag} has no {NOTICES}')\n", '', 'test_a_release_without_a_pair_is_still_checked'),
+    ("datetime.strptime(release['published_at'], '%Y-%m-%dT%H:%M:%SZ')", "datetime.fromisoformat(release['published_at'])",
+     'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("    rows = gh('--paginate', ", '    rows = gh(', 'test_github_input_reads_every_page_and_the_asset_bytes'),
+    ("                                      '-H', 'Accept: application/octet-stream'))", '))',
+     'test_github_input_reads_every_page_and_the_asset_bytes'),
     ("    if release.get('prerelease') is False and STABLE_TAG.fullmatch(tag):", '    if STABLE_TAG.fullmatch(tag):',
      'test_only_stable_releases_and_nightlies_count'),
     ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",

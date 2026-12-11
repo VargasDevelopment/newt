@@ -24,8 +24,9 @@ output and refuses any missing, extra or different file in DIR.
 """
 from __future__ import annotations
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ CATALOG = 'catalog.json'
 POINTERS = 'updates/1'
 NOTICES = 'NOTICES.txt'
 HISTORY = 20  # stable releases listed for What's new and per-target history
+READERS = 8  # parallel manifest downloads: one at a time, a live run took minutes
 DIGEST = re.compile('sha256:([0-9a-f]{64})')
 STABLE_TAG = re.compile('v' + CORE)
 NIGHTLY_TAG = re.compile('v' + ANY_NIGHTLY)
@@ -75,13 +77,27 @@ def digest(release, asset):
     return found[1]
 
 
-def verified(release, profile, read):
-    """The release's build for `profile`, or None when it has no complete pair for it. Its
-    target-named pair decides; only an X3 release with none of those falls back to the legacy pair.
-    A complete pair that disagrees with itself or its tag is refused."""
+def checked(release, read):
+    """{target: Build} for every target the release carries, by target ID. Refuses a release with a
+    repeated asset name, no NOTICES.txt or publication time, or a complete pair that disagrees with
+    itself or its tag."""
     tag = release['tag_name']
     assets = {asset['name']: asset for asset in release['assets']}
     require(len(assets) == len(release['assets']), f'{tag} repeats an asset name')
+    require(NOTICES in assets, f'{tag} has no {NOTICES}')
+    try:  # GitHub's one format; the date is the catalog's, so nothing looser is accepted
+        published = datetime.strptime(release['published_at'], '%Y-%m-%dT%H:%M:%SZ').date().isoformat()
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f'{tag} has no publication time') from None
+    shared = {'tag': tag, 'published': published, 'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])}}
+    builds = {profile.id: verified(release, assets, profile, read, shared) for profile in PROFILES.values()}
+    return {target: build for target, build in builds.items() if build is not None}
+
+
+def verified(release, assets, profile, read, shared):
+    """The release's build for `profile`, or None when it has no complete pair for it. Its
+    target-named pair decides; only an X3 release with none of those falls back to the legacy pair."""
+    tag = release['tag_name']
     named = target_asset_names(profile.id)
     legacy = profile.legacy_release_alias and not any(name in assets for name in named)
     pair = LEGACY_ASSETS if legacy else named
@@ -99,20 +115,14 @@ def verified(release, profile, read):
     require(parsed.size <= profile.usable_bytes, f'{label} is larger than the {profile.short_name} app slot')
     require(parsed.size == image['size'] and parsed.sha256 == digest(release, image),
             f'{label} does not match {image["name"]}')
-    try:
-        published = datetime.fromisoformat(release['published_at'])
-    except (KeyError, TypeError, ValueError):
-        published = None
-    require(published is not None and published.tzinfo is not None, f'{tag} has no publication time')
-    require(NOTICES in assets, f'{tag} has no {NOTICES}')
     entry = {
         'version': parsed.version,
         'tag': tag,
         'build': parsed.build,
-        'published': published.astimezone(timezone.utc).date().isoformat(),
+        'published': shared['published'],
         'image': {'name': image['name'], 'size': parsed.size, 'sha256': parsed.sha256},
         'manifest': {'name': manifest['name'], 'sha256': digest(release, manifest)},
-        'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])},
+        'notices': shared['notices'],
     }
     return Build(entry, write_manifest(replace(parsed, target=profile.id)) if legacy else data)
 
@@ -131,40 +141,28 @@ def kind(release):
 
 
 def catalog_files(releases, read):
-    """{path: bytes} for catalog.json and every pointer. Reads releases newest first, checks every
-    target of each one it reads, and stops once each channel and the history are filled: an older
-    release it never reaches cannot block the catalog."""
+    """{path: bytes} for catalog.json and every pointer. Checks every stable release and nightly,
+    so any corrupt one refuses the catalog."""
     published = sorted((release for release in releases if kind(release)),
                        key=lambda release: semver_key(release['tag_name'][1:]), reverse=True)
     tags = [release['tag_name'] for release in published]
     require(len(set(tags)) == len(tags), 'A tag has more than one release')
-    builds = {}
-
-    def carried(release):
-        """{target: Build} for every target the release carries."""
-        tag = release['tag_name']
-        if tag not in builds:
-            builds[tag] = {profile.id: found for profile in PROFILES.values()
-                           if (found := verified(release, profile, read))}
-        return builds[tag]
+    with ThreadPoolExecutor(READERS) as pool:  # map keeps release order, and raises the first refusal in it
+        carried = list(pool.map(lambda release: checked(release, read), published))
+    stables = [builds for release, builds in zip(published, carried) if kind(release) == 'stable']
 
     def newest(candidates, profile):
-        return next((carried(release)[profile.id] for release in candidates if profile.id in carried(release)), None)
+        return next((builds[profile.id] for builds in candidates if profile.id in builds), None)
 
-    stables = [release for release in published if kind(release) == 'stable']
     files, targets = {}, {}
     for profile in PROFILES.values():
-        channels = {'stable': newest(stables, profile), 'test': newest(published, profile)}
+        channels = {'stable': newest(stables, profile), 'test': newest(carried, profile)}
         targets[profile.id] = {channel: found and found.entry for channel, found in channels.items()}
         for channel, found in channels.items():
             if found is not None:
                 files[f'{POINTERS}/{profile.id}/{channel}.manifest'] = found.pointer
-    history = []
-    for release in stables:
-        if targets_carried := list(carried(release)):
-            history.append({'version': release['tag_name'][1:], 'channel': 'stable', 'targets': targets_carried})
-        if len(history) == HISTORY:
-            break
+    history = [{'version': builds[next(iter(builds))].entry['version'], 'channel': 'stable', 'targets': list(builds)}
+               for builds in stables if builds][:HISTORY]
     catalog = {'schema': SCHEMA, 'repository': REPOSITORY, 'targets': targets, 'releases': history}
     files[CATALOG] = (json.dumps(catalog, indent=2) + '\n').encode('ascii')
     return files

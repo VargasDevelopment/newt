@@ -412,16 +412,15 @@ count. For each target in `tools/devices.json`:
 - `test` is the higher of `stable` and the highest nightly that carries the
   target, or `null`.
 
-**Checks.** The tool reads releases newest first and checks every target of
-each release it reads. It stops once each channel and the history are filled,
-so an older release it never reaches cannot block it. It refuses, and writes
-nothing, when a release it reads has a manifest that differs from its asset's
-GitHub SHA-256 or size, does not parse (`tools/update_manifest.py`, at most
-512 bytes), names another target, is for another version than the tag, does
-not fit the target's usable app slot, or differs from its image asset's size
-or SHA-256. It also refuses a release without `NOTICES.txt` or a publication
-time, an asset name repeated in a release, and a tag repeated across
-releases.
+**Checks.** The tool checks every stable release and nightly, for every
+target it carries, so any corrupt one blocks the catalog, however old. It
+refuses, and writes nothing, when a release has a manifest that differs from
+its asset's GitHub SHA-256 or size, does not parse (`tools/update_manifest.py`,
+at most 512 bytes), names another target, is for another version than the tag,
+does not fit the target's usable app slot, or differs from its image asset's
+size or SHA-256. It also refuses a release without `NOTICES.txt` or a
+publication time in GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, an asset name
+repeated in a release, and a tag repeated across releases.
 
 **`catalog.json`** (`newt-catalog-1`):
 
