@@ -22,6 +22,8 @@ mod mounted_io;
 pub use mounted_io::MountedIo;
 mod delay;
 pub use delay::{delay_ms, millis};
+#[cfg(feature = "a4")]
+mod frontlight;
 mod sleep_press;
 pub use sleep_press::{PowerPress, with_power_press};
 #[cfg(feature = "dev-usb")]

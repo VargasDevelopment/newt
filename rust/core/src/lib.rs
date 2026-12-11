@@ -112,6 +112,7 @@ pub mod page_cache_access;
 
 pub mod cache_names;
 
+pub mod frontlight;
 pub mod pause;
 pub mod pause_store;
 

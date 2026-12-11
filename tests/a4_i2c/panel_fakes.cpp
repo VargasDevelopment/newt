@@ -1,22 +1,40 @@
 // SPDX-License-Identifier: MIT
 #include <cassert>
 #include <cstring>
+#include <string>
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <freertos/queue.h>
 
 bool light_on;
+#ifdef NEWT_PREVIEW_A4
+extern "C" void preview_a4_light_pin(int high);
+#endif
 bool touch_released;
-void pinMode(int pin, int mode) { assert((pin == 3 || pin == 12) && mode == OUTPUT); }
+// Sleep preparation's pin holds and RTC routing, in order.
+std::string sleep_steps;
+void pinMode(int pin, int mode) {
+    assert(((pin == 3 || pin == 12) && mode == OUTPUT) || ((pin == 1 || pin == 2) && mode == INPUT));
+}
 void digitalWrite(int pin, int value) {
     assert(pin == 3 || pin == 12);
     if (pin == 12) light_on = value == HIGH;
+#ifdef NEWT_PREVIEW_A4
+    if (pin == 12) preview_a4_light_pin(value == HIGH);
+#endif
     if (pin == 3) touch_released = value == HIGH;
 }
 void delay(unsigned long) {}
 esp_err_t gpio_hold_dis(gpio_num_t pin) {
     assert(pin == 3);
     return ESP_OK;
+}
+esp_err_t gpio_hold_en(gpio_num_t pin) {
+    sleep_steps += "hold " + std::to_string(pin) + "; ";
+    return ESP_OK;
+}
+namespace salamander::a4 {
+void route_power_wake() { sleep_steps += "route; "; }
 }
 
 void portENTER_CRITICAL(portMUX_TYPE* lock) { assert(!*lock); *lock = true; }

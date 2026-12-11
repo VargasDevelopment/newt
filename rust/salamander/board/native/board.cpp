@@ -5,7 +5,6 @@
 #include "../../input/native/a4_buttons.h"
 #include "a4_panel.h"
 #include "a4_startup.h"
-#include <driver/rtc_io.h>
 #include <cstring>
 #else
 #include "clock_transaction.h"
@@ -261,12 +260,8 @@ void ARDUINO_ISR_ATTR capture_power_edge(void *context) {
         gpio_ll_get_level(&GPIO, power_pin) == power_active_high, esp_timer_get_time());
 }
 }
-#endif
+// The A4's sleep-tail capture and wake arming are in a4_power.cpp.
 uint32_t nb_capture_power_press(uint32_t state[2]) {
-#if FREEINK_DEVICE_EEGO_A4
-    (void)state;
-    return 1;
-#else
     // Borrow the shared service EpdBus uses for panel BUSY. A polling panel
     // may not have installed it yet. Only this pin's handler is ours.
     const auto service = gpio_install_isr_service(ARDUINO_ISR_FLAG);
@@ -282,47 +277,27 @@ uint32_t nb_capture_power_press(uint32_t state[2]) {
     capture_power_edge(state);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
     return 1;
-#endif
 }
 uint32_t nb_power_press_requested(uint32_t state[2]) {
-#if FREEINK_DEVICE_EEGO_A4
-    (void)state;
-    return 0;
-#else
     // A held tap can finish debouncing without another GPIO interrupt.
     const auto mask = portSET_INTERRUPT_MASK_FROM_ISR();
     capture_power_edge(state);
     const bool requested = static_cast<volatile uint32_t *>(state)[0] == NB_POWER_CAPTURED;
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
     return requested;
-#endif
 }
 uint32_t nb_finish_power_capture(uint32_t state[2]) {
-#if !FREEINK_DEVICE_EEGO_A4
     gpio_isr_handler_remove(power_pin);
     gpio_set_intr_type(power_pin, GPIO_INTR_DISABLE);
-#endif
     return nb_power_press_requested(state);
 }
+#endif
 #if defined(NEWT_DEV_USB) && NEWT_DEV_USB
 int32_t nb_dev_sleep_timer(void) { return esp_sleep_enable_timer_wakeup(5'000'000); }
 #endif
-uint32_t nb_arm_power_wake(void) {
-#if FREEINK_DEVICE_EEGO_A4
-    const auto pin = static_cast<gpio_num_t>(BoardConfig::EEGO_A4.input.power);
-    const bool armed = rtc_gpio_init(pin) == ESP_OK &&
-        rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY) == ESP_OK &&
-        rtc_gpio_pullup_dis(pin) == ESP_OK && rtc_gpio_pulldown_en(pin) == ESP_OK &&
-        esp_sleep_enable_ext1_wakeup(1ULL << pin, ESP_EXT1_WAKEUP_ANY_HIGH) == ESP_OK;
-    if (!armed) {
-        rtc_gpio_deinit(pin);
-        pinMode(pin, INPUT_PULLDOWN);
-    }
-    return armed;
-#else
-    return freeink::PowerManager::armPowerButtonWakeup();
+#if !FREEINK_DEVICE_EEGO_A4
+uint32_t nb_arm_power_wake(void) { return freeink::PowerManager::armPowerButtonWakeup(); }
 #endif
-}
 void nb_power_down_rails(void) {
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::prepare_peripherals_for_sleep();

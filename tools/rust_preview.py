@@ -180,14 +180,14 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     rust/firmware, exact old text, new text)]), a control relinked from the
     last build's generated copy; each old text must occur exactly once."""
     if edits:
-        return control(edits)
+        return control(edits, a4=a4)
     work = WORK / 'a4' if a4 else WORK if dev_usb else WORK / 'without-dev-usb'
     work.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
+    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4', 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')
@@ -214,11 +214,13 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     firmware = work / 'firmware'
     build.root(None, features=features)
     build.link(firmware)
-    if a4 or not dev_usb:
+    if not dev_usb:
         return firmware
     # Controls in later processes relink with this exact command and root.
-    LINK.write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
+    (work / 'link.json' if a4 else LINK).write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')
+    if a4:
+        return firmware
     cli(FIRMWARE, BINARY)
     return FIRMWARE
 
@@ -228,7 +230,7 @@ def build_a4_panel(build):
     native = host_build.SALAMANDER / 'board/native'
     fixture = ROOT / 'tests/a4_i2c'
     gsl = ROOT / 'vendor/freeink-sdk/libs/hardware/InputManager/src'
-    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel')),
+    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel', 'frontlight')),
                    fixture / 'owner_test.cpp', fixture / 'panel_fakes.cpp'):
         obj = build.out / (source.stem + '.o')
         build.run([build.clang, '--no-default-config', '-std=c++17', '-O1',
@@ -353,7 +355,8 @@ def _dependency_edits(workspace: Path, edits):
             path.write_bytes(source)
 
 
-def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None) -> Path:
+def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None,
+            a4: bool = False) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
@@ -361,18 +364,22 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
     Gate phases run at once and may ask for the same control, so each call
     links into a folder of its own that no other call touches; this process
     removes it on exit. Each variant is relinked. A serial batch lets Cargo
-    reuse unchanged dependency crates across variants."""
-    link = json.loads(LINK.read_text())
+    reuse unchanged dependency crates across variants. `a4` relinks the last
+    Virtual A4 build instead; it takes no dependency edits."""
+    if a4 and dependencies:
+        raise ValueError('A4 controls relink firmware edits only')
+    work = WORK / 'a4' if a4 else WORK
+    link = json.loads((work / 'link.json' if a4 else LINK).read_text())
     command = _control_command(link['command'], optimize)
     key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies), default=bytes.hex).encode())
-    controls = WORK / 'controls'
+    controls = work / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
     out = Path(tempfile.mkdtemp(prefix=f'{key}-{os.getpid()}-', dir=controls))
     if not _owned_controls:
         atexit.register(_remove_owned_controls)
     _owned_controls.append(out)
-    source = WORK / 'source'
+    source = work / 'source'
     copies = out / 'source'
     shutil.copytree(source, copies)
     rewire = lambda text: text.replace(json.dumps(str(source))[1:-1] + '/', json.dumps(str(copies))[1:-1] + '/')
@@ -394,7 +401,7 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
             raise ValueError(f'{name}: the control text must occur exactly once')
         path.write_text(text.replace(old, new))
     host = out / 'host.rs'
-    host.write_text(rewire((WORK / 'host.rs').read_text()))
+    host.write_text(rewire((work / 'host.rs').read_text()))
     env = {**os.environ, **link['environment']}
     if dependencies:
         workspace = _copy_control_workspace(out) if dependency_batch is None else dependency_batch / 'rust'

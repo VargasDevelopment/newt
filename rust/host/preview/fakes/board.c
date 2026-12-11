@@ -32,7 +32,14 @@ static uint32_t millis_value = 1000;
 const uint8_t *preview_panel(int *valid) { *valid = refreshed; return shown; }
 void preview_advance(uint32_t ms) { millis_value += ms; }
 
-int32_t nb_select_x3(void *d) { return d ? NB_OK : NB_NULL; }
+int32_t nb_select_x3(void *d) {
+    if (!d) return NB_NULL;
+#ifdef NEWT_PREVIEW_A4
+    extern void preview_a4_select(void);
+    preview_a4_select();
+#endif
+    return NB_OK;
+}
 void nb_release_sd(void) {}
 /* E-ink keeps its picture without power: a boot starts with the last one. */
 int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
@@ -266,7 +273,12 @@ int32_t nb_dev_sleep_timer(void) {
     return 0;
 }
 #endif
-void nb_power_down_rails(void) {}
+void nb_power_down_rails(void) {
+#ifdef NEWT_PREVIEW_A4
+    extern void preview_a4_sleep(void);
+    preview_a4_sleep();
+#endif
+}
 /* Battery sleep is a power-off on the X3; the driver's "wake" is the next boot. */
 int32_t nb_try_sleep(void) { preview_finish(0, "sleep"); return 0; }
 void nb_restart(void) { preview_finish(75, "restart"); }

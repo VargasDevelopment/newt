@@ -13,10 +13,15 @@ struct ClockTime {
 esp_err_t read_clock(ClockTime& out);
 esp_err_t write_clock(const ClockTime& time);
 
+// Mirrors Core's frontlight::Capability and nb_frontlight_capability.
+enum class FrontlightCapability : uint8_t { None = 0, BrightnessOnly = 1, DualBankWarmth = 2 };
+
 // The boot task owns the frontlight enable pin and all frontlight calls.
 esp_err_t probe_frontlight(bool& present);
-// Use after a successful presence probe. Zero cuts the enable pin.
-esp_err_t set_frontlight(uint8_t percent);
+FrontlightCapability frontlight_capability();
+// Percentages. Disabled or zero brightness cuts the enable pin; an absent
+// light accepts only that. Warmth mixes the warm and cool banks.
+esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth);
 
 enum class Contact : uint8_t { Invalid, Lift, Panel, HomeKey };
 

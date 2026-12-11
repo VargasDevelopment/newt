@@ -409,13 +409,13 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
     }
 }
 
-fn scalar_known(bytes: &[u8], magic: u32) -> bool {
+pub(crate) fn scalar_known(bytes: &[u8], magic: u32) -> bool {
     bytes.len() == 20 && get32(bytes, 0) == magic && get32(bytes, 4) == 1
 }
 
 // Keep one copy of the scalar record validation in the firmware image.
 #[inline(never)]
-fn scalar_decode(bytes: &[u8], magic: u32, max: u32) -> Option<u32> {
+pub(crate) fn scalar_decode(bytes: &[u8], magic: u32, max: u32) -> Option<u32> {
     if !scalar_known(bytes, magic) || get32(bytes, 16) != fnv1a(&bytes[..16]) {
         return None;
     }
@@ -424,7 +424,7 @@ fn scalar_decode(bytes: &[u8], magic: u32, max: u32) -> Option<u32> {
 }
 
 #[inline(never)]
-fn scalar_encode(bytes: &mut [u8; 20], magic: u32, max: u32, value: u32, sequence: u32) -> bool {
+pub(crate) fn scalar_encode(bytes: &mut [u8; 20], magic: u32, max: u32, value: u32, sequence: u32) -> bool {
     if value > max {
         return false;
     }

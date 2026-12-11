@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Virtual A4: the frontlight follows its durable newt_light record at every boot."""
+from pathlib import Path
+import struct
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import host_common
+import preview_driver
+import rust_preview
+from gate_tier import negative_controls
+
+POWER = 6
+RESTORE = ("home_startup.rs",
+           "        #[cfg(feature = \"a4\")]\n        self.light.restore(&mut NvsBlobBackend::new(&mut self.nvs), &mut self.bus.board);\n",
+           "")
+
+
+def fnv32(data):
+    checksum = 2166136261
+    for byte in data:
+        checksum = ((checksum ^ byte) * 16777619) & 0xffffffff
+    return checksum
+
+
+def nwtl(enabled, brightness, warmth, sequence=1, damaged=False):
+    record = struct.pack("<4sIII", b"NWTL", 1, sequence, enabled | brightness << 8 | warmth << 16)
+    return record + struct.pack("<I", fnv32(record) ^ damaged)
+
+
+def light(world):
+    """(warm, cool) codes the LM3630A drives, or None while it is dark, and its register writes."""
+    hwen, registers, writes = 0, {}, 0
+    log = world / "frontlight.log"
+    for line in log.read_text().splitlines() if log.exists() else []:
+        kind, *values = line.split()
+        if kind == "hwen":
+            hwen = int(values[0])
+        else:
+            registers[int(values[0], 16)] = int(values[1], 16)
+            writes += 1
+    control = registers.get(0, 0) if hwen else 0
+    warm = registers[3] if control & 4 else 0
+    cool = registers[4] if control & 2 else 0
+    return ((warm, cool) if warm or cool else None), writes
+
+
+def boot(firmware, world, slots, keys=(), kind="power-on", conf=None):
+    """One boot over exactly these newt_light slots; returns the light it left."""
+    preview_driver.fresh(world)
+    (world / "frontlight.log").unlink(missing_ok=True)
+    folder = world / "nvs/newt_light"
+    folder.mkdir(parents=True, exist_ok=True)
+    for index in range(2):
+        (folder / f"slot{index}").unlink(missing_ok=True)
+    for index, record in enumerate(slots):
+        if record:
+            (folder / f"slot{index}").write_bytes(record)
+    preview_driver.write_conf(world, {"a4.frontlight": conf or "present"})
+    rust_preview.run(firmware, world, keys, boot_kind=kind)
+    assert [path.read_bytes() for path in sorted(folder.glob("slot*"))] == [r for r in slots if r], \
+        "a boot changed the newt_light record"
+    return light(world)
+
+
+# 80% is code 204: 70% warm is 142 and the cool rest 61.
+WARM_80 = (142, 61)
+
+
+def check(firmware, world):
+    on = nwtl(1, 80, 70, sequence=3)
+    if boot(firmware, world, [on])[0] != WARM_80:
+        return "cold boot did not restore On at 80% brightness and 70% warmth"
+    assert boot(firmware, world, [on, nwtl(0, 80, 70, sequence=4)])[0] is None, "explicit Off lit the light"
+    assert boot(firmware, world, [])[0] is None, "a missing record lit the light"
+    assert boot(firmware, world, [nwtl(1, 80, 70, damaged=True)])[0] is None, "a damaged record lit the light"
+    assert boot(firmware, world, [nwtl(1, 0, 70)])[0] is None, "a zero-level record lit the light"
+    for fault in ("absent", "fault"):
+        assert boot(firmware, world, [on], conf=fault) == (None, 0), f"{fault} probe wrote the light"
+
+    # Sleep powers the light down; the wake boot follows NVS, not anything retained.
+    assert boot(firmware, world, [on], keys=(POWER,))[0] is None, "sleep left the light on"
+    assert (world / "retained.bin").is_file()
+    off = nwtl(0, 80, 70, sequence=4)
+    assert boot(firmware, world, [on, off], kind="deep-sleep")[0] is None, "wake ignored a durable Off"
+    boot(firmware, world, [off], keys=(POWER,))
+    assert boot(firmware, world, [on, nwtl(1, 80, 70, sequence=5)], kind="deep-sleep")[0] == WARM_80, \
+        "wake did not restore a durable On"
+    print("PASS Virtual A4 frontlight: cold boot and wake follow newt_light; Off, missing, damaged "
+          "and failed probes stay dark")
+
+
+def main():
+    firmware = rust_preview.build(a4=True)
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        failure = check(firmware, world)
+        assert failure is None, failure
+        if negative_controls(__file__):
+            control = rust_preview.build([RESTORE], a4=True)
+            assert check(control, world) is not None, "removing the durable restore still lit the light"
+            print("PASS restore negative control")
+
+
+if __name__ == "__main__":
+    main()
