@@ -33,8 +33,9 @@ pub fn fetch_online_update_with_http<H: Http + ?Sized>(http: &mut H, card: &mut 
     http.close();
     if end == BodyEnd::TooLong { return OnlineCheck::WrongFile; }
     if end != BodyEnd::Whole { return OnlineCheck::Unreachable; }
-    if !parse_update_manifest(Some(work.manifest), *work.manifest_length, manifest) || manifest.kind != UpdateKind::Newt ||
-        manifest.size > USABLE_SLOT_BYTES || manifest.size < SLOT_HEAD_BYTES ||
+    if !parse_update_manifest(Some(work.manifest), *work.manifest_length, manifest) { return OnlineCheck::WrongFile; }
+    if !manifest.target.matches_current() { return OnlineCheck::WrongDevice(manifest.target.known()); }
+    if manifest.size > USABLE_SLOT_BYTES || manifest.size < SLOT_HEAD_BYTES ||
         (assets.image_size >= 0 && assets.image_size != i64::from(manifest.size)) { return OnlineCheck::WrongFile; }
     let version = CStr::from_bytes_until_nul(&manifest.version).ok();
     if test_builds == TestBuilds::Off && !crate::update_manifest::semver2_is_stable(version) {

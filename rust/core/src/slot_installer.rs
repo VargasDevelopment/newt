@@ -18,7 +18,7 @@ pub const SECTOR_BYTES: usize = super::WINDOW_BYTES;
 pub const ERASE_BYTES: u32 = 65536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub enum InstallIssue { None, Unreadable, Size, Digest, Image, Identity, Older, Same, TargetUnreadable, Unsettled, Consent, Write, Readback, Selection, Unconfirmed, CheckAgain, WrongDevice(Target) }
+pub enum InstallIssue { None, Unreadable, Size, Digest, Image, Identity, Older, Same, TargetUnreadable, Unsettled, Consent, Write, Readback, Selection, Unconfirmed, CheckAgain, WrongDevice(Option<Target>) }
 pub fn install_changed_nothing(issue: InstallIssue) -> bool {
     matches!(issue, InstallIssue::Unreadable | InstallIssue::Size | InstallIssue::Digest | InstallIssue::Image
         | InstallIssue::Identity | InstallIssue::Older | InstallIssue::Same | InstallIssue::TargetUnreadable
@@ -70,10 +70,13 @@ fn matches_manifest(kind: SlotImage, head: &[u8; 512], manifest: &UpdateManifest
 pub fn check_update_image(source: &mut dyn Source, manifest: &UpdateManifest, hash: &mut dyn Hash, slot_bytes: u32, running: Option<&CStr>, digest: &mut [u8; 32], order: &mut i32, image_bytes: &mut u32) -> InstallIssue {
     *order = 1;
     let newt = manifest.kind == UpdateKind::Newt;
+    if newt && !manifest.target.matches_current() {
+        return InstallIssue::WrongDevice(manifest.target.known());
+    }
     if source.size() != manifest.size { return InstallIssue::Size; }
     if (newt && manifest.size > USABLE_SLOT_BYTES) || manifest.size > slot_bytes || manifest.size < 512 { return InstallIssue::Size; }
     let size = manifest.size;
-    // A registered foreign mark is more specific than a chip mismatch.
+    // A foreign mark is more specific than a chip mismatch.
     let mut head = [0; 512];
     if source.read(0, &mut head) && let SlotImage::WrongDevice(target) = classify(&head) {
         return InstallIssue::WrongDevice(target);

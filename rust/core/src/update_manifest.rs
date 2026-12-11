@@ -2,6 +2,7 @@
 //! Firmware update manifest parser and SemVer comparison.
 //! Caller-owned fields only; native Rust layout is never a persisted/ABI record.
 #![forbid(unsafe_code)]
+use salamander_device::{CURRENT, Target};
 
 #[path = "update_manifest/semver.rs"]
 mod semver;
@@ -9,6 +10,27 @@ pub use semver::{semver2_compare, semver2_valid, semver2_is_stable, semver2_is_n
 
 pub const MAX_BYTES: usize = 512;
 pub const FORMAT: &[u8] = b"newt-update-1";
+const TARGET_FORMAT: &[u8] = b"newt-update-2";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ManifestTarget {
+    #[default]
+    LegacyX3,
+    Tagged(Option<Target>),
+}
+
+impl ManifestTarget {
+    pub fn known(self) -> Option<Target> {
+        match self {
+            Self::LegacyX3 => Some(Target::X3),
+            Self::Tagged(target) => target,
+        }
+    }
+
+    pub fn matches_current(self) -> bool {
+        self.known() == Some(CURRENT.target)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -21,6 +43,7 @@ pub enum UpdateKind {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct UpdateManifest {
     pub kind: UpdateKind,
+    pub target: ManifestTarget,
     pub version: [u8; 32],
     pub build: [u8; 16],
     pub elf_sha256: [u8; 32],
@@ -67,6 +90,10 @@ fn hex_digest(value: &[u8], out: &mut [u8; 32]) -> bool {
     true
 }
 
+pub(crate) fn build_id_valid(value: &[u8]) -> bool {
+    value.len() == 12 && value.iter().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+}
+
 fn decimal_size(value: &[u8], out: &mut u32) -> bool {
     if value.is_empty() || value.len() > 10 || value[0] == b'0' {
         return false;
@@ -98,10 +125,19 @@ pub fn parse_update_manifest(text: Option<&[u8]>, length: usize, manifest: &mut 
     if at.contains(&0) {
         return false;
     }
-    if field(&mut at, b"format") != Some(FORMAT) || field(&mut at, b"kind") != Some(b"newt".as_slice()) {
+    let format = field(&mut at, b"format");
+    if !matches!(format, Some(FORMAT) | Some(TARGET_FORMAT)) || field(&mut at, b"kind") != Some(b"newt".as_slice()) {
         return false;
     }
     manifest.kind = UpdateKind::Newt;
+    if format == Some(TARGET_FORMAT) {
+        let Some(id) = field(&mut at, b"target") else { return false };
+        if !id.split(|&byte| byte == b'-').all(|part| !part.is_empty() &&
+            part.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())) {
+            return false;
+        }
+        manifest.target = ManifestTarget::Tagged(Target::from_id(id));
+    }
     let Some(version) = field(&mut at, b"version") else { return false };
     if !copy_text(version, &mut manifest.version[..24]) || !semver::valid_bytes(version) {
         return false;
@@ -110,7 +146,7 @@ pub fn parse_update_manifest(text: Option<&[u8]>, length: usize, manifest: &mut 
     if build.len() != 12 || !copy_text(build, &mut manifest.build) {
         return false;
     }
-    if build.iter().any(|&c| !(c.is_ascii_digit() || (b'a'..=b'f').contains(&c))) {
+    if !build_id_valid(build) {
         return false;
     }
     let Some(size) = field(&mut at, b"size") else { return false };
@@ -122,4 +158,24 @@ pub fn parse_update_manifest(text: Option<&[u8]>, length: usize, manifest: &mut 
         return false;
     }
     at.is_empty()
+}
+
+/// Write a known Newt target in the same wire format as the card and release tools.
+pub fn write_update_manifest(out: &mut impl core::fmt::Write, manifest: &UpdateManifest) -> core::fmt::Result {
+    use core::{ffi::CStr, fmt::Error};
+    let version = CStr::from_bytes_until_nul(&manifest.version).map_err(|_| Error)?;
+    let build = CStr::from_bytes_until_nul(&manifest.build).map_err(|_| Error)?;
+    if manifest.kind != UpdateKind::Newt || manifest.size == 0 || version.to_bytes().len() >= 24 ||
+        !semver2_valid(Some(version)) || !build_id_valid(build.to_bytes()) {
+        return Err(Error);
+    }
+    match manifest.target {
+        ManifestTarget::LegacyX3 => out.write_str("format=newt-update-1\nkind=newt\n")?,
+        ManifestTarget::Tagged(Some(target)) => write!(out, "format=newt-update-2\nkind=newt\ntarget={}\n", target.identity().id)?,
+        ManifestTarget::Tagged(None) => return Err(Error),
+    }
+    write!(out, "version={}\nbuild={}\nsize={}\nsha256=",
+        version.to_str().map_err(|_| Error)?, build.to_str().map_err(|_| Error)?, manifest.size)?;
+    for byte in manifest.sha256 { write!(out, "{byte:02x}")?; }
+    out.write_char('\n')
 }

@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { deviceRegistry, type TargetProfile } from '../src/device-registry.ts';
+import { fromHex, sha256Hex } from '../src/digest.ts';
+import { A4, romChip, X3 } from '../src/devices.ts';
+import { checkFile, checkNewt } from '../src/image.ts';
+import { manifestMatches, parseManifest, writeManifest } from '../src/manifest.ts';
+import { knownLayout, TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
+import { Session } from '../src/session.ts';
+import { classify, HEAD_BYTES } from '../src/slots.ts';
+import { FakeX3 } from './fake-device.ts';
+import vectors from './update-target-vectors.json';
+
+async function imageFor(vector: (typeof vectors.images)[number], profile: TargetProfile): Promise<Uint8Array> {
+  const foreign = profile === X3 ? A4 : X3;
+  const image = fromHex(vectors.baseImage);
+  const chip = (vector.chip === 'own' ? profile : foreign).chipId;
+  const view = new DataView(image.buffer, image.byteOffset);
+  view.setUint16(12, chip, true);
+  const mark = (target: TargetProfile) => [...target.mark, deviceRegistry.markFormat, 0, 0, 0];
+  const label = vector.mark === 'own' ? mark(profile) : vector.mark === 'foreign' ? mark(foreign) :
+    vector.mark ? [...vector.mark].map((c) => c.charCodeAt(0)).concat(0) : new Uint8Array(mark(profile).length);
+  image.set(label, deviceRegistry.markOffset);
+  if (vector.markFormat !== undefined) view.setUint32(deviceRegistry.markOffset + profile.mark.length, vector.markFormat, true);
+  image[image.length - 33] = image.subarray(32, -48).reduce((sum, byte) => sum ^ byte, 0xef);
+  image.set(fromHex(await sha256Hex(image.subarray(0, -32))), image.length - 32);
+  return image;
+}
+
+async function wireFor(target: string | null, image: Uint8Array): Promise<string> {
+  const targetLine = target === null ? '' : `target=${target}\n`;
+  return `format=newt-update-${target === null ? 1 : 2}\nkind=newt\n${targetLine}` +
+    `version=${vectors.version}\nbuild=${vectors.build}\nsize=${image.length}\nsha256=${await sha256Hex(image)}\n`;
+}
+
+describe.each(deviceRegistry.devices)('$id update targets', (profile) => {
+  it.each(vectors.images)('checks $name and all manifest targets', async (vector) => {
+    const image = await imageFor(vector, profile);
+    expect(classify(image.subarray(0, HEAD_BYTES), profile).kind).toBe(vector.kind);
+    const raw = await checkFile(image, profile);
+    expect(raw.ok ? 'ok' : raw.problem).toBe(vector.chosen);
+
+    for (const { name, target, accepted } of vectors.manifests) {
+      const wire = await wireFor(target, image);
+      const parsed = parseManifest(wire);
+      expect(parsed, name).not.toBeNull();
+      if (!parsed) continue;
+      if (target === null || deviceRegistry.devices.some((device) => device.id === target))
+      expect(writeManifest(parsed), name).toBe(wire);
+    else
+      expect(() => writeManifest(parsed), name).toThrow(/Unregistered Newt target/);
+      const matches = accepted.includes(profile.id);
+      expect(manifestMatches(parsed, profile), name).toBe(matches);
+      expect((await checkNewt(wire, image, profile)) !== null, name).toBe(matches && vector.pair === 'ok');
+    }
+  });
+});
+
+it('rejects malformed target manifests', async () => {
+  const good = await wireFor(A4.id, fromHex(vectors.baseImage));
+  for (const row of vectors.invalidManifests) {
+    const bad = good.replace(row.replace, row.with);
+    expect(bad, row.name).not.toBe(good);
+    expect(parseManifest(bad), row.name).toBeNull();
+  }
+  expect(parseManifest(good + '\n')).toBeNull();
+  expect(parseManifest(good.slice(0, -1))).toBeNull();
+});
+
+it('recognizes only the selected profile and leaves the app slots untouched on a mismatch', async () => {
+  const reader = new FakeX3();
+  reader.chip = romChip(A4);
+  reader.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
+  reader.flash.set(await imageFor(vectors.images[0]!, A4), A4.slots.offsets[0]);
+  const image = await imageFor(vectors.images[0]!, X3);
+  const verified = await checkNewt(await wireFor(X3.id, image), image);
+  expect(verified).not.toBeNull();
+  const session = new Session({
+    requestPort: async () => 'port', open: async () => reader,
+    newt: Promise.resolve(verified), wait: async () => {},
+  }, true, A4);
+  await session.installNewt();
+  expect(session.screen).toEqual({ kind: 'error', problem: { code: 'bad-file', problem: 'other-device-newt' } });
+  expect(reader.writes).toEqual([]);
+  expect(knownLayout(tableBytes(A4.partitions), A4).otadata).toBe(A4.slots.otadata);
+  expect(() => knownLayout(tableBytes(X3.partitions), A4)).toThrow(/known A4 table/);
+});
