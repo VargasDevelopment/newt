@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""tools/catalog.py on generated release objects: which release each target's stable and test
+channel names, the pointer bytes, the X3 legacy pair, the history cap, refusals of corrupt
+releases, determinism and drift. --negative-controls removes each guard in a copy of the tool and
+requires its test to fail. Offline: no network."""
+import argparse
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser()
+parser.add_argument('--tool-root', type=Path, default=ROOT / 'tools')
+parser.add_argument('--single', help='run one test (a negative control)')
+parser.add_argument('--negative-controls', action='store_true')
+args, _ = parser.parse_known_args()
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(args.tool_root))
+import catalog
+from bench_candidate import sha
+from device_profiles import A4, X3
+from update_manifest import UpdateManifest, write_manifest
+
+BOTH = (X3.id, A4.id)
+
+
+def asset(name, data):
+    return {'name': name, 'size': len(data), 'digest': 'sha256:' + sha(data)}
+
+
+class Releases:
+    """Release objects as GitHub lists them, and the manifest files they carry."""
+
+    def __init__(self):
+        self.releases, self.files = [], {}
+
+    def add(self, version, targets=(), legacy=False, prerelease=None, draft=False, day=1):
+        tag = 'v' + version
+        assets = []
+
+        def pair(target, image_name, manifest_name, tagged):
+            image = f'{target} {version}'.encode()  # an image's identity; its size is the asset's
+            text = write_manifest(UpdateManifest(version, sha(image)[:12], 4_000_000 + len(image), sha(image),
+                                                 target if tagged else None))
+            assets.extend(({'name': image_name, 'size': 4_000_000 + len(image), 'digest': 'sha256:' + sha(image)},
+                           asset(manifest_name, text)))
+            self.files[tag, manifest_name] = text
+
+        for target in targets:
+            pair(target, *catalog.target_asset_names(target), True)
+        if legacy:
+            pair(X3.id, *catalog.LEGACY_ASSETS, False)
+        assets.append(asset('NOTICES.txt', b'notices'))
+        release = {'tag_name': tag, 'draft': draft, 'prerelease': '-' in version if prerelease is None else prerelease,
+                   'published_at': f'2026-12-{day:02}T12:00:00Z', 'assets': assets}
+        self.releases.append(release)
+        return release
+
+    def read(self, release, found):
+        return self.files[release['tag_name'], found['name']]
+
+    def replace(self, tag, name, text):
+        """Corrupt one manifest, keeping its asset's digest and size true to the new bytes."""
+        release = next(release for release in self.releases if release['tag_name'] == tag)
+        found = next(found for found in release['assets'] if found['name'] == name)
+        found.update(asset(name, text))
+        self.files[tag, name] = text
+
+    def drop(self, tag, name):
+        release = next(release for release in self.releases if release['tag_name'] == tag)
+        release['assets'] = [found for found in release['assets'] if found['name'] != name]
+
+    def files_out(self):
+        return catalog.catalog_files(self.releases, self.read)
+
+    def catalog(self):
+        return json.loads(self.files_out()[catalog.CATALOG])
+
+    def channel(self, target, channel):
+        entry = self.catalog()['targets'][target][channel]
+        return entry and entry['version']
+
+
+def run(*argv):
+    """catalog.py's exit status, its output kept out of the test log."""
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        return catalog.main(list(map(str, argv)))
+
+
+def pointer(files, target, channel):
+    return files.get(f'updates/1/{target}/{channel}.manifest')
+
+
+class CatalogTests(unittest.TestCase):
+    def assertRefused(self, releases, message):
+        with self.assertRaisesRegex(ValueError, message):
+            releases.files_out()
+
+    def test_a_legacy_x3_release_points_at_its_format_2_view(self):
+        releases = Releases()
+        releases.add('0.14.1', legacy=True)
+        files = releases.files_out()
+        legacy = releases.files['v0.14.1', 'newt.manifest']
+        self.assertEqual(pointer(files, X3.id, 'stable'), legacy.replace(
+            b'format=newt-update-1\nkind=newt\n', b'format=newt-update-2\nkind=newt\ntarget=xteink-x3\n'))
+        self.assertEqual(pointer(files, X3.id, 'test'), pointer(files, X3.id, 'stable'))
+        entry = releases.catalog()['targets'][X3.id]['stable']
+        self.assertEqual((entry['image']['name'], entry['manifest']['name']), catalog.LEGACY_ASSETS)
+        self.assertEqual(entry['manifest']['sha256'], sha(legacy))
+
+    def test_a_target_named_release_points_at_a_byte_copy_of_its_manifest(self):
+        releases = Releases()
+        releases.add('0.14.1', legacy=True)
+        releases.add('0.15.0', [X3.id], legacy=True)
+        files = releases.files_out()
+        self.assertEqual(pointer(files, X3.id, 'stable'), releases.files['v0.15.0', 'newt-xteink-x3.manifest'])
+        entry = releases.catalog()['targets'][X3.id]['stable']
+        self.assertEqual((entry['image']['name'], entry['manifest']['name']), catalog.target_asset_names(X3.id))
+
+    def test_the_catalog_schema(self):
+        releases = Releases()
+        releases.add('0.16.0', BOTH, legacy=True, day=20)
+        text = releases.files['v0.16.0', 'newt-eego-a4.manifest']
+        image = sha(b'eego-a4 0.16.0')
+        self.assertEqual(releases.catalog(), {
+            'schema': 'newt-catalog-1',
+            'repository': 'VargasDevelopment/newt',
+            'targets': {
+                X3.id: releases.catalog()['targets'][X3.id],
+                A4.id: {channel: {
+                    'version': '0.16.0', 'tag': 'v0.16.0', 'build': image[:12], 'published': '2026-12-20',
+                    'image': {'name': 'newt-eego-a4.bin', 'size': 4_000_000 + 14, 'sha256': image},
+                    'manifest': {'name': 'newt-eego-a4.manifest', 'sha256': sha(text)},
+                    'notices': {'name': 'NOTICES.txt', 'sha256': sha(b'notices')},
+                } for channel in ('stable', 'test')},
+            },
+            'releases': [{'version': '0.16.0', 'channel': 'stable', 'targets': list(BOTH)}],
+        })
+        self.assertEqual(releases.catalog()['targets'][X3.id]['stable']['image']['name'], 'newt-xteink-x3.bin')
+        self.assertEqual(sorted(releases.files_out()), ['catalog.json', *(
+            f'updates/1/{target}/{channel}.manifest' for target in sorted(BOTH) for channel in ('stable', 'test'))])
+
+    def test_staggered_targets_each_point_at_their_own_newest(self):
+        releases = Releases()
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.add('0.16.1', [A4.id])  # A4 leads X3
+        self.assertEqual((releases.channel(X3.id, 'stable'), releases.channel(A4.id, 'stable')), ('0.16.0', '0.16.1'))
+        releases.add('0.16.2', [X3.id], legacy=True)  # X3 leads A4
+        self.assertEqual((releases.channel(X3.id, 'stable'), releases.channel(A4.id, 'stable')), ('0.16.2', '0.16.1'))
+        self.assertEqual([row['targets'] for row in releases.catalog()['releases']], [[X3.id], [A4.id], [X3.id]])
+
+    def test_the_test_channel_is_the_newest_of_stable_and_nightlies(self):
+        releases = Releases()
+        releases.add('0.15.1-dev.2612150900', BOTH, legacy=True)
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.add('0.16.1-dev.2612200900', [X3.id], legacy=True)  # A4's build failed in this nightly
+        releases.add('0.16.1-dev.20261219.1', BOTH, legacy=True)  # a legacy stamp sorts below the new ones
+        self.assertEqual(releases.channel(X3.id, 'test'), '0.16.1-dev.2612200900')
+        self.assertEqual(releases.channel(A4.id, 'test'), '0.16.1-dev.20261219.1')
+        self.assertEqual(releases.channel(X3.id, 'stable'), '0.16.0')
+        releases.add('0.16.1', BOTH, legacy=True)
+        self.assertEqual([releases.channel(target, 'test') for target in BOTH], ['0.16.1', '0.16.1'])
+
+    def test_an_unreleased_target_has_no_stable_pointer(self):
+        releases = Releases()
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
+        files = releases.files_out()
+        self.assertIsNone(releases.catalog()['targets'][A4.id]['stable'])
+        self.assertIsNone(pointer(files, A4.id, 'stable'))
+        self.assertEqual(pointer(files, A4.id, 'test'), releases.files['v0.16.1-dev.2612200900', 'newt-eego-a4.manifest'])
+        self.assertEqual(releases.catalog()['releases'], [{'version': '0.16.0', 'channel': 'stable', 'targets': [X3.id]}])
+
+    def test_a_flagged_or_versioned_prerelease_is_never_stable(self):
+        releases = Releases()
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.add('0.17.0', [X3.id], legacy=True, prerelease=True)
+        releases.add('0.17.1-rc.1', [X3.id], legacy=True, prerelease=False)
+        self.assertEqual((releases.channel(X3.id, 'stable'), releases.channel(X3.id, 'test')), ('0.16.0', '0.17.1-rc.1'))
+
+    def test_history_is_the_newest_20_stable_releases_in_semver_order(self):
+        releases = Releases()
+        for minor in range(25):
+            releases.add(f'0.{minor}.0', [X3.id], legacy=True, day=25 - minor)  # published in reverse order
+            releases.add(f'0.{minor}.1-dev.2612010000', [X3.id], legacy=True)
+        releases.add('0.30.0')  # a stable release that carries no target
+        self.assertEqual([row['version'] for row in releases.catalog()['releases']],
+                         [f'0.{minor}.0' for minor in range(24, 4, -1)])
+
+    def test_output_is_deterministic(self):
+        releases = Releases()
+        releases.add('0.14.1', legacy=True)
+        releases.add('0.16.0', BOTH, legacy=True)
+        releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
+        releases.add('0.16.2', [A4.id])
+        first = releases.files_out()
+        random.Random(7).shuffle(releases.releases)
+        self.assertEqual(releases.files_out(), first)
+        with tempfile.TemporaryDirectory() as scratch:
+            for name in ('a', 'b'):
+                catalog.write_tree(Path(scratch) / name, releases.files_out())
+            self.assertEqual(catalog.drift(Path(scratch) / 'a', first), [])
+            self.assertEqual(catalog.drift(Path(scratch) / 'b', first), [])
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                catalog.write_tree(Path(scratch) / 'a', first)
+
+    def test_drafts_are_excluded(self):
+        releases = Releases()
+        releases.add('0.16.0', BOTH, legacy=True)
+        releases.add('0.17.0', BOTH, legacy=True, draft=True)
+        releases.add('0.17.1-dev.2612200900', BOTH, legacy=True, draft=True)
+        self.assertEqual([releases.channel(target, channel) for target in BOTH for channel in ('stable', 'test')],
+                         ['0.16.0'] * 4)
+
+    def test_incomplete_pairs_are_excluded(self):
+        releases = Releases()
+        releases.add('0.16.0', BOTH, legacy=True)
+        releases.add('0.16.1', BOTH, legacy=True)
+        releases.drop('v0.16.1', 'newt-eego-a4.bin')  # a manifest without its image
+        releases.drop('v0.16.1', 'newt-xteink-x3.manifest')  # an image without its manifest; X3's legacy pair
+        self.assertEqual([releases.channel(target, 'stable') for target in BOTH], ['0.16.0', '0.16.0'])
+        releases.drop('v0.16.1', 'newt-xteink-x3.bin')  # no target-named X3 asset at all: the legacy pair
+        self.assertEqual(releases.channel(X3.id, 'stable'), '0.16.1')
+
+    def test_refuses_a_target_mismatch(self):
+        releases = Releases()
+        releases.add('0.16.0', BOTH, legacy=True)
+        x3 = releases.files['v0.16.0', 'newt-xteink-x3.manifest']
+        releases.replace('v0.16.0', 'newt-eego-a4.manifest', x3)
+        self.assertRefused(releases, 'newt-eego-a4.manifest names target xteink-x3')
+        releases = Releases()
+        releases.add('0.16.0', legacy=True)
+        releases.replace('v0.16.0', 'newt.manifest', releases.files['v0.16.0', 'newt.manifest'].replace(
+            b'format=newt-update-1\nkind=newt\n', b'format=newt-update-2\nkind=newt\ntarget=xteink-x3\n'))
+        self.assertRefused(releases, 'newt.manifest names target xteink-x3')
+
+    def test_refuses_an_oversized_image_or_manifest(self):
+        releases = Releases()
+        release = releases.add('0.16.0', [A4.id])
+        text = releases.files['v0.16.0', 'newt-eego-a4.manifest']
+        oversized = text.replace(b'size=4000014', f'size={A4.usable_bytes + 1}'.encode())
+        release['assets'][0]['size'] = A4.usable_bytes + 1
+        releases.replace('v0.16.0', 'newt-eego-a4.manifest', oversized)
+        self.assertRefused(releases, 'larger than the A4 app slot')
+        releases.replace('v0.16.0', 'newt-eego-a4.manifest', text + b'#' * (513 - len(text)))
+        self.assertRefused(releases, 'not a valid Newt manifest')
+
+    def test_refuses_a_manifest_that_disagrees_with_its_release(self):
+        cases = (
+            ('image size', lambda release: release['assets'][0].update(size=1), 'does not match newt-eego-a4.bin'),
+            ('image digest', lambda release: release['assets'][0].update(digest='sha256:' + '0' * 64),
+             'does not match newt-eego-a4.bin'),
+            ('manifest bytes', lambda release: release['assets'][1].update(digest='sha256:' + '0' * 64),
+             'differs from its release asset'),
+            ('no digest', lambda release: release['assets'][1].pop('digest'), 'has no SHA-256 digest'),
+            ('version', lambda release: release.update(tag_name='v0.16.9'), 'is version 0.16.0'),
+            ('notices', lambda release: release['assets'].pop(), 'has no NOTICES.txt'),
+        )
+        for name, corrupt, message in cases:
+            with self.subTest(name):
+                releases = Releases()
+                release = releases.add('0.16.0', [A4.id])
+                releases.files['v0.16.9', 'newt-eego-a4.manifest'] = releases.files['v0.16.0', 'newt-eego-a4.manifest']
+                corrupt(release)
+                self.assertRefused(releases, message)
+
+    def test_check_finds_every_drift(self):
+        releases = Releases()
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
+        files = releases.files_out()
+        changes = {
+            'differs updates/1/xteink-x3/test.manifest':
+                lambda pointers: (pointers / 'xteink-x3/test.manifest').write_bytes(
+                    (pointers / 'xteink-x3/stable.manifest').read_bytes()),
+            'unexpected updates/1/eego-a4/stable.manifest':
+                lambda pointers: (pointers / 'eego-a4/stable.manifest').write_bytes(files[
+                    'updates/1/eego-a4/test.manifest']),
+            'missing updates/1/eego-a4/test.manifest': lambda pointers: (pointers / 'eego-a4/test.manifest').unlink(),
+            'unexpected updates/1/other/test.manifest':
+                lambda pointers: (pointers / 'other').mkdir() or (pointers / 'other/test.manifest').write_bytes(b'x'),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            snapshot = Path(scratch) / 'snapshot'
+            (snapshot / 'assets').mkdir(parents=True)
+            (snapshot / 'releases.json').write_text(json.dumps(releases.releases))
+            for (tag, name), text in releases.files.items():
+                (snapshot / 'assets' / tag).mkdir(exist_ok=True)
+                (snapshot / 'assets' / tag / name).write_bytes(text)
+            check = lambda out: run('--snapshot', snapshot, '--check', out)
+            self.assertEqual(run('--snapshot', snapshot, '--out', Path(scratch) / 'out'), 0)
+            self.assertEqual(check(Path(scratch) / 'out'), 0)
+            for number, (difference, change) in enumerate(changes.items()):
+                with self.subTest(difference):
+                    out = Path(scratch) / str(number)
+                    catalog.write_tree(out, files)
+                    change(out / 'updates/1')
+                    self.assertEqual(catalog.drift(out, files), [difference])
+                    self.assertEqual(check(out), 1)
+
+    def test_semver_precedence(self):
+        ordered = ['0.9.0', '1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2',
+                   '1.0.0-beta.11', '1.0.0-dev.20261231.9', '1.0.0-dev.2601010000', '1.0.0-rc.1', '1.0.0',
+                   '1.0.1', '1.10.0', '10.0.0']
+        self.assertEqual(sorted(reversed(ordered), key=catalog.semver_key), ordered)
+        self.assertEqual(catalog.semver_key('1.0.0+a'), catalog.semver_key('1.0.0'))
+
+
+CONTROLS = (
+    ("    require(parsed.target == (None if legacy else profile.id),", '    require(True,',
+     'test_refuses_a_target_mismatch'),
+    ("    require(parsed.size <= profile.usable_bytes,", '    require(True,', 'test_refuses_an_oversized_image_or_manifest'),
+    ("    require(parsed.size == image['size'] and parsed.sha256 == digest(release, image),", '    require(True,',
+     'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("    require(sha(data) == digest(release, manifest) and len(data) == manifest['size'],", '    require(True,',
+     'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("    require(parsed.version == tag[1:],", '    require(True,', 'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("if release.get('draft') is False and", 'if', 'test_drafts_are_excluded'),
+    ('    if not all(name in assets for name in pair):', '    if not any(name in assets for name in pair):',
+     'test_incomplete_pairs_are_excluded'),
+    ("    legacy = profile.legacy_release_alias and not any(name in assets for name in named)",
+     '    legacy = profile.legacy_release_alias and not all(name in assets for name in named)',
+     'test_incomplete_pairs_are_excluded'),
+    ("    stables = [release for release in published if stable(release)]", '    stables = published',
+     'test_an_unreleased_target_has_no_stable_pointer'),
+    ("    return release['prerelease'] is False and '-' not in", "    return '-' not in",
+     'test_a_flagged_or_versioned_prerelease_is_never_stable'),
+    (" if found[path].read_bytes() != files[path]]", ' if False]', 'test_check_finds_every_drift'),
+    ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
+)
+
+
+def negative_controls():
+    source = (args.tool_root / 'catalog.py').read_text()
+    for old, new, test in CONTROLS:
+        if source.count(old) != 1:
+            raise RuntimeError(f'Negative control anchor drift: {test} ({old!r})')
+        with tempfile.TemporaryDirectory(prefix='catalog-control-') as scratch:
+            (Path(scratch) / 'catalog.py').write_text(source.replace(old, new))
+            result = subprocess.run([sys.executable, '-B', __file__, '--tool-root', scratch, '--single', test],
+                                    capture_output=True, text=True)
+            if result.returncode == 0 or ('FAIL:' not in result.stderr and 'ERROR:' not in result.stderr):
+                raise RuntimeError('Guard removal was not caught: ' + test + '\n' + result.stderr)
+            print('PASS guard-removal control: ' + test, flush=True)
+
+
+if __name__ == '__main__':
+    loader = unittest.defaultTestLoader
+    suite = (loader.loadTestsFromName(args.single, CatalogTests) if args.single
+             else loader.loadTestsFromTestCase(CatalogTests))
+    if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+        sys.exit(1)
+    if args.negative_controls:
+        negative_controls()

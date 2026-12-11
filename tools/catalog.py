@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Write readnewt.com's release catalog and update pointers from GitHub releases (docs/UPDATES.md,
+"Catalog and update pointers").
+
+The output is a function of the published releases alone: no clock and no hand input, so the
+same releases always give the same bytes. GitHub Releases stay the authority for every file;
+the catalog and pointers only name them. One run writes a new folder:
+
+  catalog.json                          (schema newt-catalog-1)
+  updates/1/<target>/stable.manifest    (only when the target has a stable release)
+  updates/1/<target>/test.manifest      (only when the target has any release)
+
+A pointer is a byte copy of the release's newt-<target>.manifest. An X3 release from before
+target-named assets has only newt.bin and the format-1 newt.manifest; its pointer is that
+manifest in format 2 with target=xteink-x3, which format 1 means by definition.
+
+Input is the live repository through gh, or a snapshot folder: releases.json (GitHub's release
+objects) and assets/<tag>/<name> (the manifest files). --check writes nothing: it rebuilds the
+output and refuses any missing, extra or different file in DIR.
+
+  catalog.py --repository VargasDevelopment/newt --out DIR
+  catalog.py --snapshot SNAPSHOT --out DIR
+  catalog.py --snapshot SNAPSHOT --check DIR
+"""
+from __future__ import annotations
+import argparse
+from dataclasses import dataclass, replace
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from bench_candidate import require, sha
+from device_profiles import PROFILES
+from release_assets import LEGACY_ASSETS, target_asset_names
+from update_manifest import SEMVER2, parse_manifest, write_manifest
+
+SCHEMA = 'newt-catalog-1'
+REPOSITORY = 'VargasDevelopment/newt'
+CATALOG = 'catalog.json'
+POINTERS = 'updates/1'
+NOTICES = 'NOTICES.txt'
+HISTORY = 20  # stable releases listed for What's new and per-target history
+DIGEST = re.compile('sha256:([0-9a-f]{64})')
+PUBLISHED = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})T')
+TAG = re.compile('v' + SEMVER2.pattern)
+
+
+def semver_key(version):
+    """SemVer 2.0.0 precedence: a pre-release sorts below its release, numeric identifiers below
+    alphanumeric ones, and build metadata is ignored."""
+    core, _, pre = version.partition('+')[0].partition('-')
+    numbers = tuple(map(int, core.split('.')))
+    if not pre:
+        return numbers, (1,)
+    return numbers, (0, tuple((0, int(part), '') if part.isdigit() else (1, 0, part) for part in pre.split('.')))
+
+
+@dataclass(frozen=True)
+class Build:
+    """One release's verified image and manifest for one target."""
+    entry: dict    # the catalog's view of it
+    pointer: bytes
+
+
+def digest(release, asset):
+    found = DIGEST.fullmatch(str(asset.get('digest')))
+    require(found is not None, f"{release['tag_name']}: {asset['name']} has no SHA-256 digest")
+    return found[1]
+
+
+def verified(release, profile, read):
+    """The release's build for `profile`, or None when it has no complete pair for it. Its
+    target-named pair decides; only an X3 release with none of those falls back to the legacy pair.
+    A complete pair that disagrees with itself or its tag is refused."""
+    tag = release['tag_name']
+    assets = {asset['name']: asset for asset in release['assets']}
+    named = target_asset_names(profile.id)
+    legacy = profile.legacy_release_alias and not any(name in assets for name in named)
+    pair = LEGACY_ASSETS if legacy else named
+    if not all(name in assets for name in pair):
+        return None
+    image, manifest = (assets[name] for name in pair)
+    label = f'{tag}: {manifest["name"]}'
+    data = read(release, manifest)
+    require(sha(data) == digest(release, manifest) and len(data) == manifest['size'],
+            f'{label} differs from its release asset')
+    parsed = parse_manifest(data)
+    require(parsed is not None, f'{label} is not a valid Newt manifest')
+    require(parsed.target == (None if legacy else profile.id), f'{label} names target {parsed.target}')
+    require(parsed.version == tag[1:], f'{label} is version {parsed.version}')
+    require(parsed.size <= profile.usable_bytes, f'{label} is larger than the {profile.short_name} app slot')
+    require(parsed.size == image['size'] and parsed.sha256 == digest(release, image),
+            f'{label} does not match {image["name"]}')
+    published = PUBLISHED.match(str(release.get('published_at')))
+    require(published is not None, f'{tag} has no publication time')
+    require(NOTICES in assets, f'{tag} has no {NOTICES}')
+    entry = {
+        'version': parsed.version,
+        'tag': tag,
+        'build': parsed.build,
+        'published': published[1],
+        'image': {'name': image['name'], 'size': parsed.size, 'sha256': parsed.sha256},
+        'manifest': {'name': manifest['name'], 'sha256': digest(release, manifest)},
+        'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])},
+    }
+    return Build(entry, write_manifest(replace(parsed, target=profile.id)) if legacy else data)
+
+
+def stable(release):
+    """A stable release is neither flagged nor versioned as a pre-release; anything else is a test build."""
+    return release['prerelease'] is False and '-' not in release['tag_name'].partition('+')[0]
+
+
+def catalog_files(releases, read, repository=REPOSITORY):
+    """{path: bytes} for catalog.json and every pointer. Reads only the manifests it names."""
+    published = sorted((release for release in releases
+                        if release.get('draft') is False and TAG.fullmatch(str(release.get('tag_name')))),
+                       key=lambda release: (semver_key(release['tag_name'][1:]), release['tag_name']), reverse=True)
+    builds = {}
+
+    def build(release, profile):
+        key = (release['tag_name'], profile.id)
+        if key not in builds:
+            builds[key] = verified(release, profile, read)
+        return builds[key]
+
+    def newest(candidates, profile):
+        return next((found for release in candidates if (found := build(release, profile))), None)
+
+    stables = [release for release in published if stable(release)]
+    files, targets = {}, {}
+    for profile in PROFILES.values():
+        channels = {'stable': newest(stables, profile), 'test': newest(published, profile)}
+        targets[profile.id] = {channel: found and found.entry for channel, found in channels.items()}
+        for channel, found in channels.items():
+            if found is not None:
+                files[f'{POINTERS}/{profile.id}/{channel}.manifest'] = found.pointer
+    history = []
+    for release in stables:
+        carried = [profile.id for profile in PROFILES.values() if build(release, profile)]
+        if carried:
+            history.append({'version': release['tag_name'][1:], 'channel': 'stable', 'targets': carried})
+        if len(history) == HISTORY:
+            break
+    catalog = {'schema': SCHEMA, 'repository': repository, 'targets': targets, 'releases': history}
+    files[CATALOG] = (json.dumps(catalog, indent=2) + '\n').encode('ascii')
+    return files
+
+
+def write_tree(out, files):
+    """Writes every file into a new folder, then moves it to `out` in one rename; never replaces."""
+    require(not os.path.lexists(out), f'{out} already exists; write into a new folder')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f'.{out.name}-', dir=out.parent))
+    try:
+        for path, data in files.items():
+            (staging / path).parent.mkdir(parents=True, exist_ok=True)
+            (staging / path).write_bytes(data)
+        staging.rename(out)
+    except BaseException:
+        shutil.rmtree(staging)
+        raise
+
+
+def drift(out, files):
+    """Every way the folder `out` differs from `files`: a missing, extra or changed file."""
+    found = {path.relative_to(out).as_posix(): path for path in out.rglob('*') if not path.is_dir()}
+    return ([f'missing {path}' for path in sorted(files.keys() - found.keys())] +
+            [f'unexpected {path}' for path in sorted(found.keys() - files.keys())] +
+            [f'differs {path}' for path in sorted(files.keys() & found.keys()) if found[path].read_bytes() != files[path]])
+
+
+def snapshot_input(folder):
+    """Releases and a manifest reader from a snapshot folder."""
+    releases = json.loads((folder / 'releases.json').read_text(encoding='utf-8'))
+    require(isinstance(releases, list), 'releases.json is not a list of releases')
+    return releases, lambda release, asset: (folder / 'assets' / release['tag_name'] / asset['name']).read_bytes()
+
+
+def gh(*arguments):
+    answer = subprocess.run(['gh', 'api', *arguments], capture_output=True)
+    require(answer.returncode == 0, f'gh api {arguments[0]} failed: {answer.stderr.decode().strip()}')
+    return answer.stdout
+
+
+def github_input(repository):
+    """Releases and a manifest reader from GitHub through gh (drafts are listed, then excluded)."""
+    rows = gh('--paginate', f'repos/{repository}/releases?per_page=100', '--jq',
+              '.[] | {tag_name, draft, prerelease, published_at, assets: [.assets[] | {id, name, size, digest}]}'
+              ' | tojson')
+    return ([json.loads(row) for row in rows.splitlines()],
+            lambda release, asset: gh(f'repos/{repository}/releases/assets/{asset["id"]}',
+                                      '-H', 'Accept: application/octet-stream'))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--repository', help='read the releases of OWNER/NAME through gh')
+    source.add_argument('--snapshot', type=Path, help='read releases.json and assets/<tag>/<name> from a folder')
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument('--out', type=Path, help='a new folder to write')
+    output.add_argument('--check', type=Path, help='a written folder to compare, byte for byte')
+    args = parser.parse_args(argv)
+    try:
+        releases, read = snapshot_input(args.snapshot) if args.snapshot else github_input(args.repository)
+        files = catalog_files(releases, read, args.repository or REPOSITORY)
+        if args.check:
+            require(args.check.is_dir(), f'{args.check} is not a folder')
+            differences = drift(args.check, files)
+            require(not differences, f'{args.check} has drifted: ' + '; '.join(differences))
+        else:
+            write_tree(args.out, files)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        print(f'Catalog refused: {error}', file=sys.stderr)
+        return 1
+    for path, data in sorted(files.items()):
+        print(f'{path} sha256 {sha(data)}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
