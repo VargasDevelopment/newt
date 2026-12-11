@@ -296,8 +296,8 @@ impl Runtime {
         if let Some(at) = opened_at.filter(|_| result.is_ok()) {
             // The interval starts at the open, so the first turns wait too.
             self.metadata_at = at;
-            // An accepted checkpoint replaces the initial open anchor; pending
-            // verification and recovery opens retain the initial timestamp.
+            // A kept place uses the book run's open timestamp. The deferred
+            // Save updates the anchor when it attempts to publish progress.
             self.last_progress.set(if self.checkpoint.result().progress
                 != reader_book::checkpoint::Outcome::Unchanged {
                 result.as_ref().map_or(at, |exit| exit.action_at)

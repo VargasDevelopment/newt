@@ -6,6 +6,7 @@ use super::{ReaderBacking, Runtime};
 use crate::{
     app_image::{Application, Events, Home, HomeView, Reader, ReaderFacts},
     dev_usb::Diagnostics,
+    reader_book::BookStep,
     reader_verification::Verification,
     rest_app::Work,
     retained_runtime::record::{BootSnapshot, SleepRecord},
@@ -14,6 +15,7 @@ use newt_c3_board::Error;
 use newt_core::{
     app::{Action, Screen},
     frame::Frame,
+    selection_authority::flag,
     preferences::ViewSettings,
     save_notice::SaveOutcome,
     zip_container::Status,
@@ -36,6 +38,29 @@ impl Reader for Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> bool {
         self.work_image(home, ui, work, logical, events)
+    }
+
+    #[inline(never)]
+    fn publish_accepted_open(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        events: &mut Events<'_, '_>,
+    ) {
+        if !core::mem::take(&mut self.accept_open)
+            || !self.opened() || self.selection.flags() & flag::ACCEPTED_OPEN_OWED == 0
+        {
+            return;
+        }
+        let Events { queue, control, task, action: trace } = events;
+        control.with_book_open(super::millis(), |control, _| {
+            if control.cancelled() { return; }
+            let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
+            if let Ok(exit) = self.operate_image(home, ui, logical, &mut events, None,
+                Some(BookStep::Save), false, None, None)
+            {
+                self.observe_operation(&exit);
+            }
+        });
+        self.publish_notice_image(ui);
+        self.update_home_image(home, events.action);
     }
 
     fn paint(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,

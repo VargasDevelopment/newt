@@ -69,6 +69,8 @@ pub trait Reader {
         events: &mut Events<'_, '_>);
     fn work(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, work: Work,
         logical: &mut Frame, events: &mut Events<'_, '_>) -> bool;
+    fn publish_accepted_open(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        events: &mut Events<'_, '_>);
     fn paint(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, force: bool) -> Result<bool, Error>;
     fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_>;

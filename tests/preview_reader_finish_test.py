@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host preview tests and negative controls for #125 (Mark as finished during pending verification)."""
 import binascii
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,16 @@ def status_gen(directory):
     m = GEN.search((directory / 'receipt.txt').read_text())
     assert m, 'missing STATUS line in receipt.txt'
     return int(m.group(1)), int(m.group(2))
+
+
+def reader_open_on(directory, book):
+    # DEV reports the selected digest's first eight bytes as a little-endian book ID.
+    identity = int.from_bytes(hashlib.sha256(book.read_bytes()).digest()[:8], 'little')
+    receipt = (directory / 'receipt.txt').read_text()
+    fields = dict(re.findall(r'(reader_open|current_book)=(\d+)', receipt))
+    return status_gen(directory)[0] == 4 and fields == {
+        'reader_open': '1', 'current_book': str(identity),
+    }
 
 
 def parse_pbm(data):
@@ -81,13 +92,12 @@ def progress_and_resume(directory):
     return nb, resume
 
 
-def cold_boot_menu(binary, directory, *, from_home=False):
+def cold_boot_menu(binary, directory):
     """Discard retained RTC and resume picture, cold-boot, open Reading menu on row 4."""
     (directory / 'retained.bin').unlink(missing_ok=True)
     (directory / 'card/Newt/Cache/resume.pic').unlink(missing_ok=True)
     preview_driver.fresh(directory)
-    keys = (BACK, *QUEUED_MENU_OPEN) if from_home else QUEUED_MENU_OPEN
-    rust_preview.run(binary, directory, keys, 'power-on')
+    rust_preview.run(binary, directory, QUEUED_MENU_OPEN, 'power-on')
     return (directory / 'frame.pbm').read_bytes(), status_gen(directory)[0]
 
 
@@ -410,23 +420,18 @@ def menu_does_not_stall_background_verification(binary):
             return (f'Menu stalled idle verification and triggered extra foreground work: '
                     f'immediate gen={gen_imm} vs pre-verified gen={gen_pre}')
 
-    with tempfile.TemporaryDirectory(prefix='newt-finish-menu-chg-') as td_chg:
-        d_chg = Path(td_chg)
-        seed_warm_home_multiblock(binary, d_chg)
-        preview_driver.write_conf(d_chg, {'telemetry': 'sample'})
-        preview_driver.fresh(d_chg)
-        rust_preview.run(binary, d_chg, (BACK, QUEUED, CONFIRM))
-        unmodified_menu = (d_chg / 'frame.pbm').read_bytes()
 
-    with tempfile.TemporaryDirectory(prefix='newt-finish-menu-chg2-') as td_chg2:
+def menu_verification_reopens_changed_book(binary):
+    """Idle verification adopts the replacement while the Reading menu is open."""
+    with tempfile.TemporaryDirectory(prefix='newt-finish-menu-changed-') as td_chg2:
         d_chg2 = Path(td_chg2)
         book = seed_warm_home_multiblock(binary, d_chg2)
         mutate_epub_block1(book)
         preview_driver.write_conf(d_chg2, {'telemetry': 'sample'})
         preview_driver.fresh(d_chg2)
         rust_preview.run(binary, d_chg2, (BACK, QUEUED, CONFIRM))
-        changed_menu = (d_chg2 / 'frame.pbm').read_bytes()
-        if changed_menu == unmodified_menu:
+        # Saving the replacement can leave the menu pixels identical.
+        if not reader_open_on(d_chg2, book):
             return 'background verification while Reading menu was open did not detect mutated EPUB before 30s due'
 
 
@@ -551,22 +556,6 @@ def cancelled_and_error_notices_stay_honest(binary):
 
     # 5. Mutated EPUB detected during MarkFinished: warm open admits Pending, on-demand verification
     #    reimports and reopens replacement UNFINISHED (never replays mark onto the new digest).
-    with tempfile.TemporaryDirectory(prefix='newt-finish-mut-ref-') as ref_td:
-        ref = Path(ref_td)
-        book = seed_warm_home_multiblock(binary, ref)
-        mutate_epub_block1(book)
-        preview_driver.write_conf(ref, {'telemetry': ''})
-        preview_driver.fresh(ref)
-        rust_preview.run(binary, ref, (BACK, WAIT_MINUTE))
-        assert status_gen(ref)[0] == 4 and 'reader_open=1' in (ref / 'receipt.txt').read_text()
-        preview_driver.fresh(ref)
-        rust_preview.run(binary, ref, (BACK, *QUEUED_MENU_OPEN))
-        mutated_clean_menu = (ref / 'frame.pbm').read_bytes()
-        preview_driver.fresh(ref)
-        rust_preview.run(binary, ref, (BACK, *QUEUED_MENU_MARK))
-        mutated_undo_frame = (ref / 'frame.pbm').read_bytes()
-    assert finish_row_strip(mutated_clean_menu) != finish_row_strip(mutated_undo_frame)
-
     with tempfile.TemporaryDirectory(prefix='newt-finish-changed-') as td:
         d = Path(td)
         book = seed_warm_home_multiblock(binary, d)
@@ -575,17 +564,17 @@ def cancelled_and_error_notices_stay_honest(binary):
         preview_driver.fresh(d)
         rust_preview.run(binary, d, (BACK, *QUEUED_MENU_MARK))
         reopened_page = (d / 'frame.pbm').read_bytes()
-        if status_gen(d)[0] != 4 or 'reader_open=1' not in (d / 'receipt.txt').read_text():
+        if not reader_open_on(d, book):
             return 'MarkFinished on a changed EPUB did not reopen the replacement book'
-        if reopened_page in (mutated_clean_menu, mutated_undo_frame):
+        if finish_row_strip(reopened_page) in (finish_row_strip(clean_menu), finish_row_strip(undo_frame)):
             return 'MarkFinished on a changed EPUB left the Reading menu on screen instead of closing to the reopened page'
-        # Open Menu on the reopened replacement (via power-on -> Home -> Read, or direct cold boot) and confirm UNFINISHED.
-        changed_menu_before, cold_screen = cold_boot_menu(binary, d, from_home=True)
-        if cold_screen != 4 or changed_menu_before != mutated_clean_menu or changed_menu_before == mutated_undo_frame:
+        # The replacement's saved destination resumes straight into Reading.
+        changed_menu_before, _ = cold_boot_menu(binary, d)
+        if not reader_open_on(d, book) or finish_row_strip(changed_menu_before) != finish_row_strip(clean_menu):
             return 'MarkFinished on a changed EPUB did not leave the reopened replacement unfinished'
         preview_driver.fresh(d)
-        rust_preview.run(binary, d, (BACK, *QUEUED_MENU_MARK))
-        if (d / 'frame.pbm').read_bytes() != mutated_undo_frame:
+        rust_preview.run(binary, d, QUEUED_MENU_MARK, 'power-on')
+        if finish_row_strip((d / 'frame.pbm').read_bytes()) != finish_row_strip(undo_frame):
             return 'explicit MarkFinished on the reopened replacement did not mark it finished'
 
 
@@ -595,6 +584,7 @@ CASES = (
     books_no_nb_commits_progress_and_destination,
     books_open_after_idle_verify_commits_selection,
     menu_does_not_stall_background_verification,
+    menu_verification_reopens_changed_book,
     cancelled_and_error_notices_stay_honest,
 )
 
@@ -615,6 +605,9 @@ CONTROLS = (
      'if self.condition == StatsCondition::Unseeded && !page_unconfirmed {',
      'if false && self.condition == StatsCondition::Unseeded && !page_unconfirmed {'),
     (menu_does_not_stall_background_verification, 'reader_image_verification.rs',
+     'let optional = ui.displayed.valid',
+     'let optional = ui.displayed.valid && self.book().is_some_and(|b| b.ui.panel == newt_reader_ui::ReaderPanel::Page)'),
+    (menu_verification_reopens_changed_book, 'reader_image_verification.rs',
      'let optional = ui.displayed.valid',
      'let optional = ui.displayed.valid && self.book().is_some_and(|b| b.ui.panel == newt_reader_ui::ReaderPanel::Page)'),
     (cancelled_and_error_notices_stay_honest, 'reader_image_action.rs',

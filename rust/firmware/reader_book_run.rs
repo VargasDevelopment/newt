@@ -62,25 +62,14 @@ where
         let info = request.info;
         let mut statistics = &mut *statistics;
         let mut accepted_open_owed = *accepted_open;
+        let mut accept_open = false;
         if initialize {
-            let (owed, saved_at) = checkpoint.publish_open(
-            io,
-            card,
-            &mut resources,
-            &reader,
-            &mut owner,
-            &mut ui,
-            &opened_digest,
-            revision.source_verified() && revision.digest() == opened_digest,
-            request,
-            stats_sha256,
-            &mut statistics,
-            opened_at,
-            accepted_save,
-            revision.with_producer_source(|source| source.is_some()),
-        );
-            accepted_open_owed = owed;
-            if let Some(at) = saved_at { action_at = at; }
+            let source_verified = revision.source_verified() && revision.digest() == opened_digest;
+            accepted_open_owed = checkpoint.restore_open(
+                io, card, resources, reader, owner, ui, &opened_digest, source_verified,
+                request, stats_sha256, statistics, opened_at, accepted_save,
+            );
+            accept_open = accepted_open_owed && source_verified;
         }
         let first = if paint_first { Some(checkpoint.paint(
             io, card, &mut resources, &statistics, &opened_digest, request,
@@ -160,6 +149,7 @@ where
                             quiet: Some(&mut quiet), entered, deferred: false,
                         };
                         if idle && !admission.ready() { continue; }
+                        // Lease reads the loaded acknowledgement before the save changes it.
                         let admitted = checkpoint.stats(
                             io,
                             card,
@@ -330,6 +320,7 @@ where
             resources.recovery, preferences.unavailable(), &statistics,
             accepted_open_owed, now);
         exit.idle_quiet_from = idle_quiet_from;
+        exit.accept_open = accept_open;
         Ok(exit)
     } else {
         Err(BookFailure::Open(owner.state.status()))

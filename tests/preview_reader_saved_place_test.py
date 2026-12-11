@@ -493,7 +493,8 @@ if __name__ == '__main__':
             ((SAVE_ON_OPEN,), (), 'Library', 'rewrote the kept place'),
             ((('reader_book.rs',
                 'if owner.saved_place_fallback.is_some() {\n            resources.recovery = None;',
-                'if false {\n            resources.recovery = None;'),), (),
+                'owner.saved_place_fallback = None;\n        if owner.saved_place_fallback.is_some() {\n'
+                '            resources.recovery = None;'),), (),
                 'Read', 'opening rewrote the kept place'),
             (NO_ANCHOR, (), 'Library', 'sleep lost its kept anchor'),
         ):

@@ -163,6 +163,8 @@ impl Runtime {
         }
     }
 
+    // Drop teardown scratch before borrowing the opened book.
+    #[inline(never)]
     fn close_for_reflow_image(&mut self, home: &mut Home<'_>) -> Result<(), newt_c3_board::Error> {
         use crate::home_startup::CardPort;
         if let Some(memory) = self.memory.external_mut() {

@@ -134,6 +134,7 @@ impl super::Runtime {
     pub(super) fn close_runtime(&mut self, home: &mut crate::app_image::Home<'_>)
         -> Result<(), newt_c3_board::Error> {
         use crate::home_startup::CardPort;
+        self.accept_open = false;
         self.reflow_anchor = None;
         self.closed_exit = super::ClosedExit::None;
         self.receipt_reload_owed = false;
