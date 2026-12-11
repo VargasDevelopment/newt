@@ -551,8 +551,8 @@ def home_cache_v1_policy_and_invalidation(binary):
         if v2_turned[-1] == v1_frame or v2_turned[-1] != v2_turned_ref[-1]:
             return 'page turn from v1-cached book served stale policy-1 home.nhp'
 
-        # 4) A book with a percentage and a generic chapter on a warm Home wake
-        # (which carries a restored page-save notice) still writes home.nhp and hits.
+        # 4) A warm Home wake with an explicit page-save warning and a generic
+        # chapter still writes home.nhp and hits.
         for extra in meta.glob('*.ntci'):
             extra.unlink()
         cache_file.unlink(missing_ok=True)
@@ -563,9 +563,12 @@ def home_cache_v1_policy_and_invalidation(binary):
         (d / 'retained.bin').unlink(missing_ok=True)
         rust_preview.run(binary, d, (POWER,), boot_kind='power-on')
         cache_file.unlink(missing_ok=True)
-        # Warm Home wake carries retained.bin (no checkpoint_saved), then sleeps from Home.
+        rtc = d / 'retained.bin'
+        rtc.write_bytes(reseal_sleep(rtc.read_bytes(), recovery=4))
         preview_driver.fresh(d)
-        rust_preview.run(binary, d, (POWER,), boot_kind='deep-sleep')
+        _, log = rust_preview.run(binary, d, (POWER,), boot_kind='deep-sleep')
+        if 'Newt sleep request: resume=0, record=valid, progress-ready=1, storage-warning=1' not in log:
+            return 'ordinary Home wake lost the retained page-save warning'
         if not cache_file.is_file() or cache_file.stat().st_size != 1024:
             return 'generic chapter on warm Home wake did not write home.nhp'
         preview_driver.fresh(d)
@@ -1244,6 +1247,82 @@ def power_press_during_sleep_tail(binary):
                     return 'tail press interrupted the durable checkpoint'
 
 
+def confirmed_back_home_wake(binary):
+    """The tail restart restores Home without inventing page uncertainty."""
+    with tempfile.TemporaryDirectory(prefix='newt-wake-home-confirmed-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(world, {'script.next-press-ms': '1500', 'sleep.power_edge': 'tap'})
+        reason, remaining = rust_preview.boot(binary, world, (CONFIRM, CONFIRM, RIGHT, BACK, POWER), 'power-on')
+        assert (reason, remaining) == ('restart', []), 'the Power tap must restart from the sleep tail'
+        rtc_path = world / 'retained.bin'
+        rtc = rtc_path.read_bytes()
+        assert tuple(u32(rtc, at) for at in (8, 28, 36, 56, 60)) == (0, 1, 0, 0, 0), \
+            'expected an ordinary Home record stamped for a rejected sleep entry'
+        progress, = (world / 'card/Newt/State').glob('nb*.nrs')
+        saved, slot = durable_slot(progress, b'NWTR')
+        spine, character = (u32(saved, slot + at) for at in (40, 44))
+        assert character > 0, 'Back must have saved the page turn before restart'
+
+        preview_driver.write_conf(world, {'script.next-press-ms': '1500'})
+        warm, log = rust_preview.run(binary, world, (), boot_kind='software')
+        diag = diag_fields(log)
+        if (diag.get('restored'), diag.get('reader_open')) != ('1', '0'):
+            return f'tail restart did not restore Home ({diag})'
+        cold, _ = rust_preview.run(binary, world, (), boot_kind='power-on')
+        if warm[-1] != cold[-1]:
+            return 'warm Home shows a save warning after a confirmed Back save'
+        if progress.read_bytes() != saved:
+            return 'waking on Home changed the saved progress record'
+
+        # Replay the same restart with input, after observing its idle Home frame.
+        rtc_path.write_bytes(rtc)
+        _, log = rust_preview.run(binary, world, (BACK,), boot_kind='software')
+        diag = diag_fields(log)
+        if (diag.get('reader_open'), diag.get('actual_spine'), diag.get('actual_character')) != (
+                '1', str(spine), str(character)):
+            return f'Read did not reopen the exact saved page ({diag})'
+        rtc_path.write_bytes(rtc)
+        _, log = rust_preview.run(binary, world, (BACK, RIGHT, POWER), boot_kind='software')
+        if 'Newt sleep request: resume=4, record=valid, progress-ready=1, storage-warning=0' not in log:
+            return 'the next turn did not checkpoint cleanly after reopening'
+        advanced, slot = durable_slot(progress, b'NWTR')
+        if (u32(advanced, slot + 40), u32(advanced, slot + 44)) <= (spine, character):
+            return 'the next turn did not advance the saved page'
+
+
+def unconfirmed_back_home_wake(binary):
+    """An explicit Back destination warning survives a Home deep-sleep wake."""
+    with tempfile.TemporaryDirectory(prefix='newt-wake-home-unconfirmed-') as scratch:
+        options = preview_driver.parse(['--library-fixture', 'healthy'])
+        keys = (CONFIRM, CONFIRM, RIGHT, BACK)
+        conf = {'script.next-press-ms': '1500',
+                'store.refuse': 'card-write:/newt-sd/Newt/State/newt-resume.nrs'}
+        reference = Path(scratch) / 'failed-back'
+        preview_driver.world(binary, reference, options)
+        preview_driver.write_conf(reference, conf)
+        warned, _ = rust_preview.run(binary, reference, keys)
+
+        world = Path(scratch) / 'failed-back-sleep'
+        preview_driver.world(binary, world, options)
+        preview_driver.write_conf(world, conf)
+        _, log = rust_preview.run(binary, world, (*keys, POWER))
+        assert (world / 'exit.txt').read_text() == 'sleep'
+        assert 'Newt sleep request: resume=0, record=valid, progress-ready=1, storage-warning=1' in log
+        rtc = (world / 'retained.bin').read_bytes()
+        assert u32(rtc, 56) == 1 and u32(rtc, 60) & 12 == 8, \
+            'the page must be confirmed with only the destination warning retained'
+        preview_driver.write_conf(world, {})
+        warm, log = rust_preview.run(binary, world, (), boot_kind='deep-sleep')
+        diag = diag_fields(log)
+        if (diag.get('restored'), diag.get('reader_open')) != ('1', '0'):
+            return f'failed destination wake did not restore Home ({diag})'
+        cold, _ = rust_preview.run(binary, world, (), boot_kind='power-on')
+        assert warned[-1] != cold[-1], 'the failed Back reference must show a warning'
+        if warm[-1] != warned[-1]:
+            return 'warm Home lost the unconfirmed Back destination warning'
+
+
 def power_press_yields_optional_sleep_metadata(binary):
     """A physical tap during estimate temp write leaves the durable route ready."""
     import shutil
@@ -1410,6 +1489,14 @@ def dev_usb_sleep_timer_is_opt_in(binary):
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
     (dev_usb_sleep_timer_is_opt_in, []),
+    (confirmed_back_home_wake, [
+        ('reader_image_boot.rs',
+         '            retained_book && self.saved.book != 0 && !report.checkpoint_saved);',
+         '            report.restored && self.saved.book != 0 && !report.checkpoint_saved);')]),
+    (unconfirmed_back_home_wake, [
+        ('reader_image_boot.rs',
+         '        self.saves.restore(recovery_bits,',
+         '        self.saves.restore(recovery_bits & !8,')]),
     (power_press_during_sleep_tail, [
         ('app_power.rs', 'if power_press.finish() || queued_wake {',
          'if { power_press.finish(); queued_wake } {')]),

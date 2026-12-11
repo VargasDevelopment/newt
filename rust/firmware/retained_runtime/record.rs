@@ -103,6 +103,11 @@ impl SleepRecord {
             _ => None,
         }
     }
+    /// An ordinary Home record carries the route and save notices only.
+    pub(crate) fn retains_book(&self) -> bool {
+        self.resume_screen == Screen::EpubReading as u32
+            || self.recovery_kind() != Some(Recovery::Ordinary)
+    }
     /// Highest durable sequence this retained candidate's session attempted to
     /// write (confirmed or not). Confirmed records carry no pending attempts.
     pub const fn attempted_sequence(&self) -> u32 {
@@ -116,9 +121,7 @@ impl SleepRecord {
     /// Pack the attempted-sequence delta into bits 4..=31 of `recovery` for an
     /// unconfirmed book/recovery record without growing the 68-byte RTC record.
     pub fn stamp_attempted(&mut self, attempted_sequence: u32) {
-        let book = self.resume_screen == Screen::EpubReading as u32
-            || self.recovery_kind() != Some(Recovery::Ordinary);
-        let delta = if !book || self.checkpoint_saved != 0 {
+        let delta = if !self.retains_book() || self.checkpoint_saved != 0 {
             0
         } else {
             let forward = attempted_sequence.wrapping_sub(self.sequence);
@@ -301,9 +304,7 @@ pub fn validate(record: &SleepRecord, expected_book: u64, expected_sd_source: bo
     if record.recovery_kind().is_none() {
         return Status::Reserved;
     }
-    if record.resume_screen == Screen::Home as u32
-        && record.recovery_kind() == Some(Recovery::Ordinary)
-    {
+    if !record.retains_book() {
         if record.recovery & !15 != 0
             || record.book_low != 0
             || record.book_high != 0
@@ -375,10 +376,8 @@ pub fn restore(
     if validate(record, expected.book, expected.sd_source) != Status::Valid {
         return Restored::None;
     }
-    let book = record.resume_screen == Screen::EpubReading as u32
-        || record.recovery_kind() != Some(Recovery::Ordinary);
     let mut durable_progress = false;
-    if book {
+    if record.retains_book() {
         let (Some(progress), Some(settings), Some(view)) =
             (progress, settings, record.reader_view()) else {
             return Restored::None;
