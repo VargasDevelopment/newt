@@ -22,9 +22,9 @@
     "idf/esp32-arduino-libs/esp32s3/flags/defines": "715137470dcbdddfb94e29e4039672d6eeda985110a4e6b62d91a011b66df8b4"
   },
   "derived_sysroot_sha256": {
-    "libcore.rlib": "f1254989ba96594b4bfd26c5b4f661bde7e8c0ae42376bb803e8bb199f2b07bc",
-    "libcompiler_builtins.rlib": "da65ab99b5429e08093fe8582e7f011117d241fa93f4fc12ed60d3a0ce455725",
-    "liballoc.rlib": "4f947adc1474a842d42b84798dffa8bde377d8b3671334697653d3062951fc6e"
+    "libcore.rlib": "bae15a5a6e201480fc825d35e17be38cdde34b29ea5059d98507dcdb950bb658",
+    "libcompiler_builtins.rlib": "bec02fba49a906cec256bc41eed5561a8d07635845956fba7ada4714703e21d9",
+    "liballoc.rlib": "ac6f389c65506b61f07cf36c5ea6b029610c88d77e55c8b248717b0a723decbd"
   },
   "artifacts": [
     {

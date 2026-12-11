@@ -431,6 +431,39 @@ class A4CiToolchainTests(unittest.TestCase):
         self.assertTrue(sentinel.is_file())
         self.assertEqual(sentinel.read_text(), 'untouched')
 
+    def test_build_sysroot_remaps_cwd_rust_root_src_and_out_for_path_independence(self):
+        root = self.fixture_root()
+        rust_root = root / '.build/staged/rust'
+        rustc = rust_root / 'bin/rustc'
+        rustc.parent.mkdir(parents=True)
+        rustc.write_text('#!/bin/sh\n')
+        rustc.chmod(0o755)
+        src = rust_root / 'lib/rustlib/src/rust/library'
+        src.mkdir(parents=True)
+        calls = []
+
+        def fake_rustc(command, **kwargs):
+            calls.append((command, kwargs['cwd']))
+            out_path = Path(command[command.index('-o') + 1])
+            out_path.write_bytes(b'rlib')
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(a4_ci.subprocess, 'run', side_effect=fake_rustc):
+            a4_ci.build_sysroot(root, rust_root, 'xtensa-esp32s3-none-elf')
+        self.assertEqual(len(calls), 3)
+        out_dir = rust_root / 'lib/rustlib/xtensa-esp32s3-none-elf/lib'
+        expected_remaps = [
+            f'{rust_root}=/rustc-root',
+            f'{src}=/rustc-src',
+            f'{out_dir}=/rustc-sysroot',
+        ]
+        for command, cwd in calls:
+            self.assertEqual(cwd, src)
+            remaps = [command[i + 1] for i, arg in enumerate(command) if arg == '--remap-path-prefix']
+            self.assertEqual(remaps, expected_remaps)
+            # Entry file path is relative to remapped `src`, never an absolute checkout path.
+            self.assertFalse(Path(command[-3]).is_absolute(), command[-3])
+
     def test_a4_host_preflight_requires_exact_runtime_without_release_or_openssl_inputs(self):
         root = self.fixture_root()
         self.make_synthetic_store_archives(root)

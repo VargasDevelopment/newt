@@ -178,13 +178,16 @@ def build_sysroot(root: Path, rust_root: Path, target: str) -> dict[str, str]:
     base = [
         str(rustc), '--edition', '2024', '--target', target,
         '--crate-type', 'rlib', '-Copt-level=s', '-Cpanic=abort',
+        '--remap-path-prefix', f'{rust_root}=/rustc-root',
         '--remap-path-prefix', f'{src}=/rustc-src',
         '--remap-path-prefix', f'{out}=/rustc-sysroot',
     ]
+    # Run from `src` (remapped to `/rustc-src`) with relative entry paths so the
+    # derived .rlib digests are completely independent of the checkout/staging path.
     with tempfile.TemporaryDirectory(prefix='a4-sysroot-', dir=tmp_parent) as scratch:
         env = {'PATH': os.defpath, 'LC_ALL': 'C', 'HOME': os.environ.get('HOME', ''), 'TMPDIR': scratch}
-        subprocess.run([*base, '--crate-name', 'core', str(src / 'core/src/lib.rs'), '-o', str(core_rlib)],
-                       cwd=root, env=env, check=True)
+        subprocess.run([*base, '--crate-name', 'core', 'core/src/lib.rs', '-o', str(core_rlib)],
+                       cwd=src, env=env, check=True)
         cb_env = {**env, 'CARGO_PKG_VERSION': '0.1.160', 'CFG_CARGO_FEATURES': '[]',
                   'CFG_OPT_LEVEL': 's', 'CFG_TARGET_FEATURES': '[]'}
         subprocess.run([
@@ -197,16 +200,16 @@ def build_sysroot(root: Path, rust_root: Path, target: str) -> dict[str, str]:
             '--cfg', 'optimizations_enabled',
             '--cfg', 'feature="unstable-intrinsics"',
             '--extern', f'core={core_rlib}',
-            str(src / 'compiler-builtins/compiler-builtins/src/lib.rs'),
+            'compiler-builtins/compiler-builtins/src/lib.rs',
             '-o', str(cb_rlib),
-        ], cwd=root, env=cb_env, check=True)
+        ], cwd=src, env=cb_env, check=True)
         subprocess.run([
             *base, '--crate-name', 'alloc',
             '--extern', f'core={core_rlib}',
             '--extern', f'compiler_builtins={cb_rlib}',
-            str(src / 'alloc/src/lib.rs'),
+            'alloc/src/lib.rs',
             '-o', str(alloc_rlib),
-        ], cwd=root, env=env, check=True)
+        ], cwd=src, env=env, check=True)
     return {path.name: sha256_file(path) for path in (alloc_rlib, cb_rlib, core_rlib)}
 
 
