@@ -25,7 +25,7 @@ mod test_device {
 pub use contract::*;
 pub use sleep_frost::{SLEEP_FROST_SCRATCH_BYTES, SleepFrostError, frost_sleep_backdrop_in_place};
 use core::ffi::CStr;
-use newt_core::{frame::{LayoutRect, Screen as LayoutScreen}, hit_target::{HitTarget, HitTargets}};
+use newt_core::{frame::{LayoutRect, RuntimeModality, Screen as LayoutScreen}, hit_target::{HitTarget, HitTargets}};
 pub use newt_core::{
     app::{Action, AppState, Screen},
     clock_format::{CLOCK_TEXT_BYTES, ClockFormat, format_clock_text},
@@ -42,6 +42,7 @@ pub struct SystemBar {
     pub battery_known: bool,
     pub battery_percent: u16,
     pub radio_on: bool,
+    pub modality: RuntimeModality,
 }
 impl Default for SystemBar {
     fn default() -> Self {
@@ -67,6 +68,7 @@ impl SystemBar {
             battery_known: battery_known && battery_percent <= 100,
             battery_percent,
             radio_on: false,
+            modality: RuntimeModality::default(),
         }
     }
 }
@@ -247,7 +249,7 @@ impl<'a> SystemPage<'a> {
     ) -> UiCanvas<'a> {
         draw_frosted_system_base(bar, HomePlane::Monochrome, frame.as_deref_mut());
         draw_system_footer(frame.as_deref_mut(), buttons, HomePlane::Monochrome);
-        let mut canvas = UiCanvas::portrait(frame);
+        let mut canvas = UiCanvas::portrait(frame).with_modality(bar.modality);
         let c = SYSTEM_CARD;
         canvas.panel(c.x, c.y, c.width, c.height);
         canvas.clip(c.x, c.y, c.width, c.height);
@@ -390,12 +392,13 @@ impl Card {
 pub struct ListOverlay<'a> {
     pub title: Option<&'a [u8]>,
     labels: &'a [Option<&'a [u8]>],
+    pub current: Option<u8>,
 }
 impl<'a> ListOverlay<'a> {
     pub fn new(title: Option<&'a [u8]>, labels: &'a [Option<&'a [u8]>]) -> Option<Self> {
         (1..=255)
             .contains(&labels.len())
-            .then_some(Self { title, labels })
+            .then_some(Self { title, labels, current: None })
     }
     pub fn count(&self) -> u8 {
         self.labels.len() as u8
@@ -458,12 +461,12 @@ pub fn render_list_overlay(
     backdrop: Option<&Frame>,
     frame: Option<&mut Frame>,
 ) {
-    render_list_overlay_to(list, focus, backdrop, frame, &mut ());
+    render_list_overlay_to(list, focus, backdrop, frame, RuntimeModality::default(), &mut ());
 }
 
 pub fn render_list_overlay_to(
     list: &ListOverlay<'_>, focus: u8, backdrop: Option<&Frame>, frame: Option<&mut Frame>,
-    targets: &mut impl HitTargetSink,
+    modality: RuntimeModality, targets: &mut impl HitTargetSink,
 ) {
     let Some(frame) = frame else { return };
     frost_sleep_backdrop(
@@ -483,12 +486,22 @@ pub fn render_list_overlay_to(
     let shown = list.count().min(9);
     let first = focus.saturating_sub(shown / 2).min(list.count() - shown);
     let card = list_overlay_card(list);
-    let mut c = UiCanvas::portrait(Some(frame));
+    let mut c = UiCanvas::portrait(Some(frame)).with_modality(modality);
     c.panel(card.x, card.y, card.width, card.height);
     c.text(62, card.y + 24, list.title, 24, true, 404, true);
     for i in 0..shown {
         let row = row_rect(62, card.y + 76, i.into(), 382);
-        draw_selectable_row(&mut c, card, row, list.labels[(first + i) as usize], first + i == focus, first + i, targets);
+        let index = first + i;
+        let current = newt_core::frame::INPUT_CAPS.touch_first() && list.current == Some(index);
+        if current {
+            // Keep the saved choice and its label legible when the cursor moves.
+            c.clip(card.x, card.y, row.x - card.x + row.width - 95, card.height);
+        }
+        draw_selectable_row(&mut c, card, row, list.labels[usize::from(index)], index == focus, index, targets);
+        if current {
+            c.clip(card.x, card.y, card.width, card.height);
+            c.text(row.x + row.width - 95, row.y + 4, Some(b"/ current"), 17, true, 95, true);
+        }
     }
     let screen = Card { x: 0, y: 0, width: WIDTH as i32, height: HEIGHT as i32 };
     let bottom = card.y + card.height;

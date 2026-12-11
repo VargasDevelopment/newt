@@ -40,7 +40,7 @@ UNIT_TESTS = (("sd_shared_bus_test.cpp", "sd-shared-bus-tests"),)
 # policy tests, build boundaries, generator checks, the native unit binary and
 # the preview contracts, with their prerequisites, in the complete gate's order.
 # The Rust families run only in the complete gate.
-QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --negative-controls", "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "a4_display_test.py", "a4_touch_journey_test.py", "a4_vcom_test.py", "a4_frontlight_restore_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
+QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --negative-controls", "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "a4_display_test.py", "a4_touch_journey_test.py --negative-controls", "a4_vcom_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_procedure_cache_test.py",
          "python_runtime_test.py", "reading_acceptance_test.py", "reading_latency_test.py",
          "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
@@ -187,10 +187,14 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("a4_power_test.py", "--negative-controls")
     test("a4_sweep_gate_test.py", "--negative-controls")
     test("a4_display_test.py")
-    test("a4_touch_journey_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+    test("a4_touch_journey_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_vcom_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_restore_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+<<<<<<< HEAD
     test("a4_clock_update_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+=======
+    test("a4_frontlight_drawer_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+>>>>>>> origin/main
     test("salamander_board_leaves_test.py")
     # Salamander HTTPS/TLS-frame leaf controls run in their own phase to stay within CPU budget.
     test("salamander_update_https_test.py")

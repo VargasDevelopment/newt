@@ -81,7 +81,7 @@ int32_t nb_input_begin(void *i) {
     if (!i) return NB_NULL;
 #ifdef NEWT_PREVIEW_A4
     extern int preview_a4_begin(void);
-    if (preview_a4_begin() != 0) return NB_IO;
+    if (!preview_conf_is("a4.touch.degraded", "1")) (void)preview_a4_begin();
 #endif
     return NB_OK;
 }
@@ -145,6 +145,14 @@ int32_t nb_gray_copy(void *display, uint32_t plane, const uint8_t *bytes, size_t
     if (!display) return NB_NULL;
     if (plane > 1) return NB_MODE;
     if (bytes && length != sizeof pixels) return NB_LENGTH;
+#ifdef NEWT_PREVIEW_A4
+    if (preview_conf_is("a4.gray.capture", "1")) {
+        FILE *file = fopen(preview_path(plane ? "gray-msb.bin" : "gray-lsb.bin"), "wb");
+        if (!file) return NB_IO;
+        int copied = fwrite(bytes ? bytes : pixels, sizeof pixels, 1, file) == 1;
+        if (fclose(file) != 0 || !copied) return NB_IO;
+    }
+#endif
     preview_trace_panel(plane == 0 ? "gray-copy-lsb" : "gray-copy-msb");
     if (gray_failed
         || (plane == 0 && preview_conf_is("gray.direct.fail", "copy-lsb"))

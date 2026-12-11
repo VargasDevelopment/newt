@@ -1,6 +1,6 @@
 use crate::*;
 use core::fmt::Write;
-use newt_core::frame::{INPUT_CAPS, InputCaps, LayoutRect};
+use newt_core::frame::LayoutRect;
 use newt_core::hit_target::{HitTarget, HitTargets};
 use newt_core::progress::Progress;
 use newt_core::settings_contract::{FONT, FULL_REFRESH, Lookup, ORIENTATION, SLIM_PROGRESS_BAR, TEXT_SIZE, on_off};
@@ -27,7 +27,7 @@ pub fn render_reader_overlay(
         return render_statistics_panel(ui, settings, title, progress, ready, Some(frame), book);
     }
     let g = newt_core::preferences::geometry(settings);
-    let mut c = UiCanvas::new(Some(&mut *frame), g.width.into(), g.height.into());
+    let mut c = UiCanvas::new(Some(&mut *frame), g.width.into(), g.height.into()).with_modality(ui.modality);
     let mut sample = None;
     let card = overlay_geometry(settings).for_panel(ui.panel);
     let OverlayGeometry { x, y, width: w, height: h } = card;
@@ -190,7 +190,7 @@ pub fn render_reader_overlay(
             b"Still opening this book. Try again soon."
         }
         (ReaderPanel::Settings, _) => settings_note(ui, &mut scratch),
-        _ => choose_hint(&INPUT_CAPS),
+        _ => choose_hint(ui.modality.shows_navigation_focus()),
     };
     text(&mut c, x + 22, y + h - 32, hint, 17, false, w - 44);
     drop(c);
@@ -305,9 +305,9 @@ fn chapter_slots<'a>(chapters: &'a ChapterMenuView<'_>) -> impl Iterator<Item = 
     (0..u32::from(info.visible)).filter(move |&i| chapters.row(info.first + i).valid).map(|i| i as i32)
 }
 
-/// The menus' key legend. A touch-first device has no keys to name.
-fn choose_hint(input: &InputCaps) -> &'static [u8] {
-    if input.touch_first() { b"" } else { b"Prev/Next: choose / Select / Back" }
+/// The menus' key legend for button navigation.
+fn choose_hint(show_focus: bool) -> &'static [u8] {
+    if show_focus { b"Prev/Next: choose / Select / Back" } else { b"" }
 }
 
 /// Full refresh's labels. Its value is a page count, not a typed choice.
@@ -330,12 +330,13 @@ fn settings_note<'a>(ui: &ReaderUiState, out: &'a mut [u8; 64]) -> &'a [u8] {
         (false, _, _) => b"Settings storage unavailable",
         (true, ReaderUiNotice::PartialSave, _) => b"Some changes saved. Try again.",
         (true, ReaderUiNotice::SaveFailed, _) => b"Could not verify save. Draft kept.",
+        (true, _, _) if !ui.modality.shows_navigation_focus() => b"",
         // The same pages line as Quick start's card, with the device's note.
         (true, _, SettingsRow::Orientation) => {
             joined(out, ui.draft.orientation.pages_line(), " ", "Home stays in portrait.")
         }
         (true, _, SettingsRow::TextSize | SettingsRow::Font) => b"Book text only. Pages reflow when saved.",
-        _ => choose_hint(&INPUT_CAPS),
+        _ => choose_hint(ui.modality.shows_navigation_focus()),
     }
 }
 
@@ -364,8 +365,8 @@ mod tests {
 
     #[test]
     fn key_legend_names_keys_only_on_a_button_led_device() {
-        assert_eq!(choose_hint(&INPUT_CAPS), b"Prev/Next: choose / Select / Back");
-        assert_eq!(choose_hint(&salamander_device::a4::INPUT_CAPS), b"");
+        assert_eq!(choose_hint(true), b"Prev/Next: choose / Select / Back");
+        assert_eq!(choose_hint(false), b"");
     }
 
     #[test]

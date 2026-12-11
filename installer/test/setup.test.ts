@@ -13,6 +13,12 @@ describe('choices in the link', () => {
     });
   });
 
+  it('keeps A4 Frontlight out of setup links and messages', () => {
+    const choices = readChoices('#frontlight=on&orientation=portrait');
+    expect(choicesHash(choices)).toBe('orientation=portrait');
+    expect(setupMessage(choices).choices).toEqual({ orientation: 'portrait' });
+  });
+
   it('sends only what was chosen, by id, without Wi-Fi', () => {
     expect(setupMessage(readChoices(HASH))).toEqual({
       newt: 'setup',

@@ -14,10 +14,12 @@ use crate::{
 };
 use core::{convert::Infallible, fmt::Write};
 use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError};
-use newt_core::{app::{self, Action, Screen}, frame::INPUT_CAPS, update_confirm};
+use newt_core::{app::{self, Action, Screen}, frame::{INPUT_CAPS, InteractionModality}, update_confirm};
 use newt_input_policy::{self as input, Consumption, native::QueueItem, touch_dispatch::{HomeReturn, PanelAction}};
 use newt_native_input_owner::{InputStart, StartFailure, TaskNotRunning};
 use newt_ui_canvas::Frame;
+#[cfg(feature = "a4")]
+use super::frontlight::{Drawer, Input as DrawerInput};
 
 #[cfg(feature = "dev-usb")]
 struct SleepCompletion {
@@ -65,6 +67,12 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
         // exist yet. Both one-shot magics are consumed once after arbitration.
         let trace = crate::reader_action::Trace::borrow(&action, home.bus.board.monotonic_clock());
         let restored = reader.boot(&mut home, &mut ui, &boot, logical, trace);
+        #[cfg(feature = "a4")]
+        {
+            // Reader restore can replace AppState. The light probe belongs to this boot.
+            ui.displayed.frontlight = Drawer::from_runtime(&home.light);
+            ui.app.frontlight = ui.displayed.frontlight.is_some();
+        }
         if home.consume_retained_boot().is_err() {
             stop(&mut home.bus.log, Some((&mut home.bus.board, logical)), RETAINED);
         }
@@ -85,6 +93,7 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
     logical: &mut Frame, events: &mut Events<'_, '_>, restored: bool, return_to_books: bool,
     #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
 ) -> Result<Infallible, ImageError> {
+    ui.displayed.modality.begin();
     ui.read_info(home, events.action)?;
     home.begin_clock();
     ui.begin_press(reader);
@@ -258,10 +267,13 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 let Some(action) = action else { continue; };
                 let action = newt_input_policy::facing(core_action(action), button, ui.app.screen, ui.displayed.orientation());
                 (action, physical, Some(button), None)
-            } else if INPUT_CAPS.touch.is_some() && let Some(panel) = ui.displayed.touch.get().and_then(|touch| {
-                touch.take(|| events.queue.try_receive_panel())
-            }) {
-                if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books) { continue; }
+            } else if INPUT_CAPS.touch.is_some() && let Some(panel) = {
+                #[cfg(feature = "a4")]
+                { ui.take_panel(home, events, &mut changed) }
+                #[cfg(not(feature = "a4"))]
+                { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
+            } {
+                if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books | Phase::Consent) { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
@@ -284,8 +296,23 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                         if !changed && !moved { ui.displayed.resume_touch(events.control); }
                         continue;
                     }
+                }
+                // Physical queue presses have a button code. Panel taps and the
+                // Backs from a Home-key hold use the same touch modality.
+                if physical && ui.displayed.modality.observe(
+                    if button.is_some() { InteractionModality::ButtonNavigation } else { InteractionModality::TouchDirect },
+                    action, ui.app.screen == Screen::EpubReading && reader.on_page(),
+                ) {
+                    ui.home_refresh.invalidate();
+                    newt_library_current_ui::invalidate_frame(&mut ui.library);
                     changed = true;
                 }
+            }
+            #[cfg(feature = "a4")]
+            if let DrawerInput::Repaint = ui.frontlight_action(home, action) {
+                ui.frontlight_paint_needed();
+                changed = true;
+                break;
             }
             #[cfg(feature = "dev-usb")]
             let before = (ui.app.screen, reader.facts().opened, home.bus.board.millis());
@@ -357,12 +384,16 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             sleep(home, ui, reader, logical, events, completion)?;
             continue;
         }
+        #[cfg(feature = "a4")]
+        let touching_drawer = ui.displayed.frontlight.as_ref().is_some_and(Drawer::touching);
+        #[cfg(not(feature = "a4"))]
+        let touching_drawer = false;
         if changed || moved {
             ui.read_info(home, events.action)?;
             if !continues_reopen(ui, reader) {
                 paint(home, ui, reader, logical, events, false, !changed)?;
             }
-        } else if background_ready(ui) && home.bus.board.millis().wrapping_sub(ui.last_battery_read) >= 60_000 {
+        } else if !touching_drawer && background_ready(ui) && home.bus.board.millis().wrapping_sub(ui.last_battery_read) >= 60_000 {
             let previous = (ui.info.battery_known, ui.info.battery_percent);
             ui.read_info(home, events.action)?;
             let different = previous.0 != ui.info.battery_known || ui.info.battery_known && previous.1 != ui.info.battery_percent;
@@ -391,7 +422,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         });
         // Home was just painted: drop the stale presses before any idle card work.
         if ui.home_unseen { continue; }
-        if ui.setup.holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
+        if touching_drawer || ui.setup.holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);
         reader.publish_accepted_open(home, ui, logical, events);
         if repaint && !continues_reopen(ui, reader) {
@@ -421,6 +452,10 @@ fn background_ready(ui: &Application<'_>) -> bool {
 pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, force: bool, status_only: bool,
 ) -> Result<(), Error> {
+    #[cfg(feature = "a4")]
+    if !ui.frontlight_allowed() && let Some(drawer) = &mut ui.displayed.frontlight {
+        drawer.close(home);
+    }
     ui.settle_press(reader);
     let result = match ui.app.screen {
         Screen::Home => {

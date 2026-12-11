@@ -19,6 +19,7 @@ static_assert(sizeof(A4PanelEvent) == 16);
 extern "C" {
 // Call once on the boot task before launching either endpoint.
 esp_err_t np_a4_panel_begin();
+uint8_t np_a4_panel_ready();
 // Sole producer. Never call from an ISR.
 void np_a4_panel_poll(uint32_t now);
 // Sole consumer.

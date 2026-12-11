@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Shared Pocket Pause UI and owner from pinned pause_render.cpp/pause_app.h.
-use crate::{Definition, NO_SELECTION, State as TinyState, draw_note, render_unavailable};
+use crate::{BOTTOM, Definition, NO_SELECTION, State as TinyState, draw_note, render_unavailable};
 use newt_core::{
     app::{self, Action, AppState},
     durable::Backend,
@@ -8,14 +8,15 @@ use newt_core::{
     pause_store::{Namespace, Store, StoreError},
 };
 use newt_system_ui::{
-    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH, SystemBar,
+    SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH, SystemBar,
     SystemButtons, SystemPage,
 };
 use newt_ui_canvas::Frame;
 
 pub const BUILTIN_BYTES: &[u8; crate::WIRE_BYTES] = include_bytes!("pocket-pause.app");
-const BODY_TOP: i32 = 150;
-const SETTINGS_TOP: i32 = 196;
+const BODY_TOP: i32 = SYSTEM_BODY_TOP + 4;
+const SUBTITLE_TOP: i32 = SYSTEM_BODY_TOP - 8;
+const SETTINGS_TOP: i32 = SYSTEM_BODY_TOP + 50;
 
 /// Exact zero-padded fields, including every card, identify the built-in app.
 pub fn is_pocket_pause(definition: &Definition) -> bool {
@@ -80,14 +81,14 @@ fn render_to(
             Some(b"Your pauses"),
             targets,
         );
-        page.canvas().paragraph(
-            LEFT,
-            138,
-            Some(b"Choose the pauses you want to see."),
-            24,
-            WIDTH,
-            190,
-        );
+        let subtitle = Some(b"Choose the pauses you want to see.".as_slice());
+        let settings_top = if newt_core::frame::INPUT_CAPS.touch_first() {
+            let rows = newt_ui_canvas::paragraph_rows(subtitle, 24, WIDTH);
+            SETTINGS_TOP + (rows - 1).max(0) * 33
+        } else {
+            SETTINGS_TOP
+        };
+        page.canvas().paragraph(LEFT, SUBTITLE_TOP, subtitle, 24, WIDTH, settings_top - 6);
         for index in 0..model::PROMPT_COUNT {
             // Matches the pinned 48-byte snprintf scratch; the exact built-in
             // title is at most 32 bytes and every suffix fits before its NUL.
@@ -103,7 +104,7 @@ fn render_to(
             };
             label[n + 2..n + 2 + suffix.len()].copy_from_slice(suffix);
             page.selectable_row(
-                SETTINGS_TOP,
+                settings_top,
                 index,
                 Some(&label),
                 state.settings_focus == index,
@@ -111,7 +112,7 @@ fn render_to(
             );
         }
         page.selectable_row(
-            SETTINGS_TOP,
+            settings_top,
             model::PROMPT_COUNT,
             Some(if writable {
                 b"Save pauses"
@@ -121,7 +122,7 @@ fn render_to(
             on_save,
             model::PROMPT_COUNT as u8,
         );
-        let note_top = SETTINGS_TOP + (model::PROMPT_COUNT as i32 + 1) * SYSTEM_ROW_PITCH + 26;
+        let note_top = settings_top + (model::PROMPT_COUNT as i32 + 1) * SYSTEM_ROW_PITCH + 26;
         if !writable {
             page.canvas().paragraph(
                 LEFT,
@@ -129,7 +130,7 @@ fn render_to(
                 Some(b"Saved pauses are unavailable. Changes cannot be saved."),
                 24,
                 WIDTH,
-                700,
+                BOTTOM,
             );
         } else if state.save_unconfirmed {
             page.canvas().paragraph(
@@ -138,7 +139,7 @@ fn render_to(
                 Some(b"Could not confirm the save. Existing pauses kept; after a restart they may change."),
                 24,
                 WIDTH,
-                700,
+                BOTTOM,
             );
         }
         return;
@@ -176,7 +177,7 @@ fn render_to(
                 );
                 page.canvas().paragraph(LEFT, BODY_TOP+70,
                     Some(b"Your saved choices could not be loaded. No pause will be shown until they are available."),
-                    32, WIDTH, 700);
+                    32, WIDTH, BOTTOM);
             } else {
                 page.canvas().text(
                     LEFT,
@@ -193,7 +194,7 @@ fn render_to(
                     b"Your pauses are turned off. Press Edit to turn one on."
                 };
                 page.canvas()
-                    .paragraph(LEFT, BODY_TOP + 70, Some(text), 32, WIDTH, 700);
+                    .paragraph(LEFT, BODY_TOP + 70, Some(text), 32, WIDTH, BOTTOM);
             }
             false
         }

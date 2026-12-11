@@ -7,6 +7,7 @@ license = "MIT AND OFL-1.1"
 publish = false
 [features]
 default = []
+a4 = ["newt-core/a4"]
 host-probe = []
 [dependencies]
 newt-device-ui = { path = "../device-ui" }

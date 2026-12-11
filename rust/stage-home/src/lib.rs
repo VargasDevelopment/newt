@@ -28,6 +28,7 @@ pub enum HomeFocusStyle {
     Approved,
     #[default]
     BinaryCursor,
+    None,
 }
 #[derive(Clone, Copy, Default)]
 pub enum HomeLayout {
@@ -39,6 +40,14 @@ pub struct HomeStyle<'a> {
     pub layout: HomeLayout,
     pub focus: HomeFocusStyle,
     pub backdrop: Option<&'a StageBackdrop>,
+}
+impl HomeStyle<'_> {
+    pub fn for_modality(modality: newt_core::frame::RuntimeModality) -> Self {
+        Self {
+            focus: if modality.shows_navigation_focus() { HomeFocusStyle::BinaryCursor } else { HomeFocusStyle::None },
+            ..Self::default()
+        }
+    }
 }
 /// Only the two telemetry fields Home reads for its header.
 #[derive(Default)]

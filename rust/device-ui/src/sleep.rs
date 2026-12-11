@@ -522,7 +522,13 @@ pub(crate) fn render_sleep_screen_settings_to(
         SettingsNotice::SleepWeekSaveFailed,
         SettingsNotice::SleepHabitSaveFailed,
     ];
-    let i = pos as usize;
+    let i = if bar.modality.shows_navigation_focus() {
+        pos as usize
+    } else if let Some(i) = failed.iter().position(|&failure| failure == notice) {
+        i
+    } else {
+        return;
+    };
     let note = if i < 3 && notice == failed[i] {
         let _ = write!(
             Buffer::new(&mut buf),

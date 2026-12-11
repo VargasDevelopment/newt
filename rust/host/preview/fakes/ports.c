@@ -526,6 +526,14 @@ static void preview_a4_step(uint8_t code, unsigned step) {
     fclose(file);
 
     preview_advance(8);
+    if (!duration) {
+        // Single sample, so the UI can run between moves of the same contact.
+        // The ordinary timed tap below still begins and ends at a clean lift.
+        const unsigned count = x == UINT16_MAX ? 0 : x == UINT16_MAX - 1 ? 2 : 1;
+        preview_a4_sample(count, x, y);
+        press(UINT8_MAX);
+        return;
+    }
     preview_a4_sample(0, 0, 0);
     press(UINT8_MAX);
     preview_a4_sample(1, x, y);

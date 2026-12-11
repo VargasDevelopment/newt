@@ -72,13 +72,14 @@ fn settings(
     let mut page = SystemPage::collect(
         frame,
         bar,
-        crate::buttons::settings_buttons(row, info.firmware_switch),
+        crate::buttons::settings_buttons(state, info.firmware_switch),
         Some(b"Settings"),
         targets,
     );
     let mut label = [0; 48];
     let mut note = [0; 128];
-    for (i, r) in SettingsRow::ALL.iter().enumerate() {
+    let rows = state.settings_rows();
+    for (i, r) in rows.iter().enumerate() {
         let mut b = Buffer::new(&mut label);
         let _ = match r {
             SettingsRow::TimeZone => write!(b, "{}: {}", const { TIME_ZONE.name }, time_zone_label(zone)),
@@ -100,12 +101,28 @@ fn settings(
                 SettingsRow::Wifi => WIFI.name,
                 SettingsRow::About => "About",
                 SettingsRow::QuickStart => "Quick start",
+                #[cfg(feature = "a4")]
+                SettingsRow::Frontlight => newt_core::settings_contract::FRONTLIGHT.name,
                 _ => "",
             }),
         };
         page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&label), *r == row, i as u8);
     }
     let notice = state.settings_notice;
+    let row = if bar.modality.shows_navigation_focus() {
+        row
+    } else {
+        match notice {
+            SettingsNotice::Saved | SettingsNotice::SaveFailed => SettingsRow::TimeZone,
+            SettingsNotice::FormatSaved | SettingsNotice::FormatSaveFailed => SettingsRow::TimeFormat,
+            SettingsNotice::UpdateNotStarted => SettingsRow::Update,
+            SettingsNotice::WifiNotStarted => SettingsRow::Wifi,
+            SettingsNotice::QuickStartSaveFailed => SettingsRow::QuickStart,
+            _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
+                | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => SettingsRow::FirmwareSwitch,
+            _ => return,
+        }
+    };
     if row == SettingsRow::FirmwareSwitch {
         switch_note(info.firmware_switch, info.other_firmware, &mut note);
     } else {
@@ -159,7 +176,7 @@ fn settings(
             _ => return,
         };
     }
-    let note_top = SYSTEM_BODY_TOP + SettingsRow::ALL.len() as i32 * SYSTEM_ROW_PITCH + 26;
+    let note_top = SYSTEM_BODY_TOP + rows.len() as i32 * SYSTEM_ROW_PITCH + 26;
     para(page.canvas(), SYSTEM_CONTENT_LEFT, note_top, &note, 21, SYSTEM_CONTENT_WIDTH, note_top + 129);
 }
 // Leave room for the longest prefix and all 23 version bytes.
@@ -467,12 +484,14 @@ pub fn render_device_ui_to(
                 settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());
             }
             let labels = TIME_ZONE_LABELS.map(|v| Some(v.as_bytes()));
-            let list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
+            let mut list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
+            list.current = Some(zone as u8);
             newt_system_ui::render_list_overlay_to(
                 &list,
                 state.list_focus,
                 scratch.as_deref(),
                 frame.as_deref_mut(),
+                bar.modality,
                 targets,
             );
             draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());

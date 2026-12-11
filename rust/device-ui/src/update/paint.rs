@@ -5,7 +5,6 @@ use super::dispatch::{can_check, connect_focused, firmware, forget_focused, netw
 use crate::{Buffer, TEXT_BOTTOM, cstr};
 use crate::device_copy::*;
 use core::fmt::Write;
-use newt_core::frame::{INPUT_CAPS, InputCaps};
 use newt_core::update_card::FILE_BYTES;
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, folded_name, paragraph_rows, text_width};
@@ -87,15 +86,16 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
         c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
         top += rows.max(1) * 30 + 16;
     };
-    if returning {
+    let show_focus = bar.modality.shows_navigation_focus();
+    if show_focus && returning {
         if let Some(index) = offer {
             joined(&mut note, &[b"Return to the official release: ", view.running.to_bytes(), b" to ", &view.offers[index].manifest.version, b". This version is older."]);
             paragraph(&note);
         }
-    } else if let Some(index) = offer { offer_note(view, &view.offers[index], &mut note); paragraph(&note); }
+    } else if let Some(index) = offer.filter(|_| show_focus) { offer_note(view, &view.offers[index], &mut note); paragraph(&note); }
     else if !view.card_ready { paragraph(b"No card found. Insert the card, then open Update again."); }
-    else if wifi { paragraph(b"Save a Wi-Fi network to check GitHub for updates."); }
-    else { paragraph(b"Downloads a newer Newt from GitHub to the card with the saved Wi-Fi network."); }
+    else if (show_focus || count == 0) && wifi { paragraph(b"Save a Wi-Fi network to check GitHub for updates."); }
+    else if show_focus || count == 0 { paragraph(b"Downloads a newer Newt from GitHub to the card with the saved Wi-Fi network."); }
     if check && view.card_ready && count == 0 {
         paragraph(b"Or copy newt.bin and newt.manifest to /Newt/Update/.");
         paragraph(b"To install another firmware, copy its .bin file there.");
@@ -152,8 +152,8 @@ pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> S
     SystemButtons::explicit(Some(b"Back"), confirm, Some(b"Left"), Some(b"Right"))
 }
 /// Buttons move the keyboard's focus; a touch-first device has no buttons to name.
-fn row_hint(caps: &InputCaps) -> Option<&'static [u8]> {
-    (!caps.touch_first()).then_some(b"The side buttons move between rows.")
+fn row_hint(show_focus: bool) -> Option<&'static [u8]> {
+    show_focus.then_some(b"The side buttons move between rows.")
 }
 fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
@@ -169,7 +169,7 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
     let _ = write!(Buffer::new(&mut text), "{} {}.{}", typed, if typed == 1 { "character" } else { "characters" },
         if complete { "" } else { " At least 8." });
     c.text(SYSTEM_CONTENT_LEFT, FIELD_TOP + 72, Some(&text), 21, false, SYSTEM_CONTENT_WIDTH, true);
-    if let Some(hint) = row_hint(&INPUT_CAPS) {
+    if let Some(hint) = row_hint(bar.modality.shows_navigation_focus()) {
         c.paragraph(SYSTEM_CONTENT_LEFT, FIELD_TOP + 110, Some(hint), 21, SYSTEM_CONTENT_WIDTH, FIELD_TOP + 170);
     }
     const UNIT: i32 = SYSTEM_CONTENT_WIDTH / 20;
@@ -183,7 +183,7 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
         let top = KEYS_TOP + i32::from(r) * 54;
         for k in 0..count {
             let Some(key) = keyboard::key(view.symbols, view.shifted, r, k) else { continue; };
-            let width = key.width * UNIT; let focused = r == row && k == column;
+            let width = key.width * UNIT; let focused = bar.modality.shows_navigation_focus() && r == row && k == column;
             let bold = key.kind == keyboard::Kind::Shift && view.shifted && !view.symbols;
             let byte = [key.byte];
             let label: &[u8] = match key.kind { keyboard::Kind::Text => byte.as_slice(), keyboard::Kind::Space => b"Space",
@@ -323,8 +323,8 @@ mod tests {
 
     #[test]
     fn only_button_led_devices_name_the_side_buttons() {
-        assert_eq!(row_hint(&INPUT_CAPS), Some(b"The side buttons move between rows.".as_slice()));
-        assert_eq!(row_hint(&salamander_device::a4::INPUT_CAPS), None);
+        assert_eq!(row_hint(true), Some(b"The side buttons move between rows.".as_slice()));
+        assert_eq!(row_hint(false), None);
     }
 
     #[test]

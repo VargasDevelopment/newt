@@ -20,7 +20,10 @@ use newt_stage_home::{HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle
 #[derive(Default)]
 pub struct DisplayReceipt {
     pub generation: u32,
+    #[cfg(feature = "a4")]
+    pub(crate) frontlight: Option<super::frontlight::Drawer>,
     pub touch: newt_input_policy::touch_dispatch::DeviceTouch,
+    pub modality: newt_input_policy::touch_dispatch::ModalityTracker,
     orientation: Orientation,
     pub valid: bool,
     pub grayscale: bool,
@@ -58,6 +61,13 @@ impl Drop for Composition<'_> {
 }
 impl DisplayReceipt {
     pub fn orientation(&self) -> Orientation { self.orientation }
+
+    // The resume picture and the fully composed page must include the same
+    // screen controls before the display checks whether their pixels differ.
+    #[cfg(feature = "a4")]
+    pub(crate) fn compose_reading_frontlight(&self, logical: &mut Frame, orientation: Orientation) {
+        if let Some(drawer) = &self.frontlight { drawer.compose(logical, orientation); }
+    }
 
     pub fn publish_touch(&mut self, control: &UiControl<'_>) {
         if let Some(touch) = self.touch.get() { control.publish_touch_frame(touch.capture_frame()); }
@@ -243,8 +253,8 @@ pub fn home(
     shown.publish_touch(control);
     let cleanup = force || budget.needs_full();
     let focus = !cleanup && policy.focus_only(runtime.rest.app, info, &data, home.clock.shown(marker));
-    let quiet = style.focus == HomeFocusStyle::BinaryCursor;
-    if focus && quiet && usize::from(policy.selected()) < newt_stage_home::STAGE_FOCUS_REGIONS.len()
+    let quiet = style.focus != HomeFocusStyle::Approved;
+    if focus && style.focus == HomeFocusStyle::BinaryCursor && usize::from(policy.selected()) < newt_stage_home::STAGE_FOCUS_REGIONS.len()
         && home.bus.board.gray_encoding(GrayMode::Direct)? == GrayEncoding::AbsolutePlanes {
         let next = home_section(runtime.rest.app.selected) as u32;
         if newt_stage_home::render_stage_home_focus(next, HomePlane::Msb, Some(logical)) {
@@ -266,10 +276,12 @@ pub fn home(
     // (BwGc + pre-condition + AA nudge). Warm returns try Overlay where supported.
     let overlay = if quiet && shown.valid && !cleanup && (!shown.grayscale || shown.overlay) {
         overlay(runtime, board, info, &data, logical, style, cover, identity,
-            shown.overlay, &mut panels)?
+            shown.overlay, &mut panels,
+            #[cfg(feature = "a4")] shown.frontlight.as_ref())?
     } else { false };
     let gray = if overlay { true } else {
-        direct(runtime, board, info, &data, logical, style, cover, identity, &mut panels)?
+        direct(runtime, board, info, &data, logical, style, cover, identity, &mut panels,
+            #[cfg(feature = "a4")] shown.frontlight.as_ref())?
     };
     policy.remember(runtime.rest.app, info, &data);
     // An overlay base clears only after a resync; crediting every Home visit would put off
@@ -290,6 +302,7 @@ pub fn home(
 fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo,
     data: &HomeData<'_>, logical: &mut Frame, style: &HomeStyle<'_>, cover: &mut HomeCover, identity: Option<&SdResumeRecord>,
     rebase: bool, panels: &mut Option<&mut PanelRing>,
+    #[cfg(feature = "a4")] frontlight: Option<&super::frontlight::Drawer>,
 ) -> Result<bool, Error> {
     if board.gray_encoding(GrayMode::Overlay)? != GrayEncoding::OverlayMasks { return Ok(false); }
     // The frozen optional one-paint mask; failure enters the real Direct path.
@@ -298,6 +311,8 @@ fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInf
     read_cover(board, cover, identity);
     let cover = cover.held();
     runtime.paint_home(info, data, HomePlane::Msb, Some(logical), style, cover.as_ref());
+    #[cfg(feature = "a4")]
+    if let Some(drawer) = frontlight { drawer.compose_home(logical, HomePlane::Msb); }
     native(board, logical, true)?;
     masks.copy_from_slice(frame(board)?);
     if rebase && !allow_gray_io(drive_from_inverse(board))? { return Ok(false); }
@@ -306,6 +321,8 @@ fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInf
         return Ok(false);
     }
     runtime.paint_home(info, data, HomePlane::Lsb, Some(logical), style, cover.as_ref());
+    #[cfg(feature = "a4")]
+    if let Some(drawer) = frontlight { drawer.compose_home(logical, HomePlane::Lsb); }
     native(board, logical, true)?;
     for (lsb, msb) in frame(board)?.iter_mut().zip(masks.iter_mut()) {
         let original = *lsb;
@@ -323,6 +340,7 @@ fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInf
 fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo,
     data: &HomeData<'_>, logical: &mut Frame, style: &HomeStyle<'_>, cover: &mut HomeCover, identity: Option<&SdResumeRecord>,
     panels: &mut Option<&mut PanelRing>,
+    #[cfg(feature = "a4")] frontlight: Option<&super::frontlight::Drawer>,
 ) -> Result<bool, Error> {
     let caps = board.gray_encoding(GrayMode::Direct)?;
     read_cover(board, cover, identity);
@@ -339,6 +357,8 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
             }
             for (plane, sdk) in [(HomePlane::Lsb, GrayPlane::Lsb), (HomePlane::Msb, GrayPlane::Msb)] {
                 runtime.paint_home(info, data, plane, Some(logical), style, cover.as_ref());
+                #[cfg(feature = "a4")]
+                if let Some(drawer) = frontlight { drawer.compose_home(logical, plane); }
                 native(board, logical, true)?;
                 if !allow_gray_io(board.gray_copy_frame(sdk))? {
                     break 'direct;
@@ -351,6 +371,8 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
         }
     }
     runtime.paint_home(info, data, HomePlane::Monochrome, Some(logical), style, cover.as_ref());
+    #[cfg(feature = "a4")]
+    if let Some(drawer) = frontlight { drawer.compose_home(logical, HomePlane::Monochrome); }
     native(board, logical, false)?;
     binary_panel(board, panels.as_deref_mut(), Refresh::Full, "home-fallback")?;
     Ok(false)

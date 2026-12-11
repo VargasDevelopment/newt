@@ -87,7 +87,7 @@ fn missing_cover(c: &mut StageCanvas<'_>, title: &[u8]) {
     }
     white_text(c, left, LAYOUT.top + 300, b"No cover", R21, 144, Start, 1);
 }
-fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool) {
+fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool, focus: HomeFocusStyle) {
     let centre = LAYOUT.centre;
     let title_width = LAYOUT.title_width;
     let (lines, n) = wrap::<TITLE_LINES>(&w.title, B32, title_width);
@@ -108,7 +108,7 @@ fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool) 
         text(c, centre, y + 68, w.hint, R24, title_width, Middle);
         return;
     }
-    let tail = match book_prompt(&INPUT_CAPS, d.ready_to_begin()) {
+    let tail = match book_prompt(&INPUT_CAPS, focus == HomeFocusStyle::None, d.ready_to_begin()) {
         BookPrompt::AfterReadKey(tail) => tail,
         BookPrompt::Line(line) => {
             text(c, centre, y + 68, line, R24, title_width, Middle);
@@ -127,8 +127,9 @@ fn stage_book(
     d: &HomeData<'_>,
     prepared: Option<&PreparedHomeCover<'_>>,
     no_card: bool,
+    focus: HomeFocusStyle,
 ) {
-    let w = stage_text(d);
+    let w = crate::words::stage_text_with_input(d, focus == HomeFocusStyle::None);
     if no_card {
         empty_slot(c, None);
     } else if let Some(p) = prepared.filter(|p| p.ready && d.flags & CARD_FLAGS == 0) {
@@ -136,7 +137,7 @@ fn stage_book(
     } else {
         missing_cover(c, &w.title);
     }
-    book(c, d, &w, no_card);
+    book(c, d, &w, no_card, focus);
 }
 fn icon(c: &mut StageCanvas<'_>, section: HomeSection, cx: i32, cy: i32) {
     match section {
@@ -184,7 +185,7 @@ fn dock(c: &mut StageCanvas<'_>, focused: HomeSection, focus: HomeFocusStyle) {
         let (w, h) = (i32::from(tile.right) - x, i32::from(tile.bottom) - top);
         let centre = x + w / 2;
         let section = home_section(i as u32);
-        let on = section == focused;
+        let on = section == focused && focus != HomeFocusStyle::None;
         if on && !quiet {
             c.halo(x, top, w, h);
         }
@@ -305,7 +306,7 @@ pub fn render_stage_home_focused(
             Middle,
         );
     } else {
-        stage_book(&mut c, data, cover, no_card);
+        stage_book(&mut c, data, cover, no_card, focus);
     }
     dock(&mut c, home_section(state.selected), focus);
     rail(&mut c, !no_book);

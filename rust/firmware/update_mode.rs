@@ -7,7 +7,7 @@ use crate::{app_image::Events, app_runtime::run_loop::ImageError, update_install
     update_native::Sdk, update_radio::{self, Ports, WifiJoinReport},
     update_runtime::{self, FlashFence, UpdateView}, update_state::State, update_ui::ModeUi,
     wifi_secrets::Wipe};
-use newt_core::{frame::Frame, update_card::{self, slot_installer::InstallIssue},
+use newt_core::{frame::{Frame, INPUT_CAPS, InteractionModality}, update_card::{self, slot_installer::InstallIssue},
     update_manifest::UpdateKind, update_mode_request::UpdateModeRequest,
     wifi_network_store::workflow::WifiChoice};
 use newt_device_ui::update::{self, UpdateIntent};
@@ -28,6 +28,7 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
     sdk: &mut Sdk, events: &mut Events<'_, '_>, request: UpdateModeRequest, card_ready: bool,
     online: &mut impl Online,
 ) -> ! {
+    ui.begin_modality();
     let mut installer = Installer::new();
     view.quick_start = request == UpdateModeRequest::QuickStartWifi;
     if update_runtime::needs_card_offers(request) { scan_offers(ui, view, card_ready); }
@@ -44,33 +45,33 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
         let before = ui.generation();
         let mut synthetic = false;
         loop {
-            let mut touched_row = false;
-            let action = match ui.next_action(view, Some(logical), events, &mut synthetic) {
-                Ok(Some(action)) => action,
+            let (action, side, source) = match ui.next_action(view, Some(logical), events, &mut synthetic) {
+                Ok(Some((action, side, physical))) => (action, side, physical.then_some(InteractionModality::ButtonNavigation)),
                 Ok(None) => {
                     use newt_input_policy::touch_dispatch::{PanelAction, action_with_selection};
                     let action = match ui.take_panel_action(events) {
                         // Update leaves by restarting, so a Home-key hold is a single Back here.
                         Some(PanelAction::Home) => newt_core::app::Action::Back,
                         Some(PanelAction::Tap(tap)) => {
-                            let Some(action) = action_with_selection(tap, |index| {
-                                let before = (view.focus, view.network_focus);
-                                let accepted = update::select_update_row(view, index);
-                                touched_row = before != (view.focus, view.network_focus);
-                                accepted
-                            }) else { continue; };
+                            let Some(action) = action_with_selection(tap, |index|
+                                update::select_update_row(view, index)) else { continue; };
                             action
                         }
                         None => break,
                     };
-                    (action, false)
+                    (action, false, Some(InteractionModality::TouchDirect))
                 }
                 Err(_) => leave(ui, view, Some(logical), sdk, events, "Newt"),
             };
             last_press = ui.bus.board.millis();
             ui.suspend_touch(events.control);
-            let mut intent = update::dispatch_update(view, action.0, action.1, &Wipe);
-            if intent == UpdateIntent::None && touched_row { intent = UpdateIntent::Repaint; }
+            let navigable = matches!(view.page, update::UpdatePage::List | update::UpdatePage::Networks | update::UpdatePage::Password);
+            // A Back tap can return from a page with no cursor to a list that has one.
+            let modality_changed = INPUT_CAPS.touch_first() && source.is_some_and(|source| {
+                (source == InteractionModality::TouchDirect || navigable) && ui.observe(source, action)
+            });
+            let mut intent = update::dispatch_update(view, action, side, &Wipe);
+            if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }
             let result = match intent {
                 UpdateIntent::None => {
                     ui.resume_touch(events.control);

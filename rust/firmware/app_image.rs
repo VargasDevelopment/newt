@@ -75,6 +75,7 @@ pub trait Reader {
         events: &mut Events<'_, '_>, force: bool) -> Result<bool, Error>;
     fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_>;
     fn facts(&self) -> ReaderFacts;
+    fn on_page(&self) -> bool;
     fn select_touch_row(&mut self, index: u8) -> bool;
     fn has_saved_place(&self) -> bool;
     fn diagnostics(&self, out: &mut Diagnostics);
@@ -142,6 +143,10 @@ pub struct Application<'sdk> {
 }
 
 impl<'sdk> Application<'sdk> {
+    pub(crate) fn modality(&self) -> newt_core::frame::RuntimeModality {
+        self.displayed.modality.current()
+    }
+
     /// Package and Pause precede reader preference/retained restoration, as
     /// frozen setup. Battery/Wire initialization waits until input has begun.
     pub fn new(board: &mut Board<'sdk>, nvs: &mut Sdk552, probe: &Probe,
@@ -326,6 +331,8 @@ impl<'sdk> Application<'sdk> {
         self.home_cover.release();
         let composition = display::Composition::new(trace);
         if !crate::sample_scene::paint(&self.app, Some(logical)) { return Ok(false); }
+        #[cfg(feature = "a4")]
+        self.displayed.compose_reading_frontlight(logical, newt_core::preferences::Orientation::Portrait);
         #[cfg(feature = "dev-usb")]
         let panels = Some(&mut *self.panels);
         #[cfg(not(feature = "dev-usb"))]
@@ -340,19 +347,26 @@ impl<'sdk> Application<'sdk> {
         build: BuildIdentity<'_>, force: bool, control: &UiControl<'_>, trace: Trace<'_>,
     ) -> Result<bool, Error> {
         let started = display::refresh_start(&mut home.bus.board);
+        #[cfg(feature = "a4")]
+        let frontlight = self.frontlight_allowed();
         let Self { app, library, tiny, pause, installed, prompt, quick_start, setup, info, displayed,
             ui_refresh, home_refresh, home_cover, .. } = self;
         let app_unavailable = installed.unavailable();
         let runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, definition: installed.running(), prompt }, quick_start };
         let composition = display::Composition::new(trace);
-        let Some(prepared) = runtime.prepare_actual_system(home, info, false) else { return Ok(false); };
+        let Some(mut prepared) = runtime.prepare_actual_system(home, info, false) else { return Ok(false); };
+        prepared.bar.modality = displayed.modality.current();
         home_refresh.invalidate();
         home_cover.release();
         let stats = runtime.rest.app.screen == Screen::Device
             && app::device_page(runtime.rest.app) == app::DevicePage::ReadingStats;
         let painted = if matches!(setup.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary) {
-            if let Some(touch) = displayed.touch.get() { touch.invalidate(); }
-            crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical);
+            if let Some(touch) = displayed.touch.get() {
+                crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical,
+                    touch.stage(newt_core::frame::SCREEN));
+            } else {
+                crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical, &mut ());
+            }
             true
         } else if let Some(touch) = displayed.touch.get() {
             let targets = touch.stage(newt_core::frame::SCREEN);
@@ -375,6 +389,10 @@ impl<'sdk> Application<'sdk> {
             })??
         };
         if painted {
+            #[cfg(feature = "a4")]
+            if frontlight && let Some(drawer) = &displayed.frontlight {
+                drawer.compose(logical, newt_core::preferences::Orientation::Portrait);
+            }
             #[cfg(feature = "dev-usb")]
             let panels = Some(&mut *self.panels);
             #[cfg(not(feature = "dev-usb"))]
@@ -405,7 +423,7 @@ impl<'sdk> Application<'sdk> {
         #[cfg(not(feature = "dev-usb"))]
         let panels = None;
         let Some(painted) = display::home(&runtime, home, home_refresh, ui_refresh, displayed,
-            &header, view.data, logical, &HomeStyle::default(), home_cover, view.identity, force, status_only, panels, control)? else {
+            &header, view.data, logical, &HomeStyle::for_modality(displayed.modality.current()), home_cover, view.identity, force, status_only, panels, control)? else {
             return Ok(None);
         };
         #[cfg(feature = "dev-usb")]

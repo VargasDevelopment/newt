@@ -71,6 +71,12 @@ impl<'sdk> ModeUi<'sdk> {
             #[cfg(feature = "dev-usb")] panels,
             #[cfg(feature = "dev-usb")] fingerprint: *fingerprint })
     }
+    pub fn begin_modality(&mut self) { self.displayed.modality.begin(); }
+
+    pub fn observe(&mut self, source: newt_core::frame::InteractionModality, action: Action) -> bool {
+        self.displayed.modality.observe(source, action, false)
+    }
+
     pub fn generation(&self) -> u32 { self.displayed.generation }
     pub fn trace_heap(&mut self, when: &str) -> Result<(), HardwareError> {
         self.with_parts(|_, parts| parts.trace_heap(when))
@@ -128,8 +134,9 @@ impl<'sdk> ModeUi<'sdk> {
     /// protocol as the app. No press made during a blocking operation is lost.
     pub fn next_action(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>,
         synthetic: &mut bool,
-    ) -> Result<Option<(Action, bool)>, ImageError> {
+    ) -> Result<Option<(Action, bool, bool)>, ImageError> {
         while let Some(item) = events.queue.try_receive() {
+            let physical = frame::INPUT_CAPS.touch_first() && matches!(&item, QueueItem::Physical(_));
             let button = match item {
                 QueueItem::Physical(event) => {
                     #[cfg(feature = "dev-usb")]
@@ -162,7 +169,7 @@ impl<'sdk> ModeUi<'sdk> {
                 input::Action::Previous => Action::Previous, input::Action::Next => Action::Next,
                 input::Action::Activate => Action::Activate, input::Action::Back => Action::Back,
                 input::Action::Sleep => Action::Sleep, input::Action::Read => Action::Read };
-            return Ok(Some((action, button == 4 || button == 5)));
+            return Ok(Some((action, button == 4 || button == 5, physical)));
         }
         Ok(None)
     }
@@ -286,8 +293,9 @@ impl Parts<'_, '_> {
         if let Some(touch) = self.displayed.touch.get() { touch.invalidate(); }
         let started = display::refresh_start(board);
         let full = if let Some(logical) = logical {
-            let bar = self.clock.with_context(read_clock, |clock| clock.read_system_bar(
+            let mut bar = self.clock.with_context(read_clock, |clock| clock.read_system_bar(
                 &mut Bus { board, log: self.log }, self.info, radio_on));
+            bar.modality = self.displayed.modality.current();
             let erase = draw(&bar, logical, self.displayed);
             let full = !self.displayed.valid || self.budget.needs_full() || erase;
             frame::to_native_frame(logical, board.frame()?.try_into().map_err(|_| Error::Length)?, Orientation::Portrait);

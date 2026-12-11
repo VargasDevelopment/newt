@@ -54,6 +54,8 @@ impl Runtime {
         let observations = profile.map(|profile| super::profile::Observations { profile, clock });
         let file_observer = observations.as_ref().map(|o| o as &dyn selected::FileObserver);
         let hash_observer = observations.as_ref().map(|o| o as &dyn crate::reader_hash::SourceHashObserver);
+        let modality = ui.modality();
+        self.reader_ui.modality = modality;
         let info = snapshot_info(&ui.info);
         let app = ui.app;
         let marker = home.clock.begin_paint();
@@ -92,7 +94,7 @@ impl Runtime {
         let mut producer_metadata_owed = false;
         let title_deferred = self.selection.flags() & flag::TITLE_DEFERRED != 0;
         let mut clock_text = [0; 9];
-        let sleep_style = newt_device_ui::HomeStyle::default();
+        let sleep_style = newt_device_ui::HomeStyle::for_modality(modality);
         let mut sleep_home;
         let scene = if let Some(extras) = sleep_extras {
             sleep_home = self.projection.view(&self.selection, true);

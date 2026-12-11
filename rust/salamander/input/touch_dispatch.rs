@@ -1,10 +1,47 @@
 // SPDX-License-Identifier: MIT
 //! Capture epochs and targets for the last completed interactive paint.
-use newt_core::{app::Action, frame::{INPUT_CAPS, SCREEN, Screen}, hit_target::HitTargets, preferences::Orientation};
+use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, RuntimeModality, SCREEN, Screen}, hit_target::HitTargets, preferences::Orientation};
 use crate::{ResolvedTap, resolve, touch::{PanelEvent, TouchFrame, TouchOutcome,
     TouchThresholds, TouchTracker}};
 
 pub type Targets = HitTargets<16>;
+
+/// Only admitted input can change presentation. A failed panel boot pins focus.
+#[derive(Default)]
+pub struct ModalityTracker {
+    touch_ready: [bool; INPUT_CAPS.touch_first() as usize],
+    current: RuntimeModality,
+}
+
+impl ModalityTracker {
+    pub fn begin(&mut self) {
+        #[cfg(feature = "a4")]
+        self.start(crate::a4_panel::ready());
+    }
+
+    #[cfg(any(feature = "a4", test))]
+    fn start(&mut self, ready: bool) {
+        self.touch_ready.fill(ready);
+        self.current = RuntimeModality::from_touch_ready(ready);
+    }
+
+    pub fn current(&self) -> RuntimeModality { self.current }
+
+    /// Report a visual change so the dispatcher can coalesce it with its ordinary paint.
+    #[inline(always)]
+    pub fn observe(&mut self, source: InteractionModality, action: Action, reading_page: bool) -> bool {
+        if self.touch_ready.first() != Some(&true) || action == Action::Sleep
+            || reading_page && matches!(action, Action::Previous | Action::Next)
+            || source == InteractionModality::ButtonNavigation
+                && !matches!(action, Action::Previous | Action::Next | Action::Activate | Action::Back)
+        {
+            return false;
+        }
+        let next = RuntimeModality::new(source);
+        next != core::mem::replace(&mut self.current, next)
+    }
+}
+
 
 /// What one accepted panel event asks of the runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +121,11 @@ impl Default for TouchDispatch {
 }
 
 impl TouchDispatch {
+    #[cfg(feature = "a4")]
+    pub fn accepts(&self, generation: u32) -> bool {
+        self.phase == Phase::Published && generation == self.generation
+    }
+
     pub fn capture_frame(&self) -> TouchFrame {
         TouchFrame { generation: self.generation, orientation: self.orientation }
     }

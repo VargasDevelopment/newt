@@ -119,6 +119,16 @@ export const settings = [
     ],
     default: [],
   },
+  {
+    id: "frontlight",
+    name: "Frontlight",
+    kind: "frontlight",
+    choices: [
+      { id: "off", label: "Off", stored: 0 },
+      { id: "on", label: "On", stored: 1 },
+    ],
+    default: { power: "off", brightness: 60, warmth: 40 },
+  },
 ] as const;
 
 export type Setting = (typeof settings)[number];
