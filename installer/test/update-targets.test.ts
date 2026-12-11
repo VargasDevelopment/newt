@@ -6,7 +6,7 @@ import { checkFile, checkNewt } from '../src/image.ts';
 import { manifestMatches, parseManifest, writeManifest } from '../src/manifest.ts';
 import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
 import { Session } from '../src/session.ts';
-import { otadata } from '../src/fixtures.ts';
+import { appImage, CROSSPOINT, NEWT, otadata } from '../src/fixtures.ts';
 import { classify, HEAD_BYTES, OtaState } from '../src/slots.ts';
 import { FakeX3 } from './fake-device.ts';
 import vectors from './update-target-vectors.json';
@@ -178,4 +178,22 @@ it.each([
   expect(session.screen.kind).toBe('done');
   expect(reader.writes).toEqual([[0x720000, image.length], [selectionAt, 4096]]);
   expect(reader.flash.subarray(TABLE_OFFSET, TABLE_OFFSET + table.length)).toEqual(table);
+});
+
+// The A4 here has a smaller slot but more usable bytes than the X3: each
+// limit must be the A4's own.
+describe("the A4's own slot limits", () => {
+  it('refuses a chosen file larger than its slot', async () => {
+    const image = await appImage({ ...CROSSPOINT, extra: A4.slots.bytes + 0x8000 }, A4);
+    expect(image.length).toBeLessThan(X3.slots.bytes);
+    expect(await checkFile(image, A4)).toEqual({ ok: false, problem: 'too-large' });
+  });
+
+  it("accepts its Newt release above the X3's usable bytes", async () => {
+    const image = await appImage({ ...NEWT, extra: X3.slots.usableBytes + 0x8000 }, A4);
+    expect(image.length).toBeLessThan(A4.slots.usableBytes);
+    const { version, build } = NEWT.newt!;
+    const manifest = writeManifest({ target: A4.id, version, build, size: image.length, sha256: await sha256Hex(image) });
+    expect(await checkNewt(manifest, image, A4)).not.toBeNull();
+  });
 });

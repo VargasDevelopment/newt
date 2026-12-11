@@ -13,7 +13,8 @@ import {
 } from '../src/image.ts';
 import { classify, HEAD_BYTES } from '../src/slots.ts';
 import vectors from './x3-slot-vectors.json';
-import { X3 } from '../src/devices.ts';
+import { A4, X3 } from '../src/devices.ts';
+import type { TargetProfile } from '../src/device-registry.ts';
 
 describe("tools/x3_slots.py's image vectors", () => {
   it.each(vectors.images)('$name: intact $intact, length $length', async ({ hex, slotBytes, intact, length, extraData: extra }) => {
@@ -123,5 +124,23 @@ describe("Newt's release pair", () => {
     const crossInk = await appImage(CROSSINK);
     expect(await checkNewt(await manifestFor(crossInk), crossInk, X3)).toBeNull(); // not Newt
     expect(await checkNewt('', image, X3)).toBeNull();
+  });
+});
+
+// 0x3d000000 is mapped data on the A4's ESP32-S3 but not on the X3's ESP32-C3,
+// so only the A4 refuses a segment there that is out of step with its 64 KiB page.
+describe("each chip's mapped ranges", () => {
+  async function loadedAt(load: number, profile: TargetProfile): Promise<Uint8Array> {
+    const image = await appImage(NEWT, profile);
+    new DataView(image.buffer).setUint32(24, load, true); // the one segment's load address; its data starts at 32
+    return image;
+  }
+
+  it.each([
+    { name: "the X3 a segment out of step at 0x3d000040", profile: X3, load: 0x3d000040, placed: true },
+    { name: "the A4 a segment out of step at 0x3d000040", profile: A4, load: 0x3d000040, placed: false },
+    { name: "the A4 a segment in step at 0x3d000020", profile: A4, load: 0x3d000020, placed: true },
+  ])('$name: accepted $placed', async ({ profile, load, placed }) => {
+    expect(imageLength(await loadedAt(load, profile), profile) !== null).toBe(placed);
   });
 });
