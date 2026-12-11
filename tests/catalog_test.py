@@ -177,12 +177,16 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(pointer(files, A4.id, 'test'), releases.files['v0.16.1-dev.2612200900', 'newt-eego-a4.manifest'])
         self.assertEqual(releases.catalog()['releases'], [{'version': '0.16.0', 'channel': 'stable', 'targets': [X3.id]}])
 
-    def test_a_flagged_or_versioned_prerelease_is_never_stable(self):
+    def test_only_stable_releases_and_nightlies_count(self):
         releases = Releases()
         releases.add('0.16.0', [X3.id], legacy=True)
-        releases.add('0.17.0', [X3.id], legacy=True, prerelease=True)
-        releases.add('0.17.1-rc.1', [X3.id], legacy=True, prerelease=False)
-        self.assertEqual((releases.channel(X3.id, 'stable'), releases.channel(X3.id, 'test')), ('0.16.0', '0.17.1-rc.1'))
+        releases.add('0.16.1-dev.2612200900', [X3.id], legacy=True)
+        releases.add('0.17.0', [X3.id], legacy=True, prerelease=True)  # a stable version flagged as a test build
+        releases.add('0.17.1-rc.1', [X3.id], legacy=True, prerelease=False)  # a hand-published candidate
+        releases.add('0.17.1-rc.2', [X3.id], legacy=True, prerelease=True)
+        releases.add('0.17.2-dev.2612200900', [X3.id], legacy=True, prerelease=False)  # an unflagged nightly
+        self.assertEqual((releases.channel(X3.id, 'stable'), releases.channel(X3.id, 'test')),
+                         ('0.16.0', '0.16.1-dev.2612200900'))
 
     def test_history_is_the_newest_20_stable_releases_in_semver_order(self):
         releases = Releases()
@@ -309,7 +313,6 @@ class CatalogTests(unittest.TestCase):
                    '1.0.0-beta.11', '1.0.0-dev.20261231.9', '1.0.0-dev.2601010000', '1.0.0-rc.1', '1.0.0',
                    '1.0.1', '1.10.0', '10.0.0']
         self.assertEqual(sorted(reversed(ordered), key=catalog.semver_key), ordered)
-        self.assertEqual(catalog.semver_key('1.0.0+a'), catalog.semver_key('1.0.0'))
 
 
 CONTROLS = (
@@ -321,16 +324,20 @@ CONTROLS = (
     ("    require(sha(data) == digest(release, manifest) and len(data) == manifest['size'],", '    require(True,',
      'test_refuses_a_manifest_that_disagrees_with_its_release'),
     ("    require(parsed.version == tag[1:],", '    require(True,', 'test_refuses_a_manifest_that_disagrees_with_its_release'),
-    ("if release.get('draft') is False and", 'if', 'test_drafts_are_excluded'),
+    ("    if release.get('draft') is not False:\n        return None\n", '', 'test_drafts_are_excluded'),
     ('    if not all(name in assets for name in pair):', '    if not any(name in assets for name in pair):',
      'test_incomplete_pairs_are_excluded'),
     ("    legacy = profile.legacy_release_alias and not any(name in assets for name in named)",
      '    legacy = profile.legacy_release_alias and not all(name in assets for name in named)',
      'test_incomplete_pairs_are_excluded'),
-    ("    stables = [release for release in published if stable(release)]", '    stables = published',
+    ("    stables = [release for release in published if kind(release) == 'stable']", '    stables = published',
      'test_an_unreleased_target_has_no_stable_pointer'),
-    ("    return release['prerelease'] is False and '-' not in", "    return '-' not in",
-     'test_a_flagged_or_versioned_prerelease_is_never_stable'),
+    ("    if release.get('prerelease') is False and STABLE_TAG.fullmatch(tag):", '    if STABLE_TAG.fullmatch(tag):',
+     'test_only_stable_releases_and_nightlies_count'),
+    ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",
+     "    if release.get('prerelease') is True:", 'test_only_stable_releases_and_nightlies_count'),
+    ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",
+     "    if NIGHTLY_TAG.fullmatch(tag):", 'test_only_stable_releases_and_nightlies_count'),
     (" if found[path].read_bytes() != files[path]]", ' if False]', 'test_check_finds_every_drift'),
     ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
 )

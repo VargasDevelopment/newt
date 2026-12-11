@@ -14,11 +14,11 @@ A pointer is a byte copy of the release's newt-<target>.manifest. An X3 release 
 target-named assets has only newt.bin and the format-1 newt.manifest; its pointer is that
 manifest in format 2 with target=xteink-x3, which format 1 means by definition.
 
-Input is the live repository through gh, or a snapshot folder: releases.json (GitHub's release
+Input is VargasDevelopment/newt's releases through gh, or a snapshot folder: releases.json (GitHub's release
 objects) and assets/<tag>/<name> (the manifest files). --check writes nothing: it rebuilds the
 output and refuses any missing, extra or different file in DIR.
 
-  catalog.py --repository VargasDevelopment/newt --out DIR
+  catalog.py --github --out DIR
   catalog.py --snapshot SNAPSHOT --out DIR
   catalog.py --snapshot SNAPSHOT --check DIR
 """
@@ -37,7 +37,8 @@ import tempfile
 from bench_candidate import require, sha
 from device_profiles import PROFILES
 from release_assets import LEGACY_ASSETS, target_asset_names
-from update_manifest import SEMVER2, parse_manifest, write_manifest
+from release_tools import ANY_NIGHTLY, CORE
+from update_manifest import parse_manifest, write_manifest
 
 SCHEMA = 'newt-catalog-1'
 REPOSITORY = 'VargasDevelopment/newt'
@@ -47,13 +48,14 @@ NOTICES = 'NOTICES.txt'
 HISTORY = 20  # stable releases listed for What's new and per-target history
 DIGEST = re.compile('sha256:([0-9a-f]{64})')
 PUBLISHED = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})T')
-TAG = re.compile('v' + SEMVER2.pattern)
+STABLE_TAG = re.compile('v' + CORE)
+NIGHTLY_TAG = re.compile('v' + ANY_NIGHTLY)
 
 
 def semver_key(version):
-    """SemVer 2.0.0 precedence: a pre-release sorts below its release, numeric identifiers below
-    alphanumeric ones, and build metadata is ignored."""
-    core, _, pre = version.partition('+')[0].partition('-')
+    """SemVer 2.0.0 precedence: a pre-release sorts below its release, and numeric identifiers
+    below alphanumeric ones."""
+    core, _, pre = version.partition('-')
     numbers = tuple(map(int, core.split('.')))
     if not pre:
         return numbers, (1,)
@@ -111,16 +113,24 @@ def verified(release, profile, read):
     return Build(entry, write_manifest(replace(parsed, target=profile.id)) if legacy else data)
 
 
-def stable(release):
-    """A stable release is neither flagged nor versioned as a pre-release; anything else is a test build."""
-    return release['prerelease'] is False and '-' not in release['tag_name'].partition('+')[0]
+def kind(release):
+    """'stable' or 'nightly' (docs/RELEASING.md), or None for a draft or any other release, such as a
+    hand-published candidate, which no channel offers."""
+    if release.get('draft') is not False:
+        return None
+    tag = str(release.get('tag_name'))
+    if release.get('prerelease') is False and STABLE_TAG.fullmatch(tag):
+        return 'stable'
+    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):
+        return 'nightly'
+    return None
 
 
-def catalog_files(releases, read, repository=REPOSITORY):
-    """{path: bytes} for catalog.json and every pointer. Reads only the manifests it names."""
-    published = sorted((release for release in releases
-                        if release.get('draft') is False and TAG.fullmatch(str(release.get('tag_name')))),
-                       key=lambda release: (semver_key(release['tag_name'][1:]), release['tag_name']), reverse=True)
+def catalog_files(releases, read):
+    """{path: bytes} for catalog.json and every pointer. Reads and checks only the manifests of the
+    releases it names: an older release it never names cannot block the catalog."""
+    published = sorted((release for release in releases if kind(release)),
+                       key=lambda release: semver_key(release['tag_name'][1:]), reverse=True)
     builds = {}
 
     def build(release, profile):
@@ -132,7 +142,7 @@ def catalog_files(releases, read, repository=REPOSITORY):
     def newest(candidates, profile):
         return next((found for release in candidates if (found := build(release, profile))), None)
 
-    stables = [release for release in published if stable(release)]
+    stables = [release for release in published if kind(release) == 'stable']
     files, targets = {}, {}
     for profile in PROFILES.values():
         channels = {'stable': newest(stables, profile), 'test': newest(published, profile)}
@@ -147,7 +157,7 @@ def catalog_files(releases, read, repository=REPOSITORY):
             history.append({'version': release['tag_name'][1:], 'channel': 'stable', 'targets': carried})
         if len(history) == HISTORY:
             break
-    catalog = {'schema': SCHEMA, 'repository': repository, 'targets': targets, 'releases': history}
+    catalog = {'schema': SCHEMA, 'repository': REPOSITORY, 'targets': targets, 'releases': history}
     files[CATALOG] = (json.dumps(catalog, indent=2) + '\n').encode('ascii')
     return files
 
@@ -188,28 +198,28 @@ def gh(*arguments):
     return answer.stdout
 
 
-def github_input(repository):
+def github_input():
     """Releases and a manifest reader from GitHub through gh (drafts are listed, then excluded)."""
-    rows = gh('--paginate', f'repos/{repository}/releases?per_page=100', '--jq',
+    rows = gh('--paginate', f'repos/{REPOSITORY}/releases?per_page=100', '--jq',
               '.[] | {tag_name, draft, prerelease, published_at, assets: [.assets[] | {id, name, size, digest}]}'
               ' | tojson')
     return ([json.loads(row) for row in rows.splitlines()],
-            lambda release, asset: gh(f'repos/{repository}/releases/assets/{asset["id"]}',
+            lambda release, asset: gh(f'repos/{REPOSITORY}/releases/assets/{asset["id"]}',
                                       '-H', 'Accept: application/octet-stream'))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument('--repository', help='read the releases of OWNER/NAME through gh')
+    source.add_argument('--github', action='store_true', help=f'read the releases of {REPOSITORY} through gh')
     source.add_argument('--snapshot', type=Path, help='read releases.json and assets/<tag>/<name> from a folder')
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument('--out', type=Path, help='a new folder to write')
     output.add_argument('--check', type=Path, help='a written folder to compare, byte for byte')
     args = parser.parse_args(argv)
     try:
-        releases, read = snapshot_input(args.snapshot) if args.snapshot else github_input(args.repository)
-        files = catalog_files(releases, read, args.repository or REPOSITORY)
+        releases, read = snapshot_input(args.snapshot) if args.snapshot else github_input()
+        files = catalog_files(releases, read)
         if args.check:
             require(args.check.is_dir(), f'{args.check} is not a folder')
             differences = drift(args.check, files)

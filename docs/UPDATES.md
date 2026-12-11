@@ -402,20 +402,24 @@ missing, extra or different file.
 `newt-<target>.bin` and `newt-<target>.manifest`. An X3 release from before
 target-named assets carries X3 through `newt.bin` and its format-1
 `newt.manifest` instead; a release with any target-named X3 file uses only
-those. A draft, a tag that is not `v<SemVer>`, or a half pair carries nothing.
-For each target in `tools/devices.json`:
+those. A half pair carries nothing. Only two kinds of release count: a
+stable release (`v<major>.<minor>.<patch>`, not a pre-release) and a nightly
+(a pre-release with a [nightly](RELEASING.md#nightly-test-builds) tag).
+Drafts and any other release, such as a hand-published candidate, never
+count. For each target in `tools/devices.json`:
 
-- `stable` is the highest SemVer release that is neither flagged nor
-  versioned as a pre-release and carries the target, or `null`.
-- `test` is the highest release of either kind that carries the target, so
-  the newer of `stable` and the newest test build, or `null`.
+- `stable` is the highest stable release that carries the target, or `null`.
+- `test` is the higher of `stable` and the highest nightly that carries the
+  target, or `null`.
 
-**Checks.** The tool refuses, and writes nothing, when a release it names has
-a manifest that differs from its asset's GitHub SHA-256 or size, does not
-parse (`tools/update_manifest.py`, at most 512 bytes), names another target,
-is for another version than the tag, does not fit the target's usable app
-slot, or differs from its image asset's size or SHA-256. It also refuses one
-without `NOTICES.txt` or a publication time.
+**Checks.** The tool reads only the manifests of the releases it names, so
+an older release it never names cannot block it. It refuses, and writes
+nothing, when a release it names has a manifest that differs from its
+asset's GitHub SHA-256 or size, does not parse (`tools/update_manifest.py`,
+at most 512 bytes), names another target, is for another version than the
+tag, does not fit the target's usable app slot, or differs from its image
+asset's size or SHA-256. It also refuses one without `NOTICES.txt` or a
+publication time.
 
 **`catalog.json`** (`newt-catalog-1`):
 
