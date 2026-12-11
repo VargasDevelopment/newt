@@ -187,7 +187,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
+    dependency_features = (*DEPENDENCY_FEATURES, 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')

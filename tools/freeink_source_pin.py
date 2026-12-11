@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-SDK_PIN = 'cd6f5b831c8fad899723b6d406586f00c575f021'
+SDK_PIN = '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7'
 SDK_ORIGIN = 'https://github.com/Free-Ink/freeink-sdk.git'
 
 

@@ -1,5 +1,5 @@
 diff --git a/libs/display/FreeInkDisplay/include/FreeInkDisplay.h b/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
-index 0acc38a..ab2ddc7 100644
+index 3e4ce8c2f139a14de8228316daadd98a0d7ec25d..1cb1df1b47243b7533a322c401c81dfcd9bfb093 100644
 --- a/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
 +++ b/libs/display/FreeInkDisplay/include/FreeInkDisplay.h
 @@ -74,6 +74,8 @@ class FreeInkDisplay {
@@ -11,7 +11,7 @@ index 0acc38a..ab2ddc7 100644
  
    // Legacy compile-time dimensions kept for compatibility.
    static constexpr uint16_t DISPLAY_WIDTH = 800;
-@@ -130,6 +132,37 @@ class FreeInkDisplay {
+@@ -137,6 +139,37 @@ class FreeInkDisplay {
    // (full buffers or consecutive strips per plane) before displayGrayBuffer().
    // False means the requested mode is unavailable; no base was painted.
    bool displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallback = HALF_REFRESH, bool turnOffScreen = false);
@@ -49,16 +49,27 @@ index 0acc38a..ab2ddc7 100644
    void copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer);
    void copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer);
    void copyGrayscaleMsbBuffers(const uint8_t* msbBuffer);
-@@ -265,7 +298,7 @@ class FreeInkDisplay {
- 
-   // EXPERIMENTAL: Windowed update - display only a rectangular region
-   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
+@@ -286,7 +319,7 @@ class FreeInkDisplay {
+   // Returns false without repainting when the driver cannot preserve the visible frame.
+   bool canUpdateGrayscaleWindow() const;
+   bool displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 -  void displayGrayBuffer(bool turnOffScreen = false, const unsigned char* lut = nullptr, bool factoryMode = false);
 +  bool displayGrayBuffer(bool turnOffScreen = false, const unsigned char* lut = nullptr, bool factoryMode = false);
    void displayGrayCalibration(uint16_t customX, uint16_t customY, uint16_t customW, uint16_t customH);
  
    void refreshDisplay(RefreshMode mode = FAST_REFRESH, bool turnOffScreen = false);
-@@ -392,6 +425,7 @@ class FreeInkDisplay {
+@@ -327,6 +360,10 @@ class FreeInkDisplay {
+   // Measures and records VCOM_DC on panels that support it (EEGO A4): several
+   // seconds, and the image on screen is disturbed, so redraw afterwards.
+   void refreshVcom();
++#if FREEINK_DRIVER_UC8279C
++  void setA4Vcom(uint8_t value);
++  uint8_t measureA4Vcom();
++#endif
+   // How light the panel's four image gray levels look (black, dark, light,
+   // white; 0 = black, 255 = white). Even spacing when no driver is selected.
+   void imageGrayLevels(uint8_t levels[4]) const;
+@@ -430,6 +467,7 @@ class FreeInkDisplay {
    void saveFrameBufferAsPBM(const char* filename);
  
   private:
@@ -66,7 +77,7 @@ index 0acc38a..ab2ddc7 100644
    void selectDriver();
    // Shared body of drawImage()/drawImageTransparent(). transparent=true ANDs
    // (black-only); false overwrites. Handles non-byte-aligned x per-pixel.
-@@ -424,10 +458,14 @@ class FreeInkDisplay {
+@@ -462,10 +500,14 @@ class FreeInkDisplay {
    // baseline again).
    // One pending flag for every deferred refresh (X4 async fire, X3 split);
    // drained by syncPendingAsync() through the driver's displayFinish().
@@ -83,7 +94,7 @@ index 0acc38a..ab2ddc7 100644
    bool _refreshPending = false;
    uint8_t* _asyncShadow = nullptr;
 diff --git a/libs/display/FreeInkDisplay/include/GrayscaleCapabilities.h b/libs/display/FreeInkDisplay/include/GrayscaleCapabilities.h
-index ceef58d..9d196f7 100644
+index ceef58d4d4f4372c2f536e9fe89b9e2e0c7b9f36..9d196f7875490d09cda002a8036fe71f21ffaf14 100644
 --- a/libs/display/FreeInkDisplay/include/GrayscaleCapabilities.h
 +++ b/libs/display/FreeInkDisplay/include/GrayscaleCapabilities.h
 @@ -12,6 +12,74 @@ enum class GrayscaleMode : uint8_t { Overlay, Absolute, Direct };
@@ -162,11 +173,11 @@ index ceef58d..9d196f7 100644
    // Overlay masks: black/white=00 (distinguished by the B/W base), dark=11,
    // light=01, in (LSB, MSB) order. Absolute planes: black=00, dark=10,
 diff --git a/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp b/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
-index 2f6fdf1..cdc1915 100644
+index 09092e76906c7c9b9b63e4736b9428027aa3662c..527dfb8f6a868899d5b2b07acad59c0aa8dd8c2b 100644
 --- a/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
 +++ b/libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp
-@@ -190,7 +190,14 @@ void FreeInkDisplay::selectDriver() {
-   if (_driver) _driver->setBackgroundHint(_inverted);
+@@ -266,7 +266,14 @@ const char* FreeInkDisplay::getPanelName() const {
+   return nullptr;
  }
  
 -void FreeInkDisplay::begin() {
@@ -179,9 +190,9 @@ index 2f6fdf1..cdc1915 100644
 +  const bool firstBeginAfterProbe = reuseProbeReset && _driver == nullptr;
 +#endif
    cancelGrayscalePass();
+   DisplayPmLock pmLock;
    selectDriver();
- 
-@@ -230,6 +237,12 @@ void FreeInkDisplay::begin() {
+@@ -307,6 +314,12 @@ void FreeInkDisplay::begin() {
    if (frameBuffer1) memset(frameBuffer1, 0xFF, bufferSize);
  #endif
  
@@ -194,7 +205,7 @@ index 2f6fdf1..cdc1915 100644
    _driver->begin(_bus);
  }
  
-@@ -328,6 +341,7 @@ void FreeInkDisplay::setInverted(const bool inverted) {
+@@ -409,6 +422,7 @@ void FreeInkDisplay::setInverted(const bool inverted) {
    syncPendingAsync();
    _inverted = inverted;
    _inversionDirty = true;
@@ -202,8 +213,8 @@ index 2f6fdf1..cdc1915 100644
    _shadowValid = false;
    _redRamSynced = false;
    if (_driver) _driver->setBackgroundHint(inverted);
-@@ -802,28 +816,36 @@ void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t
- #endif
+@@ -935,7 +949,7 @@ bool FreeInkDisplay::displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w,
+   return true;
  }
  
 -void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* lut, bool factoryMode) {
@@ -211,10 +222,13 @@ index 2f6fdf1..cdc1915 100644
  #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
    Serial.printf("[EPD] displayGrayBuffer\n");
  #endif
-   // Inverted mode deliberately renders a crisp BW page. Writing normal
-   // grayscale planes afterward would partially undo the output inversion.
--  if (_inverted) return;
-+  if (_inverted) return true;
+@@ -948,24 +962,32 @@ void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char*
+     }
+   } idleHookScope{_driver};
+   // Inverted mode renders a crisp BW page unless the driver overlays masks on it.
+-  if (!grayAllowed()) return;
++  if (!grayAllowed()) return true;
+   DisplayPmLock pmLock;
    syncPendingAsync();
    _shadowValid = false;
    _redRamSynced = false;  // grayscale leaves RED holding a gray plane, not the BW baseline
@@ -241,11 +255,12 @@ index 2f6fdf1..cdc1915 100644
 +    return committed;
    }
    _driver->displayGray(_bus, frameBuffer, turnOffScreen, lut, factoryMode);
+   _refreshPending = _driver->grayRefreshInFlight();
 +  return _driver->displayCommitted();
  }
  
  void FreeInkDisplay::displayGrayCalibration(uint16_t customX, uint16_t customY, uint16_t customW, uint16_t customH) {
-@@ -846,9 +868,9 @@ void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_
+@@ -1003,9 +1025,9 @@ void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_
    _driver->copyGrayscaleMsb(_bus, msbBuffer);
  }
  
@@ -257,7 +272,7 @@ index 2f6fdf1..cdc1915 100644
    _grayscaleMode = GrayscaleMode::Overlay;
    _grayRows[0] = _grayRows[1] = 0;
    _grayPassFailed = true;
-@@ -881,6 +903,62 @@ bool FreeInkDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallba
+@@ -1046,6 +1068,62 @@ bool FreeInkDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallba
    return true;
  }
  
@@ -320,11 +335,29 @@ index 2f6fdf1..cdc1915 100644
  void FreeInkDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
    cancelGrayscalePass();
    _grayPassFailed = false;
+@@ -1309,6 +1387,17 @@ void FreeInkDisplay::refreshVcom() {
+   _driver->refreshVcom(_bus);
+ }
+ 
++#if FREEINK_DRIVER_UC8279C
++void FreeInkDisplay::setA4Vcom(uint8_t value) {
++  static_cast<Uc8279cA4Driver*>(_driver)->setVcom(_bus, value);
++}
++
++uint8_t FreeInkDisplay::measureA4Vcom() {
++  DisplayPmLock pmLock;
++  return static_cast<Uc8279cA4Driver*>(_driver)->measureVcom(_bus);
++}
++#endif
++
+ void FreeInkDisplay::deepSleep() {
+   cancelGrayscalePass();
+   DisplayPmLock pmLock;
 diff --git a/libs/display/FreeInkDisplay/src/bus/EpdBus.cpp b/libs/display/FreeInkDisplay/src/bus/EpdBus.cpp
-index 667937c..90bb1f0 100644
+index b99496b55ae90b05aceb55aa70a94809b80f4422..4d1a789ce1db6d9da186eb10f6985cd0c375900a 100644
 --- a/libs/display/FreeInkDisplay/src/bus/EpdBus.cpp
 +++ b/libs/display/FreeInkDisplay/src/bus/EpdBus.cpp
-@@ -231,13 +231,21 @@ void EpdBus::rawWriteBytes(const uint8_t* d, uint16_t len) {
+@@ -332,13 +332,20 @@ void EpdBus::createPmLocks() {
  void EpdBus::waitBusy(const char* tag) { waitBusy(_busy, tag); }
  
  void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
@@ -343,11 +376,10 @@ index 667937c..90bb1f0 100644
    bool longWait = false;
    bool hookFired = false;
 -  bool x3SawLow = false;
-+
  
    if (p == BusyPolarity::ActiveHigh) {
      while (digitalRead(_pins.busy) == HIGH) {
-@@ -293,32 +301,36 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
+@@ -398,32 +405,36 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
        }
      }
    } else {  // X3TwoPhase: wait for the LOW edge, then wait back to HIGH
@@ -399,10 +431,10 @@ index 667937c..90bb1f0 100644
  
  void EpdBus::waitRefreshComplete(const char* tag) {
 diff --git a/libs/display/FreeInkDisplay/src/bus/EpdBus.h b/libs/display/FreeInkDisplay/src/bus/EpdBus.h
-index 7c9f307..b667a45 100644
+index 4fd9282e42d7f0d9ef9df90765934bb0d02fba5a..511178c6d7e2e6af0d386eea9d278de58a26065b 100644
 --- a/libs/display/FreeInkDisplay/src/bus/EpdBus.h
 +++ b/libs/display/FreeInkDisplay/src/bus/EpdBus.h
-@@ -61,6 +61,9 @@ class EpdBus {
+@@ -160,6 +160,9 @@ class EpdBus {
    // Wait for a refresh/operation to finish using the configured (or given) polarity.
    void waitBusy(const char* tag = nullptr);
    void waitBusy(BusyPolarity p, const char* tag = nullptr);
@@ -412,7 +444,7 @@ index 7c9f307..b667a45 100644
  
    // Like waitBusy(), but sleeps the calling task on a BUSY-edge interrupt and
    // wakes exactly on the completion edge instead of polling every 1 ms. For the
-@@ -113,6 +116,7 @@ class EpdBus {
+@@ -218,6 +221,7 @@ class EpdBus {
    BusyPolarity busyPolarity() const { return _busy; }
  
   private:
@@ -421,10 +453,10 @@ index 7c9f307..b667a45 100644
    static constexpr unsigned long BUSY_WAIT_HOOK_THRESHOLD_MS = 20;
    void (*_busyWaitBeginHook)() = nullptr;
 diff --git a/libs/display/FreeInkDisplay/src/driver/PanelDriver.h b/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
-index ae67da5..dae3d47 100644
+index 0e9ecf8d2071dc131172b0a97d612f1dfb7a5a21..09680f604804c694914b2e2fcca9dc9638a18153 100644
 --- a/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
 +++ b/libs/display/FreeInkDisplay/src/driver/PanelDriver.h
-@@ -138,6 +138,37 @@ class PanelDriver {
+@@ -177,6 +177,37 @@ class PanelDriver {
      displayGrayscaleBase(bus, fb, fallback, turnOff);
    }
  
@@ -463,7 +495,7 @@ index ae67da5..dae3d47 100644
    // to the panel rect [x, x+w) x [y, y+h) like the OEM's PTL usage; fire after
    // the BW base frame is displayed, before grayscale planes are written.
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.cpp b/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.cpp
-index 0aca623..e49a0c4 100644
+index c111cbd4b848f60bc2ea042ff6c245f213823842..a71fc6d54e0bdf3fe7aca5a4ad312a6bcf9fd542 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.cpp
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.cpp
 @@ -102,12 +102,18 @@ void Uc8253X3Driver::triggerRefresh(EpdBus &bus, bool turnOff,
@@ -490,7 +522,24 @@ index 0aca623..e49a0c4 100644
    bus.cmd(CMD_PARTIAL_IN);
    bus.cmdData(CMD_PARTIAL_WINDOW, window, sizeof(window));
  }
-@@ -175,6 +181,7 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
+@@ -159,7 +165,15 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
+ void Uc8253X3Driver::begin(EpdBus& bus) {
+   bus.reset(50);  // X3 needs an extra settle after reset
+   _redRamSynced = false;
+-  _initialFullSyncsRemaining = 2;
++  // One forced clean after begin(), matching the UC8279/SSD1677 siblings' one-shot
++  // _needFullClear. This was 2, which made the paint AFTER the first one a full sync too,
++  // whatever mode it asked for (see the doFullSync condition in displayStart). On a
++  // consumer that boots into a splash that is measurable: the splash consumed sync #1 and
++  // the first real screen still paid sync #2, so a FAST refresh that costs 435 ms once
++  // warm cost 2989 ms — the X4 running the identical boot paid 526 ms for the same paint.
++  // The remaining sync still clears whatever the panel physically held (the sleep screen),
++  // which is what the initial forced clean is for.
++  _initialFullSyncsRemaining = 1;
+   _forceFullSyncNext = false;
+   _forcedConditionPassesNext = 0;
+   _inGrayscaleMode = false;
+@@ -167,12 +181,19 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
    _absoluteInput = false;
    _directGrayPass = false;
    _directGrayOnPanel = false;
@@ -498,15 +547,63 @@ index 0aca623..e49a0c4 100644
    initController(bus);
  }
  
-@@ -186,6 +193,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
- bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
++  displayStart(bus, fb, prev, mode, turnOff);
++  displayFinish(bus, fb);
++}
++
++bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
    (void)prev;
    const bool leavingDirectGray = _directGrayOnPanel;
 +  _regionalGrayBaseline = false;
    _absoluteInput = false;
    _directGrayPass = false;
    if (_directGrayOnPanel) {
-@@ -326,8 +334,37 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+@@ -230,7 +251,33 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
+     _isScreenOn = true;
+   }
+   bus.cmd(CMD_DISPLAY_REFRESH);
+-  bus.waitBusy(" X3_DRF");
++  // Confirm the waveform actually started (BUSY dropped LOW) before handing the
++  // CPU back, so displayFinish()'s waitBusy() only rides out the second
++  // (LOW->HIGH) phase. Short timeout: a missed edge just falls through to the
++  // full two-phase wait in displayFinish().
++  {
++    const int8_t busyPin = bus.pins().busy;
++    const unsigned long t0 = millis();
++    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
++  }
++  _pendingTurnOff = turnOff;
++  _pendingDoFullSync = doFullSync;
++  _pendingFastMode = fastMode;
++  _pendingRefresh = true;
++  return true;
++}
++
++void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
++  if (!_pendingRefresh) return;
++  _pendingRefresh = false;
++  const bool turnOff = _pendingTurnOff;
++  const bool doFullSync = _pendingDoFullSync;
++  const bool fastMode = _pendingFastMode;
++
++  // ISR-backed wait: displayStart() already confirmed BUSY dropped LOW, so the
++  // waveform is running and waitRefreshComplete() will wake on the exact
++  // completion edge rather than polling at 1 ms granularity.
++  bus.waitRefreshComplete(" X3_DRF");
+   if (turnOff) {
+     bus.cmd(CMD_POWER_OFF);
+     bus.waitBusy(" X3_POF");
+@@ -241,7 +288,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
+ 
+   uint8_t postConditionPasses = 0;
+   if (doFullSync) {
+-    if (forcedFullSync) postConditionPasses = _forcedConditionPassesNext;
++    if (_forceFullSyncNext) postConditionPasses = _forcedConditionPassesNext;
+     else if (_initialFullSyncsRemaining == 1) postConditionPasses = 1;
+   }
+   if (postConditionPasses > 0) {
+@@ -287,8 +334,37 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
    _forcedConditionPassesNext = 0;
  }
  
@@ -544,7 +641,7 @@ index 0aca623..e49a0c4 100644
    if (mode == GrayscaleMode::Direct && _cfg.directGray) {
      // Stage complete planes before the only display activation. No B/W image is
      // shown.
-@@ -344,6 +381,7 @@ void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
+@@ -305,6 +381,7 @@ void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
  }
  
  void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
@@ -552,7 +649,7 @@ index 0aca623..e49a0c4 100644
    _absoluteInput = false;
    _directGrayPass = false;
    // OEM V5.6.33 grayscale base update: write the new frame to DTM2 and fire
-@@ -425,6 +463,7 @@ void Uc8253X3Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y,
+@@ -386,6 +463,7 @@ void Uc8253X3Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y,
  }
  
  void Uc8253X3Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
@@ -560,7 +657,7 @@ index 0aca623..e49a0c4 100644
    if (_directGrayPass) {
      writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb, 0, _h);
      return;
-@@ -452,6 +491,7 @@ void Uc8253X3Driver::copyGrayscaleMsb(EpdBus &bus, const uint8_t *msb) {
+@@ -413,6 +491,7 @@ void Uc8253X3Driver::copyGrayscaleMsb(EpdBus &bus, const uint8_t *msb) {
  void Uc8253X3Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                                uint16_t numRows) {
    if (!rows || numRows == 0) return;
@@ -568,7 +665,7 @@ index 0aca623..e49a0c4 100644
    // PTL partial-window in GATE space (logical row y lives at gate H-1-y), rows
    // emitted bottom-first so they land at the same gates the full-frame write
    // uses. Fixes the AA/image banding from windowing in logical space.
-@@ -491,12 +531,13 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
+@@ -452,12 +531,13 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
      bus.cmdData2(CMD_VCOM_DATA_INTERVAL, 0xA9, 0x07);
      const auto& bank = *_cfg.directGray;
      loadBank(bus, bank);
@@ -585,7 +682,7 @@ index 0aca623..e49a0c4 100644
      _absoluteInput = false;
      _directGrayPass = false;
      _grayState = {};
-@@ -534,6 +575,7 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
+@@ -495,6 +575,7 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
  }
  
  void Uc8253X3Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
@@ -593,7 +690,7 @@ index 0aca623..e49a0c4 100644
    if (_directGrayPass || _directGrayOnPanel) {
      _absoluteInput = false;
      _directGrayPass = false;
-@@ -584,6 +626,7 @@ void Uc8253X3Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
+@@ -545,6 +626,7 @@ void Uc8253X3Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
  }
  
  void Uc8253X3Driver::requestResync(uint8_t settlePasses) {
@@ -601,7 +698,7 @@ index 0aca623..e49a0c4 100644
    _grayState = {};
    _absoluteInput = false;
    _directGrayPass = false;
-@@ -597,6 +640,7 @@ void Uc8253X3Driver::skipInitialResync() {
+@@ -558,6 +640,7 @@ void Uc8253X3Driver::skipInitialResync() {
  }
  
  void Uc8253X3Driver::deepSleep(EpdBus& bus) {
@@ -610,11 +707,21 @@ index 0aca623..e49a0c4 100644
    _absoluteInput = false;
    _directGrayPass = false;
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.h b/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.h
-index 4d05a1e..10324b2 100644
+index 3403b19bf74b22d4abed49dda65200984ccaef2d..fbea98456697f3fb1803134c87a5db0ad20050b8 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.h
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.h
-@@ -64,6 +64,10 @@ class Uc8253X3Driver : public PanelDriver {
+@@ -55,8 +55,20 @@ class Uc8253X3Driver : public PanelDriver {
+   void deepSleep(EpdBus& bus) override;
  
+   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
++  // Refresh split: displayStart fires the waveform and returns while the ~130-770 ms
++  // X3 waveform runs (so the render task can overlap non-SPI work); displayFinish
++  // waits BUSY out and runs the post-waveform DTM1 sync + conditioning passes.
++  // display() above is exactly displayStart()+displayFinish().
++  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
++  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
++  bool supportsAsyncDisplay() const override { return true; }
++
    void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                              RefreshMode fallback, bool turnOff) override;
 +  bool supportsGrayscaleRegion(GrayscaleMode mode) const override;
@@ -624,7 +731,7 @@ index 4d05a1e..10324b2 100644
    void displayGrayscaleBase(EpdBus &bus, const uint8_t *fb,
                                    RefreshMode fallback, bool turnOff) override;
    void preconditionGrayscale(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
-@@ -97,6 +101,7 @@ private:
+@@ -90,6 +102,7 @@ private:
                     const Uc8253LutBank &bank);
    void triggerRefresh(EpdBus &bus, bool turnOff, const char *label = " X3_DRF");
    void grayWindowIn(EpdBus &bus);
@@ -632,7 +739,7 @@ index 4d05a1e..10324b2 100644
  
    const Uc8253X3Config& _cfg;
  
-@@ -111,6 +116,8 @@ private:
+@@ -104,6 +117,8 @@ private:
    bool _absoluteInput = false;
    bool _directGrayPass = false;
    bool _directGrayOnPanel = false;
@@ -641,8 +748,25 @@ index 4d05a1e..10324b2 100644
    uint8_t _initialFullSyncsRemaining = 0;
    bool _forceFullSyncNext = false;
    uint8_t _forcedConditionPassesNext = 0;
+@@ -111,6 +126,16 @@ private:
+     bool lastBaseWasPartial = false;
+     bool lsbValid = false;
+   } _grayState;
++
++  // Refresh split state: what displayStart() decided, replayed by displayFinish()
++  // for the post-waveform DTM1 sync + conditioning. _pendingRefresh guards against
++  // a displayFinish() with no matching displayStart(). The just-displayed frame is
++  // NOT stashed here: the facade re-supplies it fresh to displayFinish() because
++  // the caller may release/realloc the buffer holding it in the gap.
++  bool _pendingRefresh = false;
++  bool _pendingTurnOff = false;
++  bool _pendingDoFullSync = false;
++  bool _pendingFastMode = false;
+ };
+ 
+ PanelDriver& uc8253X3Driver();
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
-index 6d52f95..3c8dc6c 100644
+index 71cbedb4366fc23e06e750a9338c1f259b5ac2e4..7e518547c049de5dadcfad9cb4531766c760de24 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp
 @@ -25,13 +25,31 @@ constexpr uint8_t CMD_PARTIAL_IN = 0x91;          // PTIN
@@ -842,10 +966,12 @@ index 6d52f95..3c8dc6c 100644
    _forceFullSyncNext = false;
    initController(bus);
  }
-@@ -125,76 +233,42 @@ void Uc8279Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
+@@ -125,62 +233,41 @@ void Uc8279Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
  bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
                                  const uint8_t *prev, RefreshMode mode,
                                  bool turnOff) {
+-  // After a Direct gray pass DTM1/DTM2 hold gray selectors, and before the
+-  // first paint DTM1 is unknown. Either way there is no binary OLD frame.
 +  // After a failed command, wait for idle before letting a B/W repaint
 +  // recover the panel. Gray uploads remain blocked until that repaint.
 +  if (_ioFailed) {
@@ -853,7 +979,7 @@ index 6d52f95..3c8dc6c 100644
 +    bus.reset(50);  // reestablish the rail state after an ambiguous PON/POF
 +    initController(bus);
 +  }
-   const bool paintDestination = _directGrayOnPanel;
+   const bool unknownOld = _directGrayOnPanel || !_oldPlaneValid;
 +  invalidateBinaryIsland();
 +  _regionalGrayBaseline = false;
    _directGrayOnPanel = false;
@@ -871,44 +997,27 @@ index 6d52f95..3c8dc6c 100644
 -  // initial-full budget is unspent (so the first content screen after boot is a
 -  // real clear, since CrossPoint paints home with FAST); DU only for a Fast
 -  // request with a baseline.
--  const bool useGc = (mode != RefreshMode::Fast) || !_oldPlaneValid ||
-+  const bool unknownOld = paintDestination || !_oldPlaneValid;
+-  const bool useGc = (mode != RefreshMode::Fast) || unknownOld ||
 +  const bool useGc = mode != RefreshMode::Fast || unknownOld ||
                       _forceFullSyncNext || _initialFullsRemaining > 0;
  
--  if (paintDestination) {
+-  // KW planes: OLD (0x10) + NEW (0x13). With a baseline, OLD is the frame
+-  // synced in displayFinish(). Without one, OLD gets the target too, so GC
+-  // selects only the WW and BB rows. Both drive +26/-26 frames and end on the
+-  // target. A white OLD would select the one-way WB row (+26) for every black
+-  // pixel, and that net DC accumulates over Direct <-> B/W round trips.
+-  if (unknownOld) {
 -    grayWindowIn(bus);
--    bus.sendPlaneFlippedInverted(CMD_DTM1, fb, _h, _wb);
+-    bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
 -    bus.cmd(CMD_DATA_STOP);
--    bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
--    bus.cmd(CMD_DATA_STOP);
--    bus.cmd(CMD_VCOM_DATA_INTERVAL);
--    bus.data(_firstRefresh ? kUc8279X3_CdiFirst : kUc8279X3_CdiLater);
--    loadBank(bus, kUc8279X3_BwDu);
--    if (!_isScreenOn) {
--      bus.cmd(CMD_POWER_ON);
--      bus.waitBusy(" 8279_PON");
--      _isScreenOn = true;
--    }
--    bus.cmd(CMD_DISPLAY_REFRESH);
--    bus.waitBusy(" 8279_BW_TARGET_DRF");
--    bus.cmd(CMD_PARTIAL_OUT);
--  }
--
--  bus.cmd(CMD_PARTIAL_IN);  // enter the full-panel PTL window set in init
-+  if (_forceFullSyncNext || unknownOld) grayWindowIn(bus);
-+  else bus.cmd(CMD_PARTIAL_IN);
- 
--  // KW planes: OLD (0x10) + NEW (0x13). Seed OLD white ONLY on the first paint
--  // (no previous frame exists yet); every later refresh diffs against the OLD
--  // plane synced to the last displayed frame in displayFinish().
--  if (!_oldPlaneValid) {
--    bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
--    bus.cmd(CMD_DATA_STOP);
+-  } else {
+-    bus.cmd(CMD_PARTIAL_IN);  // enter the full-panel PTL window set in init
 -  }
 -  bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
 -  bus.cmd(CMD_DATA_STOP);
--
++  if (_forceFullSyncNext || unknownOld) grayWindowIn(bus);
++  else bus.cmd(CMD_PARTIAL_IN);
+ 
 -  // Refresh setup (RE order, FUN_42015786 GC / FUN_4201580a DU): CDI, then the
 -  // waveform bank. NEITHER B/W path writes E0/E5 — those (0x02/0x5A) belong only
 -  // to the AA pre-conditioning pass (FUN_42015944), not plain GC/DU refreshes.
@@ -945,7 +1054,7 @@ index 6d52f95..3c8dc6c 100644
    _pendingTurnOff = turnOff;
    _pendingRefresh = true;
    return true;
-@@ -204,9 +278,9 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+@@ -190,9 +277,9 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
    if (!_pendingRefresh) return;
    _pendingRefresh = false;
  
@@ -958,7 +1067,7 @@ index 6d52f95..3c8dc6c 100644
  
    // Sync the OLD plane with the just-displayed frame so the NEXT refresh (GC or
    // DU) diffs against the real on-screen content — the core of clean clears and
-@@ -215,44 +289,40 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+@@ -201,44 +288,40 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
    // (792x528 addressing), so DTM1 must use the same window or the two planes
    // misalign and the DU diff drives garbage (the new frame never appears — a
    // full-frame GC hides this because it flashes every pixel regardless).
@@ -1016,7 +1125,7 @@ index 6d52f95..3c8dc6c 100644
    bus.cmd(CMD_DEEP_SLEEP);
    bus.data(0xA5);
  }
-@@ -263,46 +333,146 @@ void Uc8279Driver::deepSleep(EpdBus& bus) {
+@@ -249,46 +332,147 @@ void Uc8279Driver::deepSleep(EpdBus& bus) {
  // LUT resolves the 4 levels. The only UC8279 specifics are the LUT loading
  // (raw 49-byte tables) and the single-byte CDI.
  
@@ -1081,10 +1190,11 @@ index 6d52f95..3c8dc6c 100644
 +
 +static void sendBinaryRegion(EpdBus& bus, uint8_t command, const uint8_t* source,
 +                             unsigned height, unsigned rowBytes, unsigned stride) {
-+  bus.cmd(command); bus.beginTxn();
++  bus.cmd(command);
++  auto txn = bus.beginTxn();
 +  for (int y = static_cast<int>(height) - 1; y >= 0; --y)
-+    bus.rawWriteBytes(source + static_cast<unsigned>(y) * stride, rowBytes);
-+  bus.endTxn(); bus.cmd(CMD_DATA_STOP);
++    txn.writeBytes(source + static_cast<unsigned>(y) * stride, rowBytes);
++  txn.end(); bus.cmd(CMD_DATA_STOP);
 +}
 +
 +static bool isPureClear(const uint8_t* previous, const uint8_t* target,
@@ -1186,9 +1296,9 @@ index 6d52f95..3c8dc6c 100644
 -  bus.cmdData(CMD_PARTIAL_WINDOW, win, 9);
 +  grayWindowIn(bus, {0, yStart, _w, numRows});
    bus.cmd(ramCmd);
-   bus.beginTxn();
+   auto txn = bus.beginTxn();
    for (int r = static_cast<int>(numRows) - 1; r >= 0; r--) {
-@@ -319,7 +489,7 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
+@@ -305,7 +489,7 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
                                 bool factoryMode) {
    (void)fb;
    (void)lut;  // waveform is the built-in XTF_AA bank
@@ -1197,7 +1307,7 @@ index 6d52f95..3c8dc6c 100644
    // Differential grayscale leaves the gray bank/planes loaded, so the next B/W
    // turn must revert first; absolute passes request a clean next B/W refresh.
    const bool absolute = factoryMode || _directGrayPass;
-@@ -330,16 +500,31 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
+@@ -316,16 +500,31 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
    // resets PTL to full after any per-strip writeGrayscalePlaneStrip windows.
    // Absolute passes consume complete host planes unchanged. Overlay passes
    // keep the short XTF_AA nudge and its existing mask encoding.
@@ -1233,7 +1343,7 @@ index 6d52f95..3c8dc6c 100644
    _forceFullSyncNext = absolute;
    _lsbValid = false;
    if (_directGrayPass)
-@@ -347,10 +532,187 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
+@@ -333,10 +532,188 @@ void Uc8279Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
    _directGrayPass = false;
  }
  
@@ -1292,7 +1402,8 @@ index 6d52f95..3c8dc6c 100644
 +                       static_cast<uint16_t>(yEnd - yStart)});
 +    const auto sendStrip = [&](uint8_t command, bool target) {
 +      static constexpr uint8_t white = 0xff;
-+      bus.cmd(command); bus.beginTxn();
++      bus.cmd(command);
++      auto txn = bus.beginTxn();
 +      for (int y = static_cast<int>(yEnd) - 1; y >= yStart; --y) {
 +        const uint8_t* row = nullptr;
 +        unsigned checkpoint = 0;
@@ -1306,10 +1417,10 @@ index 6d52f95..3c8dc6c 100644
 +          }
 +          checkpoint += region.width / 8 * region.height;
 +        }
-+        if (row) bus.rawWriteBytes(row, rowBytes);
-+        else for (unsigned x = 0; x < rowBytes; ++x) bus.rawWriteBytes(&white, 1);
++        if (row) txn.writeBytes(row, rowBytes);
++        else for (unsigned x = 0; x < rowBytes; ++x) txn.writeBytes(&white, 1);
 +      }
-+      bus.endTxn(); bus.cmd(CMD_DATA_STOP);
++      txn.end(); bus.cmd(CMD_DATA_STOP);
 +    };
 +    // Stage explicit OLD/NEW selectors in the spanning window. Use the DU
 +    // BB payload for WW: it tracks the VCOM phases without the stock WW
@@ -1421,7 +1532,7 @@ index 6d52f95..3c8dc6c 100644
    if (_directGrayPass) {
      _lsbValid = false;
      _oldPlaneValid = false;
-@@ -362,79 +724,72 @@ void Uc8279Driver::beginGrayscale(EpdBus &bus, const uint8_t *fb,
+@@ -348,79 +725,72 @@ void Uc8279Driver::beginGrayscale(EpdBus &bus, const uint8_t *fb,
  }
  
  void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
@@ -1478,8 +1589,8 @@ index 6d52f95..3c8dc6c 100644
 +#if defined(FREEINK_EXPERIMENTAL_REGIONAL_GRAY) && FREEINK_EXPERIMENTAL_REGIONAL_GRAY
 +  captureOverlayIsland(fb);
 +#endif
-+}
-+
+ }
+ 
 +#if defined(FREEINK_EXPERIMENTAL_REGIONAL_GRAY) && FREEINK_EXPERIMENTAL_REGIONAL_GRAY
 +// The binary base just displayed is the on-panel content of the bound plan.
 +void Uc8279Driver::captureOverlayIsland(const uint8_t* fb) {
@@ -1495,9 +1606,9 @@ index 6d52f95..3c8dc6c 100644
 +        if (plane[static_cast<unsigned>(region.y + y) * _wb + region.x / 8 + x]) return false;
 +  }
 +  return true;
- }
++}
 +#endif
- 
++
  void Uc8279Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
    if (w == 0 || h == 0 || x >= _w || y >= _h) return;
    // Only safe when both planes hold the displayed B/W frame (not gray, synced).
@@ -1544,7 +1655,7 @@ index 6d52f95..3c8dc6c 100644
    if (!bw) {
      _lsbValid = false;
      _oldPlaneValid = false;
-@@ -444,19 +799,18 @@ void Uc8279Driver::cleanupGrayscaleBuffers(EpdBus &bus, const uint8_t *bw) {
+@@ -430,19 +800,18 @@ void Uc8279Driver::cleanupGrayscaleBuffers(EpdBus &bus, const uint8_t *bw) {
    // Rebase both planes from the restored BW buffer so the next B/W turn has a
    // valid differential baseline (the per-page cleanup the tiled AA reader runs).
    grayWindowIn(bus);
@@ -1569,7 +1680,7 @@ index 6d52f95..3c8dc6c 100644
    _inGrayscaleMode = false;
    // Scrub to clean white: both planes white + the strong BW_GC bank.
    grayWindowIn(bus);
-@@ -464,16 +818,16 @@ void Uc8279Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
+@@ -450,16 +819,16 @@ void Uc8279Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
    bus.cmd(CMD_DATA_STOP);
    bus.fillPlane(CMD_DTM2, 0xFF, _h, _wb);
    bus.cmd(CMD_DATA_STOP);
@@ -1591,10 +1702,10 @@ index 6d52f95..3c8dc6c 100644
    return instance;
  }
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h
-index 11d4bec..fd694ed 100644
+index ff5ecb2093496c4ad5e149123a8e274f9949999a..6a035842bc6c6c5825f147cf159102020a908c4e 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h
-@@ -38,12 +38,14 @@ class Uc8279Driver : public PanelDriver {
+@@ -39,12 +39,14 @@ class Uc8279Driver : public PanelDriver {
    PanelGeometry geometry() const override;
  
    void begin(EpdBus& bus) override;
@@ -1609,7 +1720,7 @@ index 11d4bec..fd694ed 100644
  
    void requestResync(uint8_t settlePasses) override;
    void skipInitialResync() override;
-@@ -56,6 +58,17 @@ class Uc8279Driver : public PanelDriver {
+@@ -57,6 +59,17 @@ class Uc8279Driver : public PanelDriver {
                                    RefreshMode fallback, bool turnOff) override;
    void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                              RefreshMode fallback, bool turnOff) override;
@@ -1627,7 +1738,7 @@ index 11d4bec..fd694ed 100644
    void preconditionGrayscale(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
                               uint16_t h) override;
    GrayscaleCapabilities grayscaleCapabilities(
-@@ -83,28 +96,43 @@ class Uc8279Driver : public PanelDriver {
+@@ -84,28 +97,43 @@ class Uc8279Driver : public PanelDriver {
    void sendScript(EpdBus& bus, const uint8_t* script, uint16_t len);
    // Load a 5-table command-prefixed waveform bank (BW_GC/BW_DU/XTF_PRE_BW_MID)
    // into LUT registers 0x20-0x24: byte 0 of each table is the register id.
@@ -1678,7 +1789,7 @@ index 11d4bec..fd694ed 100644
    // Boot initial-full budget: force GC (strong clear) for this many content
    // paints after begin(), so the first screen after the splash is a real clear
    // even though CrossPoint requests it as FAST. Matches the UC8253 X3 sibling.
-@@ -113,17 +141,53 @@ class Uc8279Driver : public PanelDriver {
+@@ -114,17 +142,53 @@ class Uc8279Driver : public PanelDriver {
    // Grayscale state (mirrors the UC8253 sibling): _inGrayscaleMode means the
    // gray bank/planes are loaded so the next B/W turn must revert; _lsbValid
    // means gray planes were written over DTM1/DTM2 (no valid B/W baseline).
@@ -1740,23 +1851,426 @@ index 11d4bec..fd694ed 100644
 +Uc8279Driver& uc8279Driver();
  
  }  // namespace freeink
+diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp
+index 698d788301a3c002a917e0bd6d441d9e9ac5848a..a01764ef596aeda1dfd4fb87ba58ba1dd8b0afef 100644
+--- a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp
++++ b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp
+@@ -48,11 +48,7 @@ PanelGeometry Uc8279cA4Driver::geometry() const {
+ 
+ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
+   // Refreshes leave the rails up: discharge them before reset.
+-  if (_screenOn) {
+-    bus.cmd(CMD_POWER_OFF);
+-    bus.waitBusy(" A4 power-off");
+-    _screenOn = false;
+-  }
++  powerOff(bus);
+   // EpdBus's generic 2-ms low pulse is too short for this panel.
+   const int8_t rst = bus.pins().rst;
+   digitalWrite(rst, HIGH);
+@@ -87,11 +83,9 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
+   bus.cmdData(CMD_GATE_SOURCE_SETTING, interval, sizeof(interval));
+   bus.cmdData(CMD_TCON, &tcon, 1);
+ 
+-  // Stock seeds the old plane white, then enables panel power.
++  // Seed the old plane while parked. Only a waveform or measurement
++  // needs the booster, so startup and card work can run with it off.
+   fillControllerRam(bus, CMD_DTM1, 0xff);
+-  bus.cmd(CMD_POWER_ON);
+-  bus.waitBusy(" A4 power-on");
+-  _screenOn = true;
+   _grayControllerMode = session != Session::Bw;
+ }
+ 
+@@ -102,6 +96,13 @@ void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
+   _screenOn = true;
+ }
+ 
++void Uc8279cA4Driver::powerOff(EpdBus& bus) {
++  if (!_screenOn) return;
++  bus.cmd(CMD_POWER_OFF);
++  bus.waitBusy(" A4 power-off");
++  _screenOn = false;
++}
++
+ void Uc8279cA4Driver::loadFullLut(EpdBus& bus) {
+   const uint8_t* const lut[] = {A4_UC8279C_LUT_20, A4_UC8279C_LUT_21, A4_UC8279C_LUT_22, A4_UC8279C_LUT_23,
+                                 A4_UC8279C_LUT_24};
+@@ -143,35 +144,23 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
+       if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
+       if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
+     }
++    // Keep the active source pulses and fill the rest of VCOM's group with
++    // ground phases. In particular, do not lengthen the stationary-black pulse.
++    if (i != 0) {
++      const uint8_t frames = A4_UC8279C_FAST_LUT_20[1] +
++                             (longToBlack ? A4_UC8279C_FAST_AFTER_UI_EXTRA_FRAMES : 0);
++      record[3] = frames - (record[1] & 0x3f) - (record[2] & 0x3f);
++    }
+     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
+   }
+ }
+ 
+-// Stock Factory B drives white pixels only about 12 frames toward white after
+-// the black pre-clear; on hardware, light and white areas then showed charge
+-// left by earlier screens. Record 0x21 (white) gets its last two white pulses
+-// lengthened to 6 frames each (stock 0x81, 0x82).
+-//
+-// Both grays are a 12-frame black drive followed by short white pulses. Stock
+-// dark gray (0x22) ends with 2 white frames, which barely lift a pixel out of
+-// black: on hardware it measured at 0.01 of the way from black to white, so
+-// dark gray and black looked the same. Dark gray gets 3 white frames, then 1
+-// more after the pause (stock 0x82, 0x02); light gray (0x23) gets 3 frames in
+-// its first pulse (stock 0x82). Measured on hardware: dark 0.34, light 0.66.
++// Keep the stock Factory B selector rows in phase with VCOM. The
++// extended white pulses in the tuned bank are electrically unbalanced.
+ void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
+   for (uint8_t i = 0; i < 5; ++i) {
+-    uint8_t record[A4_UC8279C_GRAY_RECORD_LENGTH];
+-    memcpy(record, A4_UC8279C_GRAY_LUT + i * A4_UC8279C_GRAY_RECORD_LENGTH, sizeof(record));
+-    if (i == 1) {
+-      record[15] = 0x86;
+-      record[17] = 0x86;
+-    }
+-    if (i == 2) {
+-      record[9] = 0x83;
+-      record[11] = 0x81;
+-    }
+-    if (i == 3) record[9] = 0x83;
+-    bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
++    bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i),
++                A4_UC8279C_GRAY_LUT + i * A4_UC8279C_GRAY_RECORD_LENGTH, A4_UC8279C_GRAY_RECORD_LENGTH);
+   }
+ }
+ 
+@@ -236,33 +225,28 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
+   _basePending = false;
+   hardwareReset(bus);
+   initController(bus, Session::Bw);
+-  // Stock writes a fixed 0x32, which left static pages fuzzing on later panel
+-  // batches (the controller's auto-measure read 0x39-0x3C on one such unit).
+-  // Wake never measures: it would delay the first paint by about 9 s.
+-  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
+-  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+   _firstRefreshPending = true;
++  _consecutiveFast = 0;
+ }
+ 
+-void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
+-  // The measurement needs a freshly initialized controller (after a gray paint
+-  // it reads 0x00), and leaves it in the state begin() does.
+-  _redriveAfterGray = false;
+-  _gray3HistoryValid = false;
+-  _gray3Session = false;
+-  _basePending = false;
+-  hardwareReset(bus);
+-  initController(bus, Session::Bw);
+-  ucRecordVcomReading(bus);
+-  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
++void Uc8279cA4Driver::setVcom(EpdBus& bus, uint8_t value) {
++  _vcom = value;
+   bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+-  _firstRefreshPending = true;
++}
++
++uint8_t Uc8279cA4Driver::measureVcom(EpdBus& bus) {
++  begin(bus);
++  ensurePowerOn(bus);
++  const uint8_t reading = ucReadVcom(bus);
++  powerOff(bus);
++  return reading;
+ }
+ 
+ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
+                               const bool turnOff) {
+   (void)prev;
+   (void)turnOff;  // the panel stays powered after refresh(), as on stock
++  _displayCommitted = true;
+   _overlayPass = true;  // a B/W paint ends an announced absolute pass
+   displayBw(bus, fb, mode);
+   // A B/W refresh never runs the idle hook; it must not outlive this call.
+@@ -286,7 +270,9 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
+   // pixels turning black for longer, with no flash.
+   const bool pageAfterUi = _readerRefresh && _uiShown;
+   _uiShown = !_readerRefresh;
+-  const bool fast = mode == RefreshMode::Fast && !_firstRefreshPending;
++  const bool fast = mode == RefreshMode::Fast && !_firstRefreshPending &&
++                    !_redriveAfterGray && !afterGray3 && _consecutiveFast < MAX_CONSECUTIVE_FAST;
++  _consecutiveFast = fast ? _consecutiveFast + 1 : 0;
+   const uint8_t interval = fast ? 0xd7 : 0x97;
+   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
+   if (fast) {
+@@ -304,31 +290,18 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
+     writeFrame(bus, CMD_DTM2, fb, /*invert=*/true);
+     refresh(bus);
+   }
+-  if (!fast && !_firstRefreshPending) {
+-    // In the full bank, 0x21 (white to white) and 0x24 (black to black) flash
+-    // the pixel through both states; 0x22 and 0x23 drive a changing pixel one
+-    // way only. OLD = NEW puts every pixel on a flashing record, so pixels that
+-    // changed and pixels that held get the same drive.
+-    writeFrame(bus, CMD_DTM1, fb);
+-  } else if (afterGray3 && !_firstRefreshPending) {
+-    // Fast refresh straight after a Gray3 page: OLD is the page as the panel
+-    // shows it, with each gray pixel as the inverse of its target so that it
+-    // is driven. White that stays white is not driven.
+-    const size_t n = static_cast<size_t>(_widthBytes) * _height;
+-    uint8_t* old = _gray3Code;
+-    for (size_t i = 0; i < n; ++i) old[i] = static_cast<uint8_t>(_gray3White[i] | (_gray3Middle[i] & ~fb[i]));
+-    writeFrame(bus, CMD_DTM1, old);
+-  } else if (_firstRefreshPending || _redriveAfterGray) {
+-    // Inverse OLD makes every target pixel transition, clearing unknown startup
+-    // state or residual AA charge even with the fast waveform.
++  if (_firstRefreshPending) {
++    // Complete the cold inverse-and-target pair.
+     writeFrame(bus, CMD_DTM1, fb, /*invert=*/true);
+     _firstRefreshPending = false;
++  } else if (!fast) {
++    // Equal planes select the bipolar WW and BB rows for every pixel.
++    writeFrame(bus, CMD_DTM1, fb);
+   }
+   writeFrame(bus, CMD_DTM2, fb);
+   refresh(bus, fb);
+   // The displayed B/W frame is the base any following overlay gray pass folds
+   // onto, however the caller started that pass.
+-  if (!_grayBase) _grayBase = allocateGrayBuffer();
+   if (_grayBase && _grayBase != fb) memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
+   _redriveAfterGray = false;
+ }
+@@ -342,6 +315,7 @@ uint8_t* Uc8279cA4Driver::allocateGrayBuffer() {
+ 
+ void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const GrayscaleMode mode,
+                                      const RefreshMode fallback, const bool turnOff) {
++  _displayCommitted = true;
+   _overlayPass = mode == GrayscaleMode::Overlay;
+   if (!_overlayPass) return;  // absolute planes carry every pixel: no base pass
+   // Gray3 sends the base with its grays in one refresh: stash it undisplayed.
+@@ -631,7 +605,10 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
+     _cleanupPage = false;
+     return;
+   }
+-  if (!_grayLsb || !_grayMsb) return;
++  if (!_grayLsb || !_grayMsb) {
++    _displayCommitted = false;
++    return;
++  }
+   _gray3HistoryValid = false;
+   _gray3Session = false;
+ 
+@@ -665,9 +642,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
+   bus.waitBusy(" A4 refresh");
+   // Stock re-seeds the old plane white before powering off.
+   fillControllerRam(bus, CMD_DTM1, 0xff);
+-  bus.cmd(CMD_POWER_OFF);
+-  bus.waitBusy(" A4 power-off");
+-  _screenOn = false;
++  powerOff(bus);
+   _redriveAfterGray = true;
+ }
+ 
+@@ -689,17 +664,11 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+ void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
+   constexpr unsigned long IDLE_POWER_OFF_MS = 500;
+   if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+-  bus.cmd(CMD_POWER_OFF);
+-  bus.waitBusy(" A4 power-off");
+-  _screenOn = false;
++  powerOff(bus);
+ }
+ 
+ void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
+-  if (_screenOn) {
+-    bus.cmd(CMD_POWER_OFF);
+-    bus.waitBusy(" A4 power-off");
+-    _screenOn = false;
+-  }
++  powerOff(bus);
+   const uint8_t check = 0xa5;
+   bus.cmdData(CMD_DEEP_SLEEP, &check, 1);
+ }
+diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h
+index caaf5c96e81833f6b861c7721c2df849529c7427..23b9e88078529cb00f4f4335ab45494b8b52113a 100644
+--- a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h
++++ b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h
+@@ -18,15 +18,10 @@ class Uc8279cA4Driver : public PanelDriver {
+   PanelGeometry geometry() const override;
+ 
+   void begin(EpdBus& bus) override;
+-  void refreshVcom(EpdBus& bus) override;
+-  // Measured with the tuned four-gray waveform (see loadGrayLut): dark and
+-  // light gray at 0.34 and 0.66 of the way from black to white.
+-  void imageGrayLevels(uint8_t levels[4]) const override {
+-    levels[0] = 0;
+-    levels[1] = 87;
+-    levels[2] = 168;
+-    levels[3] = 255;
+-  }
++  // Newt owns the durable calibration. Set the restored value while parked.
++  void setVcom(EpdBus& bus, uint8_t value);
++  uint8_t measureVcom(EpdBus& bus);
++  bool displayCommitted() const override { return _displayCommitted; }
+   void deepSleep(EpdBus& bus) override;
+   void controllerIdle(EpdBus& bus) override;
+   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+@@ -62,10 +57,14 @@ class Uc8279cA4Driver : public PanelDriver {
+   }
+ 
+  private:
++  static constexpr uint8_t MAX_CONSECUTIVE_FAST = 4;
++  uint8_t _consecutiveFast = 0;
++  bool _displayCommitted = true;
+   void hardwareReset(EpdBus& bus);
+   enum class Session : uint8_t { Bw, Gray3, FourGray };
+   void initController(EpdBus& bus, Session session);
+   void ensurePowerOn(EpdBus& bus);
++  void powerOff(EpdBus& bus);
+   void loadFullLut(EpdBus& bus);
+   void loadHalfFullLut(EpdBus& bus);
+   void loadFastLut(EpdBus& bus, bool longToBlack = false);
+diff --git a/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp b/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp
+index 803c70177b9612d7f7fb06e031ddd0d46c9ce950..012829c9b2876f6150702a2799c886a148d022e3 100644
+--- a/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp
++++ b/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp
+@@ -65,15 +65,26 @@ uint8_t ucVcomFromHistory(const uint8_t fallback) {
+   return ucvcom::median3(history.readings[0], history.readings[1], history.readings[2]);
+ }
+ 
+-bool ucRecordVcomReading(EpdBus& bus) {
++uint8_t ucReadVcom(EpdBus& bus) {
+   const unsigned long start = millis();
+   bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
+-  while (!bus.isBusy() && millis() - start < 50) delay(1);
+-  bus.waitBusy(" VCOM auto-measure");
++  while (!bus.isBusy()) {
++    if (millis() - start >= 50) return 0;
++    delay(1);
++  }
++  while (bus.isBusy()) {
++    if (millis() - start >= ucvcom::MAX_RUN_MS) return 0;
++    delay(1);
++  }
+   const unsigned long runMs = millis() - start;
+   uint8_t value = 0;
+   bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
+-  if (!ucvcom::validReading(value, runMs)) return false;
++  return ucvcom::validReading(value, runMs) ? value : 0;
++}
++
++bool ucRecordVcomReading(EpdBus& bus) {
++  const uint8_t value = ucReadVcom(bus);
++  if (!value) return false;
+   nvs_handle_t nvs;
+   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;
+   VcomHistory history = loadHistory(nvs);
+diff --git a/libs/display/FreeInkDisplay/src/driver/UcVcom.h b/libs/display/FreeInkDisplay/src/driver/UcVcom.h
+index ea791a6909d1f329260ca5e93fe6c24a41ebb7de..8302943401b0eb5c1e0273f6e457cf58c5715dba 100644
+--- a/libs/display/FreeInkDisplay/src/driver/UcVcom.h
++++ b/libs/display/FreeInkDisplay/src/driver/UcVcom.h
+@@ -38,5 +38,7 @@ uint8_t ucVcomFromHistory(uint8_t fallback);
+ // dark areas, so call it only before the screen is redrawn. Returns true when a
+ // reading was recorded.
+ bool ucRecordVcomReading(EpdBus& bus);
++// One bounded controller run. Zero means no validated measurement.
++uint8_t ucReadVcom(EpdBus& bus);
+ 
+ }  // namespace freeink
+diff --git a/libs/display/FreeInkDisplay/src/lut/Uc8279X3Luts.h b/libs/display/FreeInkDisplay/src/lut/Uc8279X3Luts.h
+index fc37c18bd6615de571386b04a6a10b8e2753a653..b68195b6d72e2cdf5d6a7cebc99fa5a3ab407561 100644
+--- a/libs/display/FreeInkDisplay/src/lut/Uc8279X3Luts.h
++++ b/libs/display/FreeInkDisplay/src/lut/Uc8279X3Luts.h
+@@ -98,20 +98,15 @@ inline const uint8_t kUc8279X3_XtfAa[5][49] = {
+ // --- XTH4 built-in 4-gray : 5 x 49, raw ---
+ inline constexpr uint8_t kUc8279X3_Xth4[5][49] = {
+     {0x01, 0x10, 0x06, 0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x01, 0x01, 0x01,
+-     0x14, 0x03, 0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07, 0x01, 0x01, 0x01,
+-     0x00, 0x00, 0x00, 0x00, 0x01, 0x01},
++     0x14, 0x03, 0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07, 0x01, 0x01, 0x01},
+     {0x01, 0x90, 0x86, 0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x01, 0x01, 0x01,
+-     0x54, 0x83, 0x02, 0x83, 0x01, 0x01, 0x01, 0x81, 0x41, 0x41, 0x47, 0x01, 0x01, 0x01,
+-     0x00, 0x00, 0x00, 0x00, 0x01, 0x01},
++     0x54, 0x83, 0x02, 0x83, 0x01, 0x01, 0x01, 0x81, 0x41, 0x41, 0x47, 0x01, 0x01, 0x01},
+     {0x01, 0x90, 0x06, 0x82, 0x83, 0x01, 0x01, 0x01, 0x01, 0x41, 0x42, 0x42, 0x01, 0x01, 0x01,
+-     0x54, 0x83, 0x42, 0x83, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07, 0x01, 0x01, 0x01,
+-     0x00, 0x00, 0x00, 0x00, 0x01, 0x01},
++     0x54, 0x83, 0x42, 0x83, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07, 0x01, 0x01, 0x01},
+     {0x01, 0x90, 0x06, 0x82, 0x83, 0x01, 0x01, 0x01, 0x81, 0x41, 0x42, 0x42, 0x01, 0x01, 0x01,
+-     0x54, 0x83, 0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07, 0x01, 0x01, 0x01,
+-     0x00, 0x00, 0x00, 0x00, 0x01, 0x01},
++     0x54, 0x83, 0x02, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07, 0x01, 0x01, 0x01},
+     {0x01, 0x10, 0x06, 0x82, 0x83, 0x01, 0x01, 0x01, 0x81, 0x01, 0x42, 0x42, 0x01, 0x01, 0x01,
+-     0x54, 0x83, 0x82, 0x83, 0x01, 0x01, 0x01, 0x81, 0x81, 0x81, 0x87, 0x01, 0x01, 0x01,
+-     0x00, 0x00, 0x00, 0x00, 0x01, 0x01},
++     0x54, 0x83, 0x82, 0x83, 0x01, 0x01, 0x01, 0x81, 0x81, 0x81, 0x87, 0x01, 0x01, 0x01},
+ };
+ 
+ // --- XTF pre-conditioning BW(mid) : 5 x 43, command-prefixed ---
 diff --git a/libs/display/FreeInkDisplay/test/host/pro_stubs/EpdBus.h b/libs/display/FreeInkDisplay/test/host/pro_stubs/EpdBus.h
-index 69a5599..c479c9b 100644
+index 5c6ba5d023cc57b1c346f60f07bd7d3becb52b47..27375ba5b1716f7bcb90e11098a9b3f7156e2f60 100644
 --- a/libs/display/FreeInkDisplay/test/host/pro_stubs/EpdBus.h
 +++ b/libs/display/FreeInkDisplay/test/host/pro_stubs/EpdBus.h
-@@ -32,6 +32,7 @@ class EpdBus {
+@@ -56,6 +56,7 @@ class EpdBus {
    void reset(uint16_t=0) {}
-   void waitBusy(const char* =nullptr) { assert(!transaction); ++waits; }
+   void waitBusy(const char* =nullptr) { assert(!transaction); ++waits; busyWaitWriteCounts.push_back(writes.size()); }
    void waitRefreshComplete(const char* =nullptr) { assert(!transaction); ++waits; }
 +  bool waitX3Complete(const char*, bool = false) { ++waits; return true; }
    bool isBusy() const { return false; }
    EpdPins pins() const { return {}; }
    void setBusyWaitHooks(void (*)(), void (*)()) {}
+diff --git a/libs/display/FreeInkDisplay/test/host/run_uc8253_power.py b/libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
+index 3c2ef12118cbc78f2932510a1bb41804a6a1fd1f..12e8f044a7b14831f138eda75a8a254bc32b08a7 100644
+--- a/libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
++++ b/libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
+@@ -85,17 +85,15 @@ int main() {
+  assert(caps.supported() && caps.stripUploads && !caps.asyncBase && !caps.stagingWhileBusy);
+  assert(d.grayscaleCapabilities(freeink::GrayscaleMode::Direct).base == freeink::GrayscaleBase::Combined);
+  std::vector<uint8_t> fb(792/8*528, 0xAA); d.begin(bus);
+- // Rollback: both splash and first real screen clean; only the third paint is fast.
+- assert(!d.supportsAsyncDisplay());
+- assert(!d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
+- assert(bus.refreshes == 2 && bus.pollingRefreshWaits == 2);
+- assert(bus.oldPlane == fb && bus.newPlane == fb);
++ // Newt preserves the split wait and only one forced boot clean.
++ assert(d.supportsAsyncDisplay());
++ assert(d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
++ assert(bus.refreshes == 1 && bus.interruptWaits == 0);
+  d.displayFinish(bus,fb.data());
+- assert(bus.refreshes == 2);
+- d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+- assert(bus.refreshes == 5 && bus.pollingRefreshWaits == 5);
++ assert(bus.refreshes == 3 && bus.interruptWaits == 1);
++ assert(bus.oldPlane == fb && bus.newPlane == fb);
+  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+- assert(bus.refreshes == 6 && bus.pollingRefreshWaits == 6 && bus.interruptWaits == 0);
++ assert(bus.refreshes == 4 && bus.interruptWaits == 2 && bus.pollingRefreshWaits == 2);
+  assert(bus.powerOns == 1);
+  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
+  assert(bus.powerOns == 1);
+@@ -116,16 +114,17 @@ int main() {
+    d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
+    assert(bus.newPlane == fb && bus.oldPlane == fb);
+  }
+- // Rollback: restored B/W RAM permits a differential gray base after an AA pass.
++ // Restored B/W RAM permits a differential gray base after an AA pass.
+  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+  d.copyGrayscaleLsb(bus, fb.data());
+  d.copyGrayscaleMsb(bus, fb.data());
+  d.displayGray(bus, fb.data(), false, nullptr, false);
+  d.cleanupGrayscaleBuffers(bus, fb.data());
+  const auto before = bus.refreshes;
++ const auto waits = bus.interruptWaits;
+  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
+- assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
+- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
++ assert(bus.refreshes == before + 1 && bus.interruptWaits == waits);
++ std::cout << "PASS: UC8253 cold and warm cadence, split BUSY wait, gray baseline, and power\\n";
+ }
+ """)
+     exe = root / "test_uc8253_power"
 diff --git a/libs/display/FreeInkDisplay/test/host/run_uc8279.py b/libs/display/FreeInkDisplay/test/host/run_uc8279.py
-index 4e9fbe4..d948d68 100644
+index f5103e52bec0a2de636df3f3f74466b3f96a5cba..701368af2d7e8eba153d686d4ddd905944da2f37 100644
 --- a/libs/display/FreeInkDisplay/test/host/run_uc8279.py
 +++ b/libs/display/FreeInkDisplay/test/host/run_uc8279.py
-@@ -68,6 +68,8 @@ public:
+@@ -78,6 +78,8 @@ public:
      (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
    }
    void reset(int) {}
@@ -1765,3 +2279,35 @@ index 4e9fbe4..d948d68 100644
    void waitBusy(const char*) {}
    void waitRefreshComplete(const char*) {}
    struct Pins { int8_t busy=0; };
+diff --git a/libs/display/FreeInkDisplay/test/host/test_uc8279.cpp b/libs/display/FreeInkDisplay/test/host/test_uc8279.cpp
+index 4ec73ceb375435e4cb192cf535b0ed4195c0118b..c9c6cd047bc1a74783891f46bb5e4dae85d0bb3a 100644
+--- a/libs/display/FreeInkDisplay/test/host/test_uc8279.cpp
++++ b/libs/display/FreeInkDisplay/test/host/test_uc8279.cpp
+@@ -29,10 +29,10 @@ static long ledger(const freeink::EpdBus& bus, size_t from, uint8_t mask) {
+ 
+ int main() {
+   using namespace freeink;
+-  // V6.5.5 includes the control tail of the fifth group even with zero drive durations.
++  // Keep the qualified X3 tail: group five's control byte, then zero padding.
+   for (const auto& row : kUc8279X3_Xth4) {
+-    assert(row[28] == 1 && row[33] == 1 && row[34] == 1);
+-    for (unsigned i = 29; i < 33; ++i) assert(row[i] == 0);
++    assert(row[28] == 1);
++    for (unsigned i = 29; i < sizeof(row); ++i) assert(row[i] == 0);
+   }
+   constexpr size_t n = 792 / 8 * 528;
+   EpdBus bus;
+diff --git a/libs/hardware/InputManager/include/InputManager.h b/libs/hardware/InputManager/include/InputManager.h
+index 140b581cebb163be8a32c64491f4cef12c0b677d..24a780006ee336b68556b00056a7e740051150d8 100644
+--- a/libs/hardware/InputManager/include/InputManager.h
++++ b/libs/hardware/InputManager/include/InputManager.h
+@@ -498,7 +498,9 @@ class InputManager {
+   unsigned long touchHomeKeyDownAt = 0;
+   static constexpr unsigned long HOME_KEY_LONG_PRESS_MS = 700;
+   TouchPoint touchPoint = {false, 0, 0, 0};
++#if FREEINK_CAP_TOUCH
+   TouchSnapshot touchSnapshot{};
++#endif
+   MultiTouchGestureState multiTouchGestureState = MultiTouchGestureState::Idle;
+   TrackedTouchContact multiTouchContacts[MAX_TOUCH_CONTACTS] = {};
+   uint8_t trackedTouchContactCount = 0;

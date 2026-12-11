@@ -55,7 +55,7 @@ time or never referenced.
 | Newt brand artwork (listed under Name and logo above, including `rust/stage-home/assets/frosted-home/stage-backdrop.bin`, `kSleepBrand` in `rust/device-ui/src/assets.rs` and `BASE_MAP`/`BASE_TILES` in `rust/system-ui/src/data.rs`) | Not MIT (see Name and logo) | yes | yes | wordmark only |
 | `rust/firmware/sample.epub` (embedded built-in sample, identical to `tests/fixtures/the-small-lantern.epub`) | CC0-1.0 | yes | yes | no |
 | `tests/fixtures/the-small-lantern.epub` and the library cover fixtures | CC0-1.0 | yes | no | no |
-| [FreeInk SDK](https://github.com/Free-Ink/freeink-sdk/tree/cd6f5b831c8fad899723b6d406586f00c575f021) `cd6f5b8`, including code derived from the OpenX4 E-Paper Community SDK | MIT | git submodule; `patches/` holds Newt's changes; `rust/THIRD_PARTY.md` lists Newt's Rust translations (`rust/core/`, `rust/device-ui/src/update/keyboard.rs`) | yes | no |
+| [FreeInk SDK](https://github.com/Free-Ink/freeink-sdk/tree/7f4a08f4dea9585d3ed441cc739c76d51e28a1c7) `7f4a08f`, including code derived from the OpenX4 E-Paper Community SDK | MIT | git submodule; `patches/` holds Newt's changes; `rust/THIRD_PARTY.md` lists Newt's Rust translations (`rust/core/`, `rust/device-ui/src/update/keyboard.rs`) | yes | no |
 | Expat (in FreeInkBook) | MIT | submodule | yes (C objects) | no |
 | miniz (in FreeInkBook; Rust port `rust/core/src/inflate.rs`) | MIT | submodule and `rust/core/src/inflate.rs` | yes (Rust `newt_core::inflate`; ROM `mz_*`/`tinfl_*`) | no |
 | libunibreak (in FreeInkBook) | zlib-style | submodule | yes (C object) | no |
@@ -82,6 +82,14 @@ time or never referenced.
 | Flasher stubs inside esptool-js (from esp-flasher-stub v1.2.2) | Apache-2.0 or MIT | no | no | yes |
 | pako 2.2.0, with zlib's notice | MIT, zlib | no | no | yes |
 | atob-lite 2.0.0 | MIT | no | no | yes |
+
+The firmware composes the regional display and producer policy patches over the
+official FreeInk pin. The display patch retains the qualified X3 waveform bytes
+and the UC8253 split refresh. It uses upstream's equal-plane UC8279d policy on an
+unknown B/W baseline. For UC8279C, it uses the stock Factory B four-gray rows and
+limits consecutive Fast refreshes. Salamander owns the A4 calibration record,
+idle service, and GPIO6 selection. The standalone cover decoder patch records
+the historical source used for the Rust port.
 
 `NOTICES.txt` and `installer/NOTICES.txt` carry each shipped component's
 full license and notice text.
@@ -236,8 +244,8 @@ avoid every Reserved Font Name.
 
 | Input | Role | License |
 | --- | --- | --- |
-| [FreeInk PlatformIO sample](https://github.com/Free-Ink/freeink-sdk/blob/cd6f5b831c8fad899723b6d406586f00c575f021/platformio.sample.ini) | Reference board, compiler and framework configuration, pared to X3 dependencies | MIT |
-| [XteinkDetect source](https://github.com/Free-Ink/freeink-sdk/blob/cd6f5b831c8fad899723b6d406586f00c575f021/libs/hardware/XteinkDetect/include/XteinkDetect.h) | Authoritative live panel probe; the OEM NVS read is diagnostic, not controller selection | MIT |
+| [FreeInk PlatformIO sample](https://github.com/Free-Ink/freeink-sdk/blob/7f4a08f4dea9585d3ed441cc739c76d51e28a1c7/platformio.sample.ini) | Reference board, compiler and framework configuration, pared to X3 dependencies | MIT |
+| [XteinkDetect source](https://github.com/Free-Ink/freeink-sdk/blob/7f4a08f4dea9585d3ed441cc739c76d51e28a1c7/libs/hardware/XteinkDetect/include/XteinkDetect.h) | Authoritative live panel probe; the OEM NVS read is diagnostic, not controller selection | MIT |
 | Earlier Newt/Wayfinder research | Read-only R&D reference; no code copied | Its own terms; no relicensing implied |
 | [CrossInk source](https://github.com/uxjulia/CrossInk/blob/b25beb13761d5851f98e7eada09aa5e7d430df48/src/CrossPointSettings.h) `b25beb1` | Reader, stats and recovery research; besides the typography above, no code or assets imported | MIT |
 | Product photos (`docs/photo-*.jpg`) | The README's photos of Newt on an X3, taken by the project's owner; the books, covers and page text shown belong to their publishers | Not covered by the MIT license; all rights reserved |
@@ -272,12 +280,12 @@ manifest label as a universal license.
 ## Offline-reader inputs
 
 The same SDK pin supplies
-[FreeInkBook](https://github.com/Free-Ink/freeink-sdk/tree/cd6f5b831c8fad899723b6d406586f00c575f021/libs/book/FreeInkBook)
+[FreeInkBook](https://github.com/Free-Ink/freeink-sdk/tree/7f4a08f4dea9585d3ed441cc739c76d51e28a1c7/libs/book/FreeInkBook)
 and its font interfaces. Preserve all vendored notices under the SDK's
 `third_party/`, even when unused code is removed at link time.
 
 The same pin supplies
-[FreeInkUI](https://github.com/Free-Ink/freeink-sdk/tree/cd6f5b831c8fad899723b6d406586f00c575f021/libs/ui/FreeInkUI)
+[FreeInkUI](https://github.com/Free-Ink/freeink-sdk/tree/7f4a08f4dea9585d3ed441cc739c76d51e28a1c7/libs/ui/FreeInkUI)
 (MIT): Newt uses a Rust translation of its keyboard layout and navigator
 (`rust/device-ui/src/update/keyboard.rs`) for update mode's Wi-Fi password
 page ([UPDATES.md](UPDATES.md#wi-fi-setup)) and draws the keys itself.

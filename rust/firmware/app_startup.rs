@@ -51,6 +51,12 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
     };
     // SAFETY: the native app is excluded and no NVS owner was created yet.
     let nvs = unsafe { Sdk552::from_exclusive_firmware_lease() };
+    #[cfg(feature = "a4")]
+    let nvs = {
+        let mut nvs = nvs;
+        board.calibrate_vcom(&mut crate::nvs::NvsBlobBackend::new(&mut nvs));
+        nvs
+    };
     // SAFETY: sole firmware entry; no other logical frame loan exists.
     let failure = unsafe { newt_c3_board::app_frame::with_logical(|logical| {
         let _request = match update_boot::take(&mut board, boot.software_reset) {

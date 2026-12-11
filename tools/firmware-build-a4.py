@@ -119,6 +119,8 @@ def configuration(core, build_id, date):
     flags = flags.replace('-L.build/rust-app/ld\n', '')
     env['build_flags'] = '\n'.join((
         flags,
+        '-DFREEINK_BATTERY_I2C_GAUGE=0',
+        '-I.build/freeink-reader-sdk-regional-dev-usb/libs/hardware/FrontlightManager/src',
         '-I.build/freeink-reader-sdk-regional-dev-usb/libs/hardware/InputManager/src',
         f'-I{core}/packages/framework-arduinoespressif32/libraries/Wire/src',
         rf'-DNEWT_DEV_BUILD_ID=\"{build_id}\"',

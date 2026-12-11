@@ -154,6 +154,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         finish_action(events, home);
     }
     while (ui.app.screen == Screen::QuickStart) == listening {
+        #[cfg(feature = "a4")]
+        home.bus.board.service_display_idle();
         if ui.app.screen == Screen::Sleeping {
             sleep(home, ui, reader, logical, events, None)?;
             continue;

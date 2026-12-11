@@ -75,7 +75,7 @@ def assemble(output, support):
 
 def verify_native_inputs(support, sdk):
     pins = json.loads((HERE/'native-inputs.json').read_text())
-    support.require(pins['reference'] == PIN and pins['sdk'] == 'cd6f5b831c8fad899723b6d406586f00c575f021',
+    support.require(pins['reference'] == PIN and pins['sdk'] == '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7',
                     'native product identities')
     for relative, sha in pins['sha256'].items():
         support.require(support.digest(sdk/relative) == sha, 'native product source: '+relative)
