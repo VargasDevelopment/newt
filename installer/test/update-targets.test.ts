@@ -6,7 +6,8 @@ import { checkFile, checkNewt } from '../src/image.ts';
 import { manifestMatches, parseManifest, writeManifest } from '../src/manifest.ts';
 import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
 import { Session } from '../src/session.ts';
-import { classify, HEAD_BYTES } from '../src/slots.ts';
+import { otadata } from '../src/fixtures.ts';
+import { classify, HEAD_BYTES, OtaState } from '../src/slots.ts';
 import { FakeX3 } from './fake-device.ts';
 import vectors from './update-target-vectors.json';
 
@@ -157,9 +158,14 @@ describe('a page for one device stops at another before any write', () => {
 });
 
 // The A4 path end to end: Newt goes into the spare app slot and one otadata
-// sector, and the partition table is never written.
-it('an A4 page installs on an A4 it identifies, writing only the spare and one selection sector', async () => {
+// sector, and the partition table is never written. Blank otadata takes its
+// first record in sector 0; a confirmed record in sector 0 sends the next to sector 1.
+it.each([
+  ['blank otadata', null, 0xc000],
+  ['app0 confirmed in sector 0', otadata([1, OtaState.Valid], null), 0xd000],
+])('an A4 page installs on an A4 it identifies (%s), writing only the spare and one selection sector', async (_name, ota, selectionAt) => {
   const reader = await a4Reader(vectors.images[6]!); // third-party firmware boots
+  if (ota) reader.flash.set(ota, A4.slots.otadata);
   const table = tableBytes(A4.partitions);
   const image = await imageFor(vectors.images[0]!, A4);
   const session = new Session({
@@ -170,6 +176,6 @@ it('an A4 page installs on an A4 it identifies, writing only the spare and one s
   session.next();
   await session.install();
   expect(session.screen.kind).toBe('done');
-  expect(reader.writes).toEqual([[0x720000, image.length], [0xc000, 4096]]);
+  expect(reader.writes).toEqual([[0x720000, image.length], [selectionAt, 4096]]);
   expect(reader.flash.subarray(TABLE_OFFSET, TABLE_OFFSET + table.length)).toEqual(table);
 });

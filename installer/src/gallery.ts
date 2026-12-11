@@ -23,13 +23,13 @@ const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-
 const concierge: Concierge = { choices: readChoices(HASH, device) };
 
 async function firmware(spec: AppSpec): Promise<Firmware> {
-  const image = await appImage({ ...spec, extra: 3_300_000 });
+  const image = await appImage({ ...spec, extra: 3_300_000 }, device);
   const identity = classify(image.subarray(0, HEAD_BYTES), device);
   return { name: firmwareName(identity), image, identity, target: device.id };
 }
 
 async function survey(running: AppSpec, spare: AppSpec | null, chosen: Firmware): Promise<Survey> {
-  const head = async (spec: AppSpec | null) => (spec ? (await appImage(spec)).slice(0, HEAD_BYTES) : new Uint8Array(HEAD_BYTES).fill(0xff));
+  const head = async (spec: AppSpec | null) => (spec ? (await appImage(spec, device)).slice(0, HEAD_BYTES) : new Uint8Array(HEAD_BYTES).fill(0xff));
   const found = plan(slotLayout(device), otadata([7, OtaState.Valid], [6, OtaState.Valid]), [await head(running), await head(spare)], device);
   return { firmware: chosen, plan: found };
 }
