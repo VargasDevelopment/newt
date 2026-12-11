@@ -190,11 +190,8 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("a4_touch_journey_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_vcom_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_restore_test.py", uses=(ROOT / ".build/rust-preview/a4",))
-<<<<<<< HEAD
-    test("a4_clock_update_test.py", uses=(ROOT / ".build/rust-preview/a4",))
-=======
     test("a4_frontlight_drawer_test.py", uses=(ROOT / ".build/rust-preview/a4",))
->>>>>>> origin/main
+    test("a4_clock_update_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("salamander_board_leaves_test.py")
     # Salamander HTTPS/TLS-frame leaf controls run in their own phase to stay within CPU budget.
     test("salamander_update_https_test.py")
