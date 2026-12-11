@@ -90,10 +90,51 @@ impl InputCaps {
     }
 }
 
+/// The input currently leading navigation and its visual affordances.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum InteractionModality {
+    #[default]
+    ButtonNavigation,
+    TouchDirect,
+}
+
+/// Button-led devices statically render focus and carry no runtime state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RuntimeModality([InteractionModality; crate::INPUT_CAPS.touch_first() as usize]);
+
+impl RuntimeModality {
+    #[inline(always)]
+    pub const fn new(modality: InteractionModality) -> Self {
+        Self([modality; crate::INPUT_CAPS.touch_first() as usize])
+    }
+
+    #[inline(always)]
+    pub const fn from_touch_ready(ready: bool) -> Self {
+        Self::new(if ready { InteractionModality::TouchDirect } else { InteractionModality::ButtonNavigation })
+    }
+
+    #[inline(always)]
+    pub const fn shows_navigation_focus(self) -> bool {
+        match self.0.first() {
+            Some(InteractionModality::TouchDirect) => false,
+            _ => true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::x3::{INPUT_CAPS, SCREEN};
+
+    #[test]
+    fn runtime_modality_follows_device_capability_and_touch_health() {
+        let touch_first = crate::INPUT_CAPS.touch_first();
+        assert_eq!(core::mem::size_of::<RuntimeModality>(), usize::from(touch_first));
+        assert!(RuntimeModality::from_touch_ready(false).shows_navigation_focus());
+        assert_eq!(RuntimeModality::from_touch_ready(true).shows_navigation_focus(), !touch_first);
+    }
 
     #[test]
     fn x3_has_six_button_actions_and_no_touch() {

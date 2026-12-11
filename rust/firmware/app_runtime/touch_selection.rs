@@ -29,6 +29,9 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
                 _ => return false,
             }
         }
+        Screen::QuickStart if ui.setup.phase == crate::computer_setup::Phase::Consent => {
+            return ui.setup.select_consent_row(index);
+        }
         Screen::QuickStart => return ui.quick_start.select_visible_row(index),
         Screen::TinyApp if ui.prompt.page().is_none()
             && ui.installed.running().is_some_and(newt_tiny_app::pause::is_pocket_pause) => {

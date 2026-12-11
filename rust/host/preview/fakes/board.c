@@ -55,7 +55,7 @@ int32_t nb_input_begin(void *i) {
     if (!i) return NB_NULL;
 #ifdef NEWT_PREVIEW_A4
     extern int preview_a4_begin(void);
-    if (preview_a4_begin() != 0) return NB_IO;
+    if (!preview_conf_is("a4.touch.degraded", "1")) (void)preview_a4_begin();
 #endif
     return NB_OK;
 }

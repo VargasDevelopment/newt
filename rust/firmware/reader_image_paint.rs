@@ -22,6 +22,7 @@ impl Runtime {
     pub(super) fn paint_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
+        self.reader_ui.modality = ui.modality();
         ui.displayed.invalidate_touch(events.control);
         let composed = core::mem::take(&mut ui.displayed.composed);
         if ui.app.screen == Screen::Sleeping { return self.paint_sleep_image(home, ui, logical, events); }
@@ -206,7 +207,7 @@ impl Runtime {
             orientation: Orientation::Portrait, ..self.settings });
         newt_device_ui::render_home(&state, &newt_device_ui::HeaderInfo {
             battery_known: ui.info.battery_known, battery_percent: ui.info.battery_percent },
-            &data, HomePlane::Monochrome, Some(logical), &HomeStyle::default(), None);
+            &data, HomePlane::Monochrome, Some(logical), &HomeStyle::for_modality(ui.modality()), None);
         match &mut self.memory {
             #[cfg(feature = "embedded-sample")]
             ReaderBacking::Sample(memory) => memory.with_layout_scratch(|scratch|

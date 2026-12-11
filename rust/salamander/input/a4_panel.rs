@@ -21,6 +21,7 @@ const _: () = assert!(core::mem::size_of::<Event>() == 16);
 // the repr(C) output synchronously and retains no pointer.
 unsafe extern "C" {
     fn np_a4_panel_begin() -> i32;
+    fn np_a4_panel_ready() -> u8;
     fn nb_millis() -> u32;
     fn np_a4_panel_poll(now: u32);
     fn np_a4_panel_pending() -> u8;
@@ -46,6 +47,11 @@ pub(crate) unsafe fn poll() {
 pub(super) fn publish(frame: TouchFrame) {
     // SAFETY: publication copies two scalar values under the native frame lock.
     unsafe { np_a4_panel_publish(frame.generation, frame.orientation as u8) };
+}
+
+pub(super) fn ready() -> bool {
+    // SAFETY: the native boot task has finished initializing the queue.
+    unsafe { np_a4_panel_ready() != 0 }
 }
 
 pub(super) fn pending() -> bool {

@@ -91,10 +91,12 @@ fn counter(c: &mut UiCanvas<'_>, step: Step) {
 fn page_preview(c: &mut UiCanvas<'_>, center_x: i32, center_y: i32, orientation: Orientation) {
     let (w, h) = if orientation.is_landscape() { (92, 64) } else { (64, 92) };
     let (x, y) = (center_x - w / 2, center_y - h / 2);
-    match orientation {
-        Orientation::Portrait => c.rect(x + 14, y + h + 4, w - 28, 4, true),
-        Orientation::LandscapeCcw => c.rect(x + w + 4, y + 14, 4, h - 28, true),
-        Orientation::LandscapeCw => c.rect(x - 8, y + 14, 4, h - 28, true),
+    if matches!(newt_core::frame::INPUT_CAPS.hints, newt_core::frame::HintPlacement::Rail { .. }) {
+        match orientation {
+            Orientation::Portrait => c.rect(x + 14, y + h + 4, w - 28, 4, true),
+            Orientation::LandscapeCcw => c.rect(x + w + 4, y + 14, 4, h - 28, true),
+            Orientation::LandscapeCw => c.rect(x - 8, y + 14, 4, h - 28, true),
+        }
     }
     c.rect(x, y, w, 3, true);
     c.rect(x, y + h - 3, w, 3, true);
@@ -120,22 +122,22 @@ fn option(c: &mut UiCanvas<'_>, top: i32, orientation: Orientation, focused: boo
     c.paragraph(LEFT + OPTION_TEXT, top + 56, Some(orientation.pages_line().as_bytes()), 21,
         WIDTH - OPTION_TEXT - 16, top + OPTION_HEIGHT - 4);
 }
-fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, state: &State, facts: &Facts) -> i32 {
+fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, state: &State, facts: &Facts, show_focus: bool) -> i32 {
     let c = page.canvas();
     match state.step {
         Step::Welcome => {
             // Reuse Sleep's existing asset and brand-only paint, not its scene.
-            newt_device_ui::draw_brand_stamp(c, (newt_core::frame::WIDTH as i32 - BRAND_WIDTH) / 2, 84, false);
-            paragraph(c, 84 + BRAND_HEIGHT + 12,
+            newt_device_ui::draw_brand_stamp(c, (newt_core::frame::WIDTH as i32 - BRAND_WIDTH) / 2, SYSTEM_TITLE_TOP, false);
+            paragraph(c, SYSTEM_TITLE_TOP + BRAND_HEIGHT + 12,
                 if state.notice != Notice::None { SAVE_NOTE }
-                else if state.focus == 1 { b"You can run it any time from Settings, Quick start." }
+                else if show_focus && state.focus == 1 { b"You can run it any time from Settings, Quick start." }
                 else { b"Let's set up your Newt for reading. Every step can be skipped." }) + 16
         }
         Step::Reading => {
             let next = paragraph(c, SYSTEM_BODY_TOP, b"Books rotate; Home stays in portrait.") + 16;
             let mut top = next;
             for orientation in Orientation::ALL {
-                option(page.canvas(), top, orientation, state.focus == orientation as u8);
+                option(page.canvas(), top, orientation, show_focus && state.focus == orientation as u8);
                 page.record_target(newt_system_ui::Card { x: LEFT, y: top, width: WIDTH, height: OPTION_HEIGHT },
                     newt_core::app::Action::Activate, Some(orientation as u8));
                 top += OPTION_HEIGHT + OPTION_GAP;
@@ -166,7 +168,7 @@ fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, stat
         }
     }
 }
-fn note<'a>(state: &State, facts: &Facts, row: Row, scratch: &'a mut [u8; 128]) -> Option<&'a [u8]> {
+fn note<'a>(state: &State, facts: &Facts, row: Row, show_focus: bool, scratch: &'a mut [u8; 128]) -> Option<&'a [u8]> {
     if state.notice != Notice::None {
         let text = if state.notice == Notice::ZoneSaveFailed {
             parts(scratch, &[b"Could not confirm the save. Newt keeps ",
@@ -174,6 +176,7 @@ fn note<'a>(state: &State, facts: &Facts, row: Row, scratch: &'a mut [u8; 128]) 
         } else { parts(scratch, &[SAVE_NOTE]) };
         return (state.step != Step::Welcome).then_some(text);
     }
+    if !show_focus { return None; }
     match row {
         Row::Card(_) => Some(b"Change it in a book's Reading settings."),
         Row::SetUpWifi | Row::ChangeWifi => Some(b"Newt restarts to set up Wi-Fi, then comes back here."),
@@ -226,7 +229,8 @@ fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut
     let row = rows[focus];
     let mut page = SystemPage::collect(frame, bar, step_buttons(state, facts), title(state.step), targets);
     counter(page.canvas(), state.step);
-    let mut top = step_text(&mut page, state, facts);
+    let show_focus = bar.modality.shows_navigation_focus();
+    let mut top = step_text(&mut page, state, facts, show_focus);
     let mut label_scratch = [0; 48];
     let mut note_scratch = [0; 128];
     let first = if state.step == Step::Reading { CARDS } else { 0 };
@@ -234,7 +238,7 @@ fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut
         page.selectable_row(top, (index - first) as u32, Some(label(row, facts, &mut label_scratch)), index == focus, index as u8);
     }
     top += (rows.len() - first) as i32 * SYSTEM_ROW_PITCH + 20;
-    if let Some(text) = note(state, facts, row, &mut note_scratch) {
+    if let Some(text) = note(state, facts, row, show_focus, &mut note_scratch) {
         page.canvas().paragraph(LEFT, top, Some(text), 21, WIDTH, BOTTOM);
     }
 }
@@ -255,8 +259,9 @@ pub fn render_to(state: &State, facts: &Facts, bar: &SystemBar,
             render_step(&behind, facts, bar, Some(scratch), &mut ());
             let labels = TIME_ZONE_LABELS.map(|label| Some(label.as_bytes()));
             // The fixed 15-row source list satisfies ListOverlay's bound.
-            let Some(list) = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels) else { return; };
-            newt_system_ui::render_list_overlay_to(&list, state.focus, Some(scratch), frame.as_deref_mut(), targets);
+            let Some(mut list) = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels) else { return; };
+            list.current = Some(facts.zone as u8);
+            newt_system_ui::render_list_overlay_to(&list, state.focus, Some(scratch), frame.as_deref_mut(), bar.modality, targets);
             draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());
             draw_system_footer(frame, list_overlay_buttons(&list, state.focus), HomePlane::Monochrome);
             return;

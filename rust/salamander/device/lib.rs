@@ -17,7 +17,7 @@ pub use a4::*;
 #[cfg(not(feature = "a4"))]
 pub use x3::*;
 
-pub use input_caps::{ButtonSet, HintPlacement, InputCaps, TouchCaps};
+pub use input_caps::{ButtonSet, HintPlacement, InputCaps, InteractionModality, RuntimeModality, TouchCaps};
 pub use screen::{FooterPolicy, Insets, LayoutRect, Screen};
 
 /// An e-ink panel as its controller scans it: `native_height` rows of

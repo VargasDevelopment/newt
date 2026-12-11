@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the A4 app through raw GSLX680 registers and its real input task."""
 from pathlib import Path
+import argparse
 import re
 import shutil
 import sys
@@ -18,8 +19,7 @@ def panel_tap(x, y):
     return 920 - (y * 920 + 766) // 767, (x * 680 + 550) // 551, 16
 
 
-def main():
-    firmware = rust_preview.build(a4=True)
+def reading_journey(firmware):
     with host_common.native_fixture_root() as world:
         books = world / "card/Newt/Books"
         books.mkdir(parents=True)
@@ -51,6 +51,141 @@ def main():
         assert len(frames[-1]) == 552 * 768 // 8
         assert (world / "frame.pbm").read_bytes().startswith(b"P4\n552 768\n")
     print("PASS A4 raw touch through Home, Books, EPUB pages, menu, Back and Home")
+
+
+def frame_after(firmware, actions, taps=(), *, degraded=False, books=0, installed_app=False):
+    with host_common.native_fixture_root() as world:
+        # Skip Quick Start in a separate boot so its physical fixture never
+        # determines the modality of the screen under test.
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        shelf = world / "card/Newt/Books"
+        shelf.mkdir(parents=True, exist_ok=True)
+        for index in range(books):
+            shutil.copyfile(preview_driver.SAMPLE, shelf / f"Book {index + 1}.epub")
+        if installed_app:
+            preview_driver.app_world(firmware, world, "installed")
+        preview_driver.write_conf(world, {"work.trace": 1, "a4.touch.degraded": int(degraded)})
+        (world / "touch.txt").write_text("".join(
+            f"{raw_x} {raw_y} {ms}\n" for raw_x, raw_y, ms in (panel_tap(x, y) for x, y in taps)
+        ))
+        # The trailing inert contact causes the fake to log refreshes from the
+        # last real input before the receipt is read.
+        _, serial = rust_preview.run(firmware, world, [*actions, 9 + len(taps)] if taps else actions)
+        refreshes = {int(step): int(count) for step, count in re.findall(
+            r"Preview work: step=(\d+) .* refreshes=(\d+)", serial)}
+        return (world / "frame.pbm").read_bytes(), refreshes
+
+
+def ink(frame, left, top, right, bottom):
+    header = b"P4\n552 768\n"
+    assert frame.startswith(header)
+    body = frame[len(header):]
+    return sum(bool(body[y * 69 + x // 8] & (0x80 >> (x % 8)))
+               for y in range(top, bottom) for x in range(left, right))
+
+
+def home_focus(firmware):
+    healthy, _ = frame_after(firmware, [])
+    degraded, _ = frame_after(firmware, [], degraded=True)
+    region = (99, 576, 123, 584)
+    assert ink(healthy, *region) == 0, "healthy Home shows a Books focus bar"
+    assert ink(degraded, *region) > 0, "degraded Home is missing the Books focus bar"
+
+
+def settings_modality(firmware):
+    # At row zero, Up is clamped. It should show focus once. A tap on
+    # unavailable Other firmware is accepted but its action is a no-op.
+    taps = ((440, 658), (87, 396), (87, 396), (4, 430))
+    touch, _ = frame_after(firmware, [10], taps)
+    buttons, counted = frame_after(firmware, [10, 4, 4], taps)
+    resumed, counted_return = frame_after(firmware, [10, 4, 4, 11, 12], taps)
+    assert ink(touch, 74, 178, 83, 195) == 0, "touch Settings shows a row cursor"
+    assert ink(buttons, 74, 178, 83, 195) > 0, "physical navigation did not restore the Settings cursor"
+    assert counted[2] == 1 and counted[3] == 0, counted
+    assert resumed == touch, "touch return left focus chrome in Settings"
+    assert counted_return[4] == 1 and counted_return[5] == 0, f"touch transition repaint counts: {counted_return}"
+
+
+def books_modality(firmware):
+    taps = ((112, 658), (90, 127), (112, 658), (4, 430))
+    initial, _ = frame_after(firmware, [10], taps, books=2)
+    buttons, _ = frame_after(firmware, [10, 5], taps, books=2)
+    returned, _ = frame_after(firmware, [10, 5, 11, 12], taps, books=2)
+    assert initial != buttons, "physical navigation did not restore Books focus"
+    assert returned == initial, "Books retained focus chrome on return to touch"
+
+
+def reader_page_turn(firmware):
+    taps = ((112, 658), (390, 250), (440, 400), (280, 400), (4, 20))
+    touched, _ = frame_after(firmware, [10, 11, 12, 13], taps, books=1)
+    physical, counted = frame_after(firmware, [10, 11, 5, 13], taps, books=1)
+    assert counted[3] == 1, f"physical page turn refreshed {counted[3]} times"
+    assert physical == touched, "a side-button page turn changed the reading menu"
+
+
+def saved_state(firmware):
+    zone, _ = frame_after(firmware, [10, 11], ((440, 658), (160, 182), (300, 165)))
+    assert ink(zone, 351, 218, 423, 245) > 0, "saved zone has no current badge"
+
+
+def pause_layout(firmware):
+    pauses, _ = frame_after(firmware, [10, 1], ((276, 658), (4, 430)))
+    assert ink(pauses, 74, 147, 420, 187) > 0, "pause subtitle collides with the header"
+    assert ink(pauses, 74, 194, 420, 220) > 0, "pause subtitle is missing its second line"
+
+
+def card_app_layout(firmware):
+    app, _ = frame_after(firmware, [10], ((276, 658), (4, 430)), installed_app=True)
+    settings, _ = frame_after(firmware, [10], ((440, 658), (4, 430)))
+    back = (74, 108, 154, 146)
+    assert ink(app, *back) == ink(settings, *back), "card app title collides with Back"
+    assert ink(app, 74, 170, 350, 200) > 0, "card app missing body title"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--negative-controls", action="store_true")
+    args = parser.parse_args()
+    firmware = rust_preview.build(a4=True)
+    reading_journey(firmware)
+    home_focus(firmware)
+    settings_modality(firmware)
+    books_modality(firmware)
+    reader_page_turn(firmware)
+    saved_state(firmware)
+    pause_layout(firmware)
+    card_app_layout(firmware)
+    print("PASS A4 modality, one repaint per change, and preserved state")
+    if args.negative_controls:
+        controls = [
+            ("healthy focus", home_focus, "healthy Home", [
+                ("salamander/device/input_caps.rs", "Some(InteractionModality::TouchDirect) => false,",
+                 "Some(InteractionModality::TouchDirect) => true,")]),
+            ("degraded focus", home_focus, "degraded Home", [
+                ("salamander/input/touch_dispatch.rs", "RuntimeModality::from_touch_ready(ready);",
+                 "RuntimeModality::from_touch_ready(true);")]),
+            ("touch return", settings_modality, "focus chrome", [
+                ("salamander/input/touch_dispatch.rs", "let next = RuntimeModality::new(source);",
+                 "if self.current.shows_navigation_focus() && source == InteractionModality::TouchDirect { return false; } let next = RuntimeModality::new(source);")]),
+            ("saved state", saved_state, "saved zone", [
+                ("system-ui/src/lib.rs", 'Some(b"/ current"), 17, true, 95, true',
+                 'Some(b""), 17, true, 95, true')]),
+            ("pause layout", pause_layout, "pause subtitle", [
+                ("tiny-app/src/pause.rs", "LEFT, SUBTITLE_TOP, subtitle, 24, WIDTH, settings_top - 6",
+                 "LEFT, SUBTITLE_TOP - 24, subtitle, 24, WIDTH, 190")]),
+            ("card app layout", card_app_layout, "card app title", [
+                ("tiny-app/src/lib.rs", "let mut top = CARD_APP_TOP;", "let mut top = TOP;")]),
+        ]
+        with rust_preview.dependency_control_batch(a4=True) as build:
+            for name, check, expected, edits in controls:
+                control = build([], dependencies=edits)
+                try:
+                    check(control)
+                except AssertionError as error:
+                    assert expected in str(error), (name, error)
+                else:
+                    raise AssertionError(f"{name} negative control survived")
+                print(f"PASS A4 negative control: {name}")
 
 
 if __name__ == "__main__":

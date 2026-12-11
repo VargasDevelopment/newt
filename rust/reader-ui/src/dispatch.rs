@@ -71,6 +71,7 @@ impl SettingsRow {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReaderUiState {
     pub panel: ReaderPanel,
+    pub modality: newt_core::frame::RuntimeModality,
     pub selected: u32,
     pub draft: ViewSettings,
     pub preferences_writable: bool,
@@ -83,6 +84,7 @@ impl Default for ReaderUiState {
     fn default() -> Self {
         Self {
             panel: ReaderPanel::Page,
+            modality: newt_core::frame::RuntimeModality::default(),
             selected: 0,
             draft: ViewSettings::default(),
             preferences_writable: true,

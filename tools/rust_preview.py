@@ -180,7 +180,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     rust/firmware, exact old text, new text)]), a control relinked from the
     last build's generated copy; each old text must occur exactly once."""
     if edits:
-        return control(edits)
+        return control(edits, a4=a4)
     work = WORK / 'a4' if a4 else WORK if dev_usb else WORK / 'without-dev-usb'
     work.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
@@ -214,13 +214,13 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     firmware = work / 'firmware'
     build.root(None, features=features)
     build.link(firmware)
-    if a4 or not dev_usb:
+    if not dev_usb:
         return firmware
     # Controls in later processes relink with this exact command and root.
-    LINK.write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
+    (work / LINK.name).write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')
-    cli(FIRMWARE, BINARY)
-    return FIRMWARE
+    cli(firmware, None if a4 else BINARY)
+    return firmware
 
 
 def build_a4_panel(build):
@@ -313,9 +313,9 @@ def _remove_owned_controls() -> None:
 
 
 @contextmanager
-def dependency_control_batch():
+def dependency_control_batch(*, a4=False):
     """Give sequential controls one private Cargo workspace and target."""
-    controls = WORK / 'controls'
+    controls = (WORK / 'a4' if a4 else WORK) / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
     with tempfile.TemporaryDirectory(prefix=f'00000000-{os.getpid()}-', dir=controls) as directory:
@@ -323,7 +323,7 @@ def dependency_control_batch():
         _copy_control_workspace(batch)
 
         def build(edits, *, optimize=True, dependencies=()):
-            return control(edits, optimize=optimize, dependencies=dependencies, dependency_batch=batch)
+            return control(edits, optimize=optimize, dependencies=dependencies, dependency_batch=batch, a4=a4)
 
         yield build
 
@@ -353,7 +353,7 @@ def _dependency_edits(workspace: Path, edits):
             path.write_bytes(source)
 
 
-def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None) -> Path:
+def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None, a4=False) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
@@ -362,17 +362,18 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
     links into a folder of its own that no other call touches; this process
     removes it on exit. Each variant is relinked. A serial batch lets Cargo
     reuse unchanged dependency crates across variants."""
-    link = json.loads(LINK.read_text())
+    work = WORK / 'a4' if a4 else WORK
+    link = json.loads((work / LINK.name).read_text())
     command = _control_command(link['command'], optimize)
     key = '%08x' % zlib.crc32(json.dumps((edits, optimize, dependencies), default=bytes.hex).encode())
-    controls = WORK / 'controls'
+    controls = work / 'controls'
     controls.mkdir(parents=True, exist_ok=True)
     sweep_controls(controls)
     out = Path(tempfile.mkdtemp(prefix=f'{key}-{os.getpid()}-', dir=controls))
     if not _owned_controls:
         atexit.register(_remove_owned_controls)
     _owned_controls.append(out)
-    source = WORK / 'source'
+    source = work / 'source'
     copies = out / 'source'
     shutil.copytree(source, copies)
     rewire = lambda text: text.replace(json.dumps(str(source))[1:-1] + '/', json.dumps(str(copies))[1:-1] + '/')
@@ -394,14 +395,15 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
             raise ValueError(f'{name}: the control text must occur exactly once')
         path.write_text(text.replace(old, new))
     host = out / 'host.rs'
-    host.write_text(rewire((WORK / 'host.rs').read_text()))
+    host.write_text(rewire((work / 'host.rs').read_text()))
     env = {**os.environ, **link['environment']}
     if dependencies:
         workspace = _copy_control_workspace(out) if dependency_batch is None else dependency_batch / 'rust'
         build = host_build.Build(dependency_batch or out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
         with _dependency_edits(workspace, dependencies):
-            build.dependencies(DEPENDENCY_FEATURES, manifest=workspace / 'Cargo.toml')
+            features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
+            build.dependencies(features, manifest=workspace / 'Cargo.toml')
         for i, arg in enumerate(command):
             if arg.startswith('-Ldependency='):
                 command[i] = f'-Ldependency={build.deps}'

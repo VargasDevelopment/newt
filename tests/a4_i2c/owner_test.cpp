@@ -247,7 +247,7 @@ void board_frame_test() {
 void clients_test() {
     clients = true;
     bad_firmware_checks = 2;
-    assert(np_a4_panel_begin() == ESP_ERR_INVALID_RESPONSE && !np_a4_panel_pending());
+    assert(np_a4_panel_begin() == ESP_ERR_INVALID_RESPONSE && !np_a4_panel_ready() && !np_a4_panel_pending());
     assert(!touch_released && "touch left out of reset");
     const auto after_failure = transfers;
     TouchPoint unavailable{1, 1};
@@ -256,7 +256,7 @@ void clients_test() {
     const auto failed_upload = firmware_writes;
     assert(failed_upload == freeink::EEGO_A4_GSL_FIRMWARE_LEN + 26);
     bad_firmware_checks = 1;
-    assert(np_a4_panel_begin() == ESP_OK && touch_released);
+    assert(np_a4_panel_begin() == ESP_OK && np_a4_panel_ready() && touch_released);
     const auto uploaded = firmware_writes;
     assert(uploaded - failed_upload == freeink::EEGO_A4_GSL_FIRMWARE_LEN + 26);
     assert(np_a4_panel_begin() == ESP_ERR_INVALID_STATE && firmware_writes == uploaded);
