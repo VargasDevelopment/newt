@@ -2,7 +2,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-enum { LOW, HIGH, OUTPUT };
+enum { LOW, HIGH, INPUT, OUTPUT };
 void pinMode(int pin, int mode);
 void digitalWrite(int pin, int value);
 void delay(unsigned long ms);

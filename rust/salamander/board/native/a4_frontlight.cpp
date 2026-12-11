@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
+// The A4's LM3630A: bank A drives the warm LEDs and bank B the cool ones, as
+// the FreeInk SDK's FrontlightManager does for FREEINK_CAP_WARMLIGHT boards.
 #include "a4_peripherals.h"
 
 #include <Arduino.h>
+#include <math.h>
 
 #include "BoardConfig.h"
+#include "board.h"
 #include <EegoDeviceId.h>
 #include <EegoUnlitUnits.h>
 
@@ -12,8 +16,23 @@ namespace {
 
 constexpr auto Frontlight = a4_i2c::Peripheral::Frontlight;
 constexpr auto Enable = BoardConfig::EEGO_A4.i2cFrontlight.enable;
-bool configured;
+constexpr uint8_t Control = 0x00, WarmBank = 0x03, CoolBank = 0x04;
+constexpr uint8_t WarmEnable = 0x04, CoolEnable = 0x02;
+// The SDK's floor: lower nonzero codes leave a bank visibly dark.
+constexpr uint8_t MinimumCode = 4;
+// Control bits 4 and 3 stay clear, so a bank's current is exponential in its
+// code, I = Imax * 0.85^(44 - (code + 1) / 5.8181): lowering a code by
+// CodesPerE * ln(r) divides the current by r.
+constexpr float CodesPerE = 35.80f;
 bool available;
+bool configured;
+// Register 0x00 as last written while configured; unknown after a failed
+// write, which may still have landed.
+uint8_t control;
+bool control_known;
+// Bank registers as last written: the higher candidate when a failed write
+// may or may not have landed.
+uint8_t warm_code = 255, cool_code = 255;
 
 void power_off() {
     digitalWrite(Enable, LOW);
@@ -25,14 +44,38 @@ esp_err_t write_register(uint8_t reg, uint8_t value) {
     return a4_i2c::write(Frontlight, packet, sizeof(packet));
 }
 
+esp_err_t write_bank(uint8_t reg, uint8_t value, uint8_t& cached) {
+    const auto result = write_register(reg, value);
+    cached = result == ESP_OK || value > cached ? value : cached;
+    return result;
+}
+
+// Lower a bank before raising the other: a missed second write then leaves
+// less current than either setting, never both banks' peaks at once.
+esp_err_t write_banks(uint8_t warm, uint8_t cool) {
+    if (cool < cool_code) {
+        const auto result = write_bank(CoolBank, cool, cool_code);
+        return result == ESP_OK ? write_bank(WarmBank, warm, warm_code) : result;
+    }
+    const auto result = write_bank(WarmBank, warm, warm_code);
+    return result == ESP_OK ? write_bank(CoolBank, cool, cool_code) : result;
+}
+
+// The bank's share of the level's current, not of its code: a code split
+// would dim a 50/50 mix to about 6%. Unlike the SDK, warmth keeps brightness.
+uint8_t code(unsigned level, unsigned share) {
+    if (share == 0) return 0;
+    const auto scaled = lroundf(float(level) - CodesPerE * logf(100.0f / float(share)));
+    return uint8_t(scaled < MinimumCode ? MinimumCode : scaled);
+}
+
 // Full masks are whole registers. Partial masks preserve the SDK's
-// feedback, reserved and current-register bits.
-esp_err_t configure_bank_a(uint8_t level) {
+// feedback, reserved and current-register bits. Leaves both banks disabled.
+esp_err_t configure() {
     struct Setting { uint8_t reg, mask, value; };
     const Setting settings[] = {
         {0x50, 0xff, 3}, {0x01, 0x07, 0}, {0x02, 0xff, 0x38},
-        {0x05, 0x1f, 0x10}, {0x00, 0x9f, 0},
-        {0x03, 0xff, level}, {0x04, 0xff, 0}, {0x00, 0x04, 0x04},
+        {0x05, 0x1f, 0x10}, {0x06, 0x1f, 0x10}, {Control, 0x9f, 0},
     };
     for (const auto& setting : settings) {
         uint8_t value = setting.value;
@@ -44,8 +87,9 @@ esp_err_t configure_bank_a(uint8_t level) {
         }
         const auto result = write_register(setting.reg, value);
         if (result != ESP_OK) return result;
-        if (setting.mask == 0x9f) delay(2);  // Settle after exiting software sleep.
+        if (setting.reg == Control) control = value, control_known = true;
     }
+    delay(2);  // Settle after exiting software sleep.
     return ESP_OK;
 }
 
@@ -69,23 +113,51 @@ esp_err_t probe_frontlight(bool& present) {
     return result == ESP_ERR_NOT_FOUND ? ESP_OK : result;
 }
 
-esp_err_t set_frontlight(uint8_t percent) {
-    if (percent > 100) return ESP_ERR_INVALID_ARG;
-    if (!available) return percent == 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
-    if (percent == 0) {
-        power_off();
+FrontlightCapability frontlight_capability() {
+    return available ? FrontlightCapability::DualBankWarmth : FrontlightCapability::None;
+}
+
+esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
+    if (brightness > 100 || warmth > 100) return ESP_ERR_INVALID_ARG;
+    if (!enabled || brightness == 0) {
+        if (available) power_off();
         return ESP_OK;
     }
+    if (!available) return ESP_ERR_NOT_FOUND;
 
-    const auto level = uint8_t(percent == 1 ? 4 : percent * 255u / 100);
+    // Any lit level drives each bank with a share at MinimumCode or more.
+    const auto level = brightness * 255u / 100;
+    const uint8_t warm = code(level, warmth), cool = code(level, 100u - warmth);
+    const auto enables = uint8_t((warm ? WarmEnable : 0) | (cool ? CoolEnable : 0));
+    if (!configured) {
+        digitalWrite(Enable, HIGH);
+        delay(2);
+        const auto result = configure();
+        if (result != ESP_OK) {
+            power_off();
+            return result;
+        }
+        configured = true;
+    }
     // A missed update can be retried without extinguishing the current light.
-    if (configured) return write_register(0x03, level);
-    digitalWrite(Enable, HIGH);
-    delay(2);
-    const auto result = configure_bank_a(level);
-    if (result == ESP_OK) configured = true;
-    else power_off();
+    auto result = write_banks(warm, cool);
+    const auto next = uint8_t((control & ~(WarmEnable | CoolEnable)) | enables);
+    // Only the enable bits can differ, so an unknown Control is rewritten
+    // without reconfiguring the lit chip.
+    if (result == ESP_OK && (!control_known || next != control)) {
+        result = write_register(Control, next);
+        control = next;
+        control_known = result == ESP_OK;
+    }
     return result;
 }
 
 }  // namespace salamander::a4
+
+extern "C" uint8_t nb_frontlight_capability(void) {
+    return uint8_t(salamander::a4::frontlight_capability());
+}
+
+extern "C" int32_t nb_frontlight_apply(uint32_t enabled, uint8_t brightness, uint8_t warmth) {
+    return salamander::a4::set_frontlight(enabled != 0, brightness, warmth) == ESP_OK ? NB_OK : NB_IO;
+}

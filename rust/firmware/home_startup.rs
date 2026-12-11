@@ -163,6 +163,9 @@ pub struct HomeRuntime<'sdk, L, N, P> {
     pub preferences: preferences::ReaderPreferences,
     pub nvs: N,
     pub card: P,
+    /// The A4 frontlight, driven from its durable record before input starts.
+    #[cfg(feature = "a4")]
+    pub light: newt_core::frontlight::Runtime,
 }
 impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
     pub fn start(bus: BoardBus<'sdk, L>, nvs: N, card: P) -> Self {
@@ -181,6 +184,8 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
             preferences: preferences::ReaderPreferences::default(),
             nvs,
             card,
+            #[cfg(feature = "a4")]
+            light: newt_core::frontlight::Runtime::new(),
         };
         home.begin();
         home
@@ -202,6 +207,8 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
             );
             self.clock.restore_preferences(&mut store);
         }
+        #[cfg(feature = "a4")]
+        self.light.restore(&mut NvsBlobBackend::new(&mut self.nvs), &mut self.bus.board);
     }
 
     pub fn begin_clock(&mut self) {
@@ -378,6 +385,7 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
             preferences,
             nvs,
             card,
+            ..
         } = self;
         board.with_reader_io(|panel, io| {
             let bus = PanelBus { panel, log };

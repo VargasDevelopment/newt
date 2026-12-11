@@ -11,12 +11,13 @@ struct Profile {
     struct { int sda, scl; uint8_t i2cAddress; int reset; } touch;
     struct { int i2cSda, i2cScl; uint8_t rtcAddr, i2cBus; uint32_t i2cHz; } sensors;
     struct { int sda, scl; uint8_t address; uint32_t i2cHz; int enable; } i2cFrontlight;
+    struct { int latch0; } power;
     struct { uint8_t gaugeAddr; } batteryGauge;
     struct { int powerEnable = 6; } display;
     struct { int powerEnable = PIN_UNASSIGNED; bool powerActiveHigh = true; } sd;
 };
 
-constexpr Profile EEGO_A4{768, 552, {2, 1, 0x40, 3}, {2, 1, 0x51, 0, 400000}, {2, 1, 0x36, 400000, 12}, {0x62}, {}, {}};
+constexpr Profile EEGO_A4{768, 552, {2, 1, 0x40, 3}, {2, 1, 0x51, 0, 400000}, {2, 1, 0x36, 400000, 12}, {4}, {0x62}, {}, {}};
 inline Profile ACTIVE = EEGO_A4;
 
 }  // namespace BoardConfig
