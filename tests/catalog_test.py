@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -319,9 +320,13 @@ class CatalogTests(unittest.TestCase):
                                       for found in release['assets']]) for release in releases.releases]
 
         def fake_gh(*arguments):
-            """GitHub's answers: one page without --paginate, JSON metadata without the octet-stream header."""
+            """GitHub's answers: one page without --paginate, only the fields the --jq names, and JSON
+            metadata without the octet-stream header."""
             if any('/releases?' in argument for argument in arguments):
-                return ''.join(json.dumps(row) + '\n' for row in rows[:None if '--paginate' in arguments else 1]).encode()
+                named = set(re.findall(r'\w+', arguments[arguments.index('--jq') + 1]))
+                project = lambda row: {key: value for key, value in row.items() if key in named}
+                return ''.join(json.dumps(dict(project(row), assets=[project(found) for found in row['assets']])) + '\n'
+                               for row in rows[:None if '--paginate' in arguments else 1]).encode()
             tag, name = arguments[0].rsplit('/', 1)[1].split(' ', 1)
             if 'Accept: application/octet-stream' not in arguments:
                 return json.dumps({'name': name}).encode()
@@ -345,6 +350,8 @@ class CatalogTests(unittest.TestCase):
                 releases.releases[1:] = [dict(releases.releases[0], prerelease=prerelease,
                                               published_at='2026-12-09T12:00:00Z')]
                 self.assertRefused(releases, 'A tag has more than one release')
+        releases.releases[1:] = [dict(releases.releases[0], draft=True)]  # a draft may share a release's tag
+        self.assertEqual(releases.channel(X3.id, 'stable'), '0.16.0')
 
     def test_check_finds_every_drift(self):
         releases = Releases()
@@ -435,6 +442,11 @@ CONTROLS = (
     ("    require(len(set(tags)) == len(tags),", '    require(True,', 'test_refuses_a_repeated_tag'),
     ("    require(len(assets) == len(release['assets']),", '    require(True,',
      'test_refuses_a_manifest_that_disagrees_with_its_release'),
+    ("    tags = [release['tag_name'] for release in releases if release.get('draft') is False]",
+     "    tags = [release['tag_name'] for release in releases]", 'test_refuses_a_repeated_tag'),
+    ('{tag_name, draft, prerelease, published_at, ', '{tag_name, prerelease, published_at, ',
+     'test_github_input_reads_every_page_and_the_asset_bytes'),
+    ('{id, name, size, digest}', '{id, name, size}', 'test_github_input_reads_every_page_and_the_asset_bytes'),
     ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
 )
 

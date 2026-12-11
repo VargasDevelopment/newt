@@ -420,7 +420,8 @@ at most 512 bytes), names another target, is for another version than the tag,
 does not fit the target's usable app slot, or differs from its image asset's
 size or SHA-256. It also refuses a release without `NOTICES.txt` or a
 publication time in GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, an asset name
-repeated in a release, and a tag repeated across releases.
+repeated in a release, and a tag repeated across releases that are not
+drafts.
 
 **`catalog.json`** (`newt-catalog-1`):
 
