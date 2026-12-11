@@ -364,10 +364,27 @@ void clients_test() {
     assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
            !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
     assert(set_frontlight(true, 100, 99) == ESP_OK && light_registers[0x03] == 255 && light_registers[0x04] == 90);
+    // A raise that lands but reports a timeout counts as raised.
+    landed_failure = 0x04;
+    assert(set_frontlight(true, 100, 1) == ESP_ERR_TIMEOUT && light_registers[0x04] == 255);
+    refused_register = 0x04;
+    assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
+           !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
+    assert(set_frontlight(true, 100, 99) == ESP_OK && light_registers[0x03] == 255 && light_registers[0x04] == 90);
+    // A missed Control write is rewritten even when the same mask is asked again.
+    refused_register = 0x00;
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x46);
+    assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x00] == 0x44
+           && "a missed Control write left a bank enabled");
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46);
     landed_failure = 0x00;
     assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x44);
-    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46
+    // The retry rewrites Control alone: a setup write that would fail now
+    // must not cut the lit chip's power.
+    refused_register = 0x50;
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_on && light_registers[0x00] == 0x46
            && "a landed failed write left a bank disabled");
+    refused_register = -1;
     assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x03] == 255 &&
            light_registers[0x04] == 0 && light_registers[0x00] == 0x44 && "dark bank enabled");
     during_operation = [] {

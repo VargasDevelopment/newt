@@ -24,8 +24,10 @@ constexpr uint8_t MinimumCode = 4;
 constexpr float CodesPerE = 35.80f;
 bool available;
 bool configured;
-// Register 0x00 as last written while configured.
+// Register 0x00 as last written while configured; unknown after a failed
+// write, which may still have landed.
 uint8_t control;
+bool control_known;
 // Bank registers as last written: the higher candidate when a failed write
 // may or may not have landed.
 uint8_t warm_code = 255, cool_code = 255;
@@ -83,7 +85,7 @@ esp_err_t configure() {
         }
         const auto result = write_register(setting.reg, value);
         if (result != ESP_OK) return result;
-        if (setting.reg == Control) control = value;
+        if (setting.reg == Control) control = value, control_known = true;
     }
     delay(2);  // Settle after exiting software sleep.
     return ESP_OK;
@@ -136,12 +138,12 @@ esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
     // A missed update can be retried without extinguishing the current light.
     auto result = write_banks(warm, cool);
     const auto next = uint8_t((control & ~(WarmEnable | CoolEnable)) | enables);
-    if (result == ESP_OK && next != control) {
+    // Only the enable bits can differ, so an unknown Control is rewritten
+    // without reconfiguring the lit chip.
+    if (result == ESP_OK && (!control_known || next != control)) {
         result = write_register(Control, next);
-        // A failed write may still have landed, so the cache is unknown:
-        // configure again on the next call.
-        if (result == ESP_OK) control = next;
-        else configured = false;
+        control = next;
+        control_known = result == ESP_OK;
     }
     return result;
 }
