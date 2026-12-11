@@ -465,7 +465,7 @@ CONTROLS = (
      'test_only_a_change_the_image_is_built_from_gets_a_nightly'),
     ('nightly.py', 'if IMAGE_DOCS.fullmatch(path) or not (', 'if not (',
      'test_only_a_change_the_image_is_built_from_gets_a_nightly'),
-    ('nightly.py', "            if not {f'newt-{profile.id}.bin', f'newt-{profile.id}.manifest'} <= names:",
+    ('nightly.py', '            if not set(target_asset_names(profile.id)) <= names:',
      '            if False:', 'test_a4_only_counts_a_nightly_with_its_complete_pair'),
     ('nightly.py', '        if release is None:\n            continue', '        if False:\n            continue',
      'test_only_a_published_nightly_counts_as_the_last_one'),

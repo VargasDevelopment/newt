@@ -23,6 +23,13 @@ CONFIGURATION_SHA256 = 'b7effe20859aeb33e3df1c5919d2c65006251e798ee7acab96b1f011
 CRT_BUNDLE_SHA256 = '2af490c0dbd133a23e122f8eb834bf0f083fbcd9e906f4449f60b7e32f926a56'
 
 
+def default_build(profile):
+    """The shipping image directory and identity receipt for this device."""
+    if profile.legacy_release_alias:
+        return BUILD_DIRECTORY, IDENTITY_RECEIPT
+    return A4_BUILD_DIRECTORY, A4_IDENTITY_RECEIPT
+
+
 def require_configuration(root):
     """Changes to dependency routes or build hooks require an explicit review."""
     path = owned_file(Path(root), Path(root) / SOURCE_CONFIGURATION)
