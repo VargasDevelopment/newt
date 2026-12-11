@@ -66,8 +66,10 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             last_press = ui.bus.board.millis();
             ui.suspend_touch(events.control);
             let navigable = matches!(view.page, update::UpdatePage::List | update::UpdatePage::Networks | update::UpdatePage::Password);
-            let modality_changed = INPUT_CAPS.touch_first() && navigable
-                && source.is_some_and(|source| ui.observe(source, action));
+            // A Back tap can return from a page with no cursor to a list that has one.
+            let modality_changed = INPUT_CAPS.touch_first() && source.is_some_and(|source| {
+                (source == InteractionModality::TouchDirect || navigable) && ui.observe(source, action)
+            });
             let mut intent = update::dispatch_update(view, action, side, &Wipe);
             if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }
             let result = match intent {

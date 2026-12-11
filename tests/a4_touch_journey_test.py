@@ -53,7 +53,7 @@ def reading_journey(firmware):
     print("PASS A4 raw touch through Home, Books, EPUB pages, menu, Back and Home")
 
 
-def frame_after(firmware, actions, taps=(), *, degraded=False, books=0, installed_app=False):
+def frame_after(firmware, actions, taps=(), *, degraded=False, books=0, installed_app=False, update=None):
     with host_common.native_fixture_root() as world:
         # Skip Quick Start in a separate boot so its physical fixture never
         # determines the modality of the screen under test.
@@ -64,6 +64,9 @@ def frame_after(firmware, actions, taps=(), *, degraded=False, books=0, installe
             shutil.copyfile(preview_driver.SAMPLE, shelf / f"Book {index + 1}.epub")
         if installed_app:
             preview_driver.app_world(firmware, world, "installed")
+        if update:
+            preview_driver.update_fixtures.write(world, update=update, other_firmware="missing",
+                run=lambda keys: rust_preview.run(firmware, world, keys))
         preview_driver.write_conf(world, {"work.trace": 1, "a4.touch.degraded": int(degraded)})
         (world / "touch.txt").write_text("".join(
             f"{raw_x} {raw_y} {ms}\n" for raw_x, raw_y, ms in (panel_tap(x, y) for x, y in taps)
@@ -123,6 +126,14 @@ def reader_page_turn(firmware):
     assert physical == touched, "a side-button page turn changed the reading menu"
 
 
+def update_back_tap(firmware):
+    taps = ((440, 658), (120, 438), (100, 125), (4, 430))
+    touch, _ = frame_after(firmware, [10, 11], taps, update="same")
+    # Show button focus, open the confirm screen, then tap Back on that page.
+    returned, _ = frame_after(firmware, [10, 11, 4, 1, 12], taps, update="same")
+    assert returned == touch, "Back from Update confirmation restored stale focus"
+
+
 def saved_state(firmware):
     zone, _ = frame_after(firmware, [10, 11], ((440, 658), (160, 182), (300, 165)))
     assert ink(zone, 351, 218, 423, 245) > 0, "saved zone has no current badge"
@@ -152,6 +163,7 @@ def main():
     settings_modality(firmware)
     books_modality(firmware)
     reader_page_turn(firmware)
+    update_back_tap(firmware)
     saved_state(firmware)
     pause_layout(firmware)
     card_app_layout(firmware)
@@ -176,6 +188,17 @@ def main():
             ("card app layout", card_app_layout, "card app title", [
                 ("tiny-app/src/lib.rs", "let mut top = CARD_APP_TOP;", "let mut top = TOP;")]),
         ]
+        update_control = rust_preview.control([
+            ("update_mode.rs", "(source == InteractionModality::TouchDirect || navigable) && ui.observe(source, action)",
+             "navigable && ui.observe(source, action)")
+        ], a4=True)
+        try:
+            update_back_tap(update_control)
+        except AssertionError as error:
+            assert "restored stale focus" in str(error), error
+        else:
+            raise AssertionError("Update confirmation negative control survived")
+        print("PASS A4 negative control: Update confirmation Back")
         with rust_preview.dependency_control_batch(a4=True) as build:
             for name, check, expected, edits in controls:
                 control = build([], dependencies=edits)
