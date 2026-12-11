@@ -215,6 +215,12 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'already exists'):
                 catalog.write_tree(Path(scratch) / 'a', first)
 
+    def test_a_failed_write_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaises(TypeError):  # the second file is not bytes
+                catalog.write_tree(Path(scratch) / 'out', {'catalog.json': b'{}', 'updates/1/x/stable.manifest': None})
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+
     def test_drafts_are_excluded(self):
         releases = Releases()
         releases.add('0.16.0', BOTH, legacy=True)
@@ -304,13 +310,14 @@ class CatalogTests(unittest.TestCase):
 
     def test_a_release_without_a_pair_is_still_checked(self):
         for name, corrupt, message in (
-                ('notices', lambda release: release['assets'].clear(), 'has no NOTICES.txt'),
-                ('publication time', lambda release: release.pop('published_at'), 'has no publication time')):
+                ('notices', lambda release: release['assets'].clear(), ' has no NOTICES.txt'),
+                ('notices digest', lambda release: release['assets'][0].pop('digest'), ': NOTICES.txt has no SHA-256'),
+                ('publication time', lambda release: release.pop('published_at'), ' has no publication time')):
             with self.subTest(name):
                 releases = Releases()
                 releases.add('0.16.0', [X3.id], legacy=True)
                 corrupt(releases.add('0.16.1-dev.2612190900'))
-                self.assertRefused(releases, 'v0.16.1-dev.2612190900 ' + message)
+                self.assertRefused(releases, 'v0.16.1-dev.2612190900' + message)
 
     def test_github_input_reads_every_page_and_the_asset_bytes(self):
         releases = Releases()
@@ -447,6 +454,8 @@ CONTROLS = (
     ('{tag_name, draft, prerelease, published_at, ', '{tag_name, prerelease, published_at, ',
      'test_github_input_reads_every_page_and_the_asset_bytes'),
     ('{id, name, size, digest}', '{id, name, size}', 'test_github_input_reads_every_page_and_the_asset_bytes'),
+    ("    except BaseException:\n        shutil.rmtree(staging)\n", '    except BaseException:\n',
+     'test_a_failed_write_leaves_nothing'),
     ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
 )
 
