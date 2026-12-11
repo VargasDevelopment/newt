@@ -4,6 +4,8 @@
 #include <Arduino.h>
 
 #include "BoardConfig.h"
+#include <EegoDeviceId.h>
+#include <EegoUnlitUnits.h>
 
 namespace salamander::a4 {
 namespace {
@@ -61,7 +63,9 @@ esp_err_t probe_frontlight(bool& present) {
     delay(2);
     const auto result = a4_i2c::probe(Frontlight);
     power_off();
-    present = available = result == ESP_OK;
+    uint32_t uid = 0;
+    present = available = result == ESP_OK &&
+        !(freeink::readEegoA4Uid(uid) && freeink::eegoA4UidHasNoFrontlight(uid));
     return result == ESP_ERR_NOT_FOUND ? ESP_OK : result;
 }
 
