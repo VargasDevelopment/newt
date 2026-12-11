@@ -265,6 +265,10 @@ class CatalogTests(unittest.TestCase):
             ('no digest', lambda release: release['assets'][1].pop('digest'), 'has no SHA-256 digest'),
             ('version', lambda release: release.update(tag_name='v0.16.9'), 'is version 0.16.0'),
             ('notices', lambda release: release['assets'].pop(), 'has no NOTICES.txt'),
+            ('manifest size', lambda release: release['assets'][1].update(size=1), 'differs from its release asset'),
+            ('publication time', lambda release: release.update(published_at='2026-12-01T'), 'no publication time'),
+            ('repeated asset', lambda release: release['assets'].append(dict(release['assets'][0], digest='x')),
+             'repeats an asset name'),
         )
         for name, corrupt, message in cases:
             with self.subTest(name):
@@ -273,6 +277,23 @@ class CatalogTests(unittest.TestCase):
                 releases.files['v0.16.9', 'newt-eego-a4.manifest'] = releases.files['v0.16.0', 'newt-eego-a4.manifest']
                 corrupt(release)
                 self.assertRefused(releases, message)
+
+    def test_every_target_of_a_release_it_reads_is_checked(self):
+        releases = Releases()
+        releases.add('0.16.0', BOTH, legacy=True)
+        releases.add('0.16.1-dev.2612190900', BOTH, legacy=True)
+        releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
+        corrupt = releases.files['v0.16.1-dev.2612190900', 'newt-xteink-x3.manifest'].replace(b'kind=newt', b'kind=other')
+        releases.replace('v0.16.1-dev.2612190900', 'newt-xteink-x3.manifest', corrupt)
+        self.assertEqual(releases.channel(A4.id, 'test'), '0.16.1-dev.2612200900')  # never reached
+        releases.drop('v0.16.1-dev.2612200900', 'newt-eego-a4.bin')  # A4's test is now the corrupt release
+        self.assertRefused(releases, 'v0.16.1-dev.2612190900: newt-xteink-x3.manifest is not a valid Newt manifest')
+
+    def test_refuses_a_repeated_tag(self):
+        releases = Releases()
+        releases.add('0.16.0', [X3.id], legacy=True)
+        releases.releases.append(dict(releases.releases[0], published_at='2026-12-09T12:00:00Z'))
+        self.assertRefused(releases, 'A tag has more than one release')
 
     def test_check_finds_every_drift(self):
         releases = Releases()
@@ -289,6 +310,7 @@ class CatalogTests(unittest.TestCase):
             'missing updates/1/eego-a4/test.manifest': lambda pointers: (pointers / 'eego-a4/test.manifest').unlink(),
             'unexpected updates/1/other/test.manifest':
                 lambda pointers: (pointers / 'other').mkdir() or (pointers / 'other/test.manifest').write_bytes(b'x'),
+            'unexpected updates/1/linked': lambda pointers: (pointers / 'linked').symlink_to('xteink-x3'),
         }
         with tempfile.TemporaryDirectory() as scratch:
             snapshot = Path(scratch) / 'snapshot'
@@ -307,6 +329,8 @@ class CatalogTests(unittest.TestCase):
                     change(out / 'updates/1')
                     self.assertEqual(catalog.drift(out, files), [difference])
                     self.assertEqual(check(out), 1)
+            (snapshot / 'releases.json').write_text('[null]')
+            self.assertEqual(check(Path(scratch) / 'out'), 1)
 
     def test_semver_precedence(self):
         ordered = ['0.9.0', '1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2',
@@ -339,6 +363,11 @@ CONTROLS = (
     ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",
      "    if NIGHTLY_TAG.fullmatch(tag):", 'test_only_stable_releases_and_nightlies_count'),
     (" if found[path].read_bytes() != files[path]]", ' if False]', 'test_check_finds_every_drift'),
+    ('             if path.is_symlink() or not path.is_dir()}', '             if not path.is_dir()}',
+     'test_check_finds_every_drift'),
+    ("    require(len(set(tags)) == len(tags),", '    require(True,', 'test_refuses_a_repeated_tag'),
+    ("    require(len(assets) == len(release['assets']),", '    require(True,',
+     'test_refuses_a_manifest_that_disagrees_with_its_release'),
     ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
 )
 

@@ -25,6 +25,7 @@ output and refuses any missing, extra or different file in DIR.
 from __future__ import annotations
 import argparse
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,6 @@ POINTERS = 'updates/1'
 NOTICES = 'NOTICES.txt'
 HISTORY = 20  # stable releases listed for What's new and per-target history
 DIGEST = re.compile('sha256:([0-9a-f]{64})')
-PUBLISHED = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})T')
 STABLE_TAG = re.compile('v' + CORE)
 NIGHTLY_TAG = re.compile('v' + ANY_NIGHTLY)
 
@@ -81,6 +81,7 @@ def verified(release, profile, read):
     A complete pair that disagrees with itself or its tag is refused."""
     tag = release['tag_name']
     assets = {asset['name']: asset for asset in release['assets']}
+    require(len(assets) == len(release['assets']), f'{tag} repeats an asset name')
     named = target_asset_names(profile.id)
     legacy = profile.legacy_release_alias and not any(name in assets for name in named)
     pair = LEGACY_ASSETS if legacy else named
@@ -98,14 +99,17 @@ def verified(release, profile, read):
     require(parsed.size <= profile.usable_bytes, f'{label} is larger than the {profile.short_name} app slot')
     require(parsed.size == image['size'] and parsed.sha256 == digest(release, image),
             f'{label} does not match {image["name"]}')
-    published = PUBLISHED.match(str(release.get('published_at')))
-    require(published is not None, f'{tag} has no publication time')
+    try:
+        published = datetime.fromisoformat(release['published_at'])
+    except (KeyError, TypeError, ValueError):
+        published = None
+    require(published is not None and published.tzinfo is not None, f'{tag} has no publication time')
     require(NOTICES in assets, f'{tag} has no {NOTICES}')
     entry = {
         'version': parsed.version,
         'tag': tag,
         'build': parsed.build,
-        'published': published[1],
+        'published': published.astimezone(timezone.utc).date().isoformat(),
         'image': {'name': image['name'], 'size': parsed.size, 'sha256': parsed.sha256},
         'manifest': {'name': manifest['name'], 'sha256': digest(release, manifest)},
         'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])},
@@ -127,20 +131,25 @@ def kind(release):
 
 
 def catalog_files(releases, read):
-    """{path: bytes} for catalog.json and every pointer. Reads and checks only the manifests of the
-    releases it names: an older release it never names cannot block the catalog."""
+    """{path: bytes} for catalog.json and every pointer. Reads releases newest first, checks every
+    target of each one it reads, and stops once each channel and the history are filled: an older
+    release it never reaches cannot block the catalog."""
     published = sorted((release for release in releases if kind(release)),
                        key=lambda release: semver_key(release['tag_name'][1:]), reverse=True)
+    tags = [release['tag_name'] for release in published]
+    require(len(set(tags)) == len(tags), 'A tag has more than one release')
     builds = {}
 
-    def build(release, profile):
-        key = (release['tag_name'], profile.id)
-        if key not in builds:
-            builds[key] = verified(release, profile, read)
-        return builds[key]
+    def carried(release):
+        """{target: Build} for every target the release carries."""
+        tag = release['tag_name']
+        if tag not in builds:
+            builds[tag] = {profile.id: found for profile in PROFILES.values()
+                           if (found := verified(release, profile, read))}
+        return builds[tag]
 
     def newest(candidates, profile):
-        return next((found for release in candidates if (found := build(release, profile))), None)
+        return next((carried(release)[profile.id] for release in candidates if profile.id in carried(release)), None)
 
     stables = [release for release in published if kind(release) == 'stable']
     files, targets = {}, {}
@@ -152,9 +161,8 @@ def catalog_files(releases, read):
                 files[f'{POINTERS}/{profile.id}/{channel}.manifest'] = found.pointer
     history = []
     for release in stables:
-        carried = [profile.id for profile in PROFILES.values() if build(release, profile)]
-        if carried:
-            history.append({'version': release['tag_name'][1:], 'channel': 'stable', 'targets': carried})
+        if targets_carried := list(carried(release)):
+            history.append({'version': release['tag_name'][1:], 'channel': 'stable', 'targets': targets_carried})
         if len(history) == HISTORY:
             break
     catalog = {'schema': SCHEMA, 'repository': REPOSITORY, 'targets': targets, 'releases': history}
@@ -178,8 +186,10 @@ def write_tree(out, files):
 
 
 def drift(out, files):
-    """Every way the folder `out` differs from `files`: a missing, extra or changed file."""
-    found = {path.relative_to(out).as_posix(): path for path in out.rglob('*') if not path.is_dir()}
+    """Every way the folder `out` differs from `files`: a missing, extra or changed file. A symlink
+    counts as a file, so a linked folder cannot hide pointers."""
+    found = {path.relative_to(out).as_posix(): path for path in out.rglob('*')
+             if path.is_symlink() or not path.is_dir()}
     return ([f'missing {path}' for path in sorted(files.keys() - found.keys())] +
             [f'unexpected {path}' for path in sorted(found.keys() - files.keys())] +
             [f'differs {path}' for path in sorted(files.keys() & found.keys()) if found[path].read_bytes() != files[path]])
@@ -226,7 +236,7 @@ def main(argv=None):
             require(not differences, f'{args.check} has drifted: ' + '; '.join(differences))
         else:
             write_tree(args.out, files)
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (AttributeError, OSError, KeyError, TypeError, ValueError) as error:
         print(f'Catalog refused: {error}', file=sys.stderr)
         return 1
     for path, data in sorted(files.items()):
