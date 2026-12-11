@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "target": "linux-x86_64",
+  "device": "eego-a4",
+  "rust_target": "xtensa-esp32s3-none-elf",
+  "rustc_version_marker": "(1.93.0.0)",
+  "gcc_version_marker": "esp-14.2.0_20251107",
+  "idf_version": "v5.5.2-729-g87912cd291",
+  "derived_target_options": "rustc --edition 2024 --target xtensa-esp32s3-none-elf --crate-type rlib -Copt-level=s -Cpanic=abort from matching rust-src; compiler_builtins 0.1.160 features compiler-builtins,mem,no-f16-f128",
+  "download_bytes": 778208965,
+  "artifacts": [
+    {
+      "role": "rust",
+      "filename": "rust-1.93.0.0-x86_64-unknown-linux-gnu.tar.xz",
+      "url": "https://github.com/esp-rs/rust-build/releases/download/v1.93.0.0/rust-1.93.0.0-x86_64-unknown-linux-gnu.tar.xz",
+      "size": 174928484,
+      "sha256": "6b6e46ab64c922da0edead7b3aaea963f0e6bd3c6e4f72a24d3a4c2afdfaad6a"
+    },
+    {
+      "role": "rust_src",
+      "filename": "rust-src-1.93.0.0.tar.xz",
+      "url": "https://github.com/esp-rs/rust-build/releases/download/v1.93.0.0/rust-src-1.93.0.0.tar.xz",
+      "size": 4047448,
+      "sha256": "f690cb6563eba050b4dc6e27f4eb53c520a535a56843529b69a89b6a3a90e8a8"
+    },
+    {
+      "role": "gcc",
+      "filename": "xtensa-esp-elf-14.2.0_20251107-x86_64-linux-gnu.tar.gz",
+      "url": "https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20251107/xtensa-esp-elf-14.2.0_20251107-x86_64-linux-gnu.tar.gz",
+      "size": 326311197,
+      "sha256": "c8aced923fe9bb8d3614212aee94b9f354f1c47992ac987f74138997212e0393"
+    },
+    {
+      "role": "idf_libs",
+      "filename": "esp32-core-3.3.7-libs.tar.xz",
+      "url": "https://github.com/espressif/arduino-esp32/releases/download/3.3.7/esp32-core-3.3.7-libs.tar.xz",
+      "size": 272921836,
+      "sha256": "a67e82c5af501db31261b37cae4cf0270b9c08a8d73b68d867f825669e85a2f6"
+    }
+  ]
+}

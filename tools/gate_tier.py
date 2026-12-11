@@ -261,16 +261,26 @@ def release_push(root, commit):
     return os.environ.get('GITHUB_EVENT_NAME') == 'push' and release_merge(root, commit)
 
 
-def time_budget(tier, part, path=None):
+def time_budget(tier, part, path=None, *, target=None):
     """A tier's whole wall-time budget in seconds, from the hand-edited policy:
     part 'check' for tools/check.py, 'ci' for the CI job (tools/ci_gate.py).
-    The local tier shares the push tier's budget."""
+    The local tier shares the push tier's budget. An optional target selects an
+    independent per-target policy under `targets` (such as `eego-a4`)."""
     policy = json.loads(Path(path or Path(__file__).with_name('gate-time-budgets.json')).read_text())
-    entry = policy['tiers']['push' if tier == 'local' else tier]
-    seconds = entry.get(part + '_seconds')
-    if (policy.get('schema') != 1 or type(seconds) not in (int, float) or not math.isfinite(seconds)
-            or seconds <= 0 or not entry.get('reason', '').strip()):
-        raise ValueError(f'Gate time budget for {tier} {part} needs positive seconds and a reason')
+    tier_key = 'push' if tier == 'local' else tier
+    if target is None:
+        table = policy.get('tiers')
+        label = f'{tier} {part}'
+    else:
+        targets = policy.get('targets')
+        table = targets.get(target) if isinstance(targets, dict) else None
+        label = f'{target} {tier} {part}'
+    entry = table.get(tier_key) if isinstance(table, dict) else None
+    seconds = entry.get(part + '_seconds') if isinstance(entry, dict) else None
+    if (policy.get('schema') != 1 or not isinstance(entry, dict)
+            or type(seconds) not in (int, float) or not math.isfinite(seconds)
+            or seconds <= 0 or not isinstance(entry.get('reason'), str) or not entry['reason'].strip()):
+        raise ValueError(f'Gate time budget for {label} needs positive seconds and a reason')
     return seconds
 
 

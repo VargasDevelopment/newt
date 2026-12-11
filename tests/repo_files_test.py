@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 INPUTS = frozenset((
     "docs/NOTICES.txt", "docs/reading-latency-contract.json", "docs/reading-latency-policy.json",
+    "docs/toolchain-a4-linux-lock.json",
     "docs/toolchain-linux-lock.json", "docs/toolchain-lock.json", "docs/toolchain-python-linux.lock",
     "docs/toolchain-python.lock",
     "artifacts/code-health-regional-dev-usb.json", "artifacts/firmware-identity-regional-dev-usb.json",

@@ -268,8 +268,12 @@ warning](https://github.com/crosspoint-reader/crosspoint-reader/blob/099e89bcb56
 The project-local toolchain is pinned. `docs/toolchain-lock.json` and
 `docs/toolchain-linux-lock.json` record every archive's and wheel's publisher
 URL, size and SHA-256, `docs/toolchain-python.lock` and
-`docs/toolchain-python-linux.lock` fix the Python helpers, and
-`rust/toolchain.json` pins Rust 1.93.1. Firmware compiles against the exact
+`docs/toolchain-python-linux.lock` fix the Python helpers,
+`rust/toolchain.json` pins Rust 1.93.1, and `docs/toolchain-a4-linux-lock.json`
+pins the four official Linux x86_64 ESP32-S3 build archives for the advisory
+EEGO A4 build (`esp-rs/rust-build` 1.93.0.0 Xtensa Rust and `rust-src`,
+Espressif `xtensa-esp-elf` 14.2.0_20251107 GCC, and `esp32-core-3.3.7-libs.tar.xz`).
+Firmware compiles against the exact
 FreeInk pin. Build tools are not shipped; their licenses stay in their
 installed distributions. Espressif GCC is GPL with runtime library exceptions;
 Rust is MIT OR Apache-2.0; PlatformIO Core and pioarduino are Apache-2.0;

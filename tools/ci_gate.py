@@ -81,17 +81,24 @@ def host_options(tier, part):
     """Use the same host options for execution and coverage."""
     profile = gate_plan.require_host('linux')
     shard = None
-    if part not in ('all', 'native'):
+    if part not in ('all', 'native', 'eego-a4'):
         index, count = part.split('/')
         shard = int(index), int(count)
     return profile, tier == 'full', shard
 
 
 def commands(root, python, tier, part='all'):
-    """part: 'all', the self-hosted job's whole sequence; 'native', the firmware
-    builds alone; or 'I/N', shard I of N of the host gate (tools/gate_tier.py),
-    one of the public workflow's parallel jobs."""
+    """part: 'all', the self-hosted job's whole sequence; 'native', the X3
+    firmware builds alone; 'eego-a4', the advisory EEGO A4 offline and
+    Wi-Fi/Update builds; or 'I/N', shard I of N of the host gate
+    (tools/gate_tier.py), one of the public workflow's parallel jobs."""
     profile, fresh_objects, shard = host_options(tier, part)
+    if part == 'eego-a4':
+        a4_python = str(root / '.toolchain/platformio/penv/bin/python')
+        return [
+            ('a4-offline', [a4_python, '-B', str(root / 'tools/firmware-build-a4.py')]),
+            ('a4-wifi-update', [a4_python, '-B', str(root / 'tools/firmware-build-a4.py'), '--wifi-update']),
+        ]
     prefix = [str(python), '-B']
     # The job's own budget covers the host gate; check.py's is for an idle 16-thread host.
     # CI always checks the release tags, so nothing merges onto an untagged release.
@@ -134,7 +141,7 @@ def coverage(root, tier, part, included):
     profile, fresh_objects, shard = host_options(tier, part)
     result = {'profile': profile, 'complete_software_coverage': False,
               'fixture_decoder_scope': 'four SHA-locked authored PNGs; no arbitrary image decode equivalence'}
-    if part != 'native':
+    if part not in ('native', 'eego-a4'):
         phases, _, _ = gate_plan.host_phases(root, profile, fresh_objects, included, shard)
         if any(phase.name == gate_plan.REVIEWED_UI_TEST for phase in phases):
             result['reviewed_ui_frames'] = len(json.loads(committed_ui_authority(root))['frames'])
@@ -151,17 +158,19 @@ def run_gate(root, expected, store=None, started=None, part='all'):
     gate_plan.require_host('linux')
     before = committed_source(root, expected)
     # The host subprocess announces and enforces its own control selection.
-    included = gate_tier.controls(tier, root, announce=False) if part != 'native' else ''
-    if store is not None:
+    included = gate_tier.controls(tier, root, announce=False) if part not in ('native', 'eego-a4') else ''
+    use_objects = store is not None and part != 'eego-a4'
+    if use_objects:
         ci_persist.restore_objects(root, store, tier)
     try:
         phases = run_phases(root, expected, tier, part)
     finally:
-        if store is not None:
+        if use_objects:
             ci_persist.save_objects(root, store)
-    # A part is one job, so its tier's whole-job budget applies to it.
+    # A part is one job, so its tier's whole-job budget applies to it; eego-a4 has its own per-target budget.
+    budget = gate_tier.time_budget(tier, 'ci', target='eego-a4' if part == 'eego-a4' else None)
     gate_tier.check_time_budget(f'CI {tier} tier job' + ('' if part == 'all' else f' part {part}'),
-                                time.time() - started, gate_tier.time_budget(tier, 'ci'),
+                                time.time() - started, budget,
                                 {phase['phase']: {'wall_seconds': phase['seconds']} for phase in phases})
     if part in ('all', 'native'):
         validate_native(root, expected)
@@ -199,10 +208,10 @@ def run_phases(root, expected, tier, part='all'):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expected-commit', required=True)
-    parser.add_argument('--part', default='all', help="all (default), native, or a host gate shard I/N")
+    parser.add_argument('--part', default='all', help="all (default), native, eego-a4, or a host gate shard I/N")
     args = parser.parse_args()
-    if args.part not in ('all', 'native') and not re.fullmatch(r'(\d+)/(\d+)', args.part):
-        parser.error('--part needs all, native or I/N')
+    if args.part not in ('all', 'native', 'eego-a4') and not re.fullmatch(r'(\d+)/(\d+)', args.part):
+        parser.error('--part needs all, native, eego-a4 or I/N')
     # The workflow's first step records when the job started, so the budget covers its setup too.
     started = float(os.environ['NEWT_JOB_STARTED']) if os.environ.get('NEWT_JOB_STARTED') else None
     # Only CI keeps objects between runs; a gate run by hand starts from none.

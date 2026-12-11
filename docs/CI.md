@@ -159,14 +159,26 @@ no action. It runs only in the public repository, and only one step holds its
 secret.
 
 **Parts.** The PR checks list shows `Host tests (part 1 of 7)` through
-`Host tests (part 7 of 7)` and `Firmware build`. These are display names only:
-the job ID stays `check`, with internal parts `0/7` through `6/7` and `native`.
+`Host tests (part 7 of 7)`, `Firmware build`, and the advisory
+`Firmware build (eego-a4)`. These are display names only:
+the required job ID stays `check`, with internal parts `0/7` through `6/7` and
+`native`, while `a4-build` runs in parallel with `continue-on-error: true`.
 The required check names stay exactly `gate` and `pr-title`.
 
 The `check` job is a matrix of eight parts: seven shards of the host
 gate (`tools/ci_gate.py --part I/7`, which runs `tools/check.py --shard I/7`)
 and `native`, the plain clean compile and the one clean
-`firmware-build.py --clean --health-report` build. The `gate` job runs whenever
+`firmware-build.py --clean --health-report` build. In parallel on every
+full-lane run (and skipped on docs-only pull requests), the advisory `a4-build`
+job (`Firmware build (eego-a4)`) acquires the locked ESP32-S3 toolchain from
+`docs/toolchain-a4-linux-lock.json` (`tools/ci_a4_toolchain.py --prepare`),
+builds the deterministic `xtensa-esp32s3-none-elf` Rust sysroot, and runs
+`tools/ci_gate.py --part eego-a4` (both clean offline and `--wifi-update` EEGO
+A4 images) under its own per-target wall-time budget in
+`tools/gate-time-budgets.json`. Until EEGO A4's first stable public release,
+`a4-build` stays advisory (`continue-on-error: true`, excluded from
+`gate.needs`, read-only `contents: read` token) so it catches A4 build
+regressions without slowing or blocking X3 merges. The `gate` job runs whenever
 a public CI run is not cancelled (`!cancelled()`) and passes only when its
 lane's jobs succeeded ([Docs lane](#docs-lane)), so a failed or unexpectedly
 skipped dependency fails it rather than skipping it, while a cancelled run
@@ -248,6 +260,7 @@ pinned, verified downloads, as the self-hosted job does (`ci_toolchain.py`,
 |---|---|---|
 | toolchain trees | hash of the toolchain locks and scripts and the release venv's plugin (`tools/cz_newt`) | not the full tier, and every entry matches the manifest recorded when a fresh run made them (else set aside and made fresh) |
 | raw archives | hash of the toolchain locks | a fresh materialization rechecks each against its pinned size and SHA-256 |
+| A4 S3 toolchain (`a4-store-*`, `a4-raw-*`) | hash of `docs/toolchain-a4-linux-lock.json` and `tools/ci_a4_toolchain.py` / `tools/ci_toolchain.py` | not the full tier, and every entry in `.build/a4-toolchain` matches its recorded manifest and verified receipt (`tools/ci_a4_toolchain.py`); raw archives are rechecked by size and SHA-256 |
 | host objects, per part | `host-objects-<part>-<sha>`, restoring main's latest | not the full tier; each object's key binds its exact inputs (`host_objects.py`) |
 
 Only main pushes and nightly runs save caches; a pull request only restores

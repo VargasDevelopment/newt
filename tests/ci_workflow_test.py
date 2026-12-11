@@ -800,6 +800,36 @@ class GateControls(unittest.TestCase):
                         call()
                 source.assert_not_called()
 
+    def test_eego_a4_part_runs_both_profiles_with_penv_python_and_independent_budget(self):
+        penv_python = str(self.root / '.toolchain/platformio/penv/bin/python')
+        expected_cmds = [
+            ('a4-offline', [penv_python, '-B', str(self.root / 'tools/firmware-build-a4.py')]),
+            ('a4-wifi-update', [penv_python, '-B', str(self.root / 'tools/firmware-build-a4.py'), '--wifi-update']),
+        ]
+        self.assertEqual(gate.commands(self.root, sys.executable, 'push', 'eego-a4'), expected_cmds)
+        calls = []
+
+        def execute(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(gate, 'committed_source', side_effect=[self.identity, self.identity]), \
+                patch.object(gate, 'validate_native') as validate_x3, \
+                patch.object(gate.ci_persist, 'restore_objects') as restore_objs, \
+                patch.object(gate.ci_persist, 'save_objects') as save_objs, \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate.gate_tier, 'time_budget', wraps=gate.gate_tier.time_budget) as budget_fn, \
+                patch.object(gate.subprocess, 'run', side_effect=execute), redirect_stdout(io.StringIO()):
+            gate.run_gate(self.root, self.expected, store=self.root / 'store', part='eego-a4')
+        self.assertEqual(calls, [cmd for _, cmd in expected_cmds])
+        validate_x3.assert_not_called()
+        restore_objs.assert_not_called()
+        save_objs.assert_not_called()
+        budget_fn.assert_called_once_with('local', 'ci', target='eego-a4')
+        report = json.loads((self.root / '.build/ci-gate/report.json').read_text())
+        self.assertEqual(report['part'], 'eego-a4')
+        self.assertNotIn('reviewed_ui_frames', report['coverage'])
+
 
 if __name__ == '__main__':
     unittest.main()

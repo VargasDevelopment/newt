@@ -9,11 +9,18 @@ Use the project's pinned PlatformIO view and an already provisioned S3 toolchain
 store. The store contains its provenance receipt, the Xtensa GCC 14.2.0 toolchain
 under `gcc/xtensa-esp-elf`, the Arduino 3.3.7 ESP32-S3 libraries under
 `idf/esp32-arduino-libs/esp32s3`, and the Xtensa Rust compiler and prepared
-`xtensa-esp32s3-none-elf` sysroot under `rust`.
+`xtensa-esp32s3-none-elf` sysroot under `rust`. `docs/toolchain-a4-linux-lock.json`
+pins the four official upstream archives by HTTPS URL, byte size, and SHA-256;
+`python3 -B tools/ci_a4_toolchain.py --plan` prints the read-only inventory, and
+`tools/ci_a4_toolchain.py --prepare` reuses a verified local `A4_COMPILER_STORE`
+offline without network access or materializes the locked store in public CI.
 
 ```sh
 A4_COMPILER_STORE=/path/to/s3-toolchain \
   .toolchain/platformio/penv/bin/python -B tools/firmware-build-a4.py
+# Opt-in Wi-Fi/TLS/Update build lane:
+A4_COMPILER_STORE=/path/to/s3-toolchain \
+  .toolchain/platformio/penv/bin/python -B tools/firmware-build-a4.py --wifi-update
 ```
 
 After a successful verification, `.build/a4/build/newt_a4/` contains
