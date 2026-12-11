@@ -377,7 +377,8 @@ class A4CiToolchainTests(unittest.TestCase):
                         builder.require_store(store)
                     compiler_exec.assert_not_called()
 
-        # Modifying an rlib AND its RECEIPT.json entry together fails closed under strict_sysroot=True.
+        # Modifying an rlib AND its RECEIPT.json entry together fails closed under strict_sysroot=True
+        # and at firmware-build-a4.py's require_store() entry point when GITHUB_ACTIONS=true.
         root = self.fixture_root()
         lock, paths = self.make_synthetic_store_archives(root)
         cache = self.seed_raw_cache(root, paths)
@@ -391,10 +392,39 @@ class A4CiToolchainTests(unittest.TestCase):
             if key.endswith('libcore.rlib'):
                 receipt['derived_target_sysroot'][key] = a4_ci.sha256_file(libcore)
         receipt_path.write_text(json.dumps(receipt))
-        with patch.object(a4_ci.subprocess, 'run') as compiler_exec:
+        with patch.object(a4_ci, 'read_lock', return_value=lock), \
+                patch.object(a4_ci.subprocess, 'run') as compiler_exec:
             with self.assertRaisesRegex(RuntimeError, 'committed deterministic lock'):
                 a4_ci.verify_store(store, lock, strict_sysroot=True)
+            with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}, clear=True), \
+                    self.assertRaisesRegex(RuntimeError, 'committed deterministic lock'):
+                builder.require_store(store)
             compiler_exec.assert_not_called()
+
+    def test_fresh_materialization_rejects_tool_pin_mismatch_before_running_any_compiler(self):
+        root = self.fixture_root()
+        lock, paths = self.make_synthetic_store_archives(root)
+        lock['tool_sha256']['rust/bin/rustc'] = '0' * 64
+        (root / a4_ci.LOCK_PATH).write_text(json.dumps(lock))
+        cache = self.seed_raw_cache(root, paths)
+        store = root / a4_ci.STORE_DIR
+        with patch.object(a4_ci.subprocess, 'run') as compiler_exec:
+            with self.assertRaisesRegex(RuntimeError, 'tool digest differs from committed lock: rust/bin/rustc'):
+                a4_ci.materialize_store(root, store, cache, lock)
+            compiler_exec.assert_not_called()
+        self.assertFalse(store.exists())
+
+    def test_reset_platformio_trees_refuses_symlinked_toolchain_without_deleting_outside_files(self):
+        root = self.fixture_root()
+        outside = root / 'outside-target'
+        outside.mkdir()
+        sentinel = outside / 'keep.txt'
+        sentinel.write_text('untouched')
+        (root / '.toolchain').symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, 'symlink or alias'):
+            a4_ci.reset_platformio_trees(root)
+        self.assertTrue(sentinel.is_file())
+        self.assertEqual(sentinel.read_text(), 'untouched')
 
     def test_a4_host_preflight_requires_exact_runtime_without_release_or_openssl_inputs(self):
         root = self.fixture_root()

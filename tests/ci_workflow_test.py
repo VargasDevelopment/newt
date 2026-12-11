@@ -820,7 +820,7 @@ class GateControls(unittest.TestCase):
                 patch.object(gate.ci_persist, 'save_objects') as save_objs, \
                 patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
                 patch.object(gate.gate_tier, 'time_budget', wraps=gate.gate_tier.time_budget) as budget_fn, \
-                patch.object(gate.subprocess, 'run', side_effect=execute), redirect_stdout(io.StringIO()):
+                patch.object(gate, 'run_command', side_effect=execute), redirect_stdout(io.StringIO()):
             gate.run_gate(self.root, self.expected, store=self.root / 'store', part='eego-a4')
         self.assertEqual(calls, [cmd for _, cmd in expected_cmds])
         self.assertTrue(all(isinstance(t, float) and 0 < t <= 1440 for t in timeouts), timeouts)
@@ -832,13 +832,38 @@ class GateControls(unittest.TestCase):
         self.assertEqual(report['part'], 'eego-a4')
         self.assertNotIn('reviewed_ui_frames', report['coverage'])
 
-        # Negative control: a hung A4 build is stopped at its live deadline and writes no report.
+        # Negative control: a hung A4 build terminates its entire process group (including grandchildren)
+        # at the live deadline and writes no report.
+        pid_file = self.root / 'grandchild.pid'
+        spawn_grandchild = [
+            sys.executable, '-B', '-c',
+            'import pathlib, subprocess, sys, time; '
+            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
+            'pathlib.Path(sys.argv[1]).write_text(str(child.pid)); '
+            'time.sleep(60)',
+            str(pid_file),
+        ]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            gate.run_command(spawn_grandchild, cwd=self.root, env=dict(os.environ), timeout=0.4)
+        grandchild_pid = int(pid_file.read_text().strip())
+        # Process group SIGKILL reaps or terminates the grandchild immediately; poll briefly for kernel teardown.
+        deadline_wait = gate.time.monotonic() + 2.0
+        alive = True
+        while gate.time.monotonic() < deadline_wait:
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            gate.time.sleep(0.05)
+        self.assertFalse(alive, f'Grandchild process {grandchild_pid} survived process-group timeout kill')
+
         def hang(command, **kwargs):
             raise subprocess.TimeoutExpired(command, kwargs['timeout'])
 
         with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
                 patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
-                patch.object(gate.subprocess, 'run', side_effect=hang), redirect_stdout(io.StringIO()):
+                patch.object(gate, 'run_command', side_effect=hang), redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(gate.gate_tier.GateFailure, 'timed out during a4-offline'):
                 gate.run_gate(self.root, self.expected, part='eego-a4')
         self.assertFalse((self.root / '.build/ci-gate/report.json').exists())
@@ -846,7 +871,7 @@ class GateControls(unittest.TestCase):
         # Negative control: already-expired deadline stops before launching any A4 build.
         with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
                 patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
-                patch.object(gate.subprocess, 'run') as never_run, redirect_stdout(io.StringIO()):
+                patch.object(gate, 'run_command') as never_run, redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(gate.gate_tier.GateFailure, 'exceeded its budget before a4-offline'):
                 gate.run_gate(self.root, self.expected, started=gate.time.time() - 5000, part='eego-a4')
             never_run.assert_not_called()

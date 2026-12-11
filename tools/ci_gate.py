@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -190,6 +191,23 @@ def run_gate(root, expected, store=None, started=None, part='all'):
               'docs/CI.md#explicit-cover-coverage-boundary', flush=True)
 
 
+def run_command(command, *, cwd, env, timeout=None):
+    """Run one CI command; when bounded by a live deadline, terminate its entire process group on timeout."""
+    if timeout is None:
+        return subprocess.run(command, cwd=cwd, env=env)
+    proc = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True)
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(command, returncode)
+
+
 def run_phases(root, expected, tier, part='all', *, deadline=None):
     phases = []
     for name, command in commands(root, sys.executable, tier, part):
@@ -204,7 +222,7 @@ def run_phases(root, expected, tier, part='all', *, deadline=None):
             if timeout <= 0:
                 raise gate_tier.GateFailure(f'CI {tier} tier job part {part} exceeded its budget before {name}')
         try:
-            result = subprocess.run(command, cwd=root, env=environment, timeout=timeout)
+            result = run_command(command, cwd=root, env=environment, timeout=timeout)
         except subprocess.TimeoutExpired as error:
             seconds = round(time.perf_counter() - started, 3)
             print(f'FAIL CI {name} (timeout after {seconds:.3f}s)', flush=True)

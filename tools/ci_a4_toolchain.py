@@ -250,6 +250,25 @@ def verify_contained_tree(store: Path, subtree: str) -> None:
                 raise RuntimeError(f'Unsupported S3 toolchain entry: {entry.relative_to(store)}')
 
 
+def verify_staged_tools(resolved: Path, lock: dict) -> None:
+    """Verify tree containment, all independently pinned tool digests, and IDF version BEFORE running any compiler."""
+    for subtree in VERIFIED_SUBTREES:
+        verify_contained_tree(resolved, subtree)
+    pinned_tools = lock['tool_sha256']
+    for relative, executable in REQUIRED_TOOLS:
+        tool = require_contained_path(resolved, relative)
+        if not tool.is_file():
+            raise RuntimeError(f'Missing required S3 toolchain tool or input: {relative}')
+        if executable and not (tool.stat().st_mode & stat.S_IXUSR):
+            raise RuntimeError(f'Required S3 toolchain binary is not executable: {relative}')
+        if sha256_file(tool) != pinned_tools[relative]:
+            raise RuntimeError(f'S3 toolchain tool digest differs from committed lock: {relative}')
+
+    defines = (resolved / 'idf/esp32-arduino-libs/esp32s3/flags/defines').read_text()
+    if f'-DIDF_VER=\\"{lock["idf_version"]}\\"' not in defines:
+        raise RuntimeError('S3 Arduino-ESP32 libraries differ from the locked IDF version')
+
+
 def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool = False) -> dict:
     """Canonical fail-closed verifier for local and CI-materialized S3 toolchain stores.
 
@@ -282,22 +301,7 @@ def verify_store(store: Path, lock: dict | None = None, *, strict_sysroot: bool 
     if len(receipt_archives) != len(expected_archives) or actual_archives != expected_archives:
         raise RuntimeError('S3 toolchain receipt archives differ from the locked A4 toolchain pins')
 
-    # Check tree containment and independently pinned tool/script digests BEFORE running either compiler.
-    for subtree in VERIFIED_SUBTREES:
-        verify_contained_tree(resolved, subtree)
-    pinned_tools = lock['tool_sha256']
-    for relative, executable in REQUIRED_TOOLS:
-        tool = require_contained_path(resolved, relative)
-        if not tool.is_file():
-            raise RuntimeError(f'Missing required S3 toolchain tool or input: {relative}')
-        if executable and not (tool.stat().st_mode & stat.S_IXUSR):
-            raise RuntimeError(f'Required S3 toolchain binary is not executable: {relative}')
-        if sha256_file(tool) != pinned_tools[relative]:
-            raise RuntimeError(f'S3 toolchain tool digest differs from committed lock: {relative}')
-
-    defines = (resolved / 'idf/esp32-arduino-libs/esp32s3/flags/defines').read_text()
-    if f'-DIDF_VER=\\"{lock["idf_version"]}\\"' not in defines:
-        raise RuntimeError('S3 Arduino-ESP32 libraries differ from the locked IDF version')
+    verify_staged_tools(resolved, lock)
 
     sysroot_receipt = receipt.get('derived_target_sysroot')
     if not isinstance(sysroot_receipt, dict):
@@ -448,6 +452,8 @@ def materialize_store(root: Path, store: Path, cache: Path, lock: dict, *, recor
         ci_toolchain.extract(root, by_role['gcc'], staged / 'gcc/xtensa-esp-elf')
         ci_toolchain.extract(root, by_role['idf_libs'], staged / 'idf/esp32-arduino-libs', select=s3_libs_member)
 
+        # Verify all independently pinned tool binaries and tree containment BEFORE executing rustc or gcc.
+        verify_staged_tools(staged.resolve(strict=True), lock)
         sysroot_digests = build_sysroot(root, staged / 'rust', lock['rust_target'])
         staged_rustc = staged / 'rust/bin/rustc'
         staged_gcc = staged / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc'
@@ -492,12 +498,21 @@ def materialize_store(root: Path, store: Path, cache: Path, lock: dict, *, recor
 
 
 def reset_platformio_trees(root: Path) -> None:
-    """Remove prepared PlatformIO trees while preserving raw locked downloads."""
+    """Remove prepared PlatformIO trees while preserving raw locked downloads; refuse symlinked .toolchain."""
     toolchain = root / '.toolchain'
-    if toolchain.is_dir():
-        for entry in toolchain.iterdir():
-            if entry.name != 'downloads':
-                shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+    if not toolchain.exists() and not toolchain.is_symlink():
+        return
+    toolchain = owned_directory(root, toolchain)
+    for entry in toolchain.iterdir():
+        if entry.name == 'downloads':
+            continue
+        if entry.is_symlink():
+            entry.unlink()
+        elif entry.is_dir():
+            owned_directory(root, entry)
+            shutil.rmtree(entry)
+        else:
+            owned_file(root, entry).unlink()
 
 
 def prepare(root: Path, *, tier: str = 'full', store: Path | None = None,

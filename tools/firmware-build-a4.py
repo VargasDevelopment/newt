@@ -91,7 +91,7 @@ def copy_package(source, dest):
 
 
 def require_store(store):
-    ci_a4_toolchain.verify_store(store)
+    ci_a4_toolchain.verify_store(store, strict_sysroot=os.environ.get('GITHUB_ACTIONS') == 'true')
 
 
 def platformio_view(store, core):
