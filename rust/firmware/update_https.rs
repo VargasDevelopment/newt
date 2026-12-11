@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Frozen HTTPS client and update-mode logical-frame TLS loan, one UI scope.
 use core::{ffi::CStr, marker::PhantomData, ptr::NonNull};
-use newt_c3_board::update_https::{HttpClient, SweepTimer, tls_frame};
+use newt_c3_board::update_https::{HttpClient, SweepTimer};
+#[cfg(not(feature = "a4"))]
+use newt_c3_board::update_https::tls_frame;
 use newt_core::{frame::Frame, network_clock::NetworkTime, update_online::{Clock, Http, HttpHead, URL_BYTES}};
 
 /// The existing exclusive frame loan plus the sole update-boot `Sdk` lease;
@@ -67,13 +69,16 @@ impl<'frame> Https<'frame> {
     }
     fn reclaim_frame(&mut self) {
         if !self.lent { return; }
-        // SAFETY: prior tls_frame::lend succeeded on self.frame and close_client
-        // closed the UI task's sole HTTPS client. On single-core ESP32-C3,
-        // loopTask (prio 1) cannot preempt higher-priority Wi-Fi EAPOL callers
-        // inside non-blocking nh_tls_owner_is_current, and no other <=prio-1
-        // task calls mbedTLS, so nh_tls_restore precedes the wipe without racing.
-        self.kept = !unsafe { tls_frame::reclaim(self.frame.as_ptr(), &mut self.lowest) };
-        self.lent = self.kept;
+        #[cfg(not(feature = "a4"))]
+        {
+            // SAFETY: prior tls_frame::lend succeeded on self.frame and close_client
+            // closed the UI task's sole HTTPS client. On single-core ESP32-C3,
+            // loopTask (prio 1) cannot preempt higher-priority Wi-Fi EAPOL callers
+            // inside non-blocking nh_tls_owner_is_current, and no other <=prio-1
+            // task calls mbedTLS, so nh_tls_restore precedes the wipe without racing.
+            self.kept = !unsafe { tls_frame::reclaim(self.frame.as_ptr(), &mut self.lowest) };
+            self.lent = self.kept;
+        }
     }
     fn stop_sweep(&mut self) {
         let Some(timer) = self.timer.take() else { return; };
@@ -95,6 +100,7 @@ impl Http for Https<'_> {
     }
     fn open(&mut self, url: &CStr, api: bool, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool {
         if self.kept { return false; }
+        #[cfg(not(feature = "a4"))]
         if !self.lent {
             if !tls_frame::matches(self.frame.as_ptr()) { crate::app_power::stop(); }
             // SAFETY: sole update-boot SDK lease and exclusive BSS logical-frame

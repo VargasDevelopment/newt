@@ -1,4 +1,4 @@
-"""Verify the ELF and flash artifacts of the offline EEGO A4 build."""
+"""Verify the ELF and flash artifacts of the EEGO A4 build."""
 
 import hashlib
 from pathlib import Path
@@ -12,12 +12,104 @@ WIRE_SYMBOL = re.compile(
     r'\bTwoWire\b|\s(?:Wire\d*|i2c(?:Init|Deinit|Write|Read|WriteReadNonStop|BusHandle)'
     r'|i2c_driver_install)$'
 )
+# Standard S3 SDK ownership: never link X3's carved Wi-Fi DRAM lending symbols,
+# deferred constructor table, X3 timer override, or single-core mbedTLS global
+# allocator swap.
+FORBIDDEN_S3_SYMBOLS = re.compile(
+    r'\s(?:_newt_wifi_start|_newt_wifi_end|_newt_wifi_init_start|_newt_wifi_init_end'
+    r'|newt_wifi_lend_memory|xTimerPendFunctionCallFromISR'
+    r'|nh_tls_install|nh_tls_restore|mbedtls_platform_set_calloc_free)$'
+)
+WIFI_UPDATE_SYMBOLS = (
+    '_binary_x509_crt_bundle_start',
+    '_binary_x509_crt_bundle_end',
+    'esp_wifi_init',
+    'esp_http_client_init',
+)
+OFFLINE_FORBIDDEN_SYMBOLS = re.compile(r'\s(?:esp_wifi_init|esp_http_client_init)$')
+STRONG_TIMER_TASK_SYMBOL = re.compile(r'^[0-9a-f]+\s+[Tt]\s+xTimerCreateTimerTask$', re.MULTILINE)
 
 
 def require_wire_free(symbols: str) -> None:
     forbidden = [symbol for symbol in symbols.splitlines() if WIRE_SYMBOL.search(symbol)]
     if forbidden:
         raise ValueError('Arduino Wire symbols in A4 ELF:\n' + '\n'.join(forbidden))
+
+
+def require_s3_link_boundaries(symbols: str, *, wifi_update: bool = False) -> None:
+    forbidden = [line for line in symbols.splitlines() if FORBIDDEN_S3_SYMBOLS.search(line)]
+    if forbidden:
+        raise ValueError('Forbidden X3 Wi-Fi lending, timer-override, or allocator-swap symbols in A4 ELF:\n'
+                         + '\n'.join(forbidden))
+    if wifi_update:
+        missing = [name for name in WIFI_UPDATE_SYMBOLS
+                   if not re.search(rf'^[0-9a-f]+\s+[ABDGNRSTVWabdgnrstvw]\s+{re.escape(name)}$',
+                                    symbols, re.MULTILINE)]
+        if missing:
+            raise ValueError('A4 Wi-Fi/Update ELF is missing required defined symbols: ' + ', '.join(missing))
+    else:
+        if STRONG_TIMER_TASK_SYMBOL.search(symbols):
+            raise ValueError('Offline A4 ELF unexpectedly links FreeRTOS timers.c (strong xTimerCreateTimerTask)')
+        leaked = [line for line in symbols.splitlines() if OFFLINE_FORBIDDEN_SYMBOLS.search(line)]
+        if leaked:
+            raise ValueError('Offline A4 ELF unexpectedly links Wi-Fi/HTTPS symbols:\n' + '\n'.join(leaked))
+
+
+def parse_size_sections(output: str) -> dict[str, tuple[int, int]]:
+    """Parse `size -A` rows into `{section_name: (size_bytes, vma_addr)}`."""
+    sections: dict[str, tuple[int, int]] = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].startswith('.') and parts[1].isdigit() and parts[2].isdigit():
+            sections[parts[0]] = (int(parts[1]), int(parts[2]))
+    return sections
+
+
+def elf_memory_usage_from_sections(sections: dict[str, tuple[int, int]]) -> dict[str, int]:
+    """Compute occupied S3 internal DRAM, IRAM, and RTC spans from parsed `size -A` sections."""
+    def sec_size(name: str) -> int:
+        return sections.get(name, (0, 0))[0]
+
+    dram_data = sec_size('.dram0.data')
+    dram_noinit = sec_size('.noinit')
+    dram_bss = sec_size('.dram0.bss')
+    dram_payload = dram_data + dram_noinit + dram_bss
+    if '.dram0.data' in sections and '.dram0.heap_start' in sections:
+        dram_span = sections['.dram0.heap_start'][1] - sections['.dram0.data'][1]
+        dram_occupied = max(dram_span, dram_payload)
+    else:
+        dram_occupied = dram_payload
+
+    iram_vectors = sec_size('.iram0.vectors')
+    iram_text = sec_size('.iram0.text')
+    iram_reserved = sec_size('.iram0.text_end')
+    iram_data = sec_size('.iram0.data')
+    iram_bss = sec_size('.iram0.bss')
+    iram_occupied = iram_vectors + iram_text + iram_reserved + iram_data + iram_bss
+
+    rtc_total = sum(size for name, (size, _) in sections.items() if name.startswith('.rtc'))
+    rtc_reserved = sec_size('.rtc_reserved')
+    rtc_active = rtc_total - rtc_reserved
+    return {
+        'dram_bytes': dram_occupied,
+        'dram_payload_bytes': dram_payload,
+        'dram_data_bytes': dram_data,
+        'dram_noinit_bytes': dram_noinit,
+        'dram_bss_bytes': dram_bss,
+        'iram_bytes': iram_occupied,
+        'iram_payload_bytes': iram_vectors + iram_text,
+        'iram_reserved_bytes': iram_reserved,
+        'rtc_bytes': rtc_total,
+        'rtc_active_bytes': rtc_active,
+        'rtc_reserved_bytes': rtc_reserved,
+        'wifi_lent_bytes': 0,
+    }
+
+
+def elf_memory_usage(elf: Path, size_tool: Path) -> dict[str, int]:
+    """Measure linked S3 internal DRAM, IRAM, and RTC section bytes from the ELF."""
+    output = subprocess.check_output([size_tool, '-A', elf], text=True)
+    return elf_memory_usage_from_sections(parse_size_sections(output))
 
 
 def require_s3_header(data: bytes) -> None:
@@ -46,7 +138,7 @@ def require_partitions(binary_table, expected, image_bytes):
 
 
 def verify(directory: Path, nm: Path, version: str, build_id: str,
-           partition_table, partition_csv: Path) -> None:
+           partition_table, partition_csv: Path, *, wifi_update: bool = False) -> None:
     from esptool.bin_image import LoadFirmwareImage
 
     elf = directory / 'firmware.elf'
@@ -55,6 +147,7 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
         raise ValueError('Expected a 32-bit little-endian Xtensa ELF')
     symbols = subprocess.check_output([nm, '-aC', elf], text=True)
     require_wire_free(symbols)
+    require_s3_link_boundaries(symbols, wifi_update=wifi_update)
     if not re.search(r'\bT newt_rust_app_run$', symbols, re.MULTILINE):
         raise ValueError('A4 ELF has no Newt Rust application entry')
     for name in ('bootloader.bin', 'firmware.bin'):

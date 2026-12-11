@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Virtual A4 PCF8563 clock and ESP32-S3 Update mode qualification.
+
+Runs the real A4 firmware compiled for the host over the deterministic PCF8563
+register fake (tests/a4_i2c/owner_test.cpp) and host partition/radio/HTTPS
+fakes. Covers PCF8563 CLKOUT disable, calendar read/write, VL/STOP/TEST/BCD
+refusal, UTC/12h/24h/timezone/day-boundary display, A4 Update mode entry,
+wrong-target X3 refusal (card and online format-1/format-2), valid A4 format-2
+download/install, HTTP Date -> PCF8563 write/read-back/recovery, and clean
+cancel/return to Reading.
+
+These are Virtual A4 host facts only; physical RF, TLS, and PCF8563 battery
+retention remain hardware checks.
+"""
+from datetime import date, datetime, timezone
+import hashlib
+from pathlib import Path
+import re
+import struct
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rust/host/preview")]
+from device_profiles import A4, X3  # noqa: E402
+from gate_tier import negative_controls  # noqa: E402
+import host_common  # noqa: E402
+import preview_driver  # noqa: E402
+import rust_preview  # noqa: E402
+import update_fixtures  # noqa: E402
+
+BACK, CONFIRM, LEFT, RIGHT, UP, DOWN = 0, 1, 2, 3, 4, 5
+READY, WRONG_DEVICE = 3, 14  # newt_core::update_online::OnlineCheck::diagnostic_code
+# Settings rows: Time zone (0), Time format (1), ..., Update (6), Wi-Fi (7).
+def settings_row(row):
+    return [DOWN, DOWN, CONFIRM, *[DOWN] * row]
+OPEN_UPDATE = [*settings_row(6), CONFIRM]
+CHECK_ONLINE = [*OPEN_UPDATE, CONFIRM]
+# In Wi-Fi networks: open "Tower 7" is the fifth listed network.
+SAVE_OPEN_NETWORK = [*settings_row(7), CONFIRM, *[DOWN] * 5, CONFIRM, BACK]
+
+CONTROLS = (
+    ("network-clock-write", "update_network_clock.rs",
+     "    #[cfg(feature = \"a4\")]\n    if !board.write_clock_registers(0, &registers) { return report; }",
+     "    #[cfg(feature = \"a4\")]\n    { let _ = &registers; return report; }"),
+    ("network-clock-readback", "update_network_clock.rs",
+     "    if !snapshot.complete || !clock_matches(&snapshot.raw, report.utc) { return report; }",
+     "    if !snapshot.complete { return report; }"),
+    ("network-clock-vl-recovery", "update_network_clock.rs",
+     "    #[cfg(not(feature = \"a4\"))]\n    if !snapshot.complete { return report; }",
+     "    if !snapshot.complete { return report; }"),
+    ("update-entry-gate", "update_entry.rs",
+     "        ports.request(page)?;\n        ports.restart(into)",
+     "        let _ = (page, into);\n        Ok(false)"),
+)
+
+
+def panel_tap(x, y):
+    """Smallest raw GSLX680 digitizer coordinates mapping to portrait pixel (x, y)."""
+    return 920 - (y * 920 + 766) // 767, (x * 680 + 550) // 551, 16
+
+
+def bcd(value):
+    return (value // 10) << 4 | (value % 10)
+
+
+def pcf8563(year, month, day, hour, minute, second=0, *, control1=0x00, vl=False, clkout=0x80):
+    """Build a 16-byte PCF8563 register bank (0x00..0x0f)."""
+    weekday = date(year, month, day).isoweekday() - 1  # 0..6
+    century = 0x80 if year < 2000 else 0x00
+    regs = bytearray(16)
+    regs[0x00] = control1
+    regs[0x02] = bcd(second) | (0x80 if vl else 0x00)
+    regs[0x03] = bcd(minute)
+    regs[0x04] = bcd(hour)
+    regs[0x05] = bcd(day)
+    regs[0x06] = weekday
+    regs[0x07] = bcd(month) | century
+    regs[0x08] = bcd(year % 100)
+    regs[0x0d] = clkout
+    return bytes(regs)
+
+
+def target_image(profile, version, project="Newt"):
+    """Small valid ESP app image carrying `profile`'s chip ID and Newt mark."""
+    data = bytearray(512)
+    data[0:4] = struct.pack("<I", 0xabcd5432)
+    data[16:16 + len(version)] = version.encode()
+    data[48:48 + len(project)] = project.encode()
+    data[256:272] = profile.mark
+    data[272:272 + len(version)] = version.encode()
+    data[296:308] = update_fixtures.BUILD.encode()
+    header = (bytes([0xe9, 1, 2, 0x20]) + struct.pack("<I", 0x42000000) + bytes(4)
+              + struct.pack("<H", profile.chip_id) + bytes(9) + b"\x01")
+    body = header + struct.pack("<II", 0x3c000020, len(data)) + bytes(data)
+    checksum = 0xef
+    for byte in data:
+        checksum ^= byte
+    tail = bytearray((len(body) // 16 + 1) * 16 - len(body))
+    tail[-1] = checksum
+    body += bytes(tail)
+    return body + hashlib.sha256(body).digest()
+
+
+def target_manifest(profile, version, payload, *, fmt=2):
+    tag = "" if fmt == 1 else f"target={profile.id}\n"
+    return (f"format=newt-update-{fmt}\nkind=newt\n{tag}version={version}\n"
+            f"build={update_fixtures.BUILD}\nsize={len(payload)}\n"
+            f"sha256={hashlib.sha256(payload).hexdigest()}\n").encode()
+
+
+def write_http_release(world, profile, version, *, fmt=2, date_header="Mon, 15 Feb 2027 12:34:56 GMT"):
+    payload = target_image(profile, version)
+    manifest = target_manifest(profile, version, payload, fmt=fmt)
+    host = "https://example.invalid"
+    assets = {f"{host}/newt.manifest": manifest, f"{host}/newt.bin": payload}
+    listing = ",".join(
+        f'{{"name":"{url.rsplit("/", 1)[1]}","browser_download_url":"{url}","size":{len(body)}}}'
+        for url, body in assets.items()
+    )
+    release = f'{{"tag_name":"v{version}","assets":[{listing}]}}'.encode()
+    responses = world / "http"
+    responses.mkdir(exist_ok=True)
+    header = f"200\nDate: {date_header}\n\n".encode()
+    for url, body in ((update_fixtures.LATEST, release), *assets.items()):
+        (responses / update_fixtures.http_name(url)).write_bytes(header + body)
+    return payload, manifest
+
+
+def write_a4_world(world, *, with_network=False, binary=None, extra_conf=None):
+    """Initialize a Virtual A4 world with A4 partitions and a finished Quick Start."""
+    partitions = world / "partitions"
+    partitions.mkdir(parents=True, exist_ok=True)
+    (partitions / "app0.bin").write_bytes(target_image(A4, update_fixtures.RUNNING))
+    (partitions / "app1.bin").unlink(missing_ok=True)
+    (partitions / "otadata.bin").write_bytes(update_fixtures.otadata((1, update_fixtures.STATE_VALID)))
+    (world / "card/Newt/State").mkdir(parents=True, exist_ok=True)
+    (world / "card/Newt/Update").mkdir(parents=True, exist_ok=True)
+    conf = {
+        "wifi.networks": ";".join(f"{r},{o},{n}" for r, o, n in update_fixtures.NETWORKS),
+        "wifi.first": "7",
+    }
+    if extra_conf:
+        conf.update(extra_conf)
+    (world / "fixture.conf").write_text("".join(f"{k}={v}\n" for k, v in conf.items()))
+    if binary is not None:
+        rust_preview.run(binary, world, preview_driver.SKIP_QUICK_START)
+        if with_network:
+            rust_preview.run(binary, world, SAVE_OPEN_NETWORK)
+
+
+def boot_clock_line(log):
+    lines = [line for line in log.splitlines() if line.startswith("CLOCK reason=boot ")]
+    return lines[-1] if lines else ""
+
+
+def network_clock_line(log):
+    lines = [line for line in log.splitlines() if line.startswith("CLOCK reason=network ")]
+    return lines[-1] if lines else ""
+
+
+def online_result(log):
+    lines = [line for line in log.splitlines() if line.startswith("Newt update online: result ")]
+    return int(lines[-1].split()[4].rstrip(",")) if lines else None
+
+
+def check_clock_display_and_refusals(binary):
+    """PCF8563 CLKOUT disable, UTC/12h/24h/timezone/day-boundary, and invalid refusals."""
+    with tempfile.TemporaryDirectory(prefix="a4-clock-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, binary=binary)
+
+        # 1. Valid PCF8563 time with POR CLKOUT=0x80: boot disables CLKOUT and shows 23:30 UTC.
+        (world / "pcf8563.bin").write_bytes(pcf8563(2026, 11, 20, 23, 30, 15, clkout=0x80))
+        frames_24h, log = rust_preview.run(binary, world, [])
+        regs = (world / "pcf8563.bin").read_bytes()
+        if regs[0x0d] != 0x00:
+            return f"boot did not disable PCF8563 CLKOUT (0x0d={regs[0x0d]:#x})"
+        line = boot_clock_line(log)
+        if "read=1 osf=0 valid=1" not in line or "zone=utc format=24h local=23:30" not in line:
+            return f"UTC 24h clock read failed: {line!r}"
+
+        # 2. Switch clock format to 12h (Settings row 1) and verify distinct Home render + cold restore.
+        rust_preview.run(binary, world, [*settings_row(1), CONFIRM, BACK])
+        frames_12h, log = rust_preview.run(binary, world, [])
+        line = boot_clock_line(log)
+        if "valid=1" not in line or "zone=utc format=12h local=23:30" not in line:
+            return f"UTC 12h clock read failed: {line!r}"
+        if frames_12h[-1] == frames_24h[-1]:
+            return "12h and 24h Home frames rendered identically for 23:30"
+
+        # 3. Select US Pacific (UTC-8 in Nov -> 15:30) and Japan/Korea (UTC+9 -> next day 08:30).
+        # TimeZone enum order: 0 Utc, 3 UsPacific, 13 JapanKorea.
+        rust_preview.run(binary, world, [*settings_row(0), CONFIRM, *[DOWN] * 3, CONFIRM, BACK])
+        frames_pacific, log = rust_preview.run(binary, world, [])
+        line = boot_clock_line(log)
+        if "zone=us-pacific format=12h local=15:30" not in line:
+            return f"US Pacific timezone conversion failed: {line!r}"
+        # Day boundary backward: 2026-11-20 02:30 UTC -> 2026-11-19 18:30 US Pacific.
+        (world / "pcf8563.bin").write_bytes(pcf8563(2026, 11, 20, 2, 30, 0, clkout=0x00))
+        _, log = rust_preview.run(binary, world, [])
+        line = boot_clock_line(log)
+        if "zone=us-pacific format=12h local=18:30" not in line:
+            return f"backward day-boundary timezone conversion failed: {line!r}"
+
+        # Day boundary forward: 2026-11-20 23:30 UTC -> 2026-11-21 08:30 Japan/Korea.
+        (world / "pcf8563.bin").write_bytes(pcf8563(2026, 11, 20, 23, 30, 0, clkout=0x00))
+        rust_preview.run(binary, world, [*settings_row(0), CONFIRM, *[DOWN] * 10, CONFIRM, BACK])
+        frames_japan, log = rust_preview.run(binary, world, [])
+        line = boot_clock_line(log)
+        if "zone=japan-korea format=12h local=08:30" not in line:
+            return f"forward day-boundary timezone conversion failed: {line!r}"
+        if frames_japan[-1] == frames_pacific[-1]:
+            return "Japan/Korea and Pacific Home frames rendered identically"
+
+        # 4. Invalid clock refusals: VL=1, STOP=1, TEST1=1, bad BCD, 1996 century, absent chip.
+        invalid_cases = [
+            ("vl", pcf8563(2026, 11, 20, 12, 0, 0, vl=True), None),
+            ("stop", pcf8563(2026, 11, 20, 12, 0, 0, control1=0x20), None),
+            ("test1", pcf8563(2026, 11, 20, 12, 0, 0, control1=0x80), None),
+            ("bad-bcd", bytes([0, 0, 0x0a, 0x30, 0x12, 0x20, 4, 0x11, 0x26, 0, 0, 0, 0, 0, 0, 0]), None),
+            ("century-1900", pcf8563(1996, 2, 29, 12, 0, 0), None),
+            ("absent", pcf8563(2026, 11, 20, 12, 0, 0), "absent"),
+        ]
+        for label, raw, clock_fault in invalid_cases:
+            (world / "pcf8563.bin").write_bytes(raw)
+            conf = {"a4.clock": clock_fault} if clock_fault else {}
+            (world / "fixture.conf").write_text("".join(f"{k}={v}\n" for k, v in conf.items()))
+            frames_bad, log = rust_preview.run(binary, world, [])
+            line = boot_clock_line(log)
+            if "read=0 osf=-1 valid=0" not in line or "local=--:--" not in line:
+                return f"invalid PCF8563 case {label!r} was not refused: {line!r}"
+            if frames_bad[-1] == frames_japan[-1]:
+                return f"invalid PCF8563 case {label!r} rendered like a valid clock"
+
+
+def check_update_mode_and_network_clock(binary):
+    """A4 Update mode entry, X3 refusal, A4 accept/install, HTTP Date -> PCF8563, cancel."""
+    # 1. Enter Update mode and cleanly cancel back to Reading with zero flash writes.
+    with tempfile.TemporaryDirectory(prefix="a4-update-cancel-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, binary=binary)
+        before_ota = (world / "partitions/otadata.bin").read_bytes()
+        _, log = rust_preview.run(binary, world, [*OPEN_UPDATE, BACK])
+        if "Newt update mode start:" not in log:
+            return "Settings -> Update did not enter Update mode on A4"
+        if "Newt restarting into Newt" not in log:
+            return "Back in Update mode did not cleanly return to Reading"
+        receipt = (world / "receipt.txt").read_text()
+        if not re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE):
+            return f"return from Update mode did not land on Home: {receipt!r}"
+        if (world / "partitions/otadata.bin").read_bytes() != before_ota or (world / "partitions/app1.bin").exists():
+            return "cancelled Update visit modified flash"
+
+    # 2. Card offer: wrong-target X3 manifests (format-1 legacy and format-2 target=xteink-x3) refused.
+    for fmt in (1, 2):
+        with tempfile.TemporaryDirectory(prefix=f"a4-card-x3-f{fmt}-") as scratch:
+            world = Path(scratch)
+            write_a4_world(world, binary=binary)
+            x3_bin = target_image(X3, update_fixtures.NEWER)
+            (world / "card/Newt/Update/newt.bin").write_bytes(x3_bin)
+            (world / "card/Newt/Update/newt.manifest").write_bytes(
+                target_manifest(X3, update_fixtures.NEWER, x3_bin, fmt=fmt)
+            )
+            before_ota = (world / "partitions/otadata.bin").read_bytes()
+            _, log = rust_preview.run(binary, world, [*OPEN_UPDATE, CONFIRM, CONFIRM, BACK])
+            if "Newt restarting into the new Newt" in log:
+                return f"A4 accepted X3 card offer (format {fmt})"
+            if (world / "partitions/app1.bin").exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
+                return f"refused X3 card offer (format {fmt}) modified flash"
+
+    # 3. Online Check: X3 format-2 manifest -> WrongDevice (code 14), PLUS HTTP Date syncs PCF8563
+    #    from VL=1 & STOP=1 -> clears VL/STOP, disables CLKOUT, persists, and Home displays 12:34!
+    with tempfile.TemporaryDirectory(prefix="a4-online-x3-and-clock-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, with_network=True, binary=binary)
+        (world / "pcf8563.bin").write_bytes(pcf8563(2020, 1, 1, 0, 0, 0, control1=0x20, vl=True, clkout=0x80))
+        write_http_release(world, X3, update_fixtures.NEWER, fmt=2,
+                           date_header="Mon, 15 Feb 2027 12:34:56 GMT")
+        _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, BACK])
+        if online_result(log) != WRONG_DEVICE:
+            return f"A4 online check did not report WrongDevice for X3 format-2 release (got {online_result(log)})"
+        if (world / "card/Newt/Update/newt.bin").exists():
+            return "A4 downloaded a wrong-device X3 image"
+        expected_utc = int(datetime(2027, 2, 15, 12, 34, 56, tzinfo=timezone.utc).timestamp())
+        net_line = network_clock_line(log)
+        if f"result=written utc={expected_utc}" not in net_line:
+            return f"HTTP Date did not recover and write PCF8563: {net_line!r}"
+        regs = (world / "pcf8563.bin").read_bytes()
+        if regs[0x00] != 0x00 or (regs[0x02] & 0x80) != 0 or regs[0x0d] != 0x00:
+            return f"PCF8563 control/VL/CLKOUT not clean after write: {regs.hex()}"
+        if (regs[0x03], regs[0x04], regs[0x05], regs[0x07], regs[0x08]) != (0x34, 0x12, 0x15, 0x02, 0x27):
+            return f"PCF8563 calendar bytes wrong after HTTP Date sync: {regs.hex()}"
+        # Returning to Reading boot reads back the persisted PCF8563 time on Home.
+        boot_line = boot_clock_line(log)
+        if "read=1 osf=0 valid=1" not in boot_line or "local=12:34" not in boot_line:
+            return f"Home did not display newly synced PCF8563 time: {boot_line!r}"
+
+    # 4. Network clock failure modes: write-fail, readback mismatch (from a valid
+    #    stale calendar so clock_matches compares two valid times), and untrusted Date.
+    for fault, initial, date_hdr, want in (
+        ("write-fail", pcf8563(2020, 1, 1, 0, 0, 0, vl=True, clkout=0x00),
+         "Mon, 15 Feb 2027 12:34:56 GMT", "result=not-written"),
+        ("mismatch", pcf8563(2026, 11, 20, 10, 0, 0, clkout=0x00),
+         "Mon, 15 Feb 2027 12:34:56 GMT", "result=mismatch"),
+        (None, pcf8563(2020, 1, 1, 0, 0, 0, vl=True, clkout=0x00),
+         "Wed, 31 Dec 2025 23:59:59 GMT", "result=untrusted"),
+    ):
+        with tempfile.TemporaryDirectory(prefix=f"a4-clock-fault-{want}-") as scratch:
+            world = Path(scratch)
+            write_a4_world(world, with_network=True, binary=binary)
+            (world / "pcf8563.bin").write_bytes(initial)
+            if fault:
+                preview_driver.write_conf(world, {"a4.clock": fault})
+            write_http_release(world, X3, update_fixtures.NEWER, fmt=2, date_header=date_hdr)
+            _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, BACK])
+            net_line = network_clock_line(log)
+            if want not in net_line:
+                return f"expected {want!r} for fault={fault!r} date={date_hdr!r}, got {net_line!r}"
+            if want == "result=untrusted" and (world / "pcf8563.bin").read_bytes() != initial:
+                return "untrusted pre-floor HTTP Date modified PCF8563 registers"
+
+    # 5. Online Check: valid A4 format-2 target manifest -> Ready (code 3), then Install writes app1.
+    with tempfile.TemporaryDirectory(prefix="a4-online-accept-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, with_network=True, binary=binary)
+        payload, _ = write_http_release(world, A4, update_fixtures.NEWER, fmt=2)
+        _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, CONFIRM])
+        if online_result(log) != READY:
+            return f"A4 online check did not accept valid A4 format-2 release (got {online_result(log)})"
+        if "Newt restarting into the new Newt" not in log:
+            return "A4 did not install accepted A4 format-2 release"
+        app1 = (world / "partitions/app1.bin").read_bytes()
+        if app1[:len(payload)] != payload:
+            return "A4 installed payload differs from verified A4 release"
+        if not rust_preview.other_slot_selected(world):
+            return "A4 install did not select app1 in otadata"
+
+    # 6. Raw-touch Update journey on A4 (zero button codes): Home -> Settings -> Update ->
+    #    on-screen Back -> Home, then Home -> Settings -> Update -> Check -> Install.
+    with tempfile.TemporaryDirectory(prefix="a4-touch-update-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, with_network=True, binary=binary)
+        # A4 portrait safe insets (24, 24) put SYSTEM_TITLE_TOP at 108 (Back at x=74..150,
+        # y=108..146) and SYSTEM_BODY_TOP at 170 with 43 px row pitch (row 0 at y=170..206,
+        # Settings row 6 "Update" at y=428..464).
+        cancel_taps = (
+            panel_tap(440, 660),  # Home: Settings dock tile
+            panel_tap(220, 446),  # Settings: Update (row 6)
+            panel_tap(110, 126),  # Update: on-screen Back button
+        )
+        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in cancel_taps))
+        _, log = rust_preview.run(binary, world, list(range(10, 10 + len(cancel_taps))))
+        if "Newt update mode start:" not in log:
+            return "raw touch Settings -> Update did not enter Update mode"
+        if "Newt restarting into Newt" not in log:
+            return "raw touch on-screen Back did not leave Update mode"
+        receipt = (world / "receipt.txt").read_text()
+        if not re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE):
+            return f"raw touch return from Update did not land on Home: {receipt!r}"
+
+        payload, _ = write_http_release(world, A4, update_fixtures.NEWER, fmt=2)
+        install_taps = (
+            panel_tap(440, 660),  # Home: Settings dock tile
+            panel_tap(220, 446),  # Settings: Update (row 6)
+            panel_tap(220, 188),  # Update: Check GitHub for updates (row 0)
+            panel_tap(220, 188),  # Update: Newt <newer> (row 0) -> Install
+        )
+        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in install_taps))
+        _, log = rust_preview.run(binary, world, list(range(10, 10 + len(install_taps))))
+        if online_result(log) != READY:
+            return f"raw touch Update Check did not reach Ready (got {online_result(log)})"
+        if "Newt restarting into the new Newt" not in log:
+            return "raw touch Update Install did not install accepted A4 release"
+        app1 = (world / "partitions/app1.bin").read_bytes()
+        if app1[:len(payload)] != payload or not rust_preview.other_slot_selected(world):
+            return "raw touch Update Install did not write and select app1"
+
+
+def check(binary):
+    return check_clock_display_and_refusals(binary) or check_update_mode_and_network_clock(binary)
+
+
+def main():
+    binary = rust_preview.build(a4=True)
+    failure = check(binary)
+    assert failure is None, failure
+    if not negative_controls(__file__):
+        print("PASS Virtual A4 PCF8563 clock and Update mode (controls not in this tier)")
+        return
+    for name, source, old, new in CONTROLS:
+        control = rust_preview.build([(source, old, new)], a4=True)
+        assert check(control) is not None, f"negative control {name} unexpectedly passed"
+        print(f"PASS Virtual A4 clock/update negative control: {name}", flush=True)
+    print(f"PASS Virtual A4 PCF8563 clock and Update mode; each of {len(CONTROLS)} controls fails")
+
+
+if __name__ == "__main__":
+    main()
