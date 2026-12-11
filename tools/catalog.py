@@ -93,7 +93,7 @@ def checked(release, read):
     # GitHub's one format, exactly: strptime alone also takes 2026-1-2t3:4:5z
     require(published is not None and published.strftime(PUBLISHED) == release['published_at'],
             f'{tag} has no publication time')
-    shared = {'tag': tag, 'published': published.date().isoformat(),
+    shared = {'published': published.date().isoformat(),
               'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])}}
     builds = {profile.id: verified(release, assets, profile, read, shared) for profile in PROFILES.values()}
     return {target: build for target, build in builds.items() if build is not None}
