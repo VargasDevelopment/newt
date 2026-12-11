@@ -121,6 +121,11 @@ impl Default for TouchDispatch {
 }
 
 impl TouchDispatch {
+    #[cfg(feature = "a4")]
+    pub fn accepts(&self, generation: u32) -> bool {
+        self.phase == Phase::Published && generation == self.generation
+    }
+
     pub fn capture_frame(&self) -> TouchFrame {
         TouchFrame { generation: self.generation, orientation: self.orientation }
     }

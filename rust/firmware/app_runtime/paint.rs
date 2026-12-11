@@ -172,6 +172,8 @@ impl AppRuntime<'_, '_> {
                     zone,
                     wifi_saved,
                     clock_set: bar.clock != *b"--:--\0",
+                    #[cfg(feature = "a4")]
+                    frontlight: self.rest.app.frontlight,
                 };
                 newt_tiny_app::quick_start::render_to(self.quick_start, &facts, &bar, frame, scratch, targets);
             }

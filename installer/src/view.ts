@@ -487,7 +487,7 @@ function problemPage(problem: Problem, actions: Actions, newt: NewtOffer, linux:
 }
 
 // The words for a chosen value: a choice's label, or a set of switches.
-function chosenLabel(choices: Choices, id: (typeof settings)[number]['id']): string {
+function chosenLabel(choices: Choices, id: keyof Choices): string {
   const setting = settings.find((each) => each.id === id);
   const value: string | readonly string[] | undefined = choices[id];
   if (!setting || value === undefined) return '';

@@ -106,6 +106,8 @@ pub fn dispatch_with<'sdk, L: Write, N: nvs::Native, P: CardPort>(
         zone: home.clock.zone(),
         wifi_saved: matches!(shown.step, Step::Wifi | Step::Done) && facts.wifi_saved,
         clock_set: false,
+        #[cfg(feature = "a4")]
+        frontlight: false,
     };
     with_effect(home, effect, |ports| {
         app.dispatch_quick_start(shown, &current, action, settings_quick_start, ports)

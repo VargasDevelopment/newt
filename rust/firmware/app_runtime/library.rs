@@ -144,6 +144,10 @@ impl Application<'_> {
             })? else { return Ok(None); };
             painted
         };
+        #[cfg(feature = "a4")]
+        if self.frontlight_allowed() && let Some(drawer) = &self.displayed.frontlight {
+            drawer.compose(logical, newt_core::preferences::Orientation::Portrait);
+        }
         #[cfg(feature = "dev-usb")]
         let panels = Some(&mut *self.panels);
         #[cfg(not(feature = "dev-usb"))]

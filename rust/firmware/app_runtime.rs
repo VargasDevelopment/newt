@@ -16,6 +16,8 @@ pub mod card_app;
 pub mod home_refresh;
 #[path = "app_runtime/display.rs"]
 pub mod display;
+#[cfg(feature = "a4")]
+pub(crate) mod frontlight;
 #[path = "app_runtime/home_cover.rs"]
 pub mod home_cover;
 #[path = "app_runtime/library.rs"]
@@ -132,6 +134,8 @@ impl AppRuntime<'_, '_> {
             wifi_saved: matches!(self.quick_start.step, Step::Wifi | Step::Done)
                 && press.wifi_saved,
             clock_set: false,
+            #[cfg(feature = "a4")]
+            frontlight: false,
         };
         let quick = quick_start_ports::dispatch_with(
             home,

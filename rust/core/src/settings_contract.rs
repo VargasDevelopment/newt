@@ -37,6 +37,8 @@ pub enum Kind {
     Switches { default: u8 },
     /// One saved network, set up by name: no choices and no default.
     Network,
+    /// Device-local toggle, with brightness and warmth as percentages.
+    Frontlight { default: crate::frontlight::Frontlight },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,8 +277,18 @@ pub const HOLIDAY_OUTFITS: Setting = Setting {
     ],
 };
 
+pub const FRONTLIGHT: Setting = Setting {
+    id: "frontlight",
+    name: "Frontlight",
+    kind: Kind::Frontlight { default: crate::frontlight::Frontlight::DEFAULT },
+    choices: &[
+        Choice { id: "off", label: "Off", stored: 0 },
+        Choice { id: "on", label: "On", stored: 1 },
+    ],
+};
+
 /// Every reader-facing setting, in the order surfaces list them.
-pub const SETTINGS: [Setting; 10] = [
+pub const SETTINGS: [Setting; 11] = [
     ORIENTATION,
     TEXT_SIZE,
     FONT,
@@ -287,6 +299,7 @@ pub const SETTINGS: [Setting; 10] = [
     WIFI,
     SLEEP_SCREEN,
     HOLIDAY_OUTFITS,
+    FRONTLIGHT,
 ];
 
 // Every value the firmware stores has a choice, so `Lookup::get` never

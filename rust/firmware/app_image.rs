@@ -331,6 +331,8 @@ impl<'sdk> Application<'sdk> {
         self.home_cover.release();
         let composition = display::Composition::new(trace);
         if !crate::sample_scene::paint(&self.app, Some(logical)) { return Ok(false); }
+        #[cfg(feature = "a4")]
+        self.displayed.compose_reading_frontlight(logical, newt_core::preferences::Orientation::Portrait);
         #[cfg(feature = "dev-usb")]
         let panels = Some(&mut *self.panels);
         #[cfg(not(feature = "dev-usb"))]
@@ -345,6 +347,8 @@ impl<'sdk> Application<'sdk> {
         build: BuildIdentity<'_>, force: bool, control: &UiControl<'_>, trace: Trace<'_>,
     ) -> Result<bool, Error> {
         let started = display::refresh_start(&mut home.bus.board);
+        #[cfg(feature = "a4")]
+        let frontlight = self.frontlight_allowed();
         let Self { app, library, tiny, pause, installed, prompt, quick_start, setup, info, displayed,
             ui_refresh, home_refresh, home_cover, .. } = self;
         let app_unavailable = installed.unavailable();
@@ -385,6 +389,10 @@ impl<'sdk> Application<'sdk> {
             })??
         };
         if painted {
+            #[cfg(feature = "a4")]
+            if frontlight && let Some(drawer) = &displayed.frontlight {
+                drawer.compose(logical, newt_core::preferences::Orientation::Portrait);
+            }
             #[cfg(feature = "dev-usb")]
             let panels = Some(&mut *self.panels);
             #[cfg(not(feature = "dev-usb"))]

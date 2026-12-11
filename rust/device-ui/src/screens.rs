@@ -72,13 +72,14 @@ fn settings(
     let mut page = SystemPage::collect(
         frame,
         bar,
-        crate::buttons::settings_buttons(row, info.firmware_switch),
+        crate::buttons::settings_buttons(state, info.firmware_switch),
         Some(b"Settings"),
         targets,
     );
     let mut label = [0; 48];
     let mut note = [0; 128];
-    for (i, r) in SettingsRow::ALL.iter().enumerate() {
+    let rows = state.settings_rows();
+    for (i, r) in rows.iter().enumerate() {
         let mut b = Buffer::new(&mut label);
         let _ = match r {
             SettingsRow::TimeZone => write!(b, "{}: {}", const { TIME_ZONE.name }, time_zone_label(zone)),
@@ -100,6 +101,8 @@ fn settings(
                 SettingsRow::Wifi => WIFI.name,
                 SettingsRow::About => "About",
                 SettingsRow::QuickStart => "Quick start",
+                #[cfg(feature = "a4")]
+                SettingsRow::Frontlight => newt_core::settings_contract::FRONTLIGHT.name,
                 _ => "",
             }),
         };
@@ -173,7 +176,7 @@ fn settings(
             _ => return,
         };
     }
-    let note_top = SYSTEM_BODY_TOP + SettingsRow::ALL.len() as i32 * SYSTEM_ROW_PITCH + 26;
+    let note_top = SYSTEM_BODY_TOP + rows.len() as i32 * SYSTEM_ROW_PITCH + 26;
     para(page.canvas(), SYSTEM_CONTENT_LEFT, note_top, &note, 21, SYSTEM_CONTENT_WIDTH, note_top + 129);
 }
 // Leave room for the longest prefix and all 23 version bytes.

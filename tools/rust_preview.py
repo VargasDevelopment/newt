@@ -44,6 +44,7 @@ BOOT_SECONDS = 60
 WAKE = 'wake'
 # The daily image's embedded sample reaches these two crates.
 DEPENDENCY_FEATURES = ('newt-c3-board/embedded-sample', 'newt-reader-ui/embedded-sample')
+A4_DEPENDENCY_FEATURES = ('newt-input-policy/a4', 'newt-c3-board/a4', 'newt-device-ui/a4', 'newt-tiny-app/a4')
 
 
 def relocate(text: str) -> str:
@@ -187,7 +188,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4', 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
+    dependency_features = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')
@@ -390,7 +391,7 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
         if not path.exists():
             original = host_build.FIRMWARE / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(original, path)
+            path.write_text(host_build.resolve_paths(original.read_text(), original.parent))
             quoted = json.dumps(str(original))
             for module in copies.glob('*.rs'):
                 text = module.read_text()
@@ -408,7 +409,7 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
         build = host_build.Build(dependency_batch or out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
         with _dependency_edits(workspace, dependencies):
-            features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4', 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
+            features = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
             build.dependencies(features, manifest=workspace / 'Cargo.toml')
         for i, arg in enumerate(command):
             if arg.startswith('-Ldependency='):

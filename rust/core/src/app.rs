@@ -24,10 +24,24 @@ pub enum DevicePage { Settings, Diagnostics, About, FirstNewt, ReadingStats, Fir
 pub enum AboutView { #[default] Closed, Version, WhatsNewRow, WhatsNew, Updated }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, ReadingStats, FirmwareSwitch, Update, Wifi, About, QuickStart }
+pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, ReadingStats, FirmwareSwitch, Update, Wifi, About, QuickStart,
+    #[cfg(feature = "a4")]
+    Frontlight,
+}
 impl SettingsRow {
     pub const ALL: [Self; 10] = [Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics,
         Self::ReadingStats, Self::FirmwareSwitch, Self::Update, Self::Wifi, Self::About, Self::QuickStart];
+
+    #[cfg(feature = "a4")]
+    const WITH_FRONTLIGHT: [Self; 11] = {
+        let mut rows = [Self::Frontlight; 11];
+        let mut i = 0;
+        while i < Self::ALL.len() {
+            rows[i] = Self::ALL[i];
+            i += 1;
+        }
+        rows
+    };
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,9 +63,19 @@ pub struct AppState {
     pub holiday_outfits: bool,
     pub row_open: bool,
     pub settings_row: SettingsRow,
+    #[cfg(feature = "a4")]
+    pub frontlight: bool,
     pub zone_list_open: bool,
     pub list_focus: u8,
     pub settings_notice: SettingsNotice,
+}
+
+impl AppState {
+    pub fn settings_rows(&self) -> &'static [SettingsRow] {
+        #[cfg(feature = "a4")]
+        if self.frontlight { return &SettingsRow::WITH_FRONTLIGHT; }
+        &SettingsRow::ALL
+    }
 }
 
 pub fn home_section(selected: u32) -> HomeSection {
@@ -96,9 +120,10 @@ pub fn device_page(state: &AppState) -> DevicePage {
 }
 fn settings(state: &mut AppState, action: Action) -> bool {
     let position = state.settings_row as usize;
+    let rows = state.settings_rows();
     match action {
-        Action::Previous if position > 0 => state.settings_row = SettingsRow::ALL[position - 1],
-        Action::Next if position + 1 < SettingsRow::ALL.len() => state.settings_row = SettingsRow::ALL[position + 1],
+        Action::Previous if position > 0 => state.settings_row = rows[position - 1],
+        Action::Next if position + 1 < rows.len() => state.settings_row = rows[position + 1],
         Action::Activate if matches!(state.settings_row, SettingsRow::SleepScreen | SettingsRow::Diagnostics | SettingsRow::ReadingStats) => {
             state.row_open = true;
             state.list_focus = 0;
@@ -288,6 +313,27 @@ pub fn leave_quick_start(state: &mut AppState, to_settings: bool) {
 #[cfg(test)]
 mod tests {
     use super::{Action, Screen};
+
+    #[test]
+    fn settings_navigation_uses_the_visible_rows() {
+        use super::{AppState, SettingsRow, dispatch};
+        let mut state = AppState {
+            screen: Screen::Device,
+            settings_row: SettingsRow::QuickStart,
+            ..AppState::default()
+        };
+        assert!(!dispatch(&mut state, Action::Next));
+        assert_eq!(state.settings_rows().last(), Some(&SettingsRow::QuickStart));
+        #[cfg(feature = "a4")]
+        {
+            state.frontlight = true;
+            assert!(dispatch(&mut state, Action::Next));
+            assert_eq!(state.settings_row, SettingsRow::Frontlight);
+            assert!(!dispatch(&mut state, Action::Next));
+            assert!(dispatch(&mut state, Action::Previous));
+            assert_eq!(state.settings_row, SettingsRow::QuickStart);
+        }
+    }
 
     #[test]
     fn holiday_outfits_submenu_follows_sleep_screen_row_and_keeps_state_size() {

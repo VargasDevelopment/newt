@@ -7,16 +7,15 @@ use newt_core::{
 };
 use newt_system_ui::{ActionSet, ButtonContract, SystemButtons, clamped_list_buttons};
 
-pub(crate) const SETTINGS_ROW_COUNT: u32 = 10;
-
-pub(crate) fn settings_buttons(row: SettingsRow, slot: FirmwareSwitch) -> SystemButtons<'static> {
+pub(crate) fn settings_buttons(state: &AppState, slot: FirmwareSwitch) -> SystemButtons<'static> {
+    let row = state.settings_row;
     let missing = row == SettingsRow::FirmwareSwitch && slot == FirmwareSwitch::Missing;
     let action = match row {
         SettingsRow::TimeZone => b"Edit".as_slice(),
         SettingsRow::TimeFormat => b"Switch",
         _ => b"Open",
     };
-    clamped_list_buttons(Some(b"Back"), (!missing).then_some(action), row as u32, SETTINGS_ROW_COUNT)
+    clamped_list_buttons(Some(b"Back"), (!missing).then_some(action), row as u32, state.settings_rows().len() as u32)
 }
 
 pub(crate) fn about_buttons(view: AboutView) -> SystemButtons<'static> {
@@ -71,7 +70,7 @@ pub fn device_page_buttons(state: &AppState, info: &DeviceInfo<'_>) -> SystemBut
             u32::from(state.list_focus).min(TIME_ZONE_COUNT - 1),
             TIME_ZONE_COUNT,
         ),
-        DevicePage::Settings => settings_buttons(state.settings_row, info.firmware_switch),
+        DevicePage::Settings => settings_buttons(state, info.firmware_switch),
         DevicePage::FirmwareSwitch => firmware_switch_buttons(info.firmware_switch),
         DevicePage::SleepScreen => sleep_screen_buttons(state.list_focus.into()),
         DevicePage::About => about_buttons(state.about),
