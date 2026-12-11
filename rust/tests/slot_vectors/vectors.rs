@@ -20,6 +20,7 @@ use newt_core::update_card::{
 use newt_core::update_manifest::MAX_BYTES;
 use newt_core::update_online::Hash;
 mod official_return;
+mod device_marks;
 
 /// #168's card-install cases, each by the shared vector that holds it.
 const CARD_CASES: [(&str, &str); 8] = [
@@ -385,6 +386,7 @@ fn slot_names_match_every_head() {
             SlotImage::Invalid => "invalid",
             SlotImage::Other => "other",
             SlotImage::Newt => "newt",
+            SlotImage::WrongDevice(_) => "wrong-device",
         };
         mismatches.check(&row[1], "kind", kind, &row[3]);
         // Only another firmware is named; Python shows the rest as ''.

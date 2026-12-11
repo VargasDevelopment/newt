@@ -8,8 +8,16 @@ use core::fmt::Write;
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, UiCanvas};
 
-fn result_text(issue: InstallIssue, other: bool) -> &'static [u8] {
+pub(super) fn wrong_device_text(target: salamander_device::Target, line: &mut [u8]) {
+    let _ = write!(Buffer::new(line), "This update is for the {}. Nothing was installed.", target.identity().name);
+}
+
+fn result_text(issue: InstallIssue, other: bool, line: &mut [u8]) -> &[u8] {
     match issue {
+        InstallIssue::WrongDevice(target) => {
+            wrong_device_text(target, line);
+            return line;
+        }
         InstallIssue::None => "Installed. Restarting…",
         InstallIssue::Unreadable => "Nothing was changed. The card could not be read.",
         InstallIssue::Size => if other { named_copy!(TOO_LARGE, DEVICE_SHORT_NAME) }
@@ -151,7 +159,8 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
         UpdatePage::Join => { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(join_result(view.join)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254); }
         UpdatePage::Result => {
             let other = focused_offer(view).is_some_and(|index| dispatch::firmware(&view.offers[index]));
-            c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(result_text(view.issue, other)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
+            let mut line = [0; 96];
+            c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(result_text(view.issue, other, &mut line)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
         }
         _ => {}
     }
@@ -176,7 +185,20 @@ mod tests {
     #[test]
     fn older_issue_does_not_claim_usb_is_required() {
         let expected = b"Nothing was changed. Newt's updater does not install older versions.";
-        assert_eq!(result_text(InstallIssue::Older, false), expected);
-        assert_eq!(result_text(InstallIssue::Older, true), expected);
+        assert_eq!(result_text(InstallIssue::Older, false, &mut []), expected);
+        assert_eq!(result_text(InstallIssue::Older, true, &mut []), expected);
+    }
+
+    #[test]
+    fn wrong_device_result_names_the_reader() {
+        use salamander_device::Target;
+        let cases: [(Target, &[u8]); 2] = [
+            (Target::X3, b"This update is for the Xteink X3. Nothing was installed."),
+            (Target::A4, b"This update is for the EEGO A4. Nothing was installed."),
+        ];
+        for (target, expected) in cases {
+            let mut line = [0; 96];
+            assert_eq!(crate::cstr(result_text(InstallIssue::WrongDevice(target), false, &mut line)), expected);
+        }
     }
 }

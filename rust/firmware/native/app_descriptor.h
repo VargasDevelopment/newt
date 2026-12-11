@@ -1,4 +1,5 @@
 #pragma once
+#include "../../salamander/device/native/device_mark.h"
 #include "firmware_version.h"
 #include <cstddef>
 #include <cstdint>
@@ -14,7 +15,7 @@
 // verifyRollbackLater and confirms its first finished paint.
 
 namespace newt {
-// The X3 app-slot identity block, the same rule as tools/x3_slots.py
+// The Newt app-slot identity block
 // (docs/UPDATES.md, "Slots"). A slot's first kSlotHeadBytes hold the ESP
 // image header, the first segment header, the ESP-IDF app descriptor and, for
 // Newt, its fixed mark.
@@ -32,11 +33,7 @@ struct NewtAppMark {
   std::uint32_t format;
 };
 static_assert(sizeof(NewtAppMark) == 16);
-#if FREEINK_DEVICE_EEGO_A4
-inline constexpr NewtAppMark kNewtAppMark{"NEWT-A4-APP", 1};
-#else
-inline constexpr NewtAppMark kNewtAppMark{"NEWT-X3-APP", 1};
-#endif
+inline constexpr NewtAppMark kNewtAppMark{NEWT_APP_MARK, NEWT_APP_MARK_FORMAT};
 
 // Newt's identity block follows the mark in the same section, so the mark
 // and every tool that reads it stay unchanged (docs/UPDATES.md, "Slots"):
@@ -84,7 +81,7 @@ inline constexpr char kNewtImageBuild[]="";
 #endif
 static_assert(identityTextLength(NEWT_FIRMWARE_VERSION)<sizeof(NewtAppIdentity::version));
 // Every Newt image carries this mark right after its app descriptor, where
-// classifySlot and tools/x3_slots.py look for it, then its
+// the device classifier and tools/x3_slots.py look for it, then its
 // version and exact build (docs/UPDATES.md, "Slots").
 #if FREEINK_DEVICE_EEGO_A4
 // Xtensa GCC ignores retain. The A4 link roots this external symbol explicitly.

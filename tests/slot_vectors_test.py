@@ -36,7 +36,9 @@ WRITE = 'card_install_writes_only_the_image'
 RETURN = 'official_return::only_a_confirmed_matching_return_can_erase'
 RETURN_OFFER = 'official_return::online_tests::latest_feed_only_issues_an_older_return_after_verified_staging'
 UPDATE_HINT = 'update::paint::tests::older_offer_hint_recognizes_new_and_legacy_nightlies'
-TESTS = 6
+WRONG_DEVICE_TEXT = 'update::status::tests::wrong_device_result_names_the_reader'
+DEVICE_MARKS = 'device_marks::device_marks_keep_other_devices_out_of_the_installer'
+TESTS = 7
 # (what breaks, file under rust/, its text, the broken text, the test that must fail, the vector it fails on)
 CONTROLS = (
     ('an older hand-copied pair bypasses the return authorization', INSTALLER,
@@ -69,6 +71,13 @@ CONTROLS = (
     ('the card install writes the whole padded file', INSTALLER, "if !self.write(bytes, target)",
      "if !self.write(manifest.size, target)", WRITE, 'erased padding'),
     ('a name matches a longer project', CARD, 'b"CrossInk\\0"', 'b"CrossInk"', HEADS, 'crossink-prefix'),
+    ('a foreign mark is treated as other firmware', CARD,
+     'return SlotImage::WrongDevice(target);', 'return SlotImage::Other;',
+     DEVICE_MARKS, 'foreign mark, matching chip'),
+    ('the installer skips the foreign mark check before chip validation', INSTALLER,
+     'if source.read(0, &mut head) && let SlotImage::WrongDevice(target) = classify(&head) {',
+     'if false && source.read(0, &mut head) && let SlotImage::WrongDevice(target) = classify(&head) {',
+     DEVICE_MARKS, 'foreign target'),
     ('a record with a bad CRC is followed', IDENTITY, "record.crc == ota_seq_crc(record.seq) && ", "", SELECTIONS,
      'bad-crc'),
     ('a pending record is followed', IDENTITY, "if records[followed].state != STATE_PENDING { return followed as i32; }",
@@ -138,9 +147,10 @@ def nightly_format_controls(run, workspace, target, support):
         path.write_text(text)
 
 
-def test_binary(run, workspace, target):
+def test_binary(run, workspace, target, *, a4=False):
     """Compiles the test; a compiler error is a failure, never a control's kill."""
     wire = run.cargo(workspace, target, 'test', '-p', 'newt-core', '--test', 'slot_vectors', '--no-run',
+                     *(('--features', 'salamander-device/a4') if a4 else ()),
                      '--message-format=json')
     outputs = [row['executable'] for row in map(json.loads, wire.splitlines())
                if row.get('reason') == 'compiler-artifact' and row.get('executable')
@@ -192,10 +202,18 @@ def main():
             result = run.run([test_binary(run, workspace, target)], workspace)
             support.require(f'test result: ok. {TESTS} passed; 0 failed; 0 ignored' in result,
                             f'all {TESTS} slot vector tests ran and passed')
-            for package, test in (('newt-core', RETURN_OFFER), ('newt-device-ui', UPDATE_HINT)):
-                out = run.run([lib_test_binary(run, workspace, target, package), test, '--exact'], workspace)
-                support.require('test result: ok. 1 passed; 0 failed; 0 ignored' in out,
-                                f'{package}::{test} ran and passed')
+            run.env['NEWT_SLOT_TARGET'] = 'a4'
+            result = run.run([test_binary(run, workspace, target, a4=True), DEVICE_MARKS, '--exact'], workspace)
+            del run.env['NEWT_SLOT_TARGET']
+            support.require('test result: ok. 1 passed; 0 failed; 0 ignored' in result,
+                            'A4 recognizes its own mark and refuses the X3 mark before any erase')
+            print('PASS X3 and A4 device marks and cross-device write refusal', flush=True)
+            for package, tests in (('newt-core', (RETURN_OFFER,)), ('newt-device-ui', (UPDATE_HINT, WRONG_DEVICE_TEXT))):
+                binary = lib_test_binary(run, workspace, target, package)
+                for test in tests:
+                    out = run.run([binary, test, '--exact'], workspace)
+                    support.require('test result: ok. 1 passed; 0 failed; 0 ignored' in out,
+                                    f'{package}::{test} ran and passed')
             print(f'PASS Rust slot rules match {VECTORS.relative_to(ROOT)}', flush=True)
             if negative_controls(__file__):
                 # A broken rule can leave a value unused; only the test may kill it.

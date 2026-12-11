@@ -18,7 +18,7 @@ pub const READ_BYTES: usize = 2048;
 pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/VargasDevelopment/newt/releases/latest";
 /// The newest published release, pre-release or stable, as a one-element list.
 pub const NEWEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/VargasDevelopment/newt/releases?per_page=1";
-pub const USABLE_SLOT_BYTES: u32 = 7016448;
+pub const USABLE_SLOT_BYTES: u32 = salamander_device::CURRENT.slots.usable_bytes;
 pub const SLOT_HEAD_BYTES: u32 = 512;
 
 /// The Developer page's Test builds choice. On, the check also offers test

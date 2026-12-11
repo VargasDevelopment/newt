@@ -8,6 +8,9 @@ pub mod a4;
 pub mod x3;
 mod input_caps;
 mod screen;
+mod registry;
+
+pub use registry::*;
 
 #[cfg(feature = "a4")]
 pub use a4::*;
