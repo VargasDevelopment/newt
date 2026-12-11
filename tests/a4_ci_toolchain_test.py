@@ -3,6 +3,7 @@
 Uses only local synthetic archives and mocked tools; never accesses the network.
 """
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -282,7 +283,7 @@ class A4CiToolchainTests(unittest.TestCase):
         nm = store / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm'
         nm_bytes = nm.read_bytes()
         nm.unlink()
-        with self.assertRaisesRegex(RuntimeError, 'Missing required S3 toolchain tool'):
+        with self.assertRaisesRegex(RuntimeError, 'Missing required S3 toolchain'):
             a4_ci.verify_store(store, lock)
         nm.write_bytes(nm_bytes)
         nm.chmod(0o755)
@@ -296,6 +297,85 @@ class A4CiToolchainTests(unittest.TestCase):
             rebuild.assert_not_called()
             a4_ci.prepare(root, tier='full', store=store, cache=cache)
             rebuild.assert_called_once()
+
+    def test_build_entry_point_rejects_escaping_sysroot_parent_and_sdk_symlinks_before_running_compilers(self):
+        """Negative control at firmware-build-a4.py's require_store() entry point."""
+        spec = importlib.util.spec_from_file_location('a4_builder_under_test', ROOT / 'tools/firmware-build-a4.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+
+        for attack in ('sysroot-parent-symlink', 'idf-escaping-symlink'):
+            with self.subTest(attack=attack):
+                root = self.fixture_root()
+                lock, paths = self.make_synthetic_store_archives(root)
+                cache = self.seed_raw_cache(root, paths)
+                store = root / a4_ci.STORE_DIR
+                a4_ci.materialize_store(root, store, cache, lock)
+
+                outside = root / 'outside-dir'
+                outside.mkdir()
+                (outside / 'payload').write_bytes(b'external')
+                if attack == 'sysroot-parent-symlink':
+                    sysroot_target = store / 'rust/lib/rustlib/xtensa-esp32s3-none-elf'
+                    moved = outside / 'moved-target'
+                    sysroot_target.rename(moved)
+                    sysroot_target.symlink_to(moved, target_is_directory=True)
+                else:
+                    (store / 'idf/esp32-arduino-libs/esp32s3/escape').symlink_to(outside / 'payload')
+
+                with patch.object(a4_ci, 'read_lock', return_value=lock), \
+                        patch.object(a4_ci.subprocess, 'run') as compiler_exec:
+                    with self.assertRaises(RuntimeError):
+                        builder.require_store(store)
+                    compiler_exec.assert_not_called()
+
+    def test_failed_materialization_or_verification_leaves_final_store_and_record_absent(self):
+        """Atomic publication: neither partial store nor manifest record appears on failure."""
+        for phase in ('extract', 'sysroot', 'verify'):
+            with self.subTest(phase=phase):
+                root = self.fixture_root()
+                lock, paths = self.make_synthetic_store_archives(root)
+                cache = self.seed_raw_cache(root, paths)
+                store = root / a4_ci.STORE_DIR
+                if phase == 'extract':
+                    ctx = patch.object(ci_toolchain, 'extract', side_effect=RuntimeError('boom-extract'))
+                elif phase == 'sysroot':
+                    ctx = patch.object(a4_ci, 'build_sysroot', side_effect=RuntimeError('boom-sysroot'))
+                else:
+                    ctx = patch.object(a4_ci, 'verify_store', side_effect=RuntimeError('boom-verify'))
+                with ctx, self.assertRaisesRegex(RuntimeError, f'boom-{phase}'):
+                    a4_ci.materialize_store(root, store, cache, lock)
+                self.assertFalse(store.exists())
+                self.assertFalse((root / a4_ci.RECORD_PATH).exists())
+
+    def test_with_platformio_mode_manifests_both_trees_without_ci_hosted(self):
+        root = self.fixture_root()
+        lock, paths = self.make_synthetic_store_archives(root)
+        cache = self.seed_raw_cache(root, paths)
+        for rel in a4_ci.PIO_LOCKS:
+            (root / rel).write_text('{}\n')
+        store = root / a4_ci.STORE_DIR
+
+        def fake_pio_prepare(target_root, target):
+            self.assertEqual(target, 'linux-x86_64')
+            pio_bin = target_root / a4_ci.PIO_DIR / 'penv/bin/pio'
+            pio_bin.parent.mkdir(parents=True, exist_ok=True)
+            pio_bin.write_text('#!/bin/sh\n')
+            pio_bin.chmod(0o755)
+
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}, clear=True), \
+                patch.object(ci_toolchain, 'require_runner'), \
+                patch.object(ci_toolchain, 'prepare', side_effect=fake_pio_prepare) as pio_prep, \
+                patch.object(a4_ci, 'verify_platformio') as pio_verify:
+            a4_ci.prepare(root, tier='local', store=store, cache=cache, with_platformio=True)
+            pio_prep.assert_called_once()
+            # Reused on next non-full run without re-running PlatformIO prepare.
+            a4_ci.prepare(root, tier='local', store=store, cache=cache, with_platformio=True)
+            self.assertEqual(pio_prep.call_count, 1)
+            pio_verify.assert_called_once()
+            # Tampering with .toolchain/platformio invalidates the combined manifest.
+            (root / a4_ci.PIO_DIR / 'penv/bin/pio').write_text('#!/bin/sh\n# tampered\n')
+            self.assertFalse(a4_ci.reuse(root, store, lock, with_platformio=True))
 
     def test_prepare_without_local_store_refuses_non_ci_host_before_side_effects(self):
         root = self.fixture_root()

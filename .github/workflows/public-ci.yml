@@ -291,8 +291,6 @@ jobs:
     timeout-minutes: 120
     env:
       EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-      # Set only after the owner approves the four rust/toolchain.json archives.
-      NEWT_RUST_ACQUISITION_APPROVED: ${{ vars.NEWT_RUST_ACQUISITION_APPROVED }}
       PYTHONDONTWRITEBYTECODE: '1'
       OPENSSL_CONF: /dev/null
       UV_CACHE_DIR: ${{ github.workspace }}/.build/python-bootstrap/cache
@@ -300,8 +298,8 @@ jobs:
       UV_PYTHON_BIN_DIR: ${{ github.workspace }}/.build/python-bootstrap/bin
       UV_TOOL_DIR: ${{ github.workspace }}/.build/python-bootstrap/tools
       UV_TOOL_BIN_DIR: ${{ github.workspace }}/.build/python-bootstrap/tool-bin
-    # The base setup steps are the check job's own (tests/public_ci_test.py);
-    # this job saves only its dedicated A4 S3 toolchain caches.
+    # Uses only the pinned Python/SDK bootstrap plus PlatformIO and the locked S3
+    # store (no LLVM, OpenSSL, C3 Rust, release venv, or Rust acquisition var).
     steps:
       - name: Record when the job started, for the gate's time budget
         run: echo "NEWT_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
@@ -371,62 +369,45 @@ jobs:
           set -euo pipefail
           tier="$(python3 -B tools/gate_tier.py --ci-tier "$EXPECTED_COMMIT")"
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
-      - name: Restore the toolchains a fresh run made from these locks
-        id: trees
-        if: steps.tier.outputs.tier != 'full'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .toolchain
-            !.toolchain/downloads
-            .release-venv
-            .build/ci-toolchain.json
-          key: toolchains-${{ hashFiles('docs/toolchain-linux-lock.json', '.github/ci-release-linux-lock.json', '.github/ci-tool-linux-lock.json', 'rust/toolchain.json', 'tools/rust-toolchain.py', 'tools/ci_toolchain.py', 'tools/ci_environment.py', 'tools/ci_persist.py', 'tools/ci_hosted.py', 'tools/cz_newt/cz_newt.py', 'tools/cz_newt/cz_newt_backend.py', 'tools/cz_newt/pyproject.toml') }}
-      - name: Restore the raw locked archives
-        id: raw
-        if: steps.trees.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .toolchain/downloads
-            .build/ci-downloads
-            .build/ci-rust-downloads
-          key: raw-${{ hashFiles('docs/toolchain-linux-lock.json', '.github/ci-release-linux-lock.json', '.github/ci-tool-linux-lock.json', 'rust/toolchain.json', 'tools/rust-toolchain.py') }}
-      - name: Locked native, release, LLVM and static OpenSSL toolchains
-        run: python3 -B tools/ci_hosted.py --expected-commit "$EXPECTED_COMMIT"
-      - name: Restore the A4 S3 toolchain a fresh run made from these locks
+      - name: Restore the A4 PlatformIO and S3 toolchains a fresh run made from these locks
         id: a4_store
         if: steps.tier.outputs.tier != 'full'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
+            .toolchain/platformio
             .build/a4-toolchain
             .build/ci-a4-toolchain.json
-          key: a4-store-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'tools/ci_a4_toolchain.py', 'tools/ci_toolchain.py') }}
-      - name: Restore the raw locked A4 S3 archives
+          key: a4-toolchains-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json', 'docs/toolchain-python-linux.lock', 'docs/toolchain-python.lock', 'tools/ci_a4_toolchain.py', 'tools/ci_toolchain.py') }}
+      - name: Restore the raw locked A4 and PlatformIO archives
         id: a4_raw
         if: steps.a4_store.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .build/ci-a4-downloads
-          key: a4-raw-${{ hashFiles('docs/toolchain-a4-linux-lock.json') }}
-      - name: Locked EEGO A4 ESP32-S3 toolchain
-        run: python3 -B tools/ci_a4_toolchain.py --prepare --expected-commit "$EXPECTED_COMMIT"
-      - name: Save the raw locked A4 S3 archives
+          path: |
+            .toolchain/downloads
+            .build/ci-a4-downloads
+          key: a4-raw-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json') }}
+      - name: Locked PlatformIO and EEGO A4 ESP32-S3 toolchains
+        run: python3 -B tools/ci_a4_toolchain.py --prepare --with-platformio --expected-commit "$EXPECTED_COMMIT"
+      - name: Save the raw locked A4 and PlatformIO archives
         if: steps.a4_raw.outcome == 'success' && steps.a4_raw.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .build/ci-a4-downloads
-          key: a4-raw-${{ hashFiles('docs/toolchain-a4-linux-lock.json') }}
+          path: |
+            .toolchain/downloads
+            .build/ci-a4-downloads
+          key: a4-raw-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json') }}
       # Before any build runs, so the cache holds exactly what the record describes.
-      - name: Save the fresh A4 S3 toolchain
+      - name: Save the fresh A4 PlatformIO and S3 toolchains
         if: steps.a4_store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
+            .toolchain/platformio
             .build/a4-toolchain
             .build/ci-a4-toolchain.json
-          key: a4-store-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'tools/ci_a4_toolchain.py', 'tools/ci_toolchain.py') }}
+          key: a4-toolchains-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json', 'docs/toolchain-python-linux.lock', 'docs/toolchain-python.lock', 'tools/ci_a4_toolchain.py', 'tools/ci_toolchain.py') }}
       - name: Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)
         env:
           A4_COMPILER_STORE: ${{ github.workspace }}/.build/a4-toolchain

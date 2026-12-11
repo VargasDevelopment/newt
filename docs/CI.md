@@ -170,8 +170,9 @@ gate (`tools/ci_gate.py --part I/7`, which runs `tools/check.py --shard I/7`)
 and `native`, the plain clean compile and the one clean
 `firmware-build.py --clean --health-report` build. In parallel on every
 full-lane run (and skipped on docs-only pull requests), the advisory `a4-build`
-job (`Firmware build (eego-a4)`) acquires the locked ESP32-S3 toolchain from
-`docs/toolchain-a4-linux-lock.json` (`tools/ci_a4_toolchain.py --prepare`),
+job (`Firmware build (eego-a4)`) acquires only the locked PlatformIO view and
+ESP32-S3 toolchain (`tools/ci_a4_toolchain.py --prepare --with-platformio`,
+without host LLVM, OpenSSL, C3 Rust, or release tools),
 builds the deterministic `xtensa-esp32s3-none-elf` Rust sysroot, and runs
 `tools/ci_gate.py --part eego-a4` (both clean offline and `--wifi-update` EEGO
 A4 images) under its own per-target wall-time budget in
@@ -260,7 +261,7 @@ pinned, verified downloads, as the self-hosted job does (`ci_toolchain.py`,
 |---|---|---|
 | toolchain trees | hash of the toolchain locks and scripts and the release venv's plugin (`tools/cz_newt`) | not the full tier, and every entry matches the manifest recorded when a fresh run made them (else set aside and made fresh) |
 | raw archives | hash of the toolchain locks | a fresh materialization rechecks each against its pinned size and SHA-256 |
-| A4 S3 toolchain (`a4-store-*`, `a4-raw-*`) | hash of `docs/toolchain-a4-linux-lock.json` and `tools/ci_a4_toolchain.py` / `tools/ci_toolchain.py` | not the full tier, and every entry in `.build/a4-toolchain` matches its recorded manifest and verified receipt (`tools/ci_a4_toolchain.py`); raw archives are rechecked by size and SHA-256 |
+| A4 toolchains (`a4-toolchains-*`, `a4-raw-*`) | hash of `docs/toolchain-a4-linux-lock.json`, `docs/toolchain-linux-lock.json`, `docs/toolchain-python*.lock`, and `tools/ci_a4_toolchain.py` / `tools/ci_toolchain.py` | not the full tier, and every entry in `.toolchain/platformio` and `.build/a4-toolchain` matches its recorded manifest and verified receipt (`tools/ci_a4_toolchain.py`); raw archives are rechecked by size and SHA-256 |
 | host objects, per part | `host-objects-<part>-<sha>`, restoring main's latest | not the full tier; each object's key binds its exact inputs (`host_objects.py`) |
 
 Only main pushes and nightly runs save caches; a pull request only restores

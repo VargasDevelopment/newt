@@ -557,36 +557,42 @@ python3() {
         self.assertNotIn('a4-build', jobs['gate']['needs'])
         self.assertEqual(jobs['gate']['needs'], ['classify', 'check', 'docs'])
 
-        # Shared env and setup steps match `check` exactly (without PART or Node/pnpm).
-        shared_env = {k: v for k, v in self.check['env'].items() if k != 'PART'}
+        # Decoupled from unrelated X3 host prerequisites (LLVM, OpenSSL, C3 Rust, release venv).
+        self.assertNotIn('NEWT_RUST_ACQUISITION_APPROVED', job['env'])
+        self.assertNotIn('ci_hosted.py', json.dumps(job))
+        shared_env = {k: v for k, v in self.check['env'].items()
+                      if k not in ('PART', 'NEWT_RUST_ACQUISITION_APPROVED')}
         self.assertEqual(job['env'], shared_env)
         steps = {step['name']: step for step in job['steps']}
         names = [step['name'] for step in job['steps']]
-        a4_start = names.index('Restore the A4 S3 toolchain a fresh run made from these locks')
+        a4_start = names.index('Restore the A4 PlatformIO and S3 toolchains a fresh run made from these locks')
         for name in names[:a4_start]:
             self.assertEqual(steps[name], self.step(name), name)
 
-        # Dedicated A4 caches are keyed on the A4 lock/scripts and saved only on non-PR runs before build.
+        # Dedicated A4 + PlatformIO caches are keyed on their locks and saved only on non-PR runs before build.
         saves = [step for step in job['steps'] if step.get('uses', '').startswith('actions/cache/save@')]
         self.assertEqual([step['name'] for step in saves], [
-            'Save the raw locked A4 S3 archives',
-            'Save the fresh A4 S3 toolchain',
+            'Save the raw locked A4 and PlatformIO archives',
+            'Save the fresh A4 PlatformIO and S3 toolchains',
         ])
         for save in saves:
             self.assertIn("github.event_name != 'pull_request'", save['if'], save['name'])
-        store_restore = steps['Restore the A4 S3 toolchain a fresh run made from these locks']
+        store_restore = steps['Restore the A4 PlatformIO and S3 toolchains a fresh run made from these locks']
         self.assertEqual(store_restore['if'], "steps.tier.outputs.tier != 'full'")
-        self.assertEqual(store_restore['with']['path'].splitlines(), [ci_a4_toolchain.STORE_DIR, ci_a4_toolchain.RECORD_PATH])
-        for locked in ci_a4_toolchain.STAMPED:
+        self.assertEqual(store_restore['with']['path'].splitlines(),
+                         [ci_a4_toolchain.PIO_DIR, ci_a4_toolchain.STORE_DIR, ci_a4_toolchain.RECORD_PATH])
+        for locked in (*ci_a4_toolchain.STAMPED, *ci_a4_toolchain.PIO_LOCKS):
             self.assertIn(f"'{locked}'", store_restore['with']['key'])
-        raw_restore = steps['Restore the raw locked A4 S3 archives']
-        self.assertEqual(raw_restore['with']['path'], ci_a4_toolchain.RAW_CACHE)
-        self.assertIn(f"'{ci_a4_toolchain.LOCK_PATH}'", raw_restore['with']['key'])
-        self.assertLess(names.index('Save the fresh A4 S3 toolchain'),
+        raw_restore = steps['Restore the raw locked A4 and PlatformIO archives']
+        self.assertEqual(raw_restore['with']['path'].splitlines(),
+                         [ci_a4_toolchain.PIO_RAW_CACHE, ci_a4_toolchain.RAW_CACHE])
+        for locked in (ci_a4_toolchain.LOCK_PATH, 'docs/toolchain-linux-lock.json'):
+            self.assertIn(f"'{locked}'", raw_restore['with']['key'])
+        self.assertLess(names.index('Save the fresh A4 PlatformIO and S3 toolchains'),
                         names.index('Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)'))
 
-        self.assertEqual(steps['Locked EEGO A4 ESP32-S3 toolchain']['run'],
-                         'python3 -B tools/ci_a4_toolchain.py --prepare --expected-commit "$EXPECTED_COMMIT"')
+        self.assertEqual(steps['Locked PlatformIO and EEGO A4 ESP32-S3 toolchains']['run'],
+                         'python3 -B tools/ci_a4_toolchain.py --prepare --with-platformio --expected-commit "$EXPECTED_COMMIT"')
         build = steps['Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)']
         self.assertEqual(build['env'], {'A4_COMPILER_STORE': '${{ github.workspace }}/' + ci_a4_toolchain.STORE_DIR})
         self.assertEqual(build['run'], 'python3 -B tools/ci_gate.py --expected-commit "$EXPECTED_COMMIT" --part eego-a4')

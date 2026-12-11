@@ -3,12 +3,16 @@
 
 Reuses an already-provisioned local A4_COMPILER_STORE without network access.
 In CI, downloads only the four checksum-pinned official upstream archives,
-extracts them with fail-closed path/link checks, and builds the deterministic
-xtensa-esp32s3-none-elf Rust sysroot (libcore, libcompiler_builtins, liballoc).
+extracts them with fail-closed path/link checks, builds the deterministic
+xtensa-esp32s3-none-elf Rust sysroot (libcore, libcompiler_builtins, liballoc),
+verifies the assembled store before atomic publication, and optionally prepares
+the pinned PlatformIO view alone (without host LLVM, OpenSSL, C3 Rust, or
+release tools).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -28,19 +32,23 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK_PATH = 'docs/toolchain-a4-linux-lock.json'
 STORE_DIR = '.build/a4-toolchain'
 RAW_CACHE = '.build/ci-a4-downloads'
+PIO_DIR = '.toolchain/platformio'
+PIO_RAW_CACHE = '.toolchain/downloads'
 RECORD_PATH = '.build/ci-a4-toolchain.json'
 STAMPED = (LOCK_PATH, 'tools/ci_a4_toolchain.py', 'tools/ci_toolchain.py')
+PIO_LOCKS = ('docs/toolchain-linux-lock.json', 'docs/toolchain-python-linux.lock', 'docs/toolchain-python.lock')
 REQUIRED_ROLES = frozenset(('rust', 'rust_src', 'gcc', 'idf_libs'))
 RUST_COMPONENTS = ('rustc', 'cargo', 'rust-std-x86_64-unknown-linux-gnu')
 SYSROOT_RLIBS = ('libcore.rlib', 'libcompiler_builtins.rlib', 'liballoc.rlib')
+VERIFIED_SUBTREES = ('rust', 'gcc/xtensa-esp-elf', 'idf/esp32-arduino-libs/esp32s3')
 REQUIRED_TOOLS = (
-    'rust/bin/rustc',
-    'rust/bin/cargo',
-    'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc',
-    'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm',
-    'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-size',
-    'idf/esp32-arduino-libs/esp32s3/pioarduino-build.py',
-    'idf/esp32-arduino-libs/esp32s3/flags/defines',
+    ('rust/bin/rustc', True),
+    ('rust/bin/cargo', True),
+    ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc', True),
+    ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm', True),
+    ('gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-size', True),
+    ('idf/esp32-arduino-libs/esp32s3/pioarduino-build.py', False),
+    ('idf/esp32-arduino-libs/esp32s3/flags/defines', False),
 )
 
 
@@ -52,7 +60,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def read_lock(root: Path) -> dict:
+def read_lock(root: Path = ROOT) -> dict:
     path = owned_file(root, root / LOCK_PATH)
     lock = json.loads(path.read_text(), object_pairs_hook=ci_toolchain.unique_object)
     if (lock.get('schema') != 1 or lock.get('target') != 'linux-x86_64'
@@ -182,16 +190,58 @@ def build_sysroot(root: Path, rust_root: Path, target: str) -> dict[str, str]:
             str(src / 'alloc/src/lib.rs'),
             '-o', str(alloc_rlib),
         ], cwd=root, env=env, check=True)
-    return {str(path): sha256_file(path) for path in (alloc_rlib, cb_rlib, core_rlib)}
+    return {path.name: sha256_file(path) for path in (alloc_rlib, cb_rlib, core_rlib)}
 
 
-def verify_store(store: Path, lock: dict) -> dict:
-    """Fail-closed verification of a local or CI-materialized S3 toolchain store."""
+def require_contained_path(store: Path, relative: str) -> Path:
+    """Walk every path segment under store without traversing symlinked directories."""
+    current = store
+    for part in PurePosixPath(relative).parts:
+        if part in ('', '.', '..'):
+            raise RuntimeError(f'Unsafe S3 toolchain path: {relative}')
+        current = current / part
+        if not current.exists() and not current.is_symlink():
+            raise RuntimeError(f'Missing required S3 toolchain path: {relative}')
+        if current.is_symlink():
+            raise RuntimeError(f'S3 toolchain path must not traverse symlinks: {relative}')
+    if current.resolve(strict=True) != current or not current.is_relative_to(store):
+        raise RuntimeError(f'S3 toolchain path escapes its store: {relative}')
+    return current
+
+
+def verify_contained_tree(store: Path, subtree: str) -> None:
+    """Confirm every entry under subtree stays within store with no symlinked directories."""
+    root = require_contained_path(store, subtree)
+    if not root.is_dir():
+        raise RuntimeError(f'S3 toolchain subtree is not a directory: {subtree}')
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(directory)
+        for name in sorted(dirnames):
+            entry = base / name
+            if entry.is_symlink():
+                raise RuntimeError(f'S3 toolchain directory symlink is not allowed: {entry.relative_to(store)}')
+        for name in sorted(filenames):
+            entry = base / name
+            mode = entry.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                try:
+                    target = entry.resolve(strict=True)
+                except OSError as error:
+                    raise RuntimeError(f'Broken S3 toolchain symlink: {entry.relative_to(store)}') from error
+                if not target.is_relative_to(store) or not target.is_file():
+                    raise RuntimeError(f'S3 toolchain symlink escapes its store: {entry.relative_to(store)}')
+            elif not stat.S_ISREG(mode):
+                raise RuntimeError(f'Unsupported S3 toolchain entry: {entry.relative_to(store)}')
+
+
+def verify_store(store: Path, lock: dict | None = None) -> dict:
+    """Canonical fail-closed verifier for local and CI-materialized S3 toolchain stores."""
+    lock = read_lock(ROOT) if lock is None else lock
     if not store.is_dir():
         raise RuntimeError(f'S3 toolchain store does not exist: {store}')
     resolved = store.resolve(strict=True)
-    receipt_path = resolved / 'RECEIPT.json'
-    if not receipt_path.is_file() or receipt_path.is_symlink():
+    receipt_path = require_contained_path(resolved, 'RECEIPT.json')
+    if not receipt_path.is_file():
         raise RuntimeError(f'Missing S3 toolchain receipt: {receipt_path}')
     receipt = json.loads(receipt_path.read_text(), object_pairs_hook=ci_toolchain.unique_object)
     if (receipt.get('rust_target') != lock['rust_target']
@@ -199,15 +249,36 @@ def verify_store(store: Path, lock: dict) -> dict:
             or lock['gcc_version_marker'] not in receipt.get('gcc_version', '')
             or lock['rustc_version_marker'] not in receipt.get('rustc_version', '')):
         raise RuntimeError('S3 toolchain receipt differs from the locked A4 toolchain pins')
-    for relative in REQUIRED_TOOLS:
-        tool = resolved / relative
-        if not tool.exists():
+
+    # Check tree containment and executable/sysroot integrity BEFORE running either compiler.
+    for subtree in VERIFIED_SUBTREES:
+        verify_contained_tree(resolved, subtree)
+    for relative, executable in REQUIRED_TOOLS:
+        tool = require_contained_path(resolved, relative)
+        if not tool.is_file():
             raise RuntimeError(f'Missing required S3 toolchain tool or input: {relative}')
-        if not tool.resolve(strict=True).is_relative_to(resolved) or not tool.is_file():
-            raise RuntimeError(f'Invalid or escaping S3 toolchain tool: {relative}')
+        if executable and not (tool.stat().st_mode & stat.S_IXUSR):
+            raise RuntimeError(f'Required S3 toolchain binary is not executable: {relative}')
+
     defines = (resolved / 'idf/esp32-arduino-libs/esp32s3/flags/defines').read_text()
     if f'-DIDF_VER=\\"{lock["idf_version"]}\\"' not in defines:
         raise RuntimeError('S3 Arduino-ESP32 libraries differ from the locked IDF version')
+
+    sysroot_receipt = receipt.get('derived_target_sysroot')
+    if not isinstance(sysroot_receipt, dict):
+        raise RuntimeError('S3 toolchain receipt is missing derived_target_sysroot')
+    digests = {Path(entry).name: digest for entry, digest in sysroot_receipt.items()}
+    if set(digests) != set(SYSROOT_RLIBS):
+        raise RuntimeError('S3 toolchain receipt derived_target_sysroot does not match the three required rlibs')
+    sysroot_rel = f'rust/lib/rustlib/{lock["rust_target"]}/lib'
+    require_contained_path(resolved, sysroot_rel)
+    for name in SYSROOT_RLIBS:
+        rlib = require_contained_path(resolved, f'{sysroot_rel}/{name}')
+        if not rlib.is_file():
+            raise RuntimeError(f'Missing S3 derived sysroot library: {name}')
+        if sha256_file(rlib) != digests[name]:
+            raise RuntimeError(f'S3 derived sysroot digest mismatch: {name}')
+
     rustc_out = subprocess.run([str(resolved / 'rust/bin/rustc'), '--version', '--verbose'],
                                capture_output=True, text=True, check=True).stdout
     if lock['rustc_version_marker'] not in rustc_out:
@@ -216,147 +287,170 @@ def verify_store(store: Path, lock: dict) -> dict:
                              capture_output=True, text=True, check=True).stdout
     if lock['gcc_version_marker'] not in gcc_out:
         raise RuntimeError('S3 GCC version differs from the locked A4 toolchain pin')
-    sysroot_receipt = receipt.get('derived_target_sysroot')
-    if not isinstance(sysroot_receipt, dict):
-        raise RuntimeError('S3 toolchain receipt is missing derived_target_sysroot')
-    digests = {Path(entry).name: digest for entry, digest in sysroot_receipt.items()}
-    if set(digests) != set(SYSROOT_RLIBS):
-        raise RuntimeError('S3 toolchain receipt derived_target_sysroot does not match the three required rlibs')
-    sysroot_dir = resolved / 'rust/lib/rustlib' / lock['rust_target'] / 'lib'
-    for name in SYSROOT_RLIBS:
-        rlib = sysroot_dir / name
-        if rlib.is_symlink() or not rlib.is_file():
-            raise RuntimeError(f'Missing S3 derived sysroot library: {name}')
-        if sha256_file(rlib) != digests[name]:
-            raise RuntimeError(f'S3 derived sysroot digest mismatch: {name}')
     return receipt
 
 
-def store_stamp(root: Path, store: Path) -> dict:
-    return {
-        'locks': {name: sha256_file(root / name) for name in STAMPED},
-        'store': str(store),
-    }
+def verify_platformio(root: Path) -> None:
+    """Confirm the prepared PlatformIO tree matches the reviewed package pins."""
+    spec = importlib.util.spec_from_file_location('ci_a4_firmware_build', root / 'tools/firmware-build.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    builder.require_toolchain()
 
 
-def store_manifest(store: Path) -> list:
-    """Every entry of the materialized S3 store, without following symlinks."""
-    resolved = store.resolve(strict=True)
+def tree_manifest(root: Path, trees: tuple[Path, ...]) -> list:
+    """Every entry across the given workspace trees, without following symlinks."""
+    resolved_root = root.resolve(strict=True)
     entries, files = [], []
-    for directory, dirnames, filenames in os.walk(resolved):
-        base = Path(directory)
-        for name in sorted(dirnames + filenames):
-            path = base / name
-            relative = path.relative_to(resolved).as_posix()
-            mode = path.lstat().st_mode
-            if stat.S_ISLNK(mode):
-                if not path.resolve(strict=True).is_relative_to(resolved):
-                    raise RuntimeError(f'S3 toolchain symlink escapes its store: {relative}')
-                entries.append([relative, 'symlink', os.readlink(path)])
-            elif stat.S_ISDIR(mode):
-                entries.append([relative, 'directory'])
-            elif stat.S_ISREG(mode):
-                entries.append([relative, 'file', bool(mode & stat.S_IXUSR), path.stat().st_size])
-                files.append((entries[-1], path))
-            else:
-                raise RuntimeError(f'Unsupported S3 toolchain entry: {relative}')
+    for tree in trees:
+        resolved_tree = tree.resolve(strict=True)
+        for directory, dirnames, filenames in os.walk(resolved_tree, followlinks=False):
+            base = Path(directory)
+            for name in sorted(dirnames + filenames):
+                path = base / name
+                relative = path.relative_to(resolved_root).as_posix()
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    entries.append([relative, 'symlink', os.readlink(path)])
+                elif stat.S_ISDIR(mode):
+                    entries.append([relative, 'directory'])
+                elif stat.S_ISREG(mode):
+                    entries.append([relative, 'file', bool(mode & stat.S_IXUSR), path.stat().st_size])
+                    files.append((entries[-1], path))
+                else:
+                    raise RuntimeError(f'Unsupported A4 toolchain entry: {relative}')
     with ThreadPoolExecutor(8) as pool:
         for (entry, _), digest in zip(files, pool.map(lambda item: sha256_file(item[1]), files)):
             entry.append(digest)
     return sorted(entries)
 
 
-def reuse(root: Path, store: Path, lock: dict) -> bool:
-    """True when a restored CI S3 store matches its lock stamp, full manifest, and receipt."""
+def tracked_trees(root: Path, store: Path, *, with_platformio: bool) -> tuple[Path, ...]:
+    return (root / PIO_DIR, store) if with_platformio else (store,)
+
+
+def store_stamp(root: Path, store: Path, *, with_platformio: bool = False) -> dict:
+    inputs = (*STAMPED, *PIO_LOCKS) if with_platformio else STAMPED
+    return {
+        'locks': {name: sha256_file(root / name) for name in inputs},
+        'store': str(store),
+        'with_platformio': with_platformio,
+    }
+
+
+def record_manifest(root: Path, store: Path, *, with_platformio: bool = False) -> None:
+    write_text(root, root / RECORD_PATH, json.dumps({
+        'stamp': store_stamp(root, store, with_platformio=with_platformio),
+        'manifest': tree_manifest(root, tracked_trees(root, store, with_platformio=with_platformio)),
+    }) + '\n')
+
+
+def reuse(root: Path, store: Path, lock: dict, *, with_platformio: bool = False) -> bool:
+    """True when restored CI trees match their lock stamp, full manifest, and verifier."""
     record = root / RECORD_PATH
-    if not record.is_file() or not store.is_dir():
+    trees = tracked_trees(root, store, with_platformio=with_platformio)
+    if not record.is_file() or not all(tree.is_dir() for tree in trees):
         print('NO cached A4 S3 toolchain store', flush=True)
         return False
     saved = json.loads(record.read_text(), object_pairs_hook=ci_toolchain.unique_object)
-    if saved.get('stamp') != store_stamp(root, store):
+    if saved.get('stamp') != store_stamp(root, store, with_platformio=with_platformio):
         print('STALE cached A4 S3 toolchain: made from other locks or another workspace', flush=True)
         return False
-    if store_manifest(store) != saved.get('manifest'):
+    if tree_manifest(root, trees) != saved.get('manifest'):
         print('REJECTED cached A4 S3 toolchain: contents differ from recorded manifest', flush=True)
         return False
     verify_store(store, lock)
+    if with_platformio:
+        verify_platformio(root)
     print(f"REUSED cached A4 S3 toolchain: {len(saved['manifest'])} entries match their recorded manifest", flush=True)
     return True
 
 
-def materialize_store(root: Path, store: Path, cache: Path, lock: dict) -> Path:
-    """Download/verify the four pinned archives and materialize a verified S3 toolchain store."""
+def materialize_store(root: Path, store: Path, cache: Path, lock: dict, *, record: bool = True) -> Path:
+    """Download/verify the four pinned archives, verify in a sibling staging dir, then publish atomically."""
     if store.exists() or store.is_symlink():
         raise RuntimeError('A4 S3 toolchain destination must be fresh and absent before materialization')
     cache = owned_directory(root, cache, create=True)
     ci_toolchain.validate_cache(root, cache, lock['artifacts'])
     by_role = {item['role']: ci_toolchain.acquire(root, cache, item) for item in lock['artifacts']}
 
-    owned_directory(root, store, create=True)
-    staging = owned_directory(root, root / '.build/.a4-toolchain-staging', create=True)
-    if any(staging.iterdir()):
-        shutil.rmtree(staging)
-        owned_directory(root, staging, create=True)
-    try:
-        rust_unpack = staging / 'rust'
+    store_parent = owned_directory(root, store.parent, create=True)
+    with tempfile.TemporaryDirectory(prefix=f'.{store.name}.', dir=store_parent) as temp_dir:
+        temp_root = Path(temp_dir)
+        staged = owned_directory(root, temp_root / 'store', create=True)
+        unpack = owned_directory(root, temp_root / 'unpack', create=True)
+
+        rust_unpack = unpack / 'rust'
         ci_toolchain.extract(root, by_role['rust'], rust_unpack, select=rust_member)
-        rust_root = owned_directory(root, store / 'rust', create=True)
+        rust_root = owned_directory(root, staged / 'rust', create=True)
         for component in RUST_COMPONENTS:
             merge_tree(root, rust_unpack / component, rust_root)
 
-        rust_src_unpack = staging / 'rust-src'
+        rust_src_unpack = unpack / 'rust-src'
         ci_toolchain.extract(root, by_role['rust_src'], rust_src_unpack, select=rust_src_member)
         merge_tree(root, rust_src_unpack / 'rust-src', rust_root)
 
-        ci_toolchain.extract(root, by_role['gcc'], store / 'gcc/xtensa-esp-elf')
-        ci_toolchain.extract(root, by_role['idf_libs'], store / 'idf/esp32-arduino-libs', select=s3_libs_member)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        ci_toolchain.extract(root, by_role['gcc'], staged / 'gcc/xtensa-esp-elf')
+        ci_toolchain.extract(root, by_role['idf_libs'], staged / 'idf/esp32-arduino-libs', select=s3_libs_member)
 
-    sysroot = build_sysroot(root, store / 'rust', lock['rust_target'])
-    rustc_bin = store / 'rust/bin/rustc'
-    gcc_bin = store / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc'
-    rustc_version = subprocess.run([str(rustc_bin), '--version', '--verbose'],
-                                   capture_output=True, text=True, check=True).stdout
-    gcc_version = subprocess.run([str(gcc_bin), '--version'],
-                                 capture_output=True, text=True, check=True).stdout
-    receipt = {
-        'archives': [
-            {
-                'name': item['filename'],
-                'url': item['url'],
-                'sha256': item['sha256'],
-                'size': item['size'],
-                'path': str(by_role[item['role']]),
-                'sha256_verified': True,
-            }
-            for item in lock['artifacts']
-        ],
-        'rustc': str(rustc_bin),
-        'rustc_version': rustc_version,
-        'gcc': str(gcc_bin),
-        'gcc_version': gcc_version,
-        'idf_s3': str(store / 'idf/esp32-arduino-libs/esp32s3'),
-        'idf_version': lock['idf_version'],
-        'rust_target': lock['rust_target'],
-        'derived_target_sysroot': sysroot,
-        'derived_target_options': lock['derived_target_options'],
-    }
-    write_text(root, store / 'RECEIPT.json', json.dumps(receipt, indent=2) + '\n')
-    verify_store(store, lock)
-    write_text(root, root / RECORD_PATH, json.dumps({
-        'stamp': store_stamp(root, store),
-        'manifest': store_manifest(store),
-    }) + '\n')
+        sysroot_digests = build_sysroot(root, staged / 'rust', lock['rust_target'])
+        staged_rustc = staged / 'rust/bin/rustc'
+        staged_gcc = staged / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc'
+        rustc_version = subprocess.run([str(staged_rustc), '--version', '--verbose'],
+                                       capture_output=True, text=True, check=True).stdout
+        gcc_version = subprocess.run([str(staged_gcc), '--version'],
+                                     capture_output=True, text=True, check=True).stdout
+        final_sysroot = store / 'rust/lib/rustlib' / lock['rust_target'] / 'lib'
+        receipt = {
+            'archives': [
+                {
+                    'name': item['filename'],
+                    'url': item['url'],
+                    'sha256': item['sha256'],
+                    'size': item['size'],
+                    'path': str(by_role[item['role']]),
+                    'sha256_verified': True,
+                }
+                for item in lock['artifacts']
+            ],
+            'rustc': str(store / 'rust/bin/rustc'),
+            'rustc_version': rustc_version,
+            'gcc': str(store / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc'),
+            'gcc_version': gcc_version,
+            'idf_s3': str(store / 'idf/esp32-arduino-libs/esp32s3'),
+            'idf_version': lock['idf_version'],
+            'rust_target': lock['rust_target'],
+            'derived_target_sysroot': {str(final_sysroot / name): digest for name, digest in sysroot_digests.items()},
+            'derived_target_options': lock['derived_target_options'],
+        }
+        write_text(root, staged / 'RECEIPT.json', json.dumps(receipt, indent=2) + '\n')
+        # Verify the staged store completely BEFORE atomic publication.
+        verify_store(staged, lock)
+        if store.exists() or store.is_symlink():
+            raise RuntimeError('A4 S3 toolchain destination appeared before publication')
+        os.replace(staged, store)
+
+    if record:
+        record_manifest(root, store, with_platformio=False)
     print(f'PASS fresh locked A4 S3 toolchain materialized at {store}', flush=True)
     return store
 
 
-def prepare(root: Path, *, tier: str = 'full', store: Path | None = None, cache: Path | None = None) -> Path:
-    """Ensure a verified S3 toolchain store: reuse local A4_COMPILER_STORE or materialize in CI."""
+def reset_platformio_trees(root: Path) -> None:
+    """Remove prepared PlatformIO trees while preserving raw locked downloads."""
+    toolchain = root / '.toolchain'
+    if toolchain.is_dir():
+        for entry in toolchain.iterdir():
+            if entry.name != 'downloads':
+                shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+
+
+def prepare(root: Path, *, tier: str = 'full', store: Path | None = None,
+            cache: Path | None = None, with_platformio: bool = False) -> Path:
+    """Ensure a verified S3 toolchain store (and optionally PlatformIO alone in CI)."""
     lock = read_lock(root)
     env_store = os.environ.get('A4_COMPILER_STORE', '').strip()
-    if env_store:
+    if env_store and not with_platformio:
         resolved = Path(env_store).resolve(strict=True)
         verify_store(resolved, lock)
         print(f'REUSED local A4_COMPILER_STORE: {resolved}', flush=True)
@@ -365,13 +459,20 @@ def prepare(root: Path, *, tier: str = 'full', store: Path | None = None, cache:
     ci_toolchain.require_runner('linux-x86_64')
     store = store or (root / STORE_DIR)
     cache = cache or (root / RAW_CACHE)
-    if tier != 'full' and reuse(root, store, lock):
+    if tier != 'full' and reuse(root, store, lock, with_platformio=with_platformio):
         return store
+
     owned_file(root, root / RECORD_PATH).unlink(missing_ok=True)
     if store.exists() or store.is_symlink():
         owned_directory(root, store)
         shutil.rmtree(store)
-    return materialize_store(root, store, cache, lock)
+    if with_platformio:
+        reset_platformio_trees(root)
+        ci_toolchain.prepare(root, 'linux-x86_64')
+    materialize_store(root, store, cache, lock, record=not with_platformio)
+    if with_platformio:
+        record_manifest(root, store, with_platformio=True)
+    return store
 
 
 def main():
@@ -381,6 +482,8 @@ def main():
     mode.add_argument('--prepare', action='store_true',
                       help='verify local A4_COMPILER_STORE or materialize locked S3 store on CI')
     mode.add_argument('--verify-store', metavar='PATH', help='verify an existing S3 toolchain store offline')
+    parser.add_argument('--with-platformio', action='store_true',
+                        help='also prepare and manifest-check the locked Linux PlatformIO view (CI A4 lane)')
     parser.add_argument('--expected-commit', help='commit SHA for CI tier selection (used with --prepare)')
     parser.add_argument('--tier', choices=('local', 'push', 'full'), help='explicit CI tier override')
     args = parser.parse_args()
@@ -392,7 +495,7 @@ def main():
         print(f'PASS verified S3 toolchain store: {args.verify_store}')
     else:
         tier = args.tier or (gate_tier.ci_tier(ROOT, args.expected_commit) if args.expected_commit else 'full')
-        prepare(ROOT, tier=tier)
+        prepare(ROOT, tier=tier, with_platformio=args.with_platformio)
 
 
 if __name__ == '__main__':
