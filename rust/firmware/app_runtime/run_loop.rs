@@ -155,6 +155,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         finish_action(events, home);
     }
     while (ui.app.screen == Screen::QuickStart) == listening {
+        #[cfg(feature = "a4")]
+        home.bus.board.service_display_idle();
         if ui.app.screen == Screen::Sleeping {
             sleep(home, ui, reader, logical, events, None)?;
             continue;
@@ -377,6 +379,10 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             if ui.app.screen == Screen::Home || different || ui.app.screen == Screen::Device {
                 paint(home, ui, reader, logical, events, false, ui.app.screen == Screen::Home)?;
             }
+        }
+        #[cfg(feature = "a4")]
+        if home.light.pending() {
+            home.light.poll(home.bus.board.millis(), &mut home.bus.board);
         }
         // Frozen completeReaderHousekeeping/report precede action completion
         // and deferred metadata/idle work. Only the actual Runtime write arms

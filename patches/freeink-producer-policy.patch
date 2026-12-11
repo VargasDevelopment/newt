@@ -1,3 +1,5 @@
+diff --git a/libs/book/FreeInkBook/include/BookStorage.h b/libs/book/FreeInkBook/include/BookStorage.h
+index 1c99e18b0d59393347e031e5f23bf6cdec91e527..e9d2428d54ed73b126699e83b175fd431608b787 100644
 --- a/libs/book/FreeInkBook/include/BookStorage.h
 +++ b/libs/book/FreeInkBook/include/BookStorage.h
 @@ -14,6 +14,20 @@
@@ -21,7 +23,7 @@
  // Random-access byte source for one open book file.
  //
  // readAt() returns the number of bytes actually read (which may be short at
-@@ -25,6 +39,7 @@
+@@ -25,6 +39,7 @@ class BookSource {
    virtual ~BookSource() = default;
    virtual int32_t readAt(uint64_t offset, void* dst, uint32_t len) = 0;
    virtual uint64_t size() const = 0;
@@ -29,15 +31,28 @@
  };
  
  // Writable store for one book's layout cache — flat file names inside a
+diff --git a/libs/book/FreeInkBook/include/epub/ZipCatalog.h b/libs/book/FreeInkBook/include/epub/ZipCatalog.h
+index 89a200b108c365bbdaa9a45e854fff931c04f576..8f8267f29ead3db4a8897c8e0360366fbfdd85ff 100644
 --- a/libs/book/FreeInkBook/include/epub/ZipCatalog.h
 +++ b/libs/book/FreeInkBook/include/epub/ZipCatalog.h
-@@ -95,0 +96,3 @@
+@@ -93,6 +93,9 @@ class ZipEntryReader {
+   int32_t read(void* dst, uint32_t len);
+   uint32_t totalProduced() const { return produced_; }
+   const ZipEntry* entry() const { return entry_; }
 +  XmlProcessingPolicy* xmlProcessingPolicy() const {
 +    return source_ != nullptr ? source_->xmlProcessingPolicy() : nullptr;
 +  }
+ 
+  private:
+   int32_t readStored(uint8_t* dst, uint32_t len);
+diff --git a/libs/book/FreeInkBook/include/layout/ChapterLayout.h b/libs/book/FreeInkBook/include/layout/ChapterLayout.h
+index 656d438a08437aa602e403b77f88fed0380f4116..2a45a5f6906cc38c1ad1d46aebc6c9d154faa106 100644
 --- a/libs/book/FreeInkBook/include/layout/ChapterLayout.h
 +++ b/libs/book/FreeInkBook/include/layout/ChapterLayout.h
-@@ -187,5 +187,8 @@
+@@ -184,11 +184,14 @@ class ChapterLayoutSession {
+                    Arena& scratch, PageSink& sink, Arena* parseScratch = nullptr,
+                    Arena* prescanScratch = nullptr);
+ 
 -  // Feeds the parse until at least `minNewPages` more pages were delivered to
 -  // the sink or the chapter ends (granularity is one input chunk, so it can
 -  // overshoot by a page). On the final step the layout tail is flushed and
@@ -51,20 +66,14 @@
 +  // layout tail is flushed and done() becomes true. Returns Ok on progress, or
 +  // the failure status. No progress is made when either bound is zero.
 +  BookStatus step(uint32_t minNewPages, uint32_t maxFeedChunks = UINT32_MAX);
---- a/libs/book/FreeInkBook/src/layout/ChapterLayout.cpp
-+++ b/libs/book/FreeInkBook/src/layout/ChapterLayout.cpp
-@@ -1939 +1939 @@
--BookStatus ChapterLayoutSession::step(uint32_t minNewPages) {
-+BookStatus ChapterLayoutSession::step(uint32_t minNewPages, uint32_t maxFeedChunks) {
-@@ -1945,0 +1946 @@
-+  uint32_t feeds = 0;
-@@ -1948 +1949,2 @@
--  while (!atEnd && !engine->stopParse && counting->pages() - startPages < minNewPages) {
-+  while (!atEnd && !engine->stopParse && counting->pages() - startPages < minNewPages &&
-+         feeds++ < maxFeedChunks) {
+ 
+   bool done() const { return state_ == State::Done; }
+   bool active() const { return state_ == State::Parsing; }
+diff --git a/libs/book/FreeInkBook/src/epub/XmlSax.cpp b/libs/book/FreeInkBook/src/epub/XmlSax.cpp
+index 6f24bb9094a9de4bca4e16096511663744961e71..bfcf02c3510b349d16e40660c5842e609429e648 100644
 --- a/libs/book/FreeInkBook/src/epub/XmlSax.cpp
 +++ b/libs/book/FreeInkBook/src/epub/XmlSax.cpp
-@@ -27,11 +27,32 @@
+@@ -27,11 +27,32 @@ void XMLCALL characterData(void* userData, const XML_Char* text, int len) {
    static_cast<XmlHandler*>(userData)->onText(text, len);
  }
  
@@ -97,7 +106,7 @@
    handler_ = &handler;
    bytesConsumed_ = 0;
    finished_ = false;
-@@ -57,6 +78,13 @@
+@@ -57,6 +78,13 @@ BookStatus XmlSaxSession::open(BookSource& source, const ZipEntry& entry, Arena&
    XML_SetUserData(parser, &handler);
    XML_SetElementHandler(parser, startElement, endElement);
    XML_SetCharacterDataHandler(parser, characterData);
@@ -111,7 +120,7 @@
    parser_ = parser;
    return BookStatus::Ok;
  }
-@@ -65,12 +93,25 @@
+@@ -65,12 +93,25 @@ BookStatus XmlSaxSession::feedChunk(bool* atEnd) {
    if (atEnd != nullptr) *atEnd = finished_;
    if (parser_ == nullptr || finished_) return BookStatus::Unsupported;
  
@@ -137,3 +146,28 @@
    bytesConsumed_ += static_cast<uint64_t>(n);
    if (n == 0) {
      finished_ = true;
+diff --git a/libs/book/FreeInkBook/src/layout/ChapterLayout.cpp b/libs/book/FreeInkBook/src/layout/ChapterLayout.cpp
+index 2ba57c510bd151ff6e0ebf05fbed59b67a71ce09..9b63a73613974b730551d3fe238c7637665c0647 100644
+--- a/libs/book/FreeInkBook/src/layout/ChapterLayout.cpp
++++ b/libs/book/FreeInkBook/src/layout/ChapterLayout.cpp
+@@ -1945,16 +1945,18 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
+   return BookStatus::Ok;
+ }
+ 
+-BookStatus ChapterLayoutSession::step(uint32_t minNewPages) {
++BookStatus ChapterLayoutSession::step(uint32_t minNewPages, uint32_t maxFeedChunks) {
+   if (state_ == State::Done) return BookStatus::Ok;
+   if (state_ != State::Parsing) return BookStatus::Unsupported;
+   auto* engine = static_cast<LayoutEngine*>(engine_);
+   auto* counting = static_cast<CountingSink*>(countingSink_);
+ 
+   const uint32_t startPages = counting->pages();
++  uint32_t feeds = 0;
+   bool atEnd = false;
+   BookStatus status = BookStatus::Ok;
+-  while (!atEnd && !engine->stopParse && counting->pages() - startPages < minNewPages) {
++  while (!atEnd && !engine->stopParse && counting->pages() - startPages < minNewPages &&
++         feeds++ < maxFeedChunks) {
+     status = sax_.feedChunk(&atEnd);
+     if (status != BookStatus::Ok) break;
+   }

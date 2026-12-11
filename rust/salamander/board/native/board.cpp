@@ -3,9 +3,9 @@
 #include "frame_check.h"
 #if FREEINK_DEVICE_EEGO_A4
 #include "../../input/native/a4_buttons.h"
+#include "a4_display.h"
 #include "a4_panel.h"
 #include "a4_startup.h"
-#include <driver/rtc_io.h>
 #include <cstring>
 #else
 #include "clock_transaction.h"
@@ -113,6 +113,9 @@ int32_t nb_lend_build(void *display, struct nb_storage *out) {
     const auto status = nb_frame(display, &before);
     if (status != NB_OK) return status;
     auto& d = *static_cast<Display*>(display);
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+#endif
     uint32_t bytes = 0; // Match SDK declaration, not host unsigned-long width.
     auto* data = d.lendBuildStorage(&bytes);
     if (!data) return NB_IO; // SDK failed acquisition; nothing to return.
@@ -130,7 +133,7 @@ int32_t nb_acquire_panel(void *display, struct nb_probe *out) {
     if (!display || !out) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
     *out = {};
-    static_cast<Display*>(display)->begin();
+    if (!salamander::a4::begin_display(*static_cast<Display*>(display))) return NB_IO;
 #else
     const bool promoted = freeink::applyXteinkDisplayController();
     const auto& probe = freeink::getXteinkDisplayProbeDiag();
@@ -162,7 +165,9 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
         Display::HALF_REFRESH, Display::FAST_REFRESH};
     auto& panel = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
-    panel.displayBuffer(modes[mode], true);
+    salamander::a4::DisplayLock lock;
+    panel.displayBuffer(modes[mode], false);
+    salamander::a4::schedule_idle();
 #else
     // Avoid holding UC8279d's booster on while a B/W screen idles.
     const bool turnOff = turn_off != 0 ||
@@ -173,10 +178,25 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
 }
 int32_t nb_panel_sleep(void *display) {
     if (!display) return NB_NULL;
+#if FREEINK_DEVICE_EEGO_A4
+    return salamander::a4::sleep_display() ? NB_OK : NB_IO;
+#else
     auto& panel = *static_cast<Display*>(display);
     panel.deepSleep();
     return panel.displayCommitted() ? NB_OK : NB_IO;
+#endif
 }
+#if FREEINK_DEVICE_EEGO_A4
+extern "C" void nb_a4_controller_idle() { salamander::a4::service_idle(); }
+extern "C" uint8_t nb_a4_sample_vcom(void* display) {
+    salamander::a4::DisplayLock lock;
+    return static_cast<Display*>(display)->measureA4Vcom();
+}
+extern "C" void nb_a4_set_vcom(void* display, uint8_t value) {
+    salamander::a4::DisplayLock lock;
+    static_cast<Display*>(display)->setA4Vcom(value);
+}
+#endif
 int32_t nb_input_begin(void *input) {
     if (!input) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
@@ -261,12 +281,8 @@ void ARDUINO_ISR_ATTR capture_power_edge(void *context) {
         gpio_ll_get_level(&GPIO, power_pin) == power_active_high, esp_timer_get_time());
 }
 }
-#endif
+// The A4's sleep-tail capture and wake arming are in a4_power.cpp.
 uint32_t nb_capture_power_press(uint32_t state[2]) {
-#if FREEINK_DEVICE_EEGO_A4
-    (void)state;
-    return 1;
-#else
     // Borrow the shared service EpdBus uses for panel BUSY. A polling panel
     // may not have installed it yet. Only this pin's handler is ours.
     const auto service = gpio_install_isr_service(ARDUINO_ISR_FLAG);
@@ -282,47 +298,27 @@ uint32_t nb_capture_power_press(uint32_t state[2]) {
     capture_power_edge(state);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
     return 1;
-#endif
 }
 uint32_t nb_power_press_requested(uint32_t state[2]) {
-#if FREEINK_DEVICE_EEGO_A4
-    (void)state;
-    return 0;
-#else
     // A held tap can finish debouncing without another GPIO interrupt.
     const auto mask = portSET_INTERRUPT_MASK_FROM_ISR();
     capture_power_edge(state);
     const bool requested = static_cast<volatile uint32_t *>(state)[0] == NB_POWER_CAPTURED;
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
     return requested;
-#endif
 }
 uint32_t nb_finish_power_capture(uint32_t state[2]) {
-#if !FREEINK_DEVICE_EEGO_A4
     gpio_isr_handler_remove(power_pin);
     gpio_set_intr_type(power_pin, GPIO_INTR_DISABLE);
-#endif
     return nb_power_press_requested(state);
 }
+#endif
 #if defined(NEWT_DEV_USB) && NEWT_DEV_USB
 int32_t nb_dev_sleep_timer(void) { return esp_sleep_enable_timer_wakeup(5'000'000); }
 #endif
-uint32_t nb_arm_power_wake(void) {
-#if FREEINK_DEVICE_EEGO_A4
-    const auto pin = static_cast<gpio_num_t>(BoardConfig::EEGO_A4.input.power);
-    const bool armed = rtc_gpio_init(pin) == ESP_OK &&
-        rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY) == ESP_OK &&
-        rtc_gpio_pullup_dis(pin) == ESP_OK && rtc_gpio_pulldown_en(pin) == ESP_OK &&
-        esp_sleep_enable_ext1_wakeup(1ULL << pin, ESP_EXT1_WAKEUP_ANY_HIGH) == ESP_OK;
-    if (!armed) {
-        rtc_gpio_deinit(pin);
-        pinMode(pin, INPUT_PULLDOWN);
-    }
-    return armed;
-#else
-    return freeink::PowerManager::armPowerButtonWakeup();
+#if !FREEINK_DEVICE_EEGO_A4
+uint32_t nb_arm_power_wake(void) { return freeink::PowerManager::armPowerButtonWakeup(); }
 #endif
-}
 void nb_power_down_rails(void) {
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::prepare_peripherals_for_sleep();
@@ -334,5 +330,10 @@ int32_t nb_try_sleep(void) {
     gpio_deep_sleep_hold_en();
     return esp_deep_sleep_try_to_start();
 }
-void nb_restart(void) { esp_restart(); }
+void nb_restart(void) {
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::sleep_display();
+#endif
+    esp_restart();
+}
 void nb_delay_ms(uint32_t ms) { delay(ms); }

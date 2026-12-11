@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/tests/inflate')]
 from gate_tier import negative_controls
 from run_support import Run, verify_tools
 
+PARTITIONS = ('x3_existing_partitions.csv', 'a4_partitions.csv')
 COPIES = (
     ('installer/src/device-registry.ts', b'Xteink X3', b'Xteink X4'),
     ('tools/devices.json', b'"chipId": 5', b'"chipId": 9'),
@@ -30,12 +31,14 @@ def check_profiles():
         ('xteink-x3', 5, b'NEWT-X3-APP\0', True),
         ('eego-a4', 9, b'NEWT-A4-APP\0', False),
     ]
-    for profile, partitions in zip(registry['devices'], ('x3_existing_partitions.csv', 'a4_partitions.csv'), strict=True):
+    for profile, partitions in zip(registry['devices'], PARTITIONS, strict=True):
         rows = (ROOT / 'rust/firmware' / partitions).read_text().splitlines()
         offsets = {name: (int(at, 0), int(size, 0))
                    for name, _, _, at, size, _ in csv.reader(row for row in rows if not row.startswith('#'))}
         slots = profile['slots']
-        assert offsets['otadata'][0] == slots['otadata'], partitions
+        assert offsets['otadata'] == (slots['otadata'], 8192), partitions
+        assert [(row['label'], row['offset'], row['size']) for row in profile['partitions']] == [
+            (name, at, size) for name, (at, size) in offsets.items()], partitions
         assert [offsets[f'app{idx}'] for idx in range(2)] == [
             (at, slots['bytes']) for at in slots['offsets']], partitions
         assert 0 < slots['usableBytes'] <= slots['bytes'], partitions
@@ -43,6 +46,10 @@ def check_profiles():
 
 
 def check_drift(binary, scratch):
+    for name in PARTITIONS:
+        directory = scratch / 'rust/firmware'
+        directory.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / 'rust/firmware' / name, directory / name)
     for name, _, _ in COPIES:
         path = scratch / name
         path.parent.mkdir(parents=True, exist_ok=True)

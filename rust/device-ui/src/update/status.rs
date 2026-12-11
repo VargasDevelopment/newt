@@ -8,8 +8,13 @@ use core::fmt::Write;
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, UiCanvas};
 
-pub(super) fn wrong_device_text(target: salamander_device::Target, line: &mut [u8]) {
-    let _ = write!(Buffer::new(line), "This update is for the {}. Nothing was installed.", target.identity().name);
+pub(super) fn wrong_device_text(target: Option<salamander_device::Target>, line: &mut [u8]) {
+    let mut out = Buffer::new(line);
+    if let Some(target) = target {
+        let _ = write!(out, "This update is for the {}. Nothing was installed.", target.identity().name);
+    } else {
+        let _ = out.write_str("This update is for another reader. Nothing was installed.");
+    }
 }
 
 fn result_text(issue: InstallIssue, other: bool, line: &mut [u8]) -> &[u8] {
@@ -93,6 +98,7 @@ fn online_text<'a>(view: &OnlineStatus<'_>, line: &'a mut [u8; 96]) -> &'a [u8] 
         OnlineCheck::Unreachable => b"Newt could not reach GitHub. Try again later.",
         OnlineCheck::NoRelease => b"GitHub has no Newt update to download.",
         OnlineCheck::WrongFile => b"The update on GitHub is not a valid Newt file. Nothing was installed.",
+        OnlineCheck::WrongDevice(target) => { wrong_device_text(target, line); line }
         OnlineCheck::Interrupted => b"The download did not finish. Nothing was installed.",
         OnlineCheck::CardFailed => b"Newt could not save the update to the card. Nothing was installed.",
     }
@@ -198,7 +204,7 @@ mod tests {
         ];
         for (target, expected) in cases {
             let mut line = [0; 96];
-            assert_eq!(crate::cstr(result_text(InstallIssue::WrongDevice(target), false, &mut line)), expected);
+            assert_eq!(crate::cstr(result_text(InstallIssue::WrongDevice(Some(target)), false, &mut line)), expected);
         }
     }
 }

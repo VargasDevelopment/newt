@@ -1,6 +1,6 @@
 {
   "reference": "bc9ffda52b85f277e46c63718ac88d62fba5d368",
-  "sdk": "cd6f5b831c8fad899723b6d406586f00c575f021",
+  "sdk": "7f4a08f4dea9585d3ed441cc739c76d51e28a1c7",
   "classification": "Genuine native XML/linebreak product dependencies; retained through NRUST88",
   "sha256": {
     "libs/book/FreeInkBook/include/BookArena.h": "7fe4492f93d8c496b24b935504a1e6c5124062043413af2b8ea5f727ef112812",
@@ -79,7 +79,7 @@
     "libs/book/FreeInkBook/third_party/libunibreak/unibreakdef.h": "f07d44ee793da606825a0d871c6041b48b6d55c530adaf05d50e56925dcc964c",
     "libs/book/FreeInkBook/third_party/miniz/miniz.c": "e2c1aeb66eef9191d8c3feb164db2def2335a61d039bf04ed849f6b042433b30",
     "libs/book/FreeInkBook/third_party/miniz/miniz.h": "b53b62ed122e559b8f679e3cb787a0b0035fe87a58f909da0e44931678f4e85f",
-    "libs/book/FreeInkBook/third_party/pngle/pngle.c": "2458965314e3b4a5b9daaa0bccf163e93db653f9a5b1f08128a04c132f9dd21b",
+    "libs/book/FreeInkBook/third_party/pngle/pngle.c": "91fb12a08ea786eea5ada1b907cb8b11900514972cb07c759c53497b013d200c",
     "libs/book/FreeInkBook/third_party/pngle/pngle.h": "d8aa264f80cdd884c02ca1e28b696e8bbfbc16074c9c5265fcec4463f563bb17",
     "libs/book/FreeInkBook/third_party/stb/stb_truetype.h": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab",
     "libs/book/FreeInkBook/third_party/tjpgd/tjpgd.c": "2e639069ff0e473996476c3cc4f23f6c00d29d68ccb511df8b4fdeb2001ae680",
@@ -89,10 +89,10 @@
     "libs/font/FreeInkFont/include/FontAlloc.h": "97cd37f9bf0b1eeda63ea18472e49f9095b8f36f3643ec8058f4d6e708567608",
     "libs/font/FreeInkFont/include/FontArena.h": "96e6f42834a9d961cf8f7af6f3530ec2a8f767cbdd1b67725282f99135e7d4b7",
     "libs/font/FreeInkFont/include/FontPsram.h": "4290c5837efcf7f0e9836f97d0ed746345ef3db06b5c46cbda381323d73d0bb5",
-    "libs/font/FreeInkFont/include/FtFont.h": "eb3da0378ff93eaa510c7c46facb2656bdef9f20e9d397ec11fdddbc0fde5126",
-    "libs/font/FreeInkFont/include/Gpos.h": "e36b1ae01e3716ad0d0d6b4d4fab12730a53d228e3704d6ae2387a1530fa6eb7",
+    "libs/font/FreeInkFont/include/FtFont.h": "047b721e1906d77595b67d3a0a2b04c0086c41c2e7ea24852bee06277eff9cce",
+    "libs/font/FreeInkFont/include/Gpos.h": "80b337bdf1a87c23668b755e4daa007fedcf162f3ad378e7e0affab32517fd40",
     "libs/font/FreeInkFont/include/Gsub.h": "59c8dcaca8b167cc15e44d08e9b80acf6022ce26340a57127633eb3058c2f6d2",
-    "libs/font/FreeInkFont/include/TtfFont.h": "36c5268678046a6e6a16eea5cb0bf86f6b07870e4f9cddb8ebabb8f2a56e69fb",
+    "libs/font/FreeInkFont/include/TtfFont.h": "a06383263e4c26648681379fda80f3f525e92da293c9b6f3c6ee0a0886dfa7c9",
     "libs/font/FreeInkFont/src/FontAlloc.c": "054236f20233c4942b8c65257131ee973da4d1dfda793eef1f7ab101bb4e5b3c",
     "libs/font/FreeInkFont/src/freetype/ft_autofit.c": "7614be7ab76091ad7383b07956199e00e3341f88e8652788965573c7c75ee8be",
     "libs/font/FreeInkFont/src/freetype/ft_ftbase.c": "cce0a7f465c09f1b2bdf09612fd905a7300591778d5d1cb45519fcfa38bf9e4c",
@@ -103,15 +103,15 @@
     "libs/font/FreeInkFont/src/freetype/ft_ftinit.c": "ee9d75b6742591c7707350deac672696fcb0e7bfe2bf1a9c95b9bf20df4c7200",
     "libs/font/FreeInkFont/src/freetype/ft_ftmm.c": "174b23726a81e1eda69cad32923bef05908dc827a4b87845fd374591b3b65769",
     "libs/font/FreeInkFont/src/freetype/ft_ftsystem.c": "66375bcf871035c4dd252c058e27dc7aeff016ee55eb9bd9b5b533b02679635b",
-    "libs/font/FreeInkFont/src/freetype/ft_psnames.c": "131e42809b84fe17016cf81b409ae2e283bf3b0f7d346eee5b260d91fc77245a",
+    "libs/font/FreeInkFont/src/freetype/ft_psnames.c": "101afe74adc006d23d93ab7d6e6293b456f9084d986b142076f07755d862cacd",
     "libs/font/FreeInkFont/src/freetype/ft_raster.c": "e3d59af035a198c2d2274d8d7e5b3fe1d760faee8eaf50e64dcc35e5f77eae65",
     "libs/font/FreeInkFont/src/freetype/ft_sfnt.c": "09aa835ff5d73f07e1bccfa7825701111bf7234cbf0eaf118b58222230eab2b9",
     "libs/font/FreeInkFont/src/freetype/ft_smooth.c": "4c966fa77fbd9e7544f59c2e400de4f784515bb54e3335b46743db80ccbfcb91",
     "libs/font/FreeInkFont/src/freetype/ft_truetype.c": "637a8476fc03261e4f7a5711c2c01e1aa854fb0758ab7da82217bce5feb560ac",
     "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftconfig.h": "7caf12036163a655dded82d63520f4e9e3145e1c4fae8ee86702e6632b30d6a4",
     "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftheader.h": "0e731fa6a148f64ff15274423553ec187a1aef297d130c430ff07951554ef8a1",
-    "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftmodule.h": "1405b0f2872ebf8d3766ee43e3ff8bfc7a863fb88c23ea4d57ec0b1515cab850",
-    "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftoption.h": "ec05f7eac02866af35a3b3d534bcebbca5caf9553f02a946ed578e29037e1d89",
+    "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftmodule.h": "e70d32ad2f85e28394be2c50e612483ea0ee729dab95f749dab80a7034cea2e3",
+    "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftoption.h": "74a29282e57d38e0ed974d01ed6d55b7b08fd873f984b0b8c0413ec31a96b6f4",
     "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/ftstdlib.h": "fafd7eb672702cb2dc20b7e7e19540d251a3d978745821bc0632ba807c8b6f46",
     "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/integer-types.h": "8cc533596bff2f044823853f5d394bc697d6572c9c664f6beaaa67e066bfe162",
     "libs/font/FreeInkFont/third_party/freetype/include/freetype/config/mac-support.h": "557701edb1bf2c98e38c7331e7522b4c35d390cb9899461d2eea4a74ab460196",
@@ -375,6 +375,7 @@
     "libs/font/FreeInkFont/third_party/freetype/src/truetype/ttobjs.h": "c4445c00b5d06112f2bb0a010d855bbe43c050ddea17928dc43aaff5019865f4",
     "libs/font/FreeInkFont/third_party/freetype/src/truetype/ttpload.c": "3d055f7f6c318ff21a203edf12c11b845a33be20c89e7870a998ff8ca684f2de",
     "libs/font/FreeInkFont/third_party/freetype/src/truetype/ttpload.h": "5bec4e2206f19e34e5fe3f8e7e30642a4d1959962d7f4d87acf8f06b1cb0b1fa",
-    "libs/font/FreeInkFont/third_party/stb/stb_truetype.h": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab"
+    "libs/font/FreeInkFont/third_party/stb/stb_truetype.h": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab",
+    "NOTICE": "05da677948873f09a5d52f449e99af462feed6c4cdaea244f098a6adc5eeb08a"
   }
 }

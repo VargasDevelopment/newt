@@ -21,34 +21,27 @@ import re
 import sys
 
 from bench_candidate import VARIANT, Candidate, json_bytes, require, sha, validate_image
-from daily_firmware import BUILD_DIRECTORY, IDENTITY_RECEIPT, require_daily_image
+from daily_firmware import (A4_BUILD_DIRECTORY, A4_FEATURES, A4_IDENTITY_RECEIPT, A4_VARIANT,
+                            BUILD_DIRECTORY, IDENTITY_RECEIPT, IMAGE, require_daily_image)
+from device_profiles import PROFILES, X3, target_argument
+from update_manifest import SEMVER2, UpdateManifest, write_manifest
 import x3_slots
 from x3_slots import HEAD, NEWT_BUILD_BYTES, NEWT_IDENTITY_AT, NEWT_VERSION_BYTES
 
 ROOT = Path(__file__).resolve().parents[1]
-FORMAT = 'newt-update-1'
-# semver.org's grammar in ASCII; tests check it against the device's semver2Valid.
-NUMBER = '(?:0|[1-9][0-9]*)'
-PRE = f'(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-SEMVER2 = re.compile(fr'{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{PRE}(?:\.{PRE})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?')
 
-
-def manifest(kind, version, middle, image):
-    """The device's exact lines; `middle` is the build= line.
-
-    The longest possible manifest is under 250 bytes, well inside its 512.
-    """
-    lines = (f'format={FORMAT}', f'kind={kind}', f'version={version}', middle, f'size={len(image)}',
-             f'sha256={sha(image)}')
-    return ''.join(line + '\n' for line in lines).encode('ascii')
-
-
-def newt_manifest(image, receipt):
+def newt_manifest(image, receipt, profile=X3, *, tagged=False):
     """A clean build's manifest, from its image and identity receipt."""
     require(isinstance(receipt, dict), 'The identity receipt is not a JSON object')
-    require_daily_image(receipt)
+    if profile.legacy_release_alias:
+        require_daily_image(receipt)
+        variant = VARIANT
+    else:
+        require(receipt.get('image') == IMAGE and receipt.get('features') == list(A4_FEATURES) and
+                receipt.get('target') == profile.id, 'Publication requires the offline A4 image and target receipt')
+        variant = A4_VARIANT
     require(receipt.get('dirty') is False, 'The build is dirty: commit the source and rebuild clean')
-    require(receipt.get('variant') == VARIANT, f'The receipt is not for the one firmware build ({VARIANT})')
+    require(receipt.get('variant') == variant, f'The receipt is not for the one firmware build ({variant})')
     build, revision = receipt.get('build_id'), receipt.get('git_revision')
     require(isinstance(build, str) and re.fullmatch('[0-9a-f]{12}', build) is not None,
             'The build ID is not exactly 12 lowercase hex')
@@ -60,14 +53,17 @@ def newt_manifest(image, receipt):
     # The identity field keeps a NUL after the version.
     require(len(version) < NEWT_VERSION_BYTES,
             f'The firmware version is longer than {NEWT_VERSION_BYTES - 1} characters')
-    # ESP32-C3 structure, checksum, digest, usable slot size and the clean build ID string.
-    validate_image(image, build)
-    require(x3_slots.classify(image[:HEAD]).kind == 'newt', 'The image lacks the Newt mark')
+    validate_image(image, build, profile)
+    require(x3_slots.classify(image[:HEAD], profile).kind == 'newt', 'The image lacks the target Newt mark')
+    if not profile.legacy_release_alias:
+        require(x3_slots.image_intact(image, profile.slot_bytes, profile), 'Invalid target app image structure')
+        require(image[80:112] == b'Newt'.ljust(32, b'\0'), 'The app descriptor does not name Newt')
     # Byte for byte, NUL padding included, as the device's headMatchesManifest compares it.
     identity = image[NEWT_IDENTITY_AT:NEWT_IDENTITY_AT + NEWT_VERSION_BYTES + NEWT_BUILD_BYTES]
     expected = version.encode().ljust(NEWT_VERSION_BYTES, b'\0') + build.encode().ljust(NEWT_BUILD_BYTES, b'\0')
     require(identity == expected, "The image's identity block differs from the receipt's version and build")
-    return manifest('newt', version, f'build={build}', image)
+    target = profile.id if tagged or not profile.legacy_release_alias else None
+    return write_manifest(UpdateManifest(version, build, len(image), sha(image), target))
 
 
 def publish(out, kind, image, text):
@@ -87,6 +83,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     kinds = parser.add_subparsers(dest='kind', required=True)
     newt = kinds.add_parser('newt', help="a clean build's image and identity receipt")
+    target_argument(newt)
+    newt.add_argument('--format', type=int, choices=(1, 2), help='default: legacy for X3, target-tagged for A4')
     newt.add_argument('--image', type=Path, help=f'default: {BUILD_DIRECTORY}/firmware.bin')
     newt.add_argument('--receipt', type=Path, help=f'default: {IDENTITY_RECEIPT}')
     newt.add_argument('--candidate', type=Path, help='a bench candidate directory (docs/bench-flash.md)')
@@ -96,15 +94,19 @@ def main(argv=None):
     if args.kind == 'newt' and (bool(args.candidate) != bool(args.manifest_sha256) or
                                 (args.candidate and (args.image or args.receipt))):
         parser.error('use --candidate with --manifest-sha256, or --image and --receipt')
+    profile = PROFILES[args.target]
+    if args.format == 1 and not profile.legacy_release_alias:
+        parser.error('format 1 is only for Xteink X3')
     try:
         if args.candidate:
-            image = Candidate(args.candidate, args.manifest_sha256).image
-            receipt = json_bytes((args.candidate / f'firmware-identity-{VARIANT}.json').read_bytes())
-            text = newt_manifest(image, receipt)
+            candidate = Candidate(args.candidate, args.manifest_sha256, profile)
+            image, receipt = candidate.image, candidate.identity
         else:
-            image = (args.image or ROOT / BUILD_DIRECTORY / 'firmware.bin').read_bytes()
-            receipt = json_bytes((args.receipt or ROOT / IDENTITY_RECEIPT).read_bytes())
-            text = newt_manifest(image, receipt)
+            directory, receipt_path = (BUILD_DIRECTORY, IDENTITY_RECEIPT) if profile.legacy_release_alias else (
+                A4_BUILD_DIRECTORY, A4_IDENTITY_RECEIPT)
+            image = (args.image or ROOT / directory / 'firmware.bin').read_bytes()
+            receipt = json_bytes((args.receipt or ROOT / receipt_path).read_bytes())
+        text = newt_manifest(image, receipt, profile, tagged=args.format == 2)
         digests = publish(args.out, args.kind, image, text)
     except (OSError, KeyError, TypeError, ValueError) as error:
         print(f'Publish refused: {error}', file=sys.stderr)

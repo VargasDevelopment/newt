@@ -9,10 +9,10 @@ import subprocess
 import sys
 import time
 
-SDK_PIN = 'cd6f5b831c8fad899723b6d406586f00c575f021'
+SDK_PIN = '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7'
 HOST = 'x86_64-unknown-linux-gnu'
 # Exact count of the workspace's host tests, so a test that stops running fails landing.
-PORTABLE_TESTS = 849
+PORTABLE_TESTS = 858
 RV32 = 'riscv32imc-unknown-none-elf'
 FEATURES = 'dev-usb,wifi-update,embedded-sample'
 
@@ -44,6 +44,9 @@ def sdk_inputs(root):
     for record in ('inflate/provenance.json', 'page_renderer/PROVENANCE.json'):
         captured = json.loads((root / 'rust/tests' / record).read_text())['sha256']
         for name, expected in captured.items():
+            # The active top-level notice is authenticated by native-inputs.
+            if name == 'NOTICE':
+                continue
             if any(word in Path(name).name for word in ('LICENSE', 'NOTICE', 'FTL.TXT')):
                 support.require(name not in sources or sources[name] == expected, 'consistent licence pin')
                 support.require(support.digest(sdk / name) == expected, 'native licence source changed')

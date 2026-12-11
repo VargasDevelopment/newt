@@ -2,6 +2,9 @@
 // Existing SDK operations only. Rust selects planes, refreshes and fallbacks.
 #include "board.h"
 #include <FreeInkDisplay.h>
+#if FREEINK_DEVICE_EEGO_A4
+#include "a4_display.h"
+#endif
 extern "C" const freeink::BinaryGrayRegion newt_stage_focus_regions[3];
 namespace {
 using Display = freeink::FreeInkDisplay;
@@ -25,10 +28,15 @@ extern "C" {
 int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out) {
     if (!pointer || !out) return NB_NULL;
     if (mode > 2) return NB_MODE;
-    // UC8279d Home can wash out after differential Overlay. Use the same
-    // absolute path as Full Refresh when returning from a B/W screen.
+    // The UC8279 panels use absolute planes. Their differential overlay
+    // modes need separate optical qualification.
+    const auto controller = BoardConfig::ACTIVE.displayController;
     if (mode == static_cast<uint32_t>(freeink::GrayscaleMode::Overlay) &&
-        BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) {
+        (controller == BoardConfig::DisplayController::UC8279
+#if FREEINK_DEVICE_EEGO_A4
+         || controller == BoardConfig::DisplayController::UC8279C
+#endif
+        )) {
         *out = static_cast<uint32_t>(freeink::GrayscaleEncoding::Unsupported);
         return NB_OK;
     }
@@ -40,6 +48,13 @@ int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t ref
     if (mode > 2 || binary > 1 || refresh > 2 || off > 1) return NB_MODE;
     auto& display = *static_cast<Display*>(pointer);
     const auto selected = static_cast<freeink::GrayscaleMode>(mode);
+#if FREEINK_DEVICE_EEGO_A4
+    if (selected == freeink::GrayscaleMode::Overlay) {
+        *accepted = false;
+        return NB_OK;
+    }
+    salamander::a4::DisplayLock lock;
+#endif
     const auto fallback = static_cast<Display::RefreshMode>(refresh);
     // A failed controller transaction needs the caller's B/W repaint path.
     *accepted = display.displayCommitted() &&
@@ -51,6 +66,9 @@ int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t
     if (!pointer) return NB_NULL;
     if (plane > 1) return NB_MODE;
     auto& display = *static_cast<Display*>(pointer);
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+#endif
     if (!bytes) { bytes = display.getFrameBuffer(); length = display.getBufferSize(); }
     if (!bytes || !length || length != display.getBufferSize()) return NB_LENGTH;
     if (plane == 0) display.copyGrayscaleLsbBuffers(bytes);
@@ -60,18 +78,27 @@ int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t
 int32_t nb_gray_display(void* pointer, uint32_t off) {
     if (!pointer) return NB_NULL;
     if (off > 1) return NB_MODE;
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+#endif
     return static_cast<Display*>(pointer)->displayGrayBuffer(off != 0) ? NB_OK : NB_IO;
 }
 int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_t* accepted) {
     if (!pointer || !accepted) return NB_NULL;
     if (off > 1) return NB_MODE;
     auto& display = *static_cast<Display*>(pointer);
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+#endif
     *accepted = display.displayBinaryGrayRegions<newt_stage_focus_regions, kStageFocusCount, kStageFocusNeutralGaps>(display.getFrameBuffer(), mask, off != 0);
     return NB_OK;
 }
 int32_t nb_gray_cleanup_frame(void* pointer) {
     if (!pointer) return NB_NULL;
     auto& display = *static_cast<Display*>(pointer);
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+#endif
     display.cleanupGrayscaleBuffers(display.getFrameBuffer());
     return display.displayCommitted() ? NB_OK : NB_IO;
 }

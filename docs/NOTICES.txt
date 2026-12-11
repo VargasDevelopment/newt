@@ -34,15 +34,17 @@ Contents
 1. FreeInk SDK
 ==============================================================================
 
-FreeInk SDK, commit cd6f5b831c8fad899723b6d406586f00c575f021.
+FreeInk SDK, commit 7f4a08f4dea9585d3ed441cc739c76d51e28a1c7.
 Newt links its BoardConfig, FreeInkDisplay, InputManager, BatteryMonitor,
 XteinkDetect and PowerManager libraries, plus Expat and libunibreak from
 FreeInkBook's vendored sources. Newt's Rust image also includes translations
 of code from FreeInkBook, FreeInkFont (FontArena.h) and FreeInkUI (keyboard
 layout and navigator); FreeInkFont's and FreeInkUI's C++ objects add no kept
 bytes. Salamander's A4 clients use FreeInk's GSLX680 firmware table, boot
-sequence and coordinate calibration, PCF8563 register layout, and LM3630A
-register settings.
+sequence and coordinate calibration, PCF8563 register layout, LM3630A
+register settings and unlit-unit UID table, and the CW2015 GPIO6 rail policy.
+The UC8279C driver uses FreeInk’s VCOM auto-measurement and stock waveform
+tables.
 
 MIT License
 

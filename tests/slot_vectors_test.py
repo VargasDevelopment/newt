@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 from gate_tier import negative_controls
 from installer_test import OUTPUT as VECTORS
+from device_profiles import PROFILES
+from update_target_vectors import VECTORS as TARGET_VECTORS, image_for, invalid_wires, wire_for
 
 IDENTITY = 'core/src/slot_installer/identity.rs'
 DEVICE = 'salamander/device/x3.rs'
@@ -38,7 +40,7 @@ RETURN_OFFER = 'official_return::online_tests::latest_feed_only_issues_an_older_
 UPDATE_HINT = 'update::paint::tests::older_offer_hint_recognizes_new_and_legacy_nightlies'
 WRONG_DEVICE_TEXT = 'update::status::tests::wrong_device_result_names_the_reader'
 DEVICE_MARKS = 'device_marks::device_marks_keep_other_devices_out_of_the_installer'
-TESTS = 7
+TESTS = 8
 # (what breaks, file under rust/, its text, the broken text, the test that must fail, the vector it fails on)
 CONTROLS = (
     ('an older hand-copied pair bypasses the return authorization', INSTALLER,
@@ -72,12 +74,20 @@ CONTROLS = (
      "if !self.write(manifest.size, target)", WRITE, 'erased padding'),
     ('a name matches a longer project', CARD, 'b"CrossInk\\0"', 'b"CrossInk"', HEADS, 'crossink-prefix'),
     ('a foreign mark is treated as other firmware', CARD,
-     'return SlotImage::WrongDevice(target);', 'return SlotImage::Other;',
+     'SlotImage::WrongDevice(TARGETS.into_iter().find(|target| mark == target.identity().mark))', 'SlotImage::Other',
      DEVICE_MARKS, 'foreign mark, matching chip'),
+    ('an unknown Newt mark is treated as third-party firmware', CARD,
+     'SlotImage::WrongDevice(TARGETS.into_iter().find(|target| mark == target.identity().mark))',
+     'TARGETS.into_iter().find(|target| mark == target.identity().mark).map_or(SlotImage::Other, |target| SlotImage::WrongDevice(Some(target)))',
+     DEVICE_MARKS, 'future mark, matching chip'),
     ('the installer skips the foreign mark check before chip validation', INSTALLER,
      'if source.read(0, &mut head) && let SlotImage::WrongDevice(target) = classify(&head) {',
      'if false && source.read(0, &mut head) && let SlotImage::WrongDevice(target) = classify(&head) {',
      DEVICE_MARKS, 'foreign target'),
+    ('the installer ignores a format-2 manifest for another device', INSTALLER,
+     'if newt && !manifest.target.matches_current() {',
+     'if newt && matches!(manifest.target, crate::update_manifest::ManifestTarget::LegacyX3) && !manifest.target.matches_current() {',
+     DEVICE_MARKS, 'tagged A4 / own mark'),
     ('a record with a bad CRC is followed', IDENTITY, "record.crc == ota_seq_crc(record.seq) && ", "", SELECTIONS,
      'bad-crc'),
     ('a pending record is followed', IDENTITY, "if records[followed].state != STATE_PENDING { return followed as i32; }",
@@ -109,6 +119,17 @@ def flatten(vectors):
     for version in ('0.5.1-dev.2611251500', '0.5.1-dev.20261125.1', '0.5.0', '0.5.0+changed'):
         image = newt_image(version)
         rows.append(('official', version, image.hex(), manifest(version, image).hex()))
+    for profile in PROFILES.values():
+        for image in TARGET_VECTORS['images']:
+            data = image_for(image, profile)
+            rows.append(('target-raw', image['name'], profile.id, image['kind'], image['raw'], data.hex()))
+            for case in TARGET_VECTORS['manifests']:
+                target = case['target']
+                matches = profile.id in case['accepted']
+                rows.append(('target-pair', f"{case['name']} / {image['name']}", profile.id,
+                             target or '-', int(matches), image['pair'] if matches else 'wrong-device',
+                             data.hex(), wire_for(target, data).hex()))
+    rows.extend(('target-invalid', name, wire.hex()) for name, wire in invalid_wires())
     return ''.join('\t'.join(map(str, row)) + '\n' for row in rows)
 
 
@@ -160,13 +181,13 @@ def test_binary(run, workspace, target, *, a4=False):
     return outputs[0]
 
 
-def control(run, workspace, target, support, name, source, good, bad, test, vector):
+def control(run, workspace, target, support, name, source, good, bad, test, vector, *, a4=False):
     path = workspace / source
     text = path.read_text()
     support.require(text.count(good) == 1, f'control "{name}": its anchor is not in rust/{source} exactly once')
     path.write_text(text.replace(good, bad))
     try:
-        binary = test_binary(run, workspace, target)
+        binary = test_binary(run, workspace, target, a4=a4)
         number = len(run.commands)
         try:
             run.run([binary, test, '--exact'], workspace)
@@ -202,9 +223,7 @@ def main():
             result = run.run([test_binary(run, workspace, target)], workspace)
             support.require(f'test result: ok. {TESTS} passed; 0 failed; 0 ignored' in result,
                             f'all {TESTS} slot vector tests ran and passed')
-            run.env['NEWT_SLOT_TARGET'] = 'a4'
             result = run.run([test_binary(run, workspace, target, a4=True), DEVICE_MARKS, '--exact'], workspace)
-            del run.env['NEWT_SLOT_TARGET']
             support.require('test result: ok. 1 passed; 0 failed; 0 ignored' in result,
                             'A4 recognizes its own mark and refuses the X3 mark before any erase')
             print('PASS X3 and A4 device marks and cross-device write refusal', flush=True)
@@ -220,6 +239,10 @@ def main():
                 run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
                 for row in CONTROLS:
                     control(run, workspace, target, support, *row)
+                control(run, workspace, target, support, 'the A4 accepts a legacy manifest', INSTALLER,
+                        'if newt && !manifest.target.matches_current() {',
+                        'if newt && !matches!(manifest.target, crate::update_manifest::ManifestTarget::LegacyX3) && !manifest.target.matches_current() {',
+                        DEVICE_MARKS, 'legacy / own mark', a4=True)
                 nightly_format_controls(run, workspace, target, support)
         except RuntimeError:
             for log in sorted((output / 'logs').glob('*.std*'))[-2:]:

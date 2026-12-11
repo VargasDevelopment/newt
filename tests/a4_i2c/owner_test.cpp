@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "a4_peripherals.h"
 #include "a4_panel.h"
-#ifndef NEWT_PREVIEW_A4
 #include "a4_startup.h"
+#ifndef NEWT_PREVIEW_A4
 #include "frame_check.h"
 #endif
 #include "gsl/EegoA4GslFirmware.h"
@@ -11,16 +11,19 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <string>
 #include <utility>
 #include <driver/i2c_master.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include "BoardConfig.h"
+#include <esp_mac.h>
 
 using namespace salamander::a4_i2c;
 using namespace salamander::a4;
 extern bool light_on;
 extern bool touch_released;
+extern std::string sleep_steps;
 
 struct FakeBus {};
 struct FakeDevice { uint8_t address; };
@@ -28,7 +31,7 @@ struct FakeDevice { uint8_t address; };
 namespace {
 
 FakeBus bus;
-std::array<FakeDevice, 3> devices;
+std::array<FakeDevice, 4> devices;
 SemaphoreHandle_t mutex;
 unsigned opened;
 unsigned open_attempts;
@@ -43,13 +46,33 @@ bool damaged;
 bool clients;
 std::array<uint8_t, 24> touch_frame;
 std::array<uint8_t, 7> clock_frame{0x59, 0x58, 0x23, 0x29, 4, 2, 0x24};
-uint8_t brightness_written;
 std::array<uint8_t, 256> light_registers{};
 unsigned bad_firmware_checks;
 unsigned firmware_writes;
+bool touch_asleep;
+// The next write to this LM3630A register lands, then reports a timeout.
+int landed_failure = -1;
+// The next write to this register fails without landing.
+int refused_register = -1;
+// Virtual A4: the LM3630A refuses this many writes after its probe.
+unsigned refused_light_writes;
 esp_err_t next_result = ESP_OK;
+esp_err_t frontlight_probe_result = ESP_OK;
 esp_err_t reset_result = ESP_OK;
 void (*during_operation)();
+
+#ifdef NEWT_PREVIEW_A4
+extern "C" int preview_conf_is(const char* key, const char* value);
+extern "C" const char* preview_path(const char* relative);
+
+template <typename... Args>
+void trace_light(const char* format, Args... args) {
+    FILE* file = std::fopen(preview_path("frontlight.log"), "a");
+    assert(file);
+    std::fprintf(file, format, args...);
+    std::fclose(file);
+}
+#endif
 
 constexpr uint8_t TouchReg = 0x80;
 constexpr uint8_t ClockReg = 0x02;
@@ -133,7 +156,7 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t handle, const i2c_de
                                    i2c_master_dev_handle_t* out) {
     assert(handle == &bus && config->scl_speed_hz == 400000 && config->scl_wait_us == 1000);
     if (registered == add_failure_at) return ESP_ERR_NO_MEM;
-    constexpr uint8_t Expected[] = {BoardConfig::EEGO_A4.touch.i2cAddress, 0x51, 0x36};
+    constexpr uint8_t Expected[] = {BoardConfig::EEGO_A4.touch.i2cAddress, 0x51, 0x36, 0x62};
     assert(registered < devices.size() && config->device_address == Expected[registered]);
     auto& device = devices[registered++];
     device.address = config->device_address;
@@ -156,7 +179,10 @@ esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t handle) {
 }
 
 esp_err_t i2c_master_probe(i2c_master_bus_handle_t handle, uint16_t address, int budget_ms) {
-    assert(handle == &bus && (address == 0x36 || (clients && address == 0x40)));
+    assert(handle == &bus && (address == 0x36 || address == 0x62 || (clients && address == 0x40)));
+    if (address == 0x36 && frontlight_probe_result != ESP_OK) {
+        next_result = std::exchange(frontlight_probe_result, ESP_OK);
+    }
     return transfer(48, budget_ms);
 }
 
@@ -166,14 +192,31 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
     } else if (device->address == 0x40) {
         assert(count == 2 || count == 5);
         ++firmware_writes;
+        touch_asleep = count == 2 && bytes[0] == 0xe0 && bytes[1] == 0x88;
     } else if (device->address == 0x51) {
         assert(bytes[0] == ClockReg && count == 8);
         std::copy_n(bytes + 1, clock_frame.size(), clock_frame.begin());
     } else {
         assert(device->address == 0x36 && count == 2);
-        if (next_result == ESP_OK) {
+        assert(light_on && "wrote a powered-down light");
+        if (refused_light_writes) {
+            --refused_light_writes;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+        if (bytes[0] == refused_register) {
+            refused_register = -1;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+        const bool landed = bytes[0] == landed_failure;
+        if (landed) {
+            landed_failure = -1;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+        if (next_result == ESP_OK || landed) {
             light_registers[bytes[0]] = bytes[1];
-            if (bytes[0] == 0x03) brightness_written = bytes[1];
+#ifdef NEWT_PREVIEW_A4
+            trace_light("reg %02x %02x\n", bytes[0], bytes[1]);
+#endif
         }
     }
     return transfer(70, budget_ms);
@@ -185,7 +228,7 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
     if (device->address == 0x40) {
         assert((*reg == TouchReg && received == 24) || (clients && *reg == 0xb0 && received == 4));
     } else if (clients && device->address == 0x36) {
-        assert(received == 1);
+        assert(received == 1 && light_on && "read a powered-down light");
     } else {
         assert(device->address == 0x51 && *reg == ClockReg && received == 7);
     }
@@ -211,11 +254,24 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
 }
 
 #ifdef NEWT_PREVIEW_A4
-extern "C" int preview_a4_begin() {
+// Virtual A4's LM3630A. Fixture a4.frontlight=absent NACKs its probe,
+// =fault times it out and =flaky refuses its first write. frontlight.log records every enable-pin change and
+// accepted register write, in order.
+extern "C" void preview_a4_select() {
     clients = true;
     add_failure_at = devices.size();
-    return np_a4_panel_begin();
+    frontlight_probe_result = ESP_OK;
+    if (preview_conf_is("a4.frontlight", "absent")) frontlight_probe_result = ESP_ERR_NOT_FOUND;
+    if (preview_conf_is("a4.frontlight", "fault")) frontlight_probe_result = ESP_ERR_TIMEOUT;
+    if (preview_conf_is("a4.frontlight", "flaky")) refused_light_writes = 1;
+    begin_board_bus();
 }
+
+extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d\n", high); }
+
+extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
+
+extern "C" int preview_a4_begin() { return np_a4_panel_begin(); }
 
 extern "C" void preview_a4_sample(unsigned count, unsigned raw_x, unsigned raw_y) {
     touch_frame = {uint8_t(count), 0, 0, 0, uint8_t(raw_y), uint8_t(raw_y >> 8),
@@ -279,26 +335,79 @@ void clients_test() {
     const auto reset_count = resets;
     assert(probe_frontlight(present) == ESP_OK && !present && !light_on && resets == reset_count
            && "optional absence was an error");
+    assert(frontlight_capability() == FrontlightCapability::None);
     const auto before_absent = transfers;
-    assert(set_frontlight(50) == ESP_ERR_NOT_FOUND && transfers == before_absent && !light_on);
+    assert(set_frontlight(true, 50, 50) == ESP_ERR_NOT_FOUND && set_frontlight(false, 50, 50) == ESP_OK
+           && transfers == before_absent && !light_on && "absent light was written");
+    for (uint32_t uid : {0xBB0408u, 0xBB040Cu, 0xBB0418u}) {
+        fake_mac_uid = uid;
+        assert(probe_frontlight(present) == ESP_OK && !present && !light_on && "unlit UID enabled frontlight");
+        assert(frontlight_capability() == FrontlightCapability::None);
+    }
+    fake_mac_uid = 0xBB0409;
     assert(probe_frontlight(present) == ESP_OK && present && !light_on);
-    assert(set_frontlight(101) == ESP_ERR_INVALID_ARG && !light_on && "brightness outside bounds");
+    assert(frontlight_capability() == FrontlightCapability::DualBankWarmth);
+    assert(set_frontlight(true, 101, 0) == ESP_ERR_INVALID_ARG && !light_on && "brightness outside bounds");
+    assert(set_frontlight(true, 50, 101) == ESP_ERR_INVALID_ARG && !light_on && "warmth outside bounds");
     next_result = ESP_ERR_TIMEOUT;
     const auto before_failure = resets;
-    assert(set_frontlight(1) == ESP_ERR_TIMEOUT && !light_on && resets == before_failure + 1);
+    assert(set_frontlight(true, 1, 0) == ESP_ERR_TIMEOUT && !light_on && resets == before_failure + 1);
     light_registers[0x01] = 0x1f;
     light_registers[0x00] = 0xc0;
     light_registers[0x05] = 0xe0;
-    assert(set_frontlight(1) == ESP_OK && brightness_written == 4 && light_on);
-    assert(light_registers[0x01] == 0x18 && light_registers[0x00] == 0x44 && light_registers[0x05] == 0xf0);
-    assert(light_registers[0x50] == 3 && light_registers[0x02] == 0x38 && light_registers[0x04] == 0);
-    assert(set_frontlight(100) == ESP_OK && brightness_written == 255);
+    light_registers[0x06] = 0xe0;
+    // 1% fully cool is level 2, raised to the floor on the cool bank alone.
+    assert(set_frontlight(true, 1, 0) == ESP_OK && light_on);
+    assert(light_registers[0x03] == 0 && light_registers[0x04] == 4 && "1% stayed dark");
+    assert(light_registers[0x00] == 0x42 && "dark bank enabled");
+    assert(light_registers[0x01] == 0x18 && light_registers[0x05] == 0xf0 && light_registers[0x06] == 0xf0);
+    assert(light_registers[0x50] == 3 && light_registers[0x02] == 0x38);
+    // 40% and 60% of full current: 255 - 35.8 ln(2.5) and 255 - 35.8 ln(5/3).
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x03] == 222 &&
+           light_registers[0x04] == 237 && light_registers[0x00] == 0x46 && "warmth dimmed the light");
+    // 1% to 99% warm swaps (90, 255) for (255, 90). A missed second write must
+    // not leave both banks at 255.
+    assert(set_frontlight(true, 100, 1) == ESP_OK && light_registers[0x03] == 90 && light_registers[0x04] == 255);
+    refused_register = 0x04;
+    assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
+           !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
+    // The refused bank still holds 255, so it is lowered first again.
+    refused_register = 0x04;
+    assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
+           !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
+    assert(set_frontlight(true, 100, 99) == ESP_OK && light_registers[0x03] == 255 && light_registers[0x04] == 90);
+    // A raise that lands but reports a timeout counts as raised.
+    landed_failure = 0x04;
+    assert(set_frontlight(true, 100, 1) == ESP_ERR_TIMEOUT && light_registers[0x04] == 255);
+    refused_register = 0x04;
+    assert(set_frontlight(true, 100, 99) == ESP_ERR_TIMEOUT &&
+           !(light_registers[0x03] == 255 && light_registers[0x04] == 255) && "a missed write doubled the light");
+    assert(set_frontlight(true, 100, 99) == ESP_OK && light_registers[0x03] == 255 && light_registers[0x04] == 90);
+    // A missed Control write is rewritten even when the same mask is asked again.
+    refused_register = 0x00;
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x46);
+    assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x00] == 0x44
+           && "a missed Control write left a bank enabled");
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46);
+    landed_failure = 0x00;
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x44);
+    // The retry rewrites Control alone: a setup write that would fail now
+    // must not cut the lit chip's power.
+    refused_register = 0x50;
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_on && light_registers[0x00] == 0x46
+           && "a landed failed write left a bank disabled");
+    refused_register = -1;
+    assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x03] == 255 &&
+           light_registers[0x04] == 0 && light_registers[0x00] == 0x44 && "dark bank enabled");
     during_operation = [] {
-        assert(set_frontlight(50) == ESP_ERR_TIMEOUT && light_on && brightness_written == 255);
+        assert(set_frontlight(true, 50, 50) == ESP_ERR_TIMEOUT && light_on && light_registers[0x03] == 255
+               && "a missed update changed the light");
     };
     TouchPoint point{};
     assert(poll_touch(point) == Contact::Lift);
-    assert(set_frontlight(0) == ESP_OK && !light_on);
+    assert(set_frontlight(true, 0, 40) == ESP_OK && !light_on);
+    assert(set_frontlight(true, 60, 40) == ESP_OK && light_on);
+    assert(set_frontlight(false, 60, 40) == ESP_OK && !light_on);
 
     np_a4_panel_poll(0);  // establish a clean lift
     touch_frame[0] = 1;
@@ -309,7 +418,7 @@ void clients_test() {
     during_operation = [] { np_a4_panel_poll(16); empty(); };
     assert(probe_frontlight(present) == ESP_OK && present);
     during_operation = [] { np_a4_panel_poll(24); empty(); };
-    assert(set_frontlight(100) == ESP_OK);
+    assert(set_frontlight(true, 100, 40) == ESP_OK);
     // Failed polls fence an in-progress contact until a valid lift.
     touch_frame[0] = 0;
     np_a4_panel_poll(32);
@@ -440,6 +549,18 @@ int main() {
     begin_board_bus();
     assert(registered == 0 && opened == 0 && open_attempts == 1 && !light_on && "started a client before bus");
     board_frame_test();
+    auto& profile = BoardConfig::ACTIVE;
+    profile = BoardConfig::EEGO_A4;
+    select_gpio6(ESP_OK);
+    assert(profile.display.powerEnable == -1 && profile.sd.powerEnable == 6 &&
+           !profile.sd.powerActiveHigh && "CW2015 SD rail must be active-low");
+    profile = BoardConfig::EEGO_A4;
+    select_gpio6(ESP_ERR_NOT_FOUND);
+    assert(profile.display.powerEnable == 6 && profile.sd.powerEnable == -1 &&
+           "gauge-less hardware must retain display/ADC rail");
+    select_gpio6(ESP_ERR_TIMEOUT);
+    assert(profile.display.powerEnable == -1 && profile.sd.powerEnable == -1 &&
+           "indeterminate GPIO6 should remain unassigned");
     add_failure_at = devices.size();
     assert(begin() == ESP_OK && registered == devices.size() && opened == 1);
     assert(begin() == ESP_OK && opened == 1);
@@ -493,7 +614,11 @@ int main() {
     assert(resets == 4 && !damaged);
     read_touch();
     clients_test();
-    end_for_sleep();
+    assert(light_on);
+    prepare_peripherals_for_sleep();
+    assert(!light_on && "sleep left the light on");
+    assert(touch_asleep && "sleep left touch awake");
+    assert(sleep_steps == "hold 3; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
     assert(opened == 0 && registered == 0 && "sleep kept I2C devices open");
     assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE
            && "sleep kept the bus published");

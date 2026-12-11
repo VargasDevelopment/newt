@@ -60,7 +60,7 @@ impl update_mode::Online for Online {
                 }));
             }
             let _ = writeln!(ui.bus.log, "Newt update online: result {}, join {}, reason {}, error {}, join-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",
-                outcome.result as u8, report.result as u8, report.reason, report.run.error,
+                outcome.result.diagnostic_code(), report.result as u8, report.reason, report.run.error,
                 report.join_ms, report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
             if !report.run.off {
                 http.with_frame(|frame| update_mode::leave(ui, view, frame.as_deref(), sdk, events, "Newt"));
@@ -78,7 +78,7 @@ impl update_mode::Online for Online {
             ui.bus.board.with_optional_sd_io(|_, io| {
                 let mut files = UpdateFiles::new(io);
                 let mut scratch = [0; MAX_BYTES + 1];
-                view.offers[0] = update_card::read_newt_offer(&mut files, &mut scratch);
+                update_card::read_newt_offer(&mut files, &mut scratch, &mut view.offers[0]);
                 view.official_return = if outcome.result == OnlineCheck::CheckAgain {
                     newt_device_ui::update::ReturnOffer::None
                 } else {

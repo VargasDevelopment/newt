@@ -28,7 +28,19 @@ pub struct TargetIdentity {
 
 pub const TARGETS: [Target; 2] = [Target::X3, Target::A4];
 
+/// Future marks may use a different label length. Stop at the first NUL.
+pub fn newt_app_mark(descriptor_tail: &[u8]) -> Option<&[u8]> {
+    let label = descriptor_tail.strip_prefix(b"NEWT-")?;
+    let end = label.iter().position(|&byte| byte == 0)?;
+    let device = label[..end].strip_suffix(b"-APP")?;
+    (!device.is_empty()).then(|| &descriptor_tail[..5 + end + 1])
+}
+
 impl Target {
+    pub fn from_id(id: &[u8]) -> Option<Self> {
+        TARGETS.into_iter().find(|target| target.identity().id.as_bytes() == id)
+    }
+
     pub const fn identity(self) -> TargetIdentity {
         match self {
             Self::X3 => TargetIdentity {
@@ -53,17 +65,20 @@ impl Target {
             Self::X3 => TargetProfile {
                 target: self,
                 soc: "esp32-c3",
+                flash_bytes: 16 * 1024 * 1024,
                 app_image: x3::APP_IMAGE,
                 display: x3::DISPLAY,
                 screen: x3::SCREEN,
                 input: x3::INPUT_CAPS,
                 capabilities: Capabilities { frontlight: false, rtc: true, wifi_update: true, ota: true },
                 slots: SLOTS,
+                partition_csv: "rust/firmware/x3_existing_partitions.csv",
                 legacy_release_alias: true,
             },
             Self::A4 => TargetProfile {
                 target: self,
                 soc: "esp32-s3",
+                flash_bytes: 16 * 1024 * 1024,
                 app_image: a4::APP_IMAGE,
                 display: a4::DISPLAY,
                 screen: a4::SCREEN,
@@ -71,6 +86,7 @@ impl Target {
                 capabilities: Capabilities { frontlight: true, rtc: false, wifi_update: false, ota: true },
                 // The A4 layout is for the development image. A stock layout has yet to be qualified.
                 slots: SLOTS,
+                partition_csv: "rust/firmware/a4_partitions.csv",
                 legacy_release_alias: false,
             },
         }
@@ -80,12 +96,14 @@ impl Target {
 pub struct TargetProfile {
     pub target: Target,
     pub soc: &'static str,
+    pub flash_bytes: u32,
     pub app_image: AppImage,
     pub display: Display,
     pub screen: Screen,
     pub input: InputCaps,
     pub capabilities: Capabilities,
     pub slots: SlotGeometry,
+    pub partition_csv: &'static str,
     pub legacy_release_alias: bool,
 }
 

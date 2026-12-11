@@ -32,8 +32,34 @@ static uint32_t millis_value = 1000;
 const uint8_t *preview_panel(int *valid) { *valid = refreshed; return shown; }
 void preview_advance(uint32_t ms) { millis_value += ms; }
 
-int32_t nb_select_x3(void *d) { return d ? NB_OK : NB_NULL; }
+int32_t nb_select_x3(void *d) {
+    if (!d) return NB_NULL;
+#ifdef NEWT_PREVIEW_A4
+    extern void preview_a4_select(void);
+    preview_a4_select();
+#endif
+    return NB_OK;
+}
 void nb_release_sd(void) {}
+#ifdef NEWT_PREVIEW_A4
+uint8_t nb_a4_sample_vcom(void *display) {
+    (void)display;
+    const uint8_t sample = (uint8_t)preview_conf_long("a4.vcom", 0);
+    if (preview_conf("a4.vcom")) {
+        FILE *file = fopen(preview_path("vcom.txt"), "a");
+        if (file) { fprintf(file, "sample %u\n", sample); fclose(file); }
+    }
+    return sample;
+}
+void nb_a4_set_vcom(void *display, uint8_t value) {
+    (void)display;
+    if (preview_conf("a4.vcom")) {
+        FILE *file = fopen(preview_path("vcom.txt"), "a");
+        if (file) { fprintf(file, "apply %u\n", value); fclose(file); }
+    }
+}
+void nb_a4_controller_idle(void) {}
+#endif
 /* E-ink keeps its picture without power: a boot starts with the last one. */
 int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
     if (!d || !p) return NB_NULL;
@@ -188,7 +214,11 @@ int32_t nb_boot(struct nb_boot *out) {
     if (!out) return NB_NULL;
     switch (preview_boot_kind()) {
     case 1: *out = (struct nb_boot){3, 0, 0, 0}; break;  /* ESP_RST_SW */
+#ifdef NEWT_PREVIEW_A4
+    case 2: *out = (struct nb_boot){8, 3, 0, 1}; break;  /* ESP_RST_DEEPSLEEP, EXT1 wake */
+#else
     case 2: *out = (struct nb_boot){8, 7, 0, 1}; break;  /* ESP_RST_DEEPSLEEP, GPIO wake */
+#endif
     default: *out = (struct nb_boot){1, 0, 1, 0}; break; /* ESP_RST_POWERON */
     }
     return NB_OK;
@@ -266,7 +296,12 @@ int32_t nb_dev_sleep_timer(void) {
     return 0;
 }
 #endif
-void nb_power_down_rails(void) {}
+void nb_power_down_rails(void) {
+#ifdef NEWT_PREVIEW_A4
+    extern void preview_a4_sleep(void);
+    preview_a4_sleep();
+#endif
+}
 /* Battery sleep is a power-off on the X3; the driver's "wake" is the next boot. */
 int32_t nb_try_sleep(void) { preview_finish(0, "sleep"); return 0; }
 void nb_restart(void) { preview_finish(75, "restart"); }

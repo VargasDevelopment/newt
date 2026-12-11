@@ -29,17 +29,20 @@ fn offer_label(offer: &UpdateOffer, out: &mut [u8; 48]) {
     if firmware(offer) && offer.readable && offer.name != FirmwareName::Unknown {
         joined(out, &[firmware_title(offer.name), b" ", &offer.manifest.version[..31]]);
     } else if firmware(offer) { joined(out, &[&offer.file]); }
+    else if matches!(offer.image, SlotImage::WrongDevice(_)) { joined(out, &[b"Newt update"]); }
     else if !offer.readable { joined(out, &[b"Newt: unreadable file"]); }
     else { joined(out, &[b"Newt ", &offer.manifest.version]); }
 }
 fn offer_note<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, note: &mut [u8; 160]) {
+    if let SlotImage::WrongDevice(target) = offer.image {
+        status::wrong_device_text(target, note);
+        return;
+    }
     if firmware(offer) {
         if offer.readable && offer.name != FirmwareName::Unknown {
             joined(note, &[b"From ", &offer.file, b". Newt stays installed beside it."]);
         } else if offer.readable {
             joined(note, &[b"Version ", &offer.manifest.version[..31], b". Newt stays installed beside it."]);
-        } else if let SlotImage::WrongDevice(target) = offer.image {
-            status::wrong_device_text(target, note);
         } else if offer.image == SlotImage::Newt {
             joined(note, &[b"This file is Newt. Newt updates need newt.bin with its newt.manifest."]);
         } else { joined(note, &[named_copy!(NOT_FIRMWARE, DEVICE_SHORT_NAME).as_bytes()]); }

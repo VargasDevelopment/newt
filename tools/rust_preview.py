@@ -187,7 +187,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
-    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
+    dependency_features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4', 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')
@@ -228,13 +228,18 @@ def build_a4_panel(build):
     native = host_build.SALAMANDER / 'board/native'
     fixture = ROOT / 'tests/a4_i2c'
     gsl = ROOT / 'vendor/freeink-sdk/libs/hardware/InputManager/src'
-    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel')),
+    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel', 'frontlight')),
                    fixture / 'owner_test.cpp', fixture / 'panel_fakes.cpp'):
         obj = build.out / (source.stem + '.o')
         build.run([build.clang, '--no-default-config', '-std=c++17', '-O1',
                    '-DFREEINK_DEVICE_EEGO_A4=1', '-DNEWT_PREVIEW_A4=1',
-                   '-I', fixture / 'fakes', '-I', native, '-I', gsl, '-c', source, '-o', obj])
+                   '-I', fixture / 'fakes', '-I', native, '-I', gsl,
+                   '-I', ROOT / 'vendor/freeink-sdk/libs/hardware/BoardConfig/include',
+                   '-I', ROOT / 'vendor/freeink-sdk/libs/hardware/FrontlightManager/src',
+                   '-c', source, '-o', obj])
         build.objects.append(obj)
+    # The frontlight's current split uses libm.
+    build.objects.append('-lm')
 
 
 def cli(firmware: Path, path: Path | None = None) -> Path:
@@ -353,7 +358,8 @@ def _dependency_edits(workspace: Path, edits):
             path.write_bytes(source)
 
 
-def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None, a4=False) -> Path:
+def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: Path | None = None,
+            a4: bool = False) -> Path:
     """Relink the last build over a private copy of its generated sources, so
     parallel controls never see each other's edits. Timing-independent suites
     may skip root optimization; the positive preview stays optimized.
@@ -402,7 +408,7 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
         build = host_build.Build(dependency_batch or out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
         with _dependency_edits(workspace, dependencies):
-            features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4') if a4 else DEPENDENCY_FEATURES
+            features = (*DEPENDENCY_FEATURES, 'newt-input-policy/a4', 'newt-c3-board/a4') if a4 else DEPENDENCY_FEATURES
             build.dependencies(features, manifest=workspace / 'Cargo.toml')
         for i, arg in enumerate(command):
             if arg.startswith('-Ldependency='):

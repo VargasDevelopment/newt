@@ -13,7 +13,7 @@
 
 namespace salamander::a4_i2c {
 
-enum class Peripheral : uint8_t { Touch, Clock, Frontlight };
+enum class Peripheral : uint8_t { Touch, Clock, Frontlight, BatteryGauge };
 
 // Call on the boot task before starting clients. All A4 traffic on this
 // controller goes through this port, including SDK driver register accesses.

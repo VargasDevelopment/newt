@@ -1,24 +1,35 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "a4_peripherals.h"
-
-#ifdef ESP_PLATFORM
+#include <Arduino.h>
 #include <BoardConfig.h>
-#endif
+#include <driver/gpio.h>
+#include "a4_peripherals.h"
+#include "a4_power.h"
 
 namespace salamander::a4 {
 
-// A degraded bus leaves the display, card and physical keys usable.
+// GPIO6 enables the panel/ADC on one revision and powers SD on the other.
+inline void select_gpio6(esp_err_t gauge) {
+    auto& board = BoardConfig::ACTIVE;
+    if (gauge == ESP_OK) {
+        board.sd.powerEnable = board.display.powerEnable;
+        board.sd.powerActiveHigh = false;
+    }
+    // A transport failure cannot identify which rail GPIO6 drives.
+    if (gauge != ESP_ERR_NOT_FOUND) board.display.powerEnable = BoardConfig::PIN_UNASSIGNED;
+}
+
 inline void begin_board_bus() {
-    if (a4_i2c::begin() != ESP_OK) return;
+    const auto begun = a4_i2c::begin();
+    select_gpio6(begun == ESP_OK ? a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) : begun);
+    if (begun != ESP_OK) return;
     bool present = false;
     probe_frontlight(present);
 }
 
-#ifdef ESP_PLATFORM
 inline void prepare_peripherals_for_sleep() {
     constexpr auto& profile = BoardConfig::EEGO_A4;
-    set_frontlight(0);
+    set_frontlight(false, 0, 0);
     constexpr uint8_t sleep[] = {0xe0, 0x88};
     a4_i2c::write(a4_i2c::Peripheral::Touch, sleep, sizeof(sleep));
     a4_i2c::end_for_sleep();
@@ -30,9 +41,10 @@ inline void prepare_peripherals_for_sleep() {
     pinMode(profile.i2cFrontlight.enable, OUTPUT);
     digitalWrite(profile.i2cFrontlight.enable, LOW);
     gpio_hold_en(static_cast<gpio_num_t>(profile.i2cFrontlight.enable));
+    // The sleep tail's key capture has ended; EXT1 now needs the RTC pad.
+    route_power_wake();
     // Keep the S3 alive for EXT1 wake through the battery latch.
     gpio_hold_en(static_cast<gpio_num_t>(profile.power.latch0));
 }
-#endif
 
 }

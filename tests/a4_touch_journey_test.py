@@ -66,7 +66,7 @@ def frame_after(firmware, actions, taps=(), *, degraded=False, books=0, installe
             preview_driver.app_world(firmware, world, "installed")
         if update:
             preview_driver.update_fixtures.write(world, update=update, other_firmware="missing",
-                run=lambda keys: rust_preview.run(firmware, world, keys))
+                a4=True, run=lambda keys: rust_preview.run(firmware, world, keys))
         preview_driver.write_conf(world, {"work.trace": 1, "a4.touch.degraded": int(degraded)})
         (world / "touch.txt").write_text("".join(
             f"{raw_x} {raw_y} {ms}\n" for raw_x, raw_y, ms in (panel_tap(x, y) for x, y in taps)
