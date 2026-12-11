@@ -305,7 +305,7 @@ def controls(cases):
             10: "app_runtime/display.rs", 11: "reader_image_picture.rs",
         }.get(case, DRAWER)
         try:
-            firmware = rust_preview.build([(file, old, new)], a4=True)
+            firmware = rust_preview.control([(file, old, new)], optimize=False, a4=True)
         except subprocess.CalledProcessError as error:
             raise AssertionError(f"{name} mutation could not build:\n{error.stderr}") from None
         with host_common.native_fixture_root() as world:
