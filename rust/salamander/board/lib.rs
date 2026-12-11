@@ -22,6 +22,10 @@ mod mounted_io;
 pub use mounted_io::MountedIo;
 mod delay;
 pub use delay::{delay_ms, millis};
+mod sleep_press;
+pub use sleep_press::{PowerPress, with_power_press};
+#[cfg(feature = "dev-usb")]
+pub use sleep_press::arm_dev_sleep_timer;
 mod startup;
 mod acquisition;
 mod clock_write;

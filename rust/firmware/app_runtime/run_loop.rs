@@ -19,6 +19,14 @@ use newt_input_policy::{self as input, Consumption, native::QueueItem, touch_dis
 use newt_native_input_owner::{InputStart, StartFailure, TaskNotRunning};
 use newt_ui_canvas::Frame;
 
+#[cfg(feature = "dev-usb")]
+struct SleepCompletion {
+    generation: u32,
+    timer_wake: bool,
+}
+#[cfg(not(feature = "dev-usb"))]
+type SleepCompletion = core::convert::Infallible;
+
 #[derive(Debug)]
 pub enum ImageError { Board(Error), Hardware(HardwareError), InputTask(TaskNotRunning), SleepReturned }
 impl From<Error> for ImageError {
@@ -137,7 +145,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
     logical: &mut Frame, events: &mut Events<'_, '_>, receive: &mut dyn computer_setup::Receive,
     listening: bool, initial: bool,
     #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
-) -> Result<Option<u32>, ImageError> {
+) -> Result<Option<SleepCompletion>, ImageError> {
     if initial {
         let force = !ui.press_answered();
         if ui.app.screen != Screen::Sleeping && !continues_reopen(ui, reader) {
@@ -164,6 +172,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         let generation_before = ui.displayed.generation;
         #[cfg(feature = "dev-usb")]
         let mut synthetic_consumed = false;
+        #[cfg(feature = "dev-usb")]
+        let mut timer_wake = false;
         let mut changed = false;
         let mut moved = false;
         // A timed-out action's Home is on the panel by now, so this drain is the
@@ -183,7 +193,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     QueueItem::Physical(event) => event.queue_code(),
                     QueueItem::Synthetic { button, .. } => *button,
                 };
-                let stale = ui.home_unseen && button != input::Button::Power as u8;
+                #[cfg(feature = "dev-usb")]
+                let sleep_timer = matches!(item, QueueItem::Synthetic { .. })
+                    && button == dev_usb::SLEEP_TIMER_BUTTON;
+                #[cfg(not(feature = "dev-usb"))]
+                let sleep_timer = false;
+                let stale = ui.home_unseen && button != input::Button::Power as u8 && !sleep_timer;
                 // Frozen noteCoverInput precedes ticket admission and navigation.
                 if !stale { reader.note_input(home.bus.board.millis()); }
                 let physical = matches!(&item, QueueItem::Physical(_));
@@ -231,7 +246,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                                 changed |= reader.purge_cache(home, ui);
                                 continue;
                             }
-                            synthetic_action(button, ui.app.screen)
+                            if sleep_timer { Some(input::Action::Sleep) }
+                            else { synthetic_action(button, ui.app.screen) }
                         }
                         #[cfg(not(feature = "dev-usb"))]
                         { let _ = button; None }
@@ -289,6 +305,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 }
             }
             let dispatched = ui.dispatch(home, reader, logical, action, physical, events)?;
+            #[cfg(feature = "dev-usb")]
+            { timer_wake = !physical && button == Some(dev_usb::SLEEP_TIMER_BUTTON); }
             // The Updated page follows a whole install, so its Home starts from a clear. Later
             // presses wait for that paint: one could otherwise spend the clear elsewhere.
             let left_updated = updated && ui.app.screen == Screen::Home;
@@ -330,7 +348,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         if dropped != 0 { let _ = writeln!(home.bus.log, "Input queue overflow: {} presses lost", dropped); }
         if ui.app.screen == Screen::Sleeping {
             #[cfg(feature = "dev-usb")]
-            let completion = synthetic_consumed.then_some(generation_before);
+            let completion = synthetic_consumed.then_some(SleepCompletion { generation: generation_before, timer_wake });
             #[cfg(not(feature = "dev-usb"))]
             let completion = None;
             if listening { return Ok(completion); }
@@ -498,33 +516,39 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
 }
 
 fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
-    logical: &mut Frame, events: &mut Events<'_, '_>, completion: Option<u32>,
+    logical: &mut Frame, events: &mut Events<'_, '_>, completion: Option<SleepCompletion>,
 ) -> Result<(), ImageError> {
     let now = home.bus.board.millis();
     let Events { queue, control, task, action: trace } = events;
-    let entered = task.with_suspended(|suspended, input| {
+    let entered = task.with_suspended(|suspended, input| newt_c3_board::with_power_press(&input, |power_press| {
         let mut events = Events { queue, control, action: *trace, task: suspended };
         // Frozen sleep_input_runtime.h retires cancellation before a live
         // sleep image. The same native suspension lasts through power entry.
+        let mut queued_wake = false;
         while let Some(item) = events.queue.try_receive() {
             if let QueueItem::Physical(event) = item {
+                queued_wake |= event.queue_code() == input::Button::Power as u8;
                 let _ = events.control.consume_physical(event, input_screen(ui.app.screen));
             }
         }
+        #[cfg(feature = "dev-usb")]
+        let visible_us;
         {
-        let _exit = if ui.app.resume_screen == Screen::EpubReading {
-            events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
-            Some(events.action.scope(crate::reader_action::ActionStage::READER_EXIT))
-        } else { None };
-        paint(home, ui, reader, logical, &mut events, true, false)?;
-        if reader.finish_sleep(home, ui, logical, &mut events, now) {
+            let _exit = if ui.app.resume_screen == Screen::EpubReading {
+                events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
+                Some(events.action.scope(crate::reader_action::ActionStage::READER_EXIT))
+            } else { None };
             paint(home, ui, reader, logical, &mut events, true, false)?;
-        }
+            #[cfg(feature = "dev-usb")]
+            { visible_us = home.bus.board.micros(); }
+            if reader.finish_sleep(home, ui, logical, &mut events, now) {
+                paint(home, ui, reader, logical, &mut events, true, false)?;
+            }
         }
         finish_first_paint(home, ui, reader, logical, &events)?;
         events.action.complete(&mut home.bus.log, || {
             #[cfg(feature = "dev-usb")]
-            if let Some(before) = completion {
+            if let Some(before) = completion.as_ref().map(|completed| completed.generation) {
                 ui.bridge.render_returned(ui.displayed.generation, ui.displayed.generation != before);
             }
         });
@@ -540,10 +564,13 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
         }
         #[cfg(not(feature = "dev-usb"))]
         let _ = completion;
-        let entered = crate::app_power::enter_sleep_quiesced(home, &input, &mut |home| {
-            let now = home.bus.board.millis();
-            reader.prepare_sleep(home, ui, logical, &mut events, now)
-        });
+        let entered = crate::app_power::enter_sleep_quiesced(home, &input, power_press, queued_wake,
+            #[cfg(feature = "dev-usb")]
+            crate::app_power::SleepTail {
+                visible_us,
+                timer_wake: completion.as_ref().is_some_and(|completed| completed.timer_wake),
+            },
+            &mut |home| reader.prepare_sleep(home, ui, logical, &mut events));
         if !entered {
             app::wake(&mut ui.app);
             let now = home.bus.board.millis();
@@ -552,7 +579,7 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
             ui.info.wake = Some(b"sleep wake pin unavailable");
         }
         Ok::<_, ImageError>(entered)
-    })??;
+    }))??;
     if entered { return Err(ImageError::SleepReturned); }
     // An abandoned attempt resumed the existing task after restoring the
     // live app/tracker; its replacement frame is outside that suspension.

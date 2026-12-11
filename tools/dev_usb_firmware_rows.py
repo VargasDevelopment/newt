@@ -13,6 +13,8 @@ NUMBER = rb'(0|[1-9][0-9]{0,19})'
 SIGNED = rb'(0|-?[1-9][0-9]{0,9})'
 FLAG = rb'([01])'
 FIRMWARE_ROWS = {
+    'sleep_tail_us': re.compile(rb'Sleep tail us: (?P<visible_to_request>%s) (?P<request_to_pre_rails>%s)'
+                                % (NUMBER, NUMBER)),
     'image_mark': re.compile(rb'Newt image (?P<result>marked valid|not marked valid) after its first finished screen'),
     'put_stats': re.compile(rb'PUT_STATS reason=(?P<reason>%s) id=(?P<id>%s) offset=(?P<offset>%s) '
                             rb'received=(?P<received>%s) expected=(?P<expected>%s) bytes=(?P<bytes>%s) '

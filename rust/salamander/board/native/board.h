@@ -62,6 +62,11 @@ int32_t nb_clock_snapshot(uint8_t *out, size_t len);
 int32_t nb_boot(struct nb_boot *out);
 /* Same pinned SDK GPIO release wait; caller has excluded input polling. */
 void nb_wait_power_release(void);
+uint32_t nb_capture_power_press(uint32_t state[2]);
+uint32_t nb_finish_power_capture(uint32_t state[2]);
+#if defined(NEWT_DEV_USB) && NEWT_DEV_USB
+int32_t nb_dev_sleep_timer(void);
+#endif
 /* Availability only: SDK discards IDF arm error. NOT confirmed wake arming. */
 uint32_t nb_arm_power_wake(void);
 void nb_power_down_rails(void);

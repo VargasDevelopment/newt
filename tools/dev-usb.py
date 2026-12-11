@@ -275,7 +275,7 @@ class ProtocolClient:
 
     def request(self, command, capture_deadline=None):
         if command not in ('STATUS', 'FRAME', 'DIAG', 'PANEL') and not re.fullmatch(
-                r'PRESS (previous|next|activate|back|sleep|purge-cache)|CHUNK [0-9]+ [0-9]+', command):
+                r'PRESS (previous|next|activate|back|sleep|sleep-timer|purge-cache)|CHUNK [0-9]+ [0-9]+', command):
             raise ValueError('Unsupported bounded command')
         if self.last_sent is not None and time.monotonic() - self.last_sent >= SESSION_REFRESH_SECONDS:
             self.hello(self.expected_build)
@@ -453,10 +453,19 @@ def run_session(client, args):
             report['panel_ring'] = decode_panel_ring(client.request('PANEL')[0])
         for action in args.press:
             report['actions'].append(client.request('PRESS ' + action))
+        final_press = args.press[-1] if args.press else None
         if getattr(args, 'listen', 0):
-            listen(client.record, args.listen, ProtocolTimeout)
-        if args.mode == 'live' and args.press and args.press[-1] == 'sleep':
-            report['sleep'] = 'Entry requested; render return does not prove sleep or wake. Wake requires physical power button.'
+            try:
+                listen(client.record, args.listen, ProtocolTimeout)
+            except OSError:
+                if final_press != 'sleep-timer' or not any(
+                    row['row'] == 'sleep_tail_us' for row in client.firmware_rows.rows
+                ):
+                    raise
+        if args.mode == 'live' and final_press in ('sleep', 'sleep-timer'):
+            report['sleep'] = ('USB timer wake requested after five seconds in deep sleep.'
+                               if final_press == 'sleep-timer' else
+                               'Entry requested; render return does not prove sleep or wake. Wake requires physical power button.')
         else:
             report['status'] = client.request('STATUS')[0]
             if args.diagnostics:
@@ -503,7 +512,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=8, help='per-command deadline in seconds (0.1–30)')
     # purge-cache is development-only: accepted on Home with the reader closed, it
     # removes derived reader caches so the next open is cold (rust/firmware/reader_image_purge.rs).
-    parser.add_argument('--press', action='append', choices=['previous', 'next', 'activate', 'back', 'sleep', 'purge-cache'],
+    parser.add_argument('--press', action='append', choices=['previous', 'next', 'activate', 'back', 'sleep', 'sleep-timer', 'purge-cache'],
                         default=[])
     parser.add_argument('--output', type=Path, help='host capture basename')
     parser.add_argument('--diagnostics', action='store_true', help='read boot/reader diagnostics after STATUS')
@@ -530,8 +539,10 @@ def main():
                 card_target(args.folder, name)
         except (ValueError, OSError) as error:
             parser.error(str(error))
-    if 'sleep' in args.press and (args.press[-1] != 'sleep' or args.press.count('sleep') != 1 or args.output or args.diagnostics or args.listen):
-        parser.error('Live sleep must be the final request, with no subsequent capture; wake is physical only')
+    sleep_presses = [action for action in args.press if action in ('sleep', 'sleep-timer')]
+    if sleep_presses and (sleep_presses != args.press[-1:] or args.output or args.diagnostics
+                          or (sleep_presses == ['sleep'] and args.listen)):
+        parser.error('Live sleep must be the final request and takes no capture. Only sleep-timer accepts listening.')
     serial = approved_serial()  # Refuse the interpreter before any lease or USB inspection.
     with lease_port(args.port):
         client = SerialClient(serial, args.port, args.timeout)

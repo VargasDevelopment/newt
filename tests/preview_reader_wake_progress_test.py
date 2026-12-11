@@ -1209,8 +1209,62 @@ def exit_metadata_idle_interruption_and_refusal(binary):
             return f'cancelled reopen attached stale capture to different sequence at same locator (spine={u32(ntpe.read_bytes(), 12)})'
 
 
+def power_press_during_sleep_tail(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-sleep-tail-power-') as scratch:
+        root = Path(scratch)
+        for scenario in ('none', 'release', 'tap', 'tap-bounce'):
+            world = root / scenario
+            preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+            conf = {'script.next-press-ms': '1500'}
+            if scenario != 'none':
+                conf['sleep.power_edge'] = scenario
+            preview_driver.write_conf(world, conf)
+            frames, log = rust_preview.run(binary, world, (CONFIRM, CONFIRM, RIGHT, POWER))
+            reason = (world / 'exit.txt').read_text()
+            if log.count('Newt sleep request:') != 1:
+                return f'{scenario}: sleep preparation ran an unexpected number of times'
+            if scenario == 'none':
+                if reason != 'sleep':
+                    return f'{scenario}: expected sleep, got {reason}'
+                sleep_frame = frames[-1]
+                _, log = rust_preview.run(binary, world, (), boot_kind='deep-sleep')
+                expected_page = diag_fields(log).get('actual_character')
+                if not expected_page or expected_page == '0':
+                    return 'control did not save the second page'
+            elif scenario == 'release' and (reason != 'sleep' or frames[-1] != sleep_frame):
+                return 'initiating Power release and contact bounce woke the device'
+            elif scenario in ('tap', 'tap-bounce'):
+                diag = diag_fields(log)
+                if reason != 'idle' or len(frames) != 2 or frames[0] != sleep_frame:
+                    return f'{scenario}: tail press did not wake exactly once after sleep presentation ({reason})'
+                if (diag.get('reader_open'), diag.get('actual_character')) != ('1', expected_page):
+                    return f'tail press did not reopen the saved page ({diag})'
+                _, cold = rust_preview.run(binary, world, (), boot_kind='power-on')
+                if diag_fields(cold).get('actual_character') != expected_page:
+                    return 'tail press interrupted the durable checkpoint'
+
+
+def dev_usb_sleep_timer_is_opt_in(binary):
+    with tempfile.TemporaryDirectory(prefix='newt-sleep-tail-timer-') as scratch:
+        for command in ('sleep', 'sleep-timer'):
+            world = Path(scratch) / command
+            preview_driver.world(binary, world, preview_driver.parse([]))
+            (world / 'usb-input.txt').write_text(f'N1 HELLO\nN1 42 1 3 PRESS {command}\n')
+            _, log = rust_preview.run(binary, world, ())
+            if (world / 'exit.txt').read_text() != 'sleep':
+                return f'USB {command} did not enter sleep'
+            if ('Preview sleep timer armed' in log) != (command == 'sleep-timer'):
+                return f'USB {command} configured the wrong wake source'
+            if not re.search(r'^Sleep tail us: [0-9]+ [0-9]+$', log, re.M):
+                return f'USB {command} omitted the numeric sleep tail row'
+
+
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
+    (dev_usb_sleep_timer_is_opt_in, []),
+    (power_press_during_sleep_tail, [
+        ('app_power.rs', 'if power_press.finish() || queued_wake {',
+         'if { power_press.finish(); queued_wake } {')]),
     (exact_reopen_repairs_home_estimate, [
         ('reader_book_exit.rs',
          '                    if !self.facts.barrier_owed() =>',

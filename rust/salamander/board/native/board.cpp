@@ -25,6 +25,11 @@
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
+#include <esp_timer.h>
+#if !FREEINK_DEVICE_EEGO_A4
+#include <hal/gpio_ll.h>
+#include "sleep_power_edge.h"
+#endif
 #if FREEINK_DEVICE_EEGO_A4
 static_assert(EINK_DISPLAY_SINGLE_BUFFER_MODE);
 static_assert(ESP_RST_POWERON == 1 && ESP_RST_SW == 3 && ESP_SLEEP_WAKEUP_EXT1 == 3);
@@ -244,6 +249,55 @@ int32_t nb_boot(struct nb_boot *out) {
     return NB_OK;
 }
 void nb_wait_power_release(void) { freeink::PowerManager::waitForPowerButtonRelease(); }
+#if !FREEINK_DEVICE_EEGO_A4
+namespace {
+constexpr gpio_num_t power_pin = static_cast<gpio_num_t>(BoardConfig::XTEINK_X3.input.power);
+constexpr bool power_active_high = BoardConfig::XTEINK_X3.input.powerActiveHigh;
+static_assert(power_pin == GPIO_NUM_3 &&
+              BoardConfig::XTEINK_X3_UC8279.input.power == power_pin &&
+              BoardConfig::XTEINK_X3_UC8279.input.powerActiveHigh == power_active_high);
+void ARDUINO_ISR_ATTR capture_power_edge(void *context) {
+    nb_sample_power_edge(static_cast<volatile uint32_t *>(context),
+        gpio_ll_get_level(&GPIO, power_pin) == power_active_high, esp_timer_get_time());
+}
+}
+#endif
+uint32_t nb_capture_power_press(uint32_t state[2]) {
+#if FREEINK_DEVICE_EEGO_A4
+    (void)state;
+    return 1;
+#else
+    // Borrow the shared service EpdBus uses for panel BUSY. A polling panel
+    // may not have installed it yet. Only this pin's handler is ours.
+    const auto service = gpio_install_isr_service(ARDUINO_ISR_FLAG);
+    if (service != ESP_OK && service != ESP_ERR_INVALID_STATE) return 0;
+    capture_power_edge(state);
+    if (gpio_set_intr_type(power_pin, GPIO_INTR_ANYEDGE) != ESP_OK ||
+        gpio_isr_handler_add(power_pin, capture_power_edge, state) != ESP_OK) {
+        gpio_set_intr_type(power_pin, GPIO_INTR_DISABLE);
+        return 0;
+    }
+    // Reconcile a release between the first sample and enabling the handler.
+    const auto mask = portSET_INTERRUPT_MASK_FROM_ISR();
+    capture_power_edge(state);
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
+    return 1;
+#endif
+}
+uint32_t nb_finish_power_capture(uint32_t state[2]) {
+#if FREEINK_DEVICE_EEGO_A4
+    (void)state;
+    return 0;
+#else
+    gpio_isr_handler_remove(power_pin);
+    gpio_set_intr_type(power_pin, GPIO_INTR_DISABLE);
+    capture_power_edge(state);
+    return static_cast<volatile uint32_t *>(state)[0] == NB_POWER_CAPTURED;
+#endif
+}
+#if defined(NEWT_DEV_USB) && NEWT_DEV_USB
+int32_t nb_dev_sleep_timer(void) { return esp_sleep_enable_timer_wakeup(5'000'000); }
+#endif
 uint32_t nb_arm_power_wake(void) {
 #if FREEINK_DEVICE_EEGO_A4
     const auto pin = static_cast<gpio_num_t>(BoardConfig::EEGO_A4.input.power);

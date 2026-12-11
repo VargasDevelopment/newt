@@ -41,7 +41,7 @@ rust-app = ["newt-c3-board/rust-app"]
 # The first bench image is reading-only by owner decision.
 wifi-update = []
 a4 = ["newt-input-policy/a4", "newt-c3-board/a4"]
-dev-usb = ["newt-device-ui/dev-usb", "newt-core/dev-usb", "newt-native-storage/dev-usb", "newt-phased-reader/dev-usb"]
+dev-usb = ["newt-device-ui/dev-usb", "newt-core/dev-usb", "newt-native-storage/dev-usb", "newt-phased-reader/dev-usb", "newt-c3-board/dev-usb"]
 # Opt-in page-turn diagnostic trace; never enabled in shipping images.
 page-turn-trace = ["dev-usb", "newt-core/page-turn-trace", "newt-native-storage/page-turn-trace", "newt-phased-reader/page-turn-trace", "newt-c3-board/page-turn-trace"]
 # Dev-only real-radio STA switch for Add books matrix; never enabled in shipping images.

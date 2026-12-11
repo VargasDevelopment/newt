@@ -89,7 +89,8 @@ pub trait Reader {
     fn finish_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, now: u32) -> bool;
     fn prepare_sleep(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &mut Events<'_, '_>, now: u32) -> crate::retained_runtime::record::SleepRecord;
+        events: &mut Events<'_, '_>,
+    ) -> crate::app_power::PreparedSleep;
     fn cancel_sleep(&mut self, home: &mut Home<'_>, now: u32);
     fn note_input(&mut self, now: u32);
     fn note_paint(&mut self, screen: Screen, generation: u32, includes_cover: bool, now: u32);

@@ -12,6 +12,8 @@ fn button(name: &str) -> Option<u8> {
     match name {
         "back" => Some(0), "activate" => Some(1), "previous" => Some(2),
         "next" => Some(3), "sleep" => Some(6), "purge-cache" => Some(PURGE_CACHE_BUTTON),
+        #[cfg(feature = "dev-usb")]
+        "sleep-timer" => Some(SLEEP_TIMER_BUTTON),
         _ => None,
     }
 }
