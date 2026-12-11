@@ -8,10 +8,10 @@ pub const POWER_WAKE_CAUSE: u32 = 7;
 pub const DISPLAY: Display = Display { native_width: 792, native_height: 528 };
 
 /// Reader-facing name of the device.
-pub const DEVICE_NAME: &str = "Xteink X3";
+pub const DEVICE_NAME: &str = crate::Target::X3.identity().name;
 
 /// The device's name in running copy: "Do not turn off the X3".
-pub const DEVICE_SHORT_NAME: &str = "X3";
+pub const DEVICE_SHORT_NAME: &str = crate::Target::X3.identity().short_name;
 
 /// The Xteink X3's logical screen in portrait.
 pub const SCREEN: Screen = Screen {

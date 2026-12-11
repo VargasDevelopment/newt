@@ -39,6 +39,8 @@ fn offer_note<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, note: &mut
             joined(note, &[b"From ", &offer.file, b". Newt stays installed beside it."]);
         } else if offer.readable {
             joined(note, &[b"Version ", &offer.manifest.version[..31], b". Newt stays installed beside it."]);
+        } else if let SlotImage::WrongDevice(target) = offer.image {
+            status::wrong_device_text(target, note);
         } else if offer.image == SlotImage::Newt {
             joined(note, &[b"This file is Newt. Newt updates need newt.bin with its newt.manifest."]);
         } else { joined(note, &[named_copy!(NOT_FIRMWARE, DEVICE_SHORT_NAME).as_bytes()]); }
@@ -233,7 +235,7 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
         SlotImage::Other => joined(&mut text, &[b"It replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]),
         SlotImage::Newt => joined(&mut text, &[named_copy!(REPLACES_SPARE_NEWT, DEVICE_SHORT_NAME).as_bytes()]),
         SlotImage::Empty => joined(&mut text, &[b"No other firmware is installed, so nothing is replaced."]),
-        SlotImage::Invalid => joined(&mut text, &[named_copy!(REPLACES_DAMAGED, DEVICE_SHORT_NAME).as_bytes()]),
+        SlotImage::Invalid | SlotImage::WrongDevice(_) => joined(&mut text, &[named_copy!(REPLACES_DAMAGED, DEVICE_SHORT_NAME).as_bytes()]),
     }
     paragraph(&text, 21);
     confirm_return_note(offer.name, &mut text);

@@ -2,6 +2,7 @@
 //! Read-only SD-card firmware update offer classifier. MIT. Caller lends transient scratch and window regions; no filesystem owner or installer.
 #![forbid(unsafe_code)]
 use core::ffi::CStr;
+use salamander_device::{APP_MARK_FORMAT, APP_MARK_OFFSET, CURRENT, TARGETS, Target};
 use crate::update_manifest::{MAX_BYTES, UpdateKind, UpdateManifest, parse_update_manifest};
 #[path = "update_card/image.rs"]
 mod image;
@@ -15,11 +16,11 @@ pub const FIRMWARE_FILES: usize = 3;
 pub const OFFERS: usize = 4;
 pub const PATH_BYTES: usize = DIRECTORY.to_bytes_with_nul().len() + FILE_BYTES;
 pub const WINDOW_BYTES: usize = 4096;
-pub const APP_SLOT_BYTES: u32 = 0x770000;
+pub const APP_SLOT_BYTES: u32 = CURRENT.slots.bytes;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
-pub enum SlotImage { Empty = 0, #[default] Invalid = 1, Other = 2, Newt = 3 }
+pub enum SlotImage { Empty = 0, #[default] Invalid = 1, Other = 2, Newt = 3, WrongDevice(Target) }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum FirmwareName { #[default] Unknown, CrossInk, CrossPoint }
@@ -80,11 +81,19 @@ pub fn read_whole(files: &mut dyn Files, fd: i32, mut out: &mut [u8]) -> bool {
     true
 }
 
-/// The only identity operations the frozen offer needs, from app_slot_identity.h.
+/// Recognize registered Newt marks before an image can be offered as other firmware.
 fn classify(head: &[u8; 512]) -> SlotImage {
     if head.iter().all(|&v| v == 0xff) { return SlotImage::Empty; }
     if head[0] != 0xe9 || head[32..36] != 0xabcd5432u32.to_le_bytes() { return SlotImage::Invalid; }
-    if &head[288..304] == b"NEWT-X3-APP\0\x01\0\0\0" { SlotImage::Newt } else { SlotImage::Other }
+    let (mark, format) = head[APP_MARK_OFFSET..][..16].split_at(12);
+    if mark == CURRENT.target.identity().mark {
+        // Keep the legacy classification for an unsupported format on this target.
+        return if format == APP_MARK_FORMAT.to_le_bytes() { SlotImage::Newt } else { SlotImage::Other };
+    }
+    for target in TARGETS {
+        if mark == target.identity().mark { return SlotImage::WrongDevice(target); }
+    }
+    SlotImage::Other
 }
 pub fn firmware_name(head: &[u8; 512]) -> FirmwareName {
     let project = &head[80..112];
