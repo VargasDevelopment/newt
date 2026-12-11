@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: MIT
 #include "a4_peripherals.h"
+#include "board.h"
+
+#include <cstring>
 
 namespace salamander::a4 {
 namespace {
 
 constexpr auto Clock = a4_i2c::Peripheral::Clock;
+constexpr uint8_t Control1Register = 0x00;
 constexpr uint8_t TimeRegister = 0x02;
+constexpr uint8_t ClkoutRegister = 0x0d;
+constexpr uint8_t ControlTest1 = 0x80;
+constexpr uint8_t ControlStop = 0x20;
+constexpr uint8_t ControlTestC = 0x08;
+constexpr uint8_t ControlInvalidMask = ControlTest1 | ControlStop | ControlTestC;
+constexpr uint8_t ClkoutDisabled = 0x00;
 constexpr uint8_t VoltageLow = 0x80;
 constexpr uint8_t Century1900 = 0x80;
 
@@ -27,19 +37,32 @@ bool valid(const ClockTime& time) {
 
 }  // namespace
 
+esp_err_t begin_clock() {
+    uint8_t control = 0;
+    const auto read = a4_i2c::read_register(Clock, Control1Register, &control, 1);
+    if (read != ESP_OK) return read;
+    // PCF8563 powers up with 32.768 kHz CLKOUT enabled; A4 does not wire it.
+    const uint8_t disable_clkout[] = {ClkoutRegister, ClkoutDisabled};
+    return a4_i2c::write(Clock, disable_clkout, sizeof(disable_clkout));
+}
+
 esp_err_t read_clock(ClockTime& out) {
     out = {};
-    uint8_t raw[7];
-    const auto result = a4_i2c::read_register(Clock, TimeRegister, raw, sizeof(raw));
+    // Read Control_status_1..Years in one burst so STOP/test state and calendar
+    // bytes come from one serialized I2C transaction.
+    uint8_t raw[9];
+    const auto result = a4_i2c::read_register(Clock, Control1Register, raw, sizeof(raw));
     if (result != ESP_OK) return result;
+    if (raw[0] & ControlInvalidMask) return ESP_ERR_INVALID_RESPONSE;
+    const uint8_t* cal = raw + TimeRegister;
     ClockTime time{};
     uint8_t year;
-    if ((raw[0] & VoltageLow) || !decode(raw[0] & 0x7f, time.second) ||
-        !decode(raw[1] & 0x7f, time.minute) || !decode(raw[2] & 0x3f, time.hour) ||
-        !decode(raw[3] & 0x3f, time.day) ||
-        !decode(raw[5] & 0x1f, time.month) || !decode(raw[6], year)) return ESP_ERR_INVALID_RESPONSE;
-    time.weekday = raw[4] & 7;
-    time.year = (raw[5] & Century1900 ? 1900 : 2000) + year;
+    if ((cal[0] & VoltageLow) || !decode(cal[0] & 0x7f, time.second) ||
+        !decode(cal[1] & 0x7f, time.minute) || !decode(cal[2] & 0x3f, time.hour) ||
+        !decode(cal[3] & 0x3f, time.day) ||
+        !decode(cal[5] & 0x1f, time.month) || !decode(cal[6], year)) return ESP_ERR_INVALID_RESPONSE;
+    time.weekday = cal[4] & 7;
+    time.year = (cal[5] & Century1900 ? 1900 : 2000) + year;
     if (!valid(time)) return ESP_ERR_INVALID_RESPONSE;
     out = time;
     return ESP_OK;
@@ -47,13 +70,77 @@ esp_err_t read_clock(ClockTime& out) {
 
 esp_err_t write_clock(const ClockTime& time) {
     if (!valid(time)) return ESP_ERR_INVALID_ARG;
+    // Disable CLKOUT before stopping the divider so bus contention never
+    // strands a previously working clock in STOP.
+    const uint8_t disable_clkout[] = {ClkoutRegister, ClkoutDisabled};
+    const auto clkout = a4_i2c::write(Clock, disable_clkout, sizeof(disable_clkout));
+    if (clkout != ESP_OK) return clkout;
+    // Hold one bus lease across STOP -> calendar -> run so touch polling
+    // cannot preempt mid-update. If the calendar transfer itself fails on the
+    // wire, STOP stays set (fail-closed).
+    const uint8_t stop[] = {Control1Register, ControlStop};
     const uint8_t packet[] = {
         TimeRegister, encode(time.second), encode(time.minute), encode(time.hour),
         encode(time.day), time.weekday,
         uint8_t(encode(time.month) | (time.year < 2000 ? Century1900 : 0)),
         encode(time.year % 100),
     };
-    return a4_i2c::write(Clock, packet, sizeof(packet));
+    const uint8_t run[] = {Control1Register, 0x00};
+    const a4_i2c::WriteStep steps[] = {
+        {stop, sizeof(stop)},
+        {packet, sizeof(packet)},
+        {run, sizeof(run)},
+    };
+    return a4_i2c::write_sequence(Clock, steps, sizeof(steps) / sizeof(steps[0]));
 }
 
+namespace {
+
+// Project the PCF8563 calendar onto the 16-byte snapshot layout shared with
+// firmware clock consumers (0x00..0x06 BCD calendar, zeroed tail).
+esp_err_t read_clock_snapshot(uint8_t out[16]) {
+    std::memset(out, 0, 16);
+    ClockTime time{};
+    const auto result = read_clock(time);
+    if (result != ESP_OK) return result;
+    if (time.year < 2000) return ESP_ERR_INVALID_RESPONSE;
+    out[0] = encode(time.second);
+    out[1] = encode(time.minute);
+    out[2] = encode(time.hour);
+    out[3] = encode(time.weekday + 1);
+    out[4] = encode(time.day);
+    out[5] = encode(time.month);
+    out[6] = encode(time.year - 2000);
+    return ESP_OK;
+}
+
+bool write_clock_snapshot(uint8_t first, const uint8_t* bytes, size_t count) {
+    if (first != 0 || count != 7 || !bytes || bytes[3] < 1 || bytes[3] > 7) return false;
+    uint8_t decoded[7];
+    for (size_t i = 0; i < count; ++i) {
+        if (!decode(bytes[i], decoded[i])) return false;
+    }
+    const ClockTime time{
+        uint16_t(2000 + decoded[6]), decoded[5], decoded[4],
+        uint8_t(decoded[3] - 1), decoded[2], decoded[1], decoded[0],
+    };
+    return write_clock(time) == ESP_OK;
+}
+
+}  // namespace
+
 }  // namespace salamander::a4
+
+extern "C" int32_t nb_clock_read(uint8_t *out, size_t len) {
+    if (!out) return NB_NULL;
+    if (len != 16) return NB_LENGTH;
+    return salamander::a4::read_clock_snapshot(out) == ESP_OK ? NB_OK : NB_IO;
+}
+
+extern "C" int32_t nb_clock_snapshot(uint8_t *out, size_t len) {
+    return nb_clock_read(out, len);
+}
+
+extern "C" uint8_t nb_clock_write(uint8_t first, const uint8_t *bytes, size_t count) {
+    return salamander::a4::write_clock_snapshot(first, bytes, count) ? 1 : 0;
+}

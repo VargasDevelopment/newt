@@ -2,6 +2,7 @@
 #include "a4_peripherals.h"
 #include "a4_panel.h"
 #include "a4_startup.h"
+#include "board.h"
 #ifndef NEWT_PREVIEW_A4
 #include "frame_check.h"
 #endif
@@ -38,6 +39,8 @@ unsigned open_attempts;
 unsigned registered;
 unsigned add_failure_at = 1;
 unsigned transfers;
+unsigned lock_takes;
+unsigned clock_stop_lease;
 unsigned resets;
 unsigned time_us;
 bool in_transfer;
@@ -45,7 +48,9 @@ bool in_isr;
 bool damaged;
 bool clients;
 std::array<uint8_t, 24> touch_frame;
-std::array<uint8_t, 7> clock_frame{0x59, 0x58, 0x23, 0x29, 4, 2, 0x24};
+// Full PCF8563 register bank (0x00..0x0f); POR sets CLKOUT=0x80 (32.768 kHz on).
+std::array<uint8_t, 16> clock_registers{0x00, 0x00, 0x59, 0x58, 0x23, 0x29, 4, 2, 0x24, 0, 0, 0, 0, 0x80, 0, 0};
+int clock_refused_register = -1;
 std::array<uint8_t, 256> light_registers{};
 unsigned bad_firmware_checks;
 unsigned firmware_writes;
@@ -65,6 +70,28 @@ void (*during_operation)();
 extern "C" int preview_conf_is(const char* key, const char* value);
 extern "C" const char* preview_path(const char* relative);
 
+bool preview_clock_absent;
+bool preview_clock_write_fail;
+bool preview_clock_mismatch;
+
+void load_preview_clock() {
+    clock_registers = {0x00, 0x00, 0x80, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0, 0, 0, 0, 0x80, 0, 0};
+    FILE* file = std::fopen(preview_path("pcf8563.bin"), "rb");
+    if (file) {
+        if (std::fread(clock_registers.data(), 1, clock_registers.size(), file) != clock_registers.size()) {
+            clock_registers = {0x00, 0x00, 0x80, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0, 0, 0, 0, 0x80, 0, 0};
+        }
+        std::fclose(file);
+    }
+}
+
+void save_preview_clock() {
+    FILE* file = std::fopen(preview_path("pcf8563.bin"), "wb");
+    assert(file);
+    assert(std::fwrite(clock_registers.data(), 1, clock_registers.size(), file) == clock_registers.size());
+    assert(std::fclose(file) == 0);
+}
+
 template <typename... Args>
 void trace_light(const char* format, Args... args) {
     FILE* file = std::fopen(preview_path("frontlight.log"), "a");
@@ -75,7 +102,9 @@ void trace_light(const char* format, Args... args) {
 #endif
 
 constexpr uint8_t TouchReg = 0x80;
+constexpr uint8_t ClockControl1Reg = 0x00;
 constexpr uint8_t ClockReg = 0x02;
+constexpr uint8_t ClockClkoutReg = 0x0d;
 
 esp_err_t transfer(unsigned us, int budget_ms) {
     assert(!in_transfer && "two transactions overlapped");
@@ -125,6 +154,7 @@ bool xSemaphoreTake(SemaphoreHandle_t handle, TickType_t ticks) {
         time_us += 1000 * ticks;
         return false;
     }
+    ++lock_takes;
     return handle->held = true;
 }
 
@@ -194,8 +224,40 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
         ++firmware_writes;
         touch_asleep = count == 2 && bytes[0] == 0xe0 && bytes[1] == 0x88;
     } else if (device->address == 0x51) {
-        assert(bytes[0] == ClockReg && count == 8);
-        std::copy_n(bytes + 1, clock_frame.size(), clock_frame.begin());
+        const uint8_t reg = bytes[0];
+        assert((reg == ClockControl1Reg && count == 2) || (reg == ClockClkoutReg && count == 2) ||
+               (reg == ClockReg && count == 8));
+        if (reg == ClockControl1Reg && (bytes[1] & 0x20)) {
+            clock_stop_lease = lock_takes;
+        }
+        if (reg == ClockReg) {
+            assert((clock_registers[ClockControl1Reg] & 0x20) && "calendar written while clock running");
+            assert(clock_stop_lease == lock_takes && "clock write released bus lock while STOP was set");
+        }
+        if (reg == ClockControl1Reg && bytes[1] == 0x00) {
+            assert(clock_stop_lease == lock_takes && "clock write released bus lock while STOP was set");
+        }
+        if (reg == clock_refused_register) {
+            clock_refused_register = -1;
+            next_result = ESP_ERR_TIMEOUT;
+        }
+#ifdef NEWT_PREVIEW_A4
+        if (preview_clock_absent) {
+            next_result = ESP_ERR_INVALID_RESPONSE;
+        } else if (preview_clock_write_fail && reg != ClockClkoutReg) {
+            next_result = ESP_ERR_TIMEOUT;
+        }
+#endif
+        if (next_result == ESP_OK) {
+#ifdef NEWT_PREVIEW_A4
+            if (!(preview_clock_mismatch && reg == ClockReg)) {
+                std::copy_n(bytes + 1, count - 1, clock_registers.begin() + reg);
+                save_preview_clock();
+            }
+#else
+            std::copy_n(bytes + 1, count - 1, clock_registers.begin() + reg);
+#endif
+        }
     } else {
         assert(device->address == 0x36 && count == 2);
         assert(light_on && "wrote a powered-down light");
@@ -230,7 +292,12 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
     } else if (clients && device->address == 0x36) {
         assert(received == 1 && light_on && "read a powered-down light");
     } else {
-        assert(device->address == 0x51 && *reg == ClockReg && received == 7);
+        assert(device->address == 0x51 &&
+               ((!clients && *reg == ClockReg && received == 7) ||
+                (*reg == ClockControl1Reg && (received == 1 || received == 9))));
+#ifdef NEWT_PREVIEW_A4
+        if (preview_clock_absent) next_result = ESP_ERR_INVALID_RESPONSE;
+#endif
     }
     const auto result = transfer(received == 24 ? 630 : 235, budget_ms);
     if (result == ESP_OK) {
@@ -245,7 +312,7 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
         } else if (device->address == 0x36) {
             *data = light_registers[*reg];
         } else {
-            std::copy(clock_frame.begin(), clock_frame.end(), data);
+            std::copy_n(clock_registers.begin() + *reg, received, data);
         }
     } else {
         data[0] = 0xff;  // The real driver can write part of a failed read.
@@ -264,6 +331,10 @@ extern "C" void preview_a4_select() {
     if (preview_conf_is("a4.frontlight", "absent")) frontlight_probe_result = ESP_ERR_NOT_FOUND;
     if (preview_conf_is("a4.frontlight", "fault")) frontlight_probe_result = ESP_ERR_TIMEOUT;
     if (preview_conf_is("a4.frontlight", "flaky")) refused_light_writes = 1;
+    preview_clock_absent = preview_conf_is("a4.clock", "absent") != 0;
+    preview_clock_write_fail = preview_conf_is("a4.clock", "write-fail") != 0;
+    preview_clock_mismatch = preview_conf_is("a4.clock", "mismatch") != 0;
+    load_preview_clock();
     begin_board_bus();
 }
 
@@ -319,14 +390,46 @@ void clients_test() {
     np_a4_panel_publish(7, 0);
 
     ClockTime clock{};
+    assert(clock_registers[ClockClkoutReg] == 0x80);
+    assert(begin_clock() == ESP_OK && clock_registers[ClockClkoutReg] == 0x00 && "CLKOUT stayed enabled");
     assert(read_clock(clock) == ESP_OK && clock.year == 2024 && clock.month == 2 && clock.day == 29);
-    clock_frame[0] = 0xd9;
+    clock_registers[ClockControl1Reg] = 0x20;
+    assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted STOP");
+    clock_registers[ClockControl1Reg] = 0x80;
+    assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted TEST1");
+    clock_registers[ClockControl1Reg] = 0x08;
+    assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted TESTC");
+    clock_registers[ClockControl1Reg] = 0x00;
+    clock_registers[ClockReg] = 0xd9;
     assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted VL");
-    clock_frame[0] = 0x0a;
+    clock_registers[ClockReg] = 0x0a;
     assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && clock.year == 0 && "accepted invalid BCD");
     const ClockTime valid{1996, 2, 29, 4, 23, 58, 59};
-    assert(write_clock(valid) == ESP_OK && clock_frame[5] == 0x82 && clock_frame[6] == 0x96);
+    // An early failure disabling CLKOUT happens before STOP and leaves a working clock readable.
+    clock_registers = {0x00, 0x00, 0x59, 0x58, 0x23, 0x29, 4, 2, 0x24, 0, 0, 0, 0, 0x80, 0, 0};
+    clock_refused_register = ClockClkoutReg;
+    assert(write_clock(valid) == ESP_ERR_TIMEOUT && !(clock_registers[ClockControl1Reg] & 0x20));
+    assert(read_clock(clock) == ESP_OK && clock.year == 2024 && "early CLKOUT failure stopped working clock");
+    clock_registers[ClockClkoutReg] = 0x80;
+    // A failed calendar write leaves STOP set so subsequent reads refuse the chip.
+    clock_refused_register = ClockReg;
+    assert(write_clock(valid) == ESP_ERR_TIMEOUT && (clock_registers[ClockControl1Reg] & 0x20));
+    assert(read_clock(clock) == ESP_ERR_INVALID_RESPONSE && "failed write left clock readable");
+    assert(write_clock(valid) == ESP_OK && clock_registers[ClockControl1Reg] == 0x00 &&
+           clock_registers[ClockClkoutReg] == 0x00 &&
+           clock_registers[ClockReg + 5] == 0x82 && clock_registers[ClockReg + 6] == 0x96);
     assert(read_clock(clock) == ESP_OK && clock.year == valid.year);
+    uint8_t snapshot[16]{};
+    assert(nb_clock_read(nullptr, 16) == NB_NULL && nb_clock_snapshot(nullptr, 16) == NB_NULL);
+    assert(nb_clock_read(snapshot, 15) == NB_LENGTH && nb_clock_snapshot(snapshot, 17) == NB_LENGTH);
+    assert(nb_clock_read(snapshot, sizeof(snapshot)) == NB_IO && "snapshot accepted 1996");
+    const uint8_t net_bytes[7] = {0x30, 0x45, 0x23, 0x05, 0x20, 0x11, 0x26};
+    assert(!nb_clock_write(1, net_bytes, sizeof(net_bytes)) && !nb_clock_write(0, net_bytes, 6));
+    assert(!nb_clock_write(0, nullptr, sizeof(net_bytes)));
+    assert(nb_clock_write(0, net_bytes, sizeof(net_bytes)) == 1);
+    assert(nb_clock_snapshot(snapshot, sizeof(snapshot)) == NB_OK &&
+           snapshot[0] == 0x30 && snapshot[1] == 0x45 && snapshot[2] == 0x23 &&
+           snapshot[3] == 0x05 && snapshot[4] == 0x20 && snapshot[5] == 0x11 && snapshot[6] == 0x26);
     clock.year = 1900;
     assert(write_clock(clock) == ESP_ERR_INVALID_ARG);
 
@@ -620,7 +723,8 @@ int main() {
     assert(touch_asleep && "sleep left touch awake");
     assert(sleep_steps == "hold 3; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
     assert(opened == 0 && registered == 0 && "sleep kept I2C devices open");
-    assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE
+    uint8_t after_sleep[9]{};
+    assert(read_register(Peripheral::Clock, ClockControl1Reg, after_sleep, sizeof(after_sleep)) == ESP_ERR_INVALID_STATE
            && "sleep kept the bus published");
     std::puts("PASS A4 shared-bus ownership, client contention, clock, frontlight and panel transport");
 }

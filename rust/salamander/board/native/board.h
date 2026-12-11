@@ -59,6 +59,7 @@ int32_t nb_clock_read(uint8_t *out, size_t len);
  * a complete snapshot. On a valid-length NB_IO, output keeps the bytes the
  * failed read initialized and zero after them, for Home's DEV line only. */
 int32_t nb_clock_snapshot(uint8_t *out, size_t len);
+uint8_t nb_clock_write(uint8_t first, const uint8_t *bytes, size_t count);
 int32_t nb_boot(struct nb_boot *out);
 /* Same pinned SDK GPIO release wait; caller has excluded input polling. */
 void nb_wait_power_release(void);

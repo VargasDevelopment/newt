@@ -6,7 +6,6 @@
 #include "a4_display.h"
 #include "a4_panel.h"
 #include "a4_startup.h"
-#include <cstring>
 #else
 #include "clock_transaction.h"
 #include <InputManager.h>
@@ -210,40 +209,8 @@ int32_t nb_input_begin(void *input) {
 }
 uint32_t nb_millis(void) { return millis(); }
 uint32_t nb_micros(void) { return micros(); }
-#if FREEINK_DEVICE_EEGO_A4
-namespace {
-uint8_t bcd(uint8_t value) { return (value / 10) * 16 + value % 10; }
-uint8_t decimal(uint8_t value) { return (value >> 4) * 10 + (value & 15); }
-}
-int32_t nb_clock_read(uint8_t *out, size_t len) {
-    if (!out) return NB_NULL;
-    if (len != 16) return NB_LENGTH;
-    std::memset(out, 0, len);
-    salamander::a4::ClockTime time{};
-    if (salamander::a4::read_clock(time) != ESP_OK || time.year < 2000) return NB_IO;
-    // The firmware's clock consumer expects the existing calendar snapshot layout.
-    out[0] = bcd(time.second);
-    out[1] = bcd(time.minute);
-    out[2] = bcd(time.hour);
-    out[3] = bcd(time.weekday + 1);
-    out[4] = bcd(time.day);
-    out[5] = bcd(time.month);
-    out[6] = bcd(time.year - 2000);
-    return NB_OK;
-}
-int32_t nb_clock_snapshot(uint8_t *out, size_t len) { return nb_clock_read(out, len); }
-extern "C" uint8_t nb_clock_write(uint8_t first, const uint8_t* bytes, size_t count) {
-    if (first != 0 || count != 7 || !bytes || bytes[3] < 1 || bytes[3] > 7) return 0;
-    for (size_t i = 0; i < count; ++i) {
-        if ((bytes[i] >> 4) > 9 || (bytes[i] & 15) > 9) return 0;
-    }
-    const salamander::a4::ClockTime time{
-        uint16_t(2000 + decimal(bytes[6])), decimal(bytes[5]), decimal(bytes[4]),
-        uint8_t(bytes[3] - 1), decimal(bytes[2]), decimal(bytes[1]), decimal(bytes[0]),
-    };
-    return salamander::a4::write_clock(time) == ESP_OK;
-}
-#else
+#if !FREEINK_DEVICE_EEGO_A4
+// The A4's PCF8563 clock ABI is in a4_clock.cpp.
 int32_t nb_clock_read(uint8_t *out, size_t len) {
     return nb_clock_registers(Wire, BoardConfig::ACTIVE.sensors.rtcAddr, out, len, false);
 }
