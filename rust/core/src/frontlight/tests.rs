@@ -151,6 +151,18 @@ fn an_unconfirmed_commit_keeps_the_old_choice_published_and_shown() {
 }
 
 #[test]
+fn a_choice_replaces_a_damaged_record() {
+    let mut torn = record(0x0046_5001, 1);
+    torn[19] ^= 1;
+    let mut nvs = Nvs { slots: [Some(torn), None], ..Nvs::default() };
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut nvs, &mut light);
+    assert_eq!(runtime.commit(&mut nvs, WARM_80, &mut light), Commit::Saved);
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    assert_eq!(booted(&mut nvs, &mut light).saved(), WARM_80);
+}
+
+#[test]
 fn zero_brightness_saves_off_with_the_last_nonzero_level() {
     let mut nvs = Nvs { slots: [Some(record(0x0046_5001, 1)), None], ..Nvs::default() };
     let mut light = Lm3630a::new(Capability::DualBankWarmth);
@@ -188,6 +200,15 @@ fn a_refused_write_is_retried_and_a_failed_probe_writes_nothing() {
     light.refuse = false;
     runtime.cancel(&mut light);
     assert_eq!(light.writes, [WARM_80, WARM_80]);
+
+    // A refused live write is retried once the interval elapses.
+    light.writes.clear();
+    light.refuse = true;
+    runtime.preview(Frontlight::new(true, 30, 0), 100, &mut light);
+    light.refuse = false;
+    runtime.poll(139, &mut light);
+    runtime.poll(140, &mut light);
+    assert_eq!(light.writes, [Frontlight::new(true, 30, 0), Frontlight::new(true, 30, 0)]);
 
     let mut absent = Lm3630a::new(Capability::None);
     let mut runtime = booted(&mut nvs, &mut absent);

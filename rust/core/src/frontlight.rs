@@ -114,6 +114,9 @@ impl FrontlightCodec {
 impl Codec<20> for FrontlightCodec {
     type Value = Frontlight;
     const NAMESPACE: &'static str = "newt_light";
+    // A damaged record already restored as the default; without this, no
+    // later choice could ever be saved.
+    const REPLACE_DAMAGED: bool = true;
 
     fn known(bytes: &[u8]) -> bool {
         scalar_known(bytes, MAGIC)
@@ -208,6 +211,8 @@ impl Runtime {
         self.write(self.saved, None, light);
     }
 
+    /// A refused live write stays pending, so `poll` retries it after the
+    /// interval instead of leaving the light on a stale draft.
     fn write<L: Light>(&mut self, state: Frontlight, now_ms: Option<u32>, light: &mut L) {
         self.pending = None;
         if self.capability == Capability::None || self.shown == Some(state) {
@@ -216,6 +221,9 @@ impl Runtime {
         self.shown = light.apply(state).then_some(state);
         if now_ms.is_some() {
             self.last_write_ms = now_ms;
+            if self.shown.is_none() {
+                self.pending = Some(state);
+            }
         }
     }
 }
