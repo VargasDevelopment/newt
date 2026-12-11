@@ -113,6 +113,8 @@ def main():
                  "brightness outside bounds"),
                 (2, "dark-bank", "uint8_t((warm ? WarmEnable : 0) | (cool ? CoolEnable : 0))",
                  "uint8_t(WarmEnable | CoolEnable)", "dark bank enabled"),
+                (2, "code-split", "float(level) - CodesPerE * logf(100.0f / float(share))",
+                 "float(level) * float(share) / 100.0f + 0 * CodesPerE", "warmth dimmed the light"),
                 (2, "floor", "scaled < MinimumCode ? MinimumCode : scaled", "scaled < MinimumCode ? scaled : scaled",
                  "1% stayed dark"),
                 (2, "absent-write", "    if (!available) return ESP_ERR_NOT_FOUND;\n", "",

@@ -4,6 +4,7 @@
 #include "a4_peripherals.h"
 
 #include <Arduino.h>
+#include <math.h>
 
 #include "BoardConfig.h"
 #include "board.h"
@@ -17,6 +18,10 @@ constexpr uint8_t Control = 0x00, WarmBank = 0x03, CoolBank = 0x04;
 constexpr uint8_t WarmEnable = 0x04, CoolEnable = 0x02;
 // The SDK's floor: lower nonzero codes leave a bank visibly dark.
 constexpr uint8_t MinimumCode = 4;
+// Control bits 4 and 3 stay clear, so a bank's current is exponential in its
+// code, I = Imax * 0.85^(44 - (code + 1) / 5.8181): lowering a code by
+// CodesPerE * ln(r) divides the current by r.
+constexpr float CodesPerE = 35.80f;
 bool available;
 bool configured;
 // Register 0x00 as last written while configured.
@@ -32,9 +37,12 @@ esp_err_t write_register(uint8_t reg, uint8_t value) {
     return a4_i2c::write(Frontlight, packet, sizeof(packet));
 }
 
+// The bank's share of the level's current, not of its code: a code split
+// would dim a 50/50 mix to about 6%. Unlike the SDK, warmth keeps brightness.
 uint8_t code(unsigned level, unsigned share) {
-    const auto scaled = level * share / 100;
-    return uint8_t(scaled == 0 ? 0 : scaled < MinimumCode ? MinimumCode : scaled);
+    if (share == 0) return 0;
+    const auto scaled = lroundf(float(level) - CodesPerE * logf(100.0f / float(share)));
+    return uint8_t(scaled < MinimumCode ? MinimumCode : scaled);
 }
 
 // Full masks are whole registers. Partial masks preserve the SDK's
@@ -91,7 +99,7 @@ esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
     }
     if (!available) return ESP_ERR_NOT_FOUND;
 
-    // Any lit level drives at least one bank: 1% is code 2, split 1/1 or 0/2.
+    // Any lit level drives each bank with a share at MinimumCode or more.
     const auto level = brightness * 255u / 100;
     const uint8_t warm = code(level, warmth), cool = code(level, 100u - warmth);
     const auto enables = uint8_t((warm ? WarmEnable : 0) | (cool ? CoolEnable : 0));

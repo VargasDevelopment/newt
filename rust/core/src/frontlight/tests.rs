@@ -209,7 +209,9 @@ fn a_refused_write_is_retried_and_a_failed_probe_writes_nothing() {
     light.refuse = true;
     let mut runtime = booted(&mut nvs, &mut light);
     light.refuse = false;
+    assert!(runtime.pending(), "a refused restore was dropped");
     runtime.poll(0, &mut light);
+    assert!(!runtime.pending(), "a shown light still asks for the clock");
     runtime.poll(1, &mut light);
     assert_eq!(light.writes, [WARM_80, WARM_80], "a refused boot restore stayed dark");
 

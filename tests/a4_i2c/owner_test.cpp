@@ -338,14 +338,15 @@ void clients_test() {
     light_registers[0x00] = 0xc0;
     light_registers[0x05] = 0xe0;
     light_registers[0x06] = 0xe0;
-    // 1% fully cool is code 2, raised to the floor on the cool bank alone.
+    // 1% fully cool is level 2, raised to the floor on the cool bank alone.
     assert(set_frontlight(true, 1, 0) == ESP_OK && light_on);
     assert(light_registers[0x03] == 0 && light_registers[0x04] == 4 && "1% stayed dark");
     assert(light_registers[0x00] == 0x42 && "dark bank enabled");
     assert(light_registers[0x01] == 0x18 && light_registers[0x05] == 0xf0 && light_registers[0x06] == 0xf0);
     assert(light_registers[0x50] == 3 && light_registers[0x02] == 0x38);
-    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x03] == 102 &&
-           light_registers[0x04] == 153 && light_registers[0x00] == 0x46);
+    // 40% and 60% of full current: 255 - 35.8 ln(2.5) and 255 - 35.8 ln(5/3).
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x03] == 222 &&
+           light_registers[0x04] == 237 && light_registers[0x00] == 0x46 && "warmth dimmed the light");
     landed_failure = 0x00;
     assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x44);
     assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46

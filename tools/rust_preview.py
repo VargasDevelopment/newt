@@ -237,6 +237,8 @@ def build_a4_panel(build):
                    '-DFREEINK_DEVICE_EEGO_A4=1', '-DNEWT_PREVIEW_A4=1',
                    '-I', fixture / 'fakes', '-I', native, '-I', gsl, '-c', source, '-o', obj])
         build.objects.append(obj)
+    # The frontlight's current split uses libm.
+    build.objects.append('-lm')
 
 
 def cli(firmware: Path, path: Path | None = None) -> Path:

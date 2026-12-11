@@ -17,7 +17,8 @@ RESTORE = ("home_startup.rs",
            "        #[cfg(feature = \"a4\")]\n        self.light.restore(&mut NvsBlobBackend::new(&mut self.nvs), &mut self.bus.board);\n",
            "")
 POLL = ("app_runtime/run_loop.rs",
-        "        #[cfg(feature = \"a4\")]\n        home.light.poll(home.bus.board.millis(), &mut home.bus.board);\n",
+        "        #[cfg(feature = \"a4\")]\n        if home.light.pending() {\n"
+        "            home.light.poll(home.bus.board.millis(), &mut home.bus.board);\n        }\n",
         "")
 
 
@@ -68,8 +69,8 @@ def boot(firmware, world, slots, keys=(), kind="power-on", conf=None):
     return light(world)
 
 
-# 80% is code 204: 70% warm is 142 and the cool rest 61.
-WARM_80 = (142, 61)
+# 80% is level 204: 70% of its current is 204 - 35.8 ln(10/7) and 30% is 204 - 35.8 ln(10/3).
+WARM_80 = (191, 161)
 
 
 def check(firmware, world):

@@ -193,8 +193,13 @@ impl Runtime {
         }
     }
 
+    /// Whether `poll` has a write to make, so an idle loop reads no clock.
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Write a draft held back by the limit, or retry a refused write. The
-    /// run loop calls this every pass.
+    /// run loop calls this on every pass that has one `pending`.
     pub fn poll<L: Light>(&mut self, now_ms: u32, light: &mut L) {
         if let Some(draft) = self.pending {
             self.preview(draft, now_ms, light);
