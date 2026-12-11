@@ -47,6 +47,7 @@ REPOSITORY = 'VargasDevelopment/newt'
 CATALOG = 'catalog.json'
 POINTERS = 'updates/1'
 NOTICES = 'NOTICES.txt'
+PUBLISHED = '%Y-%m-%dT%H:%M:%SZ'  # GitHub's published_at
 HISTORY = 20  # stable releases listed for What's new and per-target history
 READERS = 8  # parallel manifest downloads: one at a time, a live run took minutes
 DIGEST = re.compile('sha256:([0-9a-f]{64})')
@@ -85,11 +86,15 @@ def checked(release, read):
     assets = {asset['name']: asset for asset in release['assets']}
     require(len(assets) == len(release['assets']), f'{tag} repeats an asset name')
     require(NOTICES in assets, f'{tag} has no {NOTICES}')
-    try:  # GitHub's one format; the date is the catalog's, so nothing looser is accepted
-        published = datetime.strptime(release['published_at'], '%Y-%m-%dT%H:%M:%SZ').date().isoformat()
+    try:
+        published = datetime.strptime(release['published_at'], PUBLISHED)
     except (KeyError, TypeError, ValueError):
-        raise ValueError(f'{tag} has no publication time') from None
-    shared = {'tag': tag, 'published': published, 'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])}}
+        published = None
+    # GitHub's one format, exactly: strptime alone also takes 2026-1-2t3:4:5z
+    require(published is not None and published.strftime(PUBLISHED) == release['published_at'],
+            f'{tag} has no publication time')
+    shared = {'tag': tag, 'published': published.date().isoformat(),
+              'notices': {'name': NOTICES, 'sha256': digest(release, assets[NOTICES])}}
     builds = {profile.id: verified(release, assets, profile, read, shared) for profile in PROFILES.values()}
     return {target: build for target, build in builds.items() if build is not None}
 
@@ -143,10 +148,10 @@ def kind(release):
 def catalog_files(releases, read):
     """{path: bytes} for catalog.json and every pointer. Checks every stable release and nightly,
     so any corrupt one refuses the catalog."""
+    tags = [release['tag_name'] for release in releases if release.get('draft') is False]
+    require(len(set(tags)) == len(tags), 'A tag has more than one release')
     published = sorted((release for release in releases if kind(release)),
                        key=lambda release: semver_key(release['tag_name'][1:]), reverse=True)
-    tags = [release['tag_name'] for release in published]
-    require(len(set(tags)) == len(tags), 'A tag has more than one release')
     with ThreadPoolExecutor(READERS) as pool:  # map keeps release order, and raises the first refusal in it
         carried = list(pool.map(lambda release: checked(release, read), published))
     stables = [builds for release, builds in zip(published, carried) if kind(release) == 'stable']
@@ -185,12 +190,14 @@ def write_tree(out, files):
 
 def drift(out, files):
     """Every way the folder `out` differs from `files`: a missing, extra or changed file. A symlink
-    counts as a file, so a linked folder cannot hide pointers."""
+    counts as a file, so a linked folder cannot hide pointers, and never matches, since an upload
+    may copy the link rather than its bytes."""
     found = {path.relative_to(out).as_posix(): path for path in out.rglob('*')
              if path.is_symlink() or not path.is_dir()}
     return ([f'missing {path}' for path in sorted(files.keys() - found.keys())] +
             [f'unexpected {path}' for path in sorted(found.keys() - files.keys())] +
-            [f'differs {path}' for path in sorted(files.keys() & found.keys()) if found[path].read_bytes() != files[path]])
+            [f'differs {path}' for path in sorted(files.keys() & found.keys())
+                                if found[path].is_symlink() or found[path].read_bytes() != files[path]])
 
 
 def snapshot_input(folder):

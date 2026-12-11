@@ -269,6 +269,8 @@ class CatalogTests(unittest.TestCase):
             ('publication time', lambda release: release.update(published_at='2026-12-01T'), 'no publication time'),
             ('time offset', lambda release: release.update(published_at='2026-12-01T23:55:00-00:75'),
              'no publication time'),
+            ('short fields', lambda release: release.update(published_at='2026-1-2T3:4:5Z'), 'no publication time'),
+            ('lower case', lambda release: release.update(published_at='2026-12-01t12:00:00z'), 'no publication time'),
             ('repeated asset', lambda release: release['assets'].append(dict(release['assets'][0], digest='x')),
              'repeats an asset name'),
         )
@@ -281,13 +283,23 @@ class CatalogTests(unittest.TestCase):
                 self.assertRefused(releases, message)
 
     def test_every_stable_release_and_nightly_is_checked(self):
-        releases = Releases()
-        releases.add('0.15.0', [X3.id], legacy=True)
-        releases.add('0.16.0', BOTH, legacy=True)
-        releases.add('0.16.1-dev.2612190900', BOTH, legacy=True)
-        corrupt = releases.files['v0.15.0', 'newt-xteink-x3.manifest'].replace(b'kind=newt', b'kind=other')
-        releases.replace('v0.15.0', 'newt-xteink-x3.manifest', corrupt)  # older than every channel's release
-        self.assertRefused(releases, 'v0.15.0: newt-xteink-x3.manifest is not a valid Newt manifest')
+        def stable_past_the_history(releases):
+            for minor in range(15, 36):
+                releases.add(f'0.{minor}.0', BOTH, legacy=True)
+            return 'v0.15.0', 'newt-xteink-x3.manifest'
+
+        def superseded_nightly(releases):
+            releases.add('0.16.0', BOTH, legacy=True)
+            releases.add('0.16.1-dev.2612190900', BOTH, legacy=True)
+            releases.add('0.16.1-dev.2612200900', BOTH, legacy=True)
+            return 'v0.16.1-dev.2612190900', 'newt-eego-a4.manifest'
+
+        for case in (stable_past_the_history, superseded_nightly):
+            with self.subTest(case.__name__):
+                releases = Releases()
+                tag, name = case(releases)
+                releases.replace(tag, name, releases.files[tag, name].replace(b'kind=newt', b'kind=other'))
+                self.assertRefused(releases, f'{tag}: {name} is not a valid Newt manifest')
 
     def test_a_release_without_a_pair_is_still_checked(self):
         for name, corrupt, message in (
@@ -328,8 +340,11 @@ class CatalogTests(unittest.TestCase):
     def test_refuses_a_repeated_tag(self):
         releases = Releases()
         releases.add('0.16.0', [X3.id], legacy=True)
-        releases.releases.append(dict(releases.releases[0], published_at='2026-12-09T12:00:00Z'))
-        self.assertRefused(releases, 'A tag has more than one release')
+        for prerelease in (False, True):  # a copy that would not count still repeats the tag
+            with self.subTest(prerelease=prerelease):
+                releases.releases[1:] = [dict(releases.releases[0], prerelease=prerelease,
+                                              published_at='2026-12-09T12:00:00Z')]
+                self.assertRefused(releases, 'A tag has more than one release')
 
     def test_check_finds_every_drift(self):
         releases = Releases()
@@ -347,6 +362,9 @@ class CatalogTests(unittest.TestCase):
             'unexpected updates/1/other/test.manifest':
                 lambda pointers: (pointers / 'other').mkdir() or (pointers / 'other/test.manifest').write_bytes(b'x'),
             'unexpected updates/1/linked': lambda pointers: (pointers / 'linked').symlink_to('xteink-x3'),
+            'differs updates/1/xteink-x3/stable.manifest':  # a link to the right bytes, outside the tree
+                lambda pointers: (pointers / 'xteink-x3/stable.manifest').symlink_to(
+                    (pointers / 'xteink-x3/stable.manifest').rename(pointers.parents[2] / 'kept')),
         }
         with tempfile.TemporaryDirectory() as scratch:
             snapshot = Path(scratch) / 'snapshot'
@@ -395,8 +413,6 @@ CONTROLS = (
     ('checked(release, read), published))', 'checked(release, read), published[:2]))',
      'test_every_stable_release_and_nightly_is_checked'),
     ("    require(NOTICES in assets, f'{tag} has no {NOTICES}')\n", '', 'test_a_release_without_a_pair_is_still_checked'),
-    ("datetime.strptime(release['published_at'], '%Y-%m-%dT%H:%M:%SZ')", "datetime.fromisoformat(release['published_at'])",
-     'test_refuses_a_manifest_that_disagrees_with_its_release'),
     ("    rows = gh('--paginate', ", '    rows = gh(', 'test_github_input_reads_every_page_and_the_asset_bytes'),
     ("                                      '-H', 'Accept: application/octet-stream'))", '))',
      'test_github_input_reads_every_page_and_the_asset_bytes'),
@@ -406,7 +422,14 @@ CONTROLS = (
      "    if release.get('prerelease') is True:", 'test_only_stable_releases_and_nightlies_count'),
     ("    if release.get('prerelease') is True and NIGHTLY_TAG.fullmatch(tag):",
      "    if NIGHTLY_TAG.fullmatch(tag):", 'test_only_stable_releases_and_nightlies_count'),
-    (" if found[path].read_bytes() != files[path]]", ' if False]', 'test_check_finds_every_drift'),
+    (" if found[path].is_symlink() or found[path].read_bytes() != files[path]]",
+     " if found[path].read_bytes() != files[path]]", 'test_check_finds_every_drift'),
+    ("found[path].read_bytes() != files[path]]", 'False]', 'test_check_finds_every_drift'),
+    ("    tags = [release['tag_name'] for release in releases if release.get('draft') is False]",
+     "    tags = [release['tag_name'] for release in releases if kind(release)]", 'test_refuses_a_repeated_tag'),
+    ("    require(published is not None and published.strftime(PUBLISHED) == release['published_at'],",
+     '    require(published is not None,',
+     'test_refuses_a_manifest_that_disagrees_with_its_release'),
     ('             if path.is_symlink() or not path.is_dir()}', '             if not path.is_dir()}',
      'test_check_finds_every_drift'),
     ("    require(len(set(tags)) == len(tags),", '    require(True,', 'test_refuses_a_repeated_tag'),

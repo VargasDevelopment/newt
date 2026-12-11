@@ -396,7 +396,7 @@ The output depends only on the published releases and their manifest files,
 read through `gh` or from a snapshot folder. It has no clock and no hand
 input, so the same releases always give the same bytes. One run writes a new
 folder and never replaces one; `--check` rebuilds the output and refuses any
-missing, extra or different file.
+missing, extra, different or symlinked file.
 
 **Which release.** A release carries a target when it has that target's
 `newt-<target>.bin` and `newt-<target>.manifest`. An X3 release from before
