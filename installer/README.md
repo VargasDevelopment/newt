@@ -206,13 +206,14 @@ python3 tests/installer_test.py --write
 ## CI
 
 With `--negative-controls`, `tests/installer_test.py` runs its `CONTROLS`,
-each breaking one rule in a scratch copy and expecting vitest to fail: among
-them blank otadata selecting with sequence 1, a write guard that allows any
-write, the firmware that stays left unchecked, a device the page did not
-identify reaching the survey, an unreleased device on the public page, and
-another device's release in its build. Public CI installs the locked packages first, so it runs all of
-it. A CI runner without `installer/node_modules` (under `GITHUB_ACTIONS`)
-runs only the vector and wordmark checks and skips the rest with a loud line.
+each breaking one rule in a scratch copy and expecting a test of that file to
+fail: among them blank otadata selecting with sequence 1, a write guard that
+allows any write, the firmware that stays left unchecked, a device the page
+did not identify reaching the survey, an unreleased device on the public page,
+and another device's release in its build. Public CI installs the locked
+packages first, so it runs all of it. A CI runner without
+`installer/node_modules` (under `GITHUB_ACTIONS`) runs only the vector and
+wordmark checks and skips the rest with a loud line.
 Locally a missing `installer/node_modules` fails the gate.
 
 ## Build the page

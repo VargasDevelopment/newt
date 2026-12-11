@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { deviceRegistry } from '../src/device-registry.ts';
 import { A4, romChip, X3 } from '../src/devices.ts';
 import { identifyTarget } from '../src/identify.ts';
@@ -25,6 +25,21 @@ describe('identifyTarget', () => {
     ['a short table read', C3, X3.flashBytes, X3_TABLE.subarray(1)],
   ])('is unknown for %s', (_name, chip, flash, table) => {
     expect(identifyTarget(chip, flash, table)).toBe('unknown');
+  });
+
+  it('is unknown when two registered devices match', async () => {
+    vi.resetModules();
+    vi.doMock('../src/device-registry.ts', async (importOriginal) => {
+      const real = await importOriginal<typeof import('../src/device-registry.ts')>();
+      return { ...real, deviceRegistry: { ...real.deviceRegistry, devices: [X3, { ...X3, id: 'xteink-x3-twin' }] } };
+    });
+    try {
+      const { identifyTarget: twinIdentify } = await import('../src/identify.ts');
+      expect(twinIdentify(C3, X3.flashBytes, X3_TABLE)).toBe('unknown');
+    } finally {
+      vi.doUnmock('../src/device-registry.ts');
+      vi.resetModules();
+    }
   });
 
   // Otherwise a device could match two profiles, and identifyTarget would refuse it.

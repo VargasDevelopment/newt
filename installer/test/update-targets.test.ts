@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { deviceRegistry, type TargetProfile } from '../src/device-registry.ts';
 import { fromHex, sha256Hex } from '../src/digest.ts';
 import { A4, romChip, X3 } from '../src/devices.ts';
@@ -9,6 +9,22 @@ import { Session } from '../src/session.ts';
 import { classify, HEAD_BYTES } from '../src/slots.ts';
 import { FakeX3 } from './fake-device.ts';
 import vectors from './update-target-vectors.json';
+
+// The A4 shares the X3's slot geometry. Here its otadata and app slots move,
+// so an A4 install that wrote at the X3's addresses would fail these tests.
+vi.mock('../src/device-registry.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/device-registry.ts')>();
+  const [x3, a4] = real.deviceRegistry.devices;
+  const moved: Record<string, { offset: number; size?: number }> = {
+    nvs: { offset: 0x9000, size: 0x3000 }, otadata: { offset: 0xc000 }, app0: { offset: 0x20000 }, app1: { offset: 0x790000 },
+  };
+  const a4Moved = {
+    ...a4,
+    slots: { ...a4.slots, otadata: 0xc000, offsets: [0x20000, 0x790000] },
+    partitions: a4.partitions.map((entry) => ({ ...entry, ...moved[entry.label] })),
+  };
+  return { ...real, deviceRegistry: { ...real.deviceRegistry, devices: [x3, a4Moved] } };
+});
 
 async function imageFor(vector: (typeof vectors.images)[number], profile: TargetProfile): Promise<Uint8Array> {
   const foreign = profile === X3 ? A4 : X3;
@@ -149,6 +165,6 @@ it('an A4 page installs on an A4 it identifies, writing only the spare and one s
   session.next();
   await session.install();
   expect(session.screen.kind).toBe('done');
-  expect(reader.writes).toEqual([[A4.slots.offsets[1], image.length], [A4.slots.otadata, 4096]]);
+  expect(reader.writes).toEqual([[0x790000, image.length], [0xc000, 4096]]);
   expect(reader.flash.subarray(TABLE_OFFSET, TABLE_OFFSET + table.length)).toEqual(table);
 });

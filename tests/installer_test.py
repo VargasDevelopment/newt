@@ -58,6 +58,11 @@ CONTROLS = {
     'the survey installs on a device it did not identify':
         ('src/session.ts', 'if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)',
          'if (false && identifyTarget(device.chip, device.flashBytes, table) !== profile.id)'),
+    "the install writes at the X3's addresses whatever its device":
+        ('src/session.ts', 'const layout = slotLayout(profile);',
+         'const layout = slotLayout({ ...profile, slots: { ...profile.slots, otadata: 0xe000, offsets: [0x10000, 0x780000] } });'),
+    'identification picks one of two matching devices':
+        ('src/identify.ts', 'return only && others.length === 0 ? only.id', 'return only ? only.id'),
     "identification accepts another device's partition table":
         ('src/identify.ts', '&& isProfileTable(table, profile),', '),'),
     "the plan installs beside another device's Newt in the boot slot":
@@ -165,7 +170,11 @@ def run_controls():
             if text.count(good) != 1:
                 sys.exit(f'FAIL control "{name}": its anchor is not in installer/{source} exactly once')
             broken.write_text(text.replace(good, bad))
-            if node('vitest', 'run', cwd=copy, quiet=True) == 0:
+            # Only the tests that import the broken file run, and at least one
+            # of them must fail: finding no test is not a caught break.
+            report = copy / 'report.json'
+            node('vitest', 'related', '--run', source, '--reporter=json', f'--outputFile={report}', cwd=copy, quiet=True)
+            if not report.exists() or json.loads(report.read_text())['numFailedTests'] == 0:
                 sys.exit(f'FAIL control "{name}": vitest passed with the rule broken')
         print(f'PASS control: vitest fails when {name}', flush=True)
 
