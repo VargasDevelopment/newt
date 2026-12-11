@@ -552,7 +552,7 @@ CASES = [
      'if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") }',
      'SystemButtons::confirm_only(b"Books")'),
     (add_books_one_device_note, 'add_books/screens.rs',
-     'c.paragraph(265, 398, Some(b"One device at a time."), 18, 213, 455);', ''),
+     'c.paragraph(LEFT + 215, SYSTEM_BODY_TOP + 252, Some(b"One device at a time."), 18, WIDTH - 215, SYSTEM_BODY_TOP + 309);', ''),
     (add_books_results_summary, 'add_books/screens.rs',
      'let more = summary_overflow(count, group_shown);',
      'let more = attempts.iter().filter(|attempt| attempt.result.is_some()).count().saturating_sub(group_shown);'),
@@ -584,10 +584,10 @@ CASES = [
      '.map(update::ReturnOffer::Offered).unwrap_or_default();',
      '.map(|_| update::ReturnOffer::None).unwrap_or_default();'),
     (official_return, 'update_mode.rs',
-     'let mut intent = update::dispatch_update(view, action.0, action.1, &Wipe);',
-     'let mut intent = update::dispatch_update(view, action.0, action.1, &Wipe); '
+     'let mut intent = update::dispatch_update(view, action, side, &Wipe);',
+     'let mut intent = update::dispatch_update(view, action, side, &Wipe); '
      'if view.page == update::UpdatePage::Confirm { '
-     'intent = update::dispatch_update(view, action.0, action.1, &Wipe); }'),
+     'intent = update::dispatch_update(view, action, side, &Wipe); }'),
     (official_return_refusals, 'update_download/official_return.rs',
      'self.0.sync_raw(fd).ok()', 'Some(())'),
     (check_after_save, 'update_mode.rs',
