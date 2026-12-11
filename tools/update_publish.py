@@ -21,8 +21,7 @@ import re
 import sys
 
 from bench_candidate import VARIANT, Candidate, json_bytes, require, sha, validate_image
-from daily_firmware import (A4_BUILD_DIRECTORY, A4_FEATURES, A4_IDENTITY_RECEIPT, A4_VARIANT,
-                            BUILD_DIRECTORY, IDENTITY_RECEIPT, IMAGE, require_daily_image)
+from daily_firmware import A4_FEATURES, A4_VARIANT, BUILD_DIRECTORY, IDENTITY_RECEIPT, IMAGE, default_build, require_daily_image
 from device_profiles import PROFILES, X3, target_argument
 from update_manifest import SEMVER2, UpdateManifest, write_manifest
 import x3_slots
@@ -35,6 +34,7 @@ def newt_manifest(image, receipt, profile=X3, *, tagged=False):
     require(isinstance(receipt, dict), 'The identity receipt is not a JSON object')
     if profile.legacy_release_alias:
         require_daily_image(receipt)
+        require(receipt.get('target', profile.id) == profile.id, 'The build receipt names a different target')
         variant = VARIANT
     else:
         require(receipt.get('image') == IMAGE and receipt.get('features') == list(A4_FEATURES) and
@@ -68,15 +68,19 @@ def newt_manifest(image, receipt, profile=X3, *, tagged=False):
 
 def publish(out, kind, image, text):
     """Writes `<kind>.bin`, then `<kind>.manifest`; never replaces either. Returns their SHA-256s."""
+    return publish_files(out, {f'{kind}.bin': image, f'{kind}.manifest': text})
+
+
+def publish_files(out, files):
+    """Stage checked files without replacing any existing output."""
     out.mkdir(parents=True, exist_ok=True)
-    paths = out / f'{kind}.bin', out / f'{kind}.manifest'
-    taken = [path.name for path in paths if os.path.lexists(path)]
+    taken = [name for name in files if os.path.lexists(out / name)]
     require(not taken, f'{out} already holds {" and ".join(taken)}; publish into a new folder')
-    for path, data in zip(paths, (image, text)):
-        with path.open('xb') as file:
+    for name, data in files.items():
+        with (out / name).open('xb') as file:
             file.write(data)
     # Digests of the files as written, not of what was meant to be written.
-    return [(path.name, sha(path.read_bytes())) for path in paths]
+    return [(name, sha((out / name).read_bytes())) for name in files]
 
 
 def main(argv=None):
@@ -102,8 +106,7 @@ def main(argv=None):
             candidate = Candidate(args.candidate, args.manifest_sha256, profile)
             image, receipt = candidate.image, candidate.identity
         else:
-            directory, receipt_path = (BUILD_DIRECTORY, IDENTITY_RECEIPT) if profile.legacy_release_alias else (
-                A4_BUILD_DIRECTORY, A4_IDENTITY_RECEIPT)
+            directory, receipt_path = default_build(profile)
             image = (args.image or ROOT / directory / 'firmware.bin').read_bytes()
             receipt = json_bytes((args.receipt or ROOT / receipt_path).read_bytes())
         text = newt_manifest(image, receipt, profile, tagged=args.format == 2)
