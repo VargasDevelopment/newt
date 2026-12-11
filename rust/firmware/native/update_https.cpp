@@ -4,13 +4,20 @@
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_timer.h>
-#include <mbedtls/platform.h>
-#include <multi_heap.h>
 #include <lwip/sockets.h>
 #include <arch/sys_arch.h>
 #include <cstddef>
 #include <cstdint>
+#if FREEINK_DEVICE_EEGO_A4
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <a4_sweep_gate.h>
+#else
+#include <mbedtls/platform.h>
+#include <multi_heap.h>
 #include <new>
+#endif
 
 #ifndef NEWT_CRT_BUNDLE_PATH
 #error "NEWT_CRT_BUNDLE_PATH must name the Root-pinned existing certificate bundle"
@@ -36,7 +43,11 @@ extern "C" void* nh_http_init(const char* url,std::uint32_t timeout) {
   config.disable_auto_redirect=true;
   config.buffer_size=1024;
   config.buffer_size_tx=2048+512;
+#if FREEINK_DEVICE_EEGO_A4
+  config.user_agent="Newt A4";
+#else
   config.user_agent="Newt X3";
+#endif
   config.event_handler=headerEvent;
   config.crt_bundle_attach=esp_crt_bundle_attach;
   return esp_http_client_init(&config);
@@ -62,6 +73,72 @@ extern "C" bool nh_http_complete(void* client) {
 }
 extern "C" void nh_http_close(void* client) { esp_http_client_close(static_cast<esp_http_client_handle_t>(client)); }
 extern "C" void nh_http_cleanup(void* client) { esp_http_client_cleanup(static_cast<esp_http_client_handle_t>(client)); }
+#if FREEINK_DEVICE_EEGO_A4
+namespace {
+struct FreertosSweepLock {
+  StaticSemaphore_t storage{};
+  SemaphoreHandle_t handle = nullptr;
+  void ensure_init() {
+    if (!handle) handle = xSemaphoreCreateMutexStatic(&storage);
+  }
+  void acquire() {
+    ensure_init();
+    xSemaphoreTake(handle, portMAX_DELAY);
+  }
+  void release() { xSemaphoreGive(handle); }
+};
+newt::a4::SweepGate<FreertosSweepLock> s_sweep_gate;
+TaskHandle_t s_sweep_worker = nullptr;
+void sweepWorkerTask(void*) {
+  for (;;) {
+    uint32_t generation = 0;
+    if (xTaskNotifyWait(0, 0xffffffffu, &generation, portMAX_DELAY) == pdTRUE) {
+      s_sweep_gate.dispatch(generation);
+    }
+  }
+}
+bool ensureSweepWorker() {
+  if (s_sweep_worker) return true;
+  // Spawned lazily on Update mode's first HTTPS request (never on reading boots)
+  // so the shared esp_timer dispatcher never blocks on a mutex or lwIP lock.
+  return xTaskCreatePinnedToCore(
+             sweepWorkerTask, "newt_https_swp", 3072, nullptr, tskIDLE_PRIORITY + 2, &s_sweep_worker, 0) == pdPASS;
+}
+void sweepTrampoline(void* token) {
+  const auto generation = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(token));
+  if (s_sweep_worker) {
+    xTaskNotify(s_sweep_worker, generation, eSetValueWithOverwrite);
+  }
+}
+}  // namespace
+extern "C" void* nh_timer_create(esp_timer_cb_t callback,void* deadline) {
+  if (!ensureSweepWorker()) return nullptr;
+  const auto generation = s_sweep_gate.arm(callback, deadline);
+  esp_timer_create_args_t args{};
+  args.callback=sweepTrampoline;
+  args.arg=reinterpret_cast<void*>(static_cast<std::uintptr_t>(generation));
+  args.name="newt_https";
+  esp_timer_handle_t timer=nullptr;
+  if (esp_timer_create(&args,&timer)!=ESP_OK) {
+    s_sweep_gate.cancel_and_drain();
+    return nullptr;
+  }
+  return timer;
+}
+extern "C" bool nh_timer_start(void* timer,std::uint64_t interval) {
+  return esp_timer_start_periodic(static_cast<esp_timer_handle_t>(timer),interval)==ESP_OK;
+}
+extern "C" void nh_timer_stop(void* timer) {
+  esp_timer_stop(static_cast<esp_timer_handle_t>(timer));
+  s_sweep_gate.cancel_and_drain();
+}
+extern "C" void nh_timer_delete(void* timer) {
+  auto* handle = static_cast<esp_timer_handle_t>(timer);
+  esp_timer_stop(handle);
+  s_sweep_gate.cancel_and_drain();
+  esp_timer_delete(handle);
+}
+#else
 extern "C" void* nh_timer_create(esp_timer_cb_t callback,void* deadline) {
   esp_timer_create_args_t args{};
   args.callback=callback;
@@ -75,11 +152,13 @@ extern "C" bool nh_timer_start(void* timer,std::uint64_t interval) {
 }
 extern "C" void nh_timer_stop(void* timer) { esp_timer_stop(static_cast<esp_timer_handle_t>(timer)); }
 extern "C" void nh_timer_delete(void* timer) { esp_timer_delete(static_cast<esp_timer_handle_t>(timer)); }
+#endif
 extern "C" int nh_socket_first() { return LWIP_SOCKET_OFFSET; }
 extern "C" int nh_socket_count() { return CONFIG_LWIP_MAX_SOCKETS; }
 extern "C" void nh_socket_shutdown(int fd) { lwip_shutdown(fd,SHUT_RDWR); }
 extern "C" void nh_socket_sem_deinit() { sys_thread_sem_deinit(); }
 
+#if !FREEINK_DEVICE_EEGO_A4
 struct alignas(16) TlsFrameLoan {
   multi_heap_handle_t heap;
   TaskHandle_t owner;
@@ -118,3 +197,4 @@ extern "C" int nh_tls_install(void* (*callocFn)(std::size_t,std::size_t),void (*
 extern "C" int nh_tls_restore() { return mbedtls_platform_set_calloc_free(defaultCalloc,defaultFree); }
 extern "C" void* nh_tls_default_calloc(std::size_t count,std::size_t size) { return defaultCalloc(count,size); }
 extern "C" void nh_tls_default_free(void* bytes) { defaultFree(bytes); }
+#endif

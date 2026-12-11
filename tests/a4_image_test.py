@@ -7,7 +7,9 @@ import unittest
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from a4_image import require_descriptor, require_partitions, require_s3_header, require_wire_free
+from a4_image import (elf_memory_usage_from_sections, parse_size_sections,
+                      require_descriptor, require_partitions, require_s3_header,
+                      require_s3_link_boundaries, require_wire_free)
 
 
 class A4ImageTest(unittest.TestCase):
@@ -18,6 +20,45 @@ class A4ImageTest(unittest.TestCase):
                        '40120000 T i2cInit', '         U i2c_driver_install'):
             with self.subTest(symbol=symbol), self.assertRaisesRegex(ValueError, 'Wire symbols'):
                 require_wire_free(symbol)
+
+    def test_s3_link_boundaries_enforce_zero_lending_and_profile_symbols(self):
+        offline = '40120000 T newt_rust_app_run\n403811e8 W xTimerCreateTimerTask\n'
+        wifi = (
+            '40120000 T newt_rust_app_run\n'
+            '403811e8 T xTimerCreateTimerTask\n'
+            '3c100000 D _binary_x509_crt_bundle_start\n'
+            '3c10f000 D _binary_x509_crt_bundle_end\n'
+            '42010000 T esp_wifi_init\n'
+            '42020000 T esp_http_client_init\n'
+        )
+        require_s3_link_boundaries(offline, wifi_update=False)
+        require_s3_link_boundaries(wifi, wifi_update=True)
+        for forbidden in ('3fc90000 B _newt_wifi_start', '3fc95800 B _newt_wifi_end',
+                          '3c010000 R _newt_wifi_init_start', '3c010004 R _newt_wifi_init_end',
+                          '42001000 T newt_wifi_lend_memory',
+                          '42001500 T xTimerPendFunctionCallFromISR',
+                          '42001800 T nh_tls_install',
+                          '42001900 T nh_tls_restore',
+                          '42002000 T mbedtls_platform_set_calloc_free'):
+            for mode, base in ((False, offline), (True, wifi)):
+                with self.subTest(forbidden=forbidden, wifi_update=mode), \
+                        self.assertRaisesRegex(ValueError, 'Forbidden X3 Wi-Fi'):
+                    require_s3_link_boundaries(base + forbidden + '\n', wifi_update=mode)
+        with self.assertRaisesRegex(ValueError, 'timers.c'):
+            require_s3_link_boundaries(offline + '403811e8 T xTimerCreateTimerTask\n', wifi_update=False)
+        with self.assertRaisesRegex(ValueError, 'unexpectedly links Wi-Fi'):
+            require_s3_link_boundaries(offline + '42010000 T esp_wifi_init\n', wifi_update=False)
+        with self.assertRaisesRegex(ValueError, 'missing required defined symbols'):
+            require_s3_link_boundaries(offline, wifi_update=True)
+        undefined_only = (
+            '40120000 T newt_rust_app_run\n'
+            '         U _binary_x509_crt_bundle_start\n'
+            '         U _binary_x509_crt_bundle_end\n'
+            '         U esp_wifi_init\n'
+            '         U esp_http_client_init\n'
+        )
+        with self.assertRaisesRegex(ValueError, 'missing required defined symbols'):
+            require_s3_link_boundaries(undefined_only, wifi_update=True)
 
     def test_wrong_chip_fails_the_header_gate(self):
         image = bytearray(24)
@@ -61,6 +102,35 @@ class A4ImageTest(unittest.TestCase):
         image[0x125:0x127] = b'X3'
         with self.assertRaisesRegex(ValueError, 'A4 identity mark'):
             require_descriptor(image, '1.2.3', 'aabbccddeeff', b'e' * 32)
+
+    def test_memory_usage_counts_occupied_noinit_pad_and_iram_end(self):
+        sample = """\
+firmware.elf  :
+section            size         addr
+.rtc.text            92   1611653120
+.rtc.force_fast       4   1611653212
+.rtc_noinit         208   1342177792
+.rtc.force_slow      32   1342178000
+.rtc_reserved        40   1611661272
+.iram0.vectors     1028   1077362688
+.iram0.text       78783   1077363716
+.iram0.text_end      61   1077442499
+.dram0.data       23211   1070168064
+.noinit               1   1070191275
+.dram0.bss        83128   1070191280
+.dram0.heap_start     0   1070274408
+"""
+        usage = elf_memory_usage_from_sections(parse_size_sections(sample))
+        self.assertEqual(usage['dram_payload_bytes'], 23211 + 1 + 83128)
+        self.assertEqual(usage['dram_bytes'], 1070274408 - 1070168064)
+        self.assertEqual(usage['dram_noinit_bytes'], 1)
+        self.assertEqual(usage['iram_payload_bytes'], 1028 + 78783)
+        self.assertEqual(usage['iram_reserved_bytes'], 61)
+        self.assertEqual(usage['iram_bytes'], 1028 + 78783 + 61)
+        self.assertEqual(usage['rtc_active_bytes'], 92 + 4 + 208 + 32)
+        self.assertEqual(usage['rtc_reserved_bytes'], 40)
+        self.assertEqual(usage['rtc_bytes'], 376)
+        self.assertEqual(usage['wifi_lent_bytes'], 0)
 
 
 if __name__ == '__main__':

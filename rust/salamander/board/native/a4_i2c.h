@@ -25,10 +25,18 @@ void suspend_panel_task(TaskHandle_t task);
 // Committed sleep only. All clients are retired or suspended.
 void end_for_sleep();
 
+struct WriteStep {
+    const uint8_t* bytes;
+    size_t count;
+};
+
 // Task-only calls. ESP_ERR_TIMEOUT can mean the bus was occupied by another
 // client. A read with valid storage clears its output on error. Writes are never replayed.
 esp_err_t probe(Peripheral peripheral);
 esp_err_t write(Peripheral peripheral, const uint8_t* bytes, size_t count);
+// Execute a bounded sequence of writes under one bus lock without releasing
+// the bus between steps; stops immediately on the first failing transfer.
+esp_err_t write_sequence(Peripheral peripheral, const WriteStep* steps, size_t step_count);
 esp_err_t read_register(Peripheral peripheral, uint8_t reg, uint8_t* bytes, size_t count);
 
 }  // namespace salamander::a4_i2c

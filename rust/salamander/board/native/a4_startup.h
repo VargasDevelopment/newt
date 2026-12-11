@@ -23,6 +23,7 @@ inline void begin_board_bus() {
     const auto begun = a4_i2c::begin();
     select_gpio6(begun == ESP_OK ? a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) : begun);
     if (begun != ESP_OK) return;
+    begin_clock();
     bool present = false;
     probe_frontlight(present);
 }

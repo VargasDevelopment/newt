@@ -32,6 +32,9 @@ pub unsafe fn lend() -> WifiLend {
 #[cfg(feature = "wifi-update")]
 #[inline(never)]
 pub unsafe fn run_constructors() {
+    // Standard S3 SDK ownership runs all constructors at boot and carves no
+    // deferred Wi-Fi constructor table or lent DRAM section.
+    #[cfg(not(feature = "a4"))]
     // SAFETY: caller upholds the sole update-boot constructor contract; the
     // Wi-Fi range remains SDK-owned for this update boot.
     unsafe { newt_c3_board::wifi_memory::run_constructors() }

@@ -3,30 +3,35 @@
 #include <cstdint>
 #include <cstring>
 #include <esp_event.h>
+#if !FREEINK_DEVICE_EEGO_A4
 #include <esp_heap_caps.h>
 #include <esp_heap_caps_init.h>
 #include <heap_memory_layout.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/timers.h>
+#endif
 #include <esp_log.h>
 #include <esp_netif.h>
 #include <esp_private/phy.h>
 #include <esp_random.h>
 #include <esp_wifi.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/timers.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/platform_util.h>
 #include <atomic>
 #include "../../salamander/nvs_guard/nvs_guard.h"
 
+#if !FREEINK_DEVICE_EEGO_A4
 // Same pinned no-timer-task link boundary as frozen update_wifi.h. A real
 // timers.c user fails the link instead of adding a task to reading boots.
 extern "C" BaseType_t xTimerPendFunctionCallFromISR(PendedFunction_t, void*, uint32_t, BaseType_t*) {
   return pdFAIL;
 }
+#endif
 extern "C" void newt_wifi_fence(std::uint8_t raised) {
   newt::firmware::fenceFlashForWifi(raised != 0);
 }
+#if !FREEINK_DEVICE_EEGO_A4
 extern "C" std::int32_t newt_wifi_lend_memory(std::uintptr_t start, std::uintptr_t end, std::int32_t* bytes) {
   constexpr std::uint32_t caps[SOC_MEMORY_TYPE_NO_PRIOS] = {
       0, MALLOC_CAP_8BIT | MALLOC_CAP_32BIT | MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT, 0};
@@ -34,6 +39,7 @@ extern "C" std::int32_t newt_wifi_lend_memory(std::uintptr_t start, std::uintptr
   *bytes = static_cast<std::int32_t>(end - start);
   return error;
 }
+#endif
 extern "C" std::uint8_t newt_wifi_fenced() {
   return newt::firmware::flashFencedForWifi();
 }

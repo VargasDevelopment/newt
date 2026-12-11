@@ -141,11 +141,25 @@ esp_err_t probe(Peripheral peripheral) {
 }
 
 esp_err_t write(Peripheral peripheral, const uint8_t* bytes, size_t count) {
-    if (!bytes || count == 0 || count > MaxWriteBytes) return ESP_ERR_INVALID_ARG;
-    uint8_t packet[MaxWriteBytes];
-    std::memcpy(packet, bytes, count);
-    return transact(peripheral, [&](i2c_master_bus_handle_t, i2c_master_dev_handle_t device, uint8_t) {
-        return i2c_master_transmit(device, packet, count, TransferMs);
+    const WriteStep step{bytes, count};
+    return write_sequence(peripheral, &step, 1);
+}
+
+esp_err_t write_sequence(Peripheral peripheral, const WriteStep* steps, size_t step_count) {
+    if (!steps || step_count == 0) return ESP_ERR_INVALID_ARG;
+    for (size_t i = 0; i < step_count; ++i) {
+        if (!steps[i].bytes || steps[i].count == 0 || steps[i].count > MaxWriteBytes) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    return transact(peripheral, [&](i2c_master_bus_handle_t, i2c_master_dev_handle_t device, uint8_t) -> esp_err_t {
+        for (size_t i = 0; i < step_count; ++i) {
+            uint8_t packet[MaxWriteBytes];
+            std::memcpy(packet, steps[i].bytes, steps[i].count);
+            const auto result = i2c_master_transmit(device, packet, steps[i].count, TransferMs);
+            if (result != ESP_OK) return result;
+        }
+        return ESP_OK;
     });
 }
 

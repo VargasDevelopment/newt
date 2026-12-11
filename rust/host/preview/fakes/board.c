@@ -185,8 +185,10 @@ uint32_t nb_millis(void) { return millis_value; }
 uint32_t nb_micros(void) { return millis_value * 1000u; }
 void nb_delay_ms(uint32_t ms);  /* ports.c: the idle hook. */
 
-/* The driver's DS3231 registers (16 bytes, UTC), frozen for the whole run so
- * a preview never depends on how long its fake time ran. */
+#ifndef NEWT_PREVIEW_A4
+/* Virtual A4 links the production nb_clock_* ABI directly from a4_clock.cpp.
+ * X3's DS3231 registers (16 bytes, UTC) stay frozen for the whole run so a
+ * preview never depends on how long its fake time ran. */
 static int32_t clock_bytes(uint8_t *out, size_t len) {
     if (!out) return NB_NULL;
     if (len != 16) return NB_LENGTH;
@@ -210,6 +212,7 @@ uint8_t nb_clock_write(uint8_t first, const uint8_t *bytes, size_t count) {
     int written = fwrite(registers, sizeof registers, 1, file) == 1;
     return (uint8_t)((fclose(file) == 0) & written);
 }
+#endif
 
 /* boot.txt names this boot: power-on (default), software, or deep-sleep. */
 int preview_boot_kind(void) {

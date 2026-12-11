@@ -229,7 +229,7 @@ def build_a4_panel(build):
     native = host_build.SALAMANDER / 'board/native'
     fixture = ROOT / 'tests/a4_i2c'
     gsl = ROOT / 'vendor/freeink-sdk/libs/hardware/InputManager/src'
-    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel', 'frontlight')),
+    for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel', 'frontlight', 'clock')),
                    fixture / 'owner_test.cpp', fixture / 'panel_fakes.cpp'):
         obj = build.out / (source.stem + '.o')
         build.run([build.clang, '--no-default-config', '-std=c++17', '-O1',

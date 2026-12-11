@@ -161,17 +161,18 @@ extern "C" Network *newt_add_net_open(Join *join, bool *stuck) {
 }
 
 #ifdef NEWT_DEV_ADD_BOOKS_STA
+#include <atomic>
 namespace {
 struct StaSync {
-    volatile bool got_ip = false;
-    volatile uint16_t disc_reason = 0;
+    std::atomic<bool> got_ip{false};
+    std::atomic<uint16_t> disc_reason{0};
 };
 void sta_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data) {
     auto *sync = static_cast<StaSync *>(arg);
-    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sync->got_ip = true;
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) sync->got_ip.store(true);
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         auto *ev = static_cast<const wifi_event_sta_disconnected_t *>(data);
-        sync->disc_reason = ev->reason ? ev->reason : 1;
+        sync->disc_reason.store(ev->reason ? ev->reason : 1);
     }
 }
 bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t *pass, size_t pass_len,
@@ -208,12 +209,12 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
     }
     if (ok) ok = esp_wifi_connect() == ESP_OK;
     const int64_t deadline = esp_timer_get_time() + 15000000LL;
-    while (ok && !sync.got_ip && !sync.disc_reason && esp_timer_get_time() < deadline) {
+    while (ok && !sync.got_ip.load() && !sync.disc_reason.load() && esp_timer_get_time() < deadline) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event_cb);
     esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb);
-    if (!ok || !sync.got_ip) return false;
+    if (!ok || !sync.got_ip.load()) return false;
     esp_netif_ip_info_t info{};
     if (esp_netif_get_ip_info(net.ap, &info) != ESP_OK || info.ip.addr == 0) return false;
     const uint32_t ip = info.ip.addr;
