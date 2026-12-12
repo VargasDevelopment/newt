@@ -9,6 +9,7 @@ pub mod device_copy;
 mod first_newt;
 mod holiday_outfits;
 pub mod home_clock;
+pub mod reading_history;
 mod screens;
 mod sleep;
 pub mod stats;

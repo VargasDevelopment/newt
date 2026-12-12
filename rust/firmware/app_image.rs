@@ -9,7 +9,7 @@ use crate::{
     dev_usb::{Bridge, Diagnostics, PanelRing},
     home_startup::{FirmwareCard, HomeRuntime},
     nvs::NvsBlobBackend,
-    rest_app::{Dispatch, RestApp, Work},
+    rest_app::{Dispatch, RestApp, VisitState, Work},
     retained_runtime::record::BootSnapshot,
     sdk::Sdk552,
     serial_console::SerialConsole,
@@ -114,7 +114,7 @@ pub struct Application<'sdk> {
     pub tiny: TinyState,
     pub pause: PocketPause,
     pub quick_start: quick_start::State,
-    pub(crate) setup: crate::computer_setup::Setup,
+    pub(crate) visit: VisitState,
     pub installed: InstalledApp,
     pub prompt: Prompt,
     pub info: DeviceInfo<'static>,
@@ -171,9 +171,10 @@ impl<'sdk> Application<'sdk> {
         info.panel = Some(crate::app_runtime::info::panel_label(probe));
         Ok(Self {
             app: AppState::default(), library: LibraryUiState::default(), catalog: None,
-            tiny: TinyState::default(), pause, quick_start: quick_start::State::default(),
+            tiny: TinyState::default(), pause,
+            quick_start: quick_start::State::default(),
             installed, prompt: Prompt::Ready, info,
-            setup: crate::computer_setup::Setup::default(),
+            visit: VisitState::default(),
             displayed: DisplayReceipt::default(), ui_refresh: UiRefresh::default(),
             home_refresh: crate::reading_storage::initialize(home_refresh, HomeRefresh::default),
             home_cover: HomeCover::default(), hardware,
@@ -194,8 +195,8 @@ impl<'sdk> Application<'sdk> {
 
     pub fn runtime(&mut self) -> AppRuntime<'_, 'static> {
         AppRuntime { rest: RestApp { app: &mut self.app, library: &mut self.library,
-            tiny: &mut self.tiny, pause: &mut self.pause, definition: self.installed.running(),
-            prompt: &mut self.prompt },
+            tiny: &mut self.tiny, pause: &mut self.pause, visit: &mut self.visit,
+            definition: self.installed.running(), prompt: &mut self.prompt },
             quick_start: &mut self.quick_start }
     }
 
@@ -280,12 +281,12 @@ impl<'sdk> Application<'sdk> {
         let press = Press { action, catalog_count: count, random, wifi_saved };
         #[cfg(feature = "dev-usb")]
         let facts = crate::app_runtime::publication::Facts::current(self);
-        let Self { app, library, tiny, pause, installed, prompt, quick_start, info,
+        let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, info,
             displayed, ui_refresh, firmware_switch, press: press_state, hardware,
             #[cfg(feature = "dev-usb")] bridge,
             #[cfg(feature = "dev-usb")] panels,
             .. } = self;
-        let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause,
+        let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, visit,
             definition: installed.running(), prompt }, quick_start };
         let quick = runtime.dispatch_quick_with(home, press, &mut |home, effect| match effect {
             crate::quick_start_ports::Effect::Preferences { saved, settings } => {
@@ -348,38 +349,41 @@ impl<'sdk> Application<'sdk> {
         let started = display::refresh_start(&mut home.bus.board);
         #[cfg(feature = "a4")]
         let frontlight = self.frontlight_allowed();
-        let Self { app, library, tiny, pause, installed, prompt, quick_start, setup, info, displayed,
+        let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, info, displayed,
             ui_refresh, home_refresh, home_cover, .. } = self;
         let app_unavailable = installed.unavailable();
-        let runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, definition: installed.running(), prompt }, quick_start };
+        let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, visit, definition: installed.running(), prompt }, quick_start };
         let composition = display::Composition::new(trace);
         let Some(mut prepared) = runtime.prepare_actual_system(home, info, false) else { return Ok(false); };
         prepared.bar.modality = displayed.modality.current();
         home_refresh.invalidate();
         home_cover.release();
         let stats = runtime.rest.app.screen == Screen::Stats;
-        let painted = if matches!(setup.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary) {
+        let mut read_stats = |shown: &mut _, count| home.read_stats_screen(shown, count);
+        let painted = if let Some(setup) = runtime.rest.visit.setup_active().filter(|s| {
+            matches!(s.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary)
+        }) {
             if let Some(touch) = displayed.touch.get() {
-                crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical,
+                crate::computer_setup::render(setup, runtime.quick_start.notice, &prepared.bar, logical,
                     touch.stage(newt_core::frame::SCREEN));
             } else {
-                crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical, &mut ());
+                crate::computer_setup::render(setup, runtime.quick_start.notice, &prepared.bar, logical, &mut ());
             }
             true
+        } else if stats {
+            if let Some(touch) = displayed.touch.get() {
+                runtime.paint_system_ready_to(prepared, info, Some(logical), None,
+                    Some(&mut read_stats), build, app_unavailable, touch.stage(newt_core::frame::SCREEN))
+            } else {
+                runtime.paint_system_ready(prepared, info, Some(logical), None,
+                    Some(&mut read_stats), build, app_unavailable)
+            }
         } else if let Some(touch) = displayed.touch.get() {
             let targets = touch.stage(newt_core::frame::SCREEN);
-            if stats {
-                runtime.paint_system_ready_to(prepared, info, Some(logical), None,
-                    Some(&mut |shown, count| home.read_stats_screen(shown, count)), build, app_unavailable, targets)
-            } else {
-                home.bus.board.with_build_storage(|scratch| {
-                    let scratch: &mut Frame = scratch.try_into().map_err(|_| Error::Length)?;
-                    Ok::<_, Error>(runtime.paint_system_ready_to(prepared, info, Some(logical), Some(scratch), None, build, app_unavailable, targets))
-                })??
-            }
-        } else if stats {
-            runtime.paint_system_ready(prepared, info, Some(logical), None,
-                Some(&mut |shown, count| home.read_stats_screen(shown, count)), build, app_unavailable)
+            home.bus.board.with_build_storage(|scratch| {
+                let scratch: &mut Frame = scratch.try_into().map_err(|_| Error::Length)?;
+                Ok::<_, Error>(runtime.paint_system_ready_to(prepared, info, Some(logical), Some(scratch), None, build, app_unavailable, targets))
+            })??
         } else {
             home.bus.board.with_build_storage(|scratch| {
                 let scratch: &mut Frame = scratch.try_into().map_err(|_| Error::Length)?;
@@ -413,9 +417,9 @@ impl<'sdk> Application<'sdk> {
         view.data.clock = None;
         view.data.set_clock_format(home.clock.format());
         let header = HeaderInfo { battery_known: self.info.battery_known, battery_percent: self.info.battery_percent };
-        let Self { app, library, tiny, pause, installed, prompt, quick_start, home_cover, home_refresh,
+        let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, home_cover, home_refresh,
             ui_refresh, displayed, .. } = self;
-        let runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, definition: installed.running(), prompt }, quick_start };
+        let runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, visit, definition: installed.running(), prompt }, quick_start };
         #[cfg(feature = "dev-usb")]
         let panels = Some(&mut *self.panels);
         #[cfg(not(feature = "dev-usb"))]

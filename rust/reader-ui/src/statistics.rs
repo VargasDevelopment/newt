@@ -311,4 +311,15 @@ mod tests {
             assert_eq!(key_legend(false, ready, view), b"");
         }
     }
+
+    #[test]
+    fn book_panel_days_preserves_28_portrait_and_42_landscape() {
+        let mut settings = ViewSettings::default();
+        settings.orientation = newt_core::preferences::Orientation::Portrait;
+        assert_eq!(book_panel_days(settings), 28);
+        settings.orientation = newt_core::preferences::Orientation::LandscapeCcw;
+        assert_eq!(book_panel_days(settings), 42);
+        settings.orientation = newt_core::preferences::Orientation::LandscapeCw;
+        assert_eq!(book_panel_days(settings), 42);
+    }
 }

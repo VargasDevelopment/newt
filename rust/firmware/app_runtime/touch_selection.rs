@@ -6,8 +6,10 @@ use newt_core::app::{self, AboutView, DevicePage, Screen};
 pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: u8) -> bool {
     match ui.app.screen {
         Screen::Home if index < 3 => ui.app.selected = u32::from(index),
-        #[cfg(feature = "a4")]
-        Screen::Stats => return ui.app.stats.select(&mut ui.app.list_focus, index),
+        Screen::Stats => {
+            let days = newt_core::reading_history::system_history_days(newt_core::frame::INPUT_CAPS.touch_first());
+            return ui.visit.with_history(|h| h.select_tap(index, days));
+        }
         Screen::Library => {
             let count = ui.catalog.as_ref().map_or(0, |catalog| catalog.size());
             return ui.library.select_slot(count, index);
@@ -31,8 +33,8 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
                 _ => return false,
             }
         }
-        Screen::QuickStart if ui.setup.phase == crate::computer_setup::Phase::Consent => {
-            return ui.setup.select_consent_row(index);
+        Screen::QuickStart if ui.visit.setup_phase() == crate::computer_setup::Phase::Consent => {
+            return ui.visit.setup_active_mut().is_some_and(|s| s.select_consent_row(index));
         }
         Screen::QuickStart => return ui.quick_start.select_visible_row(index),
         Screen::TinyApp if ui.prompt.page().is_none()

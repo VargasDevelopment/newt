@@ -155,8 +155,8 @@ def main() -> None:
             "the CrossInk line draws on the dated and undated page")
     pbm, png = export_preview(binary, "device-settings-apps-row", "device", actions="next,next,next,next")
     png_roundtrip(pbm.read_bytes(), png.read_bytes())
-    # Reading statistics graph sub-views (Days and Time of day).
-    for name, actions in (("stats-days", "next"), ("stats-periods", "next,next")):
+    # Reading history sub-views (Days to the left of All time, Time of day to the right).
+    for name, actions in (("stats-days", "previous"), ("stats-periods", "next")):
         pbm, png = export_preview(binary, name, "stats", actions=actions, stats="ready", clock="21:30")
         png_roundtrip(pbm.read_bytes(), png.read_bytes())
     require(len({(ROOT / f"artifacts/stats-{view}.pbm").read_bytes()
