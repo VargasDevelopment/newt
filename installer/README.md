@@ -166,7 +166,11 @@ the words for Allow on its prompt, and its SD card install, if any
 
 The EEGO A4 is registered but not released. The registry holds Newt's
 development table for it, not a table read from a factory unit, so no factory
-A4 identifies, and no public page or build offers it.
+A4 identifies, and no public page or build offers it. Production Vite builds
+exclude unreleased device profiles and presentation metadata from the emitted
+bundle (`vite.config.ts`); set `NEWT_INCLUDE_UNRELEASED=1` for local
+multi-device builds, while Vitest and `vite dev` always see all registered
+devices.
 
 Setup choices are read only for settings the device offers
 (`supported`, `src/devices.ts`, the same rule as the firmware's

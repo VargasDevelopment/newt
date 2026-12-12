@@ -18,10 +18,12 @@ none (installer/README.md, "CI"), so there, and only there, the vector and
 wordmark checks run alone and the rest is skipped loudly.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
+from device_profiles import REGISTRY as DEVICE_REGISTRY, X3
 from gate_tier import negative_controls
 import x3_slots
 from x3_slots import SECTOR, Refused
@@ -37,8 +40,8 @@ from x3_slots_test import KINDS, SELECTIONS, VECTORS, images
 INSTALLER = ROOT / 'installer'
 OUTPUT = INSTALLER / 'test/x3-slot-vectors.json'
 BIN = INSTALLER / 'node_modules/.bin'
-# What the page's typed sources and tests are, for a scratch copy.
-SOURCES = ('src', 'test', 'package.json', 'tsconfig.json', 'vite.config.ts')
+# What the page's typed sources, build files and tests are, for a scratch copy.
+SOURCES = ('src', 'test', 'package.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'gallery.html', 'NOTICES.txt')
 # Each control breaks one safety rule in the page's source; vitest must then fail.
 CONTROLS = {
     'incoming serial bytes do not wake a waiting read':
@@ -101,6 +104,18 @@ CONTROLS = {
     'leaving during install or setup is allowed without confirmation':
         ('src/main.ts', 'event.preventDefault();', 'void event;'),
 }
+# Each bundle control disables part of the public build's unreleased-device
+# exclusion in a scratch copy; the production Vite build still succeeds, and
+# the public-bundle leak check must fail.
+BUNDLE_CONTROLS = {
+    'the public build does not run the unreleased-device exclusion plugin':
+        ('vite.config.ts', '...(includeUnreleased ? [] : [publicDevices()]),', '...[],'),
+    'the public build leaves unreleased device profiles in device-registry.ts':
+        ('vite.config.ts', 'if (modulePath === REGISTRY_FILE)', 'if (false && modulePath === REGISTRY_FILE)'),
+    'the public build leaves unreleased metadata in device-presentation.ts':
+        ('vite.config.ts', 'if (modulePath !== PRESENTATION_FILE) return null;', 'return null;'),
+}
+BUNDLE_BINARY_SUFFIXES = {'.bin', '.png', '.woff2', '.woff', '.ico'}
 RECORD = 32
 
 
@@ -153,18 +168,123 @@ def check_vectors():
     print(f'PASS {OUTPUT.relative_to(ROOT)} matches tools/x3_slots.py', flush=True)
 
 
-def node(tool, *arguments, cwd=INSTALLER, quiet=False):
+def node(tool, *arguments, cwd=INSTALLER, quiet=False, env=None):
     output = subprocess.DEVNULL if quiet else None
-    return subprocess.run([str(BIN / tool), *arguments], cwd=cwd, stdout=output, stderr=output).returncode
+    return subprocess.run([str(BIN / tool), *arguments], cwd=cwd, stdout=output, stderr=output, env=env).returncode
+
+
+def _unreleased_markers():
+    # pageDevice() and test/view.test.ts enforce that X3 is the sole released device.
+    markers = []
+    for profile in DEVICE_REGISTRY['devices']:
+        if profile['id'] == X3.id:
+            continue
+        mark_ascii = bytes(profile['mark']).rstrip(b'\0').decode('ascii')
+        mark_bytes = ','.join(str(byte) for byte in profile['mark'])
+        markers.extend((profile['id'], needle) for needle in (profile['id'], profile['name'], mark_ascii, mark_bytes))
+    if not markers:
+        raise ValueError('Expected at least one unreleased device in tools/devices.json')
+    return markers
+
+
+def _write_synthetic_x3_release(folder, version='0.1.0-alpha.11', build='0ee595fb7ae0'):
+    desc = bytearray(256)
+    struct.pack_into('<I', desc, 0, x3_slots.DESC_MAGIC)
+    desc[16:16 + len(build)] = build.encode('ascii')
+    desc[48:52] = b'Newt'
+    identity = X3.mark + version.encode('ascii').ljust(24, b'\0') + build.encode('ascii').ljust(16, b'\0')
+    payload = bytes(desc) + identity + bytes(range(255))
+    payload += b'\0' * (-len(payload) % 4)
+    header = bytearray(24)
+    header[:4] = b'\xe9\x01\x02\x4f'
+    struct.pack_into('<H', header, 12, X3.chip_id)
+    header[23] = 1
+    data = bytes(header) + struct.pack('<II', 0x3c000020, len(payload)) + payload
+    checksum = 0xef
+    for byte in payload:
+        checksum ^= byte
+    data += b'\0' * (15 - len(data) % 16) + bytes([checksum])
+    image = data + hashlib.sha256(data).digest()
+    sha = hashlib.sha256(image).hexdigest()
+    manifest = (f'format=newt-update-1\nkind=newt\nversion={version}\n'
+                f'build={build}\nsize={len(image)}\nsha256={sha}\n')
+    (folder / 'newt.bin').write_bytes(image)
+    (folder / 'newt.manifest').write_text(manifest, encoding='ascii')
+    (folder / 'NOTICES.txt').write_text('notices\n', encoding='ascii')
+
+
+def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap=False):
+    """Build the installer into a temp outDir and return (leaks, combined_js_text)."""
+    markers = _unreleased_markers()
+    with tempfile.TemporaryDirectory() as scratch:
+        tmp = Path(scratch)
+        out_dir = tmp / 'dist'
+        env = {k: v for k, v in os.environ.items() if k not in ('NEWT_RELEASE', 'NEWT_RELEASES', 'NEWT_INCLUDE_UNRELEASED')}
+        args = ['build', '--outDir', str(out_dir), '--logLevel', 'silent']
+        if sourcemap:
+            args.append('--sourcemap')
+        if mode is not None:
+            args.extend(['--mode', mode])
+        else:
+            rel_dir = tmp / 'release'
+            rel_dir.mkdir()
+            _write_synthetic_x3_release(rel_dir)
+            env['NEWT_RELEASE'] = str(rel_dir)
+        if extra_env:
+            env.update(extra_env)
+        if node('vite', *args, cwd=installer_dir, quiet=True, env=env) != 0:
+            raise RuntimeError(f'vite {" ".join(args)} failed in {installer_dir}')
+        entry_glob = 'gallery-*.js' if mode == 'gallery' else 'index-*.js'
+        if not list((out_dir / 'assets').glob(entry_glob)):
+            raise RuntimeError(f'vite build emitted no assets/{entry_glob}')
+        if sourcemap and not list((out_dir / 'assets').glob('*.js.map')):
+            raise RuntimeError('vite build --sourcemap emitted no assets/*.js.map')
+        if mode is None:
+            for required in ('index.html', f'firmware/{X3.id}/newt.bin', 'firmware/newt.bin'):
+                if not (out_dir / required).is_file():
+                    raise RuntimeError(f'vite build omitted {required}')
+        leaks = []
+        for path in sorted(out_dir.rglob('*')):
+            if not path.is_file() or path.suffix.lower() in BUNDLE_BINARY_SUFFIXES:
+                continue
+            lower = path.read_text(encoding='utf-8', errors='replace').lower()
+            rel_path = path.relative_to(out_dir)
+            for dev_id, needle in markers:
+                if needle.lower() in lower:
+                    leaks.append(f'{rel_path} contains unreleased {dev_id} marker {needle!r}')
+        all_js = '\n'.join(p.read_text(encoding='utf-8') for p in sorted((out_dir / 'assets').glob('*.js')))
+        return leaks, all_js
+
+
+def check_public_bundle():
+    leaks, public_js = _build_and_scan_leaks(INSTALLER)
+    if X3.id not in public_js or X3.name not in public_js:
+        sys.exit('FAIL public installer bundle is missing the released X3 profile')
+    if leaks:
+        sys.exit('FAIL public installer bundle leaked unreleased device metadata:\n  ' + '\n  '.join(leaks))
+    gallery_leaks, gallery_js = _build_and_scan_leaks(INSTALLER, mode='gallery', sourcemap=True)
+    if X3.id not in gallery_js or X3.name not in gallery_js:
+        sys.exit('FAIL gallery installer bundle is missing the released X3 profile')
+    if gallery_leaks:
+        sys.exit('FAIL gallery installer bundle leaked unreleased device metadata:\n  ' + '\n  '.join(gallery_leaks))
+    optin_leaks, _ = _build_and_scan_leaks(INSTALLER, extra_env={'NEWT_INCLUDE_UNRELEASED': '1'})
+    if not optin_leaks:
+        sys.exit('FAIL NEWT_INCLUDE_UNRELEASED=1 opt-in build did not retain unreleased device profiles')
+    print('PASS public installer bundle excludes unreleased device profiles', flush=True)
+
+
+def _copy_installer(scratch):
+    copy = Path(scratch)
+    for part in SOURCES:
+        (shutil.copytree if (INSTALLER / part).is_dir() else shutil.copy)(INSTALLER / part, copy / part)
+    (copy / 'node_modules').symlink_to(INSTALLER / 'node_modules')
+    return copy
 
 
 def run_controls():
     for name, (source, good, bad) in CONTROLS.items():
         with tempfile.TemporaryDirectory() as scratch:
-            copy = Path(scratch)
-            for part in SOURCES:
-                (shutil.copytree if (INSTALLER / part).is_dir() else shutil.copy)(INSTALLER / part, copy / part)
-            (copy / 'node_modules').symlink_to(INSTALLER / 'node_modules')
+            copy = _copy_installer(scratch)
             broken = copy / source
             text = broken.read_text()
             if text.count(good) != 1:
@@ -177,6 +297,18 @@ def run_controls():
             if not report.exists() or json.loads(report.read_text())['numFailedTests'] == 0:
                 sys.exit(f'FAIL control "{name}": vitest passed with the rule broken')
         print(f'PASS control: vitest fails when {name}', flush=True)
+    for name, (source, good, bad) in BUNDLE_CONTROLS.items():
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = _copy_installer(scratch)
+            broken = copy / source
+            text = broken.read_text()
+            if text.count(good) != 1:
+                sys.exit(f'FAIL control "{name}": its anchor is not in installer/{source} exactly once')
+            broken.write_text(text.replace(good, bad))
+            leaks, _ = _build_and_scan_leaks(copy)
+            if not leaks:
+                sys.exit(f'FAIL control "{name}": public bundle check passed with the exclusion broken')
+        print(f'PASS control: public bundle check fails when {name}', flush=True)
 
 
 def main():
@@ -201,6 +333,7 @@ def main():
         sys.exit('FAIL installer type check')
     if node('vitest', 'run') != 0:
         sys.exit('FAIL installer vitest')
+    check_public_bundle()
     if args.negative_controls and negative_controls(__file__):
         run_controls()
 
