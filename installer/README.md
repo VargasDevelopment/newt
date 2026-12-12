@@ -94,8 +94,10 @@ boots app0. The page writes sequence 2 into sector 0 to select app1. The
 CrossPoint web flasher writes sequence 1 there, which boots app0 again; the
 page must not copy that, and a negative control proves its tests catch it.
 
-**Newt's own image** comes from the page's own files: `firmware/newt.bin` and
-`firmware/newt.manifest`, as `tools/update_publish.py` writes them. Both the
+**Newt's own image** comes from the page's own files:
+`firmware/xteink-x3/newt.bin` and `firmware/xteink-x3/newt.manifest`, as
+`tools/update_publish.py` writes them. The page fetches only these.
+The X3 copies at `firmware/newt.*` serve older links (see Build). Both the
 build and the page check the size, SHA-256, the whole-image digest and that
 the identity block names the manifest's version and build. If Newt already
 runs at exactly that version and build, the page says so and writes nothing.
