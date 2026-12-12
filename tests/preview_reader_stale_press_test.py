@@ -133,14 +133,14 @@ WAITING_PRESS_IGNORED = (
 # #199: a press made before Home shows acts on it.
 STALE_PRESS_ACTS = (
     'app_runtime/run_loop.rs',
-    'let stale = ui.home_unseen && button != input::Button::Power as u8;',
+    'let stale = ui.home_unseen && button != input::Button::Power as u8 && !sleep_timer;',
     'let stale = false;',
 )
 # #199: Power made before Home shows does nothing.
 STALE_POWER_IGNORED = (
     'app_runtime/run_loop.rs',
-    'let stale = ui.home_unseen && button != input::Button::Power as u8;',
-    'let stale = ui.home_unseen;',
+    'let stale = ui.home_unseen && button != input::Button::Power as u8 && !sleep_timer;',
+    'let stale = ui.home_unseen && !sleep_timer;',
 )
 # #199: presses made during Home's refresh act.
 CLEARED_BEFORE_PAINT = (
