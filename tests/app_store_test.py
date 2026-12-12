@@ -111,8 +111,8 @@ INSTALL_CONTROLS = (
      "    if stored && store.readback_durable() {\n        return Err(Install::Installed);\n    }\n" + SKIP,
      'offer::an_unavailable_runtime_takes_the_stored_app_without_a_write'),
     ('a declined offer is shown again', OFFER,
-     "            Choice::Leave | Choice::Open | Choice::Home => *self = Self::Settled,\n",
-     "            Choice::Leave | Choice::Open | Choice::Home => *self = Self::Ready,\n",
+     "            Choice::Leave | Choice::Open | Choice::Exit => *self = Self::Settled,\n",
+     "            Choice::Leave | Choice::Open | Choice::Exit => *self = Self::Ready,\n",
      'offer::the_offer_settles_only_when_its_page_says_so'),
 )
 
