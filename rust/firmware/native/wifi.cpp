@@ -19,6 +19,7 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/platform_util.h>
 #include <atomic>
+#include "../../salamander/board/native/wifi_start.h"
 #include "../../salamander/nvs_guard/nvs_guard.h"
 
 #if !FREEINK_DEVICE_EEGO_A4
@@ -58,7 +59,7 @@ extern "C" std::int32_t newt_wifi_init_no_nvs() {
 extern "C" void newt_wifi_usb_bbpll() { phy_bbpll_en_usb(true); }
 extern "C" std::int32_t newt_wifi_storage_ram() { return esp_wifi_set_storage(WIFI_STORAGE_RAM); }
 extern "C" std::int32_t newt_wifi_mode_station() { return esp_wifi_set_mode(WIFI_MODE_STA); }
-extern "C" std::int32_t newt_wifi_start() { return esp_wifi_start(); }
+extern "C" std::int32_t newt_wifi_start() { return salamander::start_wifi(); }
 extern "C" std::int32_t newt_wifi_scan() { return esp_wifi_scan_start(nullptr, true); }
 extern "C" std::int32_t newt_wifi_scan_count(std::uint16_t* count) { return esp_wifi_scan_get_ap_num(count); }
 extern "C" std::int32_t newt_wifi_scan_record(std::uint8_t* name, std::int32_t* rssi, std::uint8_t* open) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SDK network and HTTP ports. Rust owns the visit, storage and presentation.
+#include "../../board/native/wifi_start.h"
 #include "join_qr.h"
 #include "request.h"
 #include "response.h"
@@ -60,7 +61,7 @@ bool open(Network &net, Join &join) {
     if (!net.initialized || esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
     phy_bbpll_en_usb(true);
     // Unassociated station mode supplies RF entropy before either secret leaves RAM.
-    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) return false;
+    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || salamander::start_wifi() != ESP_OK) return false;
     net.running = true;
     std::memcpy(join.ssid, "Newt-", 5);
     for (unsigned index = 5; index < 9; ++index) join.ssid[index] = letter();
@@ -78,7 +79,7 @@ bool open(Network &net, Join &join) {
     const bool configured = esp_wifi_set_mode(WIFI_MODE_AP) == ESP_OK
         && esp_wifi_set_config(WIFI_IF_AP, &config) == ESP_OK;
     mbedtls_platform_zeroize(&config, sizeof(config));
-    if (!configured || esp_wifi_start() != ESP_OK) return false;
+    if (!configured || salamander::start_wifi() != ESP_OK) return false;
     net.running = true;
     if (!newt::add_books::join_qr(join.ssid, join.password, join.qr)) return false;
 
@@ -204,7 +205,7 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
         && esp_wifi_set_config(WIFI_IF_STA, &config) == ESP_OK;
     mbedtls_platform_zeroize(&config, sizeof(config));
     if (ok) {
-        ok = esp_wifi_start() == ESP_OK;
+        ok = salamander::start_wifi() == ESP_OK;
         net.running = ok;
     }
     if (ok) ok = esp_wifi_connect() == ESP_OK;
