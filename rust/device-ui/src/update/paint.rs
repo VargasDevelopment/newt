@@ -73,14 +73,18 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
     let list = PageList::new(PAGE_BODY_TOP, u32::from(count) + 1, Some(u32::from(view.focus)));
     let mut page = SystemPage::primary(frame, bar, list_buttons(view), Some(b"Update"), targets);
     let mut label = [0; 48]; let mut note = [0; 160]; let mut row = 0;
-    for each in &view.offers {
+    for (index, each) in view.offers.iter().enumerate() {
         if !each.present { continue; }
         offer_label(each, &mut label);
-        let line = ListRow { label: cstr(&label), end: RowEnd::Opens, target: row as u8, rule: row == 0 };
+        // A chevron promises a page: only offers that ask first get one, not an
+        // offer that installs at once or one that cannot install.
+        let end = if update_choice(view, index) == UpdateChoice::Confirm { RowEnd::Opens } else { RowEnd::None };
+        let line = ListRow { label: cstr(&label), end, target: row as u8, rule: row == 0 };
         page.list_row(list, row, line); row += 1;
     }
-    let label: &[u8] = if wifi { b"Set up Wi-Fi" } else { b"Check GitHub for updates" };
-    page.list_row(list, row, ListRow { label, end: RowEnd::Opens, target: row as u8, rule: true });
+    // Set up Wi-Fi opens the networks; Check GitHub starts the check itself.
+    let (label, end): (&[u8], _) = if wifi { (b"Set up Wi-Fi", RowEnd::Opens) } else { (b"Check GitHub for updates", RowEnd::None) };
+    page.list_row(list, row, ListRow { label, end, target: row as u8, rule: true });
     row += 1;
     let mut top = list.note_top(row);
     let c = page.canvas();

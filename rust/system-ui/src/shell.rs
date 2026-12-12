@@ -1,7 +1,7 @@
 use crate::{
     Action, ButtonSlot, Card, CLOCK_TEXT_BYTES, HitTargetSink, CONTENT_INSET, Frame, Geometry, HEIGHT, HomePlane, SystemBar,
     SystemButtons, TITLE_TOP_OFFSET, UiCanvas, WIDTH, data, format_clock_text,
-    layout::{PageLayout, Rail, SHELL, ShellLayout},
+    layout::{Rail, SHELL, ShellLayout},
 };
 use core::ffi::CStr;
 use newt_ui_canvas::atlas::{self, Face, Stamp};
@@ -299,7 +299,7 @@ pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
 const BACK_WIDTH: i32 = 80;
 const BACK_GAP: i32 = 16;
 const BACK_PADDING: i32 = 12;
-const BACK_FONT: u32 = 21;
+pub(crate) const BACK_FONT: u32 = 21;
 
 pub(crate) fn draw_page_title(
     canvas: &mut UiCanvas<'_>,
@@ -324,40 +324,6 @@ pub(crate) fn draw_page_title(
     }
     if width > 0 {
         canvas.text(left, top, title, 32, true, width, true);
-    }
-}
-
-/// The typographic Back in a primary page's title band: a chevron and the
-/// word, no box. Offsets are from the target's top-left.
-const PAGE_BACK_CHEVRON_X: i32 = 13;
-const PAGE_BACK_CHEVRON_MIDDLE: i32 = 24;
-const PAGE_BACK_CHEVRON_HALF: i32 = 8;
-const PAGE_BACK_LABEL_X: i32 = 32;
-const PAGE_BACK_BASELINE: i32 = 32;
-const PAGE_TITLE_PIXELS: u32 = 32;
-
-pub(crate) fn draw_primary_title(
-    canvas: &mut UiCanvas<'_>,
-    page: &PageLayout,
-    title: Option<&[u8]>,
-    has_back: bool,
-    targets: &mut impl HitTargetSink,
-) {
-    if let (Some(back), true) = (page.back, has_back) {
-        let (x, y) = (back.x + PAGE_BACK_CHEVRON_X, back.y + PAGE_BACK_CHEVRON_MIDDLE);
-        let half = PAGE_BACK_CHEVRON_HALF;
-        canvas.line(x + half, y - half, x, y, 2, true);
-        canvas.line(x, y, x + half, y + half, 2, true);
-        let top = back.y + PAGE_BACK_BASELINE - BACK_FONT as i32;
-        let label_width = back.width - PAGE_BACK_LABEL_X;
-        canvas.text(back.x + PAGE_BACK_LABEL_X, top, Some(b"Back"), BACK_FONT, false, label_width, true);
-        targets.record(page.clip, back, Action::Back, None);
-    }
-    let fits = atlas::text_width(title, PAGE_TITLE_PIXELS, true).min(page.title_width);
-    let left = if page.title_centred { page.title_left + (page.title_width - fits) / 2 } else { page.title_left };
-    let width = page.title_left + page.title_width - left;
-    if width > 0 {
-        canvas.text(left, page.title_top, title, PAGE_TITLE_PIXELS, true, width, true);
     }
 }
 

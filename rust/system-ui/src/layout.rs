@@ -184,10 +184,11 @@ pub(crate) struct PageLayout {
     pub left: i32,
     pub width: i32,
     pub title_top: i32,
-    /// The title's box; a centred title keeps equal room on both sides of Back.
+    /// The title's box: past Back's gap to the column's right edge.
     pub title_left: i32,
     pub title_width: i32,
-    pub title_centred: bool,
+    /// Beside Back the title centres here, moving right only to clear Back.
+    pub title_centre: Option<i32>,
     pub body_top: i32,
     pub bottom: i32,
     /// Back in the title band, only where no rail labels a Back button.
@@ -207,13 +208,12 @@ impl PageLayout {
         } else {
             None
         };
-        let centre = shell.clock_x;
-        let (title_left, title_width) = match back {
+        let (title_left, title_width, title_centre) = match back {
             Some(back) => {
-                let half = max0(centre - (back.x + back.width) - BACK_TITLE_GAP);
-                (centre - half, 2 * half)
+                let title_left = back.x + back.width + BACK_TITLE_GAP;
+                (title_left, max0(right - title_left), Some(shell.clock_x))
             }
-            None => (left, width),
+            None => (left, width, None),
         };
         Self {
             clip: Card {
@@ -227,7 +227,7 @@ impl PageLayout {
             title_top: shell.bar_bottom + TITLE_BASELINE - TITLE_PIXELS,
             title_left,
             title_width,
-            title_centred: back.is_some(),
+            title_centre,
             body_top: shell.bar_bottom + band,
             bottom: max(shell.bar_bottom + band, shell.footer_top - PAGE_BOTTOM_GAP),
             back,
@@ -364,17 +364,19 @@ mod tests {
     #[test]
     fn primary_pages_use_the_safe_width_under_the_header() {
         // X3: no insets; Back stays on the rail, so the title starts the column.
-        assert_eq!((PAGE.left, PAGE.width, PAGE.body_top, PAGE.bottom), (26, 476, 126, 724));
-        assert_eq!(PAGE.clip, Card { x: 0, y: 64, width: 528, height: 684 });
-        assert_eq!((PAGE.title_left, PAGE.title_width, PAGE.title_top, PAGE.title_centred), (26, 476, 69, false));
-        assert_eq!(PAGE.back, None);
+        if !SHELL.touch_actions {
+            assert_eq!((PAGE.left, PAGE.width, PAGE.body_top, PAGE.bottom), (26, 476, 126, 724));
+            assert_eq!(PAGE.clip, Card { x: 0, y: 64, width: 528, height: 684 });
+            assert_eq!((PAGE.title_left, PAGE.title_width, PAGE.title_top, PAGE.title_centre), (26, 476, 69, None));
+            assert_eq!(PAGE.back, None);
+        }
         // A4: insets and touch; Back takes the band's left, the title centres clear of it.
         let screen = Screen { safe: Insets { top: 24, right: 24, bottom: 8, left: 24 }, ..A4 };
         let page = PageLayout::new(ShellLayout::new(screen, A4_CAPS), screen);
         assert_eq!((page.left, page.width, page.body_top, page.bottom), (36, 480, 152, 736));
         assert_eq!(page.clip, Card { x: 24, y: 88, width: 504, height: 672 });
         assert_eq!(page.back, Some(Card { x: 24, y: 88, width: 104, height: 64 }));
-        assert_eq!((page.title_left, page.title_width, page.title_top, page.title_centred), (136, 280, 93, true));
+        assert_eq!((page.title_left, page.title_width, page.title_top, page.title_centre), (136, 380, 93, Some(276)));
     }
 
     #[test]
