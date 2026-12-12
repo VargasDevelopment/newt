@@ -2,7 +2,7 @@
 //! Read-only Reading history composition for `Screen::Stats`.
 //! Single clock observation and single snapshot revision per visit; zero writes.
 use super::{CardPort, HomeRuntime};
-use crate::{app_runtime::home_refresh::HomeRefresh, nvs, stats_clock::read_stats_session_clock};
+use crate::{nvs, stats_clock::read_stats_session_clock};
 use core::fmt::Write;
 use newt_core::{
     crossink_stats::{CrossInkGlobalCopy, cross_ink_history},
@@ -25,7 +25,9 @@ use newt_device_ui::{
 impl<L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'_, L, N, P> {
     /// Uses the sole State router. The callback is invoked only without a
     /// Board pixel/parser loan; the logical application frame is independent.
-    pub fn read_stats_screen(&mut self, visit: &mut HistoryVisit, count: u8, cache: &mut HomeRefresh) -> ReadingHistoryView {
+    pub fn read_stats_screen(
+        &mut self, visit: &mut HistoryVisit, count: u8, cache: Option<&HistoryCalendar>,
+    ) -> ReadingHistoryView {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
         });
@@ -41,10 +43,6 @@ impl<L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'_, L, N, P> {
             visit.observe_snapshot(0, false, None, None, count);
             view.content = HistoryContent::None;
         }
-        *cache = match view.content {
-            HistoryContent::Calendar(calendar) if visit.can_toggle() => HomeRefresh::Year(calendar),
-            _ => HomeRefresh::Invalid,
-        };
         view
     }
 }
@@ -55,7 +53,7 @@ fn read_history<B: StatsBackend>(
     visit: &mut HistoryVisit,
     count: u8,
     view: &mut ReadingHistoryView,
-    cache: &HomeRefresh,
+    cache: Option<&HistoryCalendar>,
 ) -> StatsResult {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
@@ -108,7 +106,7 @@ fn read_history<B: StatsBackend>(
             if let Some(date) = visit.calendar_date() {
                 // Revalidate the ledger and import revision before reusing a closed year.
                 let mut calendar = match cache {
-                    HomeRefresh::Year(saved) if same_rev && visit.can_toggle() && saved.date == date => *saved,
+                    Some(saved) if same_rev && visit.can_toggle() && saved.date == date => *saved,
                     _ => HistoryCalendar::query(date, visit.view == HistoryView::Year, today, ledger, cross_ref, load),
                 };
                 calendar.future_activity_seen |= prior_future;
