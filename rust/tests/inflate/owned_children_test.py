@@ -88,7 +88,7 @@ class OwnedChildrenTest(unittest.TestCase):
                     child = directory/'child.py'
                     child.write_text('import os,time\nfrom pathlib import Path\n'
                                      f'p=Path({str(ready)!r});q=p.with_suffix(".partial");q.write_text(str(os.getpid())+" "+str(os.getppid()));q.replace(p)\n'
-                                     'time.sleep(20)\n')
+                                     'time.sleep(60)\n')
                     driver = directory/'driver.py'
                     prefix = f'import sys\nsys.path.insert(0,{str(HERE)!r})\n'
                     disabled=directory/'disabled'
@@ -104,12 +104,12 @@ class OwnedChildrenTest(unittest.TestCase):
                                 f' Path({str(driver_ready)!r}).touch()\n'
                                 ' p.wait()\n')
                     else:
-                        body = f'from run_support import inherited_child\ninherited_child([sys.executable,{str(child)!r}],input=b"",timeout=15)\n'
+                        body = f'from run_support import inherited_child\ninherited_child([sys.executable,{str(child)!r}],input=b"",timeout=45)\n'
                     driver.write_text(prefix+body)
                     outer = directory/'outer.py'
                     outer.write_text(prefix+'import time\nfrom pathlib import Path\nimport run_support as s\ns.install_signal_handlers()\n'
                                      f'out=Path({str(directory/"logs")!r});out.mkdir()\n'
-                                     'run=s.Run(out,{"rustc":Path(sys.executable),"rustdoc":Path(sys.executable)},time.monotonic()+15)\n'
+                                     'run=s.Run(out,{"rustc":Path(sys.executable),"rustdoc":Path(sys.executable)},time.monotonic()+45)\n'
                                      f'run.run([sys.executable,{str(driver)!r}],Path({str(directory)!r}))\n')
                     pid = None
                     driver_pid = None
@@ -154,6 +154,8 @@ class OwnedChildrenTest(unittest.TestCase):
                             partial.replace(marker)
                             while True:
                                 signal.pause()
+                        self.assertIsNone(process.poll(), 'outer process exited before signal')
+                        self.assertTrue(alive(pid), 'child exited before signal')
                         process.send_signal(stop)
                         self.assertNotEqual(process.wait(timeout=5), 0)
                         self.assertEqual(alive(pid), detached, 'detached negative must survive, inherited positive must stop')
@@ -167,7 +169,7 @@ class OwnedChildrenTest(unittest.TestCase):
                 enclosing.write_text(f'import sys,time\nfrom pathlib import Path\nsys.path.insert(0,{str(HERE)!r})\n'
                                      'import run_support as s\ns.install_signal_handlers()\n'
                                      f'out=Path({str(directory/"logs")!r});out.mkdir()\n'
-                                     'run=s.Run(out,{"rustc":Path(sys.executable),"rustdoc":Path(sys.executable)},time.monotonic()+40)\n'
+                                     'run=s.Run(out,{"rustc":Path(sys.executable),"rustdoc":Path(sys.executable)},time.monotonic()+60)\n'
                                      f'run.env["NEWT_OWNED_FIXTURE_HOLD"]={str(marker)!r}\n'
                                      f'run.env["NEWT_OWNED_FIXTURE_DETACHED"]={str(int(detached))!r}\n'
                                      f'run.run([sys.executable,"-B",{str(HERE/"owned_children_test.py")!r},'
@@ -197,6 +199,8 @@ class OwnedChildrenTest(unittest.TestCase):
                         time.sleep(0.01)
                     self.assertTrue(marker.exists(), 'enclosing readiness timed out')
                     pids = json.loads(marker.read_text())
+                    self.assertIsNone(process.poll(), 'enclosing process exited before signal')
+                    self.assertEqual([key for key, pid in pids.items() if not alive(pid)], [], 'a test-owned process exited before signal')
                     process.send_signal(stop)
                     self.assertNotEqual(process.wait(timeout=8), 0)
                     self.assertEqual([key for key, pid in pids.items() if alive(pid)], [], 'a test-owned process escaped enclosing cancellation')
