@@ -224,13 +224,23 @@ pub struct StatsTouch {
 pub enum StatsTap { View(StatsGraphView), Earlier, Later }
 
 impl StatsTap {
-    const ALL: [Self; 5] = [
-        Self::View(StatsGraphView::Summary), Self::View(StatsGraphView::Days),
-        Self::View(StatsGraphView::Periods), Self::Earlier, Self::Later,
-    ];
-
     pub fn index(self) -> u8 {
-        Self::ALL.iter().position(|&tap| tap == self).expect("statistics control") as u8
+        match self {
+            Self::View(view) => view as u8,
+            Self::Earlier => 3,
+            Self::Later => 4,
+        }
+    }
+
+    fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::View(StatsGraphView::Summary)),
+            1 => Some(Self::View(StatsGraphView::Days)),
+            2 => Some(Self::View(StatsGraphView::Periods)),
+            3 => Some(Self::Earlier),
+            4 => Some(Self::Later),
+            _ => None,
+        }
     }
 }
 
@@ -243,7 +253,7 @@ impl StatsTouch {
 
     pub fn select(&mut self, focus: &mut u8, index: u8) -> bool {
         use StatsTap::*;
-        let Some(&tap) = StatsTap::ALL.get(usize::from(index)) else { return false };
+        let Some(tap) = StatsTap::from_index(index) else { return false };
         let view = self.position(*focus).view;
         let Some(back) = self.back.first_mut() else { return false };
         match tap {

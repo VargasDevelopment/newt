@@ -49,7 +49,7 @@ fn read_graphs<B: StatsBackend>(
     let mut state = StatsState::default();
     let loaded = stats.load_ledger(&mut state);
     if loaded != StatsLoad::Loaded { return read_result(loaded); }
-    let ledger = state.seeded().expect("loaded");
+    let Some(ledger) = state.seeded() else { return StatsResult::Unseeded; };
     let mut copy = CrossInkGlobalCopy::default();
     let imported = stats.load_cross_ink_copy(&mut copy) == StatsLoad::Loaded
         && copy.status == CrossInkStatus::Imported;
