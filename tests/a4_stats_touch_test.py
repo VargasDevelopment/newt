@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive both A4 Statistics cards with raw contacts and firmware-counted history."""
+"""Drive A4 Reading history (dedicated shell) and book Statistics panel with raw contacts."""
 from pathlib import Path
 import argparse
 import shutil
@@ -41,27 +41,57 @@ def portrait(orientation, x, y):
     return x, y
 
 
-def browse(firmware, world, orientation, book):
-    wide = book and orientation != "portrait"
-    facing = orientation if book else "portrait"
+def browse_system(firmware, world):
+    # Dedicated Reading history shell: unboxed < Back in [24,128)x[88,152),
+    # All time has dedicated Time of day row at [36,516)x[476,540) and Days in lower nav [24,528)x[674,738).
+    nav_y = 706
+    back = (76, 120)
+    all_to_days, all_to_periods = (276, nav_y), (276, 508)
+    # On Time of day: Days [24,272), divider at 276, All time [280,528).
+    periods_to_days = (150, nav_y)
+    # On Days: < Earlier [24,122), All time [130,272), Time of day [280,422), Later > [430,528).
+    earlier, days_to_all, later = (70, nav_y), (200, nav_y), (480, nav_y)
+    divider_gap, chart_body, title_inert = (276, nav_y), (276, 380), (276, 120)
+    depth = 3  # 90 days / 28-day A4 window = 3 steps back
+    actions = [
+        all_to_periods, periods_to_days,
+        # Inert taps on Days (unavailable Later, divider gap, chart body, title).
+        later, divider_gap, chart_body, title_inert,
+        *[earlier] * depth, earlier,
+        *[later] * depth,
+        earlier, days_to_all, all_to_days, back,
+    ]
+    frames, _ = taps_only(firmware, world, [*STATS, *actions, (4, 430)])
+    assert None not in frames
+    previous = frames[0]
+    first, time, latest, *rest = frames[1:]
+    assert len({first, time, latest}) == 3, "tabs did not open three different views"
+    assert rest[:4] == [latest] * 4, "inert tap changed Days"
+    windows = [latest, *rest[4:4 + depth]]
+    assert len(set(windows)) == depth + 1, "Earlier did not reach the oldest window"
+    assert rest[4 + depth:5 + 2 * depth] == windows[::-1], "oldest wrapped or Later skipped a window"
+    older, returned, reopened, closed = rest[5 + 2 * depth:9 + 2 * depth]
+    assert (older, returned, reopened) == (windows[1], first, windows[1]), "undated view switch did not preserve Days anchor"
+    assert closed == previous, "Back did not return to Home"
+
+
+def browse_book(firmware, world, orientation):
+    wide = orientation != "portrait"
 
     def tap(x, y):
-        return portrait(facing, x, y)
+        return portrait(orientation, x, y)
 
-    start = (*BOOK, tap(250, 310 if wide else 450)) if book else STATS
-    tabs = (178 if wide else 318) if book else 182
+    start = (*BOOK, tap(250, 310 if wide else 450))
+    tabs = 178 if wide else 318
     mid = (353 if orientation == "landscape-cw" else 369) if wide else 276
-    step = (422 if wide else 562) if book else 681
+    step = 422 if wide else 562
     summary, days, periods = tap(140, tabs), tap(mid, tabs), tap(mid + 120, tabs)
     earlier, later = tap(mid - 100, step), tap(mid + 100, step)
-    back = tap(110, (95 if wide else 235) if book else 125)
-    # The first and last windows each omit one control. The gutter, active
-    # tab and chart itself must not turn pages, step history or close the card.
+    back = tap(110, 95 if wide else 235)
     depth = 2 if wide else 3
     actions = [periods, days, days, later, tap(mid, step), tap(mid, tabs + 107),
-               *[earlier] * depth, earlier, *[later] * depth, earlier, summary, days, back]
-    if book:
-        actions += [start[-1], tap(35, 40)]
+               *[earlier] * depth, earlier, *[later] * depth, earlier, summary, days, back,
+               start[-1], tap(35, 40)]
     frames, _ = taps_only(firmware, world, [*start, *actions, (4, 430)])
     assert None not in frames
     previous = frames[len(start) - 1]
@@ -74,45 +104,131 @@ def browse(firmware, world, orientation, book):
     older, returned, reopened, closed, *outside = rest[5 + 2 * depth:]
     assert (older, returned, reopened) == (windows[1], first, latest), "view switch retained an old window"
     assert closed == previous, "Back did not return to the menu"
-    if book:
-        assert outside == [first, previous], "outside tap did not return to the reading menu"
-        # A physical Next used to replace touch controls with a Select hint.
-        if not wide:
-            mixed, _ = keys_and_taps(firmware, world, [10, 11, 12, 13, preview.DOWN, 14, 15],
-                                      [*start, earlier, later])
-            assert mixed[-2:] == [latest, windows[1]], "button navigation changed touch controls"
+    assert outside == [first, previous], "outside tap did not return to the reading menu"
+    # A physical Next used to replace touch controls with a Select hint.
+    if not wide:
+        mixed, _ = keys_and_taps(firmware, world, [10, 11, 12, 13, preview.DOWN, 14, 15],
+                                  [*start, earlier, later])
+        assert mixed[-2:] == [latest, windows[1]], "button navigation changed touch controls"
 
 
-def archive_reads(firmware, world):
-    preview.write_conf(world, {"card.trace": "/Stats/sm"})
+def nvs_snapshot(world):
+    nvs = world / "nvs"
+    if not nvs.exists():
+        return {}
+    return {
+        str(p.relative_to(nvs)): p.read_bytes()
+        for p in sorted(nvs.rglob("*"))
+        if p.is_file()
+    }
+
+
+def archive_reads(firmware, world, nvs_before):
+    preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1"})
     trace = world / "card-trace.txt"
     trace.unlink(missing_ok=True)
-    # One open by Summary, one by Time of day. April is in the ledger.
-    taps_only(firmware, world, [*STATS, (400, 182), (4, 430)])
-    opens = trace.read_text().splitlines().count("open /newt-sd/Newt/Stats/sm202601.nrs")
+    # 1) All time -> Time of day (row y [476,540)): exactly 1 January open each; zero SD/NVS writes.
+    taps_only(firmware, world, [*STATS, (276, 508), (4, 430)])
+    lines = trace.read_text().splitlines()
+    assert any(line.startswith("card-read ") for line in lines), "native card call tracing was not active"
+    mutating = ("card-write ", "card-truncate ", "card-sync ", "card-mkdir ", "card-unlink ", "card-rename ")
+    writes = [line for line in lines if line.startswith(mutating)]
+    assert not writes, f"Reading history wrote to SD: {writes}"
+    opens = lines.count("open /newt-sd/Newt/Stats/sm202601.nrs")
     assert opens == 2, f"expected two January opens, got {opens}"
+    assert nvs_snapshot(world) == nvs_before, "Reading history mutated NVS"
+    # 2) Days + full Earlier/Later paging: zero SD writes and zero NVS mutations.
+    trace.unlink(missing_ok=True)
+    taps_only(firmware, world, [*STATS, (276, 706), (70, 706), (70, 706), (70, 706), (480, 706), (4, 430)])
+    days_lines = trace.read_text().splitlines()
+    assert any(line.startswith("card-read ") for line in days_lines), "native card call tracing was not active on Days"
+    days_writes = [line for line in days_lines if line.startswith(mutating)]
+    assert not days_writes, f"Reading history Days wrote to SD: {days_writes}"
+    assert nvs_snapshot(world) == nvs_before, "Reading history Days mutated NVS"
+
+
+def absent_archive_distinct_from_verified_zero(firmware, world):
+    # In the seeded world, Jan and Apr were read; Feb and Mar archives are absent.
+    # Stepping to Days window -1 (15 Feb .. 14 Mar) must show missing-archive state,
+    # distinct from a window that has verified zero days (18 Jan .. 14 Feb), and
+    # the latest window (15 Mar .. 11 Apr) must differ when March is absent vs loaded.
+    nav_y = 706
+    frames, _ = taps_only(firmware, world, [*STATS, (276, nav_y), (70, nav_y), (4, 430)])
+    assert None not in frames
+    absent_latest, absent_feb_mar = frames[2], frames[3]
+    # Also seed a sibling world that DOES have a March archive (reading on Mar 11, then Apr 11)
+    # vs removing sm202603.nrs so March is absent — same April data, March absent vs loaded!
+    with host_common.native_fixture_root() as verified:
+        seed(firmware, verified, "portrait")
+        preview.fresh(verified)
+        (verified / "pcf8563.bin").write_bytes(pcf8563(2026, 3, 11, 10, 30))
+        rust_preview.run(firmware, verified, [preview.CONFIRM, preview.CONFIRM, *[preview.WAIT_MINUTE] * 2,
+                                              preview.DOWN, preview.WAIT_MINUTE, preview.BACK])
+        preview.fresh(verified)
+        (verified / "pcf8563.bin").write_bytes(pcf8563(2026, 4, 11, 10, 30))
+        rust_preview.run(firmware, verified, [preview.CONFIRM, preview.CONFIRM, *[preview.WAIT_MINUTE] * 2,
+                                              preview.DOWN, preview.WAIT_MINUTE, preview.BACK])
+        march = verified / "card/Newt/Stats/sm202603.nrs"
+        assert march.exists(), "expected March archive"
+        # Window 0 covers 15 Mar .. 11 Apr: Mar 15..31 are VerifiedZero (0s in loaded March!).
+        loaded_frames, _ = taps_only(firmware, verified, [*STATS, (276, nav_y), (4, 430)])
+        march.unlink()
+        absent_frames, _ = taps_only(firmware, verified, [*STATS, (276, nav_y), (4, 430)])
+        assert loaded_frames[2] != absent_frames[2], "absent March archive rendered identically to verified zero"
+    assert absent_latest != absent_feb_mar
 
 
 def check(firmware, book, orientation="portrait"):
     with host_common.native_fixture_root() as world:
         seed(firmware, world, orientation)
-        browse(firmware, world, orientation, book)
-        if not book:
-            archive_reads(firmware, world)
+        if book:
+            browse_book(firmware, world, orientation)
+        else:
+            nvs_before = nvs_snapshot(world)
+            browse_system(firmware, world)
+            archive_reads(firmware, world, nvs_before)
+            absent_archive_distinct_from_verified_zero(firmware, world)
 
 
 def controls():
     for name, edit, book, message in (
         ("system tabs", ("app_runtime/touch_selection.rs",
-                         "return ui.app.stats.select(&mut ui.app.list_focus, index)", "return false"),
+                         "return ui.visit.with_history(|h| h.select_tap(index, days));", "return false;"),
          False, "tabs did not open"),
         ("book Earlier", ("reader_statistics_panel.rs",
                           "ui.stats_earlier = view.as_ref().is_some_and(|v| v.earlier);", "ui.stats_earlier = false;"),
          True, "Earlier did not reach"),
-        ("Periods scan", ("home_startup/statistics.rs", "read_graphs(store, today, shown, count, &mut view)",
-                          "if shown.view == StatsGraphView::Periods { summarize_stored_stats(store, today, &mut view.page.summary); }\n"
-                          "                read_graphs(store, today, shown, count, &mut view)"),
+        ("Periods scan", ("home_startup/statistics.rs",
+                          "let mut graph = query_history_periods(\n                ledger, clock, load, &periods, cross_ref, import_status, total,\n            );",
+                          "let _ = query_history_summary(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), cross_ref, import_status);\n"
+                          "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, cross_ref, import_status, total);"),
          False, "expected two January opens, got 3"),
+        ("absent archive becomes zero", ("home_startup/statistics.rs",
+                          "let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));",
+                          "let load = |month, out: &mut _| match stats.load_month(month, out) {\n"
+                          "        StatsLoad::Absent => { *out = newt_core::reading_stats::empty_stats_month(month); ArchiveStatus::Loaded }\n"
+                          "        other => ArchiveStatus::from(other),\n"
+                          "    };"),
+         False, "absent March archive rendered identically to verified zero"),
+        ("zero writes (Days)", ("home_startup/statistics.rs",
+                          "let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);",
+                          "let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);\n"
+                          "            if store.begin(\"newt_stats_sk\", false) == newt_core::durable::StorageOpen::Opened {\n"
+                          "                let mut rb = [0u8; 1];\n"
+                          "                let _ = newt_core::durable::commit_bytes(store, \"slot0\", b\"x\", &mut rb);\n"
+                          "                store.end();\n"
+                          "            }"),
+         False, "Reading history Days wrote to SD"),
+        ("zero NVS writes", ("home_startup/statistics.rs",
+                          "let mut view = ReadingHistoryView::default();",
+                          "let mut nvs_b = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n"
+                          "        if newt_core::durable::Backend::begin(&mut nvs_b, \"newt_probe\", false) == newt_core::durable::StorageOpen::Opened {\n"
+                          "            let mut rb = [0u8; 1];\n"
+                          "            let _ = newt_core::durable::commit_bytes(&mut nvs_b, \"k\", b\"x\", &mut rb);\n"
+                          "            newt_core::durable::Backend::end(&mut nvs_b);\n"
+                          "        }\n"
+                          "        let mut view = ReadingHistoryView::default();"),
+         False, "Reading history mutated NVS"),
     ):
         broken = rust_preview.control([edit], a4=True, optimize=False)
         try:
@@ -130,7 +246,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     firmware = rust_preview.build(a4=True)
     check(firmware, False, "landscape-ccw")
-    print("PASS portrait system Statistics and archive reads", flush=True)
+    print("PASS portrait system Reading history and archive reads", flush=True)
     for orientation in preview.QUICK_START:
         check(firmware, True, orientation)
         print(f"PASS book Statistics in {orientation}", flush=True)

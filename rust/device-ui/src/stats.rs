@@ -1,10 +1,8 @@
 //! Painting only. Graph aggregation, calendar, buckets and summary belong to Core.
 use crate::screens::MONTHS;
-use crate::{Buffer, SystemButtons, UiCanvas, cstr, para, text, width};
-use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CARD, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH};
+use crate::{Buffer, UiCanvas, cstr, para, text, width};
 use core::fmt::Write;
 use newt_core::{
-    app::StatsGraphView,
     reading_stats::*,
     stats_clock::{stats_bucket, stats_date},
     stats_graph_data::*,
@@ -19,17 +17,6 @@ pub enum StatsAvailability {
     #[default]
     Unavailable,
     Newer,
-}
-#[derive(Default)]
-pub struct StatsPageView {
-    pub availability: StatsAvailability,
-    pub summary: StatsSummary,
-}
-#[derive(Default)]
-pub struct StatsScreenView {
-    pub page: StatsPageView,
-    pub earlier: bool,
-    pub graphs: StatsGraphs,
 }
 #[derive(Clone, Copy)]
 pub struct StatsBox {
@@ -72,115 +59,6 @@ pub fn stats_finish_day(f: &BookFacts) -> u16 {
         f.end_day
     } else {
         f.manual_finish_day
-    }
-}
-fn summary_row(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: &[u8]) {
-    const VALUE_WIDTH: i32 = 168;
-    text(c, SYSTEM_CONTENT_LEFT, top, label, 21, false, SYSTEM_CONTENT_WIDTH - VALUE_WIDTH);
-    text(
-        c,
-        SYSTEM_CONTENT_LEFT + SYSTEM_CONTENT_WIDTH - width(value, 24, true),
-        top - 2,
-        value,
-        24,
-        true,
-        VALUE_WIDTH,
-    );
-}
-fn count(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: u32, one: &str, many: &str) {
-    let mut buf = [0; 32];
-    let _ = write!(
-        Buffer::new(&mut buf),
-        "{} {}",
-        value,
-        if value == 1 { one } else { many }
-    );
-    summary_row(c, top, label, &buf);
-}
-pub fn render_stats_page(c: &mut UiCanvas<'_>, view: &StatsPageView) {
-    let body = SYSTEM_BODY_TOP + if TOUCH && view.availability == StatsAvailability::Ready { 54 } else { 0 };
-    text(c, SYSTEM_CONTENT_LEFT, body - 7, b"ALL BOOKS ON THIS CARD", 17, true, SYSTEM_CONTENT_WIDTH);
-    let unavailable = match view.availability {
-        StatsAvailability::Ready => None,
-        StatsAvailability::Counting => Some((
-            "Counting...",
-            "Newt is adding up the reading saved for every book on this card. Totals appear here when it is done.",
-        )),
-        StatsAvailability::Unavailable => Some((
-            "Statistics unavailable",
-            "The card could not be read. Check that it is inserted, then open this page again.",
-        )),
-        StatsAvailability::Newer => Some((
-            "From a newer Newt",
-            "A newer version of Newt saved these statistics. This version leaves them unchanged.",
-        )),
-    };
-    if let Some((h, n)) = unavailable {
-        text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 44, h.as_bytes(), 24, true, SYSTEM_CONTENT_WIDTH);
-        para(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 90, n.as_bytes(), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 274);
-        return;
-    }
-    let s = &view.summary;
-    let mut buf = [0; 32];
-    format_stats_duration(s.total_seconds, &mut buf);
-    summary_row(c, body + 44, b"Time read", &buf);
-    let mut top = body + 92;
-    if s.dated {
-        format_stats_duration(s.today_seconds, &mut buf);
-        summary_row(c, top, b"Today", &buf);
-        format_stats_duration(s.week_seconds, &mut buf);
-        summary_row(c, top + 48, b"Last 7 days", &buf);
-        count(
-            c,
-            top + 96,
-            b"Current streak",
-            s.current_streak.into(),
-            "day",
-            "days",
-        );
-        count(
-            c,
-            top + 144,
-            b"Longest streak",
-            s.longest_streak.into(),
-            "day",
-            "days",
-        );
-        top += 192;
-    }
-    count(
-        c,
-        top,
-        b"Books finished",
-        s.books_finished.into(),
-        "book",
-        "books",
-    );
-    count(c, top + 48, b"Sessions", s.sessions, "session", "sessions");
-    count(c, top + 96, b"Pages turned", s.pages, "page", "pages");
-    top += 160;
-    if s.cross_ink {
-        text(
-            c,
-            SYSTEM_CONTENT_LEFT,
-            top,
-            b"Includes your CrossInk history.",
-            21,
-            false,
-            SYSTEM_CONTENT_WIDTH,
-        );
-        top += 48;
-    }
-    if !s.dated {
-        para(
-            c,
-            SYSTEM_CONTENT_LEFT,
-            top,
-            b"Dates need a set clock. Newt sets the clock when it checks for updates in Settings, Update.",
-            21,
-            SYSTEM_CONTENT_WIDTH,
-            top + 100,
-        );
     }
 }
 pub fn stats_graph_days(w: i32) -> u32 {
@@ -450,6 +328,29 @@ pub fn format_stats_period_hours(period: usize, out: &mut [u8]) {
     };
 }
 pub fn draw_stats_periods(c: &mut UiCanvas<'_>, b: StatsBox, p: &StatsPeriodsGraph) {
+    draw_stats_periods_impl(c, b, p, false);
+}
+
+/// System Reading history Time of day chart: formats positive sub-minute buckets
+/// as `< 1 min` instead of `0 min`, while keeping the in-book panel unchanged.
+pub fn draw_stats_periods_history(c: &mut UiCanvas<'_>, b: StatsBox, p: &StatsPeriodsGraph) {
+    draw_stats_periods_impl(c, b, p, true);
+}
+
+fn format_period_amount(seconds: u32, compact_sub_minute: bool, out: &mut [u8]) {
+    if compact_sub_minute && (1..60).contains(&seconds) {
+        let _ = Buffer::new(out).write_str("< 1 min");
+    } else {
+        format_stats_duration(seconds, out);
+    }
+}
+
+fn draw_stats_periods_impl(
+    c: &mut UiCanvas<'_>,
+    b: StatsBox,
+    p: &StatsPeriodsGraph,
+    compact_sub_minute: bool,
+) {
     let rows = if p.unknown_seconds != 0 { 5 } else { 4 };
     let value = |i: usize| {
         if i < 4 {
@@ -479,7 +380,7 @@ pub fn draw_stats_periods(c: &mut UiCanvas<'_>, b: StatsBox, p: &StatsPeriodsGra
         if hours {
             column = column.max(width(&buf, 15, false));
         }
-        format_stats_duration(value(i), &mut buf);
+        format_period_amount(value(i), compact_sub_minute, &mut buf);
         values = values.max(width(&buf, 19, true));
     }
     let left = (b.x + column + 12).min(right);
@@ -505,7 +406,7 @@ pub fn draw_stats_periods(c: &mut UiCanvas<'_>, b: StatsBox, p: &StatsPeriodsGra
                 c.outline(left, middle - 7, w.max(4), 14);
             }
         }
-        format_stats_duration(seconds, &mut buf);
+        format_period_amount(seconds, compact_sub_minute, &mut buf);
         whole(
             c,
             right - width(&buf, 19, true),
@@ -578,96 +479,4 @@ pub fn periods_caption(p: &StatsPeriodsGraph, out: &mut [u8]) {
     let mut time = [0; 24];
     format_stats_duration(total, &mut time);
     let _ = write!(Buffer::new(out), "All time · {}", ascii(&time));
-}
-fn section(c: &mut UiCanvas<'_>, name: &[u8], caption: &[u8], height: i32) -> StatsBox {
-    if !TOUCH {
-        text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 26, name, 24, true, SYSTEM_CONTENT_WIDTH);
-    }
-    if !cstr(caption).is_empty() {
-        text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 60, caption, 19, false, SYSTEM_CONTENT_WIDTH);
-    }
-    StatsBox {
-        x: SYSTEM_CONTENT_LEFT,
-        y: SYSTEM_BODY_TOP + 96,
-        width: SYSTEM_CONTENT_WIDTH,
-        height,
-    }
-}
-pub fn stats_graph_buttons(v: StatsGraphView) -> SystemButtons<'static> {
-    SystemButtons {
-        back: Some(b"Back"),
-        confirm: if v == StatsGraphView::Days {
-            Some(b"Earlier")
-        } else {
-            None
-        },
-        previous: if v == StatsGraphView::Summary {
-            None
-        } else {
-            Some(b"Prev")
-        },
-        next: if v == StatsGraphView::Periods {
-            None
-        } else {
-            Some(b"Next")
-        },
-    }
-}
-pub fn render_stats_graph_view(c: &mut UiCanvas<'_>, v: StatsGraphView, data: &StatsScreenView) {
-    if v == StatsGraphView::Summary || data.page.availability != StatsAvailability::Ready {
-        return render_stats_page(c, &data.page);
-    }
-    if v == StatsGraphView::Days && usize::from(data.graphs.days.count) > STATS_GRAPH_MAX_DAYS {
-        return;
-    }
-    if !TOUCH {
-        text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP - 7, b"ALL BOOKS ON THIS CARD", 17, true, SYSTEM_CONTENT_WIDTH);
-    }
-    let mut caption = [0; 64];
-    if v == StatsGraphView::Periods {
-        let p = &data.graphs.periods;
-        periods_caption(p, &mut caption);
-        let b = section(
-            c,
-            b"Time of day",
-            &caption,
-            if p.unknown_seconds != 0 { 260 } else { 208 },
-        );
-        draw_stats_periods(c, b, p);
-        if p.unknown_seconds != 0 {
-            para(c, SYSTEM_CONTENT_LEFT, b.y + b.height + 20, b"Unknown is time read before Newt kept the time of day, or while the clock was not set.", 19, SYSTEM_CONTENT_WIDTH,
-                SYSTEM_CARD.y + SYSTEM_CARD.height - 18);
-        }
-        return;
-    }
-    let g = &data.graphs.days;
-    if show_days_caption(g) {
-        days_caption(g, &mut caption);
-    }
-    let b = section(c, b"Days read", &caption, 300);
-    draw_stats_days(c, b, g);
-    if !has_days(g) {
-        return;
-    }
-    let (_, read, longest) = window(g);
-    let _ = write!(
-        Buffer::new(&mut caption),
-        "Read on {} of {} days",
-        read,
-        g.count
-    );
-    text(c, SYSTEM_CONTENT_LEFT, b.y + b.height + 20, &caption, 21, false, SYSTEM_CONTENT_WIDTH);
-    if longest < usize::from(g.count) {
-        let mut time = [0; 24];
-        let mut day = [0; 12];
-        format_stats_duration(g.seconds[longest], &mut time);
-        short_date(slot_day(g, longest), &mut day);
-        let _ = write!(
-            Buffer::new(&mut caption),
-            "Longest day: {}, {}",
-            ascii(&time),
-            ascii(&day)
-        );
-        text(c, SYSTEM_CONTENT_LEFT, b.y + b.height + 54, &caption, 21, false, SYSTEM_CONTENT_WIDTH);
-    }
 }

@@ -71,8 +71,8 @@ SCREENS = {
     "developer": FIRST_NEWT + ",previous,next,previous,next",
     "developer-on": FIRST_NEWT + ",previous,next,previous,next,activate",
     "reading-statistics": STATS,
-    "reading-statistics-days": STATS + ",next",
-    "reading-statistics-periods": STATS + ",next,next",
+    "reading-statistics-days": STATS + ",previous",
+    "reading-statistics-periods": STATS + ",next",
     # Quick start (Settings' last row): every step in sequence.
     "quick-start-welcome": SETTINGS + ",next" * 9 + ",activate",
     "quick-start-reading": SETTINGS + ",next" * 9 + ",activate,activate",

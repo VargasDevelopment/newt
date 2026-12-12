@@ -171,9 +171,9 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         }
         // It may read the card, so the stale presses are dropped first.
         if !ui.home_unseen { finish_first_paint(home, ui, reader, logical, &events)?; }
-        let held_usb = ui.setup.holds_usb();
+        let held_usb = ui.visit.setup_holds_usb();
         if !held_usb {
-            let ready = listening && ui.setup.phase == Phase::Idle;
+            let ready = listening && ui.visit.setup_phase() == Phase::Idle;
             #[cfg(feature = "dev-usb")]
             poll_with_setup(home, ui, reader, logical, events, Some((receive, ready)))?;
             #[cfg(not(feature = "dev-usb"))]
@@ -213,7 +213,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 // Frozen noteCoverInput precedes ticket admission and navigation.
                 if !stale { reader.note_input(home.bus.board.millis()); }
                 let physical = matches!(&item, QueueItem::Physical(_));
-                if ui.setup.holds_usb() && !physical { continue; }
+                if ui.visit.setup_holds_usb() && !physical { continue; }
                 #[cfg(feature = "dev-usb")]
                 match &item {
                     QueueItem::Physical(_) => ui.bridge.physical_input(),
@@ -274,7 +274,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
             } {
                 // Saving is the one setup phase with nothing to tap.
-                if ui.home_unseen || ui.setup.phase == Phase::Saving { continue; }
+                if ui.home_unseen || ui.visit.setup_phase() == Phase::Saving { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
@@ -321,11 +321,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             let zone_move = ui.app.screen == Screen::Device && ui.app.zone_list_open
                 && matches!(action, Action::Previous | Action::Next);
             let updated = ui.app.about == app::AboutView::Updated;
-            if ui.setup.phase != Phase::Idle {
-                match (ui.setup.phase, action) {
-                    (Phase::Books, Action::Back) => ui.setup = computer_setup::Setup::default(),
+            let setup_phase = ui.visit.setup_phase();
+            if setup_phase != Phase::Idle {
+                match (setup_phase, action) {
+                    (Phase::Books, Action::Back) => ui.visit.reset_setup(),
                     (phase, Action::Sleep) if computer_setup::accepts_sleep(phase) => {
-                        ui.setup = computer_setup::Setup::default();
+                        ui.visit.reset_setup();
                     }
                     _ => {
                         changed |= computer_setup::press(home, ui, reader, action, physical);
@@ -364,15 +365,15 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             if left_updated || ui.app.screen == Screen::Sleeping { break; }
         }
         if let Some(request) = receive.take()
-            && ui.app.screen == Screen::QuickStart && ui.setup.phase == Phase::Idle
+            && ui.app.screen == Screen::QuickStart && ui.visit.setup_phase() == Phase::Idle
         {
             if INPUT_CAPS.touch.is_some() { ui.displayed.invalidate_touch(events.control); }
             ui.quick_start.notice = newt_core::quick_start::Notice::None;
-            ui.setup.start(request, home.bus.board.millis());
+            ui.visit.start_setup(request, home.bus.board.millis());
             changed = true;
         }
         changed |= computer_setup::tick(home, ui, reader);
-        if held_usb && !ui.setup.holds_usb() { receive.discard(); }
+        if held_usb && !ui.visit.setup_holds_usb() { receive.discard(); }
         if home_painted { ui.home_unseen = false; }
         let dropped = events.control.take_dropped();
         if dropped != 0 { let _ = writeln!(home.bus.log, "Input queue overflow: {} presses lost", dropped); }
@@ -423,7 +424,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         });
         // Home was just painted: drop the stale presses before any idle card work.
         if ui.home_unseen { continue; }
-        if touching_drawer || ui.setup.holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
+        if touching_drawer || ui.visit.setup_holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);
         reader.publish_accepted_open(home, ui, logical, events);
         if repaint && !continues_reopen(ui, reader) {

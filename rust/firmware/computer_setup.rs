@@ -13,6 +13,7 @@ mod wire;
 #[path = "computer_setup/screen.rs"]
 mod screen;
 pub use screen::render;
+pub use wire::COUNT as SETTING_COUNT;
 use wire::{SETTINGS, Target};
 
 const CONSENT_MS: u32 = 120_000;
@@ -179,16 +180,17 @@ fn end_word(kind: &str) {
 }
 
 fn finish(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader, cancelled: bool) {
+    let Some(setup) = ui.visit.setup_active_mut() else { return; };
     if cancelled {
-        for index in usize::from(ui.setup.next)..wire::COUNT {
-            if ui.setup.choices[index] != wire::ABSENT {
-                ui.setup.results[index] = Some(ResultWord::NotConfirmed);
+        for index in usize::from(setup.next)..wire::COUNT {
+            if setup.choices[index] != wire::ABSENT {
+                setup.results[index] = Some(ResultWord::NotConfirmed);
             }
         }
     }
     let (books, place) = facts(home, reader);
     send(format_args!("{{\"kind\":\"done\",\"books\":{},\"place\":{}}}\n", books, place));
-    ui.setup.phase = Phase::Summary;
+    setup.phase = Phase::Summary;
 }
 
 pub(crate) const fn accepts_sleep(phase: Phase) -> bool {
@@ -208,7 +210,7 @@ pub(super) const fn accepts_press(phase: Phase, not_now: bool, action: Action) -
 
 pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader,
     action: Action, physical: bool) -> bool {
-    let setup = &mut ui.setup;
+    let Some(setup) = ui.visit.setup_active_mut() else { return false; };
     if !physical || !accepts_press(setup.phase, setup.not_now, action) { return false; }
     match (setup.phase, action) {
         (Phase::Consent, Action::Previous | Action::Next) => {
@@ -260,26 +262,27 @@ pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader
 
 pub fn tick(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader) -> bool {
     let now = home.bus.board.millis();
-    let elapsed = now.wrapping_sub(ui.setup.when);
-    match ui.setup.phase {
+    let Some(setup) = ui.visit.setup_active_mut() else { return false; };
+    let elapsed = now.wrapping_sub(setup.when);
+    match setup.phase {
         Phase::Consent if elapsed >= CONSENT_MS => {
-            ui.setup = Setup::default();
+            *setup = Setup::default();
             true
         }
         Phase::Consent => {
             // The consent paint can outlast the background refusal window.
-            ui.setup.prompt_tx = ui.setup.prompt_tx.poll(now, ASKING, CONSENT_MS);
+            setup.prompt_tx = setup.prompt_tx.poll(now, ASKING, CONSENT_MS);
             false
         }
         Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {
-            while usize::from(ui.setup.next) < wire::COUNT {
-                let index = usize::from(ui.setup.next);
-                ui.setup.next += 1;
-                let value = ui.setup.choices[index];
+            while usize::from(setup.next) < wire::COUNT {
+                let index = usize::from(setup.next);
+                setup.next += 1;
+                let value = setup.choices[index];
                 if value == wire::ABSENT { continue; }
                 let result = save(home, reader, SETTINGS[index].target, value);
-                ui.setup.results[index] = Some(result);
-                ui.setup.when = now;
+                setup.results[index] = Some(result);
+                setup.when = now;
                 send(format_args!("{{\"kind\":\"result\",\"setting\":\"{}\",\"result\":\"{}\"}}\n",
                     SETTINGS[index].id, result.wire()));
                 return false;

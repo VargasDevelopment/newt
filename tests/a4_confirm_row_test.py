@@ -232,8 +232,8 @@ def main():
     print("PASS A4 page Confirm rows:", ", ".join(name for name, _, _ in CONFIRM_ROWS))
     if args.negative_controls:
         summary_control = rust_preview.control([
-            ("app_runtime/run_loop.rs", "ui.setup.phase == Phase::Saving { continue; }",
-             "!matches!(ui.setup.phase, Phase::Idle | Phase::Books | Phase::Consent) { continue; }")
+            ("app_runtime/run_loop.rs", "ui.visit.setup_phase() == Phase::Saving { continue; }",
+             "!matches!(ui.visit.setup_phase(), Phase::Idle | Phase::Books | Phase::Consent) { continue; }")
         ], a4=True)
         try:
             setup_summary(summary_control)

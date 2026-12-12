@@ -4,10 +4,77 @@
 //! sleep and scan work return to their existing owners. No scene or storage
 //! adapter is implemented here. All state and definition storage is borrowed.
 #![forbid(unsafe_code)]
-use newt_core::{app::{self, Action, AppState, Screen}, durable::Backend};
+use newt_core::{
+    app::{self, Action, AppState, Screen},
+    durable::Backend,
+    frame::INPUT_CAPS,
+    reading_history::{HistoryDispatch, HistoryVisit, system_history_days},
+};
 use newt_library_current_ui::{self as library, LibraryIntent, LibraryUiState};
 use newt_tiny_app::{self as tiny, Definition, State, install::Choice, pause::PocketPause};
 use crate::app_runtime::card_app::Prompt;
+use crate::computer_setup::{Phase as SetupPhase, Setup};
+
+/// Mutually exclusive per-visit screen state: Computer Setup runs only on
+/// `Screen::QuickStart` and Reading history runs only on `Screen::Stats`.
+/// Overlapping them adds zero bytes to `Application` during reading or idle.
+pub enum VisitState {
+    Setup(Setup),
+    History(HistoryVisit),
+}
+
+const _: () = assert!(core::mem::size_of::<VisitState>() == core::mem::size_of::<Setup>());
+
+impl Default for VisitState {
+    fn default() -> Self { Self::Setup(Setup::default()) }
+}
+
+impl VisitState {
+    pub fn setup_phase(&self) -> SetupPhase {
+        match self {
+            Self::Setup(setup) => setup.phase,
+            Self::History(_) => SetupPhase::Idle,
+        }
+    }
+
+    pub fn setup_holds_usb(&self) -> bool {
+        matches!(self, Self::Setup(setup) if setup.holds_usb())
+    }
+
+    pub fn setup_active(&self) -> Option<&Setup> {
+        match self {
+            Self::Setup(setup) if setup.phase != SetupPhase::Idle => Some(setup),
+            _ => None,
+        }
+    }
+
+    pub fn setup_active_mut(&mut self) -> Option<&mut Setup> {
+        match self {
+            Self::Setup(setup) if setup.phase != SetupPhase::Idle => Some(setup),
+            _ => None,
+        }
+    }
+
+    pub fn start_setup(&mut self, request: [u8; crate::computer_setup::SETTING_COUNT], now: u32) {
+        let mut setup = Setup::default();
+        setup.start(request, now);
+        *self = Self::Setup(setup);
+    }
+
+    pub fn reset_setup(&mut self) { *self = Self::Setup(Setup::default()); }
+
+    pub fn with_history<R>(&mut self, f: impl FnOnce(&mut HistoryVisit) -> R) -> R {
+        let mut history = match self {
+            Self::History(history) => *history,
+            Self::Setup(_) => HistoryVisit::default(),
+        };
+        let out = f(&mut history);
+        *self = Self::History(history);
+        out
+    }
+
+    pub fn reset_history(&mut self) { *self = Self::History(HistoryVisit::default()); }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Work {
@@ -44,6 +111,7 @@ pub struct RestApp<'a, 'message> {
     pub library: &'a mut LibraryUiState<'message>,
     pub tiny: &'a mut State,
     pub pause: &'a mut PocketPause,
+    pub visit: &'a mut VisitState,
     pub definition: Option<&'a Definition>,
     pub prompt: &'a mut Prompt,
 }
@@ -152,6 +220,24 @@ impl RestApp<'_, '_> {
         if before == Screen::Library {
             return self.dispatch_library(action, count);
         }
+        if before == Screen::Stats {
+            let touch = INPUT_CAPS.touch_first();
+            let outcome = self.visit.with_history(|h| h.dispatch(action, touch, system_history_days(touch)));
+            return match outcome {
+                HistoryDispatch::Ignored => Dispatch { changed: false, work: Work::None },
+                HistoryDispatch::Repaint => Dispatch { changed: true, work: Work::None },
+                HistoryDispatch::LeaveToHome => {
+                    self.visit.reset_setup();
+                    app::dispatch(self.app, Action::Back);
+                    Dispatch { changed: true, work: Work::None }
+                }
+                HistoryDispatch::Sleep => {
+                    self.visit.reset_setup();
+                    app::dispatch(self.app, Action::Sleep);
+                    Dispatch { changed: true, work: Work::PrepareSleep }
+                }
+            };
+        }
         let mut changed = settings_changed;
         if before == Screen::TinyApp && let Some(choice) = self.prompt.choose(action) {
             changed = choice != Choice::Stay;
@@ -195,6 +281,9 @@ impl RestApp<'_, '_> {
         } else {
             Work::None
         };
+        if before != Screen::Stats && self.app.screen == Screen::Stats {
+            self.visit.reset_history();
+        }
         if before != Screen::TinyApp && self.app.screen == Screen::TinyApp
             && self.definition.is_some_and(tiny::pause::is_pocket_pause)
         {

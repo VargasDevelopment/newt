@@ -120,8 +120,8 @@ impl Application<'_> {
             }
             LibraryPaint { includes_cover: true, view: 0, any_making: false }
         } else {
-            let Self { app, library, tiny, pause, installed, prompt, quick_start, catalog, displayed, .. } = self;
-            let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, definition: installed.running(), prompt }, quick_start };
+            let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, catalog, displayed, .. } = self;
+            let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, visit, definition: installed.running(), prompt }, quick_start };
             let Some(painted) = home.with_storage_io(|_, io| {
                 let mut files = LibraryFiles::new(io);
                 let view = catalog.as_deref_mut()

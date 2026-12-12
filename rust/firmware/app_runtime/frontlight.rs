@@ -212,7 +212,7 @@ impl Drawer {
 
 impl Application<'_> {
     pub(crate) fn frontlight_allowed(&self) -> bool {
-        self.app.frontlight && self.setup.phase == crate::computer_setup::Phase::Idle && match self.app.screen {
+        self.app.frontlight && self.visit.setup_phase() == crate::computer_setup::Phase::Idle && match self.app.screen {
             Screen::Home | Screen::Reading | Screen::EpubReading => true,
             Screen::Library => !self.library.loading && self.library.add_books_page.is_none(),
             Screen::TinyApp => self.prompt.page().is_none(),

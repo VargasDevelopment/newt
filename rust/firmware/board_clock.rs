@@ -29,6 +29,33 @@ pub fn read_board_clock<L: core::fmt::Write>(
     finish_clock_read(&mut bus.log, snapshot, reason, zone, format, text);
 }
 
+/// One bounded RTC snapshot decoded into both the system-bar `HH:MM` text and
+/// the reading-statistics civil clock, so header and history never disagree.
+pub fn read_system_and_stats_clock<L: core::fmt::Write>(
+    bus: &mut BoardBus<'_, L>,
+    zone: TimeZone,
+    format: ClockFormat,
+    text: &mut [u8; 5],
+) -> newt_core::stats_clock::StatsClock {
+    let snapshot = bus.board.clock_snapshot();
+    decode_system_and_stats_clock(&mut bus.log, snapshot, zone, format, text)
+}
+
+pub(crate) fn decode_system_and_stats_clock<L: core::fmt::Write>(
+    log: &mut L,
+    snapshot: ClockSnapshot,
+    zone: TimeZone,
+    format: ClockFormat,
+    text: &mut [u8; 5],
+) -> newt_core::stats_clock::StatsClock {
+    finish_clock_read(log, snapshot, ClockReason::System, zone, format, text);
+    newt_core::stats_clock::stats_session_clock(
+        snapshot.complete.then_some(&snapshot.raw),
+        zone,
+        None,
+    )
+}
+
 /// A clock context for the existing mounted reader scope. The same panel
 /// remains available to the caller for sequential paint/refresh operations.
 /// In firmware `log` borrows the BoardBus's `SerialConsole`.

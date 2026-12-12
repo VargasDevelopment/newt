@@ -70,8 +70,6 @@ pub struct AppState {
     pub settings_row: SettingsRow,
     #[cfg(feature = "a4")]
     pub frontlight: bool,
-    #[cfg(feature = "a4")]
-    pub stats: StatsTouch,
     pub zone_list_open: bool,
     pub list_focus: u8,
     pub settings_notice: SettingsNotice,
@@ -116,8 +114,6 @@ fn close_device(state: &mut AppState) {
     state.about = AboutView::Closed;
     state.about_presses = 0;
     state.list_focus = 0;
-    #[cfg(feature = "a4")]
-    { state.stats = StatsTouch::default(); }
     state.settings_row = SettingsRow::TimeZone;
     state.settings_notice = SettingsNotice::None;
 }
@@ -349,11 +345,8 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
         }
         if action == Action::Activate { return false; }
     }
-    // Stats keeps its graph position in list_focus, which leaving it clears.
+    // Stats keeps its graph position in list_focus for the app policy oracle.
     if state.screen == Screen::Stats && action != Action::Back {
-        #[cfg(feature = "a4")]
-        return state.stats.step(&mut state.list_focus, action);
-        #[cfg(not(feature = "a4"))]
         return step_stats_graph(&mut state.list_focus, action);
     }
     // Apps opens from Settings, so Back returns to its row there.
@@ -375,8 +368,6 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
                 // Stats opens at its Summary, whatever Settings or Apps left in list_focus.
                 if state.screen == Screen::Stats {
                     state.list_focus = 0;
-                    #[cfg(feature = "a4")]
-                    { state.stats = StatsTouch::default(); }
                 }
             }
             Action::Read => state.screen = Screen::EpubReading,

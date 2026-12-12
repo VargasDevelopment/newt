@@ -10,7 +10,8 @@ pub fn paint_device(
     zone: newt_core::time_zone::TimeZone,
     build: BuildIdentity<'_>,
     choices: SleepScreenChoices,
-    source: &mut dyn FnMut(StatsGraphPosition, u32) -> stats::StatsScreenView,
+    visit: &mut newt_core::reading_history::HistoryVisit,
+    source: &mut dyn FnMut(&mut newt_core::reading_history::HistoryVisit, u8) -> reading_history::ReadingHistoryView,
 ) {
     render_device_ui(
         state,
@@ -24,7 +25,7 @@ pub fn paint_device(
         Default::default(),
         Default::default(),
     );
-    render_stats_to(state, bar, Some(frame), source, &mut ());
+    render_stats_to(visit, bar, Some(frame), source, &mut ());
 }
 #[inline(never)]
 #[unsafe(no_mangle)]

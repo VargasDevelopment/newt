@@ -467,32 +467,16 @@ pub fn render_device_ui(
     render_device_ui_to(state, info, bar, frame, zone, scratch, build, sleep, test_builds, holidays, &mut ());
 }
 
-/// The Stats screen. `stats` reads the shown view's data once, even with a
-/// null frame.
+/// The Reading history screen (`Screen::Stats`). `stats` reads the active view's
+/// data once, even with a null frame.
 pub fn render_stats_to(
-    state: &AppState,
+    visit: &mut newt_core::reading_history::HistoryVisit,
     bar: &SystemBar,
     frame: Option<&mut Frame>,
-    stats: &mut dyn FnMut(StatsGraphPosition, u32) -> stats::StatsScreenView,
+    stats: &mut dyn FnMut(&mut newt_core::reading_history::HistoryVisit, u8) -> reading_history::ReadingHistoryView,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
-    #[cfg(feature = "a4")]
-    let shown = state.stats.position(state.list_focus);
-    #[cfg(not(feature = "a4"))]
-    let shown = stats_graph_position(state.list_focus);
-    let view = shown.view;
-    let data = stats(shown, stats::stats_graph_days(SYSTEM_CONTENT_WIDTH));
-    let mut page = SystemPage::collect(frame, bar, stats::stats_graph_buttons(view), Some(b"Reading statistics"), targets);
-    if newt_core::frame::INPUT_CAPS.touch_first() && data.page.availability == stats::StatsAvailability::Ready {
-        let tabs = Card { x: SYSTEM_CONTENT_LEFT, y: SYSTEM_BODY_TOP - 12, width: SYSTEM_CONTENT_WIDTH, height: 48 };
-        for control in stats_touch::controls(tabs, SYSTEM_CARD.y + SYSTEM_CARD.height - 73, b"Summary", shown, data.earlier) {
-            control.draw(page.canvas());
-            if let Some(tap) = control.tap {
-                page.record_target(control.rect, Action::Activate, Some(tap.index()));
-            }
-        }
-    }
-    stats::render_stats_graph_view(page.canvas(), view, &data);
+    reading_history::render_history_to(visit, bar, frame, stats, targets);
 }
 
 pub fn render_device_ui_to(

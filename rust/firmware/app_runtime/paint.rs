@@ -4,9 +4,11 @@
 use super::AppRuntime;
 use crate::{home_startup::{CardPort, HomeRuntime}, nvs};
 use core::fmt::Write;
-use newt_core::{app::{Screen, StatsGraphPosition},
-    preferences::Orientation, quick_start::Facts, time_zone::TimeZone, update_online::TestBuilds};
-use newt_device_ui::{BuildIdentity, DeviceInfo, HolidayOutfits, SleepScreenChoices, stats::StatsScreenView};
+use newt_core::{app::Screen,
+    preferences::Orientation, quick_start::Facts, reading_history::HistoryVisit,
+    time_zone::TimeZone, update_online::TestBuilds};
+use newt_device_ui::{BuildIdentity, DeviceInfo, HolidayOutfits, SleepScreenChoices,
+    reading_history::ReadingHistoryView};
 use newt_library_current_ui::{self as library, Catalog, LibraryCoverSource};
 use newt_stage_home::{HeaderInfo, HomeData, HomePlane, HomeStyle, PreparedHomeCover};
 use newt_ui_canvas::Frame;
@@ -58,8 +60,10 @@ impl AppRuntime<'_, '_> {
 
     /// Read the real bar once before any frame/scratch loan; getters only copy
     /// the choices already published by their existing Home owners.
+    /// On `Screen::Stats`, one single RTC snapshot supplies both the header
+    /// clock text and the visit's reading-history clock so they never disagree.
     pub fn prepare_system<'sdk, L: Write, N: nvs::Native, P: CardPort>(
-        &self,
+        &mut self,
         home: &mut HomeRuntime<'sdk, L, N, P>,
         info: &DeviceInfo<'_>,
         radio_on: bool,
@@ -68,7 +72,23 @@ impl AppRuntime<'_, '_> {
         if !matches!(self.rest.app.screen, Screen::Device | Screen::TinyApp | Screen::QuickStart | Screen::Stats) {
             return None;
         }
-        let bar = home.clock.read_system_bar(&mut home.bus, info, radio_on);
+        let bar = if self.rest.app.screen == Screen::Stats {
+            let zone = home.clock.zone();
+            let format = home.clock.format();
+            let (_, digits) = self.rest.visit.with_history(|visit| {
+                visit.observe_clock_with_bar(|text| {
+                    crate::board_clock::read_system_and_stats_clock(&mut home.bus, zone, format, text)
+                })
+            });
+            let mut bar = SystemBar::new(None, format, info.battery_known, info.battery_percent);
+            bar.radio_on = radio_on;
+            if let Some(dst) = bar.clock.first_chunk_mut::<5>() {
+                *dst = digits;
+            }
+            bar
+        } else {
+            home.clock.read_system_bar(&mut home.bus, info, radio_on)
+        };
         Some(PreparedSystemPaint {
             bar,
             zone: home.clock.zone(),
@@ -83,7 +103,7 @@ impl AppRuntime<'_, '_> {
     /// Actual firmware preparation preserves paintQuickStart's ordering:
     /// read the bar first, then its sealed network fact only on Wifi/Done.
     pub fn prepare_actual_system<L: Write, N: nvs::Native, P: CardPort>(
-        &self, home: &mut HomeRuntime<'_, L, N, P>, info: &DeviceInfo<'_>, radio_on: bool,
+        &mut self, home: &mut HomeRuntime<'_, L, N, P>, info: &DeviceInfo<'_>, radio_on: bool,
     ) -> Option<PreparedSystemPaint> {
         let mut prepared = self.prepare_system(home, info, radio_on, false)?;
         if self.rest.app.screen == Screen::QuickStart
@@ -96,14 +116,14 @@ impl AppRuntime<'_, '_> {
     /// Compatibility path for callers lending separate logical storage. The
     /// same renderer gets the actual Home statistics adapter, never a default.
     pub fn paint_system<'sdk, L: Write, N: nvs::Native, P: CardPort>(
-        &self,
+        &mut self,
         home: &mut HomeRuntime<'sdk, L, N, P>,
         info: &DeviceInfo<'_>,
         radio_on: bool,
         wifi_saved: bool,
         frame: Option<&mut Frame>,
         scratch: Option<&mut Frame>,
-        stats: &mut dyn FnMut(&mut HomeRuntime<'sdk, L, N, P>, StatsGraphPosition, u32) -> StatsScreenView,
+        stats: &mut dyn FnMut(&mut HomeRuntime<'sdk, L, N, P>, &mut HistoryVisit, u8) -> ReadingHistoryView,
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
     ) -> bool {
@@ -111,7 +131,7 @@ impl AppRuntime<'_, '_> {
             return false;
         };
         self.paint_system_ready(prepared, info, frame, scratch,
-            Some(&mut |position, days| stats(home, position, days)), build, app_unavailable)
+            Some(&mut |visit, days| stats(home, visit, days)), build, app_unavailable)
     }
 
     /// Pure composition over prepared scalar inputs; no Home or native read.
@@ -119,12 +139,12 @@ impl AppRuntime<'_, '_> {
     /// Its absence is unhandled before any frame/scratch drawing. Root lends
     /// separate logical storage (no SDK scratch) when that callback uses Home.
     pub fn paint_system_ready(
-        &self,
+        &mut self,
         prepared: PreparedSystemPaint,
         info: &DeviceInfo<'_>,
         frame: Option<&mut Frame>,
         scratch: Option<&mut Frame>,
-        stats: Option<&mut dyn FnMut(StatsGraphPosition, u32) -> StatsScreenView>,
+        stats: Option<&mut dyn FnMut(&mut HistoryVisit, u8) -> ReadingHistoryView>,
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
     ) -> bool {
@@ -132,12 +152,12 @@ impl AppRuntime<'_, '_> {
     }
 
     pub(crate) fn paint_system_ready_to(
-        &self,
+        &mut self,
         prepared: PreparedSystemPaint,
         info: &DeviceInfo<'_>,
         frame: Option<&mut Frame>,
         scratch: Option<&mut Frame>,
-        stats: Option<&mut dyn FnMut(StatsGraphPosition, u32) -> StatsScreenView>,
+        stats: Option<&mut dyn FnMut(&mut HistoryVisit, u8) -> ReadingHistoryView>,
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
         targets: &mut impl newt_system_ui::HitTargetSink,
@@ -156,7 +176,9 @@ impl AppRuntime<'_, '_> {
             }
             Screen::Stats => {
                 let Some(stats) = stats else { return false };
-                newt_device_ui::render_stats_to(self.rest.app, &bar, frame, stats, targets);
+                self.rest.visit.with_history(|history| {
+                    newt_device_ui::render_stats_to(history, &bar, frame, stats, targets);
+                });
             }
             Screen::TinyApp => match (self.rest.prompt.page(), self.rest.definition) {
                 (Some(page), running) => newt_tiny_app::install::render_to(&page, running, &bar, frame, targets),

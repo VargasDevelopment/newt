@@ -118,17 +118,158 @@ fn dots_have_independent_pixel_expectations_and_selector_complements() {
 }
 #[test]
 fn statistics_source_runs_once_for_the_shown_view_even_without_frame() {
+    use newt_core::reading_history::{HistoryView, HistoryVisit, X3_SYSTEM_DAYS};
+    use newt_device_ui::reading_history::ReadingHistoryView;
     let mut calls = 0;
-    let mut source = |shown: StatsGraphPosition, days: u32| {
+    let mut source = |visit: &mut HistoryVisit, days: u8| {
         calls += 1;
-        assert_eq!(days, 28);
-        assert_eq!(shown.view, StatsGraphView::Days);
-        assert_eq!(shown.back, 63);
-        StatsScreenView::default()
+        assert_eq!(days, X3_SYSTEM_DAYS);
+        assert_eq!(visit.view, HistoryView::Days);
+        ReadingHistoryView::default()
     };
-    let state = AppState { screen: Screen::Stats, list_focus: 253, ..Default::default() };
-    render_stats_to(&state, &SystemBar::default(), None, &mut source, &mut ());
+    let mut visit = HistoryVisit::default();
+    visit.view = HistoryView::Days;
+    render_stats_to(&mut visit, &SystemBar::default(), None, &mut source, &mut ());
     assert_eq!(calls, 1);
+}
+#[test]
+fn stats_header_and_history_share_one_rtc_snapshot_across_midnight_and_faults() {
+    use newt_core::{
+        reading_history::{CivilDate, HistoryVisit},
+        stats_clock::stats_session_clock,
+        time_zone::TimeZone,
+    };
+    use newt_device_ui::home_clock::read_home_clock;
+
+    let bcd = |v: u8| ((v / 10) << 4) | (v % 10);
+    let snap = |year: u16, month: u8, day: u8, hour: u8, minute: u8| {
+        let mut raw = [0u8; 16];
+        raw[1] = bcd(minute);
+        raw[2] = bcd(hour);
+        raw[3] = 6;
+        raw[4] = bcd(day);
+        raw[5] = bcd(month);
+        raw[6] = bcd((year - 2000) as u8);
+        raw
+    };
+    let decode = |raw: Option<&[u8; 16]>, text: &mut [u8; 5]| {
+        let _ = read_home_clock(raw, TimeZone::Utc, text);
+        stats_session_clock(raw, TimeZone::Utc, None)
+    };
+    let before_midnight = snap(2026, 4, 11, 23, 59);
+    let after_midnight = snap(2026, 4, 12, 0, 1);
+    let mut reads = 0usize;
+    let mut visit = HistoryVisit::default();
+
+    let (c1, b1) = visit.observe_clock_with_bar(|t| { reads += 1; decode(Some(&before_midnight), t) });
+    let (c2, b2) = visit.observe_clock_with_bar(|t| { reads += 1; decode(Some(&after_midnight), t) });
+    let (c3, b3) = visit.observe_clock_with_bar(|t| { reads += 1; decode(None, t) });
+    assert_eq!(reads, 1);
+    assert_eq!(&b1, b"23:59");
+    assert_eq!(CivilDate::from_clock(c1), CivilDate::from_ymd(2026, 4, 11));
+    assert_eq!((c2, b2), (c1, b1));
+    assert_eq!((c3, b3), (c1, b1));
+
+    let mut failed = HistoryVisit::default();
+    let (bad_c, bad_b) = failed.observe_clock_with_bar(|t| decode(None, t));
+    assert_eq!(&bad_b, b"--:--");
+    assert!(!bad_c.trusted());
+}
+#[test]
+fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
+    use newt_core::reading_history::{
+        ArchiveStatus, CivilDate, DayEvidence, HistoryDays, HistoryPeriods, HistorySummary,
+        HistoryView, HistoryVisit,
+    };
+    use newt_device_ui::reading_history::{HistoryContent, ReadingHistoryView};
+
+    let render = |view: HistoryView, content: HistoryContent| {
+        let mut frame = [0u8; FRAME_BYTES];
+        let mut visit = HistoryVisit::default();
+        visit.view = view;
+        let mut data = Some(ReadingHistoryView { availability: StatsAvailability::Ready, content });
+        render_stats_to(&mut visit, &SystemBar::default(), Some(&mut frame), &mut |_, _| {
+            data.take().unwrap_or_default()
+        }, &mut ());
+        frame
+    };
+
+    // Unreadable CrossInk import must NOT render like empty-history onboarding.
+    let empty_all = render(HistoryView::AllTime, HistoryContent::AllTime(HistorySummary::default()));
+    let corrupt_imp = render(HistoryView::AllTime, HistoryContent::AllTime(HistorySummary {
+        import_status: ArchiveStatus::Corrupt, ..HistorySummary::default()
+    }));
+    assert_ne!(empty_all, corrupt_imp);
+
+    // Days: verified zero vs all-absent vs partial-coverage vs imports-only vs current ("so far")
+    // windows must all render distinctly.
+    let last_day = CivilDate::from_ymd(2026, 3, 14).unwrap().day();
+    let mut verified_zero = HistoryDays::default();
+    verified_zero.graph.last_day = last_day;
+    verified_zero.graph.count = 28;
+    verified_zero.covered_days = 28;
+    verified_zero.native_covered_days = 28;
+    verified_zero.clock_trusted = true;
+    verified_zero.evidence[..28].fill(DayEvidence::VerifiedZero);
+    let mut current_so_far = verified_zero;
+    current_so_far.window_includes_today = true;
+    let mut absent = verified_zero;
+    absent.covered_days = 0;
+    absent.native_covered_days = 0;
+    absent.missing_days = 28;
+    absent.evidence[..28].fill(DayEvidence::AbsentArchive);
+    let mut partial = verified_zero;
+    partial.covered_days = 14;
+    partial.native_covered_days = 14;
+    partial.missing_days = 14;
+    partial.evidence[14..28].fill(DayEvidence::AbsentArchive);
+    let mut imported_only = HistoryDays::default();
+    imported_only.graph.last_day = last_day;
+    imported_only.graph.count = 28;
+    imported_only.covered_days = 1;
+    imported_only.imported_days = 1;
+    imported_only.qualifying_days = 1;
+    imported_only.evidence[27] = DayEvidence::Imported;
+    let f_zero = render(HistoryView::Days, HistoryContent::Days(verified_zero));
+    let f_so_far = render(HistoryView::Days, HistoryContent::Days(current_so_far));
+    let f_absent = render(HistoryView::Days, HistoryContent::Days(absent));
+    let f_partial = render(HistoryView::Days, HistoryContent::Days(partial));
+    let f_imported = render(HistoryView::Days, HistoryContent::Days(imported_only));
+    assert_ne!(f_zero, f_so_far);
+    assert_ne!(f_zero, f_absent);
+    assert_ne!(f_zero, f_partial);
+    assert_ne!(f_absent, f_partial);
+    assert_ne!(f_zero, f_imported);
+
+    // Time of day: unavailable buckets vs trustworthy Unknown-only chart vs empty onboarding,
+    // and positive 59s Morning bucket vs 0s Morning bucket (< 1 min vs 0 min).
+    let empty_per = render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(HistoryPeriods::default()));
+    let unavail_per = render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(HistoryPeriods {
+        authoritative_total: 2400, attributed_total: 0, exact_unknown_supported: false,
+        ..HistoryPeriods::default()
+    }));
+    let mut unknown_only = HistoryPeriods {
+        authoritative_total: 900, attributed_total: 0, exact_unknown_supported: true,
+        ..HistoryPeriods::default()
+    };
+    unknown_only.graph.unknown_seconds = 900;
+    let f_unknown_only = render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(unknown_only));
+    assert_ne!(empty_per, unavail_per);
+    assert_ne!(unavail_per, f_unknown_only);
+    assert_ne!(empty_per, f_unknown_only);
+    let mut sub_min_per = HistoryPeriods {
+        authoritative_total: 659, attributed_total: 659, exact_unknown_supported: true,
+        ..HistoryPeriods::default()
+    };
+    sub_min_per.graph.seconds = [59, 600, 0, 0];
+    let mut zero_morning = sub_min_per;
+    zero_morning.graph.seconds = [0, 600, 0, 0];
+    zero_morning.authoritative_total = 600;
+    zero_morning.attributed_total = 600;
+    assert_ne!(
+        render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(sub_min_per)),
+        render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(zero_morning)),
+    );
 }
 #[test]
 fn graph_selection_and_axis_vectors() {
@@ -577,11 +718,54 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
         let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::SleepScreen, holiday_outfits: true, list_focus: focus, ..AppState::default() };
         assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
     }
-    for view in 0..3u8 {
-        let state = AppState { screen: Screen::Stats, list_focus: view, ..AppState::default() };
-        let buttons = stats_graph_buttons(stats_graph_position(view).view);
-        let contract = newt_system_ui::ButtonContract::from_buttons(buttons, newt_system_ui::ActionSet::SYSTEM_SLEEP);
-        assert_eq!(contract.verify_dispatch(|a| dispatch(&mut { state }, a)), Ok(()), "view {view}");
+    {
+        use newt_core::reading_history::{
+            CivilDate, HistoryDispatch, HistoryMode, HistoryView, HistoryVisit, X3_SYSTEM_DAYS,
+        };
+        use newt_device_ui::reading_history::history_contract;
+        // Unavailable / Counting / Newer states expose Back only.
+        for avail in [StatsAvailability::Counting, StatsAvailability::Unavailable, StatsAvailability::Newer] {
+            let visit = HistoryVisit::default();
+            let contract = history_contract(&visit, avail);
+            assert_eq!(
+                contract.verify_dispatch(|a| {
+                    let mut v = visit;
+                    v.dispatch(a, false, X3_SYSTEM_DAYS) != HistoryDispatch::Ignored
+                }),
+                Ok(()),
+                "unavailable state"
+            );
+        }
+        // Ready states across Views mode (single-window and multi-window) and Dates mode.
+        let today = CivilDate::from_ymd(2026, 4, 11).unwrap();
+        let oldest = CivilDate::from_ymd(2026, 1, 11).unwrap();
+        for (view, span_oldest, step_back, mode) in [
+            (HistoryView::AllTime, None, false, HistoryMode::Views),
+            (HistoryView::Days, None, false, HistoryMode::Views),
+            (HistoryView::Days, Some(oldest), false, HistoryMode::Views),
+            (HistoryView::Days, Some(oldest), false, HistoryMode::Dates),
+            (HistoryView::Days, Some(oldest), true, HistoryMode::Dates),
+            (HistoryView::TimeOfDay, None, false, HistoryMode::Views),
+        ] {
+            let mut visit = HistoryVisit::default();
+            visit.view = view;
+            visit.observe_snapshot(1, true, Some(today), span_oldest, X3_SYSTEM_DAYS);
+            if mode == HistoryMode::Dates {
+                assert_eq!(visit.dispatch(Action::Activate, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+            }
+            if step_back {
+                assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+            }
+            let contract = history_contract(&visit, StatsAvailability::Ready);
+            assert_eq!(
+                contract.verify_dispatch(|a| {
+                    let mut v = visit;
+                    v.dispatch(a, false, X3_SYSTEM_DAYS) != HistoryDispatch::Ignored
+                }),
+                Ok(()),
+                "view={view:?} mode={mode:?} step_back={step_back}"
+            );
+        }
     }
     for about in [AboutView::Version, AboutView::WhatsNewRow, AboutView::WhatsNew, AboutView::Updated] {
         let state = AppState { screen: Screen::Device, about, ..AppState::default() };

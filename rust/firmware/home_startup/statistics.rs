@@ -1,76 +1,129 @@
 // SPDX-License-Identifier: MIT
-//! Read-only Stats screen composition from reading_stats_runtime.h:255–263,
-//! 335–341 and stats_graphs_service.h:53–77. Nothing survives this paint.
+//! Read-only Reading history composition for `Screen::Stats`.
+//! Single clock observation and single snapshot revision per visit; zero writes.
 use super::{CardPort, HomeRuntime};
 use crate::{nvs, stats_clock::read_stats_session_clock};
 use core::fmt::Write;
 use newt_core::{
-    app::{StatsGraphPosition, StatsGraphView},
-    crossink_stats::{CrossInkGlobalCopy, CrossInkStatus, cross_ink_history},
+    crossink_stats::{CrossInkGlobalCopy, cross_ink_history},
+    reading_history::{
+        ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryView, HistoryVisit,
+        classify_cross_ink_load, classify_ledger_load, query_history_days, query_history_periods,
+        query_history_summary, snapshot_revision,
+    },
     reading_stats::{CrossInkHistory, StatsState},
-    reading_stats_service::{StatsResult, read_result, summarize_stored_stats},
+    reading_stats_service::StatsResult,
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     stats_clock::StatsClock,
-    stats_graph_data::{
-        GraphMonthRead, cross_ink_global_periods, cross_ink_global_weekdays,
-        library_days_graph, library_oldest_day, library_periods_graph, stats_window_end,
-    },
+    stats_graph_data::{cross_ink_global_periods, cross_ink_global_weekdays},
 };
-use newt_device_ui::stats::{StatsAvailability, StatsScreenView};
+use newt_device_ui::{
+    reading_history::{HistoryContent, ReadingHistoryView},
+    stats::StatsAvailability,
+};
 
 impl<L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'_, L, N, P> {
     /// Uses the sole State router. The callback is invoked only without a
     /// Board pixel/parser loan; the logical application frame is independent.
-    pub fn read_stats_screen(&mut self, shown: StatsGraphPosition, count: u32) -> StatsScreenView {
-        let mut view = StatsScreenView::default();
-        let today = read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None);
-        let result = self.with_state_store(|_, store| {
-            if shown.view == StatsGraphView::Summary {
-                summarize_stored_stats(store, today, &mut view.page.summary)
-            } else {
-                read_graphs(store, today, shown, count, &mut view)
-            }
+    pub fn read_stats_screen(&mut self, visit: &mut HistoryVisit, count: u8) -> ReadingHistoryView {
+        let clock = visit.observe_clock(|| {
+            read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
         });
-        view.page.availability = match result {
+        let mut view = ReadingHistoryView::default();
+        let result = self.with_state_store(|_, store| read_history(store, clock, visit, count, &mut view));
+        view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
             StatsResult::Unseeded => StatsAvailability::Counting,
             StatsResult::Unsupported => StatsAvailability::Newer,
             _ => StatsAvailability::Unavailable,
         };
+        if view.availability != StatsAvailability::Ready {
+            visit.observe_snapshot(0, false, None, None, count);
+            view.content = HistoryContent::None;
+        }
         view
     }
 }
 
-fn read_graphs<B: StatsBackend>(
-    store: &mut B, today: StatsClock, shown: StatsGraphPosition, count: u32,
-    view: &mut StatsScreenView,
+fn read_history<B: StatsBackend>(
+    store: &mut B,
+    clock: StatsClock,
+    visit: &mut HistoryVisit,
+    count: u8,
+    view: &mut ReadingHistoryView,
 ) -> StatsResult {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
     let loaded = stats.load_ledger(&mut state);
-    if loaded != StatsLoad::Loaded { return read_result(loaded); }
-    let Some(ledger) = state.seeded() else { return StatsResult::Unseeded; };
-    let mut copy = CrossInkGlobalCopy::default();
-    let imported = stats.load_cross_ink_copy(&mut copy) == StatsLoad::Loaded
-        && copy.status == CrossInkStatus::Imported;
-    let history = if imported { cross_ink_history(&copy) } else { CrossInkHistory::default() };
-    let load = |month, out: &mut _| {
-        if stats.load_month(month, out) == StatsLoad::Loaded { GraphMonthRead::Loaded }
-        else { GraphMonthRead::Unreadable }
+    if loaded != StatsLoad::Loaded {
+        return classify_ledger_load(loaded);
+    }
+    let Some(ledger) = state.seeded() else {
+        return StatsResult::Unseeded;
     };
-    if shown.view == StatsGraphView::Periods {
-        let mut periods = [0; 4];
-        if imported { cross_ink_global_periods(&copy.bytes[..usize::from(copy.size)], &mut periods); }
-        // The all-time denominator needs no day or streak scan.
-        let total = ledger.total_seconds().saturating_add(history.seconds);
-        view.graphs.periods = library_periods_graph(ledger, load, &periods, total);
-    } else if today.trusted() {
-        let mut weekdays = [0; 7];
-        if imported { cross_ink_global_weekdays(&copy.bytes[..usize::from(copy.size)], &mut weekdays); }
-        let oldest = library_oldest_day(ledger, &history);
-        let last = stats_window_end(today.day, oldest, count, u32::from(shown.back));
-        view.graphs.days = library_days_graph(ledger, load, &history, &weekdays, last, count);
-        view.earlier = view.graphs.days.has_earlier(oldest);
+    let mut copy = CrossInkGlobalCopy::default();
+    let import_load = stats.load_cross_ink_copy(&mut copy);
+    let import_status = classify_cross_ink_load(import_load, copy.status);
+    let imported = import_status == ArchiveStatus::Loaded;
+    let history = if imported { cross_ink_history(&copy) } else { CrossInkHistory::default() };
+    let cross_ref = imported.then_some(&history);
+    let rev = snapshot_revision(ledger, cross_ref, import_status);
+    let same_rev = visit.snapshot_rev() == rev;
+
+    let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));
+
+    let prior_future = same_rev && visit.future_activity_seen();
+    match visit.view {
+        HistoryView::AllTime => {
+            let mut summary = query_history_summary(ledger, clock, load, cross_ref, import_status);
+            summary.future_activity_seen |= prior_future;
+            if summary.future_activity_seen {
+                summary.today_verified = false;
+                summary.week_verified = false;
+                summary.streaks_verified = false;
+            }
+            visit.observe_snapshot(rev, true, CivilDate::from_clock(clock), None, count);
+            visit.note_future_activity(summary.future_activity_seen);
+            view.content = HistoryContent::AllTime(summary);
+        }
+        HistoryView::Days => {
+            let mut weekdays = [0; 7];
+            if imported {
+                cross_ink_global_weekdays(&copy.bytes[..usize::from(copy.size)], &mut weekdays);
+            }
+            let query = DaysQuery {
+                clock,
+                cross_ink: &history,
+                weekdays: &weekdays,
+                import_status,
+                anchor: if same_rev { visit.anchor } else { DaysWindowAnchor::default() },
+                cached_oldest: if same_rev { visit.oldest() } else { None },
+                count,
+            };
+            let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);
+            days.future_activity_seen |= prior_future;
+            visit.observe_snapshot(rev, true, anchor_end, oldest, count);
+            visit.note_future_activity(days.future_activity_seen);
+            view.content = HistoryContent::Days(days);
+        }
+        HistoryView::TimeOfDay => {
+            let mut periods = [0; 4];
+            if imported {
+                cross_ink_global_periods(&copy.bytes[..usize::from(copy.size)], &mut periods);
+            }
+            let total = ledger.total_seconds().saturating_add(history.seconds);
+            let mut graph = query_history_periods(
+                ledger, clock, load, &periods, cross_ref, import_status, total,
+            );
+            graph.future_activity_seen |= prior_future;
+            if graph.future_activity_seen {
+                graph.exact_unknown_supported = false;
+                graph.graph.unknown_seconds = 0;
+            }
+            visit.observe_snapshot(rev, true, CivilDate::from_clock(clock), None, count);
+            visit.note_future_activity(graph.future_activity_seen);
+            view.content = HistoryContent::TimeOfDay(graph);
+        }
     }
     StatsResult::Done
 }
