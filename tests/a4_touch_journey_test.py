@@ -301,6 +301,21 @@ def pause_edit(firmware):
         assert back == prompt, "Back from Your pauses did not return to the pause"
 
 
+def pause_edit_when_off(firmware):
+    # Every pause saved off: the prompt's note asks for Edit, and its row reopens Your pauses.
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        # Apps, Edit, the three pauses' rows to Off, then Save pauses.
+        saved, _ = taps_only(firmware, world, ((276, 658), (200, 386), (200, 267), (200, 312), (200, 353), (200, 398), INERT))
+        off = saved[-1]
+        bottom = row_label_bottom((world / "frame.pbm").read_bytes(), "pauses-off Edit")
+        # A cold boot keeps the saved choice.
+        frames, _ = taps_only(firmware, world, ((276, 658), (200, bottom - 12), INERT))
+        _, prompt, edit = frames
+        assert prompt == off, "the saved pauses-off prompt did not return after a cold boot"
+        assert edit != prompt, "the pauses-off Edit row did not open Your pauses"
+
+
 CONFIRM_ROWS = (
     ("summary Next", setup_summary, "summary did not move on"),
     ("Update Install", update_confirm_install, "Install row did not install"),
@@ -309,6 +324,7 @@ CONFIRM_ROWS = (
     ("long card app offer", card_app_long_offer, "Install row"),
     ("card app Select", card_app_select, "Select row"),
     ("Pocket pause Edit", pause_edit, "Edit row did not open"),
+    ("Pocket pause Edit with every pause off", pause_edit_when_off, "Edit row"),
 )
 
 
@@ -349,6 +365,9 @@ def main():
                  "LEFT, SUBTITLE_TOP - 24, subtitle, 24, WIDTH, 190")]),
             ("card app layout", card_app_layout, "card app title", [
                 ("tiny-app/src/lib.rs", "let mut top = CARD_APP_TOP;", "let mut top = TOP;")]),
+            # The prompt draws Edit in two places; this removes only the pauses-off one.
+            ("pauses-off Edit", pause_edit_when_off, "Edit row", [
+                ("tiny-app/src/pause.rs", "page.confirm_row(EDIT, || BODY_TOP + 70", "let _ = (EDIT, || BODY_TOP + 70")]),
         ]
         update_control = rust_preview.control([
             ("update_mode.rs", "(source == InteractionModality::TouchDirect || navigable) && ui.observe(source, action)",
