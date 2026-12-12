@@ -118,17 +118,44 @@ class CatalogTests(unittest.TestCase):
         except ValueError as error:
             self.fail(f'Catalog refused: {error}')
 
-    def test_a_legacy_x3_release_points_at_its_format_2_view(self):
+    def test_a_legacy_x3_release_appears_in_catalog_without_a_pointer(self):
         releases = Releases()
         releases.add('0.14.1', legacy=True)
         files = releases.files_out()
         legacy = releases.files['v0.14.1', 'newt.manifest']
-        self.assertEqual(pointer(files, X3.id, 'stable'), legacy.replace(
-            b'format=newt-update-1\nkind=newt\n', b'format=newt-update-2\nkind=newt\ntarget=xteink-x3\n'))
-        self.assertEqual(pointer(files, X3.id, 'test'), pointer(files, X3.id, 'stable'))
+        self.assertNotIn(f'updates/1/{X3.id}/stable.manifest', files)
+        self.assertNotIn(f'updates/1/{X3.id}/test.manifest', files)
+        self.assertEqual(list(files), [catalog.CATALOG])
         entry = releases.catalog()['targets'][X3.id]['stable']
         self.assertEqual((entry['image']['name'], entry['manifest']['name']), catalog.LEGACY_ASSETS)
         self.assertEqual(entry['manifest']['sha256'], sha(legacy))
+        self.assertEqual(releases.catalog()['targets'][X3.id]['test'], entry)
+
+    def test_a_target_named_nightly_emits_test_pointer_while_legacy_stable_omits_stable_pointer(self):
+        releases = Releases()
+        releases.add('0.14.1', legacy=True)
+        releases.add('0.14.2-dev.2612120000', [X3.id], legacy=True)
+        files = releases.files_out()
+        self.assertNotIn(f'updates/1/{X3.id}/stable.manifest', files)
+        self.assertEqual(pointer(files, X3.id, 'test'),
+                         releases.files['v0.14.2-dev.2612120000', 'newt-xteink-x3.manifest'])
+        self.assertEqual(releases.catalog()['targets'][X3.id]['stable']['image']['name'], 'newt.bin')
+        self.assertEqual(releases.catalog()['targets'][X3.id]['test']['image']['name'], 'newt-xteink-x3.bin')
+
+    def test_a_newer_legacy_release_never_falls_back_pointer_to_older_target_named_release(self):
+        releases = Releases()
+        releases.add('0.15.0', [X3.id], legacy=True)
+        releases.add('0.15.1-dev.2612120000', legacy=True)
+        files = releases.files_out()
+        self.assertEqual(releases.channel(X3.id, 'stable'), '0.15.0')
+        self.assertEqual(releases.channel(X3.id, 'test'), '0.15.1-dev.2612120000')
+        self.assertEqual(pointer(files, X3.id, 'stable'), releases.files['v0.15.0', 'newt-xteink-x3.manifest'])
+        self.assertNotIn(f'updates/1/{X3.id}/test.manifest', files)
+        releases.add('0.15.1', legacy=True)
+        files = releases.files_out()
+        self.assertEqual(releases.channel(X3.id, 'stable'), '0.15.1')
+        self.assertNotIn(f'updates/1/{X3.id}/stable.manifest', files)
+        self.assertNotIn(f'updates/1/{X3.id}/test.manifest', files)
 
     def test_a_target_named_release_points_at_a_byte_copy_of_its_manifest(self):
         releases = Releases()
@@ -136,6 +163,7 @@ class CatalogTests(unittest.TestCase):
         releases.add('0.15.0', [X3.id], legacy=True)
         files = releases.files_out()
         self.assertEqual(pointer(files, X3.id, 'stable'), releases.files['v0.15.0', 'newt-xteink-x3.manifest'])
+        self.assertEqual(pointer(files, X3.id, 'test'), releases.files['v0.15.0', 'newt-xteink-x3.manifest'])
         entry = releases.catalog()['targets'][X3.id]['stable']
         self.assertEqual((entry['image']['name'], entry['manifest']['name']), catalog.target_asset_names(X3.id))
 
@@ -265,6 +293,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([releases.channel(target, 'stable') for target in BOTH], ['0.16.0', '0.16.0'])
         releases.drop('v0.16.1', 'newt-xteink-x3.bin')  # no target-named X3 asset at all: the legacy pair
         self.assertEqual(releases.channel(X3.id, 'stable'), '0.16.1')
+        self.assertNotIn(f'updates/1/{X3.id}/stable.manifest', releases.files_out())
 
     def test_refuses_a_target_mismatch(self):
         releases = Releases()
@@ -491,6 +520,10 @@ CONTROLS = (  # each removes one guard; its test must fail an assertion, not cra
     ("    except BaseException:\n        shutil.rmtree(staging)\n", '    except BaseException:\n',
      'test_a_failed_write_leaves_nothing'),
     ("    require(not os.path.lexists(out),", '    require(True,', 'test_output_is_deterministic'),
+    ("    return Build(entry, None if legacy else data)", '    return Build(entry, data)',
+     'test_a_legacy_x3_release_appears_in_catalog_without_a_pointer'),
+    ("        if found and found.pointer is not None:", '        if found:',
+     'test_a_legacy_x3_release_appears_in_catalog_without_a_pointer'),
 )
 
 
