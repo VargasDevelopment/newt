@@ -28,6 +28,7 @@ fn partitions_json(path: &str) -> Result<String, Box<dyn Error>> {
             ("data", "ota") => (1, 0),
             ("data", "nvs") => (1, 2),
             ("data", "coredump") => (1, 3),
+            ("data", "0x40") => (1, 0x40),
             ("data", "spiffs") => (1, 0x82),
             ("app", "ota_0") => (0, 0x10),
             ("app", "ota_1") => (0, 0x11),

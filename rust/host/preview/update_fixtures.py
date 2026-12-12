@@ -28,7 +28,7 @@ TEST_BUILD = f'{NEWER}-dev.20261123.1'
 # the 428 px line (rust/tests/device_ui/version_label.rs).
 LONGEST = '0.0.4-dev.20300404.4444'
 BUILD = '0123456789ab'
-SLOT_BYTES, SECTOR = 0x770000, 4096
+SECTOR = 4096
 STATE_VALID, STATE_ABORTED = 2, 4
 
 # Scan order; the first scan hears the first seven, each rescan one more.

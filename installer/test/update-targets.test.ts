@@ -11,8 +11,8 @@ import { classify, HEAD_BYTES, OtaState } from '../src/slots.ts';
 import { FakeX3 } from './fake-device.ts';
 import vectors from './update-target-vectors.json';
 
-// The A4 shares the X3's flash size and slot geometry. Here they all differ,
-// so an A4 install that followed the X3's numbers would fail these tests.
+// Vary flash size and every slot field, including the app0 and otadata
+// offsets the factory profiles share, to catch any fallback to X3 values.
 vi.mock('../src/device-registry.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/device-registry.ts')>();
   const [x3, a4] = real.deviceRegistry.devices;
@@ -20,6 +20,7 @@ vi.mock('../src/device-registry.ts', async (importOriginal) => {
   const moved: Record<string, { offset: number; size?: number }> = {
     nvs: { offset: 0x9000, size: 0x3000 }, otadata: { offset: 0xc000 },
     app0: { offset: 0x20000, size: slotBytes }, app1: { offset: 0x720000, size: slotBytes },
+    fonts: { offset: 0xe20000, size: 0xd0000 },
   };
   const a4Moved = {
     ...a4,

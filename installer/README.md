@@ -164,13 +164,16 @@ holds what the registry does not: whether the public page offers the device,
 the words for Allow on its prompt, and its SD card install, if any
 (`src/card-path.ts` is the X3's).
 
-The EEGO A4 is registered but not released. The registry holds Newt's
-development table for it, not a table read from a factory unit, so no factory
-A4 identifies, and no public page or build offers it. Production Vite builds
-exclude unreleased device profiles and presentation metadata from the emitted
-bundle (`vite.config.ts`); set `NEWT_INCLUDE_UNRELEASED=1` for local
-multi-device builds, while Vitest and `vite dev` always see all registered
-devices.
+The registry matches the factory table measured on an EEGO A4 running
+V1.1.7. A unit with that chip, flash size and table passes identification.
+Installation on A4 remains unqualified. With stock running from app0, an
+install targets app1 at `0x510000`. If Newt runs from app1, the next install
+targets app0 and can replace stock.
+
+The A4's `released: false` keeps it off the public page. Production Vite
+builds exclude unreleased profiles and presentation metadata from the bundle
+(`vite.config.ts`). Local builds with `NEWT_INCLUDE_UNRELEASED=1`, Vitest and
+`vite dev` include all registered devices.
 
 Setup choices are read only for settings the device offers
 (`supported`, `src/devices.ts`, the same rule as the firmware's

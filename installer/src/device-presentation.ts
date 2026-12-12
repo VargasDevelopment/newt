@@ -33,9 +33,8 @@ export const presentations: Record<TargetId, Presentation> = {
     ],
     cardPath: x3CardPath,
   },
-  // Unreleased: the registry holds Newt's development partition table, and the
-  // A4's factory table is not yet read from a unit. Until it is, identifyTarget
-  // cannot match a factory A4, and no public page offers it.
+  // A matching factory A4 can be identified. Installation is still unqualified,
+  // so keep it off the public page and out of production bundles.
   'eego-a4': {
     released: false,
     allow: 'tap Allow',

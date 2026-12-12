@@ -82,6 +82,8 @@ CONTROLS = {
         ('src/bundle.ts', 'if (!firmware) throw', 'if (false && !firmware) throw'),
     'the page names the X3 whatever its device':
         ('src/view.ts', "h('span', { class: 'for' }, `for ${device.name}`)", "h('span', { class: 'for' }, 'for Xteink X3')"),
+    'a Newt release consumes the reserved sectors':
+        ('src/image.ts', 'data.length > profile.slots.usableBytes', 'data.length > profile.slots.bytes'),
     'foreign Newt files can be chosen as another firmware':
         ('src/image.ts', "if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };", ''),
     'a selection may take the reserved sequence 0xffffffff':

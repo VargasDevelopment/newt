@@ -28,7 +28,8 @@ import bench_candidate as candidate
 import bench_device as transport
 import bench_flash as tool
 import bench_lease as safety
-from bench_flash_fixtures import APP0, APP1, BENCH_INSTALL, BUILD, Fake, IDENTITY, MAC, REVISION, RULE, make_candidate, select
+from bench_flash_fixtures import APP0, APP1, BENCH_INSTALL, BUILD, Fake, IDENTITY, MAC, REVISION, RULE, app_bytes, make_candidate, select
+from device_profiles import A4, X3, REGISTRY, partition_table
 import x3_slots
 
 REAL_SHARED_STATE_ROOT = safety.shared_state_root
@@ -85,7 +86,7 @@ class BenchHarness(unittest.TestCase):
     def unit_dir(self):
         return self.shared / MAC.replace(':', '')
 
-    def invoke(self, session=None, directory=None, pin=None, action='install', rule=None, repair=False):
+    def invoke(self, session=None, directory=None, pin=None, action='install', rule=None, repair=False, profile=X3):
         session = self.session if session is None else session
         directory = self.root / 'candidate' if directory is None else directory
         argv = ['bench_flash.py', action, str(directory), '--manifest-sha256', pin or self.pin,
@@ -95,7 +96,10 @@ class BenchHarness(unittest.TestCase):
             argv = ['bench_flash.py', action, '--session', str(session)]
         if rule is not None:
             argv += ['--identity-rule', str(rule)]
-        def factory(identity):
+        if profile != X3:
+            argv += ['--target', profile.id]
+        def factory(identity, selected=X3):
+            self.assertEqual(selected, profile)
             self.seen_identities.append(identity)
             return self.device
         with patch.object(tool, 'ROOT', self.root, create=True), patch.object(tool, 'Device', side_effect=factory):
@@ -120,6 +124,42 @@ class BenchHarness(unittest.TestCase):
 
 
 class BenchTests(CandidateCases, OtherFirmwareCases, CancelCases, SessionCases, BenchHarness):
+    def test_a4_inspection_finds_stock_beside_newt_without_writes(self):
+        self.device = Fake(A4.partition_table.ljust(4096, b'\xff'))
+        stock = app_bytes('V1.1.7', project='eegoread_firmware', newt=False, profile=A4)
+        newt = app_bytes(BUILD, profile=A4)
+        for at, image in ((0x10000, stock), (0x510000, newt)):
+            self.device.memory[at:at + len(image)] = image
+        self.invoke(action='slots', profile=A4)
+        self.assertEqual(self.device.reads, [(0x8000, 4096), (0xe000, 8192), (0x10000, 512), (0x510000, 512)])
+        decision = json.loads(next(self.session.glob('*/receipt.json')).read_text())['result']['decision']
+        self.assertEqual((decision['other'], decision['newt']), ('app0', 'app1'))
+        self.assertEqual(decision['slots'][0]['project'], 'eegoread_firmware')
+        self.assertEqual(decision['slots'][1]['kind'], 'newt')
+        with self.assertRaises(SystemExit):
+            self.invoke(profile=A4)
+        self.assertIn('slot inspection only', self.output.getvalue())
+        self.assertEqual(self.device.writes, [])
+
+    def test_a4_refuses_changed_factory_table_before_slot_reads(self):
+        factory = next(device['partitions'] for device in REGISTRY['devices'] if device['id'] == A4.id)
+        for label, change in (('app1', {'offset': 0x780000}), ('fonts', {'size': 0x4d0000})):
+            with self.subTest(entry=label):
+                table = partition_table([p | change if p['label'] == label else p for p in factory])
+                self.device = Fake(table.ljust(4096, b'\xff'))
+                self.refused_untouched('A4 factory layout', action='slots', profile=A4)
+                self.assertEqual(self.device.reads, [(0x8000, 4096)])
+
+    def test_a4_candidate_respects_the_reserved_sectors(self):
+        self.assertEqual(candidate.write_span(0x510000, 4_718_592, A4), 4_718_592)
+        for limit in (4_718_592, 0x500000):
+            image = app_bytes(BUILD, extra=limit, profile=A4)
+            with self.subTest(size=len(image)), self.assertRaisesRegex(ValueError, 'exceeds usable slot'):
+                candidate.validate_image(image, BUILD, A4)
+        for at in (0x8000, 0x780000, 0xa10000, 0xef0000):
+            with self.subTest(at=at), self.assertRaisesRegex(ValueError, 'start at an app slot'):
+                candidate.write_span(at, 4096, A4)
+
     def test_two_installs_read_once_and_hello(self):
         self.invoke()
         self.invoke()
@@ -584,6 +624,12 @@ except ValueError as error:
 
 
 CONTROLS = [
+    ('bench_flash.py', 'enumerate(profile.slots)', 'enumerate(SLOTS)',
+     'test_a4_inspection_finds_stock_beside_newt_without_writes'),
+    ('bench_candidate.py', 'if profile == A4:', 'if False:',
+     'test_a4_refuses_changed_factory_table_before_slot_reads'),
+    ('bench_candidate.py', 'write_span(profile.slots[0], len(image), profile)', 'write_span(SLOTS[0], len(image))',
+     'test_a4_candidate_respects_the_reserved_sectors'),
     ('bench_candidate.py', "build.encode() + b'\\0' in image and", 'True and',
      'test_candidate_requires_the_one_build_identity'),
     ('bench_candidate.py', "(build + '-dirty').encode() not in image", 'True',
