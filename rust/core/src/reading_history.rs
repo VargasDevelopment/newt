@@ -182,11 +182,12 @@ pub struct DaysWindow {
     pub clamped_index: i16,
 }
 
-/// Reversible bounded Days cursor: starting end date + signed window index (`<= 0`).
-/// Never wraps; clamps at the first window intersecting `oldest` and at `anchor_end`.
+/// The starting window may be historical. A short last step to today
+/// must still reverse to the same previous window.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DaysWindowAnchor {
     anchor_end: u16,
+    limit: u16,
     window_index: i16,
 }
 
@@ -194,6 +195,7 @@ impl DaysWindowAnchor {
     pub const fn new(anchor_end: Option<CivilDate>) -> Self {
         Self {
             anchor_end: match anchor_end { Some(d) => d.day(), None => DAY_UNSET },
+            limit: match anchor_end { Some(d) => d.day(), None => DAY_UNSET },
             window_index: 0,
         }
     }
@@ -217,16 +219,21 @@ impl DaysWindowAnchor {
             _ => 0,
         };
         let min_index = -max_back;
-        let clamped_index = self.window_index.clamp(min_index, 0);
-        let shift = u32::from(clamped_index.unsigned_abs()).saturating_mul(u32::from(count));
-        let end_day = u32::from(anchor.day()).checked_sub(shift)?;
-        let end = u16::try_from(end_day).ok().and_then(CivilDate::from_day)?;
+        let limit = CivilDate::from_day(self.limit).unwrap_or(anchor);
+        let forward = limit.day().saturating_sub(anchor.day()).div_ceil(u16::from(count));
+        let max_index = forward as i16;
+        let clamped_index = self.window_index.clamp(min_index, max_index);
+        let end = if clamped_index == max_index && max_index > 0 {
+            limit
+        } else {
+            anchor.checked_add_days(i32::from(clamped_index) * i32::from(count))?
+        };
         let available = u32::from(end.day() - FIRST_DAY) + 1;
         Some(DaysWindow {
             end,
             count: u32::from(count).min(available) as u8,
             has_earlier: clamped_index > min_index,
-            has_later: clamped_index < 0,
+            has_later: clamped_index < max_index,
             clamped_index,
         })
     }
@@ -247,7 +254,7 @@ impl DaysWindowAnchor {
             self.window_index = current.clamped_index;
             return false;
         }
-        self.window_index = current.clamped_index.saturating_add(1).min(0);
+        self.window_index = current.clamped_index.saturating_add(1);
         true
     }
 }
@@ -373,8 +380,12 @@ impl HistoryVisit {
             self.set_flag(FLAG_RINGS, false);
             self.set_flag(FLAG_TOGGLE, false);
         } else {
-            if self.anchor.anchor_end().is_none() && anchor_end.is_some() {
+            if anchor_end.is_some() && (self.anchor.anchor_end().is_none()
+                || (self.view == HistoryView::Days && self.anchor.anchor_end() > anchor_end)) {
                 self.anchor = DaysWindowAnchor::new(anchor_end);
+            }
+            if self.view == HistoryView::Days && self.anchor.limit == DAY_UNSET {
+                self.anchor.limit = anchor_end.map_or(DAY_UNSET, CivilDate::day);
             }
             if oldest.is_some() {
                 self.oldest_day = oldest.map_or(DAY_UNSET, CivilDate::day);
@@ -433,6 +444,7 @@ impl HistoryVisit {
                     let end = self.calendar_date().and_then(|d| CivilDate::last_of_month(d.month_key()));
                     let today = CivilDate::from_clock(self.clock);
                     self.anchor = DaysWindowAnchor::new(end.map(|d| today.map_or(d, |t| d.min(t))));
+                    self.anchor.limit = today.map_or(DAY_UNSET, CivilDate::day);
                 } else { return false; }
             }
             _ => return false,

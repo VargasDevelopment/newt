@@ -71,6 +71,9 @@ SCREENS = {
     "developer": FIRST_NEWT + ",previous,next,previous,next",
     "developer-on": FIRST_NEWT + ",previous,next,previous,next,activate",
     "reading-statistics": STATS,
+    "reading-statistics-year": STATS + ",previous",
+    "reading-statistics-month": STATS + ",previous,previous",
+    "reading-statistics-month-dates": STATS + ",previous,previous,activate",
     "reading-statistics-days": STATS + ",previous,previous,previous",
     "reading-statistics-periods": STATS + ",next",
     # Quick start (Settings' last row): every step in sequence.
@@ -149,6 +152,9 @@ FIXTURES = {"library": "four", "library-tile": "four", "add-books": "four",
 # Extra CLI flags per screen (also reusable by future feature-gated preview screens
 # without duplicating any firmware rendering logic outside rust/firmware).
 EXTRA_ARGS = {
+    "reading-statistics-year": ("--stats", "ready"),
+    "reading-statistics-month": ("--stats", "ready"),
+    "reading-statistics-month-dates": ("--stats", "ready"),
     "reading-statistics-days": ("--stats", "ready"),
     "reading-statistics-periods": ("--stats", "ready"),
     "app-offer": ("--app-package", "offer"),

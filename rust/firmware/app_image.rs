@@ -356,10 +356,10 @@ impl<'sdk> Application<'sdk> {
         let composition = display::Composition::new(trace);
         let Some(mut prepared) = runtime.prepare_actual_system(home, info, false) else { return Ok(false); };
         prepared.bar.modality = displayed.modality.current();
-        home_refresh.invalidate();
         home_cover.release();
         let stats = runtime.rest.app.screen == Screen::Stats;
-        let mut read_stats = |shown: &mut _, count| home.read_stats_screen(shown, count);
+        if !stats { home_refresh.invalidate(); }
+        let mut read_stats = |shown: &mut _, count| home.read_stats_screen(shown, count, home_refresh);
         let painted = if let Some(setup) = runtime.rest.visit.setup_active().filter(|s| {
             matches!(s.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary)
         }) {

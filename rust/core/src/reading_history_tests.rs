@@ -25,6 +25,7 @@ fn build_ledger(oldest: u16, newest: u16, active: StatsMonth, total_seconds: u32
     bytes[12..14].copy_from_slice(&oldest.to_le_bytes());
     bytes[14..16].copy_from_slice(&newest.to_le_bytes());
     bytes[16..20].copy_from_slice(&total_seconds.to_le_bytes());
+    bytes[20..24].copy_from_slice(&active.pages.to_le_bytes());
     let sessions = u32::from(total_seconds != 0);
     bytes[24..28].copy_from_slice(&sessions.to_le_bytes());
     bytes[30..32].copy_from_slice(&active.month.to_le_bytes());

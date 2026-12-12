@@ -154,9 +154,9 @@ def calendar_views(firmware):
         assert not [line for line in lines if line.startswith(MUTATIONS)], "Calendar wrote to SD or NVS"
         assert nvs_snapshot(world) == before, "Calendar changed NVS"
         for month in range(1, 13):
-            # Four Year paints plus one December Month paint.
+            # One year read across four paints, plus a December Month read.
             count = lines.count(f"open /newt-sd/Newt/Stats/sm2027{month:02}.nrs")
-            assert count == 4 + (month == 12), f"unexpected archive reads for month {month}: {count}"
+            assert count == 1 + (month == 12), f"unexpected archive reads for month {month}: {count}"
         assert not any("sm202802.nrs" in line for line in lines), "active month opened an archive"
 
 

@@ -256,7 +256,7 @@ pub fn query_history_overview(
         }
         if month == january.max(oldest)
             && let Some(mut calendar) = year.take()
-            && calendar.days_read >= 4 && !calendar.future_activity_seen
+            && calendar.days_read >= 4 && !calendar.future_activity_seen && !calendar.inconsistent_totals
         {
             for key in january..month {
                 calendar.record(ledger, key, ArchiveStatus::Absent, &block);

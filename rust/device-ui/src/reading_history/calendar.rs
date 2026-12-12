@@ -66,10 +66,10 @@ fn heatmap(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
     for (day, label) in [(1,"1"), (5,"5"), (10,"10"), (15,"15"), (20,"20"), (25,"25"), (31,"31")] {
         centered(c, x + 14 * (day - 1), first - 39, label.as_bytes(), 16, true);
     }
-    for (i, row) in data.cells.iter().enumerate() {
+    for (i, row) in data.rows.iter().enumerate() {
         let y = first + i as i32 * pitch;
         text(c, PAGE_LEFT, y - 9, MONTHS[i].as_bytes(), 17, false, 42);
-        for (j, &day) in row.iter().enumerate() {
+        for (j, day) in row.days().enumerate() {
             mark(c, x + j as i32 * 14, y, day);
         }
     }
@@ -85,7 +85,7 @@ fn month(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
         centered(c, x(i), top, name.as_bytes(), 17, true);
     }
     c.rect(PAGE_LEFT, top + 27, PAGE_WIDTH, 1, true);
-    for (i, &day) in data.cells[usize::from(key % 12)].iter().enumerate() {
+    for (i, day) in data.rows[usize::from(key % 12)].days().enumerate() {
         if day == CalendarDay::Blank { continue; }
         let slot = offset + i;
         let (cx, y) = (x(slot % 7), top + 36 + (slot / 7) as i32 * pitch);
@@ -113,9 +113,9 @@ fn bands(touch: bool) -> impl Iterator<Item = (u32, u32)> {
 fn rings(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
     let outer = if TOUCH { 147 } else { 160 };
     let cy = 420;
-    for (row, (lo, hi)) in data.cells.iter().zip(bands(TOUCH)) {
+    for (row, (lo, hi)) in data.rows.iter().zip(bands(TOUCH)) {
         let radius = ((lo + hi) / 2).isqrt();
-        for (j, &day) in row.iter().enumerate() {
+        for (j, day) in row.days().enumerate() {
             if day == CalendarDay::Blank { continue; }
             let ray = (j as u32 * 65536 + 15) / 31;
             let (inner, upper, sweep) = if day.qualifies() {
@@ -146,6 +146,8 @@ fn summary(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
     let coverage = data.coverage;
     if data.future_activity_seen {
         line.str("Dates conflict with the clock. Check the date.");
+    } else if data.inconsistent_totals {
+        line.str("The saved records disagree with All time.");
     } else if !data.clock_trusted() {
         line.str("The clock is unset. Only saved dates are shown.");
     } else if coverage.newer_months != 0 {
@@ -162,7 +164,7 @@ fn summary(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
         line.str("Rings need a full year of records.");
     }
     text(c, PAGE_LEFT, TOP + 107, &buf, 17, false, PAGE_WIDTH);
-    if data.future_activity_seen || coverage.loaded_months == 0 {
+    if data.future_activity_seen || data.inconsistent_totals || coverage.loaded_months == 0 {
         text(c, PAGE_LEFT, TOP + 53, b"See All time for recorded totals.", 19, false, PAGE_WIDTH);
         return;
     }
