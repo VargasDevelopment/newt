@@ -208,10 +208,16 @@ fn confirm_return_note(name: FirmwareName, out: &mut [u8; 160]) {
         else { b"To come back to Newt, install newt.bin from that firmware or a computer." }]);
 }
 fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
-    let returning = focused_offer(view).is_some_and(|index| returning(view, &view.offers[index]));
-    let mut page = SystemPage::collect(frame, bar, confirm_buttons(view), Some(b"Update"), targets);
+    let buttons = confirm_buttons(view);
+    let mut page = SystemPage::collect(frame, bar, buttons, Some(b"Update"), targets);
     let Some(index) = focused_offer(view) else { return; };
-    let offer = &view.offers[index]; let c = page.canvas(); let mut top = SYSTEM_BODY_TOP + 14;
+    let bottom = confirm_text(view, &view.offers[index], page.canvas());
+    if let Some(label) = buttons.confirm { page.confirm_row(label, || bottom); }
+}
+/// The question and its notes; returns the top of the space below them.
+fn confirm_text<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, c: &mut UiCanvas<'_>) -> i32 {
+    let returning = returning(view, offer);
+    let mut top = SYSTEM_BODY_TOP + 14;
     let mut paragraph = |text: &[u8], size: u32| {
         let rows = paragraph_rows(Some(text), size, SYSTEM_CONTENT_WIDTH);
         c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), size, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
@@ -225,12 +231,12 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
             if view.target == SlotImage::Other {
                 joined(&mut text, &[b"This replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]); paragraph(&text, 21);
             }
-            return;
+            return top;
         }
         if view.target == SlotImage::Other { joined(&mut text, &[b"This replaces ", other,
             named_copy!(ON_THIS_UNTIL_COPIED, DEVICE_SHORT_NAME).as_bytes()]); }
         else { joined(&mut text, &[b"This version is already installed. Install it again?"]); }
-        paragraph(&text, 24); return;
+        paragraph(&text, 24); return top;
     }
     let mut label = [0; 48]; offer_label(offer, &mut label);
     joined(&mut text, &[b"Install ", &label, b"?"]); paragraph(&text, 24);
@@ -243,6 +249,7 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
     paragraph(&text, 21);
     confirm_return_note(offer.name, &mut text);
     paragraph(&text, 21);
+    top
 }
 pub fn update_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     match view.page {

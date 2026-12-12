@@ -311,7 +311,7 @@ pub(crate) fn draw_page_title(
     let mut left = layout.card.x + CONTENT_INSET;
     let mut width = layout.card.width - 2 * CONTENT_INSET;
     let top = layout.card.y + TITLE_TOP_OFFSET;
-    if layout.touch_back && has_back && width >= BACK_WIDTH {
+    if layout.touch_actions && has_back && width >= BACK_WIDTH {
         let back = Card { x: left, y: top, width: BACK_WIDTH, height: 38 };
         canvas.outline(back.x, back.y, back.width, back.height);
         canvas.text(
