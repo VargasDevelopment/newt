@@ -6,6 +6,8 @@ use newt_core::app::{self, AboutView, DevicePage, Screen};
 pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: u8) -> bool {
     match ui.app.screen {
         Screen::Home if index < 3 => ui.app.selected = u32::from(index),
+        #[cfg(feature = "a4")]
+        Screen::Stats => return ui.app.stats.select(&mut ui.app.list_focus, index),
         Screen::Library => {
             let count = ui.catalog.as_ref().map_or(0, |catalog| catalog.size());
             return ui.library.select_slot(count, index);

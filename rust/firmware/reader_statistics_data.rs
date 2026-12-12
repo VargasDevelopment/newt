@@ -165,6 +165,7 @@ fn history<B: StatsBackend>(
             count,
         );
         let graph = &mut view.graphs.days;
+        view.earlier = graph.has_earlier(days.since_day);
         let slot = i32::from(clock.day) - (i32::from(graph.last_day) - i32::from(graph.count) + 1);
         if clock.trusted() && live != 0 && slot >= 0 && slot < i32::from(graph.count) {
             let slot = slot as usize;

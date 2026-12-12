@@ -465,10 +465,22 @@ pub fn render_stats_to(
     stats: &mut dyn FnMut(StatsGraphPosition, u32) -> stats::StatsScreenView,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
+    #[cfg(feature = "a4")]
+    let shown = state.stats.position(state.list_focus);
+    #[cfg(not(feature = "a4"))]
     let shown = stats_graph_position(state.list_focus);
     let view = shown.view;
     let data = stats(shown, stats::stats_graph_days(SYSTEM_CONTENT_WIDTH));
     let mut page = SystemPage::collect(frame, bar, stats::stats_graph_buttons(view), Some(b"Reading statistics"), targets);
+    if newt_core::frame::INPUT_CAPS.touch_first() && data.page.availability == stats::StatsAvailability::Ready {
+        let tabs = Card { x: SYSTEM_CONTENT_LEFT, y: SYSTEM_BODY_TOP - 12, width: SYSTEM_CONTENT_WIDTH, height: 48 };
+        for control in stats_touch::controls(tabs, SYSTEM_CARD.y + SYSTEM_CARD.height - 73, b"Summary", shown, data.earlier) {
+            control.draw(page.canvas());
+            if let Some(tap) = control.tap {
+                page.record_target(control.rect, Action::Activate, Some(tap.index()));
+            }
+        }
+    }
     stats::render_stats_graph_view(page.canvas(), view, &data);
 }
 

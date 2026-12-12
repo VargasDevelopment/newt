@@ -624,7 +624,7 @@ pub fn seed_stats<B: NamespaceBackend>(
     }
     report
 }
-fn read_result(loaded: StatsLoad) -> StatsResult {
+pub fn read_result(loaded: StatsLoad) -> StatsResult {
     match loaded {
         StatsLoad::Loaded => StatsResult::Done,
         StatsLoad::Unsupported => StatsResult::Unsupported,

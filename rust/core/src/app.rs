@@ -70,6 +70,8 @@ pub struct AppState {
     pub settings_row: SettingsRow,
     #[cfg(feature = "a4")]
     pub frontlight: bool,
+    #[cfg(feature = "a4")]
+    pub stats: StatsTouch,
     pub zone_list_open: bool,
     pub list_focus: u8,
     pub settings_notice: SettingsNotice,
@@ -114,6 +116,8 @@ fn close_device(state: &mut AppState) {
     state.about = AboutView::Closed;
     state.about_presses = 0;
     state.list_focus = 0;
+    #[cfg(feature = "a4")]
+    { state.stats = StatsTouch::default(); }
     state.settings_row = SettingsRow::TimeZone;
     state.settings_notice = SettingsNotice::None;
 }
@@ -209,18 +213,84 @@ fn holiday_outfits(state: &mut AppState, action: Action) -> bool {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsGraphView { Summary, Days, Periods }
-pub struct StatsGraphPosition { pub view: StatsGraphView, pub back: u8 }
+#[derive(Clone, Copy)]
+pub struct StatsGraphPosition { pub view: StatsGraphView, pub back: u16 }
 pub fn stats_graph_position(packed: u8) -> StatsGraphPosition {
     let view = match packed & 3 {
         1 => StatsGraphView::Days,
         2 => StatsGraphView::Periods,
         _ => StatsGraphView::Summary,
     };
-    StatsGraphPosition { view, back: packed >> 2 }
+    StatsGraphPosition { view, back: u16::from(packed >> 2) }
 }
+/// Touch can go back more than 63 windows. Keep the X3 button encoding
+/// separate so its cyclic Select action and packed focus remain unchanged.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatsTouch {
+    back: [u16; crate::frame::INPUT_CAPS.touch_first() as usize],
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum StatsTap { View(StatsGraphView), Earlier, Later }
+
+impl StatsTap {
+    pub fn index(self) -> u8 {
+        match self {
+            Self::View(view) => view as u8,
+            Self::Earlier => 3,
+            Self::Later => 4,
+        }
+    }
+
+    fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::View(StatsGraphView::Summary)),
+            1 => Some(Self::View(StatsGraphView::Days)),
+            2 => Some(Self::View(StatsGraphView::Periods)),
+            3 => Some(Self::Earlier),
+            4 => Some(Self::Later),
+            _ => None,
+        }
+    }
+}
+
+impl StatsTouch {
+    pub fn position(self, focus: u8) -> StatsGraphPosition {
+        let mut shown = stats_graph_position(focus);
+        if let Some(&back) = self.back.first() { shown.back = back; }
+        shown
+    }
+
+    pub fn select(&mut self, focus: &mut u8, index: u8) -> bool {
+        use StatsTap::*;
+        let Some(tap) = StatsTap::from_index(index) else { return false };
+        let view = self.position(*focus).view;
+        let Some(back) = self.back.first_mut() else { return false };
+        match tap {
+            Earlier if view == StatsGraphView::Days && *back < u16::MAX => *back += 1,
+            Later if view == StatsGraphView::Days && *back > 0 => *back -= 1,
+            View(next) if next != view => {
+                *focus = next as u8;
+                *back = 0;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn step(&mut self, focus: &mut u8, action: Action) -> bool {
+        // An indexed tap already selected its destination. Activate paints it once.
+        #[cfg(feature = "a4")]
+        if action == Action::Activate { return true; }
+        if !step_stats_graph(focus, action) { return false; }
+        *self = Self::default();
+        true
+    }
+}
+
 pub fn step_stats_graph(packed: &mut u8, action: Action) -> bool {
     let position = stats_graph_position(*packed);
-    let (mut view, mut back) = (position.view as u8, position.back);
+    let (mut view, mut back) = (position.view as u8, *packed >> 2);
     match action {
         Action::Previous if view > 0 => { view -= 1; back = 0; }
         Action::Next if view < 2 => { view += 1; back = 0; }
@@ -281,6 +351,9 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
     }
     // Stats keeps its graph position in list_focus, which leaving it clears.
     if state.screen == Screen::Stats && action != Action::Back {
+        #[cfg(feature = "a4")]
+        return state.stats.step(&mut state.list_focus, action);
+        #[cfg(not(feature = "a4"))]
         return step_stats_graph(&mut state.list_focus, action);
     }
     // Apps opens from Settings, so Back returns to its row there.
@@ -300,7 +373,11 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
             Action::Activate => {
                 state.screen = home_section_route(home_section(state.selected));
                 // Stats opens at its Summary, whatever Settings or Apps left in list_focus.
-                if state.screen == Screen::Stats { state.list_focus = 0; }
+                if state.screen == Screen::Stats {
+                    state.list_focus = 0;
+                    #[cfg(feature = "a4")]
+                    { state.stats = StatsTouch::default(); }
+                }
             }
             Action::Read => state.screen = Screen::EpubReading,
             _ => return false,
