@@ -175,21 +175,24 @@ INERT = (4, 430)
 
 
 def setup_summary(firmware):
-    # Allow, the summary's Next, then Quick start's Books step Next. The last
-    # inert contact shows what the Books Next led to.
+    # Allow, then the summary's Next. Each step's save is checked by a cold boot.
     with host_common.native_fixture_root() as world:
         # The installer's message waits on the new card's Quick start; Allow is a tap here.
         preview_driver.installer_setup_world(world, "saved")
-        frames, serial = taps_only(firmware, world, ((120, 273), (200, 445), (120, 384), INERT))
+        frames, serial = taps_only(firmware, world, ((120, 273), (200, 445), INERT))
         assert '"setting":"holiday-outfits","result":"saved"' in serial, serial
-        _, summary, books, after = frames
+        _, summary, books = frames
         assert summary != books, "the Quick start summary did not move on with a tap on Next"
-        assert books != after and screen(world) == "0", "Books Next did not finish Quick start at Home"
-        # A cold boot keeps Quick start finished: the tap's record was saved.
+        # The summary's Next saved Quick start at Books: a cold boot resumes there.
         (world / "usb-input.txt").unlink()
+        resumed, _ = taps_only(firmware, world, (INERT,))
+        assert screen(world) == "7" and resumed[0] == books, "a cold boot after the summary did not resume at Books"
+        # Resumed, Books leads to You're all set; Go to Home finishes, and stays finished.
+        taps_only(firmware, world, ((120, 384), (160, 414), INERT))
+        assert screen(world) == "0", "the resumed Quick start did not finish at Home"
         preview_driver.fresh(world)
         rust_preview.run(firmware, world, [])
-        assert screen(world) == "0", "a cold boot after the summary reopened Quick start"
+        assert screen(world) == "0", "a cold boot after Quick start reopened it"
 
 
 def update_confirm_install(firmware):
@@ -322,6 +325,18 @@ def main():
         else:
             raise AssertionError("summary touch negative control survived")
         print("PASS A4 negative control: summary touch")
+        # The summary moves on without saving: only the cold boot can tell.
+        unsaved_control = rust_preview.control([
+            ("computer_setup.rs", "if home.commit_quick_start(record) == Commit::Saved {",
+             "if !finished || home.commit_quick_start(record) == Commit::Saved {")
+        ], a4=True)
+        try:
+            setup_summary(unsaved_control)
+        except AssertionError as error:
+            assert "did not resume at Books" in str(error), error
+        else:
+            raise AssertionError("summary save negative control survived")
+        print("PASS A4 negative control: summary save")
         with rust_preview.dependency_control_batch(a4=True) as build:
             for name, check, expected, edits in controls:
                 control = build([], dependencies=edits)
