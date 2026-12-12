@@ -268,7 +268,11 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_stale_press_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_timeout_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_exit_budget_test.py", preview, after=("compile newt-preview",))
-    test("preview_reader_save_timeout_test.py", preview, after=("compile newt-preview",))
+    test("preview_reader_save_timeout_test.py", preview, "--cases-only", after=("compile newt-preview",))
+    # Together the cases and compiled controls exceeded one phase's CPU budget.
+    for part in ("1/2", "2/2"):
+        test("preview_reader_save_timeout_test.py", preview, "--controls-only", f"--part={part}",
+             after=("compile newt-preview",), full_only=True)
     test("preview_reader_accepted_open_test.py", preview, after=("compile newt-preview",))
     test("preview_index_budget_test.py", preview, after=("compile newt-preview",))
     test("preview_index_look_ahead_test.py", preview, after=("compile newt-preview",))
