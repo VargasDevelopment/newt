@@ -28,10 +28,26 @@ static bool confirm_prompted, confirm_queued;
 static long confirm_key_setting(void) {
     return preview_conf_long("add-books.confirm-key", -1);
 }
+/* "add-books.sync-keys=001": these keys land at once while the book is
+ * staged, in place of the confirm key. Nothing is pressed after them, so the
+ * visit closes, and Results restarts, at once only if those keys did it. */
+static const char *sync_keys(void) { return preview_conf("add-books.sync-keys"); }
 
 static bool scenario(const char *value) {
     const char *setting = getenv("NEWT_PREVIEW_ADD_BOOKS");
     return setting && strcmp(setting, value) == 0;
+}
+
+/* "touch": the visit waits for the reader's scripted steps. One upload of the
+ * fixture starts once "add-books.upload-at" steps have played, and its body
+ * arrives once "add-books.body-at" steps have played; until then it stalls as
+ * a slow phone would, so taps land on Join, Receiving and the Stop prompt.
+ * "add-books.tail-ms" holds the last bytes that long, so a step lands while
+ * the book is checked, and "add-books.reply-ms" holds the book's reply, so a
+ * step lands as it is sent. */
+static bool played(const char *key) {
+    long step = preview_conf_long(key, -1);
+    return step >= 0 && (long)preview_script_step() >= step;
 }
 
 static const char *path_on_card(const char *path) {
@@ -136,7 +152,9 @@ int32_t newt_add_sync(void *file) {
     long key = confirm_key_setting();
     if (result == 0 && key >= 0 && confirm_prompted && !confirm_queued) {
         confirm_queued = true;
-        np_tail(NULL, (uint8_t)key);
+        const char *keys = sync_keys();
+        if (!keys) np_tail(NULL, (uint8_t)key);
+        for (; keys && *keys; keys++) np_tail(NULL, (uint8_t)(*keys - '0'));
     }
     return result;
 }
@@ -171,12 +189,15 @@ void *newt_add_net_open(struct Join *join, bool *stuck) {
             qrcodegen_Ecc_QUARTILE, 4, 4, qrcodegen_Mask_AUTO, false)) abort();
     if (scenario("receiving") || scenario("results") || scenario("between")
         || scenario("stop") || scenario("finishing") || scenario("problems")
-        || confirm_key_setting() >= 0) {
+        || scenario("touch") || confirm_key_setting() >= 0) {
         FILE *file = fopen("tests/fixtures/the-small-lantern.epub", "rb");
         if (!file) abort();
         epub_bytes = fread(epub, 1, sizeof(epub), file);
         if (!feof(file) || ferror(file)) abort();
         fclose(file);
+        /* "add-books.invalid=1": without its end-of-archive record the book
+         * is no EPUB at all, so its check fails. */
+        if (preview_conf_long("add-books.invalid", 0)) memset(epub + epub_bytes - 22, 0, 22);
     }
     live = scenario("http");
     if (live) preview_http_open();
@@ -190,7 +211,7 @@ bool newt_add_net_close(void *network) {
     if (confirm_key_setting() >= 0) {
         FILE *file = fopen(preview_path("add-books-confirm-ms.txt"), "w");
         if (file) { fprintf(file, "%u\n", (unsigned)nb_millis()); fclose(file); }
-        np_tail(NULL, 1);
+        if (!sync_keys()) np_tail(NULL, 1);
     }
     freeze_refresh = scenario("results") || scenario("idle") || scenario("problems");
     return true;
@@ -201,6 +222,10 @@ void *newt_add_net_next(void *network) {
     if (live) return preview_http_next(&req) ? &req : NULL;
     if (confirm_key_setting() < 0 && (!getenv("NEWT_PREVIEW_ADD_BOOKS") || scenario("join") || preview_conf("add-books.battery"))) preview_freeze();
     if (scenario("idle")) { preview_advance(600000); return NULL; }
+    if (scenario("touch") && request_number == 0 && !played("add-books.upload-at")) {
+        nb_delay_ms(50);
+        return NULL;
+    }
     if (epub_bytes && request_number == 0) {
         static const uint8_t name[] = "The Small Lantern.epub";
         req = (struct Request){"/books/names", name, sizeof name - 1, 0, true};
@@ -208,8 +233,11 @@ void *newt_add_net_next(void *network) {
         req = (struct Request){"/books/1", epub, epub_bytes, 0, true};
     } else {
         if (confirm_key_setting() >= 0) {
-            np_tail(NULL, 0);
-            np_tail(NULL, 1);
+            if (sync_keys()) nb_delay_ms(50);
+            else {
+                np_tail(NULL, 0);
+                np_tail(NULL, 1);
+            }
             return NULL;
         }
         if (scenario("between")) preview_freeze();
@@ -248,6 +276,12 @@ int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
         return count;
     }
     if (req->body == epub) {
+        if (scenario("touch") && !played("add-books.body-at")) {
+            nb_delay_ms(250);
+            return -2;
+        }
+        const long tail_ms = preview_conf_long("add-books.tail-ms", 0);
+        if (scenario("touch") && tail_ms > 0 && req->read + length == req->size) nb_delay_ms((uint32_t)tail_ms);
         if (scenario("receiving")) preview_freeze();
         if (scenario("stop")) {
             if (req->read) preview_freeze();
@@ -266,8 +300,9 @@ int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
     return (int32_t)length;
 }
 void newt_add_net_reply(struct Request *req, const char *status, const char *mime, const uint8_t *body, size_t length, bool gzip) {
-    (void)req;
     if (gzip) abort();
+    const long reply_ms = preview_conf_long("add-books.reply-ms", 0);
+    if (scenario("touch") && reply_ms > 0 && req->body == epub) nb_delay_ms((uint32_t)reply_ms);
     if (live) preview_http_reply(status, mime, body, length);
     FILE *file = fopen(preview_path("http.txt"), "a");
     if (file) { fprintf(file, "%s %.*s\n", status, (int)length, body); fclose(file); }

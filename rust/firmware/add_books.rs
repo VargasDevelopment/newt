@@ -13,6 +13,7 @@ use newt_device_ui::device_copy;
 use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::ModeUi, wifi_secrets::Wipe};
 mod screens;
 use http::{Network, Received, Request};
+use screens::Screen;
 
 const HOST: &[u8] = b"192.168.4.1";
 const ORIGIN: &[u8] = b"http://192.168.4.1";
@@ -235,7 +236,7 @@ impl Session {
             request.reply(c"403 Forbidden", c"text/plain", b"This isn't open on your Newt.");
             return false;
         }
-        panel.touch();
+        panel.mark_active();
         let path = request.path();
         // A spent visit can still answer whether an earlier upload arrived.
         if let Some(index) = request_index(path, b"/results/", self.count).filter(|_| request.post()) {
@@ -286,7 +287,7 @@ impl Session {
         let added = self.added();
         panel.confirming = false;
         panel.show_receiving(&attempt, position, total, added);
-        panel.touch();
+        panel.mark_active();
         // These synchronous closures use the same panel only in disjoint calls:
         // receive consumes HTTP bytes, then admission borrows the screen RAM.
         let panel = RefCell::new(panel);
@@ -316,9 +317,13 @@ impl Session {
             Receipt::Transfer(result)
         };
         self.record(request, index, receipt);
-        let stopped = panel.exit || panel.idle();
+        // The book's checks, read-back and reply block the loop, and Join's
+        // repaint voids taps aimed at the page before it, so input that came
+        // meanwhile is answered now, as for a book that can no longer stop.
+        // A visit already ending or expired takes none.
+        let stopped = panel.exit || panel.idle() || panel.reader_leaves(false);
         if !stopped {
-            panel.touch();
+            panel.mark_active();
             panel.show_join(self.added());
         }
         stopped
@@ -342,7 +347,7 @@ impl Session {
         let mut received = 0;
         while received < length {
             match request.receive(&mut attempt.name[received..length]) {
-                Received::Bytes(n) => { received += n; panel.touch(); }
+                Received::Bytes(n) => { received += n; panel.mark_active(); }
                 _ => return reply_outcome(request, Outcome::Interrupted),
             }
         }
@@ -412,7 +417,7 @@ struct Panel<'a, 'sdk, 'events, 'task> {
 
 impl Panel<'_, '_, '_, '_> {
     fn now(&mut self) -> u32 { self.ui.bus.board.millis() }
-    fn touch(&mut self) { self.last_activity = self.now(); }
+    fn mark_active(&mut self) { self.last_activity = self.now(); }
     fn idle(&mut self) -> bool { self.now().wrapping_sub(self.last_activity) >= IDLE_MS }
 
     fn upload_blocked(&mut self) -> Option<ChargeIssue> {
@@ -435,12 +440,23 @@ impl Panel<'_, '_, '_, '_> {
         self.low_battery
     }
 
-    fn button(&mut self) -> Option<newt_core::app::Action> {
+    /// The next press or tap. On touch devices every action this boot takes
+    /// repaints or restarts, so touch waits for that page instead of resuming.
+    fn next_action(&mut self) -> Option<newt_core::app::Action> {
+        let action = self.press().or_else(|| {
+            newt_input_policy::touch_dispatch::action_with_selection(self.ui.take_tap(self.events)?, |_| false)
+        })?;
+        self.ui.suspend_touch(self.events.control);
+        self.mark_active();
+        Some(action)
+    }
+
+    fn press(&mut self) -> Option<newt_core::app::Action> {
+        use newt_core::app::Action;
         while let Some(item) = self.events.queue.try_receive() {
             let newt_input_policy::native::QueueItem::Physical(event) = item else { continue; };
             let action = self.events.control.consume_physical(event, newt_input_policy::Screen::Other);
-            self.touch();
-            use newt_core::app::Action;
+            self.mark_active();
             use newt_input_policy::{Action as Key, Consumption::Action as Press};
             match action {
                 Press(Key::Back) => return Some(Action::Back),
@@ -452,38 +468,49 @@ impl Panel<'_, '_, '_, '_> {
         None
     }
 
-    fn show_join(&mut self, added: usize) {
-        let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::join(frame, bar, &self.join, added));
+    fn show(&mut self, screen: &Screen<'_>, radio_on: bool) {
+        let _ = self.ui.paint_page(self.frame, radio_on, self.events.control, screen);
     }
 
+    fn show_join(&mut self, added: usize) {
+        // Join has no Stop prompt, so none is left open behind it.
+        self.confirming = false;
+        // Not `show`: `Screen::Join` borrows `self.join`, and a copy would leave
+        // the password on the stack.
+        let _ = self.ui.paint_page(self.frame, true, self.events.control, &Screen::Join { join: &self.join, added });
+    }
 
     fn show_receiving(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
         let state = if self.confirming { screens::Receiving::ConfirmStop } else { screens::Receiving::Book };
-        let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::receiving(
-            frame, bar, attempt, position, total, added, state));
+        self.show(&Screen::Receiving { attempt, position, total, added, state }, true);
     }
 
-    /// Drain queued presses while receiving or deciding Stop before rename.
-    /// Returns `true` when the reader confirmed Stop and the transfer must exit.
+    /// Answer input while the book can still stop, repainting Receiving when
+    /// its Stop prompt opens or closes. Returns `true` when the visit ends.
     fn drain_confirm_buttons(
         &mut self, attempt: &Attempt, position: usize, total: usize, added: usize,
     ) -> bool {
-        use newt_core::app::Action;
         let was_confirming = self.confirming;
-        while let Some(button) = self.button() {
-            match (self.confirming, button) {
-                (true, Action::Activate | Action::Sleep) => {
-                    self.exit = true;
-                    return true;
-                }
-                (_, Action::Back | Action::Sleep) => {
-                    self.confirming = !self.confirming;
-                }
-                _ => {}
-            }
-        }
+        if self.reader_leaves(true) { return true; }
         if self.confirming != was_confirming {
             self.show_receiving(attempt, position, total, added);
+        }
+        false
+    }
+
+    /// Answer queued presses and taps without painting. Stop on the prompt
+    /// ends the visit and Back closes it; elsewhere Back opens the prompt while
+    /// the book is `stoppable`, and ends the visit once there is none to stop.
+    /// Returns `true` when the visit ends, leaving later input for Results.
+    fn reader_leaves(&mut self, stoppable: bool) -> bool {
+        use newt_core::app::Action;
+        while let Some(action) = self.next_action() {
+            match (self.confirming, action) {
+                (true, Action::Activate | Action::Sleep) => { self.exit = true; return true; }
+                (false, Action::Back | Action::Sleep) if !stoppable => { self.exit = true; return true; }
+                (_, Action::Back | Action::Sleep) => self.confirming = !self.confirming,
+                _ => {}
+            }
         }
         false
     }
@@ -499,20 +526,11 @@ impl Panel<'_, '_, '_, '_> {
             if self.drain_confirm_buttons(attempt, position, total, added) { return None; }
             if self.now().wrapping_sub(waiting_since) >= RECEIVE_GAP_MS { return None; }
             match request.receive(buffer) {
-                Received::Bytes(count) => { self.touch(); return Some(count); }
+                Received::Bytes(count) => { self.mark_active(); return Some(count); }
                 Received::Timeout => {}
                 Received::Disconnected => return None,
             }
         }
-    }
-
-    fn leave_requested(&mut self) -> bool {
-        while let Some(button) = self.button() {
-            if matches!(button, newt_core::app::Action::Back | newt_core::app::Action::Sleep) {
-                return true;
-            }
-        }
-        false
     }
 
     fn commit(&mut self, step: CommitStep, attempt: &Attempt, position: usize, total: usize, added: usize) -> bool {
@@ -530,10 +548,8 @@ impl Panel<'_, '_, '_, '_> {
                 }
             }
             CommitStep::ReadBack => {
-                self.exit = self.idle() || self.leave_requested();
-                if self.exit {
-                    let _ = self.ui.paint_add_books(self.frame, true, |bar, frame| screens::finishing(frame, bar, attempt));
-                }
+                self.exit = self.idle() || self.reader_leaves(false);
+                if self.exit { self.show(&Screen::Finishing(attempt), true); }
             }
         }
         true
@@ -565,6 +581,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     state: &mut crate::update_state::State,
     #[cfg(feature = "dev-add-books-sta")] sdk: &mut crate::update_native::Sdk,
 ) -> ! {
+    ui.begin_modality();
     let mut idle = false;
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
     #[cfg(feature = "dev-add-books-sta")]
@@ -622,7 +639,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             last_battery_poll: last_activity, low_battery: false };
         panel.show_join(0);
         loop {
-            if panel.leave_requested() { break; }
+            if panel.reader_leaves(false) { break; }
             if panel.idle() { idle = true; break; }
             if let Some(request) = network.next() {
                 if panel.idle() { idle = true; break; }
@@ -640,21 +657,19 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         Wipe.wipe(&mut panel.join.password);
         Wipe.wipe(&mut panel.join.qr);
         panel.frame.fill(0);
-        let _ = panel.ui.paint_add_books(panel.frame, false, |bar, frame|
-            screens::results(frame, bar, &session.attempts[..session.count], idle, false));
+        panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false);
         wait_for_books(&mut panel, idle);
     } else {
         if mounted {
             ui.bus.board.unmount_add_books_card();
         }
-        if !powered {
-            use newt_library_current_ui::AddBooksPage;
-            let page = if healthy { AddBooksPage::Charge } else { AddBooksPage::Paused };
-            let _ = ui.paint_add_books(frame, false, |bar, frame|
-                newt_library_current_ui::render_add_books(page, frame, bar));
-        } else {
-            let _ = ui.paint_add_books(frame, false, |bar, frame| screens::results(frame, bar, &[], false, true));
-        }
+        use newt_library_current_ui::AddBooksPage;
+        let screen = match (powered, healthy) {
+            (true, _) => Screen::NoNetwork,
+            (false, true) => Screen::Unstarted(AddBooksPage::Charge),
+            (false, false) => Screen::Unstarted(AddBooksPage::Paused),
+        };
+        let _ = ui.paint_page(frame, false, events.control, &screen);
         crate::app_power::delay_ms(if powered { 5000 } else { 3500 });
     }
     restart(&mut ui.bus.board)
@@ -664,7 +679,7 @@ fn wait_for_books(panel: &mut Panel<'_, '_, '_, '_>, idle: bool) {
     let started = panel.now();
     let wait = if idle { 5000 } else { IDLE_MS };
     while panel.now().wrapping_sub(started) < wait {
-        if panel.button().is_some() { break; }
+        if panel.next_action().is_some() { break; }
         crate::app_power::delay_ms(25);
     }
 }

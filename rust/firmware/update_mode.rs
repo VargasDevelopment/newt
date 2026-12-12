@@ -48,17 +48,9 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             let (action, side, source) = match ui.next_action(view, Some(logical), events, &mut synthetic) {
                 Ok(Some((action, side, physical))) => (action, side, physical.then_some(InteractionModality::ButtonNavigation)),
                 Ok(None) => {
-                    use newt_input_policy::touch_dispatch::{PanelAction, action_with_selection};
-                    let action = match ui.take_panel_action(events) {
-                        // Update leaves by restarting, so a Home-key hold is a single Back here.
-                        Some(PanelAction::Home) => newt_core::app::Action::Back,
-                        Some(PanelAction::Tap(tap)) => {
-                            let Some(action) = action_with_selection(tap, |index|
-                                update::select_update_row(view, index)) else { continue; };
-                            action
-                        }
-                        None => break,
-                    };
+                    let Some(tap) = ui.take_tap(events) else { break; };
+                    let Some(action) = newt_input_policy::touch_dispatch::action_with_selection(tap, |index|
+                        update::select_update_row(view, index)) else { continue; };
                     (action, false, Some(InteractionModality::TouchDirect))
                 }
                 Err(_) => leave(ui, view, Some(logical), sdk, events, "Newt"),

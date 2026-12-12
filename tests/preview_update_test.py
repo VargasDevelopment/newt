@@ -353,39 +353,72 @@ def add_books_panel_off_before_restart(binary):
                 return f'{name}: the restart did not return to Books'
 
 
+def _add_books_confirm_visit(binary, conf):
+    """Boot Add books' Stop-prompt script under `conf`. Returns how the visit
+    ended, the keys left, its world directory and the scratch that owns it."""
+    scratch = tempfile.TemporaryDirectory()
+    directory = Path(scratch.name)
+    options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
+    preview_driver.world(binary, directory, options)
+    preview_driver.write_conf(directory, {'add-books.battery': 15, 'card.trace': 'panel',
+                                          'card.trace.panel': 1, 'card.trace.time': 1, **conf})
+    previous_env = os.environ.get('NEWT_PREVIEW_ADD_BOOKS')
+    os.environ['NEWT_PREVIEW_ADD_BOOKS'] = 'confirm'
+    try:
+        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        if reason != 'restart' or keys:
+            raise RuntimeError(f'Start did not enter Add books for {conf}')
+        reason, keys = rust_preview.boot(binary, directory, [], 'software')
+    finally:
+        if previous_env is None:
+            os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
+        else:
+            os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+    return reason, keys, directory, scratch
+
+
 def add_books_queued_confirm(binary):
     # A Stop-confirmation press queued during sync/read-back/admission must be
     # honored immediately before rename rather than dropped into the idle wait.
-    for key, expect_added, expect_reply in ((1, False, '"interrupted"'), (0, True, '"added"')):
-        with tempfile.TemporaryDirectory() as scratch:
-            directory = Path(scratch)
-            options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
-            preview_driver.world(binary, directory, options)
-            preview_driver.write_conf(directory, {'add-books.battery': 15, 'add-books.confirm-key': key})
-            previous_env = os.environ.get('NEWT_PREVIEW_ADD_BOOKS')
-            os.environ['NEWT_PREVIEW_ADD_BOOKS'] = 'confirm'
-            try:
-                reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
-                if reason != 'restart' or keys:
-                    return f'Start did not enter Add books for confirm-key={key}'
-                reason, keys = rust_preview.boot(binary, directory, [], 'software')
-            finally:
-                if previous_env is None:
-                    os.environ.pop('NEWT_PREVIEW_ADD_BOOKS', None)
-                else:
-                    os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
+    # Pressed twice, the second press is left for Results, which restarts at once.
+    # A book that fails never meets the save gate: Back cancels the prompt, the
+    # next Back leaves, and Confirm is left for Results.
+    for name, conf, expect_added, expect_reply in (
+            ('Stop', {'add-books.confirm-key': 1}, False, '"interrupted"'),
+            ('Stop, Stop', {'add-books.confirm-key': 1, 'add-books.sync-keys': '11'}, False, '"interrupted"'),
+            ('a failing book, Back, Back, Stop',
+             {'add-books.confirm-key': 1, 'add-books.sync-keys': '001', 'add-books.invalid': 1}, False, '"why"'),
+            ('Back', {'add-books.confirm-key': 0}, True, '"added"')):
+        reason, keys, directory, scratch = _add_books_confirm_visit(binary, conf)
+        with scratch:
             if reason != 'restart' or keys:
-                return f'Add books did not exit cleanly for confirm-key={key}: {reason}'
+                return f'{name}: Add books did not exit cleanly: {reason}'
             book = directory / 'card/Newt/Books/The Small Lantern.epub'
             if book.exists() != expect_added:
-                return f'confirm-key={key} book exists={book.exists()}, expected {expect_added}'
+                return f'{name}: book exists={book.exists()}, expected {expect_added}'
             http_log = (directory / 'http.txt').read_text() if (directory / 'http.txt').exists() else ''
             if expect_reply not in http_log:
-                return f'confirm-key={key} expected {expect_reply} in http.txt, got {http_log!r}'
+                return f'{name}: expected {expect_reply} in http.txt, got {http_log!r}'
             ms_file = directory / 'add-books-confirm-ms.txt'
             elapsed = int(ms_file.read_text().strip()) if ms_file.exists() else 999999
             if elapsed >= 60000:
-                return f'confirm-key={key} stalled until idle ({elapsed} ms)'
+                return f'{name}: stalled until idle ({elapsed} ms)'
+            slept = [int(line.split()[0]) for line in (directory / 'card-trace.txt').read_text().splitlines()
+                     if line.split()[1:2] == ['sleep']]
+            if 'add-books.sync-keys' in conf and (not slept or slept[-1] - elapsed >= 5000):
+                return f'{name}: left Results no press ({slept[-1:]} after {elapsed} ms)'
+
+
+def add_books_back_cancels_stop_after_book(binary):
+    # With the prompt up as a book fails, Back alone only cancels Stop: the
+    # visit stays open on Join, waiting, and never closes.
+    reason, _, directory, scratch = _add_books_confirm_visit(
+        binary, {'add-books.confirm-key': 1, 'add-books.sync-keys': '0', 'add-books.invalid': 1})
+    with scratch:
+        if reason != 'idle' or (directory / 'add-books-confirm-ms.txt').exists():
+            return f'Back on the prompt as a book failed ended the visit ({reason}); it should only cancel Stop'
+        if 'why' not in (directory / 'http.txt').read_text():
+            return 'the failing book was not refused'
 
 
 def _add_books_visit(binary, plan):
@@ -572,8 +605,8 @@ def add_books_failed_results_has_no_buttons(binary):
 # (case, generated firmware file, exact text, replacement)
 CASES = [
     (add_books_failed_results_has_no_buttons, 'add_books/screens.rs',
-     'if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") }',
-     'SystemButtons::confirm_only(b"Books")'),
+     'Self::Finishing(_) | Self::NoNetwork => SystemButtons::none(),',
+     'Self::Finishing(_) | Self::NoNetwork => SystemButtons::confirm_only(b"Books"),'),
     (add_books_one_device_note, 'add_books/screens.rs',
      'c.paragraph(LEFT + 215, PAGE_BODY_TOP + 252, Some(b"One device at a time."), 18, WIDTH - 215, PAGE_BODY_TOP + 309);', ''),
     (add_books_results_summary, 'add_books/screens.rs',
@@ -583,11 +616,18 @@ CASES = [
      'if self.idle() { self.exit = true; return false; }\n'
      '                if self.drain_confirm_buttons(attempt, position, total, added) { return false; }',
      'if self.idle() { self.exit = true; return false; }\n'
-     '                match self.button() {\n'
+     '                match self.next_action() {\n'
      '                    Some(newt_core::app::Action::Back | newt_core::app::Action::Sleep) => self.confirming = true,\n'
      '                    _ => {}\n'
      '                }\n'
      '                if self.confirming { self.show_receiving(attempt, position, total, added); }'),
+    (add_books_queued_confirm, 'add_books.rs',
+     'let stopped = panel.exit || panel.idle() || panel.reader_leaves(false);',
+     'let stopped = panel.idle() || panel.reader_leaves(false);'),
+    (add_books_queued_confirm, 'add_books.rs',
+     '(false, Action::Back | Action::Sleep) if !stoppable => { self.exit = true; return true; }', ''),
+    (add_books_back_cancels_stop_after_book, 'add_books.rs',
+     '(false, Action::Back | Action::Sleep) if !stoppable =>', '(_, Action::Back | Action::Sleep) if !stoppable =>'),
     (add_books_panel_off_before_restart, 'add_books.rs', '    let _ = board.panel_sleep();\n', ''),
     (add_books_panel_off_before_restart, 'add_books.rs',
      '    let _ = board.panel_sleep();\n', '    if board.panel_sleep().is_err() { crate::app_power::stop(); }\n'),
