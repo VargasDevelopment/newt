@@ -350,8 +350,8 @@ class LandingTest(unittest.TestCase):
                     return passed(landing.A4_SHELF_TESTS - (fail == 'a4_shelf'))
                 return passed(landing.PORTABLE_TESTS - (fail == 'portable'))
             def cargo(self, ws, target, *args):
-                result = self.run(['cargo', *args], ws)
-                if 'build' in args:
+                result = self.run(['cargo', *args, '--target-dir', target], ws)
+                if 'newt-app-image' in args and 'build' in args:
                     archive = target/landing.RV32/'release/libnewt_app_image.a'
                     archive.parent.mkdir(parents=True)
                     archive.write_bytes(b'archive')
@@ -370,7 +370,7 @@ class LandingTest(unittest.TestCase):
         if fail == 'seal': fake_support.close_sources.side_effect = RuntimeError('seal failure')
         with patch.object(landing, 'load', return_value=fake_support), \
              patch.object(landing, 'native_forwarding', forwarding), \
-             patch.object(checker, 'BUILD', build), patch.object(checker, 'foundation', foundation), \
+             patch.object(checker, 'BUILD', build), patch.object(checker, 'check_foundation', foundation), \
              patch.object(checker, 'SCRATCH', build), \
              patch.object(checker, 'verify_sources'), \
              patch.object(checker.toolchain, 'verify_installed', return_value={'verified': True}):
@@ -405,7 +405,13 @@ class LandingTest(unittest.TestCase):
                 self.assertIn('+zicsr,+zifencei', env['RUSTFLAGS'])
                 self.assertIn('--force-dwarf-frame-section', env['RUSTFLAGS'])
                 self.assertIn(f'--remap-path-prefix={snapshot}=.', env['RUSTFLAGS'])
-                foundation.assert_called_once_with(snapshot, build/'target', portable_done=True)
+                self.assertIn('newt-parity', calls[2][0])
+                for command, cwd, env in calls[:3]:
+                    self.assertEqual(cwd, str(snapshot/'rust'))
+                    self.assertEqual(command[command.index('--target') + 1], landing.HOST)
+                    self.assertEqual(command[command.index('--target-dir') + 1], str(build/'target'))
+                    self.assertEqual(env, calls[0][2])
+                foundation.assert_called_once_with(snapshot, build/'target'/landing.HOST/'debug/newt-parity')
 
     def test_orchestration_publishes_only_complete_bounded_result(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -160,19 +160,24 @@ def check(checker, before, snapshot, identity):
 
         runner = SealedRun(Path(directory), tools, time.monotonic() + 600)
         runner.env.update(checker.environment())
+        # Host checks need debug assertions, but don't consume Rust debug symbols.
+        runner.env['CARGO_PROFILE_DEV_DEBUG'] = '0'
         ws = snapshot / 'rust'
+        host_target = checker.BUILD / 'target'
         # tests/landing_test.py (contract and source privacy) is its own gate
         # phase: with it, landing exceeded the per-phase CPU budget (#337).
-        portable = runner.cargo(ws, checker.BUILD/'landing-host-target', 'test', '--workspace',
+        portable = runner.cargo(ws, host_target, 'test', '--workspace',
                                 '--exclude', 'newt-app-image', '--exclude', 'newt-native-input-owner',
                                 '--target', HOST)
         require_tests(support, portable, PORTABLE_TESTS)
         # The default workspace compiles the X3 frame and erases touch modality.
-        a4_shelf = runner.cargo(ws, checker.BUILD/'landing-host-target', 'test', '-p', 'newt-library-current-ui',
+        a4_shelf = runner.cargo(ws, host_target, 'test', '-p', 'newt-library-current-ui',
                                 '--features', 'newt-core/a4', '--target', HOST)
         require_tests(support, a4_shelf, A4_SHELF_TESTS)
+        # Use the portable build's triple, profile and target directory for parity.
+        runner.cargo(ws, host_target, 'build', '-p', 'newt-parity', '--target', HOST)
         with foundation_commands(checker, runner):
-            cases, expected, binary = checker.foundation(snapshot, checker.BUILD/'target', portable_done=True)
+            cases, expected, binary = checker.check_foundation(snapshot, host_target/HOST/'debug/newt-parity')
         support.require(len(cases) == 60368, 'complete foundation corpus')
         forwarding = native_forwarding(checker, support, runner, snapshot)
         runner.env = checker.environment()

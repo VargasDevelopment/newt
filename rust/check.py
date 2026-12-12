@@ -583,16 +583,18 @@ def foundation_inputs(snapshot):
     return cases, expected
 
 
-def foundation(snapshot, target, *, portable_done=False):
+def foundation(snapshot, target):
     manifest = snapshot / 'rust/Cargo.toml'
+    cargo(['test', '-p', 'newt-core'], target, manifest)
+    cargo(['test', '-p', 'newt-parity'], target, manifest)
+    cargo(['build', '-p', 'newt-parity'], target, manifest)
+    return check_foundation(snapshot, target / 'debug/newt-parity')
+
+
+def check_foundation(snapshot, binary):
     cases, expected = foundation_inputs(snapshot)
     run([sys.executable, '-B', '-m', 'unittest', '-v', 'expected_test', 'persistence_validation_test', 'prefix_validation_test', 'external_progress_validation_test', 'stats_service_validation_test'],
         cwd=snapshot / 'rust/tests', env=environment())
-    if not portable_done:
-        cargo(['test', '-p', 'newt-core'], target, manifest)
-        cargo(['test', '-p', 'newt-parity'], target, manifest)
-    cargo(['build', '-p', 'newt-parity'], target, manifest)
-    binary = target / 'debug/newt-parity'
     actual = responses(binary, cases)
     if any(reply.startswith('sha256:') for reply in actual):
         raise RuntimeError('Rust reply must be full raw output, never a digest')
