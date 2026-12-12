@@ -52,8 +52,33 @@ CONTROLS = {
     'a device with unverified flash size can reach the install survey':
         ('src/session.ts', 'if (device.flashBytes !== profile.flashBytes) return', 'if (false && device.flashBytes !== profile.flashBytes) return'),
     'the survey ignores a firmware target mismatch':
-        ('src/session.ts', 'if ((firmware.target ?? X3.id) !== profile.id) return',
-         'if (false && (firmware.target ?? X3.id) !== profile.id) return'),
+        ('src/session.ts', 'if (firmware.target !== profile.id) return', 'if (false && firmware.target !== profile.id) return'),
+    "another device's chip reaches the install survey":
+        ('src/session.ts', 'if (device.chip !== romChip(profile)) return', 'if (false && device.chip !== romChip(profile)) return'),
+    'the survey installs on a device it did not identify':
+        ('src/session.ts', 'if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)',
+         'if (false && identifyTarget(device.chip, device.flashBytes, table) !== profile.id)'),
+    "the install writes at the X3's addresses whatever its device":
+        ('src/session.ts', 'const layout = slotLayout(profile);',
+         'const layout = slotLayout({ ...profile, slots: { ...profile.slots, otadata: 0xe000, offsets: [0x10000, 0x780000] } });'),
+    'identification picks one of two matching devices':
+        ('src/identify.ts', 'return only && others.length === 0 ? only.id', 'return only ? only.id'),
+    "identification accepts another device's partition table":
+        ('src/identify.ts', '&& isProfileTable(table, profile),', '),'),
+    "the plan installs beside another device's Newt in the boot slot":
+        ('src/slots.ts', "kind === 'invalid' || kind === 'wrong-device')", "kind === 'invalid')"),
+    "the page starts the flasher stub on another device's chip":
+        ('src/esp.ts', 'if (chip === romChip(profile) && !loader.secureDownloadMode)', 'if (!loader.secureDownloadMode)'),
+    'a setting is offered on a device without what it requires':
+        ('src/devices.ts', 'return setting.requires === null || profile.capabilities[setting.requires];', 'return true;'),
+    'a setup link carries a setting the device cannot take':
+        ('src/setup.ts', 'setupSettings.filter((each) => supported(each, device))', 'setupSettings'),
+    'the public page offers an unreleased device':
+        ('src/device-presentation.ts', 'released: false,', 'released: true,'),
+    "the build bundles a release made for another device":
+        ('src/bundle.ts', 'if (!firmware) throw', 'if (false && !firmware) throw'),
+    'the page names the X3 whatever its device':
+        ('src/view.ts', "h('span', { class: 'for' }, `for ${device.name}`)", "h('span', { class: 'for' }, 'for Xteink X3')"),
     'foreign Newt files can be chosen as another firmware':
         ('src/image.ts', "if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };", ''),
     'a selection may take the reserved sequence 0xffffffff':
@@ -145,7 +170,11 @@ def run_controls():
             if text.count(good) != 1:
                 sys.exit(f'FAIL control "{name}": its anchor is not in installer/{source} exactly once')
             broken.write_text(text.replace(good, bad))
-            if node('vitest', 'run', cwd=copy, quiet=True) == 0:
+            # Only the tests that import the broken file run, and at least one
+            # of them must fail: finding no test is not a caught break.
+            report = copy / 'report.json'
+            node('vitest', 'related', '--run', source, '--reporter=json', f'--outputFile={report}', cwd=copy, quiet=True)
+            if not report.exists() or json.loads(report.read_text())['numFailedTests'] == 0:
                 sys.exit(f'FAIL control "{name}": vitest passed with the rule broken')
         print(f'PASS control: vitest fails when {name}', flush=True)
 

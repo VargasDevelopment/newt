@@ -1,14 +1,15 @@
+import type { TargetProfile } from './device-registry.ts';
 import type { Screen } from './session.ts';
 
 const PHRASES = ['Newt has its nose in a book.', 'A little newt. A little patience.', 'A quiet moment between chapters.'];
 
 // Stages follow completed session milestones, never a clock or a guessed total.
-export function taskStage(screen: Screen): string | null {
+export function taskStage(screen: Screen, device: TargetProfile): string | null {
   if (screen.settling) return null;
   switch (screen.kind) {
     case 'connecting':
       switch (screen.stage) {
-        case 'opening': return 'Connecting to your X3.';
+        case 'opening': return `Connecting to your ${device.shortName}.`;
         case 'layout': return 'Connected. Reading the storage layout.';
         case 'records': return 'Storage layout recognised. Reading the firmware records.';
         default: return null; // The browser's picker is still open.
@@ -19,7 +20,7 @@ export function taskStage(screen: Screen): string | null {
         case 'write': return 'Writing the new firmware to the spare.';
         case 'check': return 'Write finished. Checking the new firmware.';
         case 'select': return 'New firmware verified. Setting it to start.';
-        case 'restart': return 'New firmware selected. Restarting your X3.';
+        case 'restart': return `New firmware selected. Restarting your ${device.shortName}.`;
       }
     default: return null;
   }

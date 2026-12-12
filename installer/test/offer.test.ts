@@ -3,6 +3,7 @@ import { sha256Hex } from '../src/digest.ts';
 import { appImage, NEWT } from '../src/fixtures.ts';
 import { checkNewt } from '../src/image.ts';
 import { createNewtOffer, revokeNewtOfferOnPageHide } from '../src/offer.ts';
+import { X3 } from '../src/devices.ts';
 
 async function manifestFor(image: Uint8Array, version = '0.1.0-alpha.11', build = '0ee595fb7ae0'): Promise<string> {
   return `format=newt-update-1\nkind=newt\nversion=${version}\nbuild=${build}\nsize=${image.length}\nsha256=${await sha256Hex(image)}\n`;
@@ -11,7 +12,7 @@ async function manifestFor(image: Uint8Array, version = '0.1.0-alpha.11', build 
 describe('verified SD download offer', () => {
   it('wraps the exact checkNewt bytes in a Blob URL and keeps it alive on bfcache pagehide', async () => {
     const image = await appImage(NEWT);
-    const verified = await checkNewt(await manifestFor(image), image);
+    const verified = await checkNewt(await manifestFor(image), image, X3);
     expect(verified).not.toBeNull();
 
     let capturedBlob: Blob | undefined;
@@ -49,7 +50,7 @@ describe('verified SD download offer', () => {
 
   it('fails closed when verification fails or Blob URL creation throws', async () => {
     const image = await appImage(NEWT);
-    const verified = await checkNewt(await manifestFor(image), image);
+    const verified = await checkNewt(await manifestFor(image), image, X3);
     const throwingUrls = {
       createObjectURL: () => {
         throw new Error('URL.createObjectURL unavailable');

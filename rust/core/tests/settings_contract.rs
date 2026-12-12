@@ -1,5 +1,6 @@
 //! The installer's copy of the settings contract matches the firmware's table.
-use newt_core::settings_contract::{Choice, Kind, SETTINGS, Setting};
+use newt_core::settings_contract::{Choice, FRONTLIGHT, Kind, SETTINGS, Setting, supported};
+use salamander_device::Target;
 use std::fmt::Write;
 
 const INSTALLER_COPY: &str = include_str!("../../../installer/src/settings-contract.ts");
@@ -62,6 +63,8 @@ fn render() -> String {
                     default.brightness(), default.warmth()).unwrap();
             }
         }
+        let requires = setting.requires.map_or_else(|| "null".into(), |capability| quoted(capability.key()));
+        writeln!(out, "    requires: {requires},").unwrap();
         out.push_str("  },\n");
     }
     out.push_str(
@@ -80,4 +83,13 @@ fn installer_copy_matches_the_table() {
         "installer/src/settings-contract.ts differs from rust/core/src/settings_contract.rs. \
          Change them together, on purpose. The file should read:\n{expected}"
     );
+}
+
+#[test]
+fn a_setting_is_offered_only_on_devices_with_what_it_requires() {
+    let (x3, a4) = (Target::X3.profile(), Target::A4.profile());
+    assert!(!supported(&FRONTLIGHT, &x3) && supported(&FRONTLIGHT, &a4));
+    for setting in SETTINGS.iter().filter(|setting| setting.requires.is_none()) {
+        assert!(supported(setting, &x3) && supported(setting, &a4), "{}", setting.id);
+    }
 }

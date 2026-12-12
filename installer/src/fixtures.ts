@@ -1,10 +1,12 @@
 // Synthetic images and otadata for the tests and the screenshot gallery,
 // shaped like tests/bench_flash_fixtures.py's app_bytes. Never shipped in the page.
 import { sha256Hex, fromHex } from './digest.ts';
-import { X3_TABLE, knownLayout, tableBytes } from './partitions.ts';
+import { deviceRegistry, type TargetProfile } from './device-registry.ts';
+import { X3 } from './devices.ts';
+import { slotLayout } from './partitions.ts';
 import { OTADATA_BYTES, SECTOR, seqCrc } from './slots.ts';
 
-export const X3_LAYOUT = knownLayout(tableBytes(X3_TABLE));
+export const X3_LAYOUT = slotLayout(X3);
 
 export interface AppSpec {
   readonly project: string;
@@ -15,18 +17,20 @@ export interface AppSpec {
 
 const ascii = (text: string) => Uint8Array.from([...text].map((c) => c.charCodeAt(0)));
 
-// One segment: the app descriptor, Newt's mark and identity when `newt`, then filler.
-export async function appImage(spec: AppSpec): Promise<Uint8Array> {
+// One segment: the app descriptor, `profile`'s Newt mark and identity when
+// `newt`, then filler; built for `profile`'s chip.
+export async function appImage(spec: AppSpec, profile: TargetProfile = X3): Promise<Uint8Array> {
   const descriptor = new Uint8Array(256);
   new DataView(descriptor.buffer).setUint32(0, 0xabcd5432, true);
   descriptor.set(ascii(spec.version), 16);
   descriptor.set(ascii(spec.project), 48);
   const mark = new Uint8Array(56);
   if (spec.newt) {
-    mark.set(ascii('NEWT-X3-APP\0'));
-    mark[12] = 1;
-    mark.set(ascii(spec.newt.version), 16);
-    mark.set(ascii(spec.newt.build), 40);
+    const identityAt = profile.mark.length + 4; // after the mark's 4-byte format
+    mark.set(profile.mark);
+    mark[profile.mark.length] = deviceRegistry.markFormat;
+    mark.set(ascii(spec.newt.version), identityAt);
+    mark.set(ascii(spec.newt.build), identityAt + 24);
   }
   const filler = Uint8Array.from({ length: 255 + (spec.extra ?? 0) }, (_, i) => i & 0xff);
   // Segment lengths are a multiple of 4, as esptool writes them; the zeros keep the checksum.
@@ -40,7 +44,7 @@ export async function appImage(spec: AppSpec): Promise<Uint8Array> {
   const data = new Uint8Array(digestAt + 32);
   const view = new DataView(data.buffer);
   data.set([0xe9, 0x01, 0x02, 0x4f]);
-  data[12] = 5; // ESP32-C3
+  data[12] = profile.chipId;
   data[23] = 1; // an appended SHA-256
   view.setUint32(24, 0x3c000020, true);
   view.setUint32(28, payload.length, true);

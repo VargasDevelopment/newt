@@ -1,17 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../src/digest.ts';
-import { knownLayout, parseTable, type Partition, TABLE_BYTES, tableBytes, X3_TABLE } from '../src/partitions.ts';
-import { Refused } from '../src/slots.ts';
+import { A4, X3 } from '../src/devices.ts';
+import { isProfileTable, parseTable, type Partition, slotLayout, TABLE_BYTES, tableBytes } from '../src/partitions.ts';
 
-function reason(bytes: Uint8Array): string | null {
-  try {
-    knownLayout(bytes);
-    return null;
-  } catch (error) {
-    if (error instanceof Refused) return error.reason;
-    throw error;
-  }
-}
+const X3_TABLE: readonly Partition[] = X3.partitions;
+const known = (bytes: Uint8Array) => isProfileTable(bytes, X3);
 
 describe('partition tables', () => {
   it("builds the firmware's partitions.bin byte for byte", async () => {
@@ -21,7 +14,8 @@ describe('partition tables', () => {
   });
 
   it('takes slots and otadata from the X3 table', () => {
-    expect(knownLayout(tableBytes(X3_TABLE))).toEqual({
+    expect(isProfileTable(tableBytes(X3_TABLE), X3)).toBe(true);
+    expect(slotLayout(X3)).toEqual({
       otadata: 0xe000,
       slots: [
         { offset: 0x10000, size: 0x770000 },
@@ -42,7 +36,13 @@ describe('partition tables', () => {
     ['an extra partition', tableBytes([...X3_TABLE, { type: 1, subtype: 0x81, offset: 0xfe0000, size: 0x1000, label: 'extra', flags: 0 }])],
     ['a missing partition', tableBytes(X3_TABLE.slice(0, 5))],
     ['a factory app', tableBytes(changed(4, { type: 0, subtype: 0, label: 'factory' }))],
-  ])('refuses %s', (_name, bytes) => expect(reason(bytes)).toBe('unknown-layout'));
+  ])('refuses %s', (_name, bytes) => expect(known(bytes)).toBe(false));
+
+  it("knows each device's table only as that device's", () => {
+    expect(isProfileTable(tableBytes(A4.partitions), A4)).toBe(true);
+    expect(isProfileTable(tableBytes(A4.partitions), X3)).toBe(false);
+    expect(isProfileTable(tableBytes(X3_TABLE), A4)).toBe(false);
+  });
 
   it('refuses damaged or incomplete table bytes', () => {
     const good = tableBytes(X3_TABLE);
@@ -51,14 +51,14 @@ describe('partition tables', () => {
       bytes[at]! ^= 1;
       return bytes;
     };
-    expect(reason(flip(0x44))).toBe('unknown-layout'); // an entry byte: the MD5 differs
-    expect(reason(flip(0xd0))).toBe('unknown-layout'); // the MD5 itself
-    expect(reason(flip(0xc4))).toBe('unknown-layout'); // the MD5 entry's filler
-    expect(reason(flip(TABLE_BYTES - 1))).toBe('unknown-layout'); // data after the table
-    expect(reason(good.subarray(0, TABLE_BYTES - 1))).toBe('unknown-layout');
-    expect(reason(new Uint8Array(TABLE_BYTES).fill(0xff))).toBe('unknown-layout'); // erased
+    expect(known(flip(0x44))).toBe(false); // an entry byte: the MD5 differs
+    expect(known(flip(0xd0))).toBe(false); // the MD5 itself
+    expect(known(flip(0xc4))).toBe(false); // the MD5 entry's filler
+    expect(known(flip(TABLE_BYTES - 1))).toBe(false); // data after the table
+    expect(known(good.subarray(0, TABLE_BYTES - 1))).toBe(false);
+    expect(known(new Uint8Array(TABLE_BYTES).fill(0xff))).toBe(false); // erased
     const noMd5 = new Uint8Array(good);
     noMd5.fill(0xff, 0xc0);
-    expect(reason(noMd5)).toBe('unknown-layout');
+    expect(known(noMd5)).toBe(false);
   });
 });

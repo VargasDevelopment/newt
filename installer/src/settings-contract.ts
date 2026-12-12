@@ -13,6 +13,7 @@ export const settings = [
       { id: "landscape-cw", label: "Landscape left", stored: 2 },
     ],
     default: "portrait",
+    requires: null,
   },
   {
     id: "text-size",
@@ -26,6 +27,7 @@ export const settings = [
       { id: "34", label: "Extra large", stored: 34 },
     ],
     default: "30",
+    requires: null,
   },
   {
     id: "font",
@@ -36,6 +38,7 @@ export const settings = [
       { id: "serif", label: "Axotl", stored: 1 },
     ],
     default: "lexend",
+    requires: null,
   },
   {
     id: "slim-progress-bar",
@@ -46,6 +49,7 @@ export const settings = [
       { id: "off", label: "Off", stored: 0 },
     ],
     default: "on",
+    requires: null,
   },
   {
     id: "full-refresh",
@@ -57,6 +61,7 @@ export const settings = [
       { id: "10", label: "every 10 pages", stored: 10 },
     ],
     default: "5",
+    requires: null,
   },
   {
     id: "time-zone",
@@ -80,6 +85,7 @@ export const settings = [
       { id: "australia-eastern", label: "Australia Eastern", stored: 14 },
     ],
     default: "utc",
+    requires: null,
   },
   {
     id: "time-format",
@@ -90,12 +96,14 @@ export const settings = [
       { id: "24h", label: "24-hour", stored: 0 },
     ],
     default: "24h",
+    requires: null,
   },
   {
     id: "wifi",
     name: "Wi-Fi",
     kind: "network",
     choices: [],
+    requires: null,
   },
   {
     id: "sleep-screen",
@@ -107,6 +115,7 @@ export const settings = [
       { id: "when-you-read", label: "When you read", stored: 4 },
     ],
     default: [],
+    requires: null,
   },
   {
     id: "holiday-outfits",
@@ -118,6 +127,7 @@ export const settings = [
       { id: "christmas", label: "Christmas", stored: 4 },
     ],
     default: [],
+    requires: null,
   },
   {
     id: "frontlight",
@@ -128,6 +138,7 @@ export const settings = [
       { id: "on", label: "On", stored: 1 },
     ],
     default: { power: "off", brightness: 60, warmth: 40 },
+    requires: "frontlight",
   },
 ] as const;
 
