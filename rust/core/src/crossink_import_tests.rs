@@ -34,7 +34,7 @@ impl Medium {
         let ns = cross_ink_source_namespace(name, namespace_hash);
         let mut source = None;
         assert_eq!(
-            load::<_, { ci::SOURCE_RECORD_BYTES }>(
+            load::<{ ci::SOURCE_RECORD_BYTES }>(
                 self,
                 ns.as_str(),
                 ci::SOURCE_MAGIC,

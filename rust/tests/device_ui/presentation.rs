@@ -178,8 +178,9 @@ fn stats_header_and_history_share_one_rtc_snapshot_across_midnight_and_faults() 
 #[test]
 fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
     use newt_core::reading_history::{
-        ActivityDayKind, ActivityMonthSpan, ArchiveStatus, CivilDate, DayEvidence, HistoryActivity,
-        HistoryDays, HistoryPeriods, HistorySummary, HistoryView, HistoryVisit,
+        ActivityDayKind, ActivityMonthSpan, ArchiveStatus, CivilDate, CompareState, CompareStop,
+        CompareYear, DayEvidence, HistoryActivity, HistoryCompare, HistoryDays, HistoryHabits,
+        HistoryPeriods, HistorySummary, HistoryView, HistoryVisit,
     };
     use newt_device_ui::reading_history::{HistoryContent, INSIGHTS_CREDIT, ReadingHistoryView};
 
@@ -332,6 +333,41 @@ fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
         assert!(!credit_ink(&render_avail(HistoryView::AllTime, avail, HistoryContent::None)), "unexpected credit on Stats {}", avail as u8);
     }
     assert!(!credit_ink(&f_stats_undated));
+
+    // Habits: a ring with weekday bars, a loaded month with no attributed time (no ring) and an
+    // absent archive all differ, and each keeps the credit.
+    let mut habits = HistoryHabits {
+        month: 2027 * 12 + 10, status: ArchiveStatus::Loaded, clock_trusted: true, covered_days: 30,
+        buckets: [135 * 60, 105 * 60, 390 * 60, 90 * 60], weekday_days: [5, 5, 4, 4, 4, 4, 4],
+        ..HistoryHabits::default()
+    };
+    for (i, min) in [25u32, 0, 90, 70, 55, 170, 310].into_iter().enumerate() { habits.weekday_seconds[i] = min * 60; }
+    let f_ring = render(HistoryView::Habits, HistoryContent::Habits(habits));
+    let f_no_ring = render(HistoryView::Habits, HistoryContent::Habits(HistoryHabits { buckets: [0; 4], ..habits }));
+    let f_absent = render(HistoryView::Habits, HistoryContent::Habits(HistoryHabits { status: ArchiveStatus::Absent, ..habits }));
+    assert_ne!(f_ring, f_no_ring);
+    assert_ne!(f_no_ring, f_absent);
+    assert!(credit_ink(&f_ring) && credit_ink(&f_no_ring) && credit_ink(&f_absent));
+
+    // Compare: equal-length years plot daily, a leap pairing plots monthly, a stopped series
+    // differs from a complete one, and the no-pair fallback keeps the credit.
+    let year = |year: u16, sec: u16| {
+        let mut y = CompareYear { year, ..CompareYear::default() };
+        y.valid_days = y.length();
+        y.days[..usize::from(y.valid_days)].fill(sec);
+        y
+    };
+    let daily = HistoryCompare { earlier: year(2026, 1800), later: year(2027, 2400), ..HistoryCompare::default() };
+    let leap = HistoryCompare { earlier: year(2027, 1800), later: year(2028, 2400), ..HistoryCompare::default() };
+    let mut gap = daily;
+    (gap.later.valid_days, gap.later.stop) = (120, CompareStop::Missing);
+    let f_daily = render(HistoryView::Compare, HistoryContent::Compare(daily));
+    let f_gap = render(HistoryView::Compare, HistoryContent::Compare(gap));
+    let f_early = render(HistoryView::Compare, HistoryContent::Compare(HistoryCompare { state: CompareState::TooEarly, ..daily }));
+    assert!(!daily.monthly() && leap.monthly());
+    assert_ne!(f_daily, render(HistoryView::Compare, HistoryContent::Compare(leap)));
+    assert_ne!(f_daily, f_gap);
+    assert!(credit_ink(&f_daily) && credit_ink(&f_early));
 }
 #[test]
 fn graph_selection_and_axis_vectors() {

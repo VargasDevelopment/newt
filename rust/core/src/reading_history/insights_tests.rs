@@ -28,7 +28,7 @@ fn run_reducer(
     for (k, st, blk) in months {
         r.feed_month(ledger, *k, *st, blk);
     }
-    r.finish()
+    r.finish(TOPIC_ANY)
 }
 
 #[test]
@@ -481,9 +481,19 @@ fn history_visit_switches_stats_and_insights_via_side_keys_and_touch_preserving_
     // X3 side Down switches Stats -> Insights (Activity) in 1 press.
     assert_eq!(visit.dispatch_with_input(Action::Next, false, true, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
     assert_eq!((visit.tab(), visit.view), (HistoryTab::Insights, HistoryView::Activity));
-    // Front Left/Right on Activity in Views mode are ignored (no dead Habits/Compare).
+    // Front Left/Right move within Habits ↔ Activity ↔ Compare and clamp at both ends.
+    assert_eq!(visit.dispatch_with_input(Action::Previous, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    assert_eq!(visit.view, HistoryView::Habits);
     assert_eq!(visit.dispatch_with_input(Action::Previous, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Ignored);
+    assert_eq!(visit.dispatch_with_input(Action::Next, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    assert_eq!(visit.dispatch_with_input(Action::Next, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    assert_eq!(visit.view, HistoryView::Compare);
     assert_eq!(visit.dispatch_with_input(Action::Next, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Ignored);
+    // Compare names a fixed pair: no Dates mode and no date step.
+    assert!(!visit.can_enter_dates());
+    assert_eq!(visit.dispatch_with_input(Action::Activate, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Ignored);
+    assert_eq!(visit.dispatch_with_input(Action::Previous, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    assert_eq!(visit.view, HistoryView::Activity);
     // Enter Dates mode on Activity and step Earlier 1 month (May -> Apr 2028).
     assert_eq!(visit.dispatch_with_input(Action::Activate, false, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
     assert_eq!(visit.mode, HistoryMode::Dates);
@@ -501,6 +511,20 @@ fn history_visit_switches_stats_and_insights_via_side_keys_and_touch_preserving_
     assert!(!visit.select_tap(HistoryTap::Tab(HistoryTab::Insights).index(), A4_SYSTEM_DAYS));
     assert!(visit.select_tap(HistoryTap::Earlier.index(), A4_SYSTEM_DAYS));
     assert_eq!(visit.calendar_date().unwrap().month_key(), 2028 * 12 + 2);
+    // Habits steps by month on the shared anchor; Compare keeps the anchor and offers no step.
+    assert!(visit.select_tap(HistoryTap::View(HistoryView::Habits).index(), A4_SYSTEM_DAYS));
+    assert!((visit.can_step_earlier(), visit.can_step_later()) == (true, true));
+    assert!(visit.select_tap(HistoryTap::Later.index(), A4_SYSTEM_DAYS));
+    assert_eq!(visit.calendar_date().map(CivilDate::month_key), Some(2028 * 12 + 3));
+    assert!(visit.select_tap(HistoryTap::View(HistoryView::Compare).index(), A4_SYSTEM_DAYS));
+    assert!(!visit.can_step_earlier() && !visit.can_step_later());
+    assert!(!visit.select_tap(HistoryTap::Earlier.index(), A4_SYSTEM_DAYS));
+    assert!(visit.select_tap(HistoryTap::View(HistoryView::Activity).index(), A4_SYSTEM_DAYS));
+    assert_eq!(visit.calendar_date().map(CivilDate::month_key), Some(2028 * 12 + 3));
+    for view in HistoryView::INSIGHTS {
+        let tap = HistoryTap::View(view);
+        assert_eq!(HistoryTap::from_index(tap.index()), Some(tap));
+    }
 }
 
 #[test]

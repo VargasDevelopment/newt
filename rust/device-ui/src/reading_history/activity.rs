@@ -16,10 +16,10 @@ use newt_ui_canvas::{FINE_STIPPLE, LIGHT_STIPPLE};
 
 /// Verbatim Insights credit required on every Insights view (`FINAL-STATS-UX-SPEC` §4).
 pub const INSIGHTS_CREDIT: &[u8] = b"Powered by Amphibious Intelligence.";
-const SAVE_TIME_CAPTION: &[u8] = b"Approximate \xc2\xb7 grouped by time of save";
-const CREDIT_Y: i32 = nav::NAV_RULE_Y - 30;
+pub(super) const SAVE_TIME_CAPTION: &[u8] = b"Approximate \xc2\xb7 grouped by time of save";
+pub(super) const CREDIT_Y: i32 = nav::NAV_RULE_Y - 30;
 const AXIS_W: i32 = 34;
-const BUCKETS_CAP: [&str; 4] = ["Morning", "Afternoon", "Evening", "Night"];
+pub(super) const BUCKETS_CAP: [&str; 4] = ["Morning", "Afternoon", "Evening", "Night"];
 const BUCKETS_LOW: [&str; 4] = ["morning", "afternoon", "evening", "night"];
 
 #[inline(never)]
@@ -28,22 +28,22 @@ pub(super) fn draw_credit(c: &mut UiCanvas<'_>) {
     text(c, PAGE_LEFT + (PAGE_WIDTH - cw) / 2, CREDIT_Y, INSIGHTS_CREDIT, 16, false, cw);
 }
 
-pub(super) fn draw_undated(c: &mut UiCanvas<'_>) {
+pub(super) fn draw_undated(c: &mut UiCanvas<'_>, title: &[u8]) {
     let head_y = nav::CONTENT_TOP + 8;
-    text(c, PAGE_LEFT, head_y, b"7-day average", 32, true, PAGE_WIDTH);
+    text(c, PAGE_LEFT, head_y, title, 32, true, PAGE_WIDTH);
     para(c, PAGE_LEFT, head_y + 52, b"No dated Newt reading is available.", 19, PAGE_WIDTH, CREDIT_Y - 12);
     draw_credit(c);
 }
 
 /// Exact line-wrap fit check using the real atlas metrics (`UiCanvas::paragraph`).
 #[inline(never)]
-fn fits_para(buf: &[u8], px: u32, max_w: i32, max_h: i32) -> bool {
+pub(super) fn fits_para(buf: &[u8], px: u32, max_w: i32, max_h: i32) -> bool {
     UiCanvas::new(None, max_w, max_h).paragraph(0, 0, Some(buf), px, max_w, max_h)
 }
 
 /// Paint a paragraph only at a size that fits completely within `max_h`; returns true if painted.
 #[inline(never)]
-fn draw_fit_para(c: &mut UiCanvas<'_>, x: i32, y: i32, buf: &[u8], preferred_px: u32, max_w: i32, max_h: i32) -> bool {
+pub(super) fn draw_fit_para(c: &mut UiCanvas<'_>, x: i32, y: i32, buf: &[u8], preferred_px: u32, max_w: i32, max_h: i32) -> bool {
     for px in [preferred_px, 17, 16] {
         if px <= preferred_px && fits_para(buf, px, max_w, max_h) {
             para(c, x, y, buf, px, max_w, y + max_h);
@@ -194,7 +194,7 @@ fn month_center_x(start: u8, count: u8, total: usize, left: i32, w: i32) -> i32 
 }
 
 #[inline(never)]
-fn draw_cross(c: &mut UiCanvas<'_>, cx: i32, cy: i32, r: i32) {
+pub(super) fn draw_cross(c: &mut UiCanvas<'_>, cx: i32, cy: i32, r: i32) {
     c.line(cx - r, cy - r, cx + r, cy + r, 1, true);
     c.line(cx - r, cy + r, cx + r, cy - r, 1, true);
 }
@@ -394,6 +394,7 @@ fn push_period(l: &mut Line<'_>, label: PeriodLabel) {
             l.bytes(b" ");
             l.str(MONTHS[usize::from(m % 12)]);
         }
+        PeriodLabel::Year(y) => l.u32(u32::from(y)),
         _ => {}
     }
 }
@@ -414,7 +415,7 @@ fn push_rate_minutes(l: &mut Line<'_>, sec: u32) {
 /// Format a scored Month-scope Insights candidate with zero `core::fmt` overhead.
 /// Never exposes internal scores.
 #[inline(never)]
-fn format_insight(c: &InsightCandidate, out: &mut [u8]) {
+pub(super) fn format_insight(c: &InsightCandidate, out: &mut [u8]) {
     format_fields(c.code, c.flag, c.aux, c.val_a, c.val_b, c.label_a, c.label_b, out);
 }
 

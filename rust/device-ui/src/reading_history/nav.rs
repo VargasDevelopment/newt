@@ -65,7 +65,9 @@ fn view_label(view: HistoryView) -> &'static [u8] {
         HistoryView::Month => b"Month",
         HistoryView::Year => b"Year",
         HistoryView::TimeOfDay => b"Time of day",
+        HistoryView::Habits => b"Habits",
         HistoryView::Activity => b"Activity",
+        HistoryView::Compare => b"Compare",
     }
 }
 
@@ -131,7 +133,7 @@ pub(super) fn draw_lower_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, vis
 fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
     let (text_y, mid_y) = (NAV_RULE_Y + 21, NAV_RULE_Y + 32);
     use HistoryView::*;
-    let dated = matches!(visit.view, Days | Month | Year | Activity);
+    let dated = matches!(visit.view, Days | Month | Year | Habits | Activity);
     if dated {
         if visit.can_step_earlier() {
             let rect = Card { x: SAFE_LEFT, y: NAV_RULE_Y, width: STEP_WIDTH, height: NAV_HEIGHT };
@@ -147,25 +149,27 @@ fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVi
             page.record_target(rect, Action::Activate, Some(HistoryTap::Later.index()));
         }
     }
-    if visit.view == Activity {
-        return;
-    }
-    let views = match visit.view {
-        Days => [Month, Year, AllTime],
-        Month => [Days, Year, AllTime],
-        Year => [Days, Month, AllTime],
-        AllTime => [Days, Month, Year],
-        TimeOfDay | Activity => [Days, Year, AllTime],
+    let views: &[HistoryView] = match visit.view {
+        Days => &[Month, Year, AllTime],
+        Month => &[Days, Year, AllTime],
+        Year => &[Days, Month, AllTime],
+        AllTime => &[Days, Month, Year],
+        TimeOfDay => &[Days, Year, AllTime],
+        Habits => &[Activity, Compare],
+        Activity => &[Habits, Compare],
+        Compare => &[Habits, Activity],
     };
     let inset = if dated { STEP_WIDTH + STEP_GAP } else { 0 };
     let left = SAFE_LEFT + inset;
     let available = SAFE_RIGHT - inset - left;
-    for (i, view) in views.into_iter().enumerate() {
+    let n = views.len() as i32;
+    for (i, &view) in views.iter().enumerate() {
         let i = i as i32;
-        let divider = left + available * i / 3;
+        let divider = left + available * i / n;
         if i != 0 { page.canvas().rect(divider, NAV_RULE_Y + 22, 1, 19, true); }
-        let x = divider + if i == 0 { 0 } else { DIVIDER_GAP };
-        let end = left + available * (i + 1) / 3 - if i == 2 { 0 } else { DIVIDER_GAP };
+        // Four inert pixels on each side of the 1 px divider (`FINAL-STATS-UX-SPEC` §2).
+        let x = divider + if i == 0 { 0 } else { 1 + DIVIDER_GAP };
+        let end = left + available * (i + 1) / n - if i == n - 1 { 0 } else { DIVIDER_GAP };
         let rect = Card { x, y: NAV_RULE_Y, width: end - x, height: NAV_HEIGHT };
         let label = view_label(view);
         let lw = width(label, 19, true).min(rect.width);
@@ -192,17 +196,10 @@ fn draw_x3_nav(c: &mut UiCanvas<'_>, visit: &HistoryVisit) {
         }
         return;
     }
-    if visit.view == HistoryView::Activity {
-        let label = view_label(HistoryView::Activity);
-        let lw = width(label, 19, true);
-        let tx = PAGE_LEFT + (PAGE_WIDTH - lw) / 2;
-        c.rect(tx - 16, NAV_RULE_Y, lw + 32, 4, true);
-        text(c, tx, text_y, label, 19, true, lw);
-        return;
-    }
+    let group = visit.view.group();
     let mut x = PAGE_LEFT;
-    for (i, view) in HistoryView::STATS.iter().enumerate() {
-        let w = [72, 88, 72, 102, PAGE_WIDTH - 334][i];
+    for (i, view) in group.iter().enumerate() {
+        let w = if group.len() == 5 { [72, 88, 72, 102, PAGE_WIDTH - 334][i] } else { PAGE_WIDTH / 3 };
         let active = *view == visit.view;
         let label = view_label(*view);
         let lw = width(label, 19, active).min(w);

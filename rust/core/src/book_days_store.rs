@@ -33,7 +33,7 @@ pub fn load_book_days<B: StatsBackend>(
     digest: &StatsDigest,
     out: &mut BookDays,
 ) -> StatsLoad {
-    load::<_, BOOK_DAYS_BYTES>(
+    load::<BOOK_DAYS_BYTES>(
         stats.store(),
         book_days_namespace(digest).as_str(),
         BOOK_DAYS_MAGIC,
@@ -64,7 +64,7 @@ pub fn load_day_block<B: StatsBackend>(
     block: u16,
     out: &mut BookDayBlock,
 ) -> StatsLoad {
-    load::<_, BOOK_ARCHIVE_BYTES>(
+    load::<BOOK_ARCHIVE_BYTES>(
         stats.store(),
         book_archive_namespace(digest, block).as_str(),
         BOOK_ARCHIVE_MAGIC,

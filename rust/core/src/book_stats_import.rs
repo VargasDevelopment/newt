@@ -39,7 +39,7 @@ pub fn import_book_cross_ink<B: NamespaceBackend>(
             stopped = true;
             return false;
         }
-        let loaded = load::<_, { ci::SOURCE_RECORD_BYTES }>(
+        let loaded = load::<{ ci::SOURCE_RECORD_BYTES }>(
             store,
             name,
             ci::SOURCE_MAGIC,
@@ -87,7 +87,7 @@ pub fn import_book_cross_ink<B: NamespaceBackend>(
 /// An earlier completed import lets a resumed reader sum frozen sources before Home.
 pub fn cross_ink_import_frozen<B: StatsBackend>(store: &mut B) -> bool {
     let mut stats = StatsStore::new(store);
-    load::<_, { ci::IMPORT_RECORD_BYTES }>(
+    load::<{ ci::IMPORT_RECORD_BYTES }>(
         stats.store(),
         "newt_import",
         ci::IMPORT_MAGIC,

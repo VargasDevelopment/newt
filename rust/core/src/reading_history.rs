@@ -5,15 +5,20 @@
 
 mod activity;
 mod calendar;
+mod compare;
 mod coverage;
 mod days;
+mod habits;
 mod insights;
 mod query;
+mod stream;
 pub use activity::*;
+pub use compare::*;
 use calendar::CalendarCursor;
 pub use calendar::{CalendarDay, HistoryCalendar};
 pub use coverage::*;
 pub use days::*;
+pub use habits::*;
 pub use insights::*;
 pub use query::*;
 
@@ -114,7 +119,7 @@ impl CivilDate {
     }
 }
 
-/// Top-level Reading history tabs shipped in Phase 2A (`Stats | Insights`).
+/// Top-level Reading history tabs (`Stats | Insights`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum HistoryTab {
@@ -133,34 +138,40 @@ pub enum HistoryView {
     #[default]
     AllTime,
     TimeOfDay,
+    Habits,
     Activity,
+    Compare,
 }
 
 impl HistoryView {
     pub const STATS: [Self; 5] = [Self::Days, Self::Month, Self::Year, Self::AllTime, Self::TimeOfDay];
-    pub const ALL: [Self; 5] = Self::STATS;
+    pub const INSIGHTS: [Self; 3] = [Self::Habits, Self::Activity, Self::Compare];
 
     #[inline]
     pub const fn tab(self) -> HistoryTab {
         match self {
-            Self::Activity => HistoryTab::Insights,
+            Self::Habits | Self::Activity | Self::Compare => HistoryTab::Insights,
             _ => HistoryTab::Stats,
         }
     }
 
-    pub fn previous(self) -> Option<Self> {
-        match self {
-            Self::Activity => None,
-            _ => Self::STATS.get((self as usize).wrapping_sub(1)).copied(),
+    /// The lower-row group this view browses within.
+    pub const fn group(self) -> &'static [Self] {
+        match self.tab() {
+            HistoryTab::Stats => &Self::STATS,
+            HistoryTab::Insights => &Self::INSIGHTS,
         }
     }
 
-    pub fn next(self) -> Option<Self> {
-        match self {
-            Self::Activity => None,
-            _ => Self::STATS.get(self as usize + 1).copied(),
-        }
+    fn step(self, delta: isize) -> Option<Self> {
+        let group = self.group();
+        let at = group.iter().position(|&view| view == self)?;
+        group.get(at.checked_add_signed(delta)?).copied()
     }
+
+    pub fn previous(self) -> Option<Self> { self.step(-1) }
+
+    pub fn next(self) -> Option<Self> { self.step(1) }
 }
 
 /// Navigation mode on X3: ordinary view browsing vs bounded date stepping.
@@ -183,9 +194,13 @@ pub enum HistoryTap {
 }
 
 impl HistoryTap {
+    // Stats views keep their discriminants; Insights views use stable indices past the
+    // controls so existing A4 targets keep their numbers.
     pub const fn index(self) -> u8 {
         match self {
+            Self::View(HistoryView::Habits) => 11,
             Self::View(HistoryView::Activity) => 8,
+            Self::View(HistoryView::Compare) => 12,
             Self::View(view) => view as u8,
             Self::Earlier => 5,
             Self::Later => 6,
@@ -203,6 +218,8 @@ impl HistoryTap {
             8 => Some(Self::View(HistoryView::Activity)),
             9 => Some(Self::Tab(HistoryTab::Stats)),
             10 => Some(Self::Tab(HistoryTab::Insights)),
+            11 => Some(Self::View(HistoryView::Habits)),
+            12 => Some(Self::View(HistoryView::Compare)),
             _ => HistoryView::STATS.get(usize::from(index)).copied().map(Self::View),
         }
     }
@@ -501,7 +518,7 @@ impl HistoryVisit {
                 (w.has_earlier, w.has_later)
             }),
             HistoryView::Year => self.calendar.bounds(true),
-            HistoryView::Month | HistoryView::Activity => self.calendar.bounds(false),
+            HistoryView::Month | HistoryView::Habits | HistoryView::Activity => self.calendar.bounds(false),
             _ => (false, false),
         };
         self.set_flag(FLAG_CAN_EARLIER, self.ready() && earlier);
@@ -544,7 +561,7 @@ impl HistoryVisit {
                         else { self.anchor.step_earlier(self.oldest(), count) };
                     if !moved { return false; }
                     self.note_year_landed();
-                } else if matches!(self.view, HistoryView::Month | HistoryView::Year | HistoryView::Activity)
+                } else if matches!(self.view, HistoryView::Month | HistoryView::Year | HistoryView::Habits | HistoryView::Activity)
                     && self.calendar.step(self.view == HistoryView::Year, later) {
                     let end = self.calendar_date().and_then(|d| CivilDate::last_of_month(d.month_key()));
                     let today = CivilDate::from_clock(self.clock);

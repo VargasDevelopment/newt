@@ -8,8 +8,9 @@ use newt_core::{
     crossink_stats::{CrossInkGlobalCopy, cross_ink_history},
     reading_history::{
         AccountingCheck, ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryActivity,
-        HistoryCalendar, HistoryOverview, HistoryView, HistoryVisit, classify_cross_ink_load,
-        classify_ledger_load, query_history_activity_into, query_history_days,
+        HistoryCalendar, HistoryCompare, HistoryHabits, HistoryOverview, HistoryView, HistoryVisit,
+        InsightSelection, classify_cross_ink_load, classify_ledger_load, query_history_activity_into,
+        query_history_compare_into, query_history_days, query_history_habits_into,
         query_history_overview, query_history_periods, snapshot_revision,
     },
     reading_stats::{CrossInkHistory, StatsState},
@@ -74,7 +75,7 @@ fn read_history<B: StatsBackend>(
     let rev = snapshot_revision(ledger, cross_ref, import_status);
     let same_rev = visit.snapshot_rev() == rev;
 
-    let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));
+    let mut load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));
 
     let prior_future = same_rev && visit.future_activity_seen();
     if !same_rev {
@@ -158,18 +159,40 @@ fn read_history<B: StatsBackend>(
                         load,
                         activity,
                     );
-                    activity.future_activity_seen |= prior_future;
-                    apply_accounting(visit, activity.accounting, activity.future_activity_seen);
-                    if activity.future_activity_seen {
-                        activity.insights = Default::default();
+                    let future = &mut activity.future_activity_seen;
+                    if settle_insights(visit, prior_future, activity.accounting, future, &mut activity.insights) {
                         activity.plotted_means = 0;
                         activity.adjacent_mean_pairs = 0;
                         activity.max_mean_num_sec = 0;
                     }
-                    visit.note_future_activity(activity.future_activity_seen);
                 }
             } else {
                 view.content = HistoryContent::Undated;
+            }
+        }
+        HistoryView::Habits => {
+            visit.observe_snapshot(rev, true, today, None, count);
+            if let Some(date) = visit.calendar_date() {
+                // Built in place: the payload never crosses a stack frame by value.
+                view.content = HistoryContent::Habits(HistoryHabits::default());
+                if let HistoryContent::Habits(ref mut habits) = view.content {
+                    let reconciled = same_rev && visit.accounting_verified();
+                    query_history_habits_into(date.month_key(), today, ledger, cross_ref, reconciled, &mut load, habits);
+                    let future = &mut habits.future_activity_seen;
+                    settle_insights(visit, prior_future, habits.accounting, future, &mut habits.insights);
+                }
+            } else {
+                view.content = HistoryContent::Undated;
+            }
+        }
+        HistoryView::Compare => {
+            visit.observe_snapshot(rev, true, today, None, count);
+            view.content = HistoryContent::Compare(HistoryCompare::default());
+            if let HistoryContent::Compare(ref mut compare) = view.content {
+                let reconciled = same_rev && visit.accounting_verified();
+                query_history_compare_into(today, ledger, cross_ref, reconciled, &mut load, compare);
+                let future = &mut compare.future_activity_seen;
+                settle_insights(visit, prior_future, compare.accounting, future, &mut compare.insights);
             }
         }
         HistoryView::TimeOfDay => {
@@ -193,6 +216,24 @@ fn read_history<B: StatsBackend>(
         }
     }
     StatsResult::Done
+}
+
+/// Fold a rollback seen earlier in this revision into an Insights payload, settle accounting and
+/// withdraw the statement. Returns whether a rollback was seen, so callers drop derived values.
+fn settle_insights(
+    visit: &mut HistoryVisit,
+    prior_future: bool,
+    check: AccountingCheck,
+    future: &mut bool,
+    insights: &mut InsightSelection,
+) -> bool {
+    *future |= prior_future;
+    apply_accounting(visit, check, *future);
+    if *future {
+        *insights = InsightSelection::default();
+    }
+    visit.note_future_activity(*future);
+    *future
 }
 
 fn apply_accounting(visit: &mut HistoryVisit, check: AccountingCheck, rollback: bool) {
