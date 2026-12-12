@@ -399,8 +399,9 @@ If a block is still held after the last session, update mode restarts.
 `tools/catalog.py` describes every device's current release for
 readnewt.com, which serves its output as `/install/catalog.json` and
 `/updates/1/<target>/{stable,test}.manifest`. GitHub Releases stay the
-authority for every file; the catalog and pointers only name them. No
-firmware reads them yet: devices still check GitHub's release API (above).
+authority for every file; the catalog and pointers only name them.
+Target-aware firmware reads the update pointers directly (above), while
+already-shipped X3 releases still read GitHub's release API.
 
 The output depends only on the published releases and their manifest files,
 read through `gh` or from a snapshot folder. It has no clock and no hand
@@ -463,13 +464,17 @@ across releases that are not drafts refuses the catalog.
 `releases` lists the newest 20 stable releases that carry any target, newest
 first, with the targets each carries. `published` is the release's UTC date.
 
-**Pointers.** `updates/1/<target>/<channel>.manifest` exists exactly when
-that channel is not `null`. It is a byte copy of the release's
-`newt-<target>.manifest`. For an X3 release from before target-named assets
-it is that release's `newt.manifest` in format 2 with `target=xteink-x3`,
-which format 1 means; that release has no `newt-xteink-x3.bin`, and its image
-is `newt.bin`, as the catalog entry names. A target with no stable release
-has no `stable.manifest`.
+**Pointers.** `updates/1/<target>/<channel>.manifest` exists only when
+that channel's chosen release carries the target-named pair
+(`newt-<target>.bin` and `newt-<target>.manifest`), and is an exact byte copy
+of `newt-<target>.manifest`. An X3 release from before target-named assets
+carries only `newt.bin` and format-1 `newt.manifest`; it still appears in
+`catalog.json` (naming `newt.bin` and `newt.manifest`), but emits no pointer
+under `updates/1/` so pointer-client firmware never receives a dangling
+`newt-<target>.bin` reference (receiving HTTP 404 → `NoRelease` instead).
+When a channel's highest release is legacy-only, the pointer is omitted rather
+than silently falling back to an older release behind `catalog.json`. A target
+with no stable release has no `stable.manifest`.
 
 ## What is not protected
 
