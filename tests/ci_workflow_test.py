@@ -800,6 +800,103 @@ class GateControls(unittest.TestCase):
                         call()
                 source.assert_not_called()
 
+    def test_eego_a4_part_runs_both_profiles_with_penv_python_and_independent_budget(self):
+        penv_python = str(self.root / '.toolchain/platformio/penv/bin/python')
+        expected_cmds = [
+            ('a4-offline', [penv_python, '-B', str(self.root / 'tools/firmware-build-a4.py')]),
+            ('a4-wifi-update', [penv_python, '-B', str(self.root / 'tools/firmware-build-a4.py'), '--wifi-update']),
+        ]
+        self.assertEqual(gate.commands(self.root, sys.executable, 'push', 'eego-a4'), expected_cmds)
+        calls, timeouts = [], []
+
+        def execute(command, **kwargs):
+            calls.append(command)
+            timeouts.append(kwargs.get('timeout'))
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(gate, 'committed_source', side_effect=[self.identity, self.identity]), \
+                patch.object(gate, 'validate_native') as validate_x3, \
+                patch.object(gate.ci_persist, 'restore_objects') as restore_objs, \
+                patch.object(gate.ci_persist, 'save_objects') as save_objs, \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate.gate_tier, 'time_budget', wraps=gate.gate_tier.time_budget) as budget_fn, \
+                patch.object(gate, 'run_command', side_effect=execute), redirect_stdout(io.StringIO()):
+            gate.run_gate(self.root, self.expected, store=self.root / 'store', part='eego-a4')
+        self.assertEqual(calls, [cmd for _, cmd in expected_cmds])
+        self.assertTrue(all(isinstance(t, float) and 0 < t <= 1440 for t in timeouts), timeouts)
+        validate_x3.assert_not_called()
+        restore_objs.assert_not_called()
+        save_objs.assert_not_called()
+        budget_fn.assert_called_once_with('local', 'ci', target='eego-a4')
+        report = json.loads((self.root / '.build/ci-gate/report.json').read_text())
+        self.assertEqual(report['part'], 'eego-a4')
+        self.assertNotIn('reviewed_ui_frames', report['coverage'])
+
+        # Negative control: a hung A4 build terminates its entire process group (including grandchildren)
+        # at the live deadline and writes no report.
+        pid_file = self.root / 'grandchild.pid'
+        spawn_grandchild = [
+            sys.executable, '-B', '-c',
+            'import pathlib, subprocess, sys, time; '
+            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
+            'pathlib.Path(sys.argv[1]).write_text(str(child.pid)); '
+            'time.sleep(60)',
+            str(pid_file),
+        ]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            gate.run_command(spawn_grandchild, cwd=self.root, env=dict(os.environ), timeout=0.4)
+        grandchild_pid = int(pid_file.read_text().strip())
+        # Process group SIGKILL terminates the grandchild; treat Linux zombie state as ended.
+        def process_alive(pid):
+            try:
+                proc_stat = Path(f'/proc/{pid}/stat')
+                if proc_stat.parent.parent.is_dir():
+                    return proc_stat.read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+                os.kill(pid, 0)
+                return True
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+
+        deadline_wait = gate.time.monotonic() + 2.0
+        while gate.time.monotonic() < deadline_wait and process_alive(grandchild_pid):
+            gate.time.sleep(0.05)
+        self.assertFalse(process_alive(grandchild_pid),
+                         f'Grandchild process {grandchild_pid} survived process-group timeout kill')
+
+        # Advisory eego-a4 attempts both profiles even when offline fails, then still reports failure.
+        attempted = []
+
+        def fail_offline(command, **kwargs):
+            attempted.append(command)
+            return subprocess.CompletedProcess(command, 1 if len(attempted) == 1 else 0)
+
+        with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate, 'run_command', side_effect=fail_offline), redirect_stdout(io.StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                gate.run_gate(self.root, self.expected, part='eego-a4')
+        self.assertEqual(failure.exception.returncode, 1)
+        self.assertEqual(attempted, [cmd for _, cmd in expected_cmds])
+        self.assertFalse((self.root / '.build/ci-gate/report.json').exists())
+
+        def hang(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+
+        with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate, 'run_command', side_effect=hang), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(gate.gate_tier.GateFailure, 'timed out during a4-offline'):
+                gate.run_gate(self.root, self.expected, part='eego-a4')
+        self.assertFalse((self.root / '.build/ci-gate/report.json').exists())
+
+        # Negative control: already-expired deadline stops before launching any A4 build.
+        with patch.object(gate, 'committed_source', side_effect=[self.identity]), \
+                patch.object(gate.gate_tier, 'ci_tier', return_value='local'), \
+                patch.object(gate, 'run_command') as never_run, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(gate.gate_tier.GateFailure, 'exceeded its budget before a4-offline'):
+                gate.run_gate(self.root, self.expected, started=gate.time.time() - 5000, part='eego-a4')
+            never_run.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

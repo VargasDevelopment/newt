@@ -9,21 +9,15 @@ pub fn fetch_online_update(http: &mut dyn Http, card: &mut dyn CardDownload, has
 /// Same workflow and report sites, with the concrete client's short loan.
 pub fn fetch_online_update_with_http<H: Http + ?Sized>(http: &mut H, card: &mut dyn CardDownload, hash: &mut dyn Hash, clock: &mut dyn Clock, progress: &mut dyn FnMut(&mut H, u32, u32), work: &mut OnlineWork<'_>, test_builds: TestBuilds, running: Option<&crate::update_card::slot_installer::identity::NewtAppIdentity>, manifest: &mut UpdateManifest) -> OnlineCheck {
     let mut head = HttpHead::default();
-    copy_url(work.url, test_builds.release_url());
-    http.limit(30000, clock);
-    if !open_following(http, clock, work.url, work.location, true, &mut head) { return OnlineCheck::Unreachable; }
-    if head.status != 200 { http.close(); return if head.status == 404 { OnlineCheck::NoRelease } else { OnlineCheck::Unreachable }; }
-    let end = read_body_with_http(http, clock, work.buffer, 512 * 1024, &mut |_, bytes| work.release.feed(bytes));
-    http.close();
-    if end != BodyEnd::Whole || !work.release.complete() { return OnlineCheck::Unreachable; }
-    let assets = work.release.assets();
-    if assets.repeated { return OnlineCheck::WrongFile; }
-    if assets.manifest[0] == 0 || assets.image[0] == 0 { return OnlineCheck::NoRelease; }
+    if !format_pointer_url(work.url, salamander_device::CURRENT.target, test_builds) { return OnlineCheck::Unreachable; }
     http.limit(15000, clock);
-    // ReleaseJson's output regions always have a terminator, including stale tails.
-    let Ok(address) = CStr::from_bytes_until_nul(&assets.manifest) else { return OnlineCheck::Unreachable };
-    if !copy_url(work.url, address) || !open_following(http, clock, work.url, work.location, false, &mut head) { return OnlineCheck::Unreachable; }
-    if head.status != 200 { http.close(); return OnlineCheck::Unreachable; }
+    if !open_following(http, clock, work.url, work.location, &mut head) { return OnlineCheck::Unreachable; }
+    if head.status != 200 || head.length > crate::update_manifest::MAX_BYTES as i64 {
+        http.close();
+        return if head.status == 404 { OnlineCheck::NoRelease }
+            else if head.status == 200 { OnlineCheck::WrongFile }
+            else { OnlineCheck::Unreachable };
+    }
     *work.manifest_length = 0;
     let end = read_body_with_http(http, clock, work.buffer, crate::update_manifest::MAX_BYTES as u32, &mut |_, bytes| {
         let at = *work.manifest_length;
@@ -34,9 +28,9 @@ pub fn fetch_online_update_with_http<H: Http + ?Sized>(http: &mut H, card: &mut 
     if end == BodyEnd::TooLong { return OnlineCheck::WrongFile; }
     if end != BodyEnd::Whole { return OnlineCheck::Unreachable; }
     if !parse_update_manifest(Some(work.manifest), *work.manifest_length, manifest) { return OnlineCheck::WrongFile; }
-    if !manifest.target.matches_current() { return OnlineCheck::WrongDevice(manifest.target.known()); }
-    if manifest.size > USABLE_SLOT_BYTES || manifest.size < SLOT_HEAD_BYTES ||
-        (assets.image_size >= 0 && assets.image_size != i64::from(manifest.size)) { return OnlineCheck::WrongFile; }
+    let crate::update_manifest::ManifestTarget::Tagged(target) = manifest.target else { return OnlineCheck::WrongFile; };
+    if !manifest.target.matches_current() { return OnlineCheck::WrongDevice(target); }
+    if manifest.size > USABLE_SLOT_BYTES || manifest.size < SLOT_HEAD_BYTES { return OnlineCheck::WrongFile; }
     let version = CStr::from_bytes_until_nul(&manifest.version).ok();
     if test_builds == TestBuilds::Off && !crate::update_manifest::semver2_is_stable(version) {
         return OnlineCheck::WrongFile;
@@ -50,11 +44,12 @@ pub fn fetch_online_update_with_http<H: Http + ?Sized>(http: &mut H, card: &mut 
     if semver2_compare(version, running_version) <= 0 && returning.is_none() {
         return OnlineCheck::Latest;
     }
+    let Some(version) = version else { return OnlineCheck::WrongFile; };
     for tries in 1..=3 {
+        if !format_image_url(work.url, version, salamander_device::CURRENT.target) { return OnlineCheck::WrongFile; }
         progress(http, 0, manifest.size);
         http.limit(300000, clock);
-        let Ok(address) = CStr::from_bytes_until_nul(&assets.image) else { return OnlineCheck::Unreachable };
-        if !copy_url(work.url, address) || !open_following(http, clock, work.url, work.location, false, &mut head) { return OnlineCheck::Unreachable; }
+        if !open_following(http, clock, work.url, work.location, &mut head) { return OnlineCheck::Unreachable; }
         if head.status != 200 || (head.length >= 0 && head.length != i64::from(manifest.size)) {
             http.close(); return if head.status == 200 { OnlineCheck::WrongFile } else { OnlineCheck::Unreachable };
         }

@@ -47,7 +47,7 @@ UNLOCK = [*settings_row(3), CONFIRM, CONFIRM, *[CONFIRM] * 5, UP, DOWN, UP, DOWN
 SWITCH_TEST_BUILDS = [*UNLOCK, CONFIRM]
 # Settings' Update row restarts into update mode; Select checks GitHub.
 CHECK = [*settings_row(UPDATE_ROW), CONFIRM, CONFIRM]
-READY, LATEST = 3, 4  # newt_core::update_online::OnlineCheck
+READY, LATEST, NO_RELEASE, WRONG_FILE, WRONG_DEVICE = 3, 4, 8, 9, 14  # newt_core::update_online::OnlineCheck
 
 
 def world(directory, binary, update=None, other_firmware='crossink', new_card=False):
@@ -217,6 +217,30 @@ def official_return_refusals(binary):
                 return f'{failure} receipt still granted a return'
             if any((directory / 'partitions' / name).read_bytes() != data for name, data in before.items()):
                 return f'{failure} receipt changed flash'
+
+
+def x3_pointer_refusals(binary):
+    """X3 online Check refuses 404 (NoRelease), format-1 pointers (WrongFile),
+    and A4 pointers (WrongDevice) with zero download."""
+    pointer = update_fixtures.pointer_url('xteink-x3', 'stable')
+    x3_payload = update_fixtures.newt_image(update_fixtures.NEWER)
+    a4_payload = update_fixtures.newt_image(update_fixtures.NEWER, a4=True)
+    cases = (
+        ('404', b'404\n\n', NO_RELEASE),
+        ('format-1', b'200\n\n' + update_fixtures.manifest(update_fixtures.NEWER, x3_payload, a4=False, tagged=False), WRONG_FILE),
+        ('a4-target', b'200\n\n' + update_fixtures.manifest(update_fixtures.NEWER, a4_payload, a4=True), WRONG_DEVICE),
+    )
+    for label, reply, expected in cases:
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            world(directory, binary, update='check-no-release')
+            (directory / 'http' / update_fixtures.http_name(pointer)).write_bytes(reply)
+            _, log = rust_preview.run(binary, directory, CHECK)
+            got = check_result(log)
+            if got != expected:
+                return f'{label}: expected OnlineCheck {expected}, got {got}'
+            if (directory / 'card/Newt/Update/newt.bin').exists():
+                return f'{label}: downloaded an image despite refusal'
 
 
 def other_firmware_labels(binary):
@@ -625,7 +649,7 @@ CASES = [
 def main():
     # The gate passes its one preview build; controls relink from it.
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    flows = [*dict.fromkeys(case for case, *_ in CASES), other_firmware_labels]
+    flows = [*dict.fromkeys(case for case, *_ in CASES), x3_pointer_refusals, other_firmware_labels]
     for case in flows:
         problem = case(binary)
         assert problem is None, f'{case.__name__}: {problem}'

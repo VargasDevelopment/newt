@@ -387,8 +387,6 @@ mod https_fakes {
         core::ptr::null_mut()
     }
     #[unsafe(no_mangle)]
-    extern "C" fn nh_http_set_header(_c: *mut c_void, _k: *const c_char, _v: *const c_char) -> bool { false }
-    #[unsafe(no_mangle)]
     extern "C" fn nh_http_open(_c: *mut c_void) -> bool { false }
     #[unsafe(no_mangle)]
     extern "C" fn nh_http_set_context(_c: *mut c_void, _ctx: *mut c_void) -> bool { false }

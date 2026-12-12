@@ -31,7 +31,7 @@ import rust_preview  # noqa: E402
 import update_fixtures  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN = 0, 1, 2, 3, 4, 5
-READY, WRONG_DEVICE = 3, 14  # newt_core::update_online::OnlineCheck::diagnostic_code
+READY, WRONG_FILE, WRONG_DEVICE = 3, 9, 14  # newt_core::update_online::OnlineCheck::diagnostic_code
 # Settings rows: Time zone (0), Time format (1), ..., Update (6), Wi-Fi (7).
 def settings_row(row):
     return [DOWN, DOWN, CONFIRM, *[DOWN] * row]
@@ -110,20 +110,16 @@ def target_manifest(profile, version, payload, *, fmt=2):
             f"sha256={hashlib.sha256(payload).hexdigest()}\n").encode()
 
 
-def write_http_release(world, profile, version, *, fmt=2, date_header="Mon, 15 Feb 2027 12:34:56 GMT"):
+def write_http_release(world, profile, version, *, fmt=2, channel="stable", request_profile=A4,
+                       date_header="Mon, 15 Feb 2027 12:34:56 GMT"):
     payload = target_image(profile, version)
     manifest = target_manifest(profile, version, payload, fmt=fmt)
-    host = "https://example.invalid"
-    assets = {f"{host}/newt.manifest": manifest, f"{host}/newt.bin": payload}
-    listing = ",".join(
-        f'{{"name":"{url.rsplit("/", 1)[1]}","browser_download_url":"{url}","size":{len(body)}}}'
-        for url, body in assets.items()
-    )
-    release = f'{{"tag_name":"v{version}","assets":[{listing}]}}'.encode()
     responses = world / "http"
     responses.mkdir(exist_ok=True)
     header = f"200\nDate: {date_header}\n\n".encode()
-    for url, body in ((update_fixtures.LATEST, release), *assets.items()):
+    pointer = update_fixtures.pointer_url(request_profile.id, channel)
+    asset = update_fixtures.image_url(version, request_profile.id)
+    for url, body in ((pointer, manifest), (asset, payload)):
         (responses / update_fixtures.http_name(url)).write_bytes(header + body)
     return payload, manifest
 
@@ -296,6 +292,17 @@ def check_update_mode_and_network_clock(binary):
         boot_line = boot_clock_line(log)
         if "read=1 osf=0 valid=1" not in boot_line or "local=12:34" not in boot_line:
             return f"Home did not display newly synced PCF8563 time: {boot_line!r}"
+
+    # 3b. Online Check: format-1 pointer on online path is refused as WrongFile (code 9) with zero download.
+    with tempfile.TemporaryDirectory(prefix="a4-online-fmt1-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, with_network=True, binary=binary)
+        write_http_release(world, X3, update_fixtures.NEWER, fmt=1)
+        _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, BACK])
+        if online_result(log) != WRONG_FILE:
+            return f"A4 online check did not refuse format-1 pointer as WrongFile (got {online_result(log)})"
+        if (world / "card/Newt/Update/newt.bin").exists():
+            return "A4 downloaded an image from a format-1 online pointer"
 
     # 4. Network clock failure modes: write-fail, readback mismatch (from a valid
     #    stale calendar so clock_matches compares two valid times), and untrusted Date.

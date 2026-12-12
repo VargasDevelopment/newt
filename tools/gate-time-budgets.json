@@ -11,5 +11,17 @@
       "ci_seconds": 6600,
       "reason": "The full tier is today's complete fresh gate (every negative control, fresh objects, fresh toolchains). Main run 41217602095 took 3,427 s in the host gate and 76 min for the job on the 8-CPU cap; these leave 40% and 45% headroom, under the job's 120-minute timeout, so a run that outgrows them names its top offenders before GitHub stops it."
     }
+  },
+  "targets": {
+    "eego-a4": {
+      "push": {
+        "ci_seconds": 1440,
+        "reason": "Advisory EEGO A4 CI build job (offline and Wi-Fi/Update profiles on a GitHub-hosted 4-vCPU runner with cached toolchains), budgeted independently from X3's Firmware build and gate."
+      },
+      "full": {
+        "ci_seconds": 3600,
+        "reason": "Advisory EEGO A4 full-tier CI build job (fresh PlatformIO and locked S3 toolchain materialization, deterministic sysroot compilation, and both clean A4 firmware profiles), budgeted independently from X3."
+      }
+    }
   }
 }

@@ -305,9 +305,13 @@ IDF registers it: `rust/firmware/native/heap_clear.h` wraps
 
 Update mode's list ends with **Check GitHub for updates**
 (`rust/device-ui/src/update/paint.rs`); it needs a card and a saved network.
-Check joins once (`rust/firmware/update_online_runtime.rs`) and reads
-`LATEST_RELEASE_URL` in `rust/core/src/update_online.rs`: GitHub's
-`/releases/latest`, no token, which skips drafts and pre-releases.
+Check joins once (`rust/firmware/update_online_runtime.rs`) and reads the
+target's static pointer manifest on `https://readnewt.com`
+(`format_pointer_url` in `rust/core/src/update_online.rs`,
+`/updates/1/<target>/stable.manifest`, derived from `CATALOG_ORIGIN` and the
+target's registry ID). Each pointer is a strict format-2 (`newt-update-2`)
+manifest naming the target and a release that carries `newt-<target>.bin`
+with its version, build, size and SHA-256.
 
 **Test builds.** Test builds are GitHub pre-releases: CI publishes a
 nightly build of `main`, versioned `<next>-dev.YYMMDDHHMM` (UTC) like
@@ -316,50 +320,56 @@ the same assets and checks as a release. A test build ranks above `0.5.0`
 and below `0.5.1`, so a later nightly, or a release above it, replaces it.
 Devices ignore them unless Test builds is On. That switch is on a hidden
 Developer page: open About's first newt, then press Previous, Next,
-Previous, Next. With it On, Check reads `NEWEST_RELEASE_URL` instead:
-`/releases?per_page=1`, the newest release of either kind, as a list of one.
-Turning it Off does not install anything. On a nightly, Check can offer
-**Return** to the latest official release, even when it is older. A separate
-confirmation shows both versions and says it is older; Back keeps the current
-image. A stable build never offers a stable-to-stable downgrade.
-The choice is the card record `newt_builds` (`TestBuildsCodec` in
+Previous, Next. With it On, Check reads `/updates/1/<target>/test.manifest`
+instead, which points at the newest release of either kind for that target. Turning it Off does not install anything. On a
+nightly, Check can offer **Return** to the latest official release, even when
+it is older. A separate confirmation shows both versions and says it is older;
+Back keeps the current image. A stable build never offers a stable-to-stable
+downgrade. The choice is the card record `newt_builds` (`TestBuildsCodec` in
 `rust/core/src/durable.rs`), Off when missing or corrupt. Update mode
 restores it with the clock choices at its own boot. Versions, like
 every manifest version, are at most 23 characters.
 
 **Returning to official Newt.** The minimum compatible official release is
-`0.5.0` (`official_return::MINIMUM`). Check refuses an older target that cannot
-read the saved-data formats written by this build. A successful Check syncs
-and verifies a small `Newt/Update/official.return` sidecar, using a temporary
-file and rename. It binds the staged image digest to the running nightly's
-version and build. After a restart, Newt validates it again and asks for
-confirmation again. It is deleted after installation or a mismatch. A missing,
-corrupt or unconfirmed sidecar means **Check again**, before any erase. Merely
-copying an older image and manifest onto the card does not grant a return.
-The sidecar prevents accidental installs; it does not authenticate a card
-against someone who can replace its contents.
+per-target (`official_return::MINIMUM` in `rust/core/src/official_return.rs`:
+`0.5.0` on Xteink X3, `0.15.0` on EEGO A4). Check refuses an older target that
+cannot read the saved-data formats written by this build. A successful Check
+syncs and verifies a small `Newt/Update/official.return` sidecar, using a
+temporary file and rename. It binds the staged image digest to the running
+nightly's version and build. After a restart, Newt validates it again and asks
+for confirmation again. It is deleted after installation or a mismatch. A
+missing, corrupt or unconfirmed sidecar means **Check again**, before any
+erase. Merely copying an older image and manifest onto the card does not grant
+a return. The sidecar prevents accidental installs; it does not authenticate a
+card against someone who can replace its contents.
 
-**Assets.** A release has three: `newt.bin`, `newt.manifest` and
-`NOTICES.txt` (`tools/release_publish.py`;
-[RELEASING](RELEASING.md#publish-a-github-release)). The device reads only
-`newt.manifest` and `newt.bin` by exact name and refuses a repeated name.
-The release JSON is parsed as a stream (`rust/core/src/update_release.rs`).
+**Assets.** GitHub Releases (`RELEASE_SOURCE` in
+`rust/salamander/device/registry.rs`) remains the authoritative host for
+immutable firmware images. After verifying the pointer manifest, Newt derives
+the download URL deterministically:
+`https://github.com/VargasDevelopment/newt/releases/download/v<version>/newt-<target>.bin`.
+A release carrying X3 also includes the legacy `newt.bin` and format-1
+`newt.manifest` pair so already-shipped X3 readers keep updating. See
+[Publish a GitHub release](RELEASING.md#publish-a-github-release).
 
-**Checks** (`rust/core/src/update_online/check.rs`). The manifest must parse,
-be kind `newt`, fit the usable slot, match the release's size for
-`newt.bin`, and be newer than the running version, or qualify for the explicit
-official return above. `newt.bin` must match its
-size (and Content-Length, when sent) and SHA-256. Newt follows redirects
-itself, at most 5 per file, only to `https://` URLs.
+**Checks** (`rust/core/src/update_online/check.rs`). The pointer response must
+be HTTP 200 (HTTP 404 reports no release), at most 512 bytes, parse as strict
+format-2 (`newt-update-2`) kind `newt` (format-1 pointers are refused on the
+online path while remaining valid for X3 SD card updates), match the current
+device target (a mismatched target reports `WrongDevice` with zero download),
+fit the usable slot, be stable when Test builds is Off, and be newer than the
+running version or qualify for the explicit official return above. The
+downloaded `newt-<target>.bin` must match the manifest's size (and
+Content-Length, when sent) and SHA-256. Newt follows redirects itself, at most
+5 per file, only to `https://` URLs.
 
 | What | Bound |
 |---|---|
-| Release JSON | 512 KiB, 30 s |
-| Manifest | 512 B, 15 s |
+| Pointer manifest | 512 B, 15 s |
 | Image | the manifest's size, 300 s |
 | Each socket step | 10 s, less near the file's limit |
 | Headers per response | 16 KiB |
-| URL or redirect / asset URL | 2,048 B / 512 B |
+| URL or redirect | 2,048 B |
 | Image tries | 3, only when a card write fails |
 
 A file's limit covers its redirects, headers and body. Socket timeouts alone
@@ -383,6 +393,83 @@ Wi-Fi off, the list offers it, and the card installer checks it all again.
 idle logical frame to mbedTLS during a session
 (`rust/salamander/board/update_https.rs`) and repaints only the download bar.
 If a block is still held after the last session, update mode restarts.
+
+## Catalog and update pointers
+
+`tools/catalog.py` describes every device's current release for
+readnewt.com, which serves its output as `/install/catalog.json` and
+`/updates/1/<target>/{stable,test}.manifest`. GitHub Releases stay the
+authority for every file; the catalog and pointers only name them. No
+firmware reads them yet: devices still check GitHub's release API (above).
+
+The output depends only on the published releases and their manifest files,
+read through `gh` or from a snapshot folder. It has no clock and no hand
+input, so the same releases always give the same bytes. One run writes a new
+folder and never replaces one; `--check` rebuilds the output and refuses any
+missing, extra, different or symlinked file.
+
+**Which release.** A release carries a target when it has that target's
+`newt-<target>.bin` and `newt-<target>.manifest`. An X3 release from before
+target-named assets carries X3 through `newt.bin` and its format-1
+`newt.manifest` instead; a release with any target-named X3 file uses only
+those. A half pair carries nothing. Only two kinds of release count: a
+stable release (`v<major>.<minor>.<patch>`, not a pre-release) and a nightly
+(a pre-release with a [nightly](RELEASING.md#nightly-test-builds) tag).
+Drafts and any other release, such as a hand-published candidate, never
+count. For each target in `tools/devices.json`:
+
+- `stable` is the highest stable release that carries the target, or `null`.
+- `test` is the higher of `stable` and the highest nightly that carries the
+  target, or `null`.
+
+**Checks.** The tool reads only the releases its output names: each
+target's `stable` and `test` release and the releases in `releases`, with
+every target each one carries. CI keeps every nightly, so the manifests of a
+release the output does not name are never downloaded or checked, and cannot
+block the catalog. A named release
+that fails a check refuses the catalog, and nothing is written; the tool never
+falls back to an older release. The checks: the manifest matches its asset's
+GitHub SHA-256 and size, parses (`tools/update_manifest.py`, at most 512
+bytes), names the target, is for the tag's version, fits the target's usable
+app slot, and matches the image asset's size and SHA-256 as GitHub lists them
+(the image is not downloaded). The release has `NOTICES.txt` with a GitHub
+SHA-256, a publication time in GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, and no
+repeated asset name. Every release row needs GitHub's `draft` flag, and every
+row that is not a draft its `tag_name` and `prerelease` flag; a tag repeated
+across releases that are not drafts refuses the catalog.
+
+**`catalog.json`** (`newt-catalog-1`):
+
+```json
+{
+  "schema": "newt-catalog-1",
+  "repository": "VargasDevelopment/newt",
+  "targets": {
+    "xteink-x3": {
+      "stable": {
+        "version": "0.16.0", "tag": "v0.16.0", "build": "0123456789ab", "published": "2026-12-20",
+        "image": {"name": "newt-xteink-x3.bin", "size": 4123776, "sha256": "<64 hex>"},
+        "manifest": {"name": "newt-xteink-x3.manifest", "sha256": "<64 hex>"},
+        "notices": {"name": "NOTICES.txt", "sha256": "<64 hex>"}
+      },
+      "test": {"version": "0.16.1-dev.2612211500", "…": "the same fields"}
+    },
+    "eego-a4": {"stable": null, "test": null}
+  },
+  "releases": [{"version": "0.16.0", "channel": "stable", "targets": ["xteink-x3"]}]
+}
+```
+
+`releases` lists the newest 20 stable releases that carry any target, newest
+first, with the targets each carries. `published` is the release's UTC date.
+
+**Pointers.** `updates/1/<target>/<channel>.manifest` exists exactly when
+that channel is not `null`. It is a byte copy of the release's
+`newt-<target>.manifest`. For an X3 release from before target-named assets
+it is that release's `newt.manifest` in format 2 with `target=xteink-x3`,
+which format 1 means; that release has no `newt-xteink-x3.bin`, and its image
+is `newt.bin`, as the catalog entry names. A target with no stable release
+has no `stable.manifest`.
 
 ## What is not protected
 

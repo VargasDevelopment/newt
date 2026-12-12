@@ -2,7 +2,7 @@
 //! Online firmware release check and download policy. MIT. Only short loans over caller-supplied transient regions.
 #![forbid(unsafe_code)]
 use core::ffi::CStr;
-use crate::{update_manifest::{UpdateManifest, parse_update_manifest, semver2_compare}, update_release::ReleaseJson};
+use crate::update_manifest::{UpdateManifest, parse_update_manifest, semver2_compare, semver2_valid};
 #[path = "update_online/check.rs"]
 mod check;
 pub use check::{fetch_online_update, fetch_online_update_with_http};
@@ -15,20 +15,17 @@ mod test_builds_tests;
 
 pub const URL_BYTES: usize = 2048;
 pub const READ_BYTES: usize = 2048;
-pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/VargasDevelopment/newt/releases/latest";
-/// The newest published release, pre-release or stable, as a one-element list.
-pub const NEWEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/VargasDevelopment/newt/releases?per_page=1";
 pub const USABLE_SLOT_BYTES: u32 = salamander_device::CURRENT.slots.usable_bytes;
 pub const SLOT_HEAD_BYTES: u32 = 512;
 
-/// The Developer page's Test builds choice. On, the check also offers test
-/// builds (GitHub pre-releases); a stable release still outranks its own.
+/// The Developer page's Test builds choice. On, the check reads this target's
+/// test pointer manifest; a stable release still outranks its own pre-release.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum TestBuilds { #[default] Off, On }
 impl TestBuilds {
-    pub const fn release_url(self) -> &'static CStr {
-        match self { Self::Off => LATEST_RELEASE_URL, Self::On => NEWEST_RELEASE_URL }
+    const fn pointer_file(self) -> &'static [u8] {
+        match self { Self::Off => b"stable.manifest", Self::On => b"test.manifest" }
     }
 }
 
@@ -71,7 +68,7 @@ pub trait Clock { fn millis(&mut self) -> u32; }
 pub trait Http {
     fn limit(&mut self, milliseconds: u32, clock: &mut dyn Clock);
     /// Location is NUL-terminated unless location_cut; no source loan is retained.
-    fn open(&mut self, url: &CStr, api: bool, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool;
+    fn open(&mut self, url: &CStr, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool;
     /// Return a count within the lent slice, zero EOF, or negative failure.
     fn read(&mut self, bytes: &mut [u8], clock: &mut dyn Clock) -> i32;
     fn close(&mut self);
@@ -95,30 +92,67 @@ pub trait Hash {
 }
 pub trait Progress { fn report(&mut self, done: u32, total: u32); }
 
-/// Descriptors only: no Default/constructor that creates an owned ~8KiB Work.
-/// Owner supplies its existing regions and fresh ReleaseJson/length in place.
+/// Descriptors only: no Default/constructor that creates an owned Work.
+/// Owner supplies its existing regions and fresh manifest length in place.
 pub struct OnlineWork<'a> {
     pub url: &'a mut [u8; URL_BYTES],
     pub location: &'a mut [u8; URL_BYTES],
-    pub release: &'a mut ReleaseJson,
     pub manifest: &'a mut [u8; crate::update_manifest::MAX_BYTES],
     pub manifest_length: &'a mut usize,
     pub buffer: &'a mut [u8; READ_BYTES],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyEnd { Whole, TooLong, Broken, Refused }
-pub fn copy_url(out: &mut [u8; URL_BYTES], url: &CStr) -> bool {
-    let bytes = url.to_bytes_with_nul();
-    if bytes.len() > out.len() { return false; }
-    out[..bytes.len()].copy_from_slice(bytes);
-    true
+
+fn write_https_url(out: &mut [u8; URL_BYTES], parts: &[&[u8]]) -> bool {
+    let mut total = 1usize;
+    for &part in parts {
+        if part.contains(&0) { return false; }
+        let Some(next) = total.checked_add(part.len()) else { return false };
+        total = next;
+    }
+    if total > out.len() { return false; }
+    let mut at = 0;
+    for &part in parts {
+        out[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    }
+    out[at] = 0;
+    out.starts_with(b"https://")
 }
-pub fn open_following<H: Http + ?Sized>(http: &mut H, clock: &mut dyn Clock, url: &mut [u8; URL_BYTES], location: &mut [u8; URL_BYTES], api: bool, head: &mut HttpHead) -> bool {
+
+/// Format the static pointer manifest URL for `target` and `channel`.
+pub fn format_pointer_url(out: &mut [u8; URL_BYTES], target: salamander_device::Target, channel: TestBuilds) -> bool {
+    write_https_url(out, &[
+        salamander_device::CATALOG_ORIGIN.as_bytes(),
+        b"/updates/1/",
+        target.identity().id.as_bytes(),
+        b"/",
+        channel.pointer_file(),
+    ])
+}
+
+/// Format the immutable GitHub Releases download URL for a validated manifest version and target.
+pub fn format_image_url(out: &mut [u8; URL_BYTES], version: &CStr, target: salamander_device::Target) -> bool {
+    let bytes = version.to_bytes();
+    if bytes.is_empty() || bytes.len() >= 24 || !semver2_valid(Some(version)) {
+        return false;
+    }
+    write_https_url(out, &[
+        salamander_device::RELEASE_SOURCE.as_bytes(),
+        b"/download/v",
+        bytes,
+        b"/newt-",
+        target.identity().id.as_bytes(),
+        b".bin",
+    ])
+}
+pub fn open_following<H: Http + ?Sized>(http: &mut H, clock: &mut dyn Clock, url: &mut [u8; URL_BYTES], location: &mut [u8; URL_BYTES], head: &mut HttpHead) -> bool {
     for hop in 0..=5 {
         if !url.starts_with(b"https://") { return false; }
         *head = HttpHead::default(); location[0] = 0;
         let Ok(address) = CStr::from_bytes_until_nul(url) else { return false };
-        if !http.open(address, api, head, location, clock) { http.close(); return false; }
+        if !http.open(address, head, location, clock) { http.close(); return false; }
         if !matches!(head.status, 301 | 302 | 303 | 307 | 308) { return true; }
         http.close();
         if hop == 5 || head.location_cut || location[0] == 0 { return false; }
@@ -134,7 +168,8 @@ pub fn read_body(http: &mut dyn Http, clock: &mut dyn Clock, buffer: &mut [u8; R
 pub fn read_body_with_http<H: Http + ?Sized>(http: &mut H, clock: &mut dyn Clock, buffer: &mut [u8; READ_BYTES], cap: u32, take: &mut dyn FnMut(&mut H, &[u8]) -> bool) -> BodyEnd {
     let mut total = 0;
     loop {
-        let got = http.read(buffer, clock);
+        let want = usize::try_from((cap - total).saturating_add(1)).unwrap_or(buffer.len()).min(buffer.len());
+        let got = http.read(&mut buffer[..want], clock);
         if got < 0 { return BodyEnd::Broken; }
         if got == 0 { return BodyEnd::Whole; }
         if got as u32 > cap - total { return BodyEnd::TooLong; }

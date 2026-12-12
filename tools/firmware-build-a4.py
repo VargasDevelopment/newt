@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 from a4_image import elf_memory_usage, verify
+import ci_a4_toolchain
 from daily_firmware import (A4_FEATURES, A4_LANE, A4_VARIANT, CRT_BUNDLE_SHA256,
                             IMAGE, require_configuration)
 from device_profiles import A4
@@ -90,20 +91,7 @@ def copy_package(source, dest):
 
 
 def require_store(store):
-    receipt = json.loads((store / 'RECEIPT.json').read_text())
-    if (receipt.get('rust_target') != TARGET or
-            receipt.get('idf_version') != 'v5.5.2-729-g87912cd291' or
-            'esp-14.2.0_20251107' not in receipt.get('gcc_version', '')):
-        raise ValueError('S3 compiler store receipt differs from the A4 toolchain pins')
-    gcc = store / 'gcc/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc'
-    if 'esp-14.2.0_20251107' not in subprocess.check_output([gcc, '--version'], text=True):
-        raise ValueError('S3 GCC does not match its receipt')
-    digests = {Path(entry).name: digest for entry, digest in receipt['derived_target_sysroot'].items()}
-    for name in ('liballoc.rlib', 'libcore.rlib', 'libcompiler_builtins.rlib'):
-        path = store / 'rust/lib/rustlib' / TARGET / 'lib' / name
-        with path.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != digests[name]:
-                raise ValueError(f'S3 sysroot differs from its receipt: {name}')
+    ci_a4_toolchain.verify_store(store, strict_sysroot=os.environ.get('GITHUB_ACTIONS') == 'true')
 
 
 def platformio_view(store, core):

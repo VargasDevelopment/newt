@@ -9,7 +9,13 @@ use crate::{update_card::slot_installer::identity::{NewtAppIdentity, exact_build
 
 /// Raise after any incompatible durable writer or payload-meaning change.
 /// Compatibility vectors cover the records supported by this official build.
-pub const MINIMUM: &CStr = c"0.5.0";
+pub const fn minimum_for(target: salamander_device::Target) -> &'static CStr {
+    match target {
+        salamander_device::Target::X3 => c"0.5.0",
+        salamander_device::Target::A4 => c"0.15.0",
+    }
+}
+pub const MINIMUM: &CStr = minimum_for(salamander_device::CURRENT.target);
 pub const RECEIPT_BYTES: usize = 84;
 pub const RECEIPT: &CStr = c"/newt-sd/Newt/Update/official.return";
 pub const TEMP: &CStr = c"/newt-sd/Newt/Update/official.return.tmp";

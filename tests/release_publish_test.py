@@ -4,6 +4,7 @@ the deterministic notes, and the draft, verify, publish flow with its lost or
 failed publish answers and resumed drafts. --negative-controls removes each
 guard in a copy of the tool and requires its test to fail."""
 import argparse
+from dataclasses import replace
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
@@ -27,10 +28,18 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(args.tool_root))
 import release_publish
-from release_publish import (ASSETS, DRAFT, HOP_REPOSITORY, NOTICES, SOURCE_REPOSITORY, STANDARD_NOTE, UPDATE_SOURCE, WHATS_NEW,
-                             plan, publish, update_repository)
+from release_publish_controls import negative_controls
+import release_assets
+import legacy_release_compat
+from release_publish import DRAFT, HOP_REPOSITORY, NOTICES, SOURCE_REPOSITORY, UPDATE_SOURCE, plan, publish, update_repository
+from release_assets import TargetInput, TargetRelease
+from release_notes import STANDARD_NOTE, WHATS_NEW, whats_new
+from daily_firmware import A4_FEATURES, A4_VARIANT
+from device_profiles import A4, X3
+from rust_app_archive import verify_toolchain
+from update_manifest import parse_manifest
 from bench_candidate import sha
-from update_publish_test import BUILD, REVISION, VERSION, app, identity, newt_image, receipt
+from update_publish_test import BUILD, REVISION, VERSION, app, identity, newt_image, receipt, resealed
 from x3_slots import NEWT_MARK
 import update_publish
 
@@ -44,6 +53,9 @@ HEADER = '''inline constexpr WhatsNewUpdate kWhatsNew[] = {
     {"Oct 28, 2026",
      {"Update in Settings installs Newt from the SD card."}},
 };'''
+TARGET_HEADER = HEADER.replace('"Reading is faster."}},', '''"A4 frontlight changes.", // target=eego-a4
+      "X3 control changes.", // target=xteink-x3
+      "Reading is faster."}},''')
 SHOWN = '''## What's new\r
 \r
 - Update in Settings installs Newt from the SD card.\r
@@ -52,12 +64,14 @@ SHOWN = '''## What's new\r
 \r
 - Reading is faster.\r
 '''
-NOTES = f'''## What's new
+NOTES = f'''## Xteink X3
+
+### What's new
 
 - Updates arrive over "Wi-Fi".
 - Reading is faster.
 
-## This build
+### This build
 
 - Version: {VERSION}
 - Source commit: {REVISION}
@@ -74,8 +88,8 @@ def moved(repository):
 
 
 def online(repository):
-    """The shipped Rust update URL, not the retired C++ repository constant."""
-    return f'pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/{repository}/releases/latest";\n'
+    """The shipped Rust release source, not the retired C++ repository constant."""
+    return f'pub const RELEASE_SOURCE: &str = "https://github.com/{repository}/releases";\n'
 
 
 class FakeGit:
@@ -137,6 +151,7 @@ class FakeGitHub:
         self.answer, self.corrupt, self.tags, self.previous = answer, corrupt, dict(tags or {}), previous
         self.meanwhile = meanwhile
         self.releases, self.blobs, self.created, self.patched = {}, {}, [], []
+        self.latest_id = None
 
     def add(self, tag, files, draft=True, name=None, body=None, prerelease=False):
         """A release holding `files` ({name: bytes}); its asset records carry no digest, so reads download."""
@@ -144,9 +159,12 @@ class FakeGitHub:
         assets = []
         for asset, data in files.items():
             self.blobs[len(self.blobs) + 1] = data
-            assets.append({'id': len(self.blobs), 'name': asset, 'size': len(data), 'state': 'uploaded'})
+            assets.append({'id': len(self.blobs), 'name': asset, 'size': len(data), 'state': 'uploaded',
+                           'browser_download_url': f'https://github.com/example/newt/releases/download/{tag}/{asset}'})
         self.releases[release_id] = {'id': release_id, 'tag_name': tag, 'draft': draft, 'prerelease': prerelease,
                                      'name': name, 'body': body, 'assets': assets}
+        if not draft and not prerelease and self.latest_id is None:
+            self.latest_id = release_id
         return release_id
 
     def tag_commit(self, tag):
@@ -157,6 +175,9 @@ class FakeGitHub:
 
     def release(self, release_id):
         return dict(self.releases[release_id])
+
+    def release_json(self, release_id):
+        return release_publish.json.dumps(self.release(release_id)).encode()
 
     def download(self, asset_id):
         return self.blobs[asset_id]
@@ -178,6 +199,8 @@ class FakeGitHub:
         self.made_latest = latest
         if self.answer != 'failed':
             self.releases[release_id]['draft'] = False
+            if latest:
+                self.latest_id = release_id
             if self.answer == 'unflagged':
                 self.releases[release_id]['prerelease'] = False
             self.tags.setdefault(self.releases[release_id]['tag_name'], REVISION)
@@ -190,28 +213,39 @@ class FakeGitHub:
         return older + list(self.releases.values())
 
     def latest(self):
-        published = [release for release in self.releases.values() if not release['draft'] and not release['prerelease']]
-        return dict(published[-1]) if published else {}
+        return self.release(self.latest_id) if self.latest_id else {}
 
 
 IMAGE = newt_image()
 MANIFEST = update_publish.newt_manifest(IMAGE, receipt(IMAGE))
 
 
-def bench(directory, image=IMAGE, **changes):
-    """The Lead's bench install receipt for `image`'s exact pair."""
-    path = Path(directory) / 'bench.json'
-    record = {'version': VERSION, 'build': BUILD, 'newt_bin_sha256': sha(image),
-              'newt_manifest_sha256': sha(update_publish.newt_manifest(image, receipt(image))), 'boot': 'VALID', 'home': True,
-              'checked_at': '2026-10-30', 'installed_by': 'card', **changes}
+def qualification(directory, kind, image=IMAGE, profile=X3, **changes):
+    path = Path(directory) / f'{kind}-{profile.id}.json'
+    manifest = update_publish.newt_manifest(image, build_receipt(image, profile), profile)
+    result = ({'boot': 'VALID', 'home': True} if kind == 'bench' else
+              {'home_matches': True, 'saved_page_matches': True})
+    record = {'target': profile.id, 'version': VERSION, 'build': BUILD, 'from_version': '0.2.0-alpha.0',
+              'bin_sha256': sha(image), 'manifest_sha256': sha(manifest), **result, **changes}
     path.write_text(release_publish.json.dumps(record))
     return path
 
 
+def build_receipt(image, profile, **changes):
+    fields = {} if profile == X3 else {'target': profile.id, 'variant': A4_VARIANT, 'features': list(A4_FEATURES)}
+    return receipt(image, **{**fields, **changes})
+
+
 def pair(image=IMAGE, repository=HOP_REPOSITORY):
-    """The three assets of `image`'s exact release, its firmware reading `repository`."""
-    return {'newt.bin': image, 'newt.manifest': update_publish.newt_manifest(image, receipt(image)),
+    """The exact X3 release assets, with the permanent legacy files."""
+    return {'newt-xteink-x3.bin': image, 'newt-xteink-x3.manifest': update_publish.newt_manifest(
+                image, receipt(image), tagged=True),
+            'newt.bin': image, 'newt.manifest': update_publish.newt_manifest(image, receipt(image)),
             'NOTICES.txt': NOTICE_TEXT.replace(HOP_REPOSITORY, repository).encode()}
+
+
+A4_IMAGE = resealed(app('Newt', VERSION, A4.mark + identity(VERSION, BUILD) + BUILD.encode() + b'\0'), 12, A4.chip_id)
+X3_NAMES = tuple(pair())
 
 
 def public_source():
@@ -230,10 +264,15 @@ class ReleasePublishTests(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.dir = Path(self.scratch.name)
 
+    def candidate(self, profile, image, bench_receipt=True, simulator_receipt=True, **changes):
+        bench_path = qualification(self.dir, 'bench', image, profile) if bench_receipt is True else bench_receipt
+        sim_path = qualification(self.dir, 'simulator', image, profile) if simulator_receipt is True else simulator_receipt
+        return TargetInput(image, build_receipt(image, profile, **changes), bench_path, sim_path)
+
     def plan(self, image=IMAGE, git=None, github=None, bench_receipt=True, prerelease=False, hop=False, public=None,
-             **changes):
-        bench_path = bench(self.dir, image) if bench_receipt is True else bench_receipt
-        return plan(image, receipt(image, **changes), bench_path, prerelease, git or FakeGit(), github or FakeGitHub(),
+             simulator_receipt=True, **changes):
+        candidate = self.candidate(X3, image, bench_receipt, simulator_receipt, **changes)
+        return plan({X3.id: candidate}, prerelease, git or FakeGit(), github or FakeGitHub(),
                     hop=hop, public=public or FakeGitHub())
 
     def refused(self, message, **options):
@@ -243,8 +282,8 @@ class ReleasePublishTests(unittest.TestCase):
     def test_clean_release_passes_with_exact_notes(self):
         release = self.plan()
         self.assertEqual(release.refusals, [])
-        size = f'- newt.bin: {len(IMAGE):,} bytes, SHA-256 {sha(IMAGE)}\n'
-        self.assertEqual(release.notes, NOTES + size)
+        size = f'- newt-xteink-x3.bin: {len(IMAGE):,} bytes, SHA-256 {sha(IMAGE)}\n'
+        self.assertEqual(release.notes, NOTES + size + '\n## Other devices\n\nEEGO A4: not in this release.\n')
         self.assertEqual(self.plan().notes, release.notes)
 
     def test_notes_list_what_this_repository_has_not_published(self):
@@ -272,8 +311,8 @@ class ReleasePublishTests(unittest.TestCase):
                 ([[old], [fresh, STANDARD_NOTE]], [fresh, STANDARD_NOTE])):
             with self.subTest(entries=entries):
                 git = FakeGit()
-                git.files[REVISION, WHATS_NEW] = 'inline constexpr WhatsNewUpdate kWhatsNew[] = {' + ''.join(
-                    '{"Oct 30, 2026", {' + ','.join(release_publish.json.dumps(line) for line in lines) + '}},'
+                git.files[REVISION, WHATS_NEW] = 'inline constexpr WhatsNewUpdate kWhatsNew[] = {\n' + ''.join(
+                    '{"Oct 30, 2026",\n{' + ',\n'.join(release_publish.json.dumps(line) for line in lines) + '}},\n'
                     for lines in entries) + '};'
                 github = FakeGitHub(previous="## What's new\n\n- " + old + '\n- ' + STANDARD_NOTE + '\n')
                 notes = self.plan(git=git, github=github).notes
@@ -285,9 +324,9 @@ class ReleasePublishTests(unittest.TestCase):
         git.files[REVISION, 'include/newt/update_online.h'] = (
             'inline constexpr char kUpdateRepository[] = "' + SOURCE_REPOSITORY + '";\n')
         self.assertEqual(self.plan(git=git).repository, HOP_REPOSITORY)
-        self.assertEqual(UPDATE_SOURCE, 'rust/core/src/update_online.rs')
+        self.assertEqual(UPDATE_SOURCE, 'rust/salamander/device/registry.rs')
         del git.files[REVISION, UPDATE_SOURCE]
-        with self.assertRaisesRegex(ValueError, 'no single LATEST_RELEASE_URL'):
+        with self.assertRaisesRegex(ValueError, 'no single RELEASE_SOURCE'):
             self.plan(git=git)
 
     def test_refuses_untagged_build(self):
@@ -354,7 +393,8 @@ class ReleasePublishTests(unittest.TestCase):
         image = newt_image(NIGHTLY)
         github = options.pop('github', FakeGitHub())
         return self.plan(image, options.pop('git', stamped_git()), github, bench_receipt=None,
-                         prerelease=options.pop('prerelease', True), firmware_version=NIGHTLY, **options), github
+                         prerelease=options.pop('prerelease', True), simulator_receipt=None,
+                         firmware_version=NIGHTLY, **options), github
 
     def test_a_nightly_is_a_prerelease_with_test_build_notes_and_no_bench_check(self):
         release, _ = self.nightly()
@@ -386,13 +426,13 @@ class ReleasePublishTests(unittest.TestCase):
         legacy = '0.2.1-dev.20261122.1'
         self.refused('only a nightly, is a pre-release', image=newt_image(legacy),
                      git=stamped_git(tags={'v' + legacy: REVISION}, versions={REVISION: legacy, MAIN: '0.2.0'}),
-                     github=FakeGitHub(), bench_receipt=None, prerelease=True, firmware_version=legacy)
+                     github=FakeGitHub(), bench_receipt=None, simulator_receipt=None, prerelease=True, firmware_version=legacy)
 
     def test_refuses_a_version_longer_than_devices_hold(self):
         version = '100.10.11-dev.2611222359'  # 24 characters: devices hold 23
         with self.assertRaisesRegex(ValueError, 'longer than 23 characters'):
             self.plan(newt_image(version), stamped_git(), FakeGitHub(),
-                      bench_receipt=None, prerelease=True, firmware_version=version)
+                      bench_receipt=None, simulator_receipt=None, prerelease=True, firmware_version=version)
 
     def test_publishing_a_nightly_pushes_its_tag_last_and_verifies_it_by_id(self):
         # A stable release published in between changes nothing: only this release, by id, is checked.
@@ -408,7 +448,7 @@ class ReleasePublishTests(unittest.TestCase):
         # GitHub showing it unflagged is reported, never deleted.
         git = stamped_git()
         release, github = self.nightly(git=git, github=FakeGitHub('unflagged'))
-        with self.assertRaisesRegex(ValueError, 'does not show it flagged'), redirect_stderr(io.StringIO()):
+        with self.assertRaisesRegex(ValueError, 'unexpected tag, flag or asset set'), redirect_stderr(io.StringIO()):
             publish(release, self.dir / 'out2', github, git)
         self.assertFalse(github.release(100)['draft'])
 
@@ -422,7 +462,7 @@ class ReleasePublishTests(unittest.TestCase):
         git, github = stamped_git(), FakeGitHub()
         (self.dir / 'taken').mkdir()
         (self.dir / 'taken' / 'notes.md').write_text('')
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(ValueError, 'already holds notes.md'):
             publish(self.nightly(git=git)[0], self.dir / 'taken', github, git)
         self.assertEqual((git.pushed, github.created), ([], []))
         # A draft whose upload does not verify stays private, and no tag goes out.
@@ -432,7 +472,7 @@ class ReleasePublishTests(unittest.TestCase):
         self.assertEqual((git.pushed, github.patched), ([], []))
 
     def test_refuses_a_host_path_in_the_image(self):
-        self.refused('newt.bin contains the home folder', image=carrying(os.fsencode(Path.home()) + b'/x.cpp\0'))
+        self.refused('newt-xteink-x3.bin contains the home folder', image=carrying(os.fsencode(Path.home()) + b'/x.cpp\0'))
 
     def test_refuses_a_host_detail_in_the_notes(self):
         files = {**FakeGit().files, (REVISION, WHATS_NEW): HEADER.replace(
@@ -604,13 +644,13 @@ class ReleasePublishTests(unittest.TestCase):
             with self.subTest(address=address):
                 self.assertEqual(
                     self.plan(carrying(payload)).refusals,
-                    [f'newt.bin contains the e-mail address {address}'],
+                    [f'newt-xteink-x3.bin contains the e-mail address {address}'],
                 )
         # Bracketed contact lists refuse every address inside the list.
         list_refusals = self.plan(carrying(b'Contacts: [me@pm.me, it@x.com]\0')).refusals
         self.assertEqual(
             list_refusals,
-            ['newt.bin contains the e-mail address it@x.com', 'newt.bin contains the e-mail address me@pm.me'],
+            ['newt-xteink-x3.bin contains the e-mail address it@x.com', 'newt-xteink-x3.bin contains the e-mail address me@pm.me'],
         )
         # Short, tag-colliding DER, and dash-separated addresses are allowed when credited in NOTICES.txt.
         git = FakeGit(files={**FakeGit().files,
@@ -636,7 +676,7 @@ class ReleasePublishTests(unittest.TestCase):
                                  (REVISION, NOTICES): NOTICE_TEXT + 'admin@mx.srv--east.example.org\n'})
         self.assertEqual(
             self.plan(carrying(b'admin@mx.srv--east.example.org--backup@example.net\0'), git=one_git).refusals,
-            ['newt.bin contains the e-mail address backup@example.net'],
+            ['newt-xteink-x3.bin contains the e-mail address backup@example.net'],
         )
         one_files = {**one_git.files,
                      (REVISION, WHATS_NEW): HEADER.replace('Reading is faster.',
@@ -713,10 +753,10 @@ class ReleasePublishTests(unittest.TestCase):
         self.assertIn('As an exception, if, as a result of your compiling', notices)
 
     def test_refuses_without_a_matching_bench_receipt(self):
-        self.refused('No bench install receipt', bench_receipt=None)
-        for key, value in (('newt_bin_sha256', '0' * 64), ('boot', 'PENDING_VERIFY'), ('home', False)):
+        self.refused('No xteink-x3 bench install receipt', bench_receipt=None)
+        for key, value in (('bin_sha256', '0' * 64), ('boot', 'PENDING_VERIFY'), ('home', False)):
             with self.subTest(key):
-                self.refused(f'has {key}=', bench_receipt=bench(self.dir, **{key: value}))
+                self.refused(f'has {key}=', bench_receipt=qualification(self.dir, 'bench', **{key: value}))
 
     def test_refuses_the_draft_marker(self):
         files = {**FakeGit().files, (REVISION, NOTICES): NOTICE_TEXT + DRAFT + '\n'}
@@ -743,11 +783,11 @@ class ReleasePublishTests(unittest.TestCase):
                 self.assertEqual((release.refusals, release.repository), ([], repository))
                 command = release.command(self.dir)
                 self.assertEqual(command[command.index('--repo') + 1], repository)
-        real = 'pub const LATEST_RELEASE_URL: &CStr =\n    c"https://api.github.com/repos/a/b/releases/latest";\n'
+        real = 'pub const RELEASE_SOURCE: &str =\n    "https://github.com/a/b/releases";\n'
         for header in ('', online('a/b') + online('c/d'), online('not a repository'), real,
                        '/*\n' + online(HOP_REPOSITORY) + '*/\n' + real, '// ' + online('a/b') + online('c/d')):
             git = FakeGit(files={**FakeGit().files, (REVISION, UPDATE_SOURCE): header})
-            with self.subTest(header), self.assertRaisesRegex(ValueError, 'no single LATEST_RELEASE_URL'):
+            with self.subTest(header), self.assertRaisesRegex(ValueError, 'no single RELEASE_SOURCE'):
                 self.plan(git=git)
 
     def test_the_hop_needs_firmware_that_reads_the_source_repository(self):
@@ -765,7 +805,7 @@ class ReleasePublishTests(unittest.TestCase):
         # The same version and build with other bytes is another build.
         other = FakeGitHub()
         other.add(TAG, pair(carrying(b'another build\0'), SOURCE_REPOSITORY), draft=False)
-        self.refused(f"{SOURCE_REPOSITORY}'s {TAG}: its newt.bin", git=git, hop=True, public=other)
+        self.refused(f"{SOURCE_REPOSITORY}'s {TAG}: its newt-xteink-x3.bin", git=git, hop=True, public=other)
 
     def test_the_source_offer_takes_requests_where_the_firmware_reads_releases(self):
         # The launch flip moves both lines; a release with only the header moved is refused.
@@ -783,18 +823,18 @@ class ReleasePublishTests(unittest.TestCase):
         publish(self.plan(github=github), out, github)
         self.assertEqual(github.created, [[
             'gh', 'release', 'create', TAG, '--repo', HOP_REPOSITORY, '--title', f'Newt {VERSION}',
-            '--notes-file', str(out / 'notes.md'), '--draft', *(str(out / name) for name in ASSETS)]])
+            '--notes-file', str(out / 'notes.md'), '--draft', *(str(out / name) for name in X3_NAMES)]])
         self.assertEqual((github.patched, github.made_latest, github.latest()['tag_name']), ([100], True, TAG))
-        self.assertEqual({name: (out / name).read_bytes() for name in ASSETS}, pair())
+        self.assertEqual({name: (out / name).read_bytes() for name in X3_NAMES}, pair())
         # Devices read /releases/latest: a release that is not it is reported, never deleted.
         github = FakeGitHub()
-        github.latest = lambda: {'id': 1}
-        with self.assertRaisesRegex(ValueError, '/releases/latest does not show it'):
+        github.latest = lambda: {**github.release(100), 'id': 1}
+        with self.assertRaisesRegex(ValueError, '/releases/latest does not show the expected'):
             publish(self.plan(github=github), self.dir / 'out2', github)
         # It must show this release's assets too, not only its id.
         github = FakeGitHub()
         github.latest = lambda: {**github.release(100), 'assets': []}
-        with self.assertRaisesRegex(ValueError, '/releases/latest does not show it'):
+        with self.assertRaisesRegex(ValueError, '/releases/latest does not show the expected'):
             publish(self.plan(github=github), self.dir / 'out3', github)
 
     def test_new_draft_is_read_using_the_url_from_create(self):
@@ -813,13 +853,16 @@ class ReleasePublishTests(unittest.TestCase):
     def test_draft_readback_failures_never_push_a_nightly_tag(self):
         for case, answer, message in (
                 ('read-failed', ValueError('read failed'), 'read failed'),
-                ('published', {'draft': False, 'tag_name': 'v' + NIGHTLY}, 'did not return the draft'),
-                ('wrong-tag', {'draft': True, 'tag_name': TAG}, 'did not return the draft')):
+                ('published', {'id': 100, 'draft': False, 'tag_name': 'v' + NIGHTLY}, 'did not return the draft'),
+                ('wrong-tag', {'id': 100, 'draft': True, 'tag_name': TAG}, 'did not return the draft')):
             with self.subTest(answer=answer):
                 git = stamped_git()
                 release, github = self.nightly(git=git)
-                with mock.patch.object(github, 'create_draft', side_effect=[answer]), \
-                        self.assertRaisesRegex(ValueError, message):
+                draft = {'id': 100, 'draft': True, 'tag_name': 'v' + NIGHTLY}
+                outcome = (mock.Mock(side_effect=answer) if isinstance(answer, Exception) else
+                           mock.Mock(return_value=release_publish.json.dumps(answer).encode()))
+                with mock.patch.object(github, 'create_draft', return_value=draft), \
+                        mock.patch.object(github, 'release_json', outcome), self.assertRaisesRegex(ValueError, message):
                     publish(release, self.dir / case, github, git)
                 self.assertEqual((git.pushed, github.patched), ([], []))
 
@@ -851,168 +894,220 @@ class ReleasePublishTests(unittest.TestCase):
         self.assertEqual((github.patched, github.release(100)['draft']), ([], True))
 
     def test_dry_run_writes_and_creates_nothing(self):
-        image, record = self.dir / 'firmware.bin', self.dir / 'identity.json'
+        image, record = self.dir / 'firmware=clean.bin', self.dir / 'identity.json'
         image.write_bytes(IMAGE)
         record.write_text(release_publish.json.dumps(receipt(IMAGE)))
         github, out = FakeGitHub(), self.dir / 'out'
         with redirect_stdout(io.StringIO()) as printed:
             code = release_publish.main(['--image', str(image), '--receipt', str(record), '--out', str(out),
-                                         '--bench-receipt', str(bench(self.dir))], FakeGit(), github)
+                                         '--bench-receipt', str(qualification(self.dir, 'bench')),
+                                         '--simulator-receipt', str(qualification(self.dir, 'simulator'))], FakeGit(), github)
         self.assertEqual((code, github.created, out.exists()), (0, [], False))
         self.assertIn(NOTES, printed.getvalue())
 
+    def cli_candidate(self, profile, image):
+        build = self.candidate(profile, image)
+        identifier = profile.id
+        firmware = self.dir / f'{identifier}.bin'
+        receipt_path = self.dir / f'{identifier}.json'
+        firmware.write_bytes(image)
+        receipt_path.write_text(release_publish.json.dumps(build.receipt))
+        return ['--image', f'{identifier}={firmware}', '--receipt', f'{identifier}={receipt_path}',
+                '--bench-receipt', f'{identifier}={build.bench}', '--simulator-receipt', f'{identifier}={build.simulator}']
 
-# (old, new, test): removing the guard must make its test fail.
-CONTROLS = (
-    ("/releases/tags/{match[1]}", '/releases/tags/{tag}', 'test_new_draft_is_read_using_the_url_from_create'),
-    ("draft.get('tag_name') == release.tag", 'True', 'test_draft_readback_failures_never_push_a_nightly_tag'),
-    ('line == STANDARD_NOTE and current', 'line == STANDARD_NOTE',
-     'test_standard_note_belongs_to_a_current_entry'),
-    ('(index == 0 and lines == [STANDARD_NOTE])', 'False',
-     'test_standard_note_belongs_to_a_current_entry'),
-    ('    if tagged != commit:', '    if False:', 'test_refuses_untagged_build'),
-    ('    if tagged != commit:', '    if False:', 'test_refuses_mismatched_tag'),
-    ('    manifest = update_publish.newt_manifest(image, receipt)',
-     "    manifest = update_publish.manifest('newt', receipt['firmware_version'], 'build=' + receipt['build_id'], image)",
-     'test_refuses_dirty_or_mismatched_build'),
-    ('    elif (night or repository != SOURCE_REPOSITORY) and there is not None:', '    elif False:',
-     'test_refuses_an_existing_tag_or_published_release'),
-    ('(night or repository != SOURCE_REPOSITORY) and there', 'repository != SOURCE_REPOSITORY and there',
-     'test_refuses_a_nightly_without_the_flag_off_a_stamp_or_hopping'),
-    ('    if repository == SOURCE_REPOSITORY and not night and there != commit:', '    if False:',
-     'test_the_source_repository_needs_its_ci_tag_on_the_build_commit'),
-    ('!= (None if night else commit):', '!= commit and not night:',
-     'test_refuses_a_nightly_without_the_flag_off_a_stamp_or_hopping'),
-    ("        if not existing.get('draft'):", '        if False:', 'test_refuses_an_existing_tag_or_published_release'),
-    ('        elif mismatch := draft_mismatch(github, existing, release):', '        elif False:',
-     'test_refuses_a_mismatched_draft'),
-    ('    return found + asset_refusals(github, draft, release.assets())',
-     '    return asset_refusals(github, draft, release.assets())', 'test_refuses_a_draft_whose_title_notes_or_flag_differ'),
-    ('        require(not mismatch, draft_refusals(release, mismatch)[0])', '',
-     'test_refuses_to_publish_a_corrupt_upload'),
-    ('    except (OSError, ValueError, subprocess.CalledProcessError) as error:', '    except ZeroDivisionError as error:',
-     'test_lost_publish_answer_that_published_succeeds'),
-    ("    require(shown.get('draft') is False,", '    require(True,', 'test_failed_publish_keeps_the_draft_and_stops'),
-    ('    draft = release.draft', '    draft = None',
-     'test_resumes_a_matching_draft_without_creating_one'),
-    ('    if prerelease != night or (hop and night):', '    if False:', 'test_refuses_the_prerelease_flag'),
-    ('    if prerelease != night or (hop and night):', '    if prerelease and not night:',
-     'test_refuses_a_nightly_without_the_flag_off_a_stamp_or_hopping'),
-    ('    elif not (main if night else git.on_mainline(commit)):', '    elif not git.on_mainline(commit) and not night:',
-     'test_refuses_a_nightly_without_the_flag_off_a_stamp_or_hopping'),
-    ('    if not night:  # CI publishes', '    if True:  # CI publishes',
-     'test_a_nightly_is_a_prerelease_with_test_build_notes_and_no_bench_check'),
-    ('    if main:\n', '    if False:\n', 'test_a_nightly_is_a_prerelease_with_test_build_notes_and_no_bench_check'),
-    ("            and not release.get('prerelease')", '',
-     'test_a_nightly_is_a_prerelease_with_test_build_notes_and_no_bench_check'),
-    ("shown.get('prerelease') is release.prerelease and", '',
-     'test_publishing_a_nightly_pushes_its_tag_last_and_verifies_it_by_id'),
-    ("        github.publish(draft['id'], not release.prerelease)", "        github.publish(draft['id'])",
-     'test_publishing_a_nightly_pushes_its_tag_last_and_verifies_it_by_id'),
-    ('    if release.prerelease and not (git or Git()).push_nightly(', '    if False and not (git or Git()).push_nightly(',
-     'test_a_nightly_publishes_nothing_once_main_has_moved_on_or_a_check_fails'),
-    ("        require(latest.get('id') == draft['id'] and", '        require(True or',
-     'test_publish_creates_a_draft_then_publishes_it'),
-    ("latest.get('prerelease') is False and not asset_refusals(github, latest, release.assets()),",
-     "latest.get('prerelease') is False,", 'test_publish_creates_a_draft_then_publishes_it'),
-    ("    return {line for release in releases if not release['draft'] and release['tag_name'] != tag",
-     '    return {line for release in releases', 'test_notes_list_what_this_repository_has_not_published'),
-    ("            for section in re.findall(r\"^## What's new\\n(.*?)(?=^## |\\Z)\",",
-     "            for section in re.findall(r'(.*)',", 'test_notes_list_what_this_repository_has_not_published'),
-    ("leaks('newt.bin', image, patterns, allowed, binary=True) + ", '', 'test_refuses_a_host_path_in_the_image'),
-    (" + leaks('The notes', notes.encode(), patterns, allowed)", '', 'test_refuses_a_host_detail_in_the_notes'),
-    ('for email in sorted((binary_emails if binary else text_emails)(data, allowed_emails) - allowed_emails)]',
-     'for email in []]', 'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ("allowed = text_emails((notices or '').encode())", 'allowed = set()',
-     'test_allows_only_upstream_notice_addresses'),
-    ('    if angle_wrapped or (nonspace >= 12 and (terminated or cased)) or labeled:',
-     '    if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    return terminated and nonspace >= 8 and cased', '    return terminated and cased',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    return terminated and nonspace >= 8 and cased', '    return nonspace >= 8 and cased',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    return terminated and nonspace >= 8 and cased', '    return terminated and nonspace >= 8',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    if not _short_boundaries_ok(run, start, end, brackets):', '    if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('DER_TAGS = frozenset((0x0c, 0x13, 0x14, 0x16, 0x81))', 'DER_TAGS = frozenset((0x16, 0x81))',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('6 <= length <= 31', '8 <= length <= 31',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    if pos >= 1 and data[pos - 1] in DER_TAGS and pos < n:', '    if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    if pos >= 2 and data[pos - 2] in DER_TAGS:', '    if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        if data[pos - 2] == 0x81 and data[pos - 1] >= 128:', '        if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        if data[pos - 2] == 0x82 and data[pos - 1] == 1 and pos < n:', '        if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('    if pos >= 4 and data[pos - 4] in DER_TAGS and data[pos - 3] == 0x82:', '    if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ("        if b'@' in inner and _der_text_ok(inner, tag):", '        if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        if val_end is None:\n            u_start = _utf8_run_start(data, start, stop=no_der_end)',
-     '        if False:\n            u_start = _utf8_run_start(data, start, stop=no_der_end)',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ("    trimmed = raw_domain.rstrip(b'.-')", '    trimmed = raw_domain',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ("        while start < at and text[start] == ord('.'):", '        while False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('                u_end = _utf8_run_end(data, end)',
-     '                u_end = end',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('            min_nonspace = cached_u_nonspace',
-     '            min_nonspace = 0',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        if followed_by_at:', '        if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('            if len(split_ends) >= 2 and allowed_emails:', '            if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        if len(domain) < len(raw_domain):', '        if False:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        if _plausible_binary_email(local, domain, text, start, end, nonspace, terminated, brackets):',
-     '        if True:',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('if binary else text_emails', 'if binary else binary_emails',
-     'test_email_guard_ignores_random_bytes_and_refuses_c_strings'),
-    ('        refusals += bench_refusals(bench_receipt, version, build, image, manifest)', '        pass',
-     'test_refuses_without_a_matching_bench_receipt'),
-    ('    elif DRAFT in notices:', '    elif False:', 'test_refuses_the_draft_marker'),
-    ('    repository = HOP_REPOSITORY if hop else source', '    repository = HOP_REPOSITORY',
-     'test_publishes_where_the_release_firmware_reads_updates'),
-    ('    if hop and source != SOURCE_REPOSITORY:', '    if False:',
-     'test_the_hop_needs_firmware_that_reads_the_source_repository'),
-    ('    elif not re.search(', '    elif False and re.search(',
-     'test_the_source_offer_takes_requests_where_the_firmware_reads_releases'),
-    (r'/issues(?=$|[\s,;)>]|\.(?!\S))', '/issues', 'test_the_source_offer_takes_requests_where_the_firmware_reads_releases'),
-    ("    declared = re.findall(r'^.*\\bLATEST_RELEASE_URL\\b\\s*:.*$'",
-     """    declared = re.findall(r'^pub const LATEST_RELEASE_URL: &CStr = c".*";$'""",
-     'test_publishes_where_the_release_firmware_reads_updates'),
-    ("UPDATE_SOURCE = 'rust/core/src/update_online.rs'", "UPDATE_SOURCE = 'include/newt/update_online.h'",
-     'test_cpp_repository_cannot_override_the_shipped_rust_url'),
-    ("        while target is not None and target['type'] == 'tag':", '        while False:',
-     'test_reads_ci_annotated_tag_as_its_commit'),
-    ("        if shown is None or shown.get('draft') is not False:", '        if shown is None:',
-     'test_the_hop_follows_the_source_repositorys_published_release'),
-    ('for difference in asset_refusals(public, shown, release.assets())]', 'for difference in []]',
-     'test_the_hop_follows_the_source_repositorys_published_release'),
-)
+    def test_dual_target_release_and_scoped_notes(self):
+        git, github = FakeGit(), FakeGitHub()
+        git.files[REVISION, WHATS_NEW] = TARGET_HEADER
+        github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False,
+                   body="## Xteink X3\n\n### What's new\n\n- Reading is faster.\n")
+        out = self.dir / 'dual'
+        arguments = self.cli_candidate(X3, IMAGE) + self.cli_candidate(A4, A4_IMAGE)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            code = release_publish.main(['--targets', f'{X3.id},{A4.id}', *arguments, '--out', str(out), '--publish'],
+                                        git, github)
+        self.assertEqual(code, 0, errors.getvalue())
+        shown = github.latest()
+        self.assertEqual((github.made_latest, shown['tag_name'], shown['prerelease']), (True, TAG, False))
+        self.assertEqual({asset['name'] for asset in shown['assets']}, set(X3_NAMES) | {
+            'newt-eego-a4.bin', 'newt-eego-a4.manifest'})
+        for profile, image in ((X3, IMAGE), (A4, A4_IMAGE)):
+            self.assertEqual((out / f'newt-{profile.id}.bin').read_bytes(), image)
+            manifest = parse_manifest((out / f'newt-{profile.id}.manifest').read_bytes())
+            self.assertEqual((manifest.target, manifest.size, manifest.sha256), (profile.id, len(image), sha(image)))
+        x3_notes, a4_notes = shown['body'].split('## EEGO A4\n')
+        self.assertIn('X3 control changes.', x3_notes)
+        self.assertNotIn('A4 frontlight changes.', x3_notes)
+        self.assertNotIn('Reading is faster.', x3_notes)
+        self.assertIn('A4 frontlight changes.', a4_notes)
+        self.assertNotIn('X3 control changes.', a4_notes)
+        self.assertIn('Reading is faster.', a4_notes)
+        self.assertEqual(shown['body'].count('### This build\n'), 2)
 
+    def test_firmware_generator_and_release_notes_agree(self):
+        rustc = verify_toolchain(ROOT) / 'rustc'
+        header = TARGET_HEADER.replace('};', '{"Oct 27, 2026",\n{"A4 only."}}, // target=eego-a4\n};')
+        (self.dir / 'whats_new_notes.h').write_text(header)
+        rust_flags = {X3.id: [], A4.id: ['--cfg', 'feature="a4"']}
+        for profile in release_assets.PROFILES.values():
+            with self.subTest(target=profile.id):
+                generator = self.dir / 'generate-notes'
+                subprocess.run([str(rustc), '--edition=2024', *rust_flags[profile.id], str(ROOT / 'rust/device-ui/build.rs'),
+                                '-o', str(generator)], check=True)
+                subprocess.run([str(generator)], cwd=self.dir, env={**os.environ, 'OUT_DIR': str(self.dir)},
+                               capture_output=True, check=True)
+                generated = (self.dir / 'whats_new.rs').read_text()
+                updates = []
+                for block in generated.split('WhatsNewUpdate { date: ')[1:]:
+                    date, *notes = [release_publish.json.loads(string) for string in re.findall(r'"(?:[^"\\]|\\.)*"', block)]
+                    updates.append((date, notes))
+                self.assertEqual(updates, whats_new(header, profile.id))
 
-def negative_controls():
-    for old, new, test in CONTROLS:
-        with tempfile.TemporaryDirectory(prefix='release-publish-control-') as scratch:
-            path = Path(scratch) / 'release_publish.py'
-            source = (args.tool_root / 'release_publish.py').read_text()
-            if source.count(old) != 1:
-                raise RuntimeError('Negative control anchor drift: ' + test)
-            path.write_text(source.replace(old, new))
-            result = subprocess.run([sys.executable, '-B', __file__, '--tool-root', scratch, '--single', test],
-                                    capture_output=True, text=True)
-            if result.returncode == 0 or ('FAIL:' not in result.stderr and 'ERROR:' not in result.stderr):
-                raise RuntimeError('Guard removal was not caught: ' + test + '\n' + result.stderr)
-            print('PASS guard-removal control: ' + test, flush=True)
+    def test_a4_only_stable_preserves_x3_latest(self):
+        github = FakeGitHub()
+        previous = github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False)
+        out = self.dir / 'a4'
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            code = release_publish.main(['--targets', A4.id, *self.cli_candidate(A4, A4_IMAGE),
+                                         '--out', str(out), '--publish'], FakeGit(), github)
+        self.assertEqual(code, 0, errors.getvalue())
+        shown = github.release_for(TAG)
+        self.assertEqual((github.made_latest, shown['draft'], shown['prerelease']), (False, False, False))
+        self.assertEqual(github.latest()['id'], previous)
+        self.assertEqual({asset['name'] for asset in shown['assets']}, {
+            'newt-eego-a4.bin', 'newt-eego-a4.manifest', 'NOTICES.txt'})
+        self.assertIn('Xteink X3: not in this release. The latest for Xteink X3 is 0.2.0-alpha.0.', shown['body'])
+
+    def test_a4_only_detects_latest_changing(self):
+        github = FakeGitHub()
+        github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False)
+        release = plan({A4.id: self.candidate(A4, A4_IMAGE)}, git=FakeGit(), github=github)
+        patch = github.publish
+
+        def publish_and_change_latest(release_id, latest):
+            patch(release_id, latest=True)
+
+        with mock.patch.object(github, 'publish', side_effect=publish_and_change_latest), \
+                self.assertRaisesRegex(ValueError, '/releases/latest does not show the expected'):
+            publish(release, self.dir / 'latest-changed', github)
+
+    def test_refuses_missing_or_wrong_target_qualification(self):
+        github = FakeGitHub()
+        previous = {'newt-eego-a4.bin': A4_IMAGE, 'newt-eego-a4.manifest': b'older manifest'}
+        github.add('v0.2.0-alpha.0', previous, draft=False)
+        x3, a4 = self.candidate(X3, IMAGE), self.candidate(A4, A4_IMAGE)
+        for candidate, message in (
+                (replace(a4, bench=None), 'No eego-a4 bench install receipt'),
+                (replace(a4, simulator=None), 'No eego-a4 simulator journey receipt'),
+                (replace(a4, bench=x3.bench), 'eego-a4 bench install receipt has target='),
+                (replace(a4, simulator=x3.simulator), 'eego-a4 simulator journey receipt has target='),
+                (replace(a4, simulator=qualification(self.dir, 'simulator', A4_IMAGE, A4, from_version='0.0.1')),
+                 'simulator journey receipt must start from 0.2.0-alpha.0')):
+            with self.subTest(message=message):
+                release = plan({X3.id: x3, A4.id: candidate}, git=FakeGit(), github=github)
+                self.assertTrue(any(message in refusal for refusal in release.refusals), release.refusals)
+                with self.assertRaisesRegex(ValueError, 'refused release'):
+                    publish(release, self.dir / 'refused', github)
+                self.assertEqual((github.created, github.patched), ([], []))
+
+    def test_refuses_bad_target_selection_and_missing_build_receipt(self):
+        for targets, expected in (('xteink-x3,typo', 'distinct registered target IDs'),
+                                  ('xteink-x3,xteink-x3', 'distinct registered target IDs'),
+                                  ('xteink-x3,eego-a4', 'eego-a4: cannot read image and clean build receipt')):
+            with self.subTest(targets=targets), redirect_stderr(io.StringIO()) as errors:
+                options = self.cli_candidate(X3, IMAGE)
+                if A4.id in targets:
+                    options += ['--image', f'{A4.id}={self.dir / (X3.id + ".bin")}',
+                                '--receipt', f'{A4.id}={self.dir / "missing.json"}']
+                github = FakeGitHub()
+                code = release_publish.main(['--targets', targets, *options,
+                                             '--out', str(self.dir / 'bad-selection'), '--publish'], FakeGit(), github)
+                self.assertEqual((code, github.created, github.patched), (1, [], []))
+                self.assertIn(expected, errors.getvalue())
+
+    def test_refuses_wrong_chip(self):
+        image = resealed(IMAGE, 12, A4.chip_id)
+        with self.assertRaisesRegex(ValueError, 'Expected ESP32-C3'):
+            TargetRelease.checked(X3.id, TargetInput(image, receipt(image)))
+
+    def test_refuses_wrong_mark(self):
+        image = newt_image(mark=A4.mark)
+        with self.assertRaisesRegex(ValueError, 'lacks the target Newt mark'):
+            TargetRelease.checked(X3.id, TargetInput(image, receipt(image)))
+
+    def test_refuses_oversize_image(self):
+        image = newt_image(pad=X3.usable_bytes)
+        with self.assertRaisesRegex(ValueError, 'App exceeds usable slot'):
+            TargetRelease.checked(X3.id, TargetInput(image, receipt(image)))
+
+    def test_refuses_wrong_build_target_or_digest(self):
+        for changes, error in (({'target': A4.id}, 'build receipt names a different target'),
+                               ({'binary_sha256': '0' * 64}, 'image differs from its identity receipt')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
+                TargetRelease.checked(X3.id, TargetInput(IMAGE, receipt(IMAGE, **changes)))
+
+    def test_refuses_a_wrong_format2_manifest(self):
+        wire = pair()['newt-xteink-x3.manifest']
+        for before, after in ((X3.id.encode(), A4.id.encode()),
+                              (f'size={len(IMAGE)}'.encode(), b'size=1'),
+                              (sha(IMAGE).encode(), b'0' * 64)):
+            with self.subTest(before=before), mock.patch.object(release_assets, 'newt_manifest',
+                                                                return_value=wire.replace(before, after)), \
+                    self.assertRaisesRegex(ValueError, 'format-2 manifest differs'):
+                TargetRelease.checked(X3.id, TargetInput(IMAGE, receipt(IMAGE)))
+
+    def test_a4_draft_cannot_claim_legacy_names(self):
+        github = FakeGitHub()
+        candidate = self.candidate(A4, A4_IMAGE)
+        release = plan({A4.id: candidate}, git=FakeGit(), github=github)
+        github.add(TAG, {**release.files(), 'newt.bin': A4_IMAGE, 'newt.manifest': release.targets[0].manifest},
+                   name=release.title, body=release.notes)
+        refused = plan({A4.id: candidate}, git=FakeGit(), github=github)
+        self.assertTrue(any('its assets are' in message for message in refused.refusals), refused.refusals)
+        self.assertEqual(github.patched, [])
+
+    def test_refuses_duplicate_or_wrong_target_named_draft_asset(self):
+        for mode, message in (('duplicate', 'repeats an asset name'), ('extra', 'its assets are'),
+                              ('renamed', 'its assets are'), ('size', 'is 1 bytes')):
+            with self.subTest(mode=mode):
+                github = FakeGitHub()
+                def change_upload(github):
+                    assets = github.releases[100]['assets']
+                    if mode == 'duplicate':
+                        assets.append(dict(assets[0]))
+                    elif mode == 'extra':
+                        assets.append({**assets[0], 'name': 'unexpected.bin'})
+                    elif mode == 'renamed':
+                        assets[0]['name'] = 'newt-eego-a4.bin'
+                    else:
+                        assets[0]['size'] = 1
+                github.meanwhile = change_upload
+                with self.assertRaisesRegex(ValueError, message):
+                    publish(self.plan(github=github), self.dir / mode, github)
+                self.assertEqual(github.patched, [])
+
+    def test_legacy_parsers_read_actual_draft_before_publishing(self):
+        for case, error in (('unparseable-asset-url', 'Legacy X3 parser compatibility failed'),
+                            ('too-large', 'Legacy X3 release JSON exceeds 512 KiB')):
+            with self.subTest(case=case):
+                github = FakeGitHub()
+                def change_readback(github):
+                    if case == 'too-large':
+                        github.releases[100]['extra'] = 'x' * legacy_release_compat.RELEASE_LIMIT
+                    else:
+                        legacy = next(a for a in github.releases[100]['assets'] if a['name'] == 'newt.manifest')
+                        # The API object still names the exact asset. The installed parser's URL buffer cannot hold it.
+                        legacy['browser_download_url'] = 'https://github.com/' + 'x' * 512 + '/newt.manifest'
+                github.meanwhile = change_readback
+                with self.assertRaisesRegex(ValueError, error):
+                    publish(self.plan(github=github), self.dir / case, github)
+                self.assertEqual(github.patched, [])
+
+    def test_nightly_requires_x3(self):
+        image = resealed(app('Newt', NIGHTLY, A4.mark + identity(NIGHTLY, BUILD) + BUILD.encode() + b'\0'), 12,
+                         A4.chip_id)
+        candidate = TargetInput(image, build_receipt(image, A4, firmware_version=NIGHTLY))
+        release = plan({A4.id: candidate}, prerelease=True, git=stamped_git(), github=FakeGitHub())
+        self.assertIn('A nightly must carry Xteink X3', release.refusals)
 
 
 if __name__ == '__main__':
@@ -1022,4 +1117,4 @@ if __name__ == '__main__':
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         sys.exit(1)
     if args.negative_controls:
-        negative_controls()
+        negative_controls(args.tool_root, __file__)

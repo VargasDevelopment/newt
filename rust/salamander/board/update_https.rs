@@ -31,7 +31,6 @@ type Sweep = unsafe extern "C" fn(*mut c_void);
 // handles are uniquely owned; buffer/context loans last one synchronous call.
 unsafe extern "C" {
     fn nh_http_init(url: *const c_char, timeout: u32) -> *mut c_void;
-    fn nh_http_set_header(client: *mut c_void, key: *const c_char, value: *const c_char) -> bool;
     fn nh_http_open(client: *mut c_void) -> bool;
     fn nh_http_set_context(client: *mut c_void, context: *mut c_void) -> bool;
     fn nh_http_headers(client: *mut c_void) -> i64;
@@ -71,16 +70,6 @@ impl HttpClient {
         // SAFETY: synchronous init copies `url` into its SDK owner.
         let raw = NonNull::new(unsafe { nh_http_init(url.as_ptr(), timeout_ms) })?;
         Some(Self { raw, _local: PhantomData })
-    }
-
-    /// Set one request header (`nh_http_set_header`).
-    /// # Safety
-    /// Sole update-boot SDK lease in task context on this live client.
-    // SAFETY: caller holds this live client under the sole update-boot SDK lease.
-    #[inline(always)]
-    pub unsafe fn set_header(&mut self, key: &CStr, value: &CStr) -> bool {
-        // SAFETY: valid NUL-terminated strings and this uniquely owned client.
-        unsafe { nh_http_set_header(self.raw.as_ptr(), key.as_ptr(), value.as_ptr()) }
     }
 
     /// Open a GET request with no request body (`nh_http_open`).

@@ -40,11 +40,11 @@ UNIT_TESTS = (("sd_shared_bus_test.cpp", "sd-shared-bus-tests"),)
 # policy tests, build boundaries, generator checks, the native unit binary and
 # the preview contracts, with their prerequisites, in the complete gate's order.
 # The Rust families run only in the complete gate.
-QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --negative-controls", "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "a4_display_test.py", "a4_touch_journey_test.py --negative-controls", "a4_vcom_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
+QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --negative-controls", "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "catalog_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "a4_display_test.py", "a4_touch_journey_test.py --negative-controls", "a4_vcom_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_procedure_cache_test.py",
          "python_runtime_test.py", "reading_acceptance_test.py", "reading_latency_test.py",
          "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
-         "page_entry_fatfs_test.py", "ci_toolchain_test.py",
+         "page_entry_fatfs_test.py", "ci_toolchain_test.py", "a4_ci_toolchain_test.py",
          "ci_workflow_test.py", "public_ci_test.py", "docs_lane_test.py", "ci_persist_test.py", "gate_runner_test.py", "gate_tier_test.py", "gate_performance_test.py", "host_wide_jobs_test.py", "gate_stop_test.py", "procedure_closure_test.py",
          "code_health.py", "native_sleep_guard_test.py",
          "native_reader_stack_test.py", "native_rollback_hook_test.py", "native_timer_task_test.py", "native_flash_writers_test.py", "native_crash_output_test.py", "wifi_link_test.py", "next_boot_test.py", "heap_clear_test.py", "build_scope_test.py", "rust_app_build_test.py",
@@ -139,6 +139,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("update_publish_test.py")
     test("release_publish_test.py", "--negative-controls")
     test("nightly_test.py", "--negative-controls")
+    test("catalog_test.py", "--negative-controls")
     test("release_tag_test.py")
     test("release_prepare_test.py")
     test("clean_export_test.py")
@@ -152,7 +153,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     for script in ("code_health_test.py", "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py",
                    "code_health_procedure_cache_test.py", "python_runtime_test.py", "reading_acceptance_test.py",
                    "reading_latency_test.py", "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
-                   "ci_toolchain_test.py", "ci_workflow_test.py", "public_ci_test.py", "docs_lane_test.py", "ci_persist_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py",
+                   "ci_toolchain_test.py", "a4_ci_toolchain_test.py", "ci_workflow_test.py", "public_ci_test.py", "docs_lane_test.py", "ci_persist_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py",
                    "gate_runner_test.py", "gate_tier_test.py", "gate_performance_test.py", "host_wide_jobs_test.py", "gate_stop_test.py", "procedure_closure_test.py"):
         test(script)
     run(ROOT / "tools/code_health.py")

@@ -11,7 +11,7 @@ use newt_c3_board::{Board, Error, MonotonicClock};
 use newt_core::{frame::Frame, network_clock::{self, NetworkTime}, update_card,
     update_manifest::{MAX_BYTES, UpdateManifest}, update_mode_request::UpdateModeRequest,
     update_online::{self, Clock, Http, OnlineCheck, OnlineWork, READ_BYTES, TestBuilds, URL_BYTES},
-    update_release::ReleaseJson, wifi_network_store::workflow::WifiChoice};
+    wifi_network_store::workflow::WifiChoice};
 use newt_device_ui::update::{OnlineStatus, UpdatePage};
 use newt_native_io::UpdateFiles;
 use newt_sdk_heap::Fixed;
@@ -183,14 +183,14 @@ impl Clock for UpdateClock { fn millis(&mut self) -> u32 { self.0.millis() } }
 /// Exact existing OnlineWork fields, allocated only for this one Check.
 /// Core receives short descriptors over these regions, never another parser.
 struct WorkOwner {
-    url: [u8; URL_BYTES], location: [u8; URL_BYTES], release: ReleaseJson,
+    url: [u8; URL_BYTES], location: [u8; URL_BYTES],
     manifest: [u8; MAX_BYTES], manifest_length: usize, buffer: [u8; READ_BYTES],
 }
 impl WorkOwner {
-    fn new() -> Self { Self { url: [0; URL_BYTES], location: [0; URL_BYTES], release: ReleaseJson::default(),
+    fn new() -> Self { Self { url: [0; URL_BYTES], location: [0; URL_BYTES],
         manifest: [0; MAX_BYTES], manifest_length: 0, buffer: [0; READ_BYTES] } }
     fn borrow(&mut self) -> OnlineWork<'_> {
-        OnlineWork { url: &mut self.url, location: &mut self.location, release: &mut self.release,
+        OnlineWork { url: &mut self.url, location: &mut self.location,
             manifest: &mut self.manifest, manifest_length: &mut self.manifest_length, buffer: &mut self.buffer }
     }
 }

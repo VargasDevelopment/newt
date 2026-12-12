@@ -2,15 +2,14 @@
 """Publish a tagged release as one public GitHub Release (docs/RELEASING.md).
 
 A dry run by default: it makes every check, prints the plan and the notes, and
-writes nothing. Only --publish, run by the Lead, writes the update pair through
-update_publish.py into a new folder, creates a draft release with the three
-assets, verifies the draft's assets, then publishes it with one PATCH. A rerun
-resumes a draft whose title, notes, flag and assets match. It never deletes a release: `gh release
+writes nothing. Only --publish, run by the Lead, stages the checked assets in a
+new folder, creates and verifies a draft, then publishes it with one PATCH.
+A rerun resumes a draft whose title, notes, flag and assets match. It never deletes a release: `gh release
 create` without --draft deletes the release when its publish response is lost,
 even if GitHub published it. Devices read GET /repos/<repository>/releases/latest,
 then the assets newt.manifest and newt.bin.
 
-The repository is the one the release's own firmware reads (LATEST_RELEASE_URL
+The repository is the one the release's own firmware reads (RELEASE_SOURCE
 in UPDATE_SOURCE at the release commit), so moving releases is that one line.
 --hop publishes the same checked release to HOP_REPOSITORY instead, once, and
 only for firmware that reads SOURCE_REPOSITORY and that SOURCE_REPOSITORY has
@@ -24,10 +23,8 @@ never as Latest, with no bench check and no What's new. Every check runs before
 its tag push (nightly.push_tag), and only the release created is then verified,
 by its id; nothing reads list positions or /releases/latest for it.
 
-  release_publish.py --bench-receipt JSON                 (dry run)
-  release_publish.py --bench-receipt JSON --publish       (the Lead only)
-  release_publish.py --bench-receipt JSON --hop --publish (the Lead, once, at launch)
-  release_publish.py --prerelease --publish               (CI's nightly job)
+  release_publish.py --targets xteink-x3 --bench-receipt JSON --simulator-receipt JSON
+  release_publish.py --prerelease --publish  (CI's nightly job)
 """
 from __future__ import annotations
 import argparse
@@ -42,23 +39,21 @@ import socket
 import subprocess
 import sys
 
-from bench_candidate import VARIANT, json_bytes, require, sha
-from daily_firmware import BUILD_DIRECTORY, IDENTITY_RECEIPT
+from bench_candidate import json_bytes, require, sha
+from release_assets import LEGACY_ASSETS, TargetRelease, add_input_arguments, latest_versions, release_inputs
+from release_notes import WHATS_NEW, render_notes
 from release_tools import DESTINATION, NIGHTLY, committed_release, git_output, resolve_commit
+import legacy_release_compat
 import nightly
-import update_publish
+from update_publish import publish_files
 
 ROOT = Path(__file__).resolve().parents[1]
-UPDATE_SOURCE = 'rust/core/src/update_online.rs'
+UPDATE_SOURCE = 'rust/salamander/device/registry.rs'
 SOURCE_REPOSITORY = 'VargasDevelopment/newt'
 HOP_REPOSITORY = 'VargasDevelopment/newt-releases'
-ASSETS = ('newt.bin', 'newt.manifest', 'NOTICES.txt')
 NOTICES = 'docs/NOTICES.txt'
 # NOTICES.txt marks each item that still needs the owner's decision with this.
 DRAFT = 'DRAFT: needs owner approval'
-WHATS_NEW = 'rust/device-ui/whats_new_notes.h'
-# Fixes-only updates reuse this line; its text alone cannot identify an old entry.
-STANDARD_NOTE = 'Various smaller enhancements.'
 # Scan binary images via `@`-anchored printable/UTF-8 runs and DER string fields; text scans skip binary heuristics.
 AT_ANCHOR = re.compile(rb'[A-Za-z0-9._%+-]@[A-Za-z0-9.-]{4}')
 NON_PRINTABLE = re.compile(rb'[^\t\x20-\x7e]')
@@ -127,17 +122,16 @@ class Git:
 
 
 def update_repository(source):
-    """Read the shipped Rust URL; duplicate or changed declarations fail closed."""
-    declared = re.findall(r'^.*\bLATEST_RELEASE_URL\b\s*:.*$', source, re.MULTILINE)
-    found = re.fullmatch(r'pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/releases/latest";',
+    """Read the shipped Rust release source; duplicate or changed declarations fail closed."""
+    declared = re.findall(r'^.*\bRELEASE_SOURCE\b\s*:.*$', source, re.MULTILINE)
+    found = re.fullmatch(r'pub const RELEASE_SOURCE: &str = "https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/releases";',
                          declared[0]) if len(declared) == 1 else None
-    require(found is not None, f'{UPDATE_SOURCE} names no single LATEST_RELEASE_URL')
+    require(found is not None, f'{UPDATE_SOURCE} names no single RELEASE_SOURCE')
     return found[1]
 
 
 def publish_command(repository, release_id, latest=True):
-    """Publishes a verified draft, marked Latest unless it is a nightly; the only change ever made to an
-    existing release."""
+    """Publishes a verified draft; the only change ever made to an existing release."""
     return ['gh', 'api', '-X', 'PATCH', f'repos/{repository}/releases/{release_id}',
             '-F', 'draft=false', '-f', f'make_latest={str(latest).lower()}']
 
@@ -172,8 +166,11 @@ class GitHub:
         require(len(ids) <= 1, f'{self.repository} has {len(ids)} releases for {tag}')
         return self.release(ids[0].decode()) if ids else None
 
+    def release_json(self, release_id):
+        return self.run(['gh', 'api', f'repos/{self.repository}/releases/{release_id}'])
+
     def release(self, release_id):
-        return self.api(f'repos/{self.repository}/releases/{release_id}')
+        return json_bytes(self.release_json(release_id))
 
     def download(self, asset_id):
         return self.run(['gh', 'api', f'repos/{self.repository}/releases/assets/{asset_id}',
@@ -194,20 +191,17 @@ class GitHub:
         return self.api(f'repos/{self.repository}/releases/latest')
 
     def all_releases(self):
-        """Every release here, drafts included, as {tag_name, draft, prerelease, body}."""
+        """Only the fields needed to render notes and identify each target's previous build."""
         rows = self.run(['gh', 'api', '--paginate', f'repos/{self.repository}/releases?per_page=100',
-                         '--jq', '.[] | {tag_name, draft, prerelease, body} | tojson'])
+                         '--jq', '.[] | {tag_name, draft, prerelease, published_at, body, '
+                         'assets: [.assets[] | {name}]} | tojson'])
         return [json.loads(row) for row in rows.splitlines()]
 
 
 @dataclass
 class Plan:
     repository: str
-    version: str
-    commit: str
-    build: str
-    image: bytes
-    manifest: bytes
+    targets: tuple[TargetRelease, ...]
     notes: str
     notices: str | None
     refusals: list[str] = field(default_factory=list)
@@ -218,6 +212,18 @@ class Plan:
     source: str | None = None
 
     @property
+    def version(self):
+        return self.targets[0].identity.version
+
+    @property
+    def commit(self):
+        return self.targets[0].commit
+
+    @property
+    def build(self):
+        return self.targets[0].identity.build
+
+    @property
     def tag(self):
         return 'v' + self.version
 
@@ -225,51 +231,33 @@ class Plan:
     def title(self):
         return f'Newt {self.version}'
 
+    @property
+    def legacy(self):
+        return next((target for target in self.targets if target.profile.legacy_release_alias), None)
+
+    @property
+    def make_latest(self):
+        return self.legacy is not None and not self.prerelease
+
+    @property
+    def status(self):
+        if self.prerelease:
+            return 'pre-release, never Latest'
+        return 'stable, marked Latest' if self.make_latest else 'stable, leaves Latest unchanged'
+
+    def files(self):
+        return {**dict(file for target in self.targets for file in target.files()),
+                'NOTICES.txt': (self.notices or '').encode()}
+
     def command(self, out):
         """The draft, never public, that publish_command later publishes; --prerelease only for a nightly."""
         return ['gh', 'release', 'create', self.tag, '--repo', self.repository, '--title', self.title,
                 '--notes-file', str(out / 'notes.md'), *(['--prerelease'] if self.prerelease else []),
-                '--draft', *(str(out / name) for name in ASSETS)]
+                '--draft', *(str(out / name) for name in self.files())]
 
     def assets(self):
         """Each asset's expected (size, SHA-256)."""
-        return {name: (len(data), sha(data))
-                for name, data in zip(ASSETS, (self.image, self.manifest, (self.notices or '').encode()))}
-
-
-def whats_new(header):
-    """The What's new header's updates, newest first: [(date, [lines])]."""
-    def strings(text):
-        found = re.findall(r'"((?:[^"\\]|\\.)*)"', text)
-        require(all(re.fullmatch(r'(?:[^\\]|\\["\\])*', item) for item in found),
-                f'{WHATS_NEW} uses an escape other than \\" or \\\\')
-        return [re.sub(r'\\(.)', r'\1', item) for item in found]
-    return [(strings(date)[0], strings(lines))
-            for date, lines in re.findall(r'\{\s*("[^"]*")\s*,\s*\{(.*?)\}\s*\}', header, re.DOTALL)]
-
-
-def announced(releases, tag):
-    """Every What's new line that the published notes here, other than `tag`'s and nightlies', already
-    showed readers."""
-    return {line for release in releases if not release['draft'] and release['tag_name'] != tag
-            and not release.get('prerelease')
-            for section in re.findall(r"^## What's new\n(.*?)(?=^## |\Z)",
-                                      (release['body'] or '').replace('\r\n', '\n'), re.MULTILINE | re.DOTALL)
-            for line in re.findall(r'^- (.+)$', section, re.MULTILINE)}
-
-
-def render_notes(version, commit, build, image, news):
-    """The release body: What's new, then the build's identity. Plain words, deterministic. The
-    CHANGELOG stays out: it describes internal work in the private source repository."""
-    parts = []
-    if news:
-        parts.append("## What's new\n\n" + ''.join(f'- {line}\n' for line in news))
-    parts.append('## This build\n\n'
-                 f'- Version: {version}\n'
-                 f'- Source commit: {commit}\n'
-                 f'- Build ID: {build}\n'
-                 f'- newt.bin: {len(image):,} bytes, SHA-256 {sha(image)}\n')
-    return '\n'.join(parts)
+        return {name: (len(data), sha(data)) for name, data in self.files().items()}
 
 
 def host_patterns(root=ROOT):
@@ -743,25 +731,13 @@ def leaks(name, data, patterns, allowed_emails, *, binary=False):
     return found
 
 
-def bench_refusals(path, version, build, image, manifest):
-    """Why the bench install check does not cover exactly this pair: version, build and both SHA-256s,
-    then a VALID boot that reached Home."""
-    if path is None:
-        return ['No bench install receipt (--bench-receipt): install this exact pair on the bench X3 first']
-    try:
-        record = json_bytes(Path(path).read_bytes())
-    except (OSError, ValueError) as error:
-        return [f'The bench install receipt cannot be read: {error}']
-    expected = {'version': version, 'build': build, 'newt_bin_sha256': sha(image),
-                'newt_manifest_sha256': sha(manifest), 'boot': 'VALID', 'home': True}
-    return [f'The bench install receipt has {key}={record.get(key)!r}, not {value!r}'
-            for key, value in expected.items() if record.get(key) != value]
-
-
 def asset_refusals(github, release, expected):
     """How a release's assets differ from exactly `expected`: names, sizes, then SHA-256s (the API's
     digest when it gives one, otherwise the downloaded bytes)."""
-    assets = {asset['name']: asset for asset in release.get('assets', ())}
+    rows = release.get('assets', ())
+    assets = {asset['name']: asset for asset in rows}
+    if len(assets) != len(rows):
+        return ['it repeats an asset name']
     if set(assets) != set(expected):
         return [f'its assets are {sorted(assets)}, not {sorted(expected)}']
     found = []
@@ -789,18 +765,21 @@ def draft_mismatch(github, draft, release):
 def draft_refusals(release, mismatch):
     tag, repository = release.tag, release.repository
     url = f'https://github.com/{repository}/releases'
-    return [f'{repository} has a draft for {tag} that is not this pair: {"; ".join(mismatch)}. A draft is '
+    return [f'{repository} has a draft for {tag} that does not match: {"; ".join(mismatch)}. A draft is '
             f'never public: the Lead deletes it by hand (gh release delete {tag} --repo {repository}, or {url}), '
             'then reruns']
 
 
-def plan(image, receipt, bench_receipt=None, prerelease=False, git=None, github=None, root=ROOT, hop=False,
-         public=None):
+def plan(inputs, prerelease=False, git=None, github=None, root=ROOT, hop=False, public=None):
     """Every check, and what --publish would publish. Identity failures raise; the rest are refusals.
     `public` reads SOURCE_REPOSITORY for the hop."""
     git = git or Git(root)
-    manifest = update_publish.newt_manifest(image, receipt)
-    version, commit, build = receipt['firmware_version'], receipt['git_revision'], receipt['build_id']
+    require(inputs, 'Select at least one release target')
+    targets = tuple(TargetRelease.checked(target, candidate) for target, candidate in inputs.items())
+    first = targets[0]
+    version, commit, build = first.identity.version, first.commit, first.identity.build
+    require(all((t.identity.version, t.commit, t.identity.build) == (version, commit, build) for t in targets),
+            'Every release target must be built from the same tagged version and commit')
     night = re.fullmatch(NIGHTLY, version) is not None
     main = git.stamp_source(commit) if night else None  # the main commit a nightly stamps
     refusals = []
@@ -836,20 +815,17 @@ def plan(image, receipt, bench_receipt=None, prerelease=False, git=None, github=
         # The written source offer must stay answerable: exactly this repository's issues, never a private one.
         refusals.append(f"{NOTICES}'s written offer does not take requests at https://github.com/{source}/issues, "
                         "where this firmware's releases are")
-    if not night:  # CI publishes nightlies unchecked; only devices with Test builds on see them.
-        refusals += bench_refusals(bench_receipt, version, build, image, manifest)
+    # News belongs to the target and repository where it was shown. A draft, the current tag
+    # and nightly test builds never count as a previous stable release.
+    published = [row for row in github.all_releases() if not row['draft'] and row['tag_name'] != tag
+                 and not row.get('prerelease')]
+    previous = latest_versions(published)
+    if not night:  # CI's nightly requires clean builds but no stable qualification.
+        for target in targets:
+            refusals += target.qualify(previous.get(target.profile.id))
     header = git.show(commit, WHATS_NEW)
     require(header is not None, f'{commit} has no {WHATS_NEW}')
-    # News is what this repository's published notes have not yet shown. Git tags are no guide: the public
-    # export put every older tag on one commit, and a first release here (or the hop) has other readers.
-    shown = set() if night else announced(github.all_releases(), tag)
-    news = []
-    if not night:
-        for index, (_, lines) in enumerate(whats_new(header)):
-            current = any(line not in shown for line in lines) or (index == 0 and lines == [STANDARD_NOTE])
-            news.extend(line for line in lines if line not in shown or (line == STANDARD_NOTE and current))
-        news = list(dict.fromkeys(news))
-    notes = render_notes(version, commit, build, image, news)
+    notes = render_notes(targets, header, published, previous, night)
     if main:
         notes = nightly.notes(source, main, git.subject(main), git.version(main)) + '\n' + notes
     # Until its firmware reads it, the source repository is private and its links 404.
@@ -857,9 +833,12 @@ def plan(image, receipt, bench_receipt=None, prerelease=False, git=None, github=
         refusals.append('The notes link into the private source repository')
     patterns = host_patterns(root)
     allowed = text_emails((notices or '').encode())
-    refusals += leaks('newt.bin', image, patterns, allowed, binary=True) + leaks('The notes', notes.encode(), patterns, allowed)
-    release = Plan(repository, version, commit, build, image, manifest, notes, notices, refusals, prerelease=night,
-                   source=main)
+    for target in targets:
+        refusals += leaks(target.asset_names[0], target.image, patterns, allowed, binary=True)
+    refusals += leaks('The notes', notes.encode(), patterns, allowed)
+    release = Plan(repository, targets, notes, notices, refusals, prerelease=night, source=main)
+    if night and release.legacy is None:
+        refusals.append('A nightly must carry Xteink X3')
     if hop and source == SOURCE_REPOSITORY:
         public = public or GitHub(SOURCE_REPOSITORY)
         shown = public.release_for(tag)
@@ -884,74 +863,80 @@ def plan(image, receipt, bench_receipt=None, prerelease=False, git=None, github=
 
 
 def describe(release, out):
-    print(f'Release {release.tag} to {release.repository}, ' +
-          ('a pre-release, never Latest' if release.prerelease else 'marked Latest, no pre-release flag'))
-    print(f'Title: Newt {release.version}')
-    print(f'Source commit: {release.commit} (build {release.build}, {VARIANT})')
-    for name, data in zip(ASSETS, (release.image, release.manifest, release.notices)):
-        data = data.encode() if isinstance(data, str) else data
-        print(f'Asset {name}: ' + (f'{len(data):,} bytes, SHA-256 {sha(data)}' if data is not None else 'missing'))
+    print(f'Release {release.tag} to {release.repository}, {release.status}')
+    print(f'Title: {release.title}')
+    print(f'Source commit: {release.commit} (build {release.build})')
+    for name, (size, digest) in release.assets().items():
+        print(f'Asset {name}: {size:,} bytes, SHA-256 {digest}')
     if release.draft is None:
         print('Draft: ' + shlex.join(release.command(out)))
     else:
         print(f"Draft: resume {release.repository} draft {release.draft['id']}, whose assets match")
     print('Publish: ' + shlex.join(publish_command(release.repository, release.draft['id'] if release.draft
-                                                   else '<draft id>', not release.prerelease)))
+                                                   else '<draft id>', release.make_latest)))
     print('--- Notes ---')
     print(release.notes, end='')
     print('--- End of notes ---')
 
 
-def publish(release, out, github, git=None):
-    """Creates (or resumes) the draft, verifies its assets, publishes it with one PATCH, then reads it
-    back by id (and a stable release as devices will). Never deletes. A nightly pushes its tag only after
-    its draft verifies, so a failed check or a newer main (returns False) leaves at most a private draft."""
+def stage_assets(release, out):
+    files = {**release.files(), 'notes.md': release.notes.encode()}
+    require(dict(publish_files(out, files)) == {name: sha(data) for name, data in files.items()},
+            'The written assets differ from the checked files')
+
+
+def publish(release, out, github, git=None, root=ROOT):
+    """Verify the actual draft, publish once, then inspect the public release and Latest."""
+    require(not release.refusals, 'A refused release cannot be published')
     draft = release.draft
     if draft is None:
-        digests = dict(update_publish.publish(out, 'newt', release.image, release.manifest))
-        require(digests == {'newt.bin': sha(release.image), 'newt.manifest': sha(release.manifest)},
-                'The written pair differs from the checked pair')
-        for name, text in (('NOTICES.txt', release.notices), ('notes.md', release.notes)):
-            with (out / name).open('x', encoding='utf-8') as file:
-                file.write(text)
+        stage_assets(release, out)
         draft = github.create_draft(release.command(out), release.tag)
-        require(draft.get('draft') is True and draft.get('tag_name') == release.tag,
-                f'{release.repository} did not return the draft for {release.tag}')
-        mismatch = draft_mismatch(github, draft, release)
-        require(not mismatch, draft_refusals(release, mismatch)[0])
-    # The one irreversible step for a nightly: GitHub publishes the draft at this pushed tag.
-    if release.prerelease and not (git or Git()).push_nightly(release.tag, release.source):
+    draft_id = draft['id']
+    raw_draft = github.release_json(draft_id)
+    draft = json_bytes(raw_draft)
+    require(draft.get('id') == draft_id and draft.get('draft') is True and draft.get('tag_name') == release.tag,
+            f'{release.repository} did not return the draft for {release.tag}')
+    mismatch = draft_mismatch(github, draft, release)
+    require(not mismatch, draft_refusals(release, mismatch)[0])
+    legacy_release_compat.verify(root, raw_draft, release.legacy, github.download)
+    # GitHub's Latest must keep serving the previous X3 when we publish only other targets.
+    expected_latest = draft_id, release.tag
+    if not release.prerelease and not release.make_latest:
+        previous = github.latest()
+        names = {asset['name'] for asset in previous.get('assets', ())}
+        require(previous.get('id') is not None and previous.get('prerelease') is False
+                and set(LEGACY_ASSETS) <= names, '/releases/latest does not have the X3 legacy pair')
+        expected_latest = previous['id'], previous['tag_name']
+    # A nightly pushes its tag only after every draft check. A newer main leaves a private draft.
+    if release.prerelease and not (git or Git(root)).push_nightly(release.tag, release.source):
         return False
     try:
-        github.publish(draft['id'], not release.prerelease)
+        github.publish(draft_id, release.make_latest)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         # GitHub may have published it and only the answer was lost; the read-back decides.
-        print(f'The publish request failed ({error}); reading draft {draft["id"]} back', file=sys.stderr)
-    shown = github.release(draft['id'])
+        print(f'The publish request failed ({error}); reading draft {draft_id} back', file=sys.stderr)
+    shown = github.release(draft_id)
     require(shown.get('draft') is False,
-            f'{release.tag} is still a draft ({release.repository} release {draft["id"]}), so not public; '
+            f'{release.tag} is still a draft ({release.repository} release {draft_id}), so not public; '
             'rerun --publish to resume it')
-    # By id: this release's tag, flag and assets. GitHub never makes a pre-release Latest.
     require(shown.get('tag_name') == release.tag and shown.get('prerelease') is release.prerelease and
             not asset_refusals(github, shown, release.assets()),
-            f'{release.repository} published {release.tag}, but release {draft["id"]} does not show it '
-            f'{"flagged" if release.prerelease else "unflagged"} with exactly {", ".join(ASSETS)}; never delete it '
-            '(docs/RELEASING.md)')
-    # Devices read /releases/latest, so a stable release must be it, with its assets; a nightly never is.
+            f'{release.repository} published {release.tag}, but release {draft_id} has an unexpected tag, flag or '
+            'asset set; never delete it (docs/RELEASING.md)')
     if not release.prerelease:
         latest = github.latest()
-        require(latest.get('id') == draft['id'] and latest.get('tag_name') == release.tag and
-                latest.get('prerelease') is False and not asset_refusals(github, latest, release.assets()),
-                f'{release.repository} published {release.tag}, but /releases/latest does not show it with exactly '
-                f'{", ".join(ASSETS)}; never delete it (docs/RELEASING.md)')
+        require((latest.get('id'), latest.get('tag_name')) == expected_latest and
+                (not release.make_latest or (latest.get('prerelease') is False and
+                                             not asset_refusals(github, latest, release.assets()))),
+                f'{release.repository} published {release.tag}, but /releases/latest does not show the expected '
+                'release and assets; never delete it (docs/RELEASING.md)')
     return True
 
 
 def main(argv=None, git=None, github=None, public=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--image', type=Path, default=ROOT / BUILD_DIRECTORY / 'firmware.bin')
-    parser.add_argument('--receipt', type=Path, default=ROOT / IDENTITY_RECEIPT)
-    parser.add_argument('--bench-receipt', type=Path, help="the bench install check's receipt (docs/RELEASING.md)")
+    add_input_arguments(parser)
     parser.add_argument('--out', type=Path, help='a new folder for the published files (default .build/release/TAG)')
     parser.add_argument('--prerelease', action='store_true', help="a nightly, CI's test build; refused for others")
     parser.add_argument('--publish', action='store_true', help='create the release (the Lead only)')
@@ -960,8 +945,7 @@ def main(argv=None, git=None, github=None, public=None):
     args = parser.parse_args(argv)
     git = git or Git()
     try:
-        release = plan(args.image.read_bytes(), json_bytes(args.receipt.read_bytes()), args.bench_receipt,
-                       args.prerelease, git, github, hop=args.hop, public=public)
+        release = plan(release_inputs(args, ROOT), args.prerelease, git, github, hop=args.hop, public=public)
         github = github or GitHub(release.repository)
         out = args.out or ROOT / '.build/release' / (release.tag + ('-hop' if args.hop else ''))
         describe(release, out)
@@ -978,8 +962,7 @@ def main(argv=None, git=None, github=None, public=None):
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         print(f'Release publish stopped: {error}', file=sys.stderr)
         return 1
-    shows = ' as a pre-release, never Latest,' if release.prerelease else '; /releases/latest shows it'
-    print(f'Published {release.tag} to {release.repository}{shows} with {", ".join(ASSETS)}')
+    print(f'Published {release.tag} to {release.repository} ({release.status}) with {", ".join(release.files())}')
     return 0
 
 
