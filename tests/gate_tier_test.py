@@ -115,6 +115,51 @@ class ControlSelectionTests(unittest.TestCase):
                     expected.append(f'{script} --controls-only')
                 self.assertCountEqual(phases, expected)
 
+    def test_preview_reader_save_timeout_shards_keep_selected_controls(self):
+        root = gate_plan.ROOT
+        script = 'preview_reader_save_timeout_test.py'
+        for included in ('all', '', script):
+            with self.subTest(included=included):
+                phases = [
+                    phase.name for index in range(7)
+                    for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                    if any(Path(arg).name == script for arg in phase.command)
+                ]
+                expected = [f'{script} --cases-only']
+                if included:
+                    expected.extend(f'{script} --controls-only --part={part}' for part in ('1/2', '2/2'))
+                self.assertCountEqual(phases, expected)
+
+        sys.path.insert(0, str(root / 'tests'))
+        import preview_reader_save_timeout_test as save_timeout
+        parts = save_timeout.CONTROL_PARTS
+        self.assertEqual(tuple(parts), ('1/2', '2/2'))
+        part_edits = {name: {row[1] for row in rows} for name, rows in parts.items()}
+        self.assertFalse(part_edits['1/2'] & part_edits['2/2'])
+        labels = [row[2] for rows in parts.values() for row in rows]
+        self.assertEqual(len(labels), 9)
+        self.assertEqual(len(set(labels)), 9)
+        for part, want_builds, want_cases in ((None, 6, 9), ('1/2', 3, 4), ('2/2', 3, 5)):
+            built, ran = [], []
+            def fake_control(edits, optimize=True):
+                self.assertFalse(optimize)
+                built.append(tuple(edits))
+                return Path(f'/fake/{len(built)}')
+            def fake_case(binary):
+                ran.append(binary)
+                return 'cold boot did not start on Home; Books could not switch'
+            patched_parts = {
+                name: tuple((fake_case, edit, label, req) for _, edit, label, req in rows)
+                for name, rows in parts.items()
+            }
+            with (
+                patch.object(save_timeout, 'CONTROL_PARTS', patched_parts),
+                patch.object(save_timeout.rust_preview, 'control', side_effect=fake_control),
+            ):
+                save_timeout.run_controls(part)
+            self.assertEqual(len(built), want_builds)
+            self.assertEqual(len(ran), want_cases)
+
     def test_foundation_shards_keep_each_selected_campaign_once(self):
         root = gate_plan.ROOT
         owners = gate_tier.changed_tests(root, ['rust/tests/stats_controls.py'])
