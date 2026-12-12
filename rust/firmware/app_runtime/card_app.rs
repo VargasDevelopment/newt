@@ -60,7 +60,7 @@ impl Prompt {
             Choice::Stay | Choice::Install => {}
             Choice::Sleep => *self = Self::Ready,
             Choice::Leave if matches!(self, Self::Refused(problem) if problem.retry()) => *self = Self::Ready,
-            Choice::Leave | Choice::Open | Choice::Home => *self = Self::Settled,
+            Choice::Leave | Choice::Open | Choice::Exit => *self = Self::Settled,
         }
         Some(choice)
     }

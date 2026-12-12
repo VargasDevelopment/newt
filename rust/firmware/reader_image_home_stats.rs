@@ -5,7 +5,7 @@ use super::{Runtime, cover_idle::SETTLE_MS, millis};
 use crate::{app_image::{Application, Events, Home}, reader_book::StatsCondition,
     serial_console::SerialConsole};
 use newt_core::{
-    app::{self, DevicePage, Screen},
+    app::Screen,
     crossink_import::{ImportReport, ImportResult, import_cross_ink},
     reading_stats_service::{StatsKind, StatsReport, StatsResult, refresh_sleep_streak, seed_stats},
 };
@@ -19,7 +19,7 @@ fn input_pending(events: &Events<'_, '_>, log: &SerialConsole) -> bool {
 }
 
 fn reading_stats_page(ui: &Application<'_>) -> bool {
-    ui.app.screen == Screen::Device && app::device_page(&ui.app) == DevicePage::ReadingStats
+    ui.app.screen == Screen::Stats
 }
 
 impl Runtime {
@@ -34,7 +34,7 @@ impl Runtime {
     pub(super) fn service_home_reading_stats_image(&mut self, home: &mut Home<'_>,
         ui: &Application<'_>, events: &Events<'_, '_>,
     ) -> Option<bool> {
-        if !matches!(ui.app.screen, Screen::Home | Screen::Device) { return None; }
+        if !matches!(ui.app.screen, Screen::Home | Screen::Device | Screen::Stats) { return None; }
         let condition = self.statistics.condition;
         if condition == StatsCondition::Seeded {
             return self.service_crossink_import_image(home, ui, events)

@@ -33,7 +33,8 @@ pub enum View {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Intent {
     None,
-    Home,
+    /// Leave Pocket Pause for the place Apps opened from.
+    Exit,
     Sleep,
     Save,
 }
@@ -136,7 +137,7 @@ impl State {
         }
         if action == Action::Back {
             if self.view == View::Experience {
-                return Intent::Home;
+                return Intent::Exit;
             }
             self.view = View::Experience;
             self.draft_mask = self.enabled_mask;

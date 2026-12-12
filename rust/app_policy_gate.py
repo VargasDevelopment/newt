@@ -80,7 +80,7 @@ def check(gate, snapshot, positive_only):
         invalid_requests = ['', valid[:-1], valid + '\n', valid.replace('\n', '\r\n'),
                             valid + 'H 00\n', valid + 'BOGUS\n',
                             valid.replace('H 0', 'H 4294967296'),
-                            valid.replace('H 0', 'D 8 0 0 0 0 0 0 0 0 0 0 0 0')]
+                            valid.replace('H 0', 'D 9 0 0 0 0 0 0 0 0 0 0 0 0')]
         for binary in (rust,):
             for request in invalid_requests:
                 rejected = support.inherited_child([binary], input=request.encode())

@@ -21,7 +21,7 @@ import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, RIGHT, POWER = 0, 1, 3, 6
-APPS = (RIGHT, CONFIRM)  # From Home after a cold boot.
+APPS = tuple(preview_driver.SCREENS['app'])  # From Home after a cold boot.
 
 
 def play(binary, package, *boots):

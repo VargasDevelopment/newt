@@ -14,7 +14,7 @@ import rust_preview
 from a4_clock_update_test import pcf8563
 from a4_confirm_row_test import keys_and_taps, taps_only
 
-SETTINGS = ((440, 658), (200, 360))
+STATS = ((276, 658),)
 BOOK = ((112, 660), (390, 250), (280, 400))
 
 
@@ -48,7 +48,7 @@ def browse(firmware, world, orientation, book):
     def tap(x, y):
         return portrait(facing, x, y)
 
-    start = (*BOOK, tap(250, 310 if wide else 450)) if book else SETTINGS
+    start = (*BOOK, tap(250, 310 if wide else 450)) if book else STATS
     tabs = (178 if wide else 318) if book else 182
     mid = (353 if orientation == "landscape-cw" else 369) if wide else 276
     step = (422 if wide else 562) if book else 681
@@ -88,7 +88,7 @@ def archive_reads(firmware, world):
     trace = world / "card-trace.txt"
     trace.unlink(missing_ok=True)
     # One open by Summary, one by Time of day. April is in the ledger.
-    taps_only(firmware, world, [*SETTINGS, (400, 182), (4, 430)])
+    taps_only(firmware, world, [*STATS, (400, 182), (4, 430)])
     opens = trace.read_text().splitlines().count("open /newt-sd/Newt/Stats/sm202601.nrs")
     assert opens == 2, f"expected two January opens, got {opens}"
 

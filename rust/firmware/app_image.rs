@@ -258,8 +258,7 @@ impl<'sdk> Application<'sdk> {
         events: &mut Events<'_, '_>,
     ) -> Result<Dispatch, HardwareError> {
         let count = self.catalog.as_ref().map_or(0, |catalog| catalog.size());
-        let random = if self.app.screen == Screen::TinyApp
-            || self.app.screen == Screen::Home && self.app.selected == 1 && action == Action::Activate {
+        let random = if self.app.screen == Screen::TinyApp || app::opens_apps(&self.app, action) {
             self.hardware.random_word()?
         } else { 0 }; // Not consumed outside Tiny/Pause; no entropy is promised.
         let was_home = self.app.screen == Screen::Home;
@@ -358,8 +357,7 @@ impl<'sdk> Application<'sdk> {
         prepared.bar.modality = displayed.modality.current();
         home_refresh.invalidate();
         home_cover.release();
-        let stats = runtime.rest.app.screen == Screen::Device
-            && app::device_page(runtime.rest.app) == app::DevicePage::ReadingStats;
+        let stats = runtime.rest.app.screen == Screen::Stats;
         let painted = if matches!(setup.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary) {
             if let Some(touch) = displayed.touch.get() {
                 crate::computer_setup::render(setup, quick_start.notice, &prepared.bar, logical,

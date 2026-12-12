@@ -44,6 +44,8 @@ def screen(world):
 # Page Confirm rows. Where no footer labels Confirm, each page whose Confirm is
 # its own action draws it as a row; these taps land on those rows.
 INERT = (4, 430)
+# Home's Settings tile, then Settings' fifth row, Apps.
+APPS = ((440, 658), (87, 353))
 
 
 def setup_summary(firmware):
@@ -84,7 +86,7 @@ def card_app_install(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.app_world(firmware, world, "offer")
-        taps_only(firmware, world, ((276, 658), (200, 547), INERT))
+        taps_only(firmware, world, (*APPS, (200, 547), INERT))
         assert (world / "nvs/newt_apps/slot0").exists(), "the card app offer's Install row did not install"
 
 
@@ -94,13 +96,13 @@ def card_app_open(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.app_world(firmware, world, "offer")
-        frames, _ = keys_and_taps(firmware, world, [10, preview_driver.CONFIRM, 11, 12],
-                                  ((276, 658), (200, 317), INERT))
+        frames, _ = keys_and_taps(firmware, world, [10, 11, preview_driver.CONFIRM, 12, 13],
+                                  (*APPS, (200, 317), INERT))
         assert (world / "nvs/newt_apps/slot0").exists(), "the Confirm key did not install the card app"
-        _, _, installed, opened = frames
+        _, _, _, installed, opened = frames
         assert opened != installed, "Installed's Open row did not open the app"
-        again, _ = taps_only(firmware, world, ((276, 658), INERT))
-        assert again[1] == opened, "Installed's Open row did not open the installed app"
+        again, _ = taps_only(firmware, world, (*APPS, INERT))
+        assert again[2] == opened, "Installed's Open row did not open the installed app"
 
 
 def row_label_bottom(pbm, name):
@@ -135,9 +137,9 @@ def card_app_long_offer(firmware):
         for version in ("1.2.0", "1.2.1"):
             (world / "card/Newt/Apps/wide.newt").write_bytes(wide_app(version))
             before = saved() if slots.exists() else {}
-            taps_only(firmware, world, ((276, 658),))
+            taps_only(firmware, world, APPS)
             bottom = row_label_bottom((world / "frame.pbm").read_bytes(), f"{version} Install")
-            taps_only(firmware, world, ((276, 658), (200, bottom - 12)))
+            taps_only(firmware, world, (*APPS, (200, bottom - 12)))
             assert slots.exists() and saved() != before, f"the long {version} offer's Install row did not install"
 
 
@@ -149,17 +151,17 @@ def card_app_select(firmware):
         books.mkdir(parents=True)
         shutil.copyfile(preview_driver.SAMPLE, books / "Lantern.epub")
         preview_driver.app_world(firmware, world, "installed")
-        taps_only(firmware, world, ((276, 658), INERT))
+        taps_only(firmware, world, (*APPS, INERT))
         bottom = row_label_bottom((world / "frame.pbm").read_bytes(), "Select")
-        taps_only(firmware, world, ((276, 658), (200, bottom - 12), INERT))
+        taps_only(firmware, world, (*APPS, (200, bottom - 12), INERT))
         assert screen(world) == "4", "the card app's Select row did not open the book"
 
 
 def pause_edit(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
-        frames, _ = taps_only(firmware, world, ((276, 658), (200, 386), (112, 127), INERT))
-        _, prompt, edit, back = frames
+        frames, _ = taps_only(firmware, world, (*APPS, (200, 386), (112, 127), INERT))
+        _, _, prompt, edit, back = frames
         assert edit != prompt, "Pocket pause's Edit row did not open Your pauses"
         assert back == prompt, "Back from Your pauses did not return to the pause"
 
@@ -169,12 +171,12 @@ def pause_edit_when_off(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         # Apps, Edit, the three pauses' rows to Off, then Save pauses.
-        saved, _ = taps_only(firmware, world, ((276, 658), (200, 386), (200, 267), (200, 312), (200, 353), (200, 398), INERT))
+        saved, _ = taps_only(firmware, world, (*APPS, (200, 386), (200, 267), (200, 312), (200, 353), (200, 398), INERT))
         off = saved[-1]
         bottom = row_label_bottom((world / "frame.pbm").read_bytes(), "pauses-off Edit")
         # A cold boot keeps the saved choice.
-        frames, _ = taps_only(firmware, world, ((276, 658), (200, bottom - 12), INERT))
-        _, prompt, edit = frames
+        frames, _ = taps_only(firmware, world, (*APPS, (200, bottom - 12), INERT))
+        _, _, prompt, edit = frames
         assert prompt == off, "the saved pauses-off prompt did not return after a cold boot"
         assert edit != prompt, "the pauses-off Edit row did not open Your pauses"
 

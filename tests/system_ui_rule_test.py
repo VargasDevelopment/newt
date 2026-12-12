@@ -24,7 +24,9 @@ CENTERS = (95, 201, 331, 437)  # Home's four button cells, in hardware order
 PRESSES = ("back", "activate", "previous", "next")  # the same order, as preview actions
 SETTINGS = "next,next,activate"
 ZONE_LIST = SETTINGS + ",activate"  # opens on the published zone, the list's top
-POCKET = "next,activate"
+# Apps is Settings' fifth row; Stats is Home's centre section.
+POCKET = SETTINGS + ",next" * 4 + ",activate"
+STATS = "next,activate"
 # Your pauses, from Pocket Pause: Select toggles the focused prompt (three rows,
 # then Save), and Save returns to the experience with the new prompts.
 EDIT = POCKET + ",activate"
@@ -68,9 +70,9 @@ SCREENS = {
     "first-newt": FIRST_NEWT,
     "developer": FIRST_NEWT + ",previous,next,previous,next",
     "developer-on": FIRST_NEWT + ",previous,next,previous,next,activate",
-    "reading-statistics": SETTINGS + ",next" * 4 + ",activate",
-    "reading-statistics-days": SETTINGS + ",next" * 4 + ",activate,next",
-    "reading-statistics-periods": SETTINGS + ",next" * 4 + ",activate,next,next",
+    "reading-statistics": STATS,
+    "reading-statistics-days": STATS + ",next",
+    "reading-statistics-periods": STATS + ",next,next",
     # Quick start (Settings' last row): every step in sequence.
     "quick-start-welcome": SETTINGS + ",next" * 9 + ",activate",
     "quick-start-reading": SETTINGS + ",next" * 9 + ",activate,activate",

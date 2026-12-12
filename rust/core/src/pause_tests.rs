@@ -69,7 +69,7 @@ fn draft_navigation_cancel_and_save_preserve_committed_choices() {
         ),
         (2, Prompt::MOVE, Prompt::MOVE, false)
     );
-    assert_eq!(state.dispatch(Action::Back, 0), Intent::Home);
+    assert_eq!(state.dispatch(Action::Back, 0), Intent::Exit);
     assert_eq!(state.dispatch(Action::Sleep, 0), Intent::Sleep);
 }
 

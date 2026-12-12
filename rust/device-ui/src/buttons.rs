@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Single-source button definitions and interaction contracts for Device pages.
-use crate::{DeviceInfo, FirmwareSwitch, stats::stats_graph_buttons};
+use crate::{DeviceInfo, FirmwareSwitch};
 use newt_core::{
-    app::{AboutView, Action, AppState, DevicePage, SettingsRow, device_page, stats_graph_position},
+    app::{AboutView, Action, AppState, DevicePage, SettingsRow, device_page},
     time_zone::TIME_ZONE_COUNT,
 };
 use newt_system_ui::{ActionSet, ButtonContract, SystemButtons, clamped_list_buttons};
@@ -75,7 +75,6 @@ pub fn device_page_buttons(state: &AppState, info: &DeviceInfo<'_>) -> SystemBut
         DevicePage::SleepScreen => sleep_screen_buttons(state.list_focus.into()),
         DevicePage::About => about_buttons(state.about),
         DevicePage::WhatsNew => whats_new_buttons(),
-        DevicePage::ReadingStats => stats_graph_buttons(stats_graph_position(state.list_focus).view),
         DevicePage::FirstNewt => first_newt_buttons(),
         DevicePage::Developer => developer_buttons(),
         DevicePage::HolidayOutfits => holiday_outfits_buttons(state.list_focus.into()),

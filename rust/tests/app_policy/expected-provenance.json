@@ -1,10 +1,10 @@
 {
   "producer": "one-time frozen alpha.16 C++ capture",
   "reference_revision": "9c627fe5cdc4d53bd2feca6a51ea5c5aa0cab6ca",
-  "cases": 25075,
+  "cases": 25082,
   "original_cases_preserved": 25074,
   "changed_existing_outputs": 2254,
-  "fixture_sha256": "408456938d1285b4eba7567ffcdb3698b0d13e99a2fcd3a8a55f80455c9c61eb",
+  "fixture_sha256": "3b96e076770a3f3bc08f142dd359f526f590c5a57837728743c961f077fb592d",
   "source_sha256": {
     "include/newt/app.h": "f4e187a681cf8050921cadfa41060c6040515b80b8a46a5be02793480d015d3a",
     "src/app.cpp": "69f650bef3f222dd3b54b3fb16ae8220b678f6026aec41829451277373410db6",
@@ -12,5 +12,5 @@
   },
   "capture_driver_sha256": "6baef72831d83f58dcc38b58c5122de828c866a109473b7246bc8e82d2754194",
   "input_adapter": "AP1 selected/page parse as u32 and assign to alpha.16 uint8_t fields; original 25,074 inputs retained",
-  "newt_owned_deltas": "14 SleepScreen row-3 / HolidayOutfits cases (#128): 13 Next presses from focus 2 to row 3 (Holiday outfits) and 1 Activate press from focus 3 opening DevicePage::HolidayOutfits (page 9)."
+  "newt_owned_deltas": "14 SleepScreen row-3 / HolidayOutfits cases (#128): 13 Next presses from focus 2 to row 3 (Holiday outfits) and 1 Activate press from focus 3 opening DevicePage::HolidayOutfits (page 9). Home Stats and Settings Apps (NEWT-367): 7 added authored cases (Stats screen 8 and the Apps row); 1284 changed outputs, each in one class: 1 H 1 is Stats (route 8); 28 Home Activate on the centre section opens Stats (8), not Apps (5); 140 Back from Apps (5) returns to Settings (2) with its rows kept; 6 Activate on Settings' fifth row, now Apps, opens Apps (5); 1073 open fifth-row states, which Reading statistics owned and nothing now reaches, derive Diagnostics (1); 36 such states behind About or First Newt change only the page derived after Back."
 }

@@ -35,9 +35,11 @@ BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT_MINUTE, QUEUED = range(9)
 # action_for_button: Back is Read on Home, so "read" and "back" are one button.
 ACTIONS = {'previous': LEFT, 'up': UP, 'next': RIGHT, 'down': DOWN, 'activate': CONFIRM,
            'back': BACK, 'read': BACK, 'sleep': POWER, 'wake': WAKE}
-# From Home, whose Books section has focus after a cold boot.
-SCREENS = {'home': [], 'library': [CONFIRM], 'app': [RIGHT, CONFIRM], 'device': [RIGHT, RIGHT, CONFIRM],
-           'epub': [BACK], 'sleeping': [POWER]}
+# From Home, whose Books section has focus after a cold boot. Apps is the
+# fifth row of Settings.
+SETTINGS = [RIGHT, RIGHT, CONFIRM]
+SCREENS = {'home': [], 'library': [CONFIRM], 'stats': [RIGHT, CONFIRM], 'device': SETTINGS,
+           'app': SETTINGS + [RIGHT] * 4 + [CONFIRM], 'epub': [BACK], 'sleeping': [POWER]}
 # Quick Start from a new card: skip it, or Start and answer its four steps
 # (reading orientation, then skip the time zone and Wi-Fi, then Next, Done).
 SKIP_QUICK_START = [RIGHT, CONFIRM]
@@ -272,7 +274,7 @@ def app_world(firmware, directory, name):
         # A newer record format, or a damaged slot beside a missing one.
         (slots / 'slot0').write_bytes(b'NEWTGEN2' + bytes(683) if name == 'storage' else bytes(range(256)) * 2 + bytes(179))
     if name in ('installed', 'revert'):
-        play(firmware, directory, [RIGHT, CONFIRM, CONFIRM])
+        play(firmware, directory, SCREENS['app'] + [CONFIRM])
         fresh(directory)
         assert (slots / 'slot0').exists(), 'setup installed no app'
     if name == 'revert':
