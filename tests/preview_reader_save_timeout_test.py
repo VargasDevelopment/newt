@@ -12,6 +12,7 @@ Back during a reopen after a verified save publishes Home (#251). Power
 during the same reopen keeps the reading destination.
 """
 from pathlib import Path
+import argparse
 import shutil
 import sys
 import tempfile
@@ -305,34 +306,67 @@ SKIP_SAVED_HOME = (
 )
 
 
-def main():
-    binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    for case in (back_during_saved_reopen, power_during_saved_reopen, back_during_reopen_with_refused_writes,
-                 saved_page_frees_books,
-                 early_timeout_stays_pending, early_timeout_with_refused_writes_stays_pending,
-                 early_timeout_with_back_keeps_settings, refused_page_stays_pending, unconfirmed_save_stays_pending,
-                 closed_sample_stays_in_reader):
-        check(case, binary)
-    if not negative_controls(__file__):
-        return
-    for case, edit, label in (
-        (saved_page_frees_books, STAYS_IN_READER, 'stays-in-reader'),
-        (saved_page_frees_books, SKIP_SAVED_HOME, 'timeout-keeps-reading-destination'),
-        (early_timeout_stays_pending, UNSAVED_DROPPED, 'early-page-dropped'),
-        (early_timeout_with_refused_writes_stays_pending, UNSAVED_DROPPED, 'refused-early-page-dropped'),
-        (early_timeout_with_back_keeps_settings, REFLOW_SKIPPED, 'reflow-skipped'),
-        (refused_page_stays_pending, UNSAVED_DROPPED, 'refused-page-dropped'),
-        (unconfirmed_save_stays_pending, UNCONFIRMED_DROPPED, 'unconfirmed-save-dropped'),
-        (closed_sample_stays_in_reader, CLOSED_LEAVES, 'closed-leaves'),
-    ):
-        problem = case(rust_preview.control([edit], optimize=False))
-        if not problem:
-            raise SystemExit(f'FAIL control {label}: {case.__name__} did not notice')
+CASES = (
+    back_during_saved_reopen, power_during_saved_reopen, back_during_reopen_with_refused_writes,
+    saved_page_frees_books,
+    early_timeout_stays_pending, early_timeout_with_refused_writes_stays_pending,
+    early_timeout_with_back_keeps_settings, refused_page_stays_pending, unconfirmed_save_stays_pending,
+    closed_sample_stays_in_reader,
+)
+# Partitioned by unique edit (3 compiled controls per part) so each gate phase
+# stays well inside the single-phase CPU budget without rebuilding shared edits.
+CONTROL_PARTS = {
+    '1/2': (
+        (saved_page_frees_books, STAYS_IN_READER, 'stays-in-reader', ()),
+        (saved_page_frees_books, SKIP_SAVED_HOME, 'timeout-keeps-reading-destination', ()),
+        (back_during_saved_reopen, SKIP_SAVED_HOME, 'skip-saved-home',
+         ('cold boot did not start on Home', 'Books could not switch')),
+        (closed_sample_stays_in_reader, CLOSED_LEAVES, 'closed-leaves', ()),
+    ),
+    '2/2': (
+        (early_timeout_stays_pending, UNSAVED_DROPPED, 'early-page-dropped', ()),
+        (early_timeout_with_refused_writes_stays_pending, UNSAVED_DROPPED, 'refused-early-page-dropped', ()),
+        (refused_page_stays_pending, UNSAVED_DROPPED, 'refused-page-dropped', ()),
+        (early_timeout_with_back_keeps_settings, REFLOW_SKIPPED, 'reflow-skipped', ()),
+        (unconfirmed_save_stays_pending, UNCONFIRMED_DROPPED, 'unconfirmed-save-dropped', ()),
+    ),
+}
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description='Preview tests for Reading settings Save timeouts.')
+    parser.add_argument('binary', nargs='?', help='optional prebuilt newt-preview binary')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cases-only', action='store_true', help='run only the positive cases')
+    mode.add_argument('--controls-only', action='store_true', help='run only the compiled negative controls')
+    parser.add_argument('--part', choices=tuple(CONTROL_PARTS), help='run one partition of the negative controls')
+    args = parser.parse_args(argv)
+    if args.part and args.cases_only:
+        parser.error('--part cannot be combined with --cases-only')
+    return args
+
+
+def run_controls(part=None):
+    rows = CONTROL_PARTS[part] if part else tuple(row for group in CONTROL_PARTS.values() for row in group)
+    built = {}
+    for case, edit, label, required in rows:
+        if edit not in built:
+            built[edit] = rust_preview.control([edit], optimize=False)
+        problem = case(built[edit])
+        if not problem or any(needle not in problem for needle in required):
+            detail = problem or f'{case.__name__} did not notice'
+            raise SystemExit(f'FAIL control {label}: {detail}')
         print(f'PASS control {label}: {problem}')
-    problem = back_during_saved_reopen(rust_preview.control([SKIP_SAVED_HOME], optimize=False))
-    if not problem or 'cold boot did not start on Home' not in problem or 'Books could not switch' not in problem:
-        raise SystemExit(f'FAIL control skip-saved-home: {problem}')
-    print(f'PASS control skip-saved-home: {problem}')
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    binary = rust_preview.FIRMWARE if args.binary else rust_preview.build()
+    if not args.controls_only:
+        for case in CASES:
+            check(case, binary)
+    if not args.cases_only and (args.controls_only or args.part or negative_controls(__file__)):
+        run_controls(args.part)
 
 
 if __name__ == '__main__':
