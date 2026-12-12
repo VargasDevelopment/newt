@@ -10,7 +10,7 @@ import struct
 
 import x3_slots
 from daily_firmware import A4_VARIANT, FIRMWARE_BUILD
-from device_profiles import X3
+from device_profiles import A4, X3
 from x3_slots import HEAD, SECTOR
 
 FLASH, CAPACITY, SLOTS, USABLE = X3.flash_bytes, X3.slot_bytes, X3.slots, X3.usable_bytes
@@ -90,6 +90,9 @@ def other_image(path, image_sha256):
 
 def partition_layout(table, profile=X3):
     require(len(table) in (0xc00, SECTOR), 'Expected a generated partition table')
+    if profile == A4:
+        require(table == profile.partition_table.ljust(len(table), b'\xff'),
+                'Partition table differs from the A4 factory layout')
     entries = []
     for at in range(0, len(table), 32):
         magic, kind, subtype, offset, size, label, flags = struct.unpack_from('<HBBII16sI', table, at)

@@ -130,11 +130,10 @@ def require_descriptor(data: bytes, version: str, build_id: str, elf_digest: byt
 
 
 def require_partitions(binary_table, expected, image_bytes):
-    if binary_table != expected.to_binary():
+    if binary_table != expected or binary_table != A4.partition_table:
         raise ValueError('Partition table differs from the A4 layout')
-    app = next((part for part in expected if (part.type, part.subtype) == (0, 0x10)), None)
-    if app is None or app.offset != A4.slots[0] or image_bytes > app.size:
-        raise ValueError(f'A4 image does not fit the boot app partition at {A4.slots[0]:#x}')
+    if image_bytes > A4.usable_bytes:
+        raise ValueError(f'A4 image does not fit the usable slot ({A4.usable_bytes} bytes)')
 
 
 def verify(directory: Path, nm: Path, version: str, build_id: str,
@@ -163,4 +162,4 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
     expected = partition_table.from_csv(partition_csv.read_text())
     expected.verify()
     expected.verify_size_fits(A4.flash_bytes)
-    require_partitions(binary_table, expected, len(data))
+    require_partitions(binary_table, expected.to_binary(), len(data))

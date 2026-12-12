@@ -71,7 +71,12 @@ impl Target {
                 screen: x3::SCREEN,
                 input: x3::INPUT_CAPS,
                 capabilities: Capabilities { frontlight: false, rtc: true, wifi_update: true, ota: true },
-                slots: SLOTS,
+                slots: SlotGeometry {
+                    offsets: [0x10000, 0x780000],
+                    bytes: 0x770000,
+                    usable_bytes: 7_016_448,
+                    otadata: 0xe000,
+                },
                 partition_csv: "rust/firmware/x3_existing_partitions.csv",
                 legacy_release_alias: true,
             },
@@ -84,8 +89,12 @@ impl Target {
                 screen: a4::SCREEN,
                 input: a4::INPUT_CAPS,
                 capabilities: Capabilities { frontlight: true, rtc: false, wifi_update: false, ota: true },
-                // The A4 layout is for the development image. A stock layout has yet to be qualified.
-                slots: SLOTS,
+                slots: SlotGeometry {
+                    offsets: [0x10000, 0x510000],
+                    bytes: 0x500000,
+                    usable_bytes: 4_718_592,
+                    otadata: 0xe000,
+                },
                 partition_csv: "rust/firmware/a4_partitions.csv",
                 legacy_release_alias: false,
             },
@@ -160,13 +169,6 @@ pub struct SlotGeometry {
     pub usable_bytes: u32,
     pub otadata: u32,
 }
-
-const SLOTS: SlotGeometry = SlotGeometry {
-    offsets: [0x10000, 0x780000],
-    bytes: 0x770000,
-    usable_bytes: 7_016_448,
-    otadata: 0xe000,
-};
 
 #[cfg(feature = "a4")]
 pub const CURRENT: TargetProfile = Target::A4.profile();

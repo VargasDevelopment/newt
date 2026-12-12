@@ -6,6 +6,7 @@ import zlib
 
 import bench_candidate as candidate
 import x3_slots
+from device_profiles import X3
 
 MAC = '02:12:23:34:45:56'
 IDENTITY = {'mac': MAC, 'port': '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_' + MAC.upper() + '-if00'}
@@ -37,13 +38,13 @@ def descriptor(project, version, elf):
     return bytes(data)
 
 
-def app_bytes(build, extra=0, project='arduino-lib-builder', newt=True, elf='11' * 32):
+def app_bytes(build, extra=0, project='arduino-lib-builder', newt=True, elf='11' * 32, profile=X3):
     """One segment: the app descriptor, Newt's mark when `newt`, then the build."""
     header = bytearray(24)
     header[:4] = b'\xe9\x01\x02\x4f'
-    struct.pack_into('<H', header, 12, 5)
+    struct.pack_into('<H', header, 12, profile.chip_id)
     header[23] = 1
-    mark = x3_slots.NEWT_MARK if newt else b'\0' * len(x3_slots.NEWT_MARK)
+    mark = profile.mark if newt else bytes(len(profile.mark))
     payload = descriptor(project, build, elf) + mark + build.encode() + b'\0' + bytes(range(255)) + b'x' * extra
     payload += b'\0' * (-len(payload) % 4)  # segment lengths are a multiple of 4, as esptool writes them
     data = bytes(header) + struct.pack('<II', 0x3c000020, len(payload)) + payload

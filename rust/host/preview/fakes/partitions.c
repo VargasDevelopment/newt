@@ -22,8 +22,9 @@
 #include <string.h>
 
 struct partition { const char *name; uint32_t bytes; };
-/* The X3 table: two 0x770000-byte app slots and one two-sector otadata. */
-static const struct partition partitions[] = {{"app0", 0x770000}, {"app1", 0x770000}, {"otadata", 0x2000}};
+static const struct partition partitions[] = {
+    {"app0", NEWT_PREVIEW_SLOT_BYTES}, {"app1", NEWT_PREVIEW_SLOT_BYTES}, {"otadata", 0x2000}
+};
 static int written[3];
 enum { ESP_FAIL = -1, ESP_ERR_INVALID_ARG = 0x102 };
 

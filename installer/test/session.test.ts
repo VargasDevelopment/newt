@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { md5Hex } from '../src/digest.ts';
+import { md5Hex, sha256Hex, toHex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
-import { checkFile, type Firmware, firmwareName } from '../src/image.ts';
+import { checkFile, checkNewt, type Firmware, firmwareName } from '../src/image.ts';
 import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
 import { bootSlot, classify, HEAD_BYTES, OtaState, readRecords, SECTOR } from '../src/slots.ts';
 import { CONFIRM_SECONDS, PortNotOpened, type Problem, type Screen, Session, type Survey } from '../src/session.ts';
 import { spareNote } from '../src/view.ts';
 import { FakeX3, x3 } from './fake-device.ts';
-import { X3 } from '../src/devices.ts';
+import { A4, romChip, X3 } from '../src/devices.ts';
+import { writeManifest } from '../src/manifest.ts';
 
 const { Invalid, PendingVerify, Valid } = OtaState;
 const isOtadata = (offset: number) => offset >= X3_LAYOUT.otadata && offset < X3_LAYOUT.otadata + 2 * SECTOR;
@@ -65,6 +66,39 @@ function problem(h: Harness): Problem | null {
   const screen = h.session.screen;
   return screen.kind === 'error' ? screen.problem : null;
 }
+
+describe('factory A4', () => {
+  async function release(image: Uint8Array) {
+    const manifest = writeManifest({ target: A4.id, ...NEWT.newt!, size: image.length, sha256: await sha256Hex(image) });
+    return checkNewt(manifest, image, A4);
+  }
+
+  it('preserves stock in app0 and writes only app1 and the first selection sector', async () => {
+    const device = new FakeX3();
+    device.chip = romChip(A4);
+    const table = tableBytes(A4.partitions);
+    expect(toHex(table.subarray(240, 256))).toBe('0f2a0cc907fcda503e18d4969a7f193b');
+    device.flash.set(table, TABLE_OFFSET);
+    const stock = await appImage({ project: 'eegoread_firmware', version: 'V1.1.7' }, A4);
+    device.flash.set(stock, 0x10000);
+    const image = await appImage(NEWT, A4);
+    const session = new Session({
+      requestPort: async () => 'port', open: async () => device, newt: release(image), wait: async () => {},
+    }, true, A4);
+    await session.installNewt();
+    session.next();
+    await session.install();
+    expect(session.screen.kind).toBe('done');
+    expect(device.writes).toEqual([[0x510000, image.length], [0xe000, SECTOR]]);
+    expect(device.flash.subarray(0x10000, 0x10000 + stock.length)).toEqual(stock);
+  });
+
+  it('rejects a Newt release that would use the reserve inside the 5 MiB slot', async () => {
+    const image = await appImage({ ...NEWT, extra: 4_718_592 }, A4);
+    expect(image.length).toBeLessThan(0x500000);
+    expect(await release(image)).toBeNull();
+  });
+});
 
 describe('installing', () => {
   const starts: [string, [AppSpec | null, AppSpec | null], Parameters<typeof x3>[1], 0 | 1, 0 | 1][] = [

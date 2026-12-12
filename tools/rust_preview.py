@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import firmware_host_build as host_build
 from daily_firmware import FEATURES
+from device_profiles import A4, X3
 
 BINARY = ROOT / '.build/newt-preview'
 WORK = ROOT / '.build/rust-preview'
@@ -206,7 +207,8 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     directory.write_text(posix_directory(
         (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
     build.posix_objects(build.native_io(native_io), PREVIEW / 'fakes/ports.c',
-                        extra=[('download', work / 'download.c'), *others], directory=directory, defines=defines)
+                        extra=[('download', work / 'download.c'), *others], directory=directory,
+                        defines=(*defines, f'-DNEWT_PREVIEW_SLOT_BYTES={(A4 if a4 else X3).slot_bytes}'))
     if a4:
         build_a4_panel(build)
     features = FEATURES if dev_usb else tuple(f for f in FEATURES if f != 'dev-usb')

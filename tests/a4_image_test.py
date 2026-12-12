@@ -4,9 +4,9 @@ from pathlib import Path
 import struct
 import sys
 import unittest
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from device_profiles import A4, X3
 from a4_image import (elf_memory_usage_from_sections, parse_size_sections,
                       require_descriptor, require_partitions, require_s3_header,
                       require_s3_link_boundaries, require_wire_free)
@@ -74,16 +74,17 @@ class A4ImageTest(unittest.TestCase):
             require_s3_header(image)
 
     def test_partition_bytes_must_match_the_a4_recipe(self):
-        class ExpectedLayout(list):
-            def to_binary(self):
-                return b'a4 layout'
-
-        expected = ExpectedLayout([SimpleNamespace(type=0, subtype=0x10, offset=0x10000, size=4096)])
-        require_partitions(b'a4 layout', expected, 4096)
-        with self.assertRaisesRegex(ValueError, 'differs from the A4 layout'):
-            require_partitions(b'different layout', expected, 4096)
-        with self.assertRaisesRegex(ValueError, 'does not fit'):
-            require_partitions(b'a4 layout', expected, 4097)
+        table = A4.partition_table
+        # MD5 stored after the seven entries on a retail A4 running V1.1.7.
+        self.assertEqual(table[240:256].hex(), '0f2a0cc907fcda503e18d4969a7f193b')
+        require_partitions(table, table, 4_718_592)
+        for actual, recipe in ((X3.partition_table, table), (table, X3.partition_table),
+                               (X3.partition_table, X3.partition_table)):
+            with self.assertRaisesRegex(ValueError, 'differs from the A4 layout'):
+                require_partitions(actual, recipe, 4096)
+        for size in (4_718_593, 0x500001):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, 'does not fit'):
+                require_partitions(table, table, size)
 
     def test_descriptor_binds_device_version_build_and_elf(self):
         image = bytearray(0x158)

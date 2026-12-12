@@ -5,6 +5,14 @@ N16R8 (16 MiB flash and 8 MiB octal PSRAM). It enables offline reading,
 the embedded sample, and DEV USB diagnostics. Physical acceptance is tracked
 in NEWT-109.
 
+The A4 keeps its factory partition table at `0x8000`. Its two 5 MiB app slots
+start at `0x10000` and `0x510000`. Newt reserves 10% rounded up to whole
+4 KiB sectors, leaving 4,718,592 bytes per image. The stock fonts begin
+immediately after app1 at `0xa10000`, followed by SPIFFS at `0xef0000` and
+the core dump at `0xff0000`. The build verifies `partitions.bin` against
+the device registry. Never flash it onto an A4. The bench tool supports
+only read-only slot inspection for `--target eego-a4`.
+
 Use the project's pinned PlatformIO view and an already provisioned S3 toolchain
 store. The store contains its provenance receipt, the Xtensa GCC 14.2.0 toolchain
 under `gcc/xtensa-esp-elf`, the Arduino 3.3.7 ESP32-S3 libraries under
