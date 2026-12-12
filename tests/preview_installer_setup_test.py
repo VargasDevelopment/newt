@@ -59,7 +59,7 @@ LOCK_AFTER_FAILED_STEP = (
 STOP_ON_LINK_LOSS = (
     'computer_setup.rs',
     '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
-    '        Phase::Saving if !usb::link_present() => { ui.setup = Setup::default(); true }\n'
+    '        Phase::Saving if !usb::link_present() => { *setup = Setup::default(); true }\n'
     '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
 )
 NO_TIMEOUT_REFUSAL = (
@@ -89,8 +89,8 @@ NO_ASKING = (
 )
 SHORT_ASKING_WINDOW = (
     'computer_setup.rs',
-    'ui.setup.prompt_tx.poll(now, ASKING, CONSENT_MS)',
-    'ui.setup.prompt_tx.poll(now, ASKING, REPLY_TX_MS)',
+    'setup.prompt_tx.poll(now, ASKING, CONSENT_MS)',
+    'setup.prompt_tx.poll(now, ASKING, REPLY_TX_MS)',
 )
 SLOW_CONSENT_PAINT = {'refresh.delay-at': 2, 'refresh.delay-ms': 1_200}
 NO_SCOPE_RESTORE = (
