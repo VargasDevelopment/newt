@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Dedicated Reading history primary-page shell, navigation and views (Phase 1C).
+//! Dedicated Reading history primary-page shell, navigation and views.
 #![forbid(unsafe_code)]
 
+mod calendar;
 mod nav;
 pub use nav::{history_buttons, history_contract};
 
@@ -17,7 +18,7 @@ use crate::{
 use nav::{NAV_RULE_Y, TOUCH, draw_all_time_periods_row, draw_lower_nav};
 use newt_core::{
     reading_history::{
-        ArchiveStatus, CivilDate, DayEvidence, HistoryDays, HistoryPeriods, HistorySummary,
+        ArchiveStatus, CivilDate, DayEvidence, HistoryCalendar, HistoryDays, HistoryPeriods, HistorySummary,
         HistoryVisit, system_history_days,
     },
     reading_stats::{DAY_UNSET, MONTH_NONE},
@@ -36,6 +37,8 @@ pub enum HistoryContent {
     #[default]
     None,
     AllTime(HistorySummary),
+    Calendar(HistoryCalendar),
+    Undated,
     Days(HistoryDays),
     TimeOfDay(HistoryPeriods),
 }
@@ -124,6 +127,10 @@ pub fn render_history_to(
         HistoryContent::AllTime(summary) => {
             render_all_time(page.canvas(), summary);
             draw_all_time_periods_row(&mut page);
+        }
+        HistoryContent::Calendar(data) => calendar::draw(&mut page, visit, data),
+        HistoryContent::Undated => {
+            foot_line(page.canvas(), PAGE_BODY_TOP + 24, b"No dated Newt reading is available.");
         }
         HistoryContent::Days(days) => render_days(page.canvas(), days),
         HistoryContent::TimeOfDay(periods) => render_periods(page.canvas(), periods),

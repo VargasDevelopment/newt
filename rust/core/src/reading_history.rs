@@ -3,9 +3,12 @@
 //! cursor, and visit-local state. Query and coverage live in `query.rs`.
 #![forbid(unsafe_code)]
 
+mod calendar;
 mod coverage;
 mod days;
 mod query;
+use calendar::CalendarCursor;
+pub use calendar::{CalendarDay, HistoryCalendar};
 pub use coverage::*;
 pub use days::*;
 pub use query::*;
@@ -105,34 +108,27 @@ impl CivilDate {
     }
 }
 
-/// Phase 1C views exposed on the dedicated Reading history page, in spec
-/// Section 2 reading order: `Days ↔ All time (landing) ↔ Time of day`.
+/// Reading order on the dedicated Reading history page.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum HistoryView {
     Days,
+    Month,
+    Year,
     #[default]
     AllTime,
     TimeOfDay,
 }
 
 impl HistoryView {
-    pub const ALL: [Self; 3] = [Self::Days, Self::AllTime, Self::TimeOfDay];
+    pub const ALL: [Self; 5] = [Self::Days, Self::Month, Self::Year, Self::AllTime, Self::TimeOfDay];
 
-    pub const fn previous(self) -> Option<Self> {
-        match self {
-            Self::Days => None,
-            Self::AllTime => Some(Self::Days),
-            Self::TimeOfDay => Some(Self::AllTime),
-        }
+    pub fn previous(self) -> Option<Self> {
+        Self::ALL.get((self as usize).wrapping_sub(1)).copied()
     }
 
-    pub const fn next(self) -> Option<Self> {
-        match self {
-            Self::Days => Some(Self::AllTime),
-            Self::AllTime => Some(Self::TimeOfDay),
-            Self::TimeOfDay => None,
-        }
+    pub fn next(self) -> Option<Self> {
+        Self::ALL.get(self as usize + 1).copied()
     }
 }
 
@@ -151,27 +147,25 @@ pub enum HistoryTap {
     View(HistoryView),
     Earlier,
     Later,
+    ToggleYear,
 }
 
 impl HistoryTap {
     pub const fn index(self) -> u8 {
         match self {
-            Self::View(HistoryView::AllTime) => 0,
-            Self::View(HistoryView::Days) => 1,
-            Self::View(HistoryView::TimeOfDay) => 2,
-            Self::Earlier => 3,
-            Self::Later => 4,
+            Self::View(view) => view as u8,
+            Self::Earlier => 5,
+            Self::Later => 6,
+            Self::ToggleYear => 7,
         }
     }
 
-    pub const fn from_index(index: u8) -> Option<Self> {
+    pub fn from_index(index: u8) -> Option<Self> {
         match index {
-            0 => Some(Self::View(HistoryView::AllTime)),
-            1 => Some(Self::View(HistoryView::Days)),
-            2 => Some(Self::View(HistoryView::TimeOfDay)),
-            3 => Some(Self::Earlier),
-            4 => Some(Self::Later),
-            _ => None,
+            5 => Some(Self::Earlier),
+            6 => Some(Self::Later),
+            7 => Some(Self::ToggleYear),
+            _ => HistoryView::ALL.get(usize::from(index)).copied().map(Self::View),
         }
     }
 }
@@ -271,6 +265,8 @@ const FLAG_CAN_EARLIER: u8 = 1 << 2;
 const FLAG_CAN_LATER: u8 = 1 << 3;
 const FLAG_TAP_APPLIED: u8 = 1 << 4;
 const FLAG_FUTURE_SEEN: u8 = 1 << 5;
+const FLAG_RINGS: u8 = 1 << 6;
+const FLAG_TOGGLE: u8 = 1 << 7;
 
 /// Visit-local Reading history state. Never persisted; zeroed on visit exit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -281,6 +277,7 @@ pub struct HistoryVisit {
     pub bar_clock: [u8; 5],
     pub clock: StatsClock,
     pub anchor: DaysWindowAnchor,
+    calendar: CalendarCursor,
     oldest_day: u16,
     snapshot_rev: u32,
 }
@@ -294,6 +291,7 @@ impl Default for HistoryVisit {
             bar_clock: *b"--:--",
             clock: StatsClock::default(),
             anchor: DaysWindowAnchor::default(),
+            calendar: CalendarCursor::default(),
             oldest_day: DAY_UNSET,
             snapshot_rev: 0,
         }
@@ -313,8 +311,7 @@ impl HistoryVisit {
     pub const fn can_step_later(&self) -> bool { self.flags & FLAG_CAN_LATER != 0 }
     #[inline]
     pub const fn can_enter_dates(&self) -> bool {
-        self.ready() && matches!(self.view, HistoryView::Days)
-            && (self.can_step_earlier() || self.can_step_later())
+        self.ready() && (self.can_toggle() || self.can_step_earlier() || self.can_step_later())
     }
     #[inline]
     pub const fn oldest(&self) -> Option<CivilDate> { CivilDate::from_day(self.oldest_day) }
@@ -322,6 +319,9 @@ impl HistoryVisit {
     pub const fn snapshot_rev(&self) -> u32 { self.snapshot_rev }
     #[inline]
     pub const fn future_activity_seen(&self) -> bool { self.flags & FLAG_FUTURE_SEEN != 0 }
+
+    pub const fn rings(&self) -> bool { self.flags & FLAG_RINGS != 0 }
+    pub const fn can_toggle(&self) -> bool { self.flags & FLAG_TOGGLE != 0 }
 
     pub fn note_future_activity(&mut self, seen: bool) {
         if seen { self.set_flag(FLAG_FUTURE_SEEN, true); }
@@ -368,6 +368,8 @@ impl HistoryVisit {
             self.oldest_day = if ready { oldest.map_or(DAY_UNSET, CivilDate::day) } else { DAY_UNSET };
             self.mode = HistoryMode::Views;
             self.set_flag(FLAG_FUTURE_SEEN, false);
+            self.set_flag(FLAG_RINGS, false);
+            self.set_flag(FLAG_TOGGLE, false);
         } else {
             if self.anchor.anchor_end().is_none() && anchor_end.is_some() {
                 self.anchor = DaysWindowAnchor::new(anchor_end);
@@ -379,45 +381,69 @@ impl HistoryVisit {
         self.sync_step_bounds(count);
     }
 
+    pub fn bind_calendar(&mut self, oldest: u16, newest: u16) {
+        let last = CivilDate::from_clock(self.clock).map_or(newest, CivilDate::month_key);
+        self.calendar = CalendarCursor::new(oldest, last);
+    }
+
+    pub fn calendar_date(&self) -> Option<CivilDate> { self.calendar.date() }
+
+    pub fn show_calendar(&mut self, calendar: &HistoryCalendar, count: u8) {
+        self.view = if calendar.annual { HistoryView::Year } else { HistoryView::Month };
+        self.note_future_activity(calendar.future_activity_seen);
+        self.set_flag(FLAG_TOGGLE, calendar.allows_rings() && !self.future_activity_seen());
+        if !self.can_toggle() { self.set_flag(FLAG_RINGS, false); }
+        self.sync_step_bounds(count);
+    }
+
     fn sync_step_bounds(&mut self, count: u8) {
-        if self.ready() && self.view == HistoryView::Days {
-            if let Some(window) = self.anchor.resolve(self.oldest(), count) {
-                self.anchor.window_index = window.clamped_index;
-                self.set_flag(FLAG_CAN_EARLIER, window.has_earlier);
-                self.set_flag(FLAG_CAN_LATER, window.has_later);
-            } else {
-                self.set_flag(FLAG_CAN_EARLIER, false);
-                self.set_flag(FLAG_CAN_LATER, false);
-            }
-        } else {
-            self.set_flag(FLAG_CAN_EARLIER, false);
-            self.set_flag(FLAG_CAN_LATER, false);
-        }
+        let (earlier, later) = match self.view {
+            HistoryView::Days => self.anchor.resolve(self.oldest(), count).map_or((false, false), |w| {
+                self.anchor.window_index = w.clamped_index;
+                self.calendar.select(w.end);
+                (w.has_earlier, w.has_later)
+            }),
+            HistoryView::Year | HistoryView::Month => self.calendar.bounds(self.view == HistoryView::Year),
+            _ => (false, false),
+        };
+        self.set_flag(FLAG_CAN_EARLIER, self.ready() && earlier);
+        self.set_flag(FLAG_CAN_LATER, self.ready() && later);
         if !self.can_enter_dates() { self.mode = HistoryMode::Views; }
     }
 
-    /// Apply a typed A4 touch control directly, before the paired `Action::Activate`.
-    pub fn select_tap(&mut self, index: u8, count: u8) -> bool {
-        if !self.ready() { return false; }
-        let Some(tap) = HistoryTap::from_index(index) else { return false; };
-        let changed = match tap {
+    fn apply(&mut self, command: HistoryTap, count: u8) -> bool {
+        match command {
             HistoryTap::View(next) if next != self.view => {
                 self.view = next;
                 self.mode = HistoryMode::Views;
-                true
+                self.set_flag(FLAG_RINGS, false);
+                self.set_flag(FLAG_TOGGLE, false);
             }
-            HistoryTap::Earlier if self.view == HistoryView::Days => {
-                self.anchor.step_earlier(self.oldest(), count)
+            HistoryTap::ToggleYear if self.can_toggle() => self.set_flag(FLAG_RINGS, !self.rings()),
+            HistoryTap::Earlier | HistoryTap::Later => {
+                let later = command == HistoryTap::Later;
+                if self.view == HistoryView::Days {
+                    let moved = if later { self.anchor.step_later(self.oldest(), count) }
+                        else { self.anchor.step_earlier(self.oldest(), count) };
+                    if !moved { return false; }
+                } else if matches!(self.view, HistoryView::Month | HistoryView::Year)
+                    && self.calendar.step(self.view == HistoryView::Year, later) {
+                    let end = self.calendar_date().and_then(|d| CivilDate::last_of_month(d.month_key()));
+                    let today = CivilDate::from_clock(self.clock);
+                    self.anchor = DaysWindowAnchor::new(end.map(|d| today.map_or(d, |t| d.min(t))));
+                } else { return false; }
             }
-            HistoryTap::Later if self.view == HistoryView::Days => {
-                self.anchor.step_later(self.oldest(), count)
-            }
-            _ => false,
-        };
-        if changed {
-            self.sync_step_bounds(count);
-            self.set_flag(FLAG_TAP_APPLIED, true);
+            _ => return false,
         }
+        self.sync_step_bounds(count);
+        true
+    }
+
+    /// Apply exactly one command before the paired touch Activate.
+    pub fn select_tap(&mut self, index: u8, count: u8) -> bool {
+        let Some(tap) = HistoryTap::from_index(index) else { return false; };
+        let changed = self.ready() && self.apply(tap, count);
+        self.set_flag(FLAG_TAP_APPLIED, changed);
         changed
     }
 
@@ -439,37 +465,21 @@ impl HistoryVisit {
             _ => {}
         }
         if !self.ready() { return HistoryDispatch::Ignored; }
-        if self.mode == HistoryMode::Dates {
-            let moved = match action {
-                Action::Previous => self.anchor.step_earlier(self.oldest(), count),
-                Action::Next => self.anchor.step_later(self.oldest(), count),
-                _ => false,
-            };
-            if moved {
-                self.sync_step_bounds(count);
+        let command = match (self.mode, action) {
+            (HistoryMode::Dates, Action::Previous) => Some(HistoryTap::Earlier),
+            (HistoryMode::Dates, Action::Next) => Some(HistoryTap::Later),
+            (HistoryMode::Dates, Action::Activate) => Some(HistoryTap::ToggleYear),
+            (HistoryMode::Views, Action::Previous) => self.view.previous().map(HistoryTap::View),
+            (HistoryMode::Views, Action::Next) => self.view.next().map(HistoryTap::View),
+            (HistoryMode::Views, Action::Activate) if !touch_first && self.can_enter_dates() => {
+                self.mode = HistoryMode::Dates;
                 return HistoryDispatch::Repaint;
             }
-            return HistoryDispatch::Ignored;
-        }
-        match action {
-            Action::Previous => {
-                let Some(prev) = self.view.previous() else { return HistoryDispatch::Ignored; };
-                self.view = prev;
-                self.sync_step_bounds(count);
-                HistoryDispatch::Repaint
-            }
-            Action::Next => {
-                let Some(next) = self.view.next() else { return HistoryDispatch::Ignored; };
-                self.view = next;
-                self.sync_step_bounds(count);
-                HistoryDispatch::Repaint
-            }
-            Action::Activate if !touch_first && self.can_enter_dates() => {
-                self.mode = HistoryMode::Dates;
-                HistoryDispatch::Repaint
-            }
-            _ => HistoryDispatch::Ignored,
-        }
+            _ => None,
+        };
+        if command.is_some_and(|cmd| self.apply(cmd, count)) {
+            HistoryDispatch::Repaint
+        } else { HistoryDispatch::Ignored }
     }
 }
 

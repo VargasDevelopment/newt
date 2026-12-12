@@ -2,7 +2,7 @@
 //! Coverage-before-substitution All time and Time of day queries for Reading history.
 #![forbid(unsafe_code)]
 
-use super::{ArchiveStatus, CivilDate, CoverageCounts};
+use super::{ArchiveStatus, CivilDate, CoverageCounts, HistoryCalendar};
 use crate::{
     reading_stats::{
         CROSS_INK_HISTORY_DAYS, CrossInkHistory, DAY_UNSET, FIRST_DAY, MONTH_NONE, STREAK_SECONDS,
@@ -11,6 +11,11 @@ use crate::{
     stats_clock::{StatsClock, days_in_month},
     stats_graph_data::{StatsPeriodsGraph, stats_unknown_seconds},
 };
+
+pub enum HistoryOverview {
+    AllTime(HistorySummary),
+    Year(HistoryCalendar),
+}
 
 /// Single-pass All time summary with explicit coverage and source verification.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -50,6 +55,9 @@ pub struct HistoryPeriods {
 /// buckets: uncapped months must match exactly; capped months may not exceed buckets.
 #[inline(never)]
 pub(super) fn month_is_consistent(month: &StatsMonth) -> bool {
+    if month.day_seconds[days_in_month(month.month)..].iter().any(|&s| s != 0) {
+        return false;
+    }
     let mut buckets = 0u64;
     for &b in &month.bucket_seconds {
         buckets = buckets.saturating_add(u64::from(b));
@@ -146,13 +154,14 @@ pub(super) fn cross_ink_newest_day(cross_ink: &CrossInkHistory) -> Option<CivilD
 
 /// Single-pass All time summary over `oldest_month..=newest_month`, certifying
 /// relative metrics only when actual coverage holds and rejecting future activity.
-pub fn query_history_summary(
+pub fn query_history_overview(
     ledger: &StatsLedger,
     clock: StatsClock,
     mut load: impl FnMut(u16, &mut StatsMonth) -> ArchiveStatus,
     cross_ink: Option<&CrossInkHistory>,
     import_status: ArchiveStatus,
-) -> HistorySummary {
+    opening: bool,
+) -> HistoryOverview {
     let native_any = ledger.total_seconds() != 0 || ledger.total_pages() != 0
         || ledger.total_sessions() != 0 || ledger.books_finished() != 0;
     let has_cross = cross_ink.is_some();
@@ -190,7 +199,7 @@ pub fn query_history_summary(
                 out.coverage.record(month, s);
             }
         }
-        return out;
+        return HistoryOverview::AllTime(out);
     };
     out.summary.dated = true;
     let today_month = today.month_key();
@@ -208,7 +217,7 @@ pub fn query_history_summary(
         }
     }
     // Undated history (no native dated months and no CrossInk days): never certify zero recent dates.
-    if oldest == MONTH_NONE { return out; }
+    if oldest == MONTH_NONE { return HistoryOverview::AllTime(out); }
 
     let (mut visited, mut run) = (0u32, 0u32);
     let (mut current_open, mut today_verified, mut week_verified) = (true, true, true);
@@ -217,6 +226,11 @@ pub fn query_history_summary(
     let mut block = StatsMonth::default();
     let mut first_native_day: Option<CivilDate> = None;
 
+    // The summary already walks backwards. Stop at January for a qualifying
+    // landing, or continue the same pass for sparse histories without a reread.
+    let january = today_month - today_month % 12;
+    let mut year = (opening && !out.future_activity_seen && ledger.newest_month() >= january)
+        .then(|| HistoryCalendar::new(today, true, Some(today)));
     for month in (oldest..=newest.max(today_month)).rev() {
         let in_ledger = ledger.oldest_month() != MONTH_NONE
             && month >= ledger.oldest_month() && month <= ledger.newest_month();
@@ -237,6 +251,18 @@ pub fn query_history_summary(
             // Months past newest_month or before oldest_month have no native archive.
             (ArchiveStatus::Absent, false)
         };
+        if let Some(calendar) = year.as_mut() {
+            calendar.record(ledger, month, status, &block);
+        }
+        if month == january.max(oldest)
+            && let Some(mut calendar) = year.take()
+            && calendar.days_read >= 4 && !calendar.future_activity_seen
+        {
+            for key in january..month {
+                calendar.record(ledger, key, ArchiveStatus::Absent, &block);
+            }
+            return HistoryOverview::Year(calendar);
+        }
         let Some(first_of_m) = CivilDate::first_of_month(month) else { continue; };
         for day_idx in (0..days_in_month(month)).rev() {
             let day_num = first_of_m.day().wrapping_add(day_idx as u16);
@@ -306,7 +332,7 @@ pub fn query_history_summary(
         && newest_reaches_today
         && any_streak_covered
         && today_streak_covered;
-    out
+    HistoryOverview::AllTime(out)
 }
 
 /// Single-pass Time of day query over `oldest_month..=newest_month`.

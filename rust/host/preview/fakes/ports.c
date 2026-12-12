@@ -739,6 +739,7 @@ int32_t newt_nvs_get(uint32_t handle, const char *key, void *out, size_t *length
     return 0;
 }
 int32_t newt_nvs_set(uint32_t handle, const char *key, const void *data, size_t length) {
+    if (preview_conf_is("nvs.trace", "1")) trace_card("nvs-set", "/nvs");
     const struct preview_nvs_handle *slot = find_nvs_handle(handle);
     if (!slot) return NVS_INVALID_HANDLE;
     if (slot->readonly) return NVS_READ_ONLY;
@@ -751,11 +752,13 @@ int32_t newt_nvs_set(uint32_t handle, const char *key, const void *data, size_t 
     return rename(temporary, blob_path(slot->name, key)) == 0 ? 0 : NVS_FAIL;
 }
 int32_t newt_nvs_commit(uint32_t handle) {
+    if (preview_conf_is("nvs.trace", "1")) trace_card("nvs-commit", "/nvs");
     const struct preview_nvs_handle *slot = find_nvs_handle(handle);
     if (!slot) return NVS_INVALID_HANDLE;
     return preview_store_fault(store_name("nvs-commit", slot->name)) == 2 ? NVS_FAIL : 0;
 }
 int32_t newt_nvs_erase(uint32_t handle, const char *key) {
+    if (preview_conf_is("nvs.trace", "1")) trace_card("nvs-erase", "/nvs");
     const struct preview_nvs_handle *slot = find_nvs_handle(handle);
     if (!slot) return NVS_INVALID_HANDLE;
     if (slot->readonly) return NVS_READ_ONLY;

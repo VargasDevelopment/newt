@@ -9,6 +9,15 @@ use crate::{
     stats_graph_data::StatsDayKind,
 };
 
+fn query_history_summary(
+    ledger: &StatsLedger, clock: StatsClock, load: impl FnMut(u16, &mut StatsMonth) -> ArchiveStatus,
+    cross: Option<&CrossInkHistory>, import: ArchiveStatus,
+) -> HistorySummary {
+    let HistoryOverview::AllTime(summary) = query_history_overview(ledger, clock, load, cross, import, false)
+        else { panic!("explicit All time must never choose Year") };
+    summary
+}
+
 fn build_ledger(oldest: u16, newest: u16, active: StatsMonth, total_seconds: u32) -> StatsLedger {
     let mut bytes = [0u8; LEDGER_BYTES];
     bytes[..4].copy_from_slice(&LEDGER_MAGIC.to_le_bytes());
@@ -564,13 +573,17 @@ fn visit_single_clock_revision_discard_dates_mode_and_ties() {
 
     let oldest = CivilDate::from_ymd(2026, 1, 11).unwrap();
     visit.observe_snapshot(101, true, Some(d1), Some(oldest), X3_SYSTEM_DAYS);
-    // Spec Section 2 order: Days (left) <-> All time (landing) <-> Time of day (right).
+    // Sparse histories open on All time.
     assert_eq!(visit.view, HistoryView::AllTime);
     assert_eq!(visit.dispatch(Action::Next, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
     assert_eq!(visit.view, HistoryView::TimeOfDay);
     assert_eq!(visit.dispatch(Action::Next, false, X3_SYSTEM_DAYS), HistoryDispatch::Ignored);
     assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
     assert_eq!(visit.view, HistoryView::AllTime);
+    assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    assert_eq!(visit.view, HistoryView::Year);
+    assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    assert_eq!(visit.view, HistoryView::Month);
     assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
     assert_eq!(visit.view, HistoryView::Days);
     assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Ignored);
@@ -581,9 +594,9 @@ fn visit_single_clock_revision_discard_dates_mode_and_ties() {
     assert_eq!(visit.dispatch(Action::Back, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
     assert_eq!((visit.mode, visit.anchor.window_index()), (HistoryMode::Views, -1));
     // Undated views preserve the Days anchor within the visit (Section 2).
-    assert_eq!(visit.dispatch(Action::Next, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    for _ in 0..3 { assert_eq!(visit.dispatch(Action::Next, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint); }
     assert_eq!((visit.view, visit.anchor.window_index()), (HistoryView::AllTime, -1));
-    assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+    for _ in 0..3 { assert_eq!(visit.dispatch(Action::Previous, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint); }
     assert_eq!((visit.view, visit.anchor.window_index()), (HistoryView::Days, -1));
 
     // Rollback fact latches across the visit for the same snapshot revision and clears on rev change.
@@ -614,3 +627,6 @@ fn visit_single_clock_revision_discard_dates_mode_and_ties() {
     let (days, _, _) = query_history_days(&tied, &q, |_, _| ArchiveStatus::Absent);
     assert!(days.longest_tied && days.longest_seconds == 600);
 }
+
+#[path = "reading_history/calendar_tests.rs"]
+mod calendars;
