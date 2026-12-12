@@ -2,6 +2,7 @@
 """Drive the A4 app through raw GSLX680 registers and its real input task."""
 from pathlib import Path
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -10,6 +11,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import host_common
+import newt_package
 import preview_driver
 import rust_preview
 
@@ -153,6 +155,113 @@ def card_app_layout(firmware):
     assert ink(app, 74, 170, 350, 200) > 0, "card app missing body title"
 
 
+def taps_only(firmware, world, taps):
+    """Run raw touches alone; return the frame each tap met (before-touch; None
+    after a restart renumbers them) and the serial."""
+    preview_driver.fresh(world)
+    (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*tap) for tap in taps)))
+    _, serial = rust_preview.run(firmware, world, list(range(10, 10 + len(taps))))
+    shots = (world / f"before-touch-{step}.bin" for step in range(1, len(taps) + 1))
+    return [shot.read_bytes() if shot.exists() else None for shot in shots], serial
+
+
+def screen(world):
+    return re.search(r"^STATUS screen=(\d+) ", (world / "receipt.txt").read_text(), re.MULTILINE).group(1)
+
+
+# Page Confirm rows. Where no footer labels Confirm, each page whose Confirm is
+# its own action draws it as a row; these taps land on those rows.
+INERT = (4, 430)
+
+
+def setup_summary(firmware):
+    # Allow, the summary's Next, then Quick start's Books step Next. The last
+    # inert contact shows what the Books Next led to.
+    with host_common.native_fixture_root() as world:
+        # The installer's message waits on the new card's Quick start; Allow is a tap here.
+        preview_driver.installer_setup_world(world, "saved")
+        frames, serial = taps_only(firmware, world, ((120, 273), (200, 445), (120, 384), INERT))
+        assert '"setting":"holiday-outfits","result":"saved"' in serial, serial
+        _, summary, books, after = frames
+        assert summary != books, "the Quick start summary did not move on with a tap on Next"
+        assert books != after and screen(world) == "0", "Books Next did not finish Quick start at Home"
+        # A cold boot keeps Quick start finished: the tap's record was saved.
+        (world / "usb-input.txt").unlink()
+        preview_driver.fresh(world)
+        rust_preview.run(firmware, world, [])
+        assert screen(world) == "0", "a cold boot after the summary reopened Quick start"
+
+
+def update_confirm_install(firmware):
+    # Another firmware in the spare slot makes Update ask before Install.
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        preview_driver.update_fixtures.write(world, update="newer", a4=True)
+        payload = (world / "card/Newt/Update/newt.bin").read_bytes()
+        _, serial = taps_only(firmware, world, ((440, 658), (220, 444), (220, 188), (200, 315)))
+        assert "Newt restarting into the new Newt" in serial, "Update's Install row did not install"
+        app1 = (world / "partitions/app1.bin").read_bytes()
+        assert app1[:len(payload)] == payload and rust_preview.other_slot_selected(world), \
+            "Update's Install row did not write and select app1"
+
+
+def card_app_install(firmware):
+    # Install, then Open from Installed; a later visit to Apps shows the same app.
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        preview_driver.app_world(firmware, world, "offer")
+        frames, _ = taps_only(firmware, world, ((276, 658), (200, 547), (200, 317), INERT))
+        assert (world / "nvs/newt_apps/slot0").exists(), "the card app offer's Install row did not install"
+        _, offer, installed, opened = frames
+        assert installed != offer and opened != installed, "Installed's Open row did not open the app"
+        again, _ = taps_only(firmware, world, ((276, 658), INERT))
+        assert again[1] == opened, "Open did not show the installed app"
+
+
+def row_label_bottom(pbm):
+    """The lowest inked row in the card body, and the blank rows above that label."""
+    rows = [y for y in range(160, 724) if ink(pbm, 80, y, 470, y + 1)]
+    label = rows[-1]
+    while label - 1 in rows:
+        label -= 1
+    above = label - max((y for y in rows if y < label), default=160) - 1
+    return rows[-1], above
+
+
+def card_app_long_offer(firmware):
+    # The widest title and a long subtitle still leave the Install row its own place.
+    source = json.loads((preview_driver.APP_FIXTURES / "quiet-hour.json").read_text())
+    source.update(title="MMMMMMMM MMMMMMMM MMMMMMMM MMMMM", subtitle="W" * 9 + (" " + "W" * 9) * 5)
+    package = newt_package.encode_app(newt_package.validate_source(json.dumps(source).encode()))
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        (world / "card/Newt/Apps").mkdir(parents=True)
+        (world / "card/Newt/Apps/wide.newt").write_bytes(package)
+        taps_only(firmware, world, ((276, 658),))
+        bottom, gap = row_label_bottom((world / "frame.pbm").read_bytes())
+        assert gap >= 8, f"the Install row overlaps the offer's text ({gap} px apart)"
+        taps_only(firmware, world, ((276, 658), (200, bottom - 12)))
+        assert (world / "nvs/newt_apps/slot0").exists(), "the long offer's Install row did not install"
+
+
+def pause_edit(firmware):
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        frames, _ = taps_only(firmware, world, ((276, 658), (200, 386), (112, 127), INERT))
+        _, prompt, edit, back = frames
+        assert edit != prompt, "Pocket pause's Edit row did not open Your pauses"
+        assert back == prompt, "Back from Your pauses did not return to the pause"
+
+
+CONFIRM_ROWS = (
+    ("summary Next", setup_summary, "summary did not move on"),
+    ("Update Install", update_confirm_install, "Install row did not install"),
+    ("card app Install", card_app_install, "Install row did not install"),
+    ("long card app offer", card_app_long_offer, "Install row"),
+    ("Pocket pause Edit", pause_edit, "Edit row did not open"),
+)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
@@ -168,6 +277,9 @@ def main():
     pause_layout(firmware)
     card_app_layout(firmware)
     print("PASS A4 modality, one repaint per change, and preserved state")
+    for _, check, _ in CONFIRM_ROWS:
+        check(firmware)
+    print("PASS A4 page Confirm rows:", ", ".join(name for name, _, _ in CONFIRM_ROWS))
     if args.negative_controls:
         controls = [
             ("healthy focus", home_focus, "healthy Home", [
@@ -199,6 +311,17 @@ def main():
         else:
             raise AssertionError("Update confirmation negative control survived")
         print("PASS A4 negative control: Update confirmation Back")
+        summary_control = rust_preview.control([
+            ("app_runtime/run_loop.rs", "ui.setup.phase == Phase::Saving { continue; }",
+             "!matches!(ui.setup.phase, Phase::Idle | Phase::Books | Phase::Consent) { continue; }")
+        ], a4=True)
+        try:
+            setup_summary(summary_control)
+        except AssertionError as error:
+            assert "summary did not move on" in str(error), error
+        else:
+            raise AssertionError("summary touch negative control survived")
+        print("PASS A4 negative control: summary touch")
         with rust_preview.dependency_control_batch(a4=True) as build:
             for name, check, expected, edits in controls:
                 control = build([], dependencies=edits)
@@ -209,6 +332,28 @@ def main():
                 else:
                     raise AssertionError(f"{name} negative control survived")
                 print(f"PASS A4 negative control: {name}")
+            # Without the shared row, each page's Confirm is out of reach again.
+            no_rows = build([], dependencies=[
+                ("system-ui/src/lib.rs", "draw_confirm_row(&mut self.canvas, &layout::SHELL, top(), label, &mut self.targets);",
+                 "let _ = (top, label);")])
+            for name, check, expected in CONFIRM_ROWS:
+                try:
+                    check(no_rows)
+                except AssertionError as error:
+                    assert expected in str(error), (name, error)
+                else:
+                    raise AssertionError(f"{name} row negative control survived")
+                print(f"PASS A4 negative control: {name} row")
+            # Without the reserved space, long card text leaves the row no place on the card.
+            no_room = build([], dependencies=[
+                ("system-ui/src/lib.rs", "if layout::SHELL.touch_actions { 56 } else { 0 }", "0")])
+            try:
+                card_app_long_offer(no_room)
+            except AssertionError as error:
+                assert "Install row" in str(error), error
+            else:
+                raise AssertionError("Confirm row space negative control survived")
+            print("PASS A4 negative control: Confirm row space")
 
 
 if __name__ == "__main__":

@@ -65,7 +65,10 @@ pub(crate) struct ShellLayout {
     pub footer_top: i32,
     pub footer_bottom: i32,
     pub rail: Option<Rail>,
-    pub touch_back: bool,
+    /// No rail labels the buttons and touch reaches the card, so the card
+    /// itself shows the footer's actions: Back in the header, a page's own
+    /// Confirm as a row.
+    pub touch_actions: bool,
     /// Screen position of the frost raster's top-left pixel. The raster is
     /// centred, so it crops or pads equally on both sides, and starts at the
     /// safe top so its wordmark stays in the header band.
@@ -116,7 +119,7 @@ impl ShellLayout {
             footer_top,
             footer_bottom,
             rail,
-            touch_back: rail.is_none() && caps.has_touch(),
+            touch_actions: rail.is_none() && caps.has_touch(),
             frost_left,
             frost_top,
             frost_clip,

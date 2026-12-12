@@ -4,6 +4,7 @@ use crate::{BOTTOM, Definition, NO_SELECTION, State as TinyState, draw_note, ren
 use newt_core::{
     app::{self, Action, AppState},
     durable::Backend,
+    frame::INPUT_CAPS,
     pause as model,
     pause_store::{Namespace, Store, StoreError},
 };
@@ -11,12 +12,13 @@ use newt_system_ui::{
     SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH, SystemBar,
     SystemButtons, SystemPage,
 };
-use newt_ui_canvas::Frame;
+use newt_ui_canvas::{Frame, paragraph_rows};
 
 pub const BUILTIN_BYTES: &[u8; crate::WIRE_BYTES] = include_bytes!("pocket-pause.app");
 const BODY_TOP: i32 = SYSTEM_BODY_TOP + 4;
 const SUBTITLE_TOP: i32 = SYSTEM_BODY_TOP - 8;
 const SETTINGS_TOP: i32 = SYSTEM_BODY_TOP + 50;
+const EDIT: &[u8] = b"Edit";
 
 /// Exact zero-padded fields, including every card, identify the built-in app.
 pub fn is_pocket_pause(definition: &Definition) -> bool {
@@ -151,7 +153,7 @@ fn render_to(
             bar,
             SystemButtons {
                 back: Some(b"Back"),
-                confirm: Some(b"Edit"),
+                confirm: Some(EDIT),
                 previous: other,
                 next: other,
             },
@@ -163,9 +165,11 @@ fn render_to(
             && selected < model::PROMPT_COUNT
             && state.enabled_mask & state.selected_prompt.bit() != 0
         {
-            draw_note(page.canvas(), definition, selected, BODY_TOP) < 0
+            let below = draw_note(page.canvas(), definition, selected, BODY_TOP);
+            if below >= 0 { page.confirm_row(EDIT, || below + 16); }
+            below < 0
         } else {
-            if !writable {
+            let text: &[u8] = if !writable {
                 page.canvas().text(
                     LEFT,
                     BODY_TOP,
@@ -175,9 +179,7 @@ fn render_to(
                     WIDTH,
                     true,
                 );
-                page.canvas().paragraph(LEFT, BODY_TOP+70,
-                    Some(b"Your saved choices could not be loaded. No pause will be shown until they are available."),
-                    32, WIDTH, BOTTOM);
+                b"Your saved choices could not be loaded. No pause will be shown until they are available."
             } else {
                 page.canvas().text(
                     LEFT,
@@ -188,14 +190,16 @@ fn render_to(
                     WIDTH,
                     true,
                 );
-                let text: &[u8] = if state.enabled_mask != 0 {
-                    b"Your saved pause is no longer enabled. Press Other to choose a pause."
-                } else {
-                    b"Your pauses are turned off. Press Edit to turn one on."
-                };
-                page.canvas()
-                    .paragraph(LEFT, BODY_TOP + 70, Some(text), 32, WIDTH, BOTTOM);
-            }
+                // A touch screen has no Other or Edit button; it shows Edit as a row.
+                match (state.enabled_mask != 0, INPUT_CAPS.touch_first()) {
+                    (true, false) => b"Your saved pause is no longer enabled. Press Other to choose a pause.",
+                    (true, true) => b"Your saved pause is no longer enabled. Tap Edit to choose your pauses.",
+                    (false, false) => b"Your pauses are turned off. Press Edit to turn one on.",
+                    (false, true) => b"Your pauses are turned off. Tap Edit to turn one on.",
+                }
+            };
+            page.canvas().paragraph(LEFT, BODY_TOP + 70, Some(text), 32, WIDTH, BOTTOM);
+            page.confirm_row(EDIT, || BODY_TOP + 70 + paragraph_rows(Some(text), 32, WIDTH).max(1) * 41 + 16);
             false
         }
     };
