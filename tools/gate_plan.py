@@ -123,7 +123,10 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("x3_slots_test.py")
     test("installer_test.py", "--negative-controls")
     test("wordmark_stop_test.py")
-    test("slot_vectors_test.py")
+    test("slot_vectors_test.py", "--cases-only")
+    # Each broken rule recompiles Rust. Together they exceed one phase's CPU budget.
+    for part in ("1/3", "2/3", "3/3"):
+        test("slot_vectors_test.py", "--controls-only", f"--part={part}", full_only=True)
     test("update_targets_test.py")
     test("app_store_test.py")
     test("dev_put_test.py")

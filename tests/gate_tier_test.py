@@ -1,4 +1,5 @@
 """Gate tier and control ownership selection, against synthetic and real inputs."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -114,6 +115,36 @@ class ControlSelectionTests(unittest.TestCase):
                 if included:
                     expected.append(f'{script} --controls-only')
                 self.assertCountEqual(phases, expected)
+
+    def test_slot_vector_shards_match_standalone_selection(self):
+        import slot_vectors_test as slots
+
+        script = 'slot_vectors_test.py'
+        self.assertEqual(len(set(slots.CONTROLS)), 32)
+        for included in ('all', '', script, 'other_test.py'):
+            with self.subTest(included=included), patch.dict(os.environ, {gate_tier.CONTROLS: included}):
+                selected = included in ('all', script)
+                expected = slots.CONTROLS if selected else ()
+                self.assertEqual(slots.selection([]), (True, expected))
+                self.assertEqual(slots.selection(['--controls-only']), (False, slots.CONTROLS))
+                phases = [phase for index in range(7)
+                          for phase in gate_plan.host_phases(gate_plan.ROOT, 'linux', False, included, (index, 7))[0]
+                          if phase.name.split()[0] == script]
+                runs = [slots.selection(phase.command[3:]) for phase in phases]
+                self.assertEqual(runs.count((True, ())), 1)
+                parts = [rows for cases, rows in runs if not cases]
+                self.assertCountEqual([len(rows) for rows in parts], [11, 11, 10] if selected else [])
+                self.assertCountEqual([row for rows in parts for row in rows], expected)
+
+    def test_slot_vector_flags_reject_ambiguous_or_unknown_parts(self):
+        import slot_vectors_test as slots
+
+        for flags in (['--cases-only', '--controls-only'], ['--part=1/3'], ['--cases-only', '--part=1/3'],
+                      ['--controls-only', '--part=0/3'], ['--controls-only', '--part=1/2'],
+                      ['--controls-only', '--part=1/3', '--part=2/3'], ['--controls-only', '--controls-only'],
+                      ['--cases-only', '--cases-only'], ['--controls']):
+            with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit):
+                slots.selection(flags)
 
     def test_preview_reader_save_timeout_shards_keep_selected_controls(self):
         root = gate_plan.ROOT
