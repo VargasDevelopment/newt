@@ -559,8 +559,9 @@ class PlanTests(unittest.TestCase):
                            if name.startswith('large_epub_corpus_test.py --negative-controls ')}
         control_renamed -= corpus_controls
         fat_controls = 'reading_state_fat_test.py --controls-only'
-        save_timeout_controls = {f'preview_reader_save_timeout_test.py --controls-only --part={part}'
-                                 for part in ('1/2', '2/2')}
+        split_controls = {f'{script} --controls-only --part={part}/{count}'
+                          for script, count in (('preview_reader_save_timeout_test.py', 2), ('slot_vectors_test.py', 3))
+                          for part in range(1, count + 1)}
         for chosen in ((), ('bench_flash_test.py', 'installer_test.py'), (full_reader,)):
             with self.subTest(chosen=chosen):
                 push = [phase for phase in gate_plan.plan('linux', False, lambda script: script in chosen)
@@ -569,7 +570,7 @@ class PlanTests(unittest.TestCase):
                 dropped = {phase.name for phase in complete} - {phase.name for phase in push}
                 kept = {name for name in control_renamed if name.split()[0] in chosen}
                 expected_dropped = (control_renamed - kept) | full_renamed
-                full_only = ({full_reader} - set(chosen)) | corpus_controls | {fat_controls} | save_timeout_controls
+                full_only = ({full_reader} - set(chosen)) | corpus_controls | {fat_controls} | split_controls
                 self.assertEqual(dropped, expected_dropped | full_only)
                 # A renamed phase still runs, without its dropped tier flags.
                 for name in expected_dropped:
