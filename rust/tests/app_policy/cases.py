@@ -53,6 +53,7 @@ def independent():
         ('stats-view-resets-window', 'G 9 0', 'G 1 0 0 0'),
         # Stats moved from Settings' fifth row to Home (screen 8); Apps took the row.
         ('home-opens-stats',wire(state(selected=1),2),result(state(screen=8,selected=1),0,1)),
+        ('home-stats-opens-at-summary',wire(state(selected=1,focus=1),2),result(state(screen=8,selected=1),0,1)),
         ('stats-screen-wrap',wire(state(screen=8,selected=1,focus=253,notice=2),2),result(state(screen=8,selected=1,focus=1,notice=2),0,1)),
         ('stats-read-no-op',wire(state(screen=8,selected=1,focus=1),5),result(state(screen=8,selected=1,focus=1),0,0)),
         ('stats-back-home',wire(state(screen=8,selected=1,focus=6,notice=2),3),result(state(selected=1),0,1)),

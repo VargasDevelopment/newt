@@ -297,7 +297,11 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
         match action {
             Action::Previous if state.selected > 0 => state.selected -= 1,
             Action::Next if state.selected < 2 => state.selected += 1,
-            Action::Activate => state.screen = home_section_route(home_section(state.selected)),
+            Action::Activate => {
+                state.screen = home_section_route(home_section(state.selected));
+                // Stats opens at its Summary, whatever Settings or Apps left in list_focus.
+                if state.screen == Screen::Stats { state.list_focus = 0; }
+            }
             Action::Read => state.screen = Screen::EpubReading,
             _ => return false,
         }
@@ -360,9 +364,10 @@ mod tests {
     fn home_opens_stats_and_its_back_returns_home_at_the_summary() {
         use super::{AppState, dispatch, home_section, home_section_route, home_section_title};
         assert_eq!((home_section_title(home_section(1)), home_section_route(home_section(1))), ("Stats", Screen::Stats));
-        let mut state = AppState { selected: 1, ..AppState::default() };
+        // Settings' Sleep screen focus survives Apps and the reader; Stats ignores it.
+        let mut state = AppState { selected: 1, list_focus: 1, ..AppState::default() };
         assert!(dispatch(&mut state, Action::Activate));
-        assert_eq!(state.screen, Screen::Stats);
+        assert_eq!((state.screen, state.list_focus), (Screen::Stats, 0));
         assert!(dispatch(&mut state, Action::Next));
         assert!(dispatch(&mut state, Action::Activate));
         assert_eq!(state.list_focus, 1 | 1 << 2);
