@@ -24,7 +24,6 @@ struct esp_http_client_config_t {
     esp_err_t (*crt_bundle_attach)(void* conf);
 };
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t* config);
-esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char* key, const char* value);
 esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len);
 esp_err_t esp_http_client_set_user_data(esp_http_client_handle_t client, void* user_data);
 std::int64_t esp_http_client_fetch_headers(esp_http_client_handle_t client);

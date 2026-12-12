@@ -88,8 +88,8 @@ def moved(repository):
 
 
 def online(repository):
-    """The shipped Rust update URL, not the retired C++ repository constant."""
-    return f'pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/{repository}/releases/latest";\n'
+    """The shipped Rust release source, not the retired C++ repository constant."""
+    return f'pub const RELEASE_SOURCE: &str = "https://github.com/{repository}/releases";\n'
 
 
 class FakeGit:
@@ -324,9 +324,9 @@ class ReleasePublishTests(unittest.TestCase):
         git.files[REVISION, 'include/newt/update_online.h'] = (
             'inline constexpr char kUpdateRepository[] = "' + SOURCE_REPOSITORY + '";\n')
         self.assertEqual(self.plan(git=git).repository, HOP_REPOSITORY)
-        self.assertEqual(UPDATE_SOURCE, 'rust/core/src/update_online.rs')
+        self.assertEqual(UPDATE_SOURCE, 'rust/salamander/device/registry.rs')
         del git.files[REVISION, UPDATE_SOURCE]
-        with self.assertRaisesRegex(ValueError, 'no single LATEST_RELEASE_URL'):
+        with self.assertRaisesRegex(ValueError, 'no single RELEASE_SOURCE'):
             self.plan(git=git)
 
     def test_refuses_untagged_build(self):
@@ -783,11 +783,11 @@ class ReleasePublishTests(unittest.TestCase):
                 self.assertEqual((release.refusals, release.repository), ([], repository))
                 command = release.command(self.dir)
                 self.assertEqual(command[command.index('--repo') + 1], repository)
-        real = 'pub const LATEST_RELEASE_URL: &CStr =\n    c"https://api.github.com/repos/a/b/releases/latest";\n'
+        real = 'pub const RELEASE_SOURCE: &str =\n    "https://github.com/a/b/releases";\n'
         for header in ('', online('a/b') + online('c/d'), online('not a repository'), real,
                        '/*\n' + online(HOP_REPOSITORY) + '*/\n' + real, '// ' + online('a/b') + online('c/d')):
             git = FakeGit(files={**FakeGit().files, (REVISION, UPDATE_SOURCE): header})
-            with self.subTest(header), self.assertRaisesRegex(ValueError, 'no single LATEST_RELEASE_URL'):
+            with self.subTest(header), self.assertRaisesRegex(ValueError, 'no single RELEASE_SOURCE'):
                 self.plan(git=git)
 
     def test_the_hop_needs_firmware_that_reads_the_source_repository(self):

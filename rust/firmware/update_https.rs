@@ -98,7 +98,7 @@ impl Http for Https<'_> {
             if !unsafe { timer.start_periodic(1_000_000) } { self.stop_sweep(); }
         }
     }
-    fn open(&mut self, url: &CStr, api: bool, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool {
+    fn open(&mut self, url: &CStr, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool {
         if self.kept { return false; }
         #[cfg(not(feature = "a4"))]
         if !self.lent {
@@ -116,12 +116,6 @@ impl Http for Https<'_> {
         // attaches the exact certificate bundle and disables native redirects.
         self.client = unsafe { HttpClient::init(url, left.min(10_000)) };
         let Some(client) = self.client.as_mut() else { return false; };
-        // SAFETY: static C strings and the uniquely live client; preserve the
-        // frozen short-circuit order of the two actual API header operations.
-        if api && unsafe {
-            !client.set_header(c"Accept", c"application/vnd.github+json") ||
-            !client.set_header(c"X-GitHub-Api-Version", c"2022-11-28")
-        } { return false; }
         // SAFETY: one GET open on the valid, configured client, no body to write.
         if !unsafe { client.open() } { return false; }
         // SAFETY: synchronous header fetch attaches and detaches its stack

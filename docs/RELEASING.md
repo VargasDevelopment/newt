@@ -291,13 +291,16 @@ release permission.
 ## Publish a GitHub release
 
 Updates are GitHub Releases in the repository the release's own firmware
-reads: `LATEST_RELEASE_URL` in `rust/core/src/update_online.rs`, read at the
+reads: `RELEASE_SOURCE` in `rust/salamander/device/registry.rs`, read at the
 release commit: this repository, `VargasDevelopment/newt`. Releases up to
 v0.2.0 also went to `VargasDevelopment/newt-releases`
 ([below](#newt-releases-releases-before-launch)).
-The Xteink X3 reads `GET /repos/<repository>/releases/latest`, then that release's
-`newt.manifest` and `newt.bin`. `tools/release_publish.py` checks every rule
-below and publishes the release there. Only the owner or the engineering Lead
+Current firmware reads each target's pointer manifest from
+`https://readnewt.com/updates/1/<target>/stable.manifest` and downloads
+`newt-<target>.bin` from GitHub Releases; installed legacy X3 readers continue
+reading `GET /repos/<repository>/releases/latest` and its `newt.manifest` and
+`newt.bin` pair. `tools/release_publish.py` checks every rule below and
+publishes the release there. Only the owner or the engineering Lead
 explicitly designated by the owner runs it with `--publish`.
 
 
@@ -494,13 +497,14 @@ its issues for at least three years, and archiving makes issues read-only.
 
 ## Nightly test builds
 
-X3 devices with the hidden Test builds setting on read
-`GET /repos/VargasDevelopment/newt/releases?per_page=1`, the newest release,
-pre-releases included, instead of `/releases/latest`. CI gives them a nightly
-test build of `main` as a GitHub pre-release. It carries the X3 legacy pair,
-the files named for each included target, and `NOTICES.txt`. Devices with
-Test builds off see only stable releases. A nightly has had no bench or
-hardware check.
+Devices with the hidden Test builds setting on read their target's test pointer
+(`https://readnewt.com/updates/1/<target>/test.manifest`), while installed
+legacy X3 readers read `GET /repos/VargasDevelopment/newt/releases?per_page=1`,
+the newest release, pre-releases included, instead of `/releases/latest`. CI
+gives them a nightly test build of `main` as a GitHub pre-release. It carries
+the X3 legacy pair, the files named for each included target, and `NOTICES.txt`.
+Devices with Test builds off see only stable releases. A nightly has had no
+bench or hardware check.
 
 **Saved-data compatibility for return.** Before changing a durable writer or
 the meaning of its payload, review `official_return::MINIMUM` in

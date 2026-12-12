@@ -37,8 +37,6 @@ pub struct FakeState {
     pub init_returns_null: bool,
     pub last_url: String,
     pub last_timeout: u32,
-    pub header_results: Vec<bool>,
-    pub recorded_headers: Vec<(String, String)>,
     pub open_ok: bool,
     pub client_opened: bool,
     pub set_context_attach_ok: bool,
@@ -90,8 +88,6 @@ impl FakeState {
             init_returns_null: false,
             last_url: String::new(),
             last_timeout: 0,
-            header_results: Vec::new(),
-            recorded_headers: Vec::new(),
             open_ok: true,
             client_opened: false,
             set_context_attach_ok: true,
@@ -224,18 +220,6 @@ extern "C" fn nh_http_init(url: *const c_char, timeout: u32) -> *mut c_void {
         }
         FAKE_CLIENT as *mut c_void
     }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nh_http_set_header(client: *mut c_void, key: *const c_char, value: *const c_char) -> bool {
-    assert_eq!(client as usize, FAKE_CLIENT, "nh_http_set_header must pass live client");
-    let mut s = STATE.lock().unwrap();
-    // SAFETY: test passes valid static C strings.
-    let k = unsafe { CStr::from_ptr(key) }.to_string_lossy().into_owned();
-    let v = unsafe { CStr::from_ptr(value) }.to_string_lossy().into_owned();
-    s.log.push(format!("http_set_header:{k}={v}"));
-    s.recorded_headers.push((k, v));
-    if s.header_results.is_empty() { true } else { s.header_results.remove(0) }
 }
 
 #[unsafe(no_mangle)]

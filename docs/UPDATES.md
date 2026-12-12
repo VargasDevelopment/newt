@@ -305,9 +305,13 @@ IDF registers it: `rust/firmware/native/heap_clear.h` wraps
 
 Update mode's list ends with **Check GitHub for updates**
 (`rust/device-ui/src/update/paint.rs`); it needs a card and a saved network.
-Check joins once (`rust/firmware/update_online_runtime.rs`) and reads
-`LATEST_RELEASE_URL` in `rust/core/src/update_online.rs`: GitHub's
-`/releases/latest`, no token, which skips drafts and pre-releases.
+Check joins once (`rust/firmware/update_online_runtime.rs`) and reads the
+target's static pointer manifest on `https://readnewt.com`
+(`format_pointer_url` in `rust/core/src/update_online.rs`,
+`/updates/1/<target>/stable.manifest`, derived from `CATALOG_ORIGIN` and the
+target's registry ID). Each pointer is a strict format-2 (`newt-update-2`)
+manifest naming the target and a release that carries `newt-<target>.bin`
+with its version, build, size and SHA-256.
 
 **Test builds.** Test builds are GitHub pre-releases: CI publishes a
 nightly build of `main`, versioned `<next>-dev.YYMMDDHHMM` (UTC) like
@@ -316,50 +320,56 @@ the same assets and checks as a release. A test build ranks above `0.5.0`
 and below `0.5.1`, so a later nightly, or a release above it, replaces it.
 Devices ignore them unless Test builds is On. That switch is on a hidden
 Developer page: open About's first newt, then press Previous, Next,
-Previous, Next. With it On, Check reads `NEWEST_RELEASE_URL` instead:
-`/releases?per_page=1`, the newest release of either kind, as a list of one.
-Turning it Off does not install anything. On a nightly, Check can offer
-**Return** to the latest official release, even when it is older. A separate
-confirmation shows both versions and says it is older; Back keeps the current
-image. A stable build never offers a stable-to-stable downgrade.
-The choice is the card record `newt_builds` (`TestBuildsCodec` in
+Previous, Next. With it On, Check reads `/updates/1/<target>/test.manifest`
+instead, which points at the newest release of either kind for that target. Turning it Off does not install anything. On a
+nightly, Check can offer **Return** to the latest official release, even when
+it is older. A separate confirmation shows both versions and says it is older;
+Back keeps the current image. A stable build never offers a stable-to-stable
+downgrade. The choice is the card record `newt_builds` (`TestBuildsCodec` in
 `rust/core/src/durable.rs`), Off when missing or corrupt. Update mode
 restores it with the clock choices at its own boot. Versions, like
 every manifest version, are at most 23 characters.
 
 **Returning to official Newt.** The minimum compatible official release is
-`0.5.0` (`official_return::MINIMUM`). Check refuses an older target that cannot
-read the saved-data formats written by this build. A successful Check syncs
-and verifies a small `Newt/Update/official.return` sidecar, using a temporary
-file and rename. It binds the staged image digest to the running nightly's
-version and build. After a restart, Newt validates it again and asks for
-confirmation again. It is deleted after installation or a mismatch. A missing,
-corrupt or unconfirmed sidecar means **Check again**, before any erase. Merely
-copying an older image and manifest onto the card does not grant a return.
-The sidecar prevents accidental installs; it does not authenticate a card
-against someone who can replace its contents.
+per-target (`official_return::MINIMUM` in `rust/core/src/official_return.rs`:
+`0.5.0` on Xteink X3, `0.15.0` on EEGO A4). Check refuses an older target that
+cannot read the saved-data formats written by this build. A successful Check
+syncs and verifies a small `Newt/Update/official.return` sidecar, using a
+temporary file and rename. It binds the staged image digest to the running
+nightly's version and build. After a restart, Newt validates it again and asks
+for confirmation again. It is deleted after installation or a mismatch. A
+missing, corrupt or unconfirmed sidecar means **Check again**, before any
+erase. Merely copying an older image and manifest onto the card does not grant
+a return. The sidecar prevents accidental installs; it does not authenticate a
+card against someone who can replace its contents.
 
-**Assets.** A release carrying X3 includes `newt.bin` and `newt.manifest`
-alongside the files named for each included target and `NOTICES.txt`.
-The X3 reads the two legacy files by exact name and refuses a repeated name.
-See [Publish a GitHub release](RELEASING.md#publish-a-github-release).
-The release JSON is parsed as a stream (`rust/core/src/update_release.rs`).
+**Assets.** GitHub Releases (`RELEASE_SOURCE` in
+`rust/salamander/device/registry.rs`) remains the authoritative host for
+immutable firmware images. After verifying the pointer manifest, Newt derives
+the download URL deterministically:
+`https://github.com/VargasDevelopment/newt/releases/download/v<version>/newt-<target>.bin`.
+A release carrying X3 also includes the legacy `newt.bin` and format-1
+`newt.manifest` pair so already-shipped X3 readers keep updating. See
+[Publish a GitHub release](RELEASING.md#publish-a-github-release).
 
-**Checks** (`rust/core/src/update_online/check.rs`). The manifest must parse,
-be kind `newt`, fit the usable slot, match the release's size for
-`newt.bin`, and be newer than the running version, or qualify for the explicit
-official return above. `newt.bin` must match its
-size (and Content-Length, when sent) and SHA-256. Newt follows redirects
-itself, at most 5 per file, only to `https://` URLs.
+**Checks** (`rust/core/src/update_online/check.rs`). The pointer response must
+be HTTP 200 (HTTP 404 reports no release), at most 512 bytes, parse as strict
+format-2 (`newt-update-2`) kind `newt` (format-1 pointers are refused on the
+online path while remaining valid for X3 SD card updates), match the current
+device target (a mismatched target reports `WrongDevice` with zero download),
+fit the usable slot, be stable when Test builds is Off, and be newer than the
+running version or qualify for the explicit official return above. The
+downloaded `newt-<target>.bin` must match the manifest's size (and
+Content-Length, when sent) and SHA-256. Newt follows redirects itself, at most
+5 per file, only to `https://` URLs.
 
 | What | Bound |
 |---|---|
-| Release JSON | 512 KiB, 30 s |
-| Manifest | 512 B, 15 s |
+| Pointer manifest | 512 B, 15 s |
 | Image | the manifest's size, 300 s |
 | Each socket step | 10 s, less near the file's limit |
 | Headers per response | 16 KiB |
-| URL or redirect / asset URL | 2,048 B / 512 B |
+| URL or redirect | 2,048 B |
 | Image tries | 3, only when a card write fails |
 
 A file's limit covers its redirects, headers and body. Socket timeouts alone
