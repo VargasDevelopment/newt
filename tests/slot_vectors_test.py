@@ -273,7 +273,8 @@ def main():
         vectors = output / 'vectors.tsv'
         vectors.write_text(flatten(json.loads(VECTORS.read_text())))
         (output / 'logs').mkdir()
-        run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 300)
+        # Wall-clock safety cap under parallel CI contention; CPU budget stays in gate-cpu-budgets.json.
+        run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 600)
         run.env.update(RUSTFLAGS='-Dwarnings -Ccodegen-units=1', NEWT_SLOT_VECTORS=str(vectors))
         target = output / 'target'
         try:

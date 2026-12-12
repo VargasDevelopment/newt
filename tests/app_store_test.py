@@ -167,7 +167,8 @@ def main():
         workspace = output / 'rust'
         shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
         (output / 'logs').mkdir()
-        run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 300)
+        # Wall-clock safety cap under parallel CI contention; CPU budget stays in gate-cpu-budgets.json.
+        run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 600)
         run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
         target = output / 'target'
         try:
