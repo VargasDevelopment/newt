@@ -72,7 +72,7 @@ def slot_box(rows, index):
 
 
 def note_strip(rows):
-    return crop(rows, 50, 675, 428, 30)
+    return crop(rows, 26, 685, 476, 30)
 
 
 def run_once(binary, directory, keys, conf=None):

@@ -9,7 +9,7 @@ use newt_core::{
 };
 pub use newt_system_ui::SystemBar;
 use newt_system_ui::{
-    SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
+    PAGE_BODY_TOP, PAGE_LEFT, PAGE_WIDTH, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
 };
 use newt_ui_canvas::{HomePlane, UiCanvas, text_width};
 pub const SHELF_BOOKS: usize = 4;
@@ -269,42 +269,42 @@ pub fn render(
     let Some(frame) = frame else {
         return;
     };
-    let mut page = SystemPage::new(Some(frame), bar, buttons(catalog, state), Some(b"Library"));
+    let mut page = SystemPage::primary(Some(frame), bar, buttons(catalog, state), Some(b"Library"), ());
     let c = page.canvas();
     let count = catalog.map_or(0, LibraryCatalog::size);
     if state.loading {
-        c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 24, Some(b"Loading your library"), 28, true, SYSTEM_CONTENT_WIDTH, true);
+        c.text(PAGE_LEFT, PAGE_BODY_TOP + 24, Some(b"Loading your library"), 28, true, PAGE_WIDTH, true);
         c.paragraph(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 78,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 78,
             Some(b"Looking for books on your spare card."),
             24,
-            SYSTEM_CONTENT_WIDTH,
-            SYSTEM_BODY_TOP + 224,
+            PAGE_WIDTH,
+            PAGE_BODY_TOP + 224,
         );
     } else if state.no_card {
-        c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 24, Some(b"No SD card"), 28, true, SYSTEM_CONTENT_WIDTH, true);
+        c.text(PAGE_LEFT, PAGE_BODY_TOP + 24, Some(b"No SD card"), 28, true, PAGE_WIDTH, true);
         c.paragraph(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 78,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 78,
             Some(b"Insert the card to see your books."),
             24,
-            SYSTEM_CONTENT_WIDTH,
-            SYSTEM_BODY_TOP + 224,
+            PAGE_WIDTH,
+            PAGE_BODY_TOP + 224,
         );
         c.paragraph(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 271,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 271,
             Some(b"Open reads the built-in sample instead."),
             21,
-            SYSTEM_CONTENT_WIDTH,
-            SYSTEM_BODY_TOP + 424,
+            PAGE_WIDTH,
+            PAGE_BODY_TOP + 424,
         );
     } else if catalog.is_none_or(|c| c.status() != LibraryStatus::Ok) || count == 0 {
         let empty = catalog.is_some_and(|c| c.status() == LibraryStatus::Ok);
         c.text(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 24,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 24,
             Some(if empty {
                 b"Your shelf is empty"
             } else {
@@ -312,32 +312,32 @@ pub fn render(
             }),
             28,
             true,
-            SYSTEM_CONTENT_WIDTH,
+            PAGE_WIDTH,
             true,
         );
         c.paragraph(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 78,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 78,
             Some(if empty {
                 b"Add EPUB books anywhere on your card."
             } else {
                 b"The card could not be read."
             }),
             24,
-            SYSTEM_CONTENT_WIDTH,
-            SYSTEM_BODY_TOP + 224,
+            PAGE_WIDTH,
+            PAGE_BODY_TOP + 224,
         );
         c.paragraph(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 271,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 271,
             Some(if empty {
                 b"Back returns to Home."
             } else {
                 b"Original books have not been changed."
             }),
             21,
-            SYSTEM_CONTENT_WIDTH,
-            SYSTEM_BODY_TOP + 424,
+            PAGE_WIDTH,
+            PAGE_BODY_TOP + 424,
         );
     } else if let Some(catalog) = catalog {
         let selected = state.selected.min(count - 1);

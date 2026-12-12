@@ -145,9 +145,11 @@ impl TouchDispatch {
     }
 
     /// A Books focus repaint retains only a previously published target list.
-    /// If there is none, the caller must request a full composition.
-    pub fn stage_shelf(&mut self) -> (&mut Targets, u32, bool) {
-        let retain = self.shelf && matches!(self.phase, Phase::Published | Phase::Suspended);
+    /// An empty list forces a full paint. Keep the published list's generation
+    /// distinct from the blocking contact epoch until completed() retags it.
+    pub fn stage_shelf(&mut self) -> &mut Targets {
+        let retain = self.shelf && self.orientation == Orientation::Portrait
+            && matches!(self.phase, Phase::Published | Phase::Suspended);
         if retain {
             self.generation = self.generation.wrapping_add(1);
             self.phase = Phase::Staged;
@@ -155,7 +157,7 @@ impl TouchDispatch {
             self.stage(SCREEN);
         }
         self.shelf = true;
-        (&mut self.targets, self.generation, retain)
+        &mut self.targets
     }
 
     /// A second epoch change rejects contacts captured while a refresh blocked.

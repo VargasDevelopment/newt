@@ -346,6 +346,8 @@ class LandingTest(unittest.TestCase):
                 if command[:2] == ['git', 'rev-parse']: return 'a'*12+'\n'
                 if command[:2] == ['git', 'status']: return ''
                 if command[:2] == ['git', 'show']: return '2026-11-16\n'
+                if 'newt-core/a4' in command:
+                    return passed(landing.A4_SHELF_TESTS - (fail == 'a4_shelf'))
                 return passed(landing.PORTABLE_TESTS - (fail == 'portable'))
             def cargo(self, ws, target, *args):
                 result = self.run(['cargo', *args], ws)
@@ -381,6 +383,8 @@ class LandingTest(unittest.TestCase):
                 evidence = json.loads(receipt.read_text())
                 self.assertFalse(evidence['complete_rust_gate'])
                 self.assertEqual(evidence['portable']['passed_tests'], landing.PORTABLE_TESTS)
+                self.assertEqual(evidence['a4_shelf']['passed_tests'], landing.A4_SHELF_TESTS)
+                self.assertIn('newt-library-current-ui', calls[1][0])
                 self.assertEqual(evidence['foundation']['comparisons'], 60368)
                 self.assertEqual(evidence['archive']['features'], landing.FEATURES)
                 self.assertTrue(evidence['archive']['default_features'])
@@ -414,7 +418,7 @@ class LandingTest(unittest.TestCase):
         self.assertIn('controlled compiler diagnostic', captured.getvalue())
 
     def test_failures_never_publish_partial_receipt(self):
-        for failure in ('compile', 'portable', 'foundation', 'native', 'seal', 'fixture'):
+        for failure in ('compile', 'portable', 'a4_shelf', 'foundation', 'native', 'seal', 'fixture'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 self.run_mocked(Path(directory), fail=failure)
 

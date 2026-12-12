@@ -128,13 +128,20 @@ impl Application<'_> {
                     .filter(|c| c.status() == LibraryStatus::Ok && c.size() > 0)
                     .map_or(0, |c| {
                         let (first, count) = runtime.rest.library.shelf_span();
-                        c.with_shelf_names(&mut files, first, count, |names| shelf_view(names, false))
+                        c.with_shelf_names(&mut files, first, count, |names| {
+                            let view = shelf_view(names, false);
+                            // A changed or unreadable window cannot reuse the old pixels.
+                            if names.is_empty() || !shelf_state.active || shelf_state.view != view {
+                                newt_library_current_ui::invalidate_frame(runtime.rest.library);
+                            }
+                            view
+                        })
                     });
                 let mut native = io.port();
                 let mut covers = PreparedCovers::for_library(&mut native, shelf_state, view);
                 let includes_cover = if let Some(touch) = displayed.touch.get() {
-                    let (targets, epoch, retain) = touch.stage_shelf();
-                    if !retain { newt_library_current_ui::invalidate_frame(runtime.rest.library); }
+                    let targets = touch.stage_shelf();
+                    let epoch = targets.generation();
                     newt_library_current_ui::paint_with_targets(catalog.as_deref_mut(), &mut files,
                         runtime.rest.library, Some(logical), &bar, Some(&mut covers), targets, epoch)
                 } else {

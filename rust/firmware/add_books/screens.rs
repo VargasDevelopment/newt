@@ -2,11 +2,10 @@
 use core::fmt::Write;
 use newt_core::{add_books::{Outcome, SummaryGroup, summary_active, summary_overflow}, frame::Frame};
 use newt_device_ui::{UiCanvas, device_copy::*};
-use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CARD, SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage};
+use newt_system_ui::{PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT as LEFT, PAGE_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage};
 use super::{Attempt, ORIGIN};
 use newt_native_io::add_books_network::Join;
 
-const CARD_BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height;
 const UNSURE: &[u8] = b"Couldn't confirm the save. You can retry.";
 
 pub fn reason(outcome: Outcome) -> &'static [u8] {
@@ -30,34 +29,34 @@ fn title(attempt: &Attempt) -> &[u8] {
 
 pub fn join(frame: &mut Frame, bar: &SystemBar, join: &Join, added: usize) {
     let buttons = SystemButtons::back_only(b"Done");
-    let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
+    let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), ());
     let c = page.canvas();
-    c.paragraph(LEFT, SYSTEM_BODY_TOP - 2, Some(b"On your phone or computer, join this Wi-Fi network:"), 21, WIDTH, SYSTEM_BODY_TOP + 65);
-    c.text(LEFT, SYSTEM_BODY_TOP + 68, Some(&join.ssid), 32, true, WIDTH, true);
+    c.paragraph(LEFT, PAGE_BODY_TOP - 2, Some(b"On your phone or computer, join this Wi-Fi network:"), 21, WIDTH, PAGE_BODY_TOP + 65);
+    c.text(LEFT, PAGE_BODY_TOP + 68, Some(&join.ssid), 32, true, WIDTH, true);
 
     // Nayuki packs modules in row order behind the size byte.
     for y in 0..33 {
         for x in 0..33 {
             let bit = y * 33 + x;
             if join.qr[1 + bit / 8] & (1 << (bit % 8)) != 0 {
-                c.rect(LEFT + (x as i32 + 4) * 5, SYSTEM_BODY_TOP + 108 + (y as i32 + 4) * 5, 5, 5, true);
+                c.rect(LEFT + (x as i32 + 4) * 5, PAGE_BODY_TOP + 108 + (y as i32 + 4) * 5, 5, 5, true);
             }
         }
     }
-    c.paragraph(LEFT + 215, SYSTEM_BODY_TOP + 150, Some(b"Scan it with your phone's camera to join."), 21, WIDTH - 215, SYSTEM_BODY_TOP + 246);
-    c.paragraph(LEFT + 215, SYSTEM_BODY_TOP + 252, Some(b"One device at a time."), 18, WIDTH - 215, SYSTEM_BODY_TOP + 309);
-    c.text(LEFT, SYSTEM_BODY_TOP + 321, Some(b"Or type this password:"), 21, false, WIDTH, true);
-    c.text(LEFT, SYSTEM_BODY_TOP + 359, Some(&join.password), 32, true, WIDTH, true);
-    c.text(LEFT, SYSTEM_BODY_TOP + 399, Some(b"Letters only, no spaces."), 21, false, WIDTH, true);
-    c.text(LEFT, CARD_BOTTOM - 130, Some(b"Then open this in a browser:"), 21, false, WIDTH, true);
-    c.text(LEFT, CARD_BOTTOM - 92, Some(ORIGIN), 28, true, WIDTH, true);
+    c.paragraph(LEFT + 215, PAGE_BODY_TOP + 150, Some(b"Scan it with your phone's camera to join."), 21, WIDTH - 215, PAGE_BODY_TOP + 246);
+    c.paragraph(LEFT + 215, PAGE_BODY_TOP + 252, Some(b"One device at a time."), 18, WIDTH - 215, PAGE_BODY_TOP + 309);
+    c.text(LEFT, PAGE_BODY_TOP + 321, Some(b"Or type this password:"), 21, false, WIDTH, true);
+    c.text(LEFT, PAGE_BODY_TOP + 359, Some(&join.password), 32, true, WIDTH, true);
+    c.text(LEFT, PAGE_BODY_TOP + 399, Some(b"Letters only, no spaces."), 21, false, WIDTH, true);
+    c.text(LEFT, PAGE_BOTTOM - 130, Some(b"Then open this in a browser:"), 21, false, WIDTH, true);
+    c.text(LEFT, PAGE_BOTTOM - 92, Some(ORIGIN), 28, true, WIDTH, true);
     if added == 0 {
-        c.paragraph(LEFT, CARD_BOTTOM - 53, Some(b"Your phone may say this network has no internet. Stay on it."), 18, WIDTH, CARD_BOTTOM);
+        c.paragraph(LEFT, PAGE_BOTTOM - 53, Some(b"Your phone may say this network has no internet. Stay on it."), 18, WIDTH, PAGE_BOTTOM);
     } else {
         let mut bytes = [0; 24];
         let mut line = crate::serial_console::Row::new(&mut bytes);
         let _ = write!(line, "Added so far: {added}");
-        c.text(LEFT, CARD_BOTTOM - 44, Some(&line.bytes[..line.length]), 21, true, WIDTH, true);
+        c.text(LEFT, PAGE_BOTTOM - 44, Some(&line.bytes[..line.length]), 21, true, WIDTH, true);
     }
 }
 
@@ -72,49 +71,49 @@ pub fn receiving(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt,
         if confirm { b"Back" } else { b"Stop" },
         confirm.then_some(b"Stop"),
     );
-    let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
+    let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), ());
     let c = page.canvas();
     let name = title(attempt);
     let mut bytes = [0; 180];
     let mut line = crate::serial_console::Row::new(&mut bytes);
     if confirm {
-        c.paragraph(LEFT, SYSTEM_BODY_TOP + 1, Some(b"Stop now? Books already added stay."), 28, WIDTH, SYSTEM_BODY_TOP + 154);
+        c.paragraph(LEFT, PAGE_BODY_TOP + 1, Some(b"Stop now? Books already added stay."), 28, WIDTH, PAGE_BODY_TOP + 154);
         let _ = write!(line, "Newt will show what happened to {}.", core::str::from_utf8(name).unwrap_or(""));
-        c.paragraph(LEFT, SYSTEM_BODY_TOP + 178, Some(&line.bytes[..line.length]), 24, WIDTH, CARD_BOTTOM - 123);
+        c.paragraph(LEFT, PAGE_BODY_TOP + 178, Some(&line.bytes[..line.length]), 24, WIDTH, PAGE_BOTTOM - 123);
     } else {
         let _ = write!(line, "Receiving {position} of {total}");
-        c.text(LEFT, SYSTEM_BODY_TOP + 2, Some(&line.bytes[..line.length]), 28, true, WIDTH, true);
-        c.outline(LEFT, SYSTEM_BODY_TOP + 61, WIDTH, 14);
+        c.text(LEFT, PAGE_BODY_TOP + 2, Some(&line.bytes[..line.length]), 28, true, WIDTH, true);
+        c.outline(LEFT, PAGE_BODY_TOP + 61, WIDTH, 14);
         let finished = ((position - 1) * (WIDTH - 2) as usize / total) as i32;
-        c.rect(LEFT + 1, SYSTEM_BODY_TOP + 62, finished, 12, true);
-        c.paragraph(LEFT, SYSTEM_BODY_TOP + 111, Some(name), 26, WIDTH, SYSTEM_BODY_TOP + 237);
+        c.rect(LEFT + 1, PAGE_BODY_TOP + 62, finished, 12, true);
+        c.paragraph(LEFT, PAGE_BODY_TOP + 111, Some(name), 26, WIDTH, PAGE_BODY_TOP + 237);
         line.length = 0;
         let _ = write!(line, "Added so far: {added}");
-        c.text(LEFT, SYSTEM_BODY_TOP + 257, Some(&line.bytes[..line.length]), 21, true, WIDTH, true);
+        c.text(LEFT, PAGE_BODY_TOP + 257, Some(&line.bytes[..line.length]), 21, true, WIDTH, true);
         keep_powered(c);
     }
 }
 
 fn keep_powered(c: &mut UiCanvas<'_>) {
     let line = named_copy!(KEEP_POWERED, DEVICE_SHORT_NAME).as_bytes();
-    c.paragraph(LEFT, SYSTEM_BODY_TOP + 406, Some(line), 21, WIDTH, SYSTEM_BODY_TOP + 559);
+    c.paragraph(LEFT, PAGE_BODY_TOP + 406, Some(line), 21, WIDTH, PAGE_BODY_TOP + 559);
 }
 
 pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
-    let mut page = SystemPage::new(Some(frame), bar, SystemButtons::none(), Some(b"Add books"));
+    let mut page = SystemPage::primary(Some(frame), bar, SystemButtons::none(), Some(b"Add books"), ());
     let c = page.canvas();
     let mut bytes = [0; 128];
     let mut line = crate::serial_console::Row::new(&mut bytes);
     let _ = write!(line, "Finishing {}…", core::str::from_utf8(title(attempt)).unwrap_or(""));
-    c.paragraph(LEFT, SYSTEM_BODY_TOP + 2, Some(&line.bytes[..line.length]), 28, WIDTH, SYSTEM_BODY_TOP + 204);
+    c.paragraph(LEFT, PAGE_BODY_TOP + 2, Some(&line.bytes[..line.length]), 28, WIDTH, PAGE_BODY_TOP + 204);
     keep_powered(c);
 }
 
 pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: bool, failed: bool) {
     let buttons = if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") };
-    let mut page = SystemPage::new(Some(frame), bar, buttons, Some(b"Add books"));
+    let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), ());
     let c = page.canvas();
-    let mut y = SYSTEM_BODY_TOP + 2;
+    let mut y = PAGE_BODY_TOP + 2;
     let attempts = &attempts[..attempts.len().min(32)];
     let mut active = 0u32;
     let mut counts = [0usize; 4];
@@ -131,17 +130,17 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
     }
     if failed {
         c.text(LEFT, y, Some(b"Not started"), 28, true, WIDTH, true);
-        c.paragraph(LEFT, y + 55, Some(b"Newt couldn't open its Wi-Fi network. Nothing changed."), 24, WIDTH, SYSTEM_BODY_TOP + 266);
+        c.paragraph(LEFT, y + 55, Some(b"Newt couldn't open its Wi-Fi network. Nothing changed."), 24, WIDTH, PAGE_BODY_TOP + 266);
     } else if remaining_groups == 0 {
         c.text(LEFT, y, Some(b"No books were added."), 28, true, WIDTH, true);
-        if idle { c.paragraph(LEFT, y + 55, Some(b"Add books closed after 10 minutes with nothing sent."), 24, WIDTH, SYSTEM_BODY_TOP + 266); }
+        if idle { c.paragraph(LEFT, y + 55, Some(b"Add books closed after 10 minutes with nothing sent."), 24, WIDTH, PAGE_BODY_TOP + 266); }
     } else {
         let mut bytes = [0; 200];
         for (slot, &heading) in ["Added", "Already on your Newt", "Not confirmed", "Not added"].iter().enumerate() {
             let count = counts[slot];
             if count == 0 { continue; }
             remaining_groups -= 1;
-            let y_limit = CARD_BOTTOM - 58 - (remaining_groups as i32) * 110;
+            let y_limit = PAGE_BOTTOM - 58 - (remaining_groups as i32) * 110;
             let mut line = crate::serial_console::Row::new(&mut bytes);
             let _ = write!(line, "{heading} {count}");
             c.text(LEFT, y, Some(&line.bytes[..line.length]), 24, true, WIDTH, true);
@@ -185,6 +184,6 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
     let has_failures = counts[SummaryGroup::NotConfirmed as usize] != 0
         || counts[SummaryGroup::NotAdded as usize] != 0;
     if !has_failures {
-        c.text(LEFT, CARD_BOTTOM - 43, Some(b"Newt restarts to Books."), 21, false, WIDTH, true);
+        c.text(LEFT, PAGE_BOTTOM - 43, Some(b"Newt restarts to Books."), 21, false, WIDTH, true);
     }
 }
