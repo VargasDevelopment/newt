@@ -43,15 +43,15 @@ def portrait(orientation, x, y):
 
 def browse_system(firmware, world):
     # Dedicated Reading history shell: unboxed < Back in [24,128)x[88,152),
-    # All time has dedicated Time of day row at [36,516)x[476,540) and Days in lower nav [24,528)x[674,738).
+    # All time offers Time of day above the lower row of Days, Month and Year.
     nav_y = 706
     back = (76, 120)
-    all_to_days, all_to_periods = (276, nav_y), (276, 508)
-    # On Time of day: Days [24,272), divider at 276, All time [280,528).
+    all_to_days, all_to_periods = (100, nav_y), (276, 508)
+    # Time of day has Days, Year and All time.
     periods_to_days = (150, nav_y)
-    # On Days: < Earlier [24,122), All time [130,272), Time of day [280,422), Later > [430,528).
-    earlier, days_to_all, later = (70, nav_y), (200, nav_y), (480, nav_y)
-    divider_gap, chart_body, title_inert = (276, nav_y), (276, 380), (276, 120)
+    # The three middle targets on Days are Month, Year and All time.
+    earlier, days_to_all, later = (70, nav_y), (370, nav_y), (480, nav_y)
+    divider_gap, chart_body, title_inert = (227, nav_y), (276, 380), (276, 120)
     depth = 3  # 90 days / 28-day A4 window = 3 steps back
     actions = [
         all_to_periods, periods_to_days,
@@ -123,6 +123,46 @@ def nvs_snapshot(world):
     }
 
 
+def calendar_views(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        # A closed, fully covered year, then four qualifying days in February.
+        dates = [(2027, month, 1) for month in range(1, 13)] + [(2028, 2, day) for day in range(1, 5)]
+        for i, (year, month, day) in enumerate(dates):
+            preview.fresh(world)
+            (world / "pcf8563.bin").write_bytes(pcf8563(year, month, day, 10, 30))
+            # Alternate turns so the short fixture never runs out of pages.
+            turn = preview.UP if i % 2 == 0 else preview.DOWN
+            rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.WAIT_MINUTE,
+                                              turn, preview.WAIT_MINUTE, preview.BACK])
+
+        before = nvs_snapshot(world)
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
+        earlier, later = (70, 706), (480, 706)
+        month, year, toggle = (276, 706), (276, 706), (450, 232)
+        steps = [*STATS, toggle, earlier, toggle, toggle, toggle, later, month, earlier, earlier,
+                 later, later, year, (76, 120), (4, 430)]
+        frames, _ = taps_only(firmware, world, steps)
+        assert None not in frames
+        home, current, inert, full, rings, returned, again, fallback, feb, jan, dec, jan2, feb2, annual, closed = frames
+        assert current == inert == fallback == annual, "incomplete year must stay on the map"
+        assert full != current and full == returned, "year paging or map return failed"
+        assert rings != full and rings == again, "Year in rings toggle failed"
+        assert len({feb, jan, dec, full, current}) == 5 and (jan, feb) == (jan2, feb2), "month paging failed"
+        assert home == closed, "calendar Back did not restore Home"
+        lines = (world / "card-trace.txt").read_text().splitlines()
+        assert not [line for line in lines if line.startswith(MUTATIONS)], "Calendar wrote to SD or NVS"
+        assert nvs_snapshot(world) == before, "Calendar changed NVS"
+        for month in range(1, 13):
+            # One year read across four paints, plus a December Month read.
+            count = lines.count(f"open /newt-sd/Newt/Stats/sm2027{month:02}.nrs")
+            assert count == 1 + (month == 12), f"unexpected archive reads for month {month}: {count}"
+        assert not any("sm202802.nrs" in line for line in lines), "active month opened an archive"
+
+
+MUTATIONS = ("card-write ", "card-truncate ", "card-sync ", "card-mkdir ", "card-unlink ", "card-rename ", "nvs-")
+
+
 def archive_reads(firmware, world, nvs_before):
     preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1"})
     trace = world / "card-trace.txt"
@@ -131,18 +171,17 @@ def archive_reads(firmware, world, nvs_before):
     taps_only(firmware, world, [*STATS, (276, 508), (4, 430)])
     lines = trace.read_text().splitlines()
     assert any(line.startswith("card-read ") for line in lines), "native card call tracing was not active"
-    mutating = ("card-write ", "card-truncate ", "card-sync ", "card-mkdir ", "card-unlink ", "card-rename ")
-    writes = [line for line in lines if line.startswith(mutating)]
+    writes = [line for line in lines if line.startswith(MUTATIONS)]
     assert not writes, f"Reading history wrote to SD: {writes}"
     opens = lines.count("open /newt-sd/Newt/Stats/sm202601.nrs")
     assert opens == 2, f"expected two January opens, got {opens}"
     assert nvs_snapshot(world) == nvs_before, "Reading history mutated NVS"
     # 2) Days + full Earlier/Later paging: zero SD writes and zero NVS mutations.
     trace.unlink(missing_ok=True)
-    taps_only(firmware, world, [*STATS, (276, 706), (70, 706), (70, 706), (70, 706), (480, 706), (4, 430)])
+    taps_only(firmware, world, [*STATS, (100, 706), (70, 706), (70, 706), (70, 706), (480, 706), (4, 430)])
     days_lines = trace.read_text().splitlines()
     assert any(line.startswith("card-read ") for line in days_lines), "native card call tracing was not active on Days"
-    days_writes = [line for line in days_lines if line.startswith(mutating)]
+    days_writes = [line for line in days_lines if line.startswith(MUTATIONS)]
     assert not days_writes, f"Reading history Days wrote to SD: {days_writes}"
     assert nvs_snapshot(world) == nvs_before, "Reading history Days mutated NVS"
 
@@ -153,7 +192,7 @@ def absent_archive_distinct_from_verified_zero(firmware, world):
     # distinct from a window that has verified zero days (18 Jan .. 14 Feb), and
     # the latest window (15 Mar .. 11 Apr) must differ when March is absent vs loaded.
     nav_y = 706
-    frames, _ = taps_only(firmware, world, [*STATS, (276, nav_y), (70, nav_y), (4, 430)])
+    frames, _ = taps_only(firmware, world, [*STATS, (100, nav_y), (70, nav_y), (4, 430)])
     assert None not in frames
     absent_latest, absent_feb_mar = frames[2], frames[3]
     # Also seed a sibling world that DOES have a March archive (reading on Mar 11, then Apr 11)
@@ -171,9 +210,9 @@ def absent_archive_distinct_from_verified_zero(firmware, world):
         march = verified / "card/Newt/Stats/sm202603.nrs"
         assert march.exists(), "expected March archive"
         # Window 0 covers 15 Mar .. 11 Apr: Mar 15..31 are VerifiedZero (0s in loaded March!).
-        loaded_frames, _ = taps_only(firmware, verified, [*STATS, (276, nav_y), (4, 430)])
+        loaded_frames, _ = taps_only(firmware, verified, [*STATS, (100, nav_y), (4, 430)])
         march.unlink()
-        absent_frames, _ = taps_only(firmware, verified, [*STATS, (276, nav_y), (4, 430)])
+        absent_frames, _ = taps_only(firmware, verified, [*STATS, (100, nav_y), (4, 430)])
         assert loaded_frames[2] != absent_frames[2], "absent March archive rendered identically to verified zero"
     assert absent_latest != absent_feb_mar
 
@@ -191,25 +230,49 @@ def check(firmware, book, orientation="portrait"):
 
 
 def controls():
-    for name, edit, book, message in (
+    for name, edit, journey, message in (
+        ("calendar toggle", ("home_startup/statistics.rs",
+                             "calendar.future_activity_seen |= prior_future;",
+                             "calendar.future_activity_seen |= prior_future; calendar.partial = true;"),
+         "calendar", "Year in rings toggle failed"),
+        ("calendar SD write", ("home_startup/statistics.rs",
+                          "calendar.future_activity_seen |= prior_future;",
+                          'calendar.future_activity_seen |= prior_future;\n'
+                          '                if store.begin("newt_stats_sk", false) == newt_core::durable::StorageOpen::Opened {\n'
+                          '                    let _ = newt_core::durable::commit_bytes(store, "slot0", b"x", &mut [0u8; 1]);\n'
+                          '                    store.end();\n'
+                          '                }'),
+         "calendar", "Calendar wrote to SD or NVS"),
+        ("rings NVS write", ("home_startup/statistics.rs",
+                          "let mut view = ReadingHistoryView::default();",
+                          'if visit.rings() {\n'
+                          '            use newt_core::durable::{Backend, StorageOpen, commit_bytes};\n'
+                          '            let mut probe = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n'
+                          '            if probe.begin("newt_probe", false) == StorageOpen::Opened {\n'
+                          '                let _ = commit_bytes(&mut probe, "k", b"x", &mut [0u8; 1]);\n'
+                          '                probe.end();\n'
+                          '            }\n'
+                          '        }\n'
+                          '        let mut view = ReadingHistoryView::default();'),
+         "calendar", "Calendar wrote to SD or NVS"),
         ("system tabs", ("app_runtime/touch_selection.rs",
                          "return ui.visit.with_history(|h| h.select_tap(index, days));", "return false;"),
-         False, "tabs did not open"),
+         "system", "tabs did not open"),
         ("book Earlier", ("reader_statistics_panel.rs",
                           "ui.stats_earlier = view.as_ref().is_some_and(|v| v.earlier);", "ui.stats_earlier = false;"),
-         True, "Earlier did not reach"),
+         "book", "Earlier did not reach"),
         ("Periods scan", ("home_startup/statistics.rs",
                           "let mut graph = query_history_periods(\n                ledger, clock, load, &periods, cross_ref, import_status, total,\n            );",
-                          "let _ = query_history_summary(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), cross_ref, import_status);\n"
+                          "let _ = query_history_overview(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), cross_ref, import_status, false);\n"
                           "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, cross_ref, import_status, total);"),
-         False, "expected two January opens, got 3"),
+         "system", "expected two January opens, got 3"),
         ("absent archive becomes zero", ("home_startup/statistics.rs",
                           "let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));",
                           "let load = |month, out: &mut _| match stats.load_month(month, out) {\n"
                           "        StatsLoad::Absent => { *out = newt_core::reading_stats::empty_stats_month(month); ArchiveStatus::Loaded }\n"
                           "        other => ArchiveStatus::from(other),\n"
                           "    };"),
-         False, "absent March archive rendered identically to verified zero"),
+         "system", "absent March archive rendered identically to verified zero"),
         ("zero writes (Days)", ("home_startup/statistics.rs",
                           "let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);",
                           "let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);\n"
@@ -218,7 +281,7 @@ def controls():
                           "                let _ = newt_core::durable::commit_bytes(store, \"slot0\", b\"x\", &mut rb);\n"
                           "                store.end();\n"
                           "            }"),
-         False, "Reading history Days wrote to SD"),
+         "system", "Reading history Days wrote to SD"),
         ("zero NVS writes", ("home_startup/statistics.rs",
                           "let mut view = ReadingHistoryView::default();",
                           "let mut nvs_b = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n"
@@ -228,11 +291,14 @@ def controls():
                           "            newt_core::durable::Backend::end(&mut nvs_b);\n"
                           "        }\n"
                           "        let mut view = ReadingHistoryView::default();"),
-         False, "Reading history mutated NVS"),
+         "system", "Reading history mutated NVS"),
     ):
         broken = rust_preview.control([edit], a4=True, optimize=False)
         try:
-            check(broken, book)
+            if journey == "calendar":
+                calendar_views(broken)
+            else:
+                check(broken, journey == "book")
         except AssertionError as error:
             assert message in str(error), (name, error)
         else:
@@ -247,6 +313,8 @@ if __name__ == "__main__":
     firmware = rust_preview.build(a4=True)
     check(firmware, False, "landscape-ccw")
     print("PASS portrait system Reading history and archive reads", flush=True)
+    calendar_views(firmware)
+    print("PASS A4 calendar navigation, bounded archive reads and no writes", flush=True)
     for orientation in preview.QUICK_START:
         check(firmware, True, orientation)
         print(f"PASS book Statistics in {orientation}", flush=True)

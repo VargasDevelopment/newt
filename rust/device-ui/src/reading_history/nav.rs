@@ -16,7 +16,6 @@ pub(super) const NAV_RULE_Y: i32 = if TOUCH { PAGE_BOTTOM - 62 } else { PAGE_BOT
 const NAV_HEIGHT: i32 = 64;
 const SAFE_LEFT: i32 = if TOUCH { PAGE_LEFT - 12 } else { PAGE_LEFT };
 const SAFE_RIGHT: i32 = if TOUCH { PAGE_LEFT + PAGE_WIDTH + 12 } else { PAGE_LEFT + PAGE_WIDTH };
-const SAFE_CENTRE: i32 = (SAFE_LEFT + SAFE_RIGHT) / 2;
 const STEP_WIDTH: i32 = 98;
 const STEP_GAP: i32 = 8;
 const DIVIDER_GAP: i32 = 4;
@@ -29,7 +28,7 @@ pub fn history_buttons(visit: &HistoryVisit, availability: StatsAvailability) ->
     if visit.mode == HistoryMode::Dates {
         return SystemButtons::explicit(
             Some(b"Views"),
-            None,
+            visit.can_toggle().then_some(if visit.rings() { b"Map".as_slice() } else { b"Rings" }),
             visit.can_step_earlier().then_some(b"Earlier".as_slice()),
             visit.can_step_later().then_some(b"Later".as_slice()),
         );
@@ -51,6 +50,8 @@ fn view_label(view: HistoryView) -> &'static [u8] {
     match view {
         HistoryView::AllTime => b"All time",
         HistoryView::Days => b"Days",
+        HistoryView::Month => b"Month",
+        HistoryView::Year => b"Year",
         HistoryView::TimeOfDay => b"Time of day",
     }
 }
@@ -83,25 +84,19 @@ pub(super) fn draw_lower_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, vis
 
 fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
     let (text_y, mid_y) = (NAV_RULE_Y + 21, NAV_RULE_Y + 32);
-    if visit.view == HistoryView::AllTime {
-        // Section 2: All time puts Time of day in its row above y [476,540);
-        // lower nav carries Days (the sole shipped dated view in Phase 1C).
-        let rect = Card { x: SAFE_LEFT, y: NAV_RULE_Y, width: SAFE_RIGHT - SAFE_LEFT, height: NAV_HEIGHT };
-        let label = view_label(HistoryView::Days);
-        let lw = width(label, 19, true).min(rect.width);
-        text(page.canvas(), rect.x + (rect.width - lw) / 2, text_y, label, 19, true, lw);
-        page.record_target(rect, Action::Activate, Some(HistoryTap::View(HistoryView::Days).index()));
-        return;
-    }
-    let (left_view, right_view, centre_left, centre_right) = match visit.view {
-        HistoryView::Days => (
-            HistoryView::AllTime, HistoryView::TimeOfDay,
-            SAFE_LEFT + STEP_WIDTH + STEP_GAP, SAFE_RIGHT - STEP_WIDTH - STEP_GAP,
-        ),
-        HistoryView::TimeOfDay => (HistoryView::Days, HistoryView::AllTime, SAFE_LEFT, SAFE_RIGHT),
-        HistoryView::AllTime => (HistoryView::Days, HistoryView::TimeOfDay, SAFE_LEFT, SAFE_RIGHT),
+    use HistoryView::*;
+    let views = match visit.view {
+        Days => [Month, Year, AllTime],
+        Month => [Days, Year, AllTime],
+        Year => [Days, Month, AllTime],
+        AllTime => [Days, Month, Year],
+        TimeOfDay => [Days, Year, AllTime],
     };
-    if visit.view == HistoryView::Days {
+    let dated = matches!(visit.view, Days | Month | Year);
+    let inset = if dated { STEP_WIDTH + STEP_GAP } else { 0 };
+    let left = SAFE_LEFT + inset;
+    let available = SAFE_RIGHT - inset - left;
+    if dated {
         if visit.can_step_earlier() {
             let rect = Card { x: SAFE_LEFT, y: NAV_RULE_Y, width: STEP_WIDTH, height: NAV_HEIGHT };
             draw_chevron_left(page.canvas(), SAFE_LEFT + 12, mid_y);
@@ -116,10 +111,13 @@ fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVi
             page.record_target(rect, Action::Activate, Some(HistoryTap::Later.index()));
         }
     }
-    let left_rect = Card { x: centre_left, y: NAV_RULE_Y, width: SAFE_CENTRE - DIVIDER_GAP - centre_left, height: NAV_HEIGHT };
-    let right_rect = Card { x: SAFE_CENTRE + DIVIDER_GAP, y: NAV_RULE_Y, width: centre_right - (SAFE_CENTRE + DIVIDER_GAP), height: NAV_HEIGHT };
-    page.canvas().rect(SAFE_CENTRE, NAV_RULE_Y + 22, 1, 19, true);
-    for (rect, view) in [(left_rect, left_view), (right_rect, right_view)] {
+    for (i, view) in views.into_iter().enumerate() {
+        let i = i as i32;
+        let divider = left + available * i / 3;
+        if i != 0 { page.canvas().rect(divider, NAV_RULE_Y + 22, 1, 19, true); }
+        let x = divider + if i == 0 { 0 } else { DIVIDER_GAP };
+        let end = left + available * (i + 1) / 3 - if i == 2 { 0 } else { DIVIDER_GAP };
+        let rect = Card { x, y: NAV_RULE_Y, width: end - x, height: NAV_HEIGHT };
         let label = view_label(view);
         let lw = width(label, 19, true).min(rect.width);
         text(page.canvas(), rect.x + (rect.width - lw) / 2, text_y, label, 19, true, lw);
@@ -145,14 +143,14 @@ fn draw_x3_nav(c: &mut UiCanvas<'_>, visit: &HistoryVisit) {
         }
         return;
     }
-    let col_w = PAGE_WIDTH / 3;
+    let mut x = PAGE_LEFT;
     for (i, view) in HistoryView::ALL.iter().enumerate() {
-        let x = PAGE_LEFT + i as i32 * col_w;
-        let w = if i == 2 { PAGE_LEFT + PAGE_WIDTH - x } else { col_w };
+        let w = [72, 88, 72, 102, PAGE_WIDTH - 334][i];
         let active = *view == visit.view;
         let label = view_label(*view);
         let lw = width(label, 19, active).min(w);
         if active { c.rect(x + 8, NAV_RULE_Y, w - 16, 4, true); }
         text(c, x + (w - lw) / 2, text_y, label, 19, active, lw);
+        x += w;
     }
 }

@@ -9,7 +9,7 @@ use newt_core::{
     reading_history::{
         ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryView, HistoryVisit,
         classify_cross_ink_load, classify_ledger_load, query_history_days, query_history_periods,
-        query_history_summary, snapshot_revision,
+        HistoryCalendar, HistoryOverview, query_history_overview, snapshot_revision,
     },
     reading_stats::{CrossInkHistory, StatsState},
     reading_stats_service::StatsResult,
@@ -25,12 +25,14 @@ use newt_device_ui::{
 impl<L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'_, L, N, P> {
     /// Uses the sole State router. The callback is invoked only without a
     /// Board pixel/parser loan; the logical application frame is independent.
-    pub fn read_stats_screen(&mut self, visit: &mut HistoryVisit, count: u8) -> ReadingHistoryView {
+    pub fn read_stats_screen(
+        &mut self, visit: &mut HistoryVisit, count: u8, cache: Option<&HistoryCalendar>,
+    ) -> ReadingHistoryView {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
         });
         let mut view = ReadingHistoryView::default();
-        let result = self.with_state_store(|_, store| read_history(store, clock, visit, count, &mut view));
+        let result = self.with_state_store(|_, store| read_history(store, clock, visit, count, &mut view, cache));
         view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
             StatsResult::Unseeded => StatsAvailability::Counting,
@@ -51,6 +53,7 @@ fn read_history<B: StatsBackend>(
     visit: &mut HistoryVisit,
     count: u8,
     view: &mut ReadingHistoryView,
+    cache: Option<&HistoryCalendar>,
 ) -> StatsResult {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
@@ -73,18 +76,45 @@ fn read_history<B: StatsBackend>(
     let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));
 
     let prior_future = same_rev && visit.future_activity_seen();
+    if !same_rev {
+        visit.bind_calendar(ledger.oldest_month(), ledger.newest_month());
+    }
+    let today = CivilDate::from_clock(clock);
     match visit.view {
         HistoryView::AllTime => {
-            let mut summary = query_history_summary(ledger, clock, load, cross_ref, import_status);
-            summary.future_activity_seen |= prior_future;
-            if summary.future_activity_seen {
-                summary.today_verified = false;
-                summary.week_verified = false;
-                summary.streaks_verified = false;
+            let overview = query_history_overview(ledger, clock, load, cross_ref, import_status, !visit.ready());
+            visit.observe_snapshot(rev, true, today, None, count);
+            match overview {
+                HistoryOverview::Year(calendar) => {
+                    visit.show_calendar(&calendar, count);
+                    view.content = HistoryContent::Calendar(calendar);
+                }
+                HistoryOverview::AllTime(mut summary) => {
+                    summary.future_activity_seen |= prior_future;
+                    if summary.future_activity_seen {
+                        summary.today_verified = false;
+                        summary.week_verified = false;
+                        summary.streaks_verified = false;
+                    }
+                    visit.note_future_activity(summary.future_activity_seen);
+                    view.content = HistoryContent::AllTime(summary);
+                }
             }
-            visit.observe_snapshot(rev, true, CivilDate::from_clock(clock), None, count);
-            visit.note_future_activity(summary.future_activity_seen);
-            view.content = HistoryContent::AllTime(summary);
+        }
+        HistoryView::Month | HistoryView::Year => {
+            visit.observe_snapshot(rev, true, today, None, count);
+            if let Some(date) = visit.calendar_date() {
+                // Revalidate the ledger and import revision before reusing a closed year.
+                let mut calendar = match cache {
+                    Some(saved) if same_rev && visit.can_toggle() && saved.date == date => *saved,
+                    _ => HistoryCalendar::query(date, visit.view == HistoryView::Year, today, ledger, cross_ref, load),
+                };
+                calendar.future_activity_seen |= prior_future;
+                visit.show_calendar(&calendar, count);
+                view.content = HistoryContent::Calendar(calendar);
+            } else {
+                view.content = HistoryContent::Undated;
+            }
         }
         HistoryView::Days => {
             let mut weekdays = [0; 7];

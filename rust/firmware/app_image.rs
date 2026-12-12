@@ -26,7 +26,7 @@ use newt_core::{
     sd_resume::SdResumeRecord,
     update_confirm::{self, FirstScreen, Image, ImageState},
 };
-use newt_device_ui::{DeviceInfo, BuildIdentity};
+use newt_device_ui::{DeviceInfo, BuildIdentity, reading_history::HistoryContent};
 use newt_input_policy::{UiControl, native::UiQueue};
 use newt_library_current::Catalog;
 use newt_library_current_ui::LibraryUiState;
@@ -356,10 +356,9 @@ impl<'sdk> Application<'sdk> {
         let composition = display::Composition::new(trace);
         let Some(mut prepared) = runtime.prepare_actual_system(home, info, false) else { return Ok(false); };
         prepared.bar.modality = displayed.modality.current();
-        home_refresh.invalidate();
         home_cover.release();
         let stats = runtime.rest.app.screen == Screen::Stats;
-        let mut read_stats = |shown: &mut _, count| home.read_stats_screen(shown, count);
+        if !stats { home_refresh.invalidate(); }
         let painted = if let Some(setup) = runtime.rest.visit.setup_active().filter(|s| {
             matches!(s.phase, crate::computer_setup::Phase::Consent | crate::computer_setup::Phase::Saving | crate::computer_setup::Phase::Summary)
         }) {
@@ -371,6 +370,18 @@ impl<'sdk> Application<'sdk> {
             }
             true
         } else if stats {
+            let mut read_stats = |shown: &mut _, count| {
+                let year = match &**home_refresh {
+                    HomeRefresh::Year(year) => Some(year),
+                    _ => None,
+                };
+                let view = home.read_stats_screen(shown, count, year);
+                **home_refresh = match view.content {
+                    HistoryContent::Calendar(year) if shown.can_toggle() => HomeRefresh::Year(year),
+                    _ => HomeRefresh::Invalid,
+                };
+                view
+            };
             if let Some(touch) = displayed.touch.get() {
                 runtime.paint_system_ready_to(prepared, info, Some(logical), None,
                     Some(&mut read_stats), build, app_unavailable, touch.stage(newt_core::frame::SCREEN))

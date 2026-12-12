@@ -170,8 +170,8 @@ pub fn query_history_days(
     // pick the latest supported boundary across BOTH native and CrossInk sources.
     let latest_stored = if today.is_some() {
         today
-    } else if query.anchor.anchor_end().is_some() {
-        query.anchor.anchor_end()
+    } else if let Some(limit) = CivilDate::from_day(query.anchor.limit) {
+        Some(limit)
     } else {
         let native_latest = if ledger.newest_month() != MONTH_NONE {
             let nm = ledger.newest_month();
@@ -186,12 +186,12 @@ pub fn query_history_days(
             (a, b) => a.or(b),
         }
     };
-    let effective_anchor = if query.anchor.anchor_end().is_some() {
-        query.anchor
-    } else {
-        DaysWindowAnchor::new(latest_stored)
-    };
-    let resolved_anchor_end = effective_anchor.anchor_end();
+    let mut effective_anchor = query.anchor;
+    if effective_anchor.anchor_end().is_none() || effective_anchor.anchor_end() > latest_stored {
+        effective_anchor = DaysWindowAnchor::new(latest_stored);
+    }
+    let resolved_anchor_end = latest_stored;
+    effective_anchor.limit = latest_stored.map_or(0, CivilDate::day);
 
     let Some(window) = effective_anchor.resolve(oldest_bound, query.count) else {
         return (out, oldest_bound, resolved_anchor_end);

@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: MIT
-//! The frozen HomeRefreshPolicy input key; no pixels or source ownership.
-use newt_core::app::{AppState, home_section};
+//! Home and Reading history never have live refresh data at the same time.
+use newt_core::{app::{AppState, home_section}, reading_history::HistoryCalendar};
 use newt_stage_home::{HeaderInfo, HomeData, ESTIMATE};
 use core::ffi::CStr;
 
-pub struct HomeRefresh {
+#[derive(Default)]
+pub enum HomeRefresh {
+    #[default]
+    Invalid,
+    Home(HomeKey),
+    Year(HistoryCalendar),
+}
+
+const _: () = assert!(core::mem::size_of::<HomeRefresh>() == core::mem::size_of::<HomeKey>());
+
+pub struct HomeKey {
     clock: [u8; 32],
     identity: [u8; 129],
     description: [u8; 31],
@@ -14,14 +24,13 @@ pub struct HomeRefresh {
     percent: i32,
     available: bool,
     cover: bool,
-    valid: bool,
     progress_unavailable: bool,
 }
-impl Default for HomeRefresh {
+impl Default for HomeKey {
     fn default() -> Self {
         Self { clock: [0; 32], identity: [0; 129], description: [0; 31],
             selected: 0, flags: 0, battery: -1, percent: -1, available: false,
-            cover: false, valid: false, progress_unavailable: false }
+            cover: false, progress_unavailable: false }
     }
 }
 fn text(bytes: &[u8]) -> &[u8] {
@@ -42,15 +51,42 @@ fn battery(info: &HeaderInfo) -> i32 {
     if info.battery_known && info.battery_percent <= 100 { i32::from(info.battery_percent) } else { -1 }
 }
 impl HomeRefresh {
-    pub fn invalidate(&mut self) { self.valid = false; }
-    pub fn selected(&self) -> u8 { self.selected }
+    pub fn invalidate(&mut self) { *self = Self::Invalid; }
+    pub fn selected(&self) -> u8 {
+        match self { Self::Home(key) => key.selected, _ => 0 }
+    }
     pub fn needs_paint(&self, app: &AppState, info: &HeaderInfo, data: &HomeData<'_>, clock: Option<&CStr>, force: bool) -> bool {
-        force || !self.valid || self.selected != home_section(app.selected) as u8
-            || !self.same_metadata(info, data, clock)
+        let Self::Home(key) = self else { return true; };
+        force || key.selected != home_section(app.selected) as u8 || !key.same_metadata(info, data, clock)
     }
     pub fn focus_only(&self, app: &AppState, info: &HeaderInfo, data: &HomeData<'_>, clock: Option<&CStr>) -> bool {
-        self.valid && self.selected != home_section(app.selected) as u8 && self.same_metadata(info, data, clock)
+        let Self::Home(key) = self else { return false; };
+        key.selected != home_section(app.selected) as u8 && key.same_metadata(info, data, clock)
     }
+    /// Publish only after the complete blocking display operation succeeds.
+    pub fn remember(&mut self, app: &AppState, info: &HeaderInfo, data: &HomeData<'_>) {
+        self.invalidate();
+        let mut key = HomeKey::default();
+        let title = text(data.book_title.unwrap_or(b"No current book"));
+        let chapter = text(&data.chapter_title);
+        let chapter_at = title.len() + 1;
+        if chapter_at > key.identity.len() || chapter.len() >= key.identity.len() - chapter_at
+            || !copy(&mut key.clock, data.clock.map_or(b"--:--".as_slice(), |clock| clock.to_bytes()))
+            || !copy(&mut key.description, data.device_description) { return; }
+        copy(&mut key.identity[..chapter_at], title);
+        copy(&mut key.identity[chapter_at..], chapter);
+        key.selected = home_section(app.selected) as u8;
+        key.battery = battery(info);
+        key.percent = data.percent;
+        key.available = data.reading_available;
+        key.progress_unavailable = data.progress_unavailable;
+        key.cover = data.fixture_cover;
+        key.flags = data.flags & !ESTIMATE;
+        *self = Self::Home(key);
+    }
+}
+
+impl HomeKey {
     fn same_metadata(&self, info: &HeaderInfo, data: &HomeData<'_>, clock: Option<&CStr>) -> bool {
         let title = text(data.book_title.unwrap_or(b"No current book"));
         let chapter = text(&data.chapter_title);
@@ -63,25 +99,5 @@ impl HomeRefresh {
             && self.cover == data.fixture_cover && self.flags == data.flags & !ESTIMATE
             && same(&self.clock, clock.map_or(b"--:--".as_slice(), |clock| clock.to_bytes()))
             && same(&self.description, data.device_description)
-    }
-    /// Publish only after the complete blocking display operation succeeds.
-    pub fn remember(&mut self, app: &AppState, info: &HeaderInfo, data: &HomeData<'_>) {
-        self.valid = false;
-        let title = text(data.book_title.unwrap_or(b"No current book"));
-        let chapter = text(&data.chapter_title);
-        let chapter_at = title.len() + 1;
-        if chapter_at > self.identity.len() || chapter.len() >= self.identity.len() - chapter_at
-            || !copy(&mut self.clock, data.clock.map_or(b"--:--".as_slice(), |clock| clock.to_bytes()))
-            || !copy(&mut self.description, data.device_description) { return; }
-        copy(&mut self.identity[..chapter_at], title);
-        copy(&mut self.identity[chapter_at..], chapter);
-        self.selected = home_section(app.selected) as u8;
-        self.battery = battery(info);
-        self.percent = data.percent;
-        self.available = data.reading_available;
-        self.progress_unavailable = data.progress_unavailable;
-        self.cover = data.fixture_cover;
-        self.flags = data.flags & !ESTIMATE;
-        self.valid = true;
     }
 }
