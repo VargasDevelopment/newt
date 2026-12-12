@@ -8,8 +8,16 @@ pub mod text;
 pub use atlas::text_width;
 pub use paint::{Clip, draw_text};
 pub mod canvas;
+pub mod primitives;
+#[cfg(test)]
+mod primitives_tests;
 pub use canvas::UiCanvas;
 pub use newt_core::frame::{FRAME_BYTES, Frame, HEIGHT, WIDTH};
+pub use primitives::{
+    AnnularWedge, CROSSHATCH, FINE_STIPPLE, FULL_TURN, HATCH_FWD, HATCH_REV, LIGHT_STIPPLE,
+    MAX_LINE_BRUSH, MAX_LINE_COORD, MAX_WEDGE_RADIUS, MAX_WEDGE_RADIUS_SQ, MEDIUM_STIPPLE,
+    Pattern, SOLID,
+};
 pub use text::*;
 /// C strings stop at the first NUL; absent pointers are empty for measurement.
 pub(crate) fn cstr(value: Option<&[u8]>) -> &[u8] {

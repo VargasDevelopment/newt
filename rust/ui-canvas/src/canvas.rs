@@ -55,6 +55,12 @@ impl<'a> UiCanvas<'a> {
             bottom: self.height.min(y + height),
         };
     }
+    pub(crate) fn clip_rect(&self) -> Clip {
+        self.clip
+    }
+    pub(crate) fn has_frame(&self) -> bool {
+        self.frame.is_some()
+    }
     pub fn pixel(&mut self, x: i32, y: i32, black: bool) {
         let c = self.clip;
         if x < c.left || y < c.top || x >= c.right || y >= c.bottom {

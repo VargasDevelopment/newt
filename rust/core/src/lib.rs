@@ -47,6 +47,9 @@ mod sleep_crossink_tests;
 
 pub mod stats_graph_data;
 pub mod book_days;
+pub mod rolling_window;
+#[cfg(test)]
+mod rolling_window_tests;
 
 pub mod reading_stats_store;
 pub mod book_days_store;
