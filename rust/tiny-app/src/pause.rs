@@ -304,7 +304,7 @@ impl PocketPause {
         if intent == model::Intent::Sleep {
             return app::dispatch(app, Action::Sleep);
         }
-        if intent == model::Intent::Home {
+        if intent == model::Intent::Exit {
             return app::dispatch(app, Action::Back);
         }
         before.view != self.state.view

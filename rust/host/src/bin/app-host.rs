@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 
 fn screen(value: u32) -> Option<Screen> {
     [Screen::Home, Screen::Reading, Screen::Device, Screen::Sleeping,
-        Screen::EpubReading, Screen::TinyApp, Screen::Library, Screen::QuickStart].get(value as usize).copied()
+        Screen::EpubReading, Screen::TinyApp, Screen::Library, Screen::QuickStart, Screen::Stats].get(value as usize).copied()
 }
 fn action(value: u32) -> Option<Action> {
     [Action::Previous, Action::Next, Action::Activate, Action::Back, Action::Sleep, Action::Read]
@@ -23,7 +23,7 @@ fn state(a: &[u32]) -> Option<AppState> {
             AboutView::WhatsNew, AboutView::Updated].get(a[5] as usize).copied()?,
         first_newt: boolean(a[6])?, unlock_presses: 0, developer: false, holiday_outfits: false, row_open: boolean(a[7])?,
         settings_row: [SettingsRow::TimeZone, SettingsRow::TimeFormat, SettingsRow::SleepScreen,
-            SettingsRow::Diagnostics, SettingsRow::ReadingStats, SettingsRow::FirmwareSwitch,
+            SettingsRow::Diagnostics, SettingsRow::Apps, SettingsRow::FirmwareSwitch,
             SettingsRow::Update, SettingsRow::Wifi, SettingsRow::About, SettingsRow::QuickStart].get(a[8] as usize).copied()?,
         zone_list_open: boolean(a[9])?, list_focus: a[10].try_into().ok()?,
         settings_notice: [SettingsNotice::None, SettingsNotice::Saved, SettingsNotice::SaveFailed,
@@ -104,8 +104,8 @@ mod tests {
         assert_eq!((value.selected, value.page), (0, 255));
         assert_eq!(value.settings_row, SettingsRow::QuickStart);
         assert_eq!(value.settings_notice, SettingsNotice::QuickStartSaveFailed);
-        assert!(screen(7).is_some());
-        assert!(screen(8).is_none());
+        assert!(screen(8).is_some());
+        assert!(screen(9).is_none());
         values[8] = 10;
         assert!(state(&values).is_none());
     }

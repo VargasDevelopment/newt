@@ -8,7 +8,6 @@ pub fn paint_device(
     frame: &mut Frame,
     scratch: Option<&mut Frame>,
     zone: newt_core::time_zone::TimeZone,
-    source: Option<&mut dyn FnMut(StatsGraphPosition, u32) -> stats::StatsScreenView>,
     build: BuildIdentity<'_>,
     choices: SleepScreenChoices,
 ) {
@@ -19,12 +18,21 @@ pub fn paint_device(
         Some(frame),
         zone,
         scratch,
-        source,
         build,
         choices,
         Default::default(),
         Default::default(),
     );
+}
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub fn paint_stats(
+    state: &AppState,
+    bar: &SystemBar,
+    frame: &mut Frame,
+    source: &mut dyn FnMut(StatsGraphPosition, u32) -> stats::StatsScreenView,
+) {
+    render_stats_to(state, bar, Some(frame), source, &mut ());
 }
 #[inline(never)]
 #[unsafe(no_mangle)]

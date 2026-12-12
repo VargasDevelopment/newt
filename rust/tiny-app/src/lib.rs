@@ -71,7 +71,8 @@ pub enum Intent {
     None,
     Reading,
     Device,
-    Home,
+    /// Leave Apps for the place it opened from.
+    Exit,
     Sleep,
 }
 fn field(bytes: &[u8], required: bool) -> bool {
@@ -182,7 +183,7 @@ pub fn dispatch(app: &Definition, state: &mut State, action: Action) -> Intent {
             state.note_open = false;
             return Intent::None;
         }
-        return Intent::Home;
+        return Intent::Exit;
     }
     let count = u32::from(app.card_count);
     if count == 0 || count > MAX_CARDS as u32 || state.note_open {
@@ -209,7 +210,7 @@ pub fn apply_intent(state: &mut AppState, intent: Intent) -> bool {
         Intent::None => return false,
         Intent::Reading => state.screen = Screen::EpubReading,
         Intent::Device => state.screen = Screen::Device,
-        Intent::Home => state.screen = Screen::Home,
+        Intent::Exit => return app::dispatch(state, Action::Back),
         Intent::Sleep => return app::dispatch(state, Action::Sleep),
     }
     state.screen != before

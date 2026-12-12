@@ -92,7 +92,7 @@ def main() -> None:
         ("loaded-app-another", "app", "unknown", "next"),
         ("loaded-app-prompts", "app", "unknown", "activate,next"),
         ("loaded-app-resumed", "app", "unknown", "activate,sleep,wake"),
-        ("loaded-app-home-entry", "home", "unknown", "next,activate"),
+        ("loaded-app-settings-entry", "device", "unknown", "next,next,next,next,activate"),
     ]
     for name, screen, telemetry, actions in previews:
         pbm, png = export_preview(binary, name, screen, telemetry, actions)
@@ -133,35 +133,33 @@ def main() -> None:
         pbm, png = export_preview(binary, name, screen, actions=actions, clock="12:59")
         png_roundtrip(pbm.read_bytes(), png.read_bytes())
     # Reading statistics in each state, from reading the firmware counted on
-    # fixture dates (tools/preview_driver.py): the page under Settings, and
-    # the reader menu's panel for Library's first book, the one that was read.
+    # fixture dates (tools/preview_driver.py): Home's Stats, and the reader
+    # menu's panel for Library's first book, the one that was read.
     stats_states = ("ready", "counting", "undated", "unavailable", "newer")
     for state in stats_states:
-        for name, screen, actions in ((f"device-stats-{state}", "device", "next,next,next,next,activate"),
+        for name, screen, actions in ((f"stats-{state}", "stats", None),
                                       (f"reader-stats-{state}", "library",
                                        "activate,activate,next,next,next,activate")):
             # A set clock: without one the page has no today to date reading by.
             pbm, png = export_preview(binary, name, screen, actions=actions, stats=state, clock="21:30")
             png_roundtrip(pbm.read_bytes(), png.read_bytes())
-    for screen in ("device", "reader"):
-        pages = {(ROOT / f"artifacts/{screen}-stats-{state}.pbm").read_bytes() for state in stats_states}
+    for screen in ("stats", "reader-stats"):
+        pages = {(ROOT / f"artifacts/{screen}-{state}.pbm").read_bytes() for state in stats_states}
         require(len(pages) == len(stats_states), "each statistics state draws its own screen")
     # Totals that include imported CrossInk history add one line to the page.
     for state in ("crossink", "crossink-undated"):
-        pbm, png = export_preview(binary, f"device-stats-{state}", "device", actions="next,next,next,next,activate",
-                                  stats=state, clock="21:30")
+        pbm, png = export_preview(binary, f"stats-{state}", "stats", stats=state, clock="21:30")
         png_roundtrip(pbm.read_bytes(), png.read_bytes())
-    require(len({(ROOT / f"artifacts/device-stats-{state}.pbm").read_bytes()
+    require(len({(ROOT / f"artifacts/stats-{state}.pbm").read_bytes()
                  for state in ("ready", "undated", "crossink", "crossink-undated")}) == 4,
             "the CrossInk line draws on the dated and undated page")
-    pbm, png = export_preview(binary, "device-settings-stats-row", "device", actions="next,next,next,next")
+    pbm, png = export_preview(binary, "device-settings-apps-row", "device", actions="next,next,next,next")
     png_roundtrip(pbm.read_bytes(), png.read_bytes())
     # Reading statistics graph sub-views (Days and Time of day).
-    for name, suffix in (("device-stats-days", ",next"), ("device-stats-periods", ",next,next")):
-        pbm, png = export_preview(binary, name, "device", actions="next,next,next,next,activate" + suffix,
-                                  stats="ready", clock="21:30")
+    for name, actions in (("stats-days", "next"), ("stats-periods", "next,next")):
+        pbm, png = export_preview(binary, name, "stats", actions=actions, stats="ready", clock="21:30")
         png_roundtrip(pbm.read_bytes(), png.read_bytes())
-    require(len({(ROOT / f"artifacts/device-stats-{view}.pbm").read_bytes()
+    require(len({(ROOT / f"artifacts/stats-{view}.pbm").read_bytes()
                  for view in ("ready", "days", "periods")}) == 3,
             "Summary, Days and Periods draw distinct statistics views")
     # Quick start steps (reached from Settings' last row) and computer setup scenes.
@@ -442,7 +440,7 @@ def main() -> None:
             "Clockwise side Up and Down keep their half-turn page swap and never open Menu or Back")
     # Leave the book (front 4 = Right) then Next (front 4 = Right) in one input
     # drain: Home gets the second press before its first repaint, while the
-    # clockwise book frame is still on the panel, so Apps is focused.
+    # clockwise book frame is still on the panel, so Stats is focused.
     require(book("landscape-cw", "next+next") == book("landscape-ccw", "back+next") != book("landscape-cw", "next"),
             "Presses queued after leaving a clockwise book use Home's buttons")
     require((ROOT / "artifacts/home-reader-portrait.pbm").read_bytes()
@@ -467,8 +465,8 @@ def main() -> None:
             "Reader options are applied before opening regardless of argument order")
     reference = (ROOT / "artifacts/epub-next.pbm").read_bytes()
     require((ROOT / "artifacts/loaded-app.pbm").read_bytes()
-            == (ROOT / "artifacts/loaded-app-home-entry.pbm").read_bytes(),
-            "Home selects actual decoded builtin app in simulation")
+            == (ROOT / "artifacts/loaded-app-settings-entry.pbm").read_bytes(),
+            "Settings' Apps row selects actual decoded builtin app in simulation")
     require((ROOT / "artifacts/home.pbm").read_bytes()
             == (ROOT / "artifacts/loaded-app-resumed.pbm").read_bytes(),
             "Pocket Pause wakes Home")
@@ -479,10 +477,10 @@ def main() -> None:
     empty_actions = "activate,activate,next,activate,next,activate,next,activate"
     empty = phase_run([str(binary), "--screen", "app", "--actions", empty_actions],
                            check=True, capture_output=True)
-    # Back keeps Home's Apps focus, so one Select reopens the app.
+    # Back returns to Settings' Apps row, so one Select reopens the app.
     reopened = phase_run([str(binary), "--screen", "app", "--actions", empty_actions + ",back,activate"],
                               check=True, capture_output=True)
-    require(empty.stdout == reopened.stdout, "All-disabled pauses remain graceful after Home and re-entry")
+    require(empty.stdout == reopened.stdout, "All-disabled pauses remain graceful after Settings and re-entry")
     home = phase_run([str(binary), "--screen", "home"], check=True, capture_output=True)
     for draft in ("activate,activate", "activate,next,activate", "activate,previous"):
         resumed = phase_run([str(binary), "--screen", "app", "--actions", draft + ",sleep,wake"],

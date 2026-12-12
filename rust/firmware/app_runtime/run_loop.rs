@@ -397,7 +397,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             let previous = (ui.info.battery_known, ui.info.battery_percent);
             ui.read_info(home, events.action)?;
             let different = previous.0 != ui.info.battery_known || ui.info.battery_known && previous.1 != ui.info.battery_percent;
-            if ui.app.screen == Screen::Home || different || ui.app.screen == Screen::Device {
+            if different || matches!(ui.app.screen, Screen::Home | Screen::Device | Screen::Stats) {
                 paint(home, ui, reader, logical, events, false, ui.app.screen == Screen::Home)?;
             }
         }

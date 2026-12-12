@@ -117,7 +117,7 @@ fn dots_have_independent_pixel_expectations_and_selector_complements() {
     assert_eq!(&dark[..16 * 66], &[0; 16 * 66]);
 }
 #[test]
-fn statistics_source_runs_once_only_when_its_page_is_selected_even_without_frame() {
+fn statistics_source_runs_once_for_the_shown_view_even_without_frame() {
     let mut calls = 0;
     let mut source = |shown: StatsGraphPosition, days: u32| {
         calls += 1;
@@ -126,40 +126,8 @@ fn statistics_source_runs_once_only_when_its_page_is_selected_even_without_frame
         assert_eq!(shown.back, 63);
         StatsScreenView::default()
     };
-    let mut state = AppState {
-        screen: Screen::Device,
-        settings_row: SettingsRow::ReadingStats,
-        row_open: true,
-        list_focus: 253,
-        ..Default::default()
-    };
-    render_device_ui(
-        &state,
-        &DeviceInfo::default(),
-        &SystemBar::default(),
-        None,
-        newt_core::time_zone::TimeZone::Utc,
-        None,
-        Some(&mut source),
-        FIRMWARE_BUILD,
-        SleepScreenChoices::default(),
-        Default::default(),
-        Default::default(),
-    );
-    state.row_open = false;
-    render_device_ui(
-        &state,
-        &DeviceInfo::default(),
-        &SystemBar::default(),
-        None,
-        newt_core::time_zone::TimeZone::Utc,
-        None,
-        Some(&mut source),
-        FIRMWARE_BUILD,
-        SleepScreenChoices::default(),
-        Default::default(),
-        Default::default(),
-    );
+    let state = AppState { screen: Screen::Stats, list_focus: 253, ..Default::default() };
+    render_stats_to(&state, &SystemBar::default(), None, &mut source, &mut ());
     assert_eq!(calls, 1);
 }
 #[test]
@@ -581,7 +549,7 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
         SettingsRow::TimeFormat,
         SettingsRow::SleepScreen,
         SettingsRow::Diagnostics,
-        SettingsRow::ReadingStats,
+        SettingsRow::Apps,
         SettingsRow::FirmwareSwitch,
         SettingsRow::Update,
         SettingsRow::Wifi,
@@ -610,8 +578,10 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
         assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
     }
     for view in 0..3u8 {
-        let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::ReadingStats, list_focus: view, ..AppState::default() };
-        assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()));
+        let state = AppState { screen: Screen::Stats, list_focus: view, ..AppState::default() };
+        let buttons = stats_graph_buttons(stats_graph_position(view).view);
+        let contract = newt_system_ui::ButtonContract::from_buttons(buttons, newt_system_ui::ActionSet::SYSTEM_SLEEP);
+        assert_eq!(contract.verify_dispatch(|a| dispatch(&mut { state }, a)), Ok(()), "view {view}");
     }
     for about in [AboutView::Version, AboutView::WhatsNewRow, AboutView::WhatsNew, AboutView::Updated] {
         let state = AppState { screen: Screen::Device, about, ..AppState::default() };

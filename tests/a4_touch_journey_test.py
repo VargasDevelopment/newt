@@ -139,14 +139,18 @@ def saved_state(firmware):
     assert ink(zone, 351, 218, 423, 245) > 0, "saved zone has no current badge"
 
 
+# Home's Settings tile, then Settings' fifth row, Apps.
+APPS = ((440, 658), (87, 353))
+
+
 def pause_layout(firmware):
-    pauses, _ = frame_after(firmware, [10, 1], ((276, 658), (4, 430)))
+    pauses, _ = frame_after(firmware, [10, 11, 1], (*APPS, (4, 430)))
     assert ink(pauses, 74, 147, 420, 187) > 0, "pause subtitle collides with the header"
     assert ink(pauses, 74, 194, 420, 220) > 0, "pause subtitle is missing its second line"
 
 
 def card_app_layout(firmware):
-    app, _ = frame_after(firmware, [10], ((276, 658), (4, 430)), installed_app=True)
+    app, _ = frame_after(firmware, [10, 11], (*APPS, (4, 430)), installed_app=True)
     settings, _ = frame_after(firmware, [10], ((440, 658), (4, 430)))
     back = (74, 108, 154, 146)
     assert ink(app, *back) == ink(settings, *back), "card app title collides with Back"

@@ -4,7 +4,7 @@
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HomeSection { #[default] Books, Apps, Settings }
+pub enum HomeSection { #[default] Books, Stats, Settings }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action { Previous, Next, Activate, Back, Sleep, Read }
@@ -15,16 +15,18 @@ pub fn clockwise_book(screen: Screen, shown: crate::preferences::Orientation) ->
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Screen { #[default] Home, Reading, Device, Sleeping, EpubReading, TinyApp, Library, QuickStart }
+// New screens go last: wake records, DEV STATUS lines and the app policy oracle carry these numbers.
+pub enum Screen { #[default] Home, Reading, Device, Sleeping, EpubReading, TinyApp, Library, QuickStart, Stats }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DevicePage { Settings, Diagnostics, About, FirstNewt, ReadingStats, FirmwareSwitch, WhatsNew, SleepScreen, Developer, HolidayOutfits }
+// 4 was Reading statistics, now Screen::Stats; the app policy oracle pins these numbers.
+pub enum DevicePage { Settings, Diagnostics, About, FirstNewt, FirmwareSwitch = 5, WhatsNew, SleepScreen, Developer, HolidayOutfits }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AboutView { #[default] Closed, Version, WhatsNewRow, WhatsNew, Updated }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, ReadingStats, FirmwareSwitch, Update, Wifi, About, QuickStart,
+pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, Apps, FirmwareSwitch, Update, Wifi, About, QuickStart,
     #[cfg(feature = "a4")]
     Frontlight,
 }
@@ -33,7 +35,7 @@ pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics
 const _: () = assert!(!cfg!(feature = "a4") || crate::settings_contract::supported_here(&crate::settings_contract::FRONTLIGHT));
 impl SettingsRow {
     pub const ALL: [Self; 10] = [Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics,
-        Self::ReadingStats, Self::FirmwareSwitch, Self::Update, Self::Wifi, Self::About, Self::QuickStart];
+        Self::Apps, Self::FirmwareSwitch, Self::Update, Self::Wifi, Self::About, Self::QuickStart];
 
     #[cfg(feature = "a4")]
     const WITH_FRONTLIGHT: [Self; 11] = {
@@ -82,13 +84,20 @@ impl AppState {
 }
 
 pub fn home_section(selected: u32) -> HomeSection {
-    match selected { 0 => HomeSection::Books, 1 => HomeSection::Apps, _ => HomeSection::Settings }
+    match selected { 0 => HomeSection::Books, 1 => HomeSection::Stats, _ => HomeSection::Settings }
 }
 pub fn home_section_title(section: HomeSection) -> &'static str {
-    match section { HomeSection::Books => "Books", HomeSection::Apps => "Apps", HomeSection::Settings => "Settings" }
+    match section { HomeSection::Books => "Books", HomeSection::Stats => "Stats", HomeSection::Settings => "Settings" }
 }
 pub fn home_section_route(section: HomeSection) -> Screen {
-    match section { HomeSection::Books => Screen::Library, HomeSection::Apps => Screen::TinyApp, HomeSection::Settings => Screen::Device }
+    match section { HomeSection::Books => Screen::Library, HomeSection::Stats => Screen::Stats, HomeSection::Settings => Screen::Device }
+}
+/// Whether `action` opens Apps (from its row in Settings), asked of dispatch
+/// itself so the answer can't drift from the route.
+pub fn opens_apps(state: &AppState, action: Action) -> bool {
+    let mut next = *state;
+    dispatch(&mut next, action);
+    state.screen != Screen::TinyApp && next.screen == Screen::TinyApp
 }
 /// On the first newt, these presses in order open the hidden Developer page.
 pub const DEVELOPER_UNLOCK: [Action; 4] = [Action::Previous, Action::Next, Action::Previous, Action::Next];
@@ -115,7 +124,6 @@ pub fn device_page(state: &AppState) -> DevicePage {
     else if state.about != AboutView::Closed { DevicePage::About }
     else if !state.row_open { DevicePage::Settings }
     else { match state.settings_row {
-        SettingsRow::ReadingStats => DevicePage::ReadingStats,
         SettingsRow::FirmwareSwitch => DevicePage::FirmwareSwitch,
         SettingsRow::SleepScreen => if state.holiday_outfits { DevicePage::HolidayOutfits } else { DevicePage::SleepScreen },
         _ => DevicePage::Diagnostics,
@@ -127,7 +135,7 @@ fn settings(state: &mut AppState, action: Action) -> bool {
     match action {
         Action::Previous if position > 0 => state.settings_row = rows[position - 1],
         Action::Next if position + 1 < rows.len() => state.settings_row = rows[position + 1],
-        Action::Activate if matches!(state.settings_row, SettingsRow::SleepScreen | SettingsRow::Diagnostics | SettingsRow::ReadingStats) => {
+        Action::Activate if matches!(state.settings_row, SettingsRow::SleepScreen | SettingsRow::Diagnostics) => {
             state.row_open = true;
             state.list_focus = 0;
         }
@@ -135,6 +143,8 @@ fn settings(state: &mut AppState, action: Action) -> bool {
             state.about = AboutView::Version;
             state.about_presses = 0;
         }
+        // Settings stays as it was, so leaving Apps comes back to this row.
+        Action::Activate if state.settings_row == SettingsRow::Apps => state.screen = Screen::TinyApp,
         _ => return false,
     }
     if matches!(state.settings_notice, SettingsNotice::Saved | SettingsNotice::FormatSaved) {
@@ -262,13 +272,21 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
         if page == DevicePage::FirstNewt { return first_newt(state, action); }
         if page == DevicePage::SleepScreen { return sleep_screen(state, action); }
         if page == DevicePage::HolidayOutfits { return holiday_outfits(state, action); }
-        if page == DevicePage::ReadingStats { return step_stats_graph(&mut state.list_focus, action); }
         if action == Action::Activate && page == DevicePage::Diagnostics {
             state.about = AboutView::Version;
             state.about_presses = 0;
             return true;
         }
         if action == Action::Activate { return false; }
+    }
+    // Stats keeps its graph position in list_focus, which leaving it clears.
+    if state.screen == Screen::Stats && action != Action::Back {
+        return step_stats_graph(&mut state.list_focus, action);
+    }
+    // Apps opens from Settings, so Back returns to its row there.
+    if action == Action::Back && state.screen == Screen::TinyApp {
+        state.screen = Screen::Device;
+        return true;
     }
     if action == Action::Back && state.screen != Screen::Home {
         state.screen = Screen::Home;
@@ -336,6 +354,33 @@ mod tests {
             assert!(dispatch(&mut state, Action::Previous));
             assert_eq!(state.settings_row, SettingsRow::QuickStart);
         }
+    }
+
+    #[test]
+    fn home_opens_stats_and_its_back_returns_home_at_the_summary() {
+        use super::{AppState, dispatch, home_section, home_section_route, home_section_title};
+        assert_eq!((home_section_title(home_section(1)), home_section_route(home_section(1))), ("Stats", Screen::Stats));
+        let mut state = AppState { selected: 1, ..AppState::default() };
+        assert!(dispatch(&mut state, Action::Activate));
+        assert_eq!(state.screen, Screen::Stats);
+        assert!(dispatch(&mut state, Action::Next));
+        assert!(dispatch(&mut state, Action::Activate));
+        assert_eq!(state.list_focus, 1 | 1 << 2);
+        assert!(dispatch(&mut state, Action::Back));
+        assert_eq!((state.screen, state.selected, state.list_focus), (Screen::Home, 1, 0));
+    }
+
+    #[test]
+    fn apps_opens_from_its_settings_row_and_back_returns_to_that_row() {
+        use super::{AppState, SettingsRow, dispatch, opens_apps};
+        let mut state = AppState { screen: Screen::Device, settings_row: SettingsRow::Apps, ..AppState::default() };
+        assert!(opens_apps(&state, Action::Activate));
+        assert!(!opens_apps(&AppState { zone_list_open: true, ..state }, Action::Activate));
+        assert!(dispatch(&mut state, Action::Activate));
+        assert_eq!(state.screen, Screen::TinyApp);
+        assert!(dispatch(&mut state, Action::Back));
+        assert_eq!((state.screen, state.settings_row, state.row_open), (Screen::Device, SettingsRow::Apps, false));
+        assert!(!SettingsRow::ALL.iter().any(|row| *row as u8 == 4 && *row != SettingsRow::Apps));
     }
 
     #[test]

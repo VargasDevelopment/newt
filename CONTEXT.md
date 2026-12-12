@@ -17,7 +17,7 @@ The starting place for a current book, pauses, apps and the reader itself.
 _Avoid_: Dashboard, launcher
 
 **Home section**:
-One of Home's three named destinations: Books, Apps or Settings.
+One of Home's three named destinations: Books, Stats or Settings.
 _Avoid_: Home item, screen, experience
 
 **Home section list**:
@@ -28,13 +28,19 @@ _Avoid_: Morning Page area, navigation app
 The Home section for reading material and the current book.
 _Avoid_: Library when referring to ChatGPT Library
 
+**Stats**:
+The Home section for the reader's reading statistics: totals, days read and
+time of day.
+_Avoid_: Reading statistics row, dashboard
+
 **Apps**:
-The Home section for the reader's small offline apps.
-_Avoid_: Morning Page, device settings
+The Settings row for the reader's small offline apps. Back leaves an app for
+that row.
+_Avoid_: Morning Page, Home section
 
 **Settings**:
 The Home section and page for whole-device choices, such as the Home clock's
-time zone. Diagnostics is inside it.
+time zone. Apps and Diagnostics are inside it.
 _Avoid_: Your X3, Your little device, Your little Newt
 
 **Pocket Pause**:

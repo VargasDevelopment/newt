@@ -194,7 +194,7 @@ fn the_offer_settles_only_when_its_page_says_so() {
     assert_eq!(prompt.choose(Action::Activate), Some(Choice::Open));
     assert!(matches!(prompt, Prompt::Settled));
     let mut prompt = Prompt::Installed;
-    assert_eq!(prompt.choose(Action::Back), Some(Choice::Home));
+    assert_eq!(prompt.choose(Action::Back), Some(Choice::Exit));
 }
 
 #[test]

@@ -44,7 +44,7 @@ are always welcome.
   pictures inside the chapters aren't shown yet. In their place you see the
   picture's description in italics, or "[Picture]" when it has none.
   Pictures the book marks as decoration are left out.
-- **Home.** The book you are reading, plus Books, Apps and Settings.
+- **Home.** The book you are reading, plus Books, Stats and Settings.
 - **Reading statistics.** Days read and time of day, per book and overall.
   If the card holds CrossInk's reading history, Newt imports it once.
 - **Sleep screen.** Optional extras, off until you turn them on in
@@ -55,8 +55,8 @@ are always welcome.
   What's new says what changed.
 - **Other firmware.** Install any X3 firmware from the card, and restart into
   it from Settings.
-- **One small app.** Pocket Pause, under Apps: a short breathing, movement or
-  water break.
+- **One small app.** Pocket Pause, under Settings, Apps: a short breathing,
+  movement or water break.
 
 Reading never needs a network. Wi-Fi is used only for updates.
 
@@ -94,7 +94,7 @@ Apps holds one small app. It is Pocket Pause unless you install another.
 
 1. Copy one `.newt` app file to the `Newt/Apps` folder on the card (make the
    folder if it isn't there).
-2. On the X3, open Home, Apps. Newt shows the app, its version and what it
+2. On the X3, open Settings, Apps. Newt shows the app, its version and what it
    can do.
 3. Pick Install to replace the app in Apps, or Later to keep the current one.
 

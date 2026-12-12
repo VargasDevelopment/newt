@@ -30,8 +30,8 @@ mod tests {
     use crate::{CANCEL_BACK, SCAN};
 
     const ALL: [Action; 6] = [Action::Previous, Action::Next, Action::Activate, Action::Back, Action::Sleep, Action::Read];
-    const SCREENS: [Screen; 8] = [Screen::Home, Screen::Reading, Screen::Device, Screen::Sleeping,
-        Screen::EpubReading, Screen::TinyApp, Screen::Library, Screen::QuickStart];
+    const SCREENS: [Screen; 9] = [Screen::Home, Screen::Reading, Screen::Device, Screen::Sleeping,
+        Screen::EpubReading, Screen::TinyApp, Screen::Library, Screen::QuickStart, Screen::Stats];
 
     #[test]
     fn only_clockwise_book_screens_mirror_front_and_swap_side_page_buttons() {

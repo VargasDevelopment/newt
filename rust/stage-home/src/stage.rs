@@ -163,11 +163,10 @@ fn icon(c: &mut StageCanvas<'_>, section: HomeSection, cx: i32, cy: i32) {
                 );
             }
         }
-        HomeSection::Apps => {
-            for dy in [-19, 3] {
-                for dx in [-19, 3] {
-                    c.rrect(cx + dx, cy + dy, 16, 16, 4, 0);
-                }
+        // Three solid rising bars filling a 38 px square.
+        HomeSection::Stats => {
+            for (dx, h) in [(-19, 18), (-5, 28), (9, 38)] {
+                c.rrect(cx + dx, cy + 19 - h, 10, h, 3, 0);
             }
         }
         HomeSection::Settings => {

@@ -37,10 +37,10 @@ impl Problem {
             Self::Refused(Refusal::Unreadable) => b"Newt could not read the card.",
             Self::Refused(Refusal::Changed) => b"The app file changed. Open Apps again to see it.",
             Self::Refused(Refusal::HashFailed) => {
-                b"Newt could not check this app right now. Try again from Home."
+                b"Newt could not check this app right now. Open Apps again later."
             }
             Self::Refused(Refusal::Storage) => b"Newt's app storage needs attention.",
-            Self::NoRoom => b"Newt doesn't have room to check this app right now. Try again from Home.",
+            Self::NoRoom => b"Newt doesn't have room to check this app right now. Open Apps again later.",
         }
     }
 }
@@ -64,7 +64,8 @@ pub enum Choice {
     /// Later, or Back after a problem: show the running app.
     Leave,
     Open,
-    Home,
+    /// Back after an install: leave Apps.
+    Exit,
     Sleep,
 }
 
@@ -73,7 +74,7 @@ pub fn dispatch(page: &Page<'_>, action: Action) -> Choice {
         (_, Action::Sleep) => Choice::Sleep,
         (Page::Offer(_), Action::Back) => Choice::Leave,
         (Page::Offer(_), Action::Activate) => Choice::Install,
-        (Page::Installed, Action::Back) => Choice::Home,
+        (Page::Installed, Action::Back) => Choice::Exit,
         (Page::Installed, Action::Activate) => Choice::Open,
         (Page::Refused(_) | Page::Unconfirmed(_), Action::Back) => Choice::Leave,
         _ => Choice::Stay,
@@ -83,7 +84,7 @@ pub fn dispatch(page: &Page<'_>, action: Action) -> Choice {
 pub fn buttons(page: &Page<'_>) -> SystemButtons<'static> {
     let (back, confirm): (&[u8], Option<&[u8]>) = match page {
         Page::Offer(_) => (b"Later", Some(b"Install")),
-        Page::Installed => (b"Home", Some(b"Open")),
+        Page::Installed => (b"Back", Some(b"Open")),
         Page::Refused(_) | Page::Unconfirmed(_) => (b"Back", None),
     };
     SystemButtons::back_confirm(back, confirm)

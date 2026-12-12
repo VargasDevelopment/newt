@@ -12,7 +12,7 @@ def result(s, page, changed=None):
 
 def independent():
     cases = [
-        ('home-books', 'H 0', 'H 0 Books 6'), ('home-apps', 'H 1', 'H 1 Apps 5'),
+        ('home-books', 'H 0', 'H 0 Books 6'), ('home-stats', 'H 1', 'H 1 Stats 8'),
         ('home-settings', 'H 2', 'H 2 Settings 2'),
         ('home-index-clamp', 'H 4294967295', 'H 2 Settings 2'),
         ('read', wire(state(), 5), result(state(screen=4), 0, 1)),
@@ -51,7 +51,16 @@ def independent():
         ('stats-window-last', 'G 249 2', 'G 1 253 1 63'),
         ('stats-window-wrap', 'G 253 2', 'G 1 1 1 0'),
         ('stats-view-resets-window', 'G 9 0', 'G 1 0 0 0'),
-        ('stats-device-wrap',wire(state(screen=2,row=1,setting=4,focus=253,notice=2),2),result(state(screen=2,row=1,setting=4,focus=1,notice=2),4,1)),
+        # Stats moved from Settings' fifth row to Home (screen 8); Apps took the row.
+        ('home-opens-stats',wire(state(selected=1),2),result(state(screen=8,selected=1),0,1)),
+        ('stats-screen-wrap',wire(state(screen=8,selected=1,focus=253,notice=2),2),result(state(screen=8,selected=1,focus=1,notice=2),0,1)),
+        ('stats-read-no-op',wire(state(screen=8,selected=1,focus=1),5),result(state(screen=8,selected=1,focus=1),0,0)),
+        ('stats-back-home',wire(state(screen=8,selected=1,focus=6,notice=2),3),result(state(selected=1),0,1)),
+        ('stats-sleep-wakes-home',wire(state(screen=8,selected=1,focus=6),4),result(state(screen=3),0,1)),
+        ('apps-row-opens-app',wire(state(screen=2,setting=4,notice=1),2),result(state(screen=5,setting=4),0,1)),
+        ('app-back-apps-row',wire(state(screen=5,setting=4),3),result(state(screen=2,setting=4),0,1)),
+        # The open fifth row was Reading statistics; an open Apps row is no page.
+        ('open-apps-row-falls-back',wire(state(screen=2,row=1,setting=4,focus=253,notice=2),2),result(state(screen=2,about=1,row=1,setting=4,focus=253,notice=2),2,1)),
         ('sleep-rows-select-owner',wire(state(screen=2,row=1,setting=2,focus=1,notice=7),2),result(state(screen=2,row=1,setting=2,focus=1,notice=7),7,0)),
         ('sleep-row-byte-domain',wire(state(screen=2,row=1,setting=2,focus=255),0),result(state(screen=2,row=1,setting=2,focus=254),7,1)),
         ('switch-select-owner',wire(state(screen=2,row=1,setting=5),2),result(state(screen=2,row=1,setting=5),5,0)),

@@ -164,7 +164,7 @@ impl RestApp<'_, '_> {
                         self.pause.open(self.tiny, random);
                     }
                 }
-                Choice::Home => self.app.screen = Screen::Home,
+                Choice::Exit => changed = app::dispatch(self.app, Action::Back),
                 Choice::Sleep => changed = app::dispatch(self.app, Action::Sleep),
                 Choice::Stay | Choice::Leave => {}
             }

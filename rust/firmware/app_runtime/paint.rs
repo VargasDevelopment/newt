@@ -4,7 +4,7 @@
 use super::AppRuntime;
 use crate::{home_startup::{CardPort, HomeRuntime}, nvs};
 use core::fmt::Write;
-use newt_core::{app::{self, DevicePage, Screen, StatsGraphPosition},
+use newt_core::{app::{Screen, StatsGraphPosition},
     preferences::Orientation, quick_start::Facts, time_zone::TimeZone, update_online::TestBuilds};
 use newt_device_ui::{BuildIdentity, DeviceInfo, HolidayOutfits, SleepScreenChoices, stats::StatsScreenView};
 use newt_library_current_ui::{self as library, Catalog, LibraryCoverSource};
@@ -65,7 +65,7 @@ impl AppRuntime<'_, '_> {
         radio_on: bool,
         wifi_saved: bool,
     ) -> Option<PreparedSystemPaint> {
-        if !matches!(self.rest.app.screen, Screen::Device | Screen::TinyApp | Screen::QuickStart) {
+        if !matches!(self.rest.app.screen, Screen::Device | Screen::TinyApp | Screen::QuickStart | Screen::Stats) {
             return None;
         }
         let bar = home.clock.read_system_bar(&mut home.bus, info, radio_on);
@@ -115,7 +115,7 @@ impl AppRuntime<'_, '_> {
     }
 
     /// Pure composition over prepared scalar inputs; no Home or native read.
-    /// Only an actual ReadingStats page requires the borrowed real provider.
+    /// Only the Stats screen requires the borrowed real provider.
     /// Its absence is unhandled before any frame/scratch drawing. Root lends
     /// separate logical storage (no SDK scratch) when that callback uses Home.
     pub fn paint_system_ready(
@@ -143,11 +143,7 @@ impl AppRuntime<'_, '_> {
         targets: &mut impl newt_system_ui::HitTargetSink,
     ) -> bool {
         let screen = self.rest.app.screen;
-        if !matches!(screen, Screen::Device | Screen::TinyApp | Screen::QuickStart) {
-            return false;
-        }
-        if screen == Screen::Device && app::device_page(self.rest.app) == DevicePage::ReadingStats
-            && stats.is_none() {
+        if !matches!(screen, Screen::Device | Screen::TinyApp | Screen::QuickStart | Screen::Stats) {
             return false;
         }
         let PreparedSystemPaint { bar, zone, sleep, test_builds, holidays, orientation, wifi_saved } = prepared;
@@ -155,8 +151,12 @@ impl AppRuntime<'_, '_> {
             Screen::Device => {
                 newt_device_ui::render_device_ui_to(
                     self.rest.app, info, &bar, frame, zone, scratch,
-                    stats, build, sleep, test_builds, holidays, targets,
+                    build, sleep, test_builds, holidays, targets,
                 );
+            }
+            Screen::Stats => {
+                let Some(stats) = stats else { return false };
+                newt_device_ui::render_stats_to(self.rest.app, &bar, frame, stats, targets);
             }
             Screen::TinyApp => match (self.rest.prompt.page(), self.rest.definition) {
                 (Some(page), running) => newt_tiny_app::install::render_to(&page, running, &bar, frame, targets),

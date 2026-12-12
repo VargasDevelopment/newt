@@ -20,7 +20,7 @@ def action_list(value: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--screen", choices=("home", "device", "sleeping", "epub", "app", "library"),
+    parser.add_argument("--screen", choices=("home", "stats", "device", "sleeping", "epub", "app", "library"),
                         default="home")
     parser.add_argument("--telemetry", choices=("unknown", "sample"), default="unknown",
                         help="sample is invented preview telemetry, never a hardware measurement")
