@@ -1,5 +1,8 @@
 //! Focused UI tests for Books cover-making marks, no-cover reasons, notice precedence, and paint_focus.
-use newt_core::frame::Frame;
+use newt_core::frame::{Frame, WIDTH, INPUT_CAPS};
+use newt_system_ui::{PAGE_LEFT, PAGE_WIDTH};
+
+const NOTE_TOP: usize = if INPUT_CAPS.has_touch() { 713 } else { 685 };
 use newt_library_current::{Added, Catalog, LibraryOmission, LibraryStatus, list::Files};
 use newt_library_current_ui::{
     COVER_HEIGHT, COVER_ROW_BYTES, COVER_WIDTH, CoverSlotStatus, LibraryCoverSource,
@@ -21,12 +24,14 @@ struct StubCovers {
     art: [bool; 4],
     statuses: [CoverSlotStatus; 4],
     last_slot: usize,
+    fail_row: Option<usize>,
+    rows: usize,
     painted_making: Option<bool>,
     inspect_calls: usize,
 }
 impl StubCovers {
     fn new(statuses: [CoverSlotStatus; 4]) -> Self {
-        Self { art: [false; 4], statuses, last_slot: 0, painted_making: None, inspect_calls: 0 }
+        Self { art: [false; 4], statuses, last_slot: 0, fail_row: None, rows: 0, painted_making: None, inspect_calls: 0 }
     }
     fn slot_for(&self, filename: Option<&[u8]>) -> usize {
         let Some(name) = filename else { return 0 };
@@ -42,9 +47,12 @@ impl StubCovers {
 impl LibraryCoverSource for StubCovers {
     fn begin(&mut self, _: &mut dyn Files, filename: Option<&[u8]>) -> bool {
         self.last_slot = self.slot_for(filename);
-        self.art[self.last_slot]
+        self.rows = 0;
+        self.art[self.last_slot] || self.fail_row == Some(self.last_slot)
     }
     fn read_row(&mut self, _: &mut dyn Files, row: &mut [u8; COVER_ROW_BYTES]) -> bool {
+        self.rows += 1;
+        if self.fail_row == Some(self.last_slot) && self.rows == 50 { return false; }
         row.fill(0x55);
         true
     }
@@ -78,7 +86,7 @@ fn crop(frame: &Frame, x0: usize, y0: usize, w: usize, h: usize) -> Vec<bool> {
     let mut out = Vec::with_capacity(w * h);
     for y in y0..y0 + h {
         for x in x0..x0 + w {
-            let at = y * 528 + x;
+            let at = y * WIDTH + x;
             out.push(frame[at / 8] & (0x80 >> (at % 8)) != 0);
         }
     }
@@ -86,12 +94,12 @@ fn crop(frame: &Frame, x0: usize, y0: usize, w: usize, h: usize) -> Vec<bool> {
 }
 
 fn note_strip(frame: &Frame) -> Vec<bool> {
-    crop(frame, 50, 675, 428, 30)
+    crop(frame, PAGE_LEFT as usize, NOTE_TOP, PAGE_WIDTH as usize, 30)
 }
 
 fn card_box(frame: &Frame, slot: usize) -> Vec<bool> {
-    let x = 74 + (slot % 2) * 236;
-    let y = 138 + (slot / 2) * 232;
+    let x = (WIDTH - 380) / 2 + (slot % 2) * 236;
+    let y = if INPUT_CAPS.has_touch() { 166 } else { 138 } + (slot / 2) * 232;
     crop(frame, x, y, COVER_WIDTH as usize, COVER_HEIGHT as usize)
 }
 
@@ -152,8 +160,8 @@ fn reasons_and_deferred_draw_distinct_notes_and_keep_no_cover_card() {
         assert_eq!(card_box(&frame, 0), expected_card, "{status:?} must show No cover on card");
         let strip = note_strip(&frame);
         assert!(strip.iter().any(|&b| b), "{status:?} must draw its bottom note");
-        // Verify a 3 px white gap exists between contracted title (bottom 673) and note top (~679).
-        assert!(!crop(&frame, 50, 673, 428, 3).into_iter().any(|b| b), "{status:?} title must not collide with note");
+        // Verify the gap between the contracted title and its note.
+        assert!(!crop(&frame, PAGE_LEFT as usize, NOTE_TOP - 6, PAGE_WIDTH as usize, 3).into_iter().any(|b| b), "{status:?} title must not collide with note");
         notes.push(strip);
     }
     for i in 0..notes.len() {
@@ -217,4 +225,79 @@ fn system_notice_overrides_cover_reason_and_focus_updates_note() {
     paint(Some(&mut cat), &mut files, &mut msg_state, Some(&mut msg_frame), &bar, Some(&mut covers));
     assert_ne!(note_strip(&msg_frame), seen[0], "system message must override Missing cover note");
     assert!(note_strip(&msg_frame).iter().any(|&b| b));
+}
+
+#[test]
+fn focus_and_full_paints_match_across_pages_and_cover_failures() {
+    use newt_core::{frame::{FRAME_BYTES, SCREEN}, hit_target::HitTargets};
+    use newt_library_current_ui::{Action, LibraryIntent, dispatch, paint_with_targets, render_with_targets};
+
+    let names: &[&[u8]] = &[b"A Art.epub\0", b"B Missing.epub\0", b"C Failed.epub\0",
+        b"D Blank.epub\0", b"E Another long title with enough words to wrap around.epub\0", b"F Last.epub\0"];
+    let mut covers = StubCovers::new([
+        CoverSlotStatus::NoCover, CoverSlotStatus::Reason(NoCoverReason::Missing),
+        CoverSlotStatus::Reason(NoCoverReason::Invalid), CoverSlotStatus::Deferred,
+    ]);
+    covers.art[0] = true;
+    covers.fail_row = Some(2);
+    let bar = SystemBar::default();
+    for add_books_available in [false, true] {
+        let mut catalog = catalog_of(names, false);
+        let mut state = LibraryUiState { add_books_available, add_books_focused: add_books_available,
+            ..LibraryUiState::default() };
+        let mut frame = [0; FRAME_BYTES];
+        let mut targets = HitTargets::<5>::new(SCREEN);
+        let mut expected = [0xff; FRAME_BYTES];
+        let mut fresh = HitTargets::<5>::new(SCREEN);
+        assert!(paint_with_targets(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame),
+            &bar, Some(&mut covers), &mut targets, 1));
+        for action in [Action::Next, Action::Previous] {
+            for _ in 1..names.len() + usize::from(add_books_available) {
+                let old_span = state.shelf_span();
+                assert_eq!(dispatch(&mut state, names.len(), action), LibraryIntent::Repaint);
+                let full = paint_with_targets(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame),
+                    &bar, Some(&mut covers), &mut targets, 1);
+                assert_eq!(full, old_span != state.shelf_span());
+                render_with_targets(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected),
+                    &bar, Some(&mut covers), &mut fresh, 1);
+                assert_eq!(targets.as_slice(), fresh.as_slice());
+                assert_eq!(frame.iter().zip(expected.iter()).position(|(a, b)| a != b), None,
+                    "different pixels after {action:?}, state {state:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unreadable_list_and_no_card_return_recompose_before_focus() {
+    use newt_core::frame::{FRAME_BYTES, RuntimeModality};
+    use newt_library_current_ui::{Action, LibraryIntent, dispatch, paint_without_files, render};
+
+    let mut catalog = catalog_of(&[], false);
+    assert_eq!(catalog.use_list(b"/absent\0", 2, 0), LibraryStatus::Ok);
+    let mut frame = [0; FRAME_BYTES];
+    let mut expected = [0; FRAME_BYTES];
+    let mut state = LibraryUiState::default();
+    let mut bar = SystemBar::default();
+    bar.modality = RuntimeModality::from_touch_ready(true);
+    assert!(paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None));
+    bar.modality = RuntimeModality::from_touch_ready(false);
+    assert_eq!(dispatch(&mut state, 2, Action::Next), LibraryIntent::Repaint);
+    assert_eq!(paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None),
+               INPUT_CAPS.has_touch());
+    render(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected), &bar, None);
+    assert!(frame == expected);
+    assert_eq!(dispatch(&mut state, 2, Action::Previous), LibraryIntent::Repaint);
+    assert!(!paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None));
+    render(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected), &bar, None);
+    assert!(frame == expected);
+
+    state.no_card = true;
+    assert!(paint_without_files(&mut state, Some(&mut frame), &bar));
+    assert_eq!(dispatch(&mut state, 0, Action::Back), LibraryIntent::Home);
+    state.no_card = false;
+    assert_eq!(dispatch(&mut state, 2, Action::Next), LibraryIntent::Repaint);
+    assert!(paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None));
+    render(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected), &bar, None);
+    assert!(frame == expected);
 }

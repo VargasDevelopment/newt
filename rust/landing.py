@@ -12,7 +12,8 @@ import time
 SDK_PIN = '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7'
 HOST = 'x86_64-unknown-linux-gnu'
 # Exact count of the workspace's host tests, so a test that stops running fails landing.
-PORTABLE_TESTS = 881
+PORTABLE_TESTS = 882
+A4_SHELF_TESTS = 9
 RV32 = 'riscv32imc-unknown-none-elf'
 FEATURES = 'dev-usb,wifi-update,embedded-sample'
 
@@ -166,6 +167,10 @@ def check(checker, before, snapshot, identity):
                                 '--exclude', 'newt-app-image', '--exclude', 'newt-native-input-owner',
                                 '--target', HOST)
         require_tests(support, portable, PORTABLE_TESTS)
+        # The default workspace compiles the X3 frame and erases touch modality.
+        a4_shelf = runner.cargo(ws, checker.BUILD/'landing-host-target', 'test', '-p', 'newt-library-current-ui',
+                                '--features', 'newt-core/a4', '--target', HOST)
+        require_tests(support, a4_shelf, A4_SHELF_TESTS)
         with foundation_commands(checker, runner):
             cases, expected, binary = checker.foundation(snapshot, checker.BUILD/'target', portable_done=True)
         support.require(len(cases) == 60368, 'complete foundation corpus')
@@ -208,6 +213,7 @@ def check(checker, before, snapshot, identity):
                         'landing contract test (own gate phase)'],
             'source_sha256': before, 'toolchain': identity, 'sdk_pin': SDK_PIN,
             'portable': {'passed_tests': PORTABLE_TESTS, 'excluded': ['newt-app-image', 'newt-native-input-owner']},
+            'a4_shelf': {'passed_tests': A4_SHELF_TESTS},
             'foundation': {'comparisons': len(cases), 'independent_checks': True,
                            'host_binary_sha256': checker.digest(binary)},
             'native_forwarding': forwarding,

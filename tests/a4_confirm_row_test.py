@@ -188,7 +188,29 @@ def pause_edit_when_off(firmware):
         assert edit != prompt, "the pauses-off Edit row did not open Your pauses"
 
 
+def add_books_start(firmware):
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        preview_driver.write_conf(world, {"add-books.battery": 73})
+        taps = ((112, 658), (120, 250), (200, 680))
+        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*tap) for tap in taps)))
+        reason, remaining = rust_preview.boot(firmware, world, [10, 11, 12], "power-on")
+        assert reason == "restart" and not remaining, "Add books Start row did not restart"
+
+
+def no_card_open(firmware):
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        preview_driver.write_conf(world, {"card.absent": 1})
+        (home, missing, back), _ = taps_only(firmware, world, ((112, 658), (45, 100), INERT))
+        assert home == back and home != missing, "no-card Back did not return Home"
+        taps_only(firmware, world, ((112, 658), (200, 610)))
+        assert screen(world) == "4", "no-card Open row did not open the sample"
+
+
 CONFIRM_ROWS = (
+    ("Add books Start", add_books_start, "Start row did not restart"),
+    ("no-card Open", no_card_open, "Open row did not open"),
     ("summary Next", setup_summary, "summary did not move on"),
     ("Update Install", update_confirm_install, "Install row did not install"),
     ("card app Install", card_app_install, "Install row did not install"),

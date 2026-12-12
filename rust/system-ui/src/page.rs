@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Primary pages (Settings and the pages it opens): white paper under the
+//! Primary pages: white paper under the
 //! header, a title band with an unboxed Back on touch, and full-width list rows.
 use crate::{
     Action, Area, ButtonSlot, Card, Frame, HitTargetSink, HomePlane, SystemBar, SystemButtons, SystemPage, UiCanvas,
@@ -7,6 +7,8 @@ use crate::{
 };
 use newt_ui_canvas::atlas;
 
+/// The primary canvas bounds for painters that release the canvas during I/O.
+pub const PAGE_CLIP: Card = layout::PAGE.clip;
 /// The page's text column; rows and targets span the safe width beyond it.
 /// Floating cards are for modals only.
 pub const PAGE_LEFT: i32 = layout::PAGE.left;
@@ -30,7 +32,7 @@ const _: () = assert!(
         && PAGE_BODY_TOP < PAGE_BOTTOM
 );
 
-const PAGE_AREA: Area = Area { clip: layout::PAGE.clip, left: PAGE_LEFT, width: PAGE_WIDTH };
+const PAGE_AREA: Area = Area { clip: PAGE_CLIP, left: PAGE_LEFT, width: PAGE_WIDTH };
 
 impl<'a> SystemPage<'a> {
     /// Draw a primary page: white paper under the header, the title band, and
@@ -67,7 +69,7 @@ impl<'a> SystemPage<'a> {
         draw_frosted_system_header(bar, HomePlane::Monochrome, frame.as_deref_mut());
         draw_system_footer(frame.as_deref_mut(), buttons, HomePlane::Monochrome);
         let mut canvas = UiCanvas::portrait(frame).with_modality(bar.modality);
-        let c = layout::PAGE.clip;
+        let c = PAGE_CLIP;
         canvas.clip(c.x, c.y, c.width, c.height);
         draw_primary_title(&mut canvas, &layout::PAGE, title, has_back, targets);
         canvas

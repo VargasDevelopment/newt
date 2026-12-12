@@ -73,8 +73,7 @@ fn transient_paint_and_overflow_cannot_publish_partial_targets() {
     let overflow = touch.capture_frame().generation;
     assert_eq!(tap(&mut touch, overflow, ROW_POINT), None);
 
-    let (targets, _, retained) = touch.stage_shelf();
-    assert!(!retained);
+    let targets = touch.stage_shelf();
     assert!(targets.as_slice().is_empty());
 }
 
@@ -83,15 +82,16 @@ fn focus_only_repaint_retains_rectangles_and_retires_queued_samples() {
     let mut touch = TouchDispatch::default();
     stage(&mut touch);
     touch.completed(Orientation::Portrait);
-    let (shelf, _, retained) = touch.stage_shelf();
-    assert!(!retained, "a different portrait screen cannot supply shelf targets");
+    let shelf = touch.stage_shelf();
+    assert!(shelf.as_slice().is_empty(), "a different portrait screen cannot supply shelf targets");
     assert!(shelf.push(ACTIVATE));
     touch.completed(Orientation::Portrait);
     let before = touch.capture_frame().generation;
     touch.suspend();
-    let (targets, blocking, retained) = touch.stage_shelf();
-    assert!(retained);
+    let targets = touch.stage_shelf();
+    assert_eq!(targets.generation(), before);
     assert_eq!(targets.as_slice(), &[ACTIVATE]);
+    let blocking = touch.capture_frame().generation;
     touch.completed(Orientation::Portrait);
     touch.resume();
     assert_eq!(tap(&mut touch, before, ROW_POINT), None);
@@ -103,6 +103,17 @@ fn focus_only_repaint_retains_rectangles_and_retires_queued_samples() {
     let after = touch.capture_frame().generation;
     assert!(tap(&mut touch, after, ROW_POINT).is_some());
     assert_eq!(home_key(&mut touch, false, after), Some(BACK));
+}
+
+#[test]
+fn wide_frames_cannot_supply_portrait_shelf_targets() {
+    for orientation in [Orientation::LandscapeCcw, Orientation::LandscapeCw] {
+        let mut touch = TouchDispatch::default();
+        assert!(touch.stage_shelf().push(ACTIVATE));
+        touch.completed(orientation);
+        let targets = touch.stage_shelf();
+        assert!(targets.as_slice().is_empty());
+    }
 }
 
 #[test]

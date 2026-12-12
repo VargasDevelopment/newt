@@ -8,7 +8,7 @@ pub use newt_library_current::{Catalog, LibraryStatus};
 use newt_library_current::{library_base_name, library_name::FILENAME_BYTES, list::Files};
 pub use newt_system_ui::SystemBar;
 use newt_system_ui::{
-    Card, HitTargetSink, SYSTEM_CARD, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
+    Card, HitTargetSink, PAGE_CLIP, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
 };
 use newt_ui_canvas::{HomePlane, UiCanvas, text_width};
 pub const SHELF_BOOKS: usize = 4;
@@ -288,7 +288,6 @@ impl Write for Counter {
     }
 }
 fn shelf_counter(c: &mut UiCanvas<'_>, selected: usize, count: usize) {
-    c.rect(SHELF.right() - COUNTER_WIDTH, SHELF.counter_top, COUNTER_WIDTH, COUNTER_HEIGHT, false);
     let mut label = Counter {
         bytes: [0; 48],
         used: 0,
@@ -347,15 +346,13 @@ fn selected_title(c: &mut UiCanvas<'_>, filename: Option<&[u8]>, bottom: i32) {
         }
     }
 }
-fn add_books_tile(frame: &mut Frame, slot: usize, focused: bool) -> Card {
-    let tile = SHELF.tile(slot);
+fn add_books_tile(frame: &mut Frame, slot: usize, tile: Card, focused: bool) {
     let Card { x, y, .. } = tile;
     let c = &mut shelf_canvas(frame);
     draw_cover_panel(c, tile);
     c.rect(x + 48, y + 91, 48, 6, true);
     c.rect(x + 69, y + 70, 6, 48, true);
     cover_focus(c, b"Add books", slot, focused);
-    tile
 }
 
 fn selected_details(
@@ -458,9 +455,7 @@ fn render_shelf(
     let Some(frame) = frame else {
         return;
     };
-    if status::render_status(catalog.as_deref(), state, frame, bar, targets) { return; }
-    // Release the page's canvas before the first filesystem or cover callback.
-    drop(SystemPage::new_with_targets(frame, bar, buttons(catalog.as_deref(), state), Some(b"Books"), targets));
+    if status::render_page(catalog.as_deref(), state, frame, bar, targets) { return; }
     let mut selected_cover_note = None;
     let mut any_making = false;
     if let Some(catalog) = catalog.as_deref_mut() {
@@ -469,9 +464,11 @@ fn render_shelf(
         let total = catalog.size() + state.tile_offset();
         for slot in 0..SHELF_BOOKS.min(total.saturating_sub(first)) {
             let visual = first + slot;
+            let tile = SHELF.tile(slot);
+            let focused = visual == selected && bar.modality.shows_navigation_focus();
+            targets.record(PAGE_CLIP, tile, Action::Activate, Some(slot as u8));
             if visual < state.tile_offset() {
-                let tile = add_books_tile(frame, slot, visual == selected && bar.modality.shows_navigation_focus());
-                targets.record(SYSTEM_CARD, tile, Action::Activate, Some(slot as u8));
+                add_books_tile(frame, slot, tile, focused);
                 continue;
             }
             let index = visual - state.tile_offset();
@@ -482,14 +479,12 @@ fn render_shelf(
                 Some(ref mut source) => Some(&mut **source as &mut dyn LibraryCoverSource),
                 None => None,
             };
-            let tile = SHELF.tile(slot);
             let status = cover_slot(frame, files, filename, &title, slot, tile,
-                slot - usize::from(first == 0) * state.tile_offset(), visual == selected && bar.modality.shows_navigation_focus(), source);
-            targets.record(SYSTEM_CARD, tile, Action::Activate, Some(slot as u8));
+                slot - usize::from(first == 0) * state.tile_offset(), focused, source);
             if status == CoverSlotStatus::Making {
                 any_making = true;
             }
-            if first + slot == selected {
+            if visual == selected {
                 selected_cover_note = status.note();
             }
         }
@@ -524,7 +519,7 @@ fn paint_focus(
     let first = shelf_first(selected);
     for focus in [usize::from(state.painted_focus - 1), slot] {
         let visual = first + focus;
-        let canvas = &mut UiCanvas::portrait(Some(frame));
+        let canvas = &mut shelf_canvas(frame);
         clear_focus(canvas, focus);
         if visual < state.tile_offset() {
             cover_focus(canvas, b"Add books", focus, focus == slot);
@@ -533,7 +528,7 @@ fn paint_focus(
             cover_focus(canvas, &title, focus, focus == slot);
         }
     }
-    let canvas = &mut UiCanvas::portrait(Some(frame));
+    let canvas = &mut shelf_canvas(frame);
     let s = SHELF;
     canvas.rect(s.right() - COUNTER_WIDTH, s.counter_top, COUNTER_WIDTH, COUNTER_HEIGHT, false);
     canvas.rect(s.left, s.title_top, s.width, s.details_clear(), false);
@@ -568,6 +563,11 @@ pub fn paint_with_targets<const N: usize>(
     targets: &mut HitTargets<N>,
     generation: u32,
 ) -> bool {
+    if targets.generation() != generation || targets.screen() != SCREEN
+        || targets.overflowed() || targets.as_slice().is_empty()
+    {
+        invalidate_frame(state);
+    }
     paint_with(catalog, files, state, frame, bar, covers, |catalog, files, state, frame, bar, covers| {
         render_with_targets(catalog, files, state, frame, bar, covers, targets, generation);
     })
@@ -592,9 +592,9 @@ fn paint_with(
         c.status() == LibraryStatus::Ok && c.size() > 0 && state.selected < c.size()
     }) && !state.loading
         && !state.no_card
-        && state.message.is_none();
+        && state.message.is_none()
+        && bar.modality.shows_navigation_focus();
     let focus = shelf
-        && bar.modality.shows_navigation_focus()
         && state.focus_pending
         && state.painted_focus > 0
         && state.painted_focus <= SHELF_BOOKS as u8;
@@ -617,8 +617,7 @@ fn paint_with(
 // Recreate only the lightweight view; no framebuffer or title cache is owned.
 fn shelf_canvas(frame: &mut Frame) -> UiCanvas<'_> {
     let mut c = UiCanvas::portrait(Some(frame));
-    let card = newt_system_ui::SYSTEM_CARD;
-    c.clip(card.x, card.y, card.width, card.height);
+    c.clip(PAGE_CLIP.x, PAGE_CLIP.y, PAGE_CLIP.width, PAGE_CLIP.height);
     c
 }
 
@@ -657,7 +656,7 @@ fn paint_unmounted(
     targets: &mut impl HitTargetSink,
 ) -> bool {
     let Some(frame) = frame else { invalidate_frame(state); return false; };
-    let full = status::render_status(None, state, frame, bar, targets);
+    let full = status::render_page(None, state, frame, bar, targets);
     invalidate_frame(state);
     full
 }

@@ -481,19 +481,18 @@ def add_books_results_summary(binary):
         return 'retried or duplicate attempts changed the Done screen summary'
     # The Added 7 list and its "and 1 more" line must stay identical whether or
     # not a later Not added group exists (never counting other groups in "and N more").
-    if frame_mixed[148 * 66:392 * 66] != frame_added[148 * 66:392 * 66]:
+    if frame_mixed[128 * 66:372 * 66] != frame_added[128 * 66:372 * 66]:
         return 'other groups changed the Added section or its overflow count'
-    # A later Not added group must still be drawn below Added 7 + "and 1 more"
-    # (check interior columns 48..480 so the outer page frame border is excluded).
+    # A later Not added group must still be drawn below Added 7 + "and 1 more".
     def interior(frame, top, bottom):
-        return b''.join(frame[row * 66 + 6:row * 66 + 60] for row in range(top, bottom))
-    if not any(interior(frame_mixed, 400, 540)) or any(interior(frame_added, 400, 540)):
+        return b''.join(frame[row * 66 + 4:row * 66 + 62] for row in range(top, bottom))
+    if not any(interior(frame_mixed, 380, 520)) or any(interior(frame_added, 380, 520)):
         return 'Not added group was not drawn below an overflowing Added list'
 
 
 def add_books_one_device_note(binary):
     # Verify "One device at a time." renders cleanly inside the Join screen's
-    # QR-sideband region (x=265..478, y=398..455) in both initial (join) and
+    # QR-sideband region (x=241..502, y=378..435) in both initial (join) and
     # between-transfers (between) states, with clean white margins above and below.
     def rect_has_ink(frame, left_byte, right_byte, top, bottom):
         return any(
@@ -528,12 +527,12 @@ def add_books_one_device_note(binary):
                     os.environ['NEWT_PREVIEW_ADD_BOOKS'] = previous_env
             frame = (directory / 'frame.pbm').read_bytes().split(b'\n', 2)[2]
             frames[scenario] = frame
-            # x=265..478 -> byte columns 34..59 (272..472 px, strictly right of QR)
-            if not rect_has_ink(frame, 34, 59, 398, 455):
+            # x=241..502 -> byte columns 31..62 (248..496 px, strictly right of QR)
+            if not rect_has_ink(frame, 31, 62, 378, 435):
                 return f'{scenario}: one-device note missing in QR-sideband region'
-            if rect_has_ink(frame, 34, 59, 382, 396):
+            if rect_has_ink(frame, 31, 62, 362, 376):
                 return f'{scenario}: one-device note collided with Scan caption above'
-            if rect_has_ink(frame, 34, 59, 456, 465):
+            if rect_has_ink(frame, 31, 62, 436, 445):
                 return f'{scenario}: one-device note collided with Password heading below'
     # Confirm join (added == 0) and between (added == 1) actually rendered distinct states.
     if frames['join'][650 * 66:720 * 66] == frames['between'][650 * 66:720 * 66]:
@@ -576,7 +575,7 @@ CASES = [
      'if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") }',
      'SystemButtons::confirm_only(b"Books")'),
     (add_books_one_device_note, 'add_books/screens.rs',
-     'c.paragraph(LEFT + 215, SYSTEM_BODY_TOP + 252, Some(b"One device at a time."), 18, WIDTH - 215, SYSTEM_BODY_TOP + 309);', ''),
+     'c.paragraph(LEFT + 215, PAGE_BODY_TOP + 252, Some(b"One device at a time."), 18, WIDTH - 215, PAGE_BODY_TOP + 309);', ''),
     (add_books_results_summary, 'add_books/screens.rs',
      'let more = summary_overflow(count, group_shown);',
      'let more = attempts.iter().filter(|attempt| attempt.result.is_some()).count().saturating_sub(group_shown);'),
