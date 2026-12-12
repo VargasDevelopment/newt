@@ -70,8 +70,13 @@ def newt_image(version, a4=False):
     return image('newt', version, newt=version, a4=a4)
 
 
-def manifest(version, payload, a4=False):
-    header = 'format=newt-update-2\nkind=newt\ntarget=eego-a4\n' if a4 else 'format=newt-update-1\nkind=newt\n'
+def manifest(version, payload, a4=False, *, tagged=False):
+    if a4:
+        header = 'format=newt-update-2\nkind=newt\ntarget=eego-a4\n'
+    elif tagged:
+        header = 'format=newt-update-2\nkind=newt\ntarget=xteink-x3\n'
+    else:
+        header = 'format=newt-update-1\nkind=newt\n'
     return (f'{header}version={version}\nbuild={BUILD}\n'
             f'size={len(payload)}\nsha256={hashlib.sha256(payload).hexdigest()}\n').encode()
 
@@ -98,19 +103,26 @@ CARD_FILES = {'crosspoint-2.0.0-x3.bin': image('crosspoint-reader', '2.0.0'),
               'reader-6.5.bin': image('x3-reader', 'V6.5.5'), 'notes.bin': b'not firmware\n' * 64}
 MORE_FILES = {'crosspoint-2.0.0-x3.bin': CARD_FILES['crosspoint-2.0.0-x3.bin'], 'newt-old.bin': newt_image(OLDER),
               'reader-6.5.bin': CARD_FILES['reader-6.5.bin'], 'zz-extra.bin': image('x3-reader', 'V7.0.0')}
-LATEST = 'https://api.github.com/repos/VargasDevelopment/newt/releases/latest'
-NEWEST = 'https://api.github.com/repos/VargasDevelopment/newt/releases?per_page=1'
+CATALOG_ORIGIN = 'https://readnewt.com'
+RELEASE_SOURCE = 'https://github.com/VargasDevelopment/newt/releases'
 
 
-def release(version, url=LATEST, host='https://example.invalid'):
-    """GitHub's release JSON at `url` and its two assets under `host`. NEWEST
-    answers with a list of one release, as GitHub's release list does."""
-    payload = newt_image(version)
-    assets = {f'{host}/newt.manifest': manifest(version, payload), f'{host}/newt.bin': payload}
-    listing = ','.join(f'{{"name":"{asset.rsplit("/", 1)[1]}","browser_download_url":"{asset}","size":{len(body)}}}'
-                       for asset, body in assets.items())
-    body = f'{{"tag_name":"v{version}","assets":[{listing}]}}'
-    return {url: (f'[{body}]' if url == NEWEST else body).encode(), **assets}
+def pointer_url(target='xteink-x3', channel='stable'):
+    return f'{CATALOG_ORIGIN}/updates/1/{target}/{channel}.manifest'
+
+
+def image_url(version, target='xteink-x3'):
+    return f'{RELEASE_SOURCE}/download/v{version}/newt-{target}.bin'
+
+
+def release(version, channel='stable', target='xteink-x3'):
+    """Target pointer manifest at readnewt.com and its GitHub Releases target image."""
+    a4 = target == 'eego-a4'
+    payload = newt_image(version, a4=a4)
+    return {
+        pointer_url(target, channel): manifest(version, payload, a4=a4, tagged=True),
+        image_url(version, target): payload,
+    }
 
 
 def update_world(name):
@@ -178,13 +190,13 @@ def update_world(name):
     elif name in ('check-latest', 'check-no-release', 'check-ready', 'check-downloading'):
         world.update(offer=None, saved=True, http=release(RUNNING if name == 'check-latest' else NEWER))
         if name == 'check-no-release':
-            world.update(http={}, status={LATEST: 404})
+            world.update(http={}, status={pointer_url(): 404})
         if name == 'check-downloading':
             world['conf'] = {'freeze': 'http.read', 'http.freeze_bytes': '256'}
     elif name in ('test-builds', 'test-builds-unconfirmed'):
-        # The latest stable release is the running one; the newest is a test build.
+        # The latest stable release is the running one; the test pointer is a test build.
         world.update(offer=None, saved=True,
-                     http={**release(RUNNING), **release(TEST_BUILD, NEWEST, 'https://example.invalid/test')})
+                     http={**release(RUNNING, 'stable'), **release(TEST_BUILD, 'test')})
         if name == 'test-builds-unconfirmed':
             world['conf'] = {'store.drop': 'card-sync:/newt-sd/Newt/State/newt-builds.nrs'}
     else:

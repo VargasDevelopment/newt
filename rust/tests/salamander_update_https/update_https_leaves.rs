@@ -77,7 +77,6 @@ fn check_http_client_and_headers() {
     unsafe {
         let mut client = HttpClient::init(c"https://api.example.test/r", 4321)
             .expect("HttpClient::init must return Some on non-null handle");
-        assert!(client.set_header(c"Accept", c"application/json"));
         assert!(client.open());
         let (len, cut) = client
             .fetch_headers(&mut head, &mut location, app_power::stop)
@@ -106,7 +105,6 @@ fn check_http_client_and_headers() {
             s.log,
             vec![
                 "http_init",
-                "http_set_header:Accept=application/json",
                 "http_open",
                 "http_set_context:attach",
                 "http_headers",
@@ -445,7 +443,7 @@ fn check_firmware_https_adapter() {
 
                 let mut head = HttpHead::default();
                 let mut location = [0u8; URL_BYTES];
-                assert!(!https.open(c"https://example.test/no-timer", false, &mut head, &mut location, &mut clock));
+                assert!(!https.open(c"https://example.test/no-timer", &mut head, &mut location, &mut clock));
                 assert_eq!(https.sessions(), 1, "first open lends logical frame once");
                 assert!(https.with_frame(|f| f.is_none()), "with_frame must return None while frame is lent");
                 assert!(!STATE.lock().unwrap().log.contains(&"http_init".to_string()));
@@ -462,7 +460,7 @@ fn check_firmware_https_adapter() {
                     "Https::limit must stop and delete timer when start_periodic fails"
                 );
                 assert!(
-                    !https.open(c"https://example.test/start-failed", false, &mut head, &mut location, &mut clock),
+                    !https.open(c"https://example.test/start-failed", &mut head, &mut location, &mut clock),
                     "open must refuse after failed timer start leaves no live sweep timer"
                 );
                 assert!(
@@ -473,18 +471,10 @@ fn check_firmware_https_adapter() {
 
                 https.limit(25_000, &mut clock);
                 assert!(
-                    https.open(c"https://api.github.com/test", true, &mut head, &mut location, &mut clock),
+                    https.open(c"https://readnewt.com/updates/1/xteink-x3/stable.manifest", &mut head, &mut location, &mut clock),
                     "open must succeed with active timer and valid 200 headers"
                 );
                 assert_eq!(STATE.lock().unwrap().last_timeout, 10_000, "timeout must clamp to 10_000 ms");
-                assert_eq!(
-                    STATE.lock().unwrap().recorded_headers,
-                    vec![
-                        ("Accept".to_string(), "application/vnd.github+json".to_string()),
-                        ("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string()),
-                    ],
-                    "api=true must install Accept then X-GitHub-Api-Version"
-                );
                 assert_eq!(head.status, 200);
                 assert_eq!(head.length, 123);
                 assert_eq!(https.time().seconds, 1445412480, "first opened response must capture network time");
@@ -512,18 +502,6 @@ fn check_firmware_https_adapter() {
                 STATE.lock().unwrap().read_chunks = vec![0];
                 STATE.lock().unwrap().complete_ok = false;
                 assert_eq!(https.read(&mut buf, &mut clock), -1, "read 0 with complete=false must return -1");
-
-                {
-                    let mut s = STATE.lock().unwrap();
-                    s.recorded_headers.clear();
-                    s.header_results = vec![false];
-                }
-                assert!(!https.open(c"https://api.github.com/fail", true, &mut head, &mut location, &mut clock));
-                assert_eq!(
-                    STATE.lock().unwrap().recorded_headers,
-                    vec![("Accept".to_string(), "application/vnd.github+json".to_string())],
-                    "failed Accept header must short-circuit before X-GitHub-Api-Version"
-                );
 
                 STATE.lock().unwrap().log.clear();
                 https.end_sessions();
@@ -569,7 +547,7 @@ fn check_firmware_https_adapter() {
                 https.limit(5000, &mut clock);
                 let mut head = HttpHead::default();
                 let mut location = [0u8; URL_BYTES];
-                assert!(https.open(c"https://example.test/drop-clean", false, &mut head, &mut location, &mut clock));
+                assert!(https.open(c"https://example.test/drop-clean", &mut head, &mut location, &mut clock));
                 STATE.lock().unwrap().log.clear();
             });
             assert_eq!(
@@ -598,7 +576,7 @@ fn run_stop_detach_failure() {
                 https.limit(5000, &mut clock);
                 let mut head = HttpHead::default();
                 let mut location = [0u8; URL_BYTES];
-                let _ = https.open(c"https://example.test/detach", false, &mut head, &mut location, &mut clock);
+                let _ = https.open(c"https://example.test/detach", &mut head, &mut location, &mut clock);
             });
         });
     }
@@ -614,7 +592,7 @@ fn run_stop_frame_mismatch() {
         https.limit(5000, &mut clock);
         let mut head = HttpHead::default();
         let mut location = [0u8; URL_BYTES];
-        let _ = https.open(c"https://example.test/mismatch", false, &mut head, &mut location, &mut clock);
+        let _ = https.open(c"https://example.test/mismatch", &mut head, &mut location, &mut clock);
     });
     panic!("Https::open must call app_power::stop when frame is not BSS logical frame");
 }
@@ -636,12 +614,12 @@ fn run_stop_drop_kept() {
                 https.limit(5000, &mut clock);
                 let mut head = HttpHead::default();
                 let mut location = [0u8; URL_BYTES];
-                assert!(https.open(c"https://example.test/kept", false, &mut head, &mut location, &mut clock));
+                assert!(https.open(c"https://example.test/kept", &mut head, &mut location, &mut clock));
                 https.close();
                 assert!(https.kept(), "allocated > 0 on reclaim must latch kept = true");
                 assert!(https.with_frame(|f| f.is_none()), "with_frame must remain None while kept");
                 assert!(
-                    !https.open(c"https://example.test/after-kept", false, &mut head, &mut location, &mut clock),
+                    !https.open(c"https://example.test/after-kept", &mut head, &mut location, &mut clock),
                     "open must refuse once frame is kept"
                 );
                 STATE.lock().unwrap().log.clear();
@@ -669,7 +647,7 @@ fn run_stop_drop_active_kept() {
                 https.limit(5000, &mut clock);
                 let mut head = HttpHead::default();
                 let mut location = [0u8; URL_BYTES];
-                assert!(https.open(c"https://example.test/drop-active-kept", false, &mut head, &mut location, &mut clock));
+                assert!(https.open(c"https://example.test/drop-active-kept", &mut head, &mut location, &mut clock));
                 // Do not call close() or end_sessions(); Drop itself must close, attempt reclaim, stop timer, and halt.
                 STATE.lock().unwrap().log.clear();
             });

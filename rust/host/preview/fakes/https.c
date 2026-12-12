@@ -30,10 +30,6 @@ void *nh_http_init(const char *url, uint32_t timeout) {
     client->name[at] = 0;
     return client;
 }
-bool nh_http_set_header(void *client, const char *key, const char *value) {
-    (void)client; (void)key; (void)value;
-    return true;
-}
 bool nh_http_open(void *opaque) {
     struct client *client = opaque;
     char relative[600];

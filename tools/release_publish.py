@@ -9,7 +9,7 @@ create` without --draft deletes the release when its publish response is lost,
 even if GitHub published it. Devices read GET /repos/<repository>/releases/latest,
 then the assets newt.manifest and newt.bin.
 
-The repository is the one the release's own firmware reads (LATEST_RELEASE_URL
+The repository is the one the release's own firmware reads (RELEASE_SOURCE
 in UPDATE_SOURCE at the release commit), so moving releases is that one line.
 --hop publishes the same checked release to HOP_REPOSITORY instead, once, and
 only for firmware that reads SOURCE_REPOSITORY and that SOURCE_REPOSITORY has
@@ -48,7 +48,7 @@ import nightly
 from update_publish import publish_files
 
 ROOT = Path(__file__).resolve().parents[1]
-UPDATE_SOURCE = 'rust/core/src/update_online.rs'
+UPDATE_SOURCE = 'rust/salamander/device/registry.rs'
 SOURCE_REPOSITORY = 'VargasDevelopment/newt'
 HOP_REPOSITORY = 'VargasDevelopment/newt-releases'
 NOTICES = 'docs/NOTICES.txt'
@@ -122,11 +122,11 @@ class Git:
 
 
 def update_repository(source):
-    """Read the shipped Rust URL; duplicate or changed declarations fail closed."""
-    declared = re.findall(r'^.*\bLATEST_RELEASE_URL\b\s*:.*$', source, re.MULTILINE)
-    found = re.fullmatch(r'pub const LATEST_RELEASE_URL: &CStr = c"https://api.github.com/repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/releases/latest";',
+    """Read the shipped Rust release source; duplicate or changed declarations fail closed."""
+    declared = re.findall(r'^.*\bRELEASE_SOURCE\b\s*:.*$', source, re.MULTILINE)
+    found = re.fullmatch(r'pub const RELEASE_SOURCE: &str = "https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/releases";',
                          declared[0]) if len(declared) == 1 else None
-    require(found is not None, f'{UPDATE_SOURCE} names no single LATEST_RELEASE_URL')
+    require(found is not None, f'{UPDATE_SOURCE} names no single RELEASE_SOURCE')
     return found[1]
 
 

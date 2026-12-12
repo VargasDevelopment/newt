@@ -393,7 +393,6 @@ void test_production_timer_wiring() {
 // Minimal SDK fakes for compiling production rust/firmware/native/update_https.cpp.
 esp_err_t esp_crt_bundle_attach(void*) { return ESP_OK; }
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t*) { return nullptr; }
-esp_err_t esp_http_client_set_header(esp_http_client_handle_t, const char*, const char*) { return ESP_OK; }
 esp_err_t esp_http_client_open(esp_http_client_handle_t, int) { return ESP_OK; }
 esp_err_t esp_http_client_set_user_data(esp_http_client_handle_t, void*) { return ESP_OK; }
 std::int64_t esp_http_client_fetch_headers(esp_http_client_handle_t) { return 0; }

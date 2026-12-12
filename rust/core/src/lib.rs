@@ -129,8 +129,6 @@ pub mod update_mode_request;
 pub mod update_manifest;
 pub mod official_return;
 
-pub mod update_release;
-
 pub mod update_online;
 pub mod dev_put;
 pub mod dev_link;

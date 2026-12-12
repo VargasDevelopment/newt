@@ -52,9 +52,6 @@ extern "C" void* nh_http_init(const char* url,std::uint32_t timeout) {
   config.crt_bundle_attach=esp_crt_bundle_attach;
   return esp_http_client_init(&config);
 }
-extern "C" bool nh_http_set_header(void* client,const char* key,const char* value) {
-  return esp_http_client_set_header(static_cast<esp_http_client_handle_t>(client),key,value)==ESP_OK;
-}
 extern "C" bool nh_http_open(void* client) {
   return esp_http_client_open(static_cast<esp_http_client_handle_t>(client),0)==ESP_OK;
 }
