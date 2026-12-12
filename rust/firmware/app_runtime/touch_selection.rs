@@ -18,6 +18,8 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
                     let Some(row) = ui.app.settings_rows().get(usize::from(index)) else { return false; };
                     ui.app.settings_row = *row;
                 }
+                #[cfg(feature = "a4")]
+                DevicePage::ReadingStats => return ui.app.stats.select(&mut ui.app.list_focus, index),
                 DevicePage::SleepScreen if index < 4 => ui.app.list_focus = index,
                 DevicePage::HolidayOutfits if index < 3 => ui.app.list_focus = index,
                 DevicePage::Developer if index == 0 => {}

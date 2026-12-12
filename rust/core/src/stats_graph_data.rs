@@ -26,6 +26,11 @@ pub struct StatsDaysGraph {
     pub kinds: [StatsDayKind; STATS_GRAPH_MAX_DAYS],
     pub seconds: [u32; STATS_GRAPH_MAX_DAYS],
 }
+impl StatsDaysGraph {
+    pub fn has_earlier(&self, oldest: u16) -> bool {
+        oldest != DAY_UNSET && self.count != 0 && self.last_day.saturating_sub(oldest) >= u16::from(self.count)
+    }
+}
 impl Default for StatsDaysGraph {
     fn default() -> Self {
         Self {

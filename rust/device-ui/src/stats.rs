@@ -9,6 +9,9 @@ use newt_core::{
     stats_clock::{stats_bucket, stats_date},
     stats_graph_data::*,
 };
+
+const TOUCH: bool = newt_core::frame::INPUT_CAPS.touch_first();
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatsAvailability {
     Ready,
@@ -25,6 +28,7 @@ pub struct StatsPageView {
 #[derive(Default)]
 pub struct StatsScreenView {
     pub page: StatsPageView,
+    pub earlier: bool,
     pub graphs: StatsGraphs,
 }
 #[derive(Clone, Copy)]
@@ -94,7 +98,8 @@ fn count(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: u32, one: &str, ma
     summary_row(c, top, label, &buf);
 }
 pub fn render_stats_page(c: &mut UiCanvas<'_>, view: &StatsPageView) {
-    text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP - 7, b"ALL BOOKS ON THIS CARD", 17, true, SYSTEM_CONTENT_WIDTH);
+    let body = SYSTEM_BODY_TOP + if TOUCH && view.availability == StatsAvailability::Ready { 54 } else { 0 };
+    text(c, SYSTEM_CONTENT_LEFT, body - 7, b"ALL BOOKS ON THIS CARD", 17, true, SYSTEM_CONTENT_WIDTH);
     let unavailable = match view.availability {
         StatsAvailability::Ready => None,
         StatsAvailability::Counting => Some((
@@ -118,8 +123,8 @@ pub fn render_stats_page(c: &mut UiCanvas<'_>, view: &StatsPageView) {
     let s = &view.summary;
     let mut buf = [0; 32];
     format_stats_duration(s.total_seconds, &mut buf);
-    summary_row(c, SYSTEM_BODY_TOP + 44, b"Time read", &buf);
-    let mut top = SYSTEM_BODY_TOP + 92;
+    summary_row(c, body + 44, b"Time read", &buf);
+    let mut top = body + 92;
     if s.dated {
         format_stats_duration(s.today_seconds, &mut buf);
         summary_row(c, top, b"Today", &buf);
@@ -513,6 +518,10 @@ pub fn draw_stats_periods(c: &mut UiCanvas<'_>, b: StatsBox, p: &StatsPeriodsGra
         );
     }
 }
+/// Even a blank window needs a date range for touch paging.
+pub fn show_days_caption(g: &StatsDaysGraph) -> bool {
+    (TOUCH && g.count > 0) || has_days(g)
+}
 pub fn has_days(g: &StatsDaysGraph) -> bool {
     g.kinds[..usize::from(g.count).min(STATS_GRAPH_MAX_DAYS)]
         .iter()
@@ -571,7 +580,9 @@ pub fn periods_caption(p: &StatsPeriodsGraph, out: &mut [u8]) {
     let _ = write!(Buffer::new(out), "All time · {}", ascii(&time));
 }
 fn section(c: &mut UiCanvas<'_>, name: &[u8], caption: &[u8], height: i32) -> StatsBox {
-    text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 26, name, 24, true, SYSTEM_CONTENT_WIDTH);
+    if !TOUCH {
+        text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 26, name, 24, true, SYSTEM_CONTENT_WIDTH);
+    }
     if !cstr(caption).is_empty() {
         text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 60, caption, 19, false, SYSTEM_CONTENT_WIDTH);
     }
@@ -609,7 +620,9 @@ pub fn render_stats_graph_view(c: &mut UiCanvas<'_>, v: StatsGraphView, data: &S
     if v == StatsGraphView::Days && usize::from(data.graphs.days.count) > STATS_GRAPH_MAX_DAYS {
         return;
     }
-    text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP - 7, b"ALL BOOKS ON THIS CARD", 17, true, SYSTEM_CONTENT_WIDTH);
+    if !TOUCH {
+        text(c, SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP - 7, b"ALL BOOKS ON THIS CARD", 17, true, SYSTEM_CONTENT_WIDTH);
+    }
     let mut caption = [0; 64];
     if v == StatsGraphView::Periods {
         let p = &data.graphs.periods;
@@ -628,7 +641,7 @@ pub fn render_stats_graph_view(c: &mut UiCanvas<'_>, v: StatsGraphView, data: &S
         return;
     }
     let g = &data.graphs.days;
-    if has_days(g) {
+    if show_days_caption(g) {
         days_caption(g, &mut caption);
     }
     let b = section(c, b"Days read", &caption, 300);

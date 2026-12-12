@@ -1,5 +1,5 @@
 use crate::*;
-use newt_core::app::step_stats_graph;
+use newt_core::app::StatsTouch;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum ReaderPanel {
@@ -73,6 +73,8 @@ pub struct ReaderUiState {
     pub panel: ReaderPanel,
     pub modality: newt_core::frame::RuntimeModality,
     pub selected: u32,
+    pub stats: StatsTouch,
+    pub stats_earlier: bool,
     pub draft: ViewSettings,
     pub preferences_writable: bool,
     pub notice: ReaderUiNotice,
@@ -86,6 +88,8 @@ impl Default for ReaderUiState {
             panel: ReaderPanel::Page,
             modality: newt_core::frame::RuntimeModality::default(),
             selected: 0,
+            stats: StatsTouch::default(),
+            stats_earlier: false,
             draft: ViewSettings::default(),
             preferences_writable: true,
             notice: ReaderUiNotice::None,
@@ -197,7 +201,7 @@ pub fn dispatch_reader_ui(
     }
     if ui.panel == P::Statistics {
         let mut packed = ui.selected as u8;
-        if !step_stats_graph(&mut packed, action) {
+        if !ui.stats.step(&mut packed, action) {
             return I::None;
         }
         ui.selected = u32::from(packed);
@@ -256,7 +260,11 @@ pub fn dispatch_reader_ui(
                 ui.draft = settings;
                 ui.notice = N::None;
             }
-            3 => ui.panel = P::Statistics,
+            3 => {
+                ui.panel = P::Statistics;
+                ui.stats = StatsTouch::default();
+                ui.stats_earlier = false;
+            }
             4 => {
                 ui.notice = N::None;
                 return I::MarkFinished;

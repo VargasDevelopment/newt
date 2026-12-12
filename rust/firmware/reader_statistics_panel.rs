@@ -107,7 +107,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 &mut store,
                 digest,
                 authorized,
-                newt_core::app::stats_graph_position(ui.selected as u8),
+                ui.stats.position(ui.selected as u8),
                 newt_reader_ui::book_panel_days(settings),
                 &session,
                 || {
@@ -123,6 +123,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         } else {
             None
         };
+        // The book data loan ends here. Keep only the bound for the painted targets.
+        #[cfg(feature = "a4")]
+        { ui.stats_earlier = view.as_ref().is_some_and(|v| v.earlier); }
         resources.owner().compose_logical(
             reader,
             owner,
