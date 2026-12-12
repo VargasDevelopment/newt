@@ -384,6 +384,83 @@ idle logical frame to mbedTLS during a session
 (`rust/salamander/board/update_https.rs`) and repaints only the download bar.
 If a block is still held after the last session, update mode restarts.
 
+## Catalog and update pointers
+
+`tools/catalog.py` describes every device's current release for
+readnewt.com, which serves its output as `/install/catalog.json` and
+`/updates/1/<target>/{stable,test}.manifest`. GitHub Releases stay the
+authority for every file; the catalog and pointers only name them. No
+firmware reads them yet: devices still check GitHub's release API (above).
+
+The output depends only on the published releases and their manifest files,
+read through `gh` or from a snapshot folder. It has no clock and no hand
+input, so the same releases always give the same bytes. One run writes a new
+folder and never replaces one; `--check` rebuilds the output and refuses any
+missing, extra, different or symlinked file.
+
+**Which release.** A release carries a target when it has that target's
+`newt-<target>.bin` and `newt-<target>.manifest`. An X3 release from before
+target-named assets carries X3 through `newt.bin` and its format-1
+`newt.manifest` instead; a release with any target-named X3 file uses only
+those. A half pair carries nothing. Only two kinds of release count: a
+stable release (`v<major>.<minor>.<patch>`, not a pre-release) and a nightly
+(a pre-release with a [nightly](RELEASING.md#nightly-test-builds) tag).
+Drafts and any other release, such as a hand-published candidate, never
+count. For each target in `tools/devices.json`:
+
+- `stable` is the highest stable release that carries the target, or `null`.
+- `test` is the higher of `stable` and the highest nightly that carries the
+  target, or `null`.
+
+**Checks.** The tool reads only the releases its output names: each
+target's `stable` and `test` release and the releases in `releases`, with
+every target each one carries. CI keeps every nightly, so the manifests of a
+release the output does not name are never downloaded or checked, and cannot
+block the catalog. A named release
+that fails a check refuses the catalog, and nothing is written; the tool never
+falls back to an older release. The checks: the manifest matches its asset's
+GitHub SHA-256 and size, parses (`tools/update_manifest.py`, at most 512
+bytes), names the target, is for the tag's version, fits the target's usable
+app slot, and matches the image asset's size and SHA-256 as GitHub lists them
+(the image is not downloaded). The release has `NOTICES.txt` with a GitHub
+SHA-256, a publication time in GitHub's `YYYY-MM-DDTHH:MM:SSZ` form, and no
+repeated asset name. Every release row needs GitHub's `draft` flag, and every
+row that is not a draft its `tag_name` and `prerelease` flag; a tag repeated
+across releases that are not drafts refuses the catalog.
+
+**`catalog.json`** (`newt-catalog-1`):
+
+```json
+{
+  "schema": "newt-catalog-1",
+  "repository": "VargasDevelopment/newt",
+  "targets": {
+    "xteink-x3": {
+      "stable": {
+        "version": "0.16.0", "tag": "v0.16.0", "build": "0123456789ab", "published": "2026-12-20",
+        "image": {"name": "newt-xteink-x3.bin", "size": 4123776, "sha256": "<64 hex>"},
+        "manifest": {"name": "newt-xteink-x3.manifest", "sha256": "<64 hex>"},
+        "notices": {"name": "NOTICES.txt", "sha256": "<64 hex>"}
+      },
+      "test": {"version": "0.16.1-dev.2612211500", "…": "the same fields"}
+    },
+    "eego-a4": {"stable": null, "test": null}
+  },
+  "releases": [{"version": "0.16.0", "channel": "stable", "targets": ["xteink-x3"]}]
+}
+```
+
+`releases` lists the newest 20 stable releases that carry any target, newest
+first, with the targets each carries. `published` is the release's UTC date.
+
+**Pointers.** `updates/1/<target>/<channel>.manifest` exists exactly when
+that channel is not `null`. It is a byte copy of the release's
+`newt-<target>.manifest`. For an X3 release from before target-named assets
+it is that release's `newt.manifest` in format 2 with `target=xteink-x3`,
+which format 1 means; that release has no `newt-xteink-x3.bin`, and its image
+is `newt.bin`, as the catalog entry names. A target with no stable release
+has no `stable.manifest`.
+
 ## What is not protected
 
 - **No signing.** The checks prove an image matches its manifest, not who
