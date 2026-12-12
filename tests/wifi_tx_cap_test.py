@@ -24,12 +24,21 @@ UPDATE = ROOT / "rust/firmware/native/wifi.cpp"
 ADD_BOOKS = ROOT / "rust/salamander/add-books/native/network.cpp"
 RAW_START = re.compile(r"\besp_wifi_start\s*\(")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hpp", ".rs"}
-# Each Wi-Fi start path and its routed call.
+# Each Wi-Fi start path: the routed start with its failure handling, and a
+# variant that drops the failure. A refused cap is a failed start, so the caller
+# must treat it as a radio that is not running.
 STARTS = (
-    ("update-station", UPDATE, "salamander::start_wifi()"),
-    ("add-books-entropy", ADD_BOOKS, "esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || salamander::start_wifi()"),
-    ("add-books-access-point", ADD_BOOKS, "!configured || salamander::start_wifi()"),
-    ("add-books-dev-station", ADD_BOOKS, "ok = salamander::start_wifi()"),
+    ("update-station", UPDATE, "newt_wifi_start() { return salamander::start_wifi(); }",
+     "newt_wifi_start() { salamander::start_wifi(); return ESP_OK; }"),
+    ("add-books-entropy", ADD_BOOKS,
+     "esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || salamander::start_wifi() != ESP_OK) return false;\n    net.running = true;",
+     "esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || salamander::start_wifi() == ESP_OK) return false;\n    net.running = true;"),
+    ("add-books-access-point", ADD_BOOKS,
+     "!configured || salamander::start_wifi() != ESP_OK) return false;\n    net.running = true;",
+     "!configured || salamander::start_wifi() == ESP_OK) return false;\n    net.running = true;"),
+    ("add-books-dev-station", ADD_BOOKS,
+     "ok = salamander::start_wifi() == ESP_OK;\n        net.running = ok;",
+     "ok = salamander::start_wifi() == ESP_OK || true;\n        net.running = ok;"),
 )
 # (name, board, before, after, witness): helper mutations the build must catch.
 CONTROLS = (
@@ -43,6 +52,12 @@ CONTROLS = (
     ("x3-cap", "x3", "if constexpr (kWifiMaxTxPower != 0) {", "{", "esp_wifi_set_max_tx_power"),
 )
 BOARDS = {"a4": "-DFREEINK_DEVICE_EEGO_A4=1", "x3": "-DFREEINK_DEVICE_X3=1"}
+
+
+def unrouted(overrides=None):
+    """Start paths whose routed start and failure handling are not in place."""
+    return [name for name, path, routed, _ in STARTS
+            if (overrides or {}).get(path, path.read_text()).count(routed) != 1]
 
 
 def raw_starts(overrides=None):
@@ -68,10 +83,9 @@ def main():
     compiler = [host_common.COMPILER, "--no-default-config", "-std=c++17",
                 "-Wall", "-Wextra", "-Werror", "-pedantic", *host_common.SANITIZERS]
 
-    for name, path, call in STARTS:
-        assert path.read_text().count(call) == 1, f"{name} start is not routed through salamander::start_wifi"
+    assert unrouted() == [], f"start not routed through salamander::start_wifi: {unrouted()}"
     assert raw_starts() == [], raw_starts()
-    print("PASS every Wi-Fi start path goes through the capped helper", flush=True)
+    print("PASS every Wi-Fi start path goes through the capped helper and treats its failure as a stopped radio", flush=True)
 
     with host_common.fixture_build_root("wifi-tx-cap") as scratch:
         def run(board, name, helper_dir=HELPER.parent):
@@ -99,11 +113,14 @@ def main():
                 result = run(board, f"{name}-test", directory)
                 assert result.returncode != 0 and witness in result.stderr, (name, result.stderr)
                 print(f"PASS {name} negative control", flush=True)
-            for name, path, call in STARTS:
-                raw = call.replace("salamander::start_wifi()", "esp_wifi_start()")
-                found = raw_starts({path: path.read_text().replace(call, raw)})
+            for name, path, routed, dropped in STARTS:
+                raw = routed.replace("salamander::start_wifi()", "esp_wifi_start()")
+                found = raw_starts({path: path.read_text().replace(routed, raw)})
                 assert found == [path.relative_to(ROOT).as_posix()], (name, found)
                 print(f"PASS {name} raw-start negative control", flush=True)
+                found = unrouted({path: path.read_text().replace(routed, dropped)})
+                assert found == [name], (name, found)
+                print(f"PASS {name} dropped-failure negative control", flush=True)
 
 
 if __name__ == "__main__":
