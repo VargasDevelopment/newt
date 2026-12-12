@@ -5,13 +5,15 @@
 use crate::{SystemButtons, SystemPage, UiCanvas, stats::StatsAvailability, text, width};
 use newt_core::{
     app::Action,
-    reading_history::{HistoryMode, HistoryTap, HistoryView, HistoryVisit},
+    reading_history::{HistoryMode, HistoryTab, HistoryTap, HistoryView, HistoryVisit},
 };
 use newt_system_ui::{
-    ActionSet, ButtonContract, Card, HitTargetSink, PAGE_BOTTOM, PAGE_LEFT, PAGE_WIDTH,
+    ActionSet, ButtonContract, ButtonSlot, Card, HitTargetSink, PAGE_BODY_TOP, PAGE_BOTTOM,
+    PAGE_LEFT, PAGE_TITLE_TOP, PAGE_WIDTH,
 };
 
 pub(super) const TOUCH: bool = newt_core::frame::INPUT_CAPS.touch_first();
+pub(super) const CONTENT_TOP: i32 = if TOUCH { 208 } else { 175 };
 pub(super) const NAV_RULE_Y: i32 = if TOUCH { PAGE_BOTTOM - 62 } else { PAGE_BOTTOM - 54 };
 const NAV_HEIGHT: i32 = 64;
 const SAFE_LEFT: i32 = if TOUCH { PAGE_LEFT - 12 } else { PAGE_LEFT };
@@ -41,9 +43,19 @@ pub fn history_buttons(visit: &HistoryVisit, availability: StatsAvailability) ->
     )
 }
 
-/// Button contract binding `history_buttons` to `HistoryVisit::dispatch`.
+/// Button contract binding `history_buttons` to `HistoryVisit::dispatch_with_input`.
+/// On X3 (`!TOUCH`), side keys (Up/Down) switch `Stats | Insights` tabs even when a movement
+/// slot is omitted from the bottom rail (e.g. Activity or Stats view endpoints).
 pub fn history_contract(visit: &HistoryVisit, availability: StatsAvailability) -> ButtonContract<'static> {
-    ButtonContract::from_buttons(history_buttons(visit, availability), ActionSet::SYSTEM_SLEEP)
+    let buttons = history_buttons(visit, availability);
+    let unlabeled = if availability == StatsAvailability::Ready && !TOUCH {
+        ActionSet::SYSTEM_SLEEP
+            .with_if(!buttons.shows(ButtonSlot::Previous), Action::Previous)
+            .with_if(!buttons.shows(ButtonSlot::Next), Action::Next)
+    } else {
+        ActionSet::SYSTEM_SLEEP
+    };
+    ButtonContract::from_buttons(buttons, unlabeled)
 }
 
 fn view_label(view: HistoryView) -> &'static [u8] {
@@ -53,6 +65,40 @@ fn view_label(view: HistoryView) -> &'static [u8] {
         HistoryView::Month => b"Month",
         HistoryView::Year => b"Year",
         HistoryView::TimeOfDay => b"Time of day",
+        HistoryView::Activity => b"Activity",
+    }
+}
+
+/// Top-level `Stats | Insights` tab bar (and X3 side-key hint when tabs are available).
+pub(super) fn draw_upper_tabs<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
+    let active_tab = visit.tab();
+    let rule_y = if TOUCH { 206 } else { 174 };
+    let tab_top = PAGE_BODY_TOP;
+    let tab_h = CONTENT_TOP - tab_top;
+    let text_y = tab_top + if TOUCH { 18 } else { 14 };
+    if !TOUCH {
+        let hint = b"Side keys change tabs";
+        let hw = width(hint, 16, false);
+        text(page.canvas(), PAGE_LEFT + PAGE_WIDTH - hw, PAGE_TITLE_TOP + 14, hint, 16, false, hw);
+    }
+    page.canvas().rect(PAGE_LEFT, rule_y, PAGE_WIDTH, 1, true);
+    let mid = SAFE_LEFT + (SAFE_RIGHT - SAFE_LEFT) / 2;
+    let col_mid = PAGE_LEFT + PAGE_WIDTH / 2;
+    for (i, (tab, label)) in [(HistoryTab::Stats, b"Stats".as_slice()), (HistoryTab::Insights, b"Insights".as_slice())]
+        .into_iter()
+        .enumerate()
+    {
+        let active = tab == active_tab;
+        let (tx0, tx1) = if i == 0 { (SAFE_LEFT, mid) } else { (mid, SAFE_RIGHT) };
+        let (cx0, cx1) = if i == 0 { (PAGE_LEFT, col_mid) } else { (col_mid, PAGE_LEFT + PAGE_WIDTH) };
+        let lw = width(label, 21, active).min(cx1 - cx0);
+        text(page.canvas(), cx0 + (cx1 - cx0 - lw) / 2, text_y, label, 21, active, lw);
+        if active {
+            page.canvas().rect(cx0, rule_y - 3, cx1 - cx0, 4, true);
+        } else if TOUCH {
+            let rect = Card { x: tx0, y: tab_top, width: tx1 - tx0, height: tab_h };
+            page.record_target(rect, Action::Activate, Some(HistoryTap::Tab(tab).index()));
+        }
     }
 }
 
@@ -85,17 +131,7 @@ pub(super) fn draw_lower_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, vis
 fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
     let (text_y, mid_y) = (NAV_RULE_Y + 21, NAV_RULE_Y + 32);
     use HistoryView::*;
-    let views = match visit.view {
-        Days => [Month, Year, AllTime],
-        Month => [Days, Year, AllTime],
-        Year => [Days, Month, AllTime],
-        AllTime => [Days, Month, Year],
-        TimeOfDay => [Days, Year, AllTime],
-    };
-    let dated = matches!(visit.view, Days | Month | Year);
-    let inset = if dated { STEP_WIDTH + STEP_GAP } else { 0 };
-    let left = SAFE_LEFT + inset;
-    let available = SAFE_RIGHT - inset - left;
+    let dated = matches!(visit.view, Days | Month | Year | Activity);
     if dated {
         if visit.can_step_earlier() {
             let rect = Card { x: SAFE_LEFT, y: NAV_RULE_Y, width: STEP_WIDTH, height: NAV_HEIGHT };
@@ -111,6 +147,19 @@ fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVi
             page.record_target(rect, Action::Activate, Some(HistoryTap::Later.index()));
         }
     }
+    if visit.view == Activity {
+        return;
+    }
+    let views = match visit.view {
+        Days => [Month, Year, AllTime],
+        Month => [Days, Year, AllTime],
+        Year => [Days, Month, AllTime],
+        AllTime => [Days, Month, Year],
+        TimeOfDay | Activity => [Days, Year, AllTime],
+    };
+    let inset = if dated { STEP_WIDTH + STEP_GAP } else { 0 };
+    let left = SAFE_LEFT + inset;
+    let available = SAFE_RIGHT - inset - left;
     for (i, view) in views.into_iter().enumerate() {
         let i = i as i32;
         let divider = left + available * i / 3;
@@ -143,8 +192,16 @@ fn draw_x3_nav(c: &mut UiCanvas<'_>, visit: &HistoryVisit) {
         }
         return;
     }
+    if visit.view == HistoryView::Activity {
+        let label = view_label(HistoryView::Activity);
+        let lw = width(label, 19, true);
+        let tx = PAGE_LEFT + (PAGE_WIDTH - lw) / 2;
+        c.rect(tx - 16, NAV_RULE_Y, lw + 32, 4, true);
+        text(c, tx, text_y, label, 19, true, lw);
+        return;
+    }
     let mut x = PAGE_LEFT;
-    for (i, view) in HistoryView::ALL.iter().enumerate() {
+    for (i, view) in HistoryView::STATS.iter().enumerate() {
         let w = [72, 88, 72, 102, PAGE_WIDTH - 334][i];
         let active = *view == visit.view;
         let label = view_label(*view);

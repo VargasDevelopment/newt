@@ -69,6 +69,7 @@ pub struct AppRuntime<'op, 'message> {
 #[derive(Clone, Copy)]
 pub struct Press {
     pub action: Action,
+    pub vertical: bool,
     pub catalog_count: usize,
     pub random: u32,
     pub wifi_saved: bool,
@@ -178,7 +179,7 @@ impl AppRuntime<'_, '_> {
         let changed = device_lifecycle::dispatch(home, self.rest.app, press.action, platform);
         self.rest.dispatch(
             &mut nvs::NvsBlobBackend::new(&mut home.nvs),
-            press.action, press.catalog_count, press.random, changed,
+            press.action, press.vertical, press.catalog_count, press.random, changed,
         )
     }
 }

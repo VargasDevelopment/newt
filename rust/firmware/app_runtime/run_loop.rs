@@ -335,7 +335,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     }
                 }
             }
-            let dispatched = ui.dispatch(home, reader, logical, action, physical, events)?;
+            let vertical = matches!(button, Some(4 | 5));
+            let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;
             #[cfg(feature = "dev-usb")]
             { timer_wake = !physical && button == Some(dev_usb::SLEEP_TIMER_BUTTON); }
             // The Updated page follows a whole install, so its Home starts from a clear. Later

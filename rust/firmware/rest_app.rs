@@ -209,6 +209,7 @@ impl RestApp<'_, '_> {
         &mut self,
         backend: &mut B,
         action: Action,
+        vertical: bool,
         count: usize,
         random: u32,
         settings_changed: bool,
@@ -222,7 +223,9 @@ impl RestApp<'_, '_> {
         }
         if before == Screen::Stats {
             let touch = INPUT_CAPS.touch_first();
-            let outcome = self.visit.with_history(|h| h.dispatch(action, touch, system_history_days(touch)));
+            let outcome = self.visit.with_history(|h| {
+                h.dispatch_with_input(action, touch, vertical, system_history_days(touch))
+            });
             return match outcome {
                 HistoryDispatch::Ignored => Dispatch { changed: false, work: Work::None },
                 HistoryDispatch::Repaint => Dispatch { changed: true, work: Work::None },

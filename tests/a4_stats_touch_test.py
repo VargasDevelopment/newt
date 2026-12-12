@@ -13,6 +13,7 @@ import preview_driver as preview
 import rust_preview
 from a4_clock_update_test import pcf8563
 from a4_confirm_row_test import keys_and_taps, taps_only
+from a4_touch_journey_test import ink
 
 STATS = ((276, 658),)
 BOOK = ((112, 660), (390, 250), (280, 400))
@@ -160,6 +161,55 @@ def calendar_views(firmware):
         assert not any("sm202802.nrs" in line for line in lines), "active month opened an archive"
 
 
+def insights_activity(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        # Seed additional days in Jan, Feb, Apr 2026 (March stays absent as a real gap).
+        for month, day in ((1, 15), (2, 10), (4, 15)):
+            preview.fresh(world)
+            (world / "pcf8563.bin").write_bytes(pcf8563(2026, month, day, 10, 30))
+            rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.WAIT_MINUTE,
+                                              preview.DOWN, preview.WAIT_MINUTE, preview.BACK])
+        assert (world / "card/Newt/Stats/sm202601.nrs").exists()
+        assert (world / "card/Newt/Stats/sm202602.nrs").exists()
+        assert not (world / "card/Newt/Stats/sm202603.nrs").exists()
+
+        before = nvs_snapshot(world)
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
+        stats_tab, insights_tab = (150, 180), (402, 180)
+        credit_inert, center_nav_inert = (276, 652), (276, 706)
+        earlier, later, back = (70, 706), (480, 706), (76, 120)
+
+        # Open Insights Activity and inspect its portrait frame.pbm for the reserved credit band.
+        open_frames, _ = taps_only(firmware, world, [*STATS, insights_tab, (4, 430)])
+        assert None not in open_frames
+        assert open_frames[2] != open_frames[1], "Insights tab did not open Activity"
+        act_pbm = (world / "frame.pbm").read_bytes()
+        assert ink(act_pbm, 48, 644, 504, 662) > 0, "Insights credit missing on Activity"
+
+        steps = [
+            *STATS, insights_tab,
+            # Inert taps: active Insights tab, credit line, empty center lower bar, unavailable Later.
+            insights_tab, credit_inert, center_nav_inert, later,
+            earlier, later,
+            stats_tab, back, (4, 430),
+        ]
+        frames, _ = taps_only(firmware, world, steps)
+        assert None not in frames
+        home, stats_open, act_apr, i1, i2, i3, i4, act_mar, act_apr2, back_stats, closed = frames
+        assert act_apr != stats_open, "Insights tab did not open Activity"
+        assert [i1, i2, i3, i4] == [act_apr] * 4, "inert tap changed Activity"
+        assert act_mar != act_apr and act_apr2 == act_apr, "Activity Earlier/Later paging failed"
+        assert back_stats != act_apr, "Stats tab did not return from Insights"
+        assert closed == home, "Activity Back did not restore Home"
+
+        lines = (world / "card-trace.txt").read_text().splitlines()
+        assert any(line.startswith("card-read ") for line in lines), "card tracing inactive on Insights"
+        assert not [line for line in lines if line.startswith(MUTATIONS)], "Insights wrote to SD or NVS"
+        assert nvs_snapshot(world) == before, "Insights changed NVS"
+        assert not any("sm202604.nrs" in line for line in lines), "active month opened an archive on Activity"
+
+
 MUTATIONS = ("card-write ", "card-truncate ", "card-sync ", "card-mkdir ", "card-unlink ", "card-rename ", "nvs-")
 
 
@@ -231,6 +281,46 @@ def check(firmware, book, orientation="portrait"):
 
 def controls():
     for name, edit, journey, message in (
+        ("insights credit", ("app_runtime/paint.rs",
+                             "                self.rest.visit.with_history(|history| {\n"
+                             "                    newt_device_ui::render_stats_to(history, &bar, frame, stats, targets);\n"
+                             "                });",
+                             "                let mut f = frame;\n"
+                             "                self.rest.visit.with_history(|history| {\n"
+                             "                    newt_device_ui::render_stats_to(history, &bar, f.as_deref_mut(), stats, targets);\n"
+                             "                    if history.view == newt_core::reading_history::HistoryView::Activity {\n"
+                             "                        if let Some(buf) = f.as_deref_mut() { buf[644 * 69..662 * 69].fill(0); }\n"
+                             "                    }\n"
+                             "                });"),
+         "insights", "Insights credit missing on Activity"),
+        ("insights paging", ("app_runtime/touch_selection.rs",
+                             "return ui.visit.with_history(|h| h.select_tap(index, days));",
+                             "if newt_core::reading_history::HistoryTap::from_index(index) == Some(newt_core::reading_history::HistoryTap::Earlier) { return false; }\n            return ui.visit.with_history(|h| h.select_tap(index, days));"),
+         "insights", "Activity Earlier/Later paging failed"),
+        ("insights tab", ("app_runtime/touch_selection.rs",
+                          "return ui.visit.with_history(|h| h.select_tap(index, days));",
+                          "if newt_core::reading_history::HistoryTap::from_index(index) == Some(newt_core::reading_history::HistoryTap::Tab(newt_core::reading_history::HistoryTab::Insights)) { return false; }\n            return ui.visit.with_history(|h| h.select_tap(index, days));"),
+         "insights", "Insights tab did not open Activity"),
+        ("insights SD write", ("home_startup/statistics.rs",
+                               "activity.future_activity_seen |= prior_future;",
+                               'activity.future_activity_seen |= prior_future;\n'
+                               '                if store.begin("newt_stats_sk", false) == newt_core::durable::StorageOpen::Opened {\n'
+                               '                    let _ = newt_core::durable::commit_bytes(store, "slot0", b"x", &mut [0u8; 1]);\n'
+                               '                    store.end();\n'
+                               '                }'),
+         "insights", "Insights wrote to SD or NVS"),
+        ("insights NVS write", ("home_startup/statistics.rs",
+                                "let mut view = ReadingHistoryView::default();",
+                                'if visit.view == HistoryView::Activity {\n'
+                                '            use newt_core::durable::{Backend, StorageOpen, commit_bytes};\n'
+                                '            let mut probe = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n'
+                                '            if probe.begin("newt_probe", false) == StorageOpen::Opened {\n'
+                                '                let _ = commit_bytes(&mut probe, "k", b"x", &mut [0u8; 1]);\n'
+                                '                probe.end();\n'
+                                '            }\n'
+                                '        }\n'
+                                '        let mut view = ReadingHistoryView::default();'),
+         "insights", "Insights wrote to SD or NVS"),
         ("calendar toggle", ("home_startup/statistics.rs",
                              "calendar.future_activity_seen |= prior_future;",
                              "calendar.future_activity_seen |= prior_future; calendar.partial = true;"),
@@ -297,6 +387,8 @@ def controls():
         try:
             if journey == "calendar":
                 calendar_views(broken)
+            elif journey == "insights":
+                insights_activity(broken)
             else:
                 check(broken, journey == "book")
         except AssertionError as error:
@@ -315,6 +407,8 @@ if __name__ == "__main__":
     print("PASS portrait system Reading history and archive reads", flush=True)
     calendar_views(firmware)
     print("PASS A4 calendar navigation, bounded archive reads and no writes", flush=True)
+    insights_activity(firmware)
+    print("PASS A4 Insights Activity navigation, credit, paging and zero writes", flush=True)
     for orientation in preview.QUICK_START:
         check(firmware, True, orientation)
         print(f"PASS book Statistics in {orientation}", flush=True)

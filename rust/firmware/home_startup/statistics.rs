@@ -7,9 +7,10 @@ use core::fmt::Write;
 use newt_core::{
     crossink_stats::{CrossInkGlobalCopy, cross_ink_history},
     reading_history::{
-        ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryView, HistoryVisit,
-        classify_cross_ink_load, classify_ledger_load, query_history_days, query_history_periods,
-        HistoryCalendar, HistoryOverview, query_history_overview, snapshot_revision,
+        AccountingCheck, ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryActivity,
+        HistoryCalendar, HistoryOverview, HistoryView, HistoryVisit, classify_cross_ink_load,
+        classify_ledger_load, query_history_activity_into, query_history_days,
+        query_history_overview, query_history_periods, snapshot_revision,
     },
     reading_stats::{CrossInkHistory, StatsState},
     reading_stats_service::StatsResult,
@@ -86,6 +87,8 @@ fn read_history<B: StatsBackend>(
             visit.observe_snapshot(rev, true, today, None, count);
             match overview {
                 HistoryOverview::Year(calendar) => {
+                    apply_accounting(visit, calendar.accounting, calendar.future_activity_seen || prior_future);
+                    visit.note_year_landed();
                     visit.show_calendar(&calendar, count);
                     view.content = HistoryContent::Calendar(calendar);
                 }
@@ -95,8 +98,10 @@ fn read_history<B: StatsBackend>(
                         summary.today_verified = false;
                         summary.week_verified = false;
                         summary.streaks_verified = false;
+                        summary.accounting_verified = false;
                     }
                     visit.note_future_activity(summary.future_activity_seen);
+                    visit.set_accounting_verified(summary.accounting_verified);
                     view.content = HistoryContent::AllTime(summary);
                 }
             }
@@ -110,6 +115,7 @@ fn read_history<B: StatsBackend>(
                     _ => HistoryCalendar::query(date, visit.view == HistoryView::Year, today, ledger, cross_ref, load),
                 };
                 calendar.future_activity_seen |= prior_future;
+                apply_accounting(visit, calendar.accounting, calendar.future_activity_seen);
                 visit.show_calendar(&calendar, count);
                 view.content = HistoryContent::Calendar(calendar);
             } else {
@@ -133,8 +139,38 @@ fn read_history<B: StatsBackend>(
             let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);
             days.future_activity_seen |= prior_future;
             visit.observe_snapshot(rev, true, anchor_end, oldest, count);
+            apply_accounting(visit, days.accounting, days.future_activity_seen);
             visit.note_future_activity(days.future_activity_seen);
             view.content = HistoryContent::Days(days);
+        }
+        HistoryView::Activity => {
+            visit.observe_snapshot(rev, true, today, None, count);
+            if let Some(date) = visit.calendar_date() {
+                view.content = HistoryContent::Activity(HistoryActivity::default());
+                if let HistoryContent::Activity(ref mut activity) = view.content {
+                    query_history_activity_into(
+                        date.month_key(),
+                        today,
+                        ledger,
+                        cross_ref,
+                        None,
+                        same_rev && visit.accounting_verified(),
+                        load,
+                        activity,
+                    );
+                    activity.future_activity_seen |= prior_future;
+                    apply_accounting(visit, activity.accounting, activity.future_activity_seen);
+                    if activity.future_activity_seen {
+                        activity.insights = Default::default();
+                        activity.plotted_means = 0;
+                        activity.adjacent_mean_pairs = 0;
+                        activity.max_mean_num_sec = 0;
+                    }
+                    visit.note_future_activity(activity.future_activity_seen);
+                }
+            } else {
+                view.content = HistoryContent::Undated;
+            }
         }
         HistoryView::TimeOfDay => {
             let mut periods = [0; 4];
@@ -151,9 +187,18 @@ fn read_history<B: StatsBackend>(
                 graph.graph.unknown_seconds = 0;
             }
             visit.observe_snapshot(rev, true, CivilDate::from_clock(clock), None, count);
+            visit.set_accounting_verified(graph.accounting_verified && !graph.future_activity_seen);
             visit.note_future_activity(graph.future_activity_seen);
             view.content = HistoryContent::TimeOfDay(graph);
         }
     }
     StatsResult::Done
+}
+
+fn apply_accounting(visit: &mut HistoryVisit, check: AccountingCheck, rollback: bool) {
+    if rollback || check == AccountingCheck::Disproved {
+        visit.set_accounting_verified(false);
+    } else if check == AccountingCheck::Verified {
+        visit.set_accounting_verified(true);
+    }
 }

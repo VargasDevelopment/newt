@@ -2,8 +2,10 @@
 //! Dedicated Reading history primary-page shell, navigation and views.
 #![forbid(unsafe_code)]
 
+mod activity;
 mod calendar;
 mod nav;
+pub use activity::INSIGHTS_CREDIT;
 pub use nav::{history_buttons, history_contract};
 
 use crate::{
@@ -15,11 +17,11 @@ use crate::{
     },
     text, width,
 };
-use nav::{NAV_RULE_Y, TOUCH, draw_all_time_periods_row, draw_lower_nav};
+use nav::{CONTENT_TOP, NAV_RULE_Y, TOUCH, draw_all_time_periods_row, draw_lower_nav, draw_upper_tabs};
 use newt_core::{
     reading_history::{
-        ArchiveStatus, CivilDate, DayEvidence, HistoryCalendar, HistoryDays, HistoryPeriods, HistorySummary,
-        HistoryVisit, system_history_days,
+        ArchiveStatus, CivilDate, DayEvidence, HistoryActivity, HistoryCalendar, HistoryDays,
+        HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit, system_history_days,
     },
     reading_stats::{DAY_UNSET, MONTH_NONE},
     stats_clock::stats_date,
@@ -38,6 +40,7 @@ pub enum HistoryContent {
     None,
     AllTime(HistorySummary),
     Calendar(HistoryCalendar),
+    Activity(HistoryActivity),
     Undated,
     Days(HistoryDays),
     TimeOfDay(HistoryPeriods),
@@ -120,21 +123,37 @@ pub fn render_history_to(
         frame, bar, history_buttons(visit, data.availability), Some(b"Reading history"), targets,
     );
     if data.availability != StatsAvailability::Ready {
-        render_unavailable(page.canvas(), data.availability);
+        let insights = visit.tab() == HistoryTab::Insights;
+        render_unavailable(page.canvas(), data.availability, insights);
+        if insights {
+            activity::draw_credit(page.canvas());
+        }
         return;
     }
+    draw_upper_tabs(&mut page, visit);
     match &data.content {
         HistoryContent::AllTime(summary) => {
             render_all_time(page.canvas(), summary);
             draw_all_time_periods_row(&mut page);
         }
         HistoryContent::Calendar(data) => calendar::draw(&mut page, visit, data),
+        HistoryContent::Activity(data) => activity::draw(page.canvas(), data),
         HistoryContent::Undated => {
-            foot_line(page.canvas(), PAGE_BODY_TOP + 24, b"No dated Newt reading is available.");
+            if visit.view == HistoryView::Activity {
+                activity::draw_undated(page.canvas());
+            } else {
+                foot_line(page.canvas(), CONTENT_TOP + 24, b"No dated Newt reading is available.");
+            }
         }
         HistoryContent::Days(days) => render_days(page.canvas(), days),
         HistoryContent::TimeOfDay(periods) => render_periods(page.canvas(), periods),
-        HistoryContent::None => render_unavailable(page.canvas(), StatsAvailability::Unavailable),
+        HistoryContent::None => {
+            let insights = visit.tab() == HistoryTab::Insights;
+            render_unavailable(page.canvas(), StatsAvailability::Unavailable, insights);
+            if insights {
+                activity::draw_credit(page.canvas());
+            }
+        }
     }
     draw_lower_nav(&mut page, visit);
 }
@@ -162,7 +181,7 @@ fn foot_line(c: &mut UiCanvas<'_>, y: i32, s: &[u8]) {
     text(c, PAGE_LEFT, y, s, 19, false, PAGE_WIDTH);
 }
 
-fn render_unavailable(c: &mut UiCanvas<'_>, availability: StatsAvailability) {
+fn render_unavailable(c: &mut UiCanvas<'_>, availability: StatsAvailability, reserve_credit: bool) {
     let (heading, body): (&[u8], &[u8]) = match availability {
         StatsAvailability::Counting => (
             b"Counting books\xe2\x80\xa6",
@@ -174,8 +193,10 @@ fn render_unavailable(c: &mut UiCanvas<'_>, availability: StatsAvailability) {
         ),
         _ => (b"Statistics unavailable", b"Check the SD card, then open Stats again."),
     };
-    text(c, PAGE_LEFT, PAGE_BODY_TOP + 24, heading, 24, true, PAGE_WIDTH);
-    para(c, PAGE_LEFT, PAGE_BODY_TOP + 70, body, 21, PAGE_WIDTH, NAV_RULE_Y - 12);
+    let top = if reserve_credit { CONTENT_TOP + 16 } else { PAGE_BODY_TOP + 24 };
+    let limit = if reserve_credit { NAV_RULE_Y - 42 } else { NAV_RULE_Y - 12 };
+    text(c, PAGE_LEFT, top, heading, 24, true, PAGE_WIDTH);
+    para(c, PAGE_LEFT, top + 46, body, 21, PAGE_WIDTH, limit);
 }
 
 fn metric_row(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: &[u8]) {
@@ -195,13 +216,13 @@ fn metric_count(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: u32, one: &
 
 fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary) {
     let s = &h.summary;
-    text(c, PAGE_LEFT, PAGE_BODY_TOP + if TOUCH { 6 } else { 8 }, b"All time", 32, true, PAGE_WIDTH);
+    text(c, PAGE_LEFT, CONTENT_TOP + if TOUCH { 4 } else { 6 }, b"All time", 32, true, PAGE_WIDTH);
     let empty_totals = s.total_seconds == 0 && s.books_finished == 0
         && s.sessions == 0 && s.pages == 0 && !s.cross_ink;
     let empty_limit = if TOUCH { 468 } else { NAV_RULE_Y - 16 };
     if empty_totals && !h.import_status.is_error() && h.coverage.is_complete() {
-        para(c, PAGE_LEFT, PAGE_BODY_TOP + 64, b"Your reading history begins with a library book.", 21, PAGE_WIDTH, PAGE_BODY_TOP + 130);
-        para(c, PAGE_LEFT, PAGE_BODY_TOP + 132, b"A minute of reading counts as a day read.", 19, PAGE_WIDTH, empty_limit);
+        para(c, PAGE_LEFT, CONTENT_TOP + 54, b"Your reading history begins with a library book.", 21, PAGE_WIDTH, CONTENT_TOP + 120);
+        para(c, PAGE_LEFT, CONTENT_TOP + 122, b"A minute of reading counts as a day read.", 19, PAGE_WIDTH, empty_limit);
         return;
     }
     if empty_totals && h.import_status.is_error() {
@@ -210,15 +231,15 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary) {
         } else {
             b"Imported history unavailable"
         };
-        text(c, PAGE_LEFT, PAGE_BODY_TOP + 64, heading, 21, true, PAGE_WIDTH);
-        para(c, PAGE_LEFT, PAGE_BODY_TOP + 100,
+        text(c, PAGE_LEFT, CONTENT_TOP + 54, heading, 21, true, PAGE_WIDTH);
+        para(c, PAGE_LEFT, CONTENT_TOP + 90,
             b"CrossInk history could not be read. Check the SD card, then open Stats again.",
             19, PAGE_WIDTH, empty_limit);
         return;
     }
     let mut buf = [0u8; 40];
-    let pitch = if TOUCH { 34 } else { 44 };
-    let mut top = PAGE_BODY_TOP + if TOUCH { 46 } else { 58 };
+    let pitch = if TOUCH { 28 } else { 38 };
+    let mut top = CONTENT_TOP + if TOUCH { 42 } else { 48 };
     Line::new(&mut buf).dur(s.total_seconds, false);
     metric_row(c, top, b"Time read", &buf);
     top += pitch;
@@ -334,12 +355,12 @@ fn format_days_range(last_day: u16, count: u8, so_far: bool, out: &mut [u8]) {
 }
 
 fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
-    let heading_y = PAGE_BODY_TOP + 8;
+    let heading_y = CONTENT_TOP + 8;
     text(c, PAGE_LEFT, heading_y, b"Days read", 32, true, 165);
     let g = &d.graph;
     if g.last_day == DAY_UNSET || g.count == 0 || usize::from(g.count) > STATS_GRAPH_MAX_DAYS {
-        text(c, PAGE_LEFT, PAGE_BODY_TOP + 72, b"The clock is unset", 21, true, PAGE_WIDTH);
-        para(c, PAGE_LEFT, PAGE_BODY_TOP + 106,
+        text(c, PAGE_LEFT, CONTENT_TOP + 64, b"The clock is unset", 21, true, PAGE_WIDTH);
+        para(c, PAGE_LEFT, CONTENT_TOP + 98,
             b"Dates need a set clock. Newt sets the clock when it checks for updates in Settings, Update.",
             19, PAGE_WIDTH, NAV_RULE_Y - 16);
         return;
@@ -350,7 +371,7 @@ fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
     let rw = width(&range, 19, false).min(PAGE_WIDTH - 165);
     text(c, PAGE_LEFT + PAGE_WIDTH - rw, heading_y + 10, &range, 19, false, rw);
 
-    let sub_y = PAGE_BODY_TOP + 52;
+    let sub_y = CONTENT_TOP + 48;
     let (mut left_buf, mut right_buf) = ([0u8; 48], [0u8; 48]);
     if !d.inconsistent_totals && d.covered_days > 0 {
         let mut l = Line::new(&mut left_buf);
@@ -402,7 +423,7 @@ fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
     }
 
     let summary_rule_y = NAV_RULE_Y - 68;
-    let plot_y = PAGE_BODY_TOP + 92;
+    let plot_y = CONTENT_TOP + 84;
     let box_ = StatsBox { x: PAGE_LEFT, y: plot_y, width: PAGE_WIDTH, height: (summary_rule_y - plot_y - 12).max(24) };
     let slice = &d.evidence[..usize::from(g.count)];
     let empty_msg: Option<(&[u8], &[u8])> = if d.inconsistent_totals {
@@ -485,7 +506,7 @@ fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
 }
 
 fn render_periods(c: &mut UiCanvas<'_>, p: &HistoryPeriods) {
-    let heading_y = PAGE_BODY_TOP + 8;
+    let heading_y = CONTENT_TOP + 8;
     text(c, PAGE_LEFT, heading_y, b"Time of day", 32, true, 220);
     if p.authoritative_total != 0 {
         let mut cap = [0u8; 48];
@@ -497,7 +518,7 @@ fn render_periods(c: &mut UiCanvas<'_>, p: &HistoryPeriods) {
         let cw = width(&cap, 19, false).min(PAGE_WIDTH - 220);
         text(c, PAGE_LEFT + PAGE_WIDTH - cw, heading_y + 10, &cap, 19, false, cw);
     }
-    text(c, PAGE_LEFT, PAGE_BODY_TOP + 50, b"Approximate \xc2\xb7 grouped by time of save", 17, false, PAGE_WIDTH);
+    text(c, PAGE_LEFT, CONTENT_TOP + 48, b"Approximate \xc2\xb7 grouped by time of save", 17, false, PAGE_WIDTH);
     let has_chart_rows = p.attributed_total != 0
         || (p.graph.unknown_seconds != 0 && p.exact_unknown_supported);
     let unavailable = !has_chart_rows
@@ -516,12 +537,12 @@ fn render_periods(c: &mut UiCanvas<'_>, p: &HistoryPeriods) {
         } else {
             b"No time-of-day breakdown is available. See All time for totals."
         };
-        text(c, PAGE_LEFT, PAGE_BODY_TOP + 116, b"Time of day unavailable", 21, true, PAGE_WIDTH);
-        para(c, PAGE_LEFT, PAGE_BODY_TOP + 150, body, 19, PAGE_WIDTH, NAV_RULE_Y - 16);
+        text(c, PAGE_LEFT, CONTENT_TOP + 104, b"Time of day unavailable", 21, true, PAGE_WIDTH);
+        para(c, PAGE_LEFT, CONTENT_TOP + 138, body, 19, PAGE_WIDTH, NAV_RULE_Y - 16);
         return;
     }
     let plot_h = if p.graph.unknown_seconds != 0 { 260 } else { 208 };
-    let box_ = StatsBox { x: PAGE_LEFT, y: PAGE_BODY_TOP + 88, width: PAGE_WIDTH, height: plot_h };
+    let box_ = StatsBox { x: PAGE_LEFT, y: CONTENT_TOP + 82, width: PAGE_WIDTH, height: plot_h };
     draw_stats_periods_history(c, box_, &p.graph);
 
     let mut note_y = box_.y + box_.height + 20;

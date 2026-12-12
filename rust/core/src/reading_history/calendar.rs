@@ -2,7 +2,7 @@
 //! Calendar views share the same dated facts and minute thresholds.
 #![forbid(unsafe_code)]
 
-use super::{ArchiveStatus, CivilDate, CoverageCounts, query::{
+use super::{AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, query::{
     detect_ledger_rollback, first_positive_day_in_month, last_positive_day_in_month, load_verified_month,
 }};
 use crate::{
@@ -74,6 +74,8 @@ pub struct HistoryCalendar {
     pub partial: bool,
     pub future_activity_seen: bool,
     pub inconsistent_totals: bool,
+    pub ledger_fault_seen: bool,
+    pub accounting: AccountingCheck,
     bucket_seconds: u32,
     today: Option<CivilDate>,
 }
@@ -85,7 +87,8 @@ impl HistoryCalendar {
             rows: [CalendarRow::default(); 12],
             coverage: CoverageCounts::default(),
             seconds: 0, days_read: 0, turns: 0, capped: false, partial: false,
-            future_activity_seen: false, inconsistent_totals: false, bucket_seconds: 0,
+            future_activity_seen: false, inconsistent_totals: false, ledger_fault_seen: false,
+            accounting: AccountingCheck::Unknown, bucket_seconds: 0,
         }
     }
 
@@ -119,6 +122,9 @@ impl HistoryCalendar {
         let pre_start = ledger.oldest_month() == MONTH_NONE || month < ledger.oldest_month();
         if !pre_start { self.coverage.record(month, status); }
         if pre_start || status != ArchiveStatus::Loaded {
+            if !pre_start && month <= ledger.newest_month() {
+                self.ledger_fault_seen = true;
+            }
             let missing = if pre_start { CalendarDay::PreStart } else { CalendarDay::Missing };
             for i in 0..elapsed { row.set(i, missing); }
             self.partial = true;
@@ -175,7 +181,29 @@ impl HistoryCalendar {
             } else { ArchiveStatus::Absent };
             calendar.record(ledger, month, status, &block);
         }
+        calendar.finalize_accounting(ledger, start, end);
         calendar
+    }
+
+    pub(super) fn finalize_accounting(&mut self, ledger: &StatsLedger, start: u16, end: u16) {
+        self.accounting = if self.future_activity_seen
+            || self.inconsistent_totals
+            || self.ledger_fault_seen
+            || self.coverage.has_errors()
+        {
+            AccountingCheck::Disproved
+        } else if ledger.oldest_month() != MONTH_NONE
+            && start <= ledger.oldest_month()
+            && end > ledger.newest_month()
+        {
+            if self.bucket_seconds == ledger.total_seconds() {
+                AccountingCheck::Verified
+            } else {
+                AccountingCheck::Disproved
+            }
+        } else {
+            AccountingCheck::Unknown
+        };
     }
 }
 

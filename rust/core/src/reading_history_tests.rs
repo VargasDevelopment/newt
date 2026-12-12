@@ -631,3 +631,6 @@ fn visit_single_clock_revision_discard_dates_mode_and_ties() {
 
 #[path = "reading_history/calendar_tests.rs"]
 mod calendars;
+
+#[path = "reading_history/insights_tests.rs"]
+mod insights_tests;

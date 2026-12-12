@@ -178,10 +178,10 @@ fn stats_header_and_history_share_one_rtc_snapshot_across_midnight_and_faults() 
 #[test]
 fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
     use newt_core::reading_history::{
-        ArchiveStatus, CivilDate, DayEvidence, HistoryDays, HistoryPeriods, HistorySummary,
-        HistoryView, HistoryVisit,
+        ActivityDayKind, ActivityMonthSpan, ArchiveStatus, CivilDate, DayEvidence, HistoryActivity,
+        HistoryDays, HistoryPeriods, HistorySummary, HistoryView, HistoryVisit,
     };
-    use newt_device_ui::reading_history::{HistoryContent, ReadingHistoryView};
+    use newt_device_ui::reading_history::{HistoryContent, INSIGHTS_CREDIT, ReadingHistoryView};
 
     let render = |view: HistoryView, content: HistoryContent| {
         let mut frame = [0u8; FRAME_BYTES];
@@ -270,6 +270,68 @@ fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
         render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(sub_min_per)),
         render(HistoryView::TimeOfDay, HistoryContent::TimeOfDay(zero_morning)),
     );
+
+    // Insights Activity: renders curve, sparse fallback, undated state, and verbatim credit band
+    // (present on Insights views only, never on Stats views).
+    assert_eq!(INSIGHTS_CREDIT, b"Powered by Amphibious Intelligence.");
+    let mut act = HistoryActivity::default();
+    act.focal_month = 2028 * 12 + 4;
+    act.month_count = 1;
+    act.months[0] = ActivityMonthSpan {
+        month: act.focal_month, start_idx: 0, day_count: 14, status: ArchiveStatus::Loaded,
+        pre_start: false, missing_days: 0,
+    };
+    act.day_count = 14;
+    act.clock_trusted = true;
+    act.has_any_raw = true;
+    act.max_raw_seconds = 1800;
+    act.max_mean_num_sec = 1800 * 7;
+    act.plotted_means = 8;
+    act.adjacent_mean_pairs = 7;
+    for i in 0..14 {
+        act.raw_seconds[i] = 1800;
+        act.kinds[i] = if i < 6 { ActivityDayKind::Warmup } else { ActivityDayKind::Plotted };
+        if i >= 6 { act.mean_num_sec[i] = 1800 * 7; }
+    }
+    let f_act_curve = render(HistoryView::Activity, HistoryContent::Activity(act));
+    let mut act_sparse = act;
+    act_sparse.adjacent_mean_pairs = 0;
+    let f_act_sparse = render(HistoryView::Activity, HistoryContent::Activity(act_sparse));
+    let f_act_undated = render(HistoryView::Activity, HistoryContent::Undated);
+    let f_stats_undated = render(HistoryView::Month, HistoryContent::Undated);
+    assert_ne!(f_act_curve, f_act_sparse);
+    assert_ne!(f_act_curve, f_act_undated);
+    assert_ne!(f_act_undated, f_stats_undated);
+    // Verbatim credit band y = 640..656 has ink on every Insights state (including Undated,
+    // None, and non-Ready availability states) and NEVER on Stats views or Stats error states.
+    let render_avail = |view: HistoryView, availability: StatsAvailability, content: HistoryContent| {
+        let mut frame = [0u8; FRAME_BYTES];
+        let mut visit = HistoryVisit::default();
+        visit.view = view;
+        let mut content = Some(content);
+        newt_device_ui::render_stats_to(
+            &mut visit,
+            &SystemBar::default(),
+            Some(&mut frame),
+            &mut |_, _| ReadingHistoryView {
+                availability,
+                content: content.take().unwrap_or(HistoryContent::None),
+            },
+            &mut (),
+        );
+        frame
+    };
+    let credit_ink = |f: &[u8; FRAME_BYTES]| {
+        let row = newt_core::frame::WIDTH / 8;
+        (640..656usize).any(|y| f[y * row..(y + 1) * row].iter().any(|&b| b != 0))
+    };
+    assert!(credit_ink(&f_act_curve) && credit_ink(&f_act_undated));
+    assert!(credit_ink(&render_avail(HistoryView::Activity, StatsAvailability::Ready, HistoryContent::None)));
+    for avail in [StatsAvailability::Counting, StatsAvailability::Newer, StatsAvailability::Unavailable] {
+        assert!(credit_ink(&render_avail(HistoryView::Activity, avail, HistoryContent::None)), "missing credit on Insights {}", avail as u8);
+        assert!(!credit_ink(&render_avail(HistoryView::AllTime, avail, HistoryContent::None)), "unexpected credit on Stats {}", avail as u8);
+    }
+    assert!(!credit_ink(&f_stats_undated));
 }
 #[test]
 fn graph_selection_and_axis_vectors() {
@@ -737,7 +799,7 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
             );
         }
         // Ready states across Views mode (single-window and multi-window) and Dates mode.
-        let today = CivilDate::from_ymd(2026, 4, 11).unwrap();
+        let today = CivilDate::from_ymd(2027, 4, 11).unwrap();
         let oldest = CivilDate::from_ymd(2026, 1, 11).unwrap();
         for (view, span_oldest, step_back, mode) in [
             (HistoryView::AllTime, None, false, HistoryMode::Views),
@@ -745,10 +807,25 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
             (HistoryView::Days, Some(oldest), false, HistoryMode::Views),
             (HistoryView::Days, Some(oldest), false, HistoryMode::Dates),
             (HistoryView::Days, Some(oldest), true, HistoryMode::Dates),
+            (HistoryView::Month, None, false, HistoryMode::Views),
+            (HistoryView::Month, Some(oldest), false, HistoryMode::Dates),
+            (HistoryView::Month, Some(oldest), true, HistoryMode::Dates),
+            (HistoryView::Year, None, false, HistoryMode::Views),
+            (HistoryView::Year, Some(oldest), false, HistoryMode::Dates),
+            (HistoryView::Year, Some(oldest), true, HistoryMode::Dates),
             (HistoryView::TimeOfDay, None, false, HistoryMode::Views),
+            (HistoryView::Activity, None, false, HistoryMode::Views),
+            (HistoryView::Activity, Some(oldest), false, HistoryMode::Views),
+            (HistoryView::Activity, Some(oldest), false, HistoryMode::Dates),
+            (HistoryView::Activity, Some(oldest), true, HistoryMode::Dates),
+            (HistoryView::Activity, CivilDate::from_ymd(2027, 3, 1), true, HistoryMode::Dates),
         ] {
             let mut visit = HistoryVisit::default();
             visit.view = view;
+            visit.bind_calendar(
+                span_oldest.map_or(today.month_key(), CivilDate::month_key),
+                today.month_key(),
+            );
             visit.observe_snapshot(1, true, Some(today), span_oldest, X3_SYSTEM_DAYS);
             if mode == HistoryMode::Dates {
                 assert_eq!(visit.dispatch(Action::Activate, false, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
@@ -759,12 +836,36 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
             let contract = history_contract(&visit, StatsAvailability::Ready);
             assert_eq!(
                 contract.verify_dispatch(|a| {
+                    let mut h = visit;
+                    let horiz = h.dispatch_with_input(a, false, false, X3_SYSTEM_DAYS) != HistoryDispatch::Ignored;
                     let mut v = visit;
-                    v.dispatch(a, false, X3_SYSTEM_DAYS) != HistoryDispatch::Ignored
+                    let vert = matches!(a, Action::Previous | Action::Next)
+                        && v.dispatch_with_input(a, false, true, X3_SYSTEM_DAYS) != HistoryDispatch::Ignored;
+                    horiz || vert
                 }),
                 Ok(()),
                 "view={view:?} mode={mode:?} step_back={step_back}"
             );
+            // Explicitly verify front arrows (vertical=false) against the exact bottom-rail slots
+            // on EVERY view and mode (including Dates endpoints), separately from side rocker (vertical=true).
+            for (action, slot) in [
+                (Action::Previous, newt_system_ui::ButtonSlot::Previous),
+                (Action::Next, newt_system_ui::ButtonSlot::Next),
+            ] {
+                let mut front = visit;
+                let handled_front = front.dispatch_with_input(action, false, false, X3_SYSTEM_DAYS) != HistoryDispatch::Ignored;
+                assert_eq!(
+                    handled_front,
+                    contract.buttons.shows(slot),
+                    "front {action:?} mismatch for view={view:?} mode={mode:?} step_back={step_back}"
+                );
+            }
+            for rocker in [Action::Previous, Action::Next] {
+                let mut s = visit;
+                assert_eq!(s.dispatch_with_input(rocker, false, true, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
+                assert_ne!(s.tab(), visit.tab(), "side key must switch Stats <-> Insights tab");
+                assert_eq!(s.mode, HistoryMode::Views, "side key tab switch must leave Dates mode");
+            }
         }
     }
     for about in [AboutView::Version, AboutView::WhatsNewRow, AboutView::WhatsNew, AboutView::Updated] {

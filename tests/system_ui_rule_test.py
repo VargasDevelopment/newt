@@ -76,6 +76,8 @@ SCREENS = {
     "reading-statistics-month-dates": STATS + ",previous,previous,activate",
     "reading-statistics-days": STATS + ",previous,previous,previous",
     "reading-statistics-periods": STATS + ",next",
+    "reading-statistics-activity": STATS + ",down",
+    "reading-statistics-activity-dates": STATS + ",down,activate",
     # Quick start (Settings' last row): every step in sequence.
     "quick-start-welcome": SETTINGS + ",next" * 9 + ",activate",
     "quick-start-reading": SETTINGS + ",next" * 9 + ",activate,activate",
@@ -157,6 +159,8 @@ EXTRA_ARGS = {
     "reading-statistics-month-dates": ("--stats", "ready"),
     "reading-statistics-days": ("--stats", "ready"),
     "reading-statistics-periods": ("--stats", "ready"),
+    "reading-statistics-activity": ("--stats", "ready"),
+    "reading-statistics-activity-dates": ("--stats", "ready"),
     "app-offer": ("--app-package", "offer"),
     "app-installed": ("--app-package", "offer"),
     "app-refused-damaged": ("--app-package", "damaged"),
