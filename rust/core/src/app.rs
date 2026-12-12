@@ -68,6 +68,8 @@ pub struct AppState {
     pub settings_row: SettingsRow,
     #[cfg(feature = "a4")]
     pub frontlight: bool,
+    #[cfg(feature = "a4")]
+    pub stats: StatsTouch,
     pub zone_list_open: bool,
     pub list_focus: u8,
     pub settings_notice: SettingsNotice,
@@ -130,6 +132,8 @@ fn settings(state: &mut AppState, action: Action) -> bool {
         Action::Activate if matches!(state.settings_row, SettingsRow::SleepScreen | SettingsRow::Diagnostics | SettingsRow::ReadingStats) => {
             state.row_open = true;
             state.list_focus = 0;
+            #[cfg(feature = "a4")]
+            { state.stats = StatsTouch::default(); }
         }
         Action::Activate if state.settings_row == SettingsRow::About => {
             state.about = AboutView::Version;
@@ -199,18 +203,74 @@ fn holiday_outfits(state: &mut AppState, action: Action) -> bool {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsGraphView { Summary, Days, Periods }
-pub struct StatsGraphPosition { pub view: StatsGraphView, pub back: u8 }
+#[derive(Clone, Copy)]
+pub struct StatsGraphPosition { pub view: StatsGraphView, pub back: u16 }
 pub fn stats_graph_position(packed: u8) -> StatsGraphPosition {
     let view = match packed & 3 {
         1 => StatsGraphView::Days,
         2 => StatsGraphView::Periods,
         _ => StatsGraphView::Summary,
     };
-    StatsGraphPosition { view, back: packed >> 2 }
+    StatsGraphPosition { view, back: u16::from(packed >> 2) }
 }
+/// Touch can go back more than 63 windows. Keep the X3 button encoding
+/// separate so its cyclic Select action and packed focus remain unchanged.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatsTouch {
+    back: [u16; crate::frame::INPUT_CAPS.touch_first() as usize],
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum StatsTap { View(StatsGraphView), Earlier, Later }
+
+impl StatsTap {
+    const ALL: [Self; 5] = [
+        Self::View(StatsGraphView::Summary), Self::View(StatsGraphView::Days),
+        Self::View(StatsGraphView::Periods), Self::Earlier, Self::Later,
+    ];
+
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|&tap| tap == self).expect("statistics control") as u8
+    }
+}
+
+impl StatsTouch {
+    pub fn position(self, focus: u8) -> StatsGraphPosition {
+        let mut shown = stats_graph_position(focus);
+        if let Some(&back) = self.back.first() { shown.back = back; }
+        shown
+    }
+
+    pub fn select(&mut self, focus: &mut u8, index: u8) -> bool {
+        use StatsTap::*;
+        let Some(&tap) = StatsTap::ALL.get(usize::from(index)) else { return false };
+        let view = self.position(*focus).view;
+        let Some(back) = self.back.first_mut() else { return false };
+        match tap {
+            Earlier if view == StatsGraphView::Days && *back < u16::MAX => *back += 1,
+            Later if view == StatsGraphView::Days && *back > 0 => *back -= 1,
+            View(next) if next != view => {
+                *focus = next as u8;
+                *back = 0;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn step(&mut self, focus: &mut u8, action: Action) -> bool {
+        // An indexed tap already selected its destination. Activate paints it once.
+        #[cfg(feature = "a4")]
+        if action == Action::Activate { return true; }
+        if !step_stats_graph(focus, action) { return false; }
+        *self = Self::default();
+        true
+    }
+}
+
 pub fn step_stats_graph(packed: &mut u8, action: Action) -> bool {
     let position = stats_graph_position(*packed);
-    let (mut view, mut back) = (position.view as u8, position.back);
+    let (mut view, mut back) = (position.view as u8, *packed >> 2);
     match action {
         Action::Previous if view > 0 => { view -= 1; back = 0; }
         Action::Next if view < 2 => { view += 1; back = 0; }
@@ -262,7 +322,12 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
         if page == DevicePage::FirstNewt { return first_newt(state, action); }
         if page == DevicePage::SleepScreen { return sleep_screen(state, action); }
         if page == DevicePage::HolidayOutfits { return holiday_outfits(state, action); }
-        if page == DevicePage::ReadingStats { return step_stats_graph(&mut state.list_focus, action); }
+        if page == DevicePage::ReadingStats {
+            #[cfg(feature = "a4")]
+            return state.stats.step(&mut state.list_focus, action);
+            #[cfg(not(feature = "a4"))]
+            return step_stats_graph(&mut state.list_focus, action);
+        }
         if action == Action::Activate && page == DevicePage::Diagnostics {
             state.about = AboutView::Version;
             state.about_presses = 0;

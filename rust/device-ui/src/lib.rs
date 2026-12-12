@@ -12,6 +12,7 @@ pub mod home_clock;
 mod screens;
 mod sleep;
 pub mod stats;
+pub mod stats_touch;
 pub mod update;
 use core::fmt::{self, Write};
 pub use buttons::{device_page_buttons, device_page_contract};

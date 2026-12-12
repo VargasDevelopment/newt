@@ -238,6 +238,17 @@ pub fn reader_hit_targets<const N: usize>(
             }
         }
         ReaderPanel::Settings => (0..SettingsRow::ALL.len()).for_each(|i| row(i as i32, i as u8)),
+        ReaderPanel::Statistics if newt_core::frame::INPUT_CAPS.touch_first() => {
+            let mut button = |r: newt_system_ui::Card, action, index| {
+                push(rect_in(screen, r.x, r.y, r.x + r.width, r.y + r.height), action, index);
+            };
+            button(card.stats_back(), Action::Back, None);
+            for control in card.stats_controls(ui.stats.position(ui.selected as u8), ui.stats_earlier) {
+                if let Some(tap) = control.tap {
+                    button(control.rect, Action::Activate, Some(tap.index()));
+                }
+            }
+        }
         ReaderPanel::Page | ReaderPanel::Statistics => {}
     }
     let card = card.rect_in(screen);
@@ -251,11 +262,16 @@ pub fn reader_hit_targets<const N: usize>(
     }
 }
 
-/// Apply only a row the current overlay can emit.
+/// Apply the selected row or Statistics control before Activate.
 pub fn select_overlay_row(
     ui: &mut ReaderUiState, ready: bool, chapters: Option<&ChapterMenuView<'_>>, index: u8,
 ) -> bool {
     let selected = match ui.panel {
+        ReaderPanel::Statistics if ready => {
+            let mut focus = ui.selected as u8;
+            if !ui.stats.select(&mut focus, index) { return false; }
+            u32::from(focus)
+        }
         ReaderPanel::Menu if menu_rows(ui, ready).any(|(_, id)| index == id) => u32::from(index),
         ReaderPanel::Settings if usize::from(index) < SettingsRow::ALL.len() => u32::from(index),
         ReaderPanel::Chapters => {
