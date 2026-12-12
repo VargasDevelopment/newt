@@ -9,6 +9,18 @@ use crate::{
     reading_stats_store::StatsLoad,
 };
 
+/// Outcome of checking loaded monthly buckets against the ledger's lifetime total.
+/// Separates full-ledger verification (`Verified`), failed reconciliation / observed fault
+/// (`Disproved`, including legitimate undated reading residuals), and bounded slices (`Unknown`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AccountingCheck {
+    #[default]
+    Unknown,
+    Verified,
+    Disproved,
+}
+
 /// Monthly archive or import load outcome preserved BEFORE any zero substitution.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4157376,
+      "flash_bytes": 4182880,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "ddbef9b20ec951656892b1e36204d8d35343b0c5",
-      "before": 4146144,
-      "after": 4157376,
-      "reason": "NEWT-382 adds the Month and Year queries, calendar navigation and three calendar views. The clean X3 image grew from 4,145,056 B at 6f96e2bb to 4,157,376 B (+12,320 B), including the first linked chart primitives. Static RAM stays at 124,064 B, RTC at 300 B and lent Wi-Fi memory at 22,528 B. Selected stack bounds and heap floors are unchanged.",
-      "reviewer": "Independent local correctness review and clean X3 resource measurement.",
+      "source_revision": "2545e49986a98c5f247bb40d3c47a9ddae35e856",
+      "before": 4157376,
+      "after": 4182880,
+      "reason": "NEWT-383 adds the deterministic single-baseline Insights reducer, Stats | Insights top-level navigation, Activity 5-month 7-day rolling curve, and verbatim Insights credit. The clean X3 image grew from 4,157,376 B at 2545e499 to 4,182,880 B (+25,504 B; cumulative +54,032 B from 1e15a88c, 11,504 B remaining under the 4,194,384 B +64 KiB envelope). Static RAM stays at 124,064 B, RTC at 300 B, lent Wi-Fi memory at 22,528 B, and all selected stack ceilings and heap floors are unchanged.",
+      "reviewer": "Cross-family local adversarial review (7 rounds) and clean X3/A4 resource measurement.",
       "owner_approval": "2026-12-12: owner pre-authorized cumulative +64 KiB flash-only envelope per target for NEWT-366 Phases 1A-3B (up to 4,194,384 B X3) with exact measured flash-only ceiling updates and zero RAM/stack/heap floor regressions."
     },
     "ram_bytes": {

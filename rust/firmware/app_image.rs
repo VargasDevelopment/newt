@@ -255,8 +255,8 @@ impl<'sdk> Application<'sdk> {
     // Keep action work out of the input-drain frame on X3.
     #[inline(never)]
     pub fn dispatch(
-        &mut self, home: &mut Home<'sdk>, reader: &mut impl Reader, logical: &mut Frame, action: Action, physical: bool,
-        events: &mut Events<'_, '_>,
+        &mut self, home: &mut Home<'sdk>, reader: &mut impl Reader, logical: &mut Frame, action: Action,
+        vertical: bool, physical: bool, events: &mut Events<'_, '_>,
     ) -> Result<Dispatch, HardwareError> {
         let count = self.catalog.as_ref().map_or(0, |catalog| catalog.size());
         let random = if self.app.screen == Screen::TinyApp || app::opens_apps(&self.app, action) {
@@ -278,7 +278,7 @@ impl<'sdk> Application<'sdk> {
         }
         #[cfg(not(feature = "wifi-update"))]
         let _ = physical;
-        let press = Press { action, catalog_count: count, random, wifi_saved };
+        let press = Press { action, vertical, catalog_count: count, random, wifi_saved };
         #[cfg(feature = "dev-usb")]
         let facts = crate::app_runtime::publication::Facts::current(self);
         let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, info,

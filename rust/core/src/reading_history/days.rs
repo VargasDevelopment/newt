@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ArchiveStatus, CivilDate, CoverageCounts, DayEvidence, DaysWindowAnchor,
+    AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, DayEvidence, DaysWindowAnchor,
     query::{
         cross_ink_newest_day, cross_ink_oldest_day, detect_ledger_rollback,
         first_positive_day_in_month, has_future_day_in_month, last_positive_day_in_month,
@@ -30,6 +30,8 @@ pub struct HistoryDays {
     pub clock_trusted: bool,
     pub future_activity_seen: bool,
     pub inconsistent_totals: bool,
+    pub ledger_fault_seen: bool,
+    pub accounting: AccountingCheck,
     pub has_earlier: bool,
     pub has_later: bool,
     pub longest_tied: bool,
@@ -57,6 +59,8 @@ impl Default for HistoryDays {
             clock_trusted: false,
             future_activity_seen: false,
             inconsistent_totals: false,
+            ledger_fault_seen: false,
+            accounting: AccountingCheck::Unknown,
             has_earlier: false,
             has_later: false,
             longest_tied: false,
@@ -93,6 +97,10 @@ struct CheckedMonthCache<'a, F> {
     load: F,
     slots: [(u16, ArchiveStatus, StatsMonth); 3],
     next_evict: usize,
+    in_ledger_fault: bool,
+    seen_months: [u16; 4],
+    seen_len: usize,
+    bucket_sum: u64,
 }
 
 impl<'a, F: FnMut(u16, &mut StatsMonth) -> ArchiveStatus> CheckedMonthCache<'a, F> {
@@ -106,14 +114,38 @@ impl<'a, F: FnMut(u16, &mut StatsMonth) -> ArchiveStatus> CheckedMonthCache<'a, 
                 (MONTH_NONE, ArchiveStatus::Absent, StatsMonth::default()),
             ],
             next_evict: 0,
+            in_ledger_fault: false,
+            seen_months: [MONTH_NONE; 4],
+            seen_len: 0,
+            bucket_sum: 0,
+        }
+    }
+
+    fn note_in_ledger_block(&mut self, month: u16, block: &StatsMonth) {
+        if self.ledger.oldest_month() == MONTH_NONE
+            || month < self.ledger.oldest_month()
+            || month > self.ledger.newest_month()
+            || self.seen_months[..self.seen_len].contains(&month)
+        {
+            return;
+        }
+        if self.seen_len < self.seen_months.len() {
+            self.seen_months[self.seen_len] = month;
+            self.seen_len += 1;
+        }
+        for &bs in &block.bucket_seconds {
+            self.bucket_sum = self.bucket_sum.saturating_add(u64::from(bs));
         }
     }
 
     fn get(&mut self, month: u16) -> (ArchiveStatus, Option<&StatsMonth>) {
         if month == self.ledger.month().month && month != MONTH_NONE {
             return if month_is_consistent(self.ledger.month()) {
+                let active = *self.ledger.month();
+                self.note_in_ledger_block(month, &active);
                 (ArchiveStatus::Loaded, Some(self.ledger.month()))
             } else {
+                self.in_ledger_fault = true;
                 (ArchiveStatus::Corrupt, None)
             };
         }
@@ -123,6 +155,16 @@ impl<'a, F: FnMut(u16, &mut StatsMonth) -> ArchiveStatus> CheckedMonthCache<'a, 
         }
         let mut block = StatsMonth::default();
         let status = load_verified_month(self.ledger, month, &mut self.load, &mut block);
+        if self.ledger.oldest_month() != MONTH_NONE
+            && month >= self.ledger.oldest_month()
+            && month <= self.ledger.newest_month()
+        {
+            if status == ArchiveStatus::Loaded {
+                self.note_in_ledger_block(month, &block);
+            } else {
+                self.in_ledger_fault = true;
+            }
+        }
         let pos = self.next_evict;
         self.next_evict = (self.next_evict + 1) % self.slots.len();
         self.slots[pos] = (month, status, block);
@@ -152,6 +194,7 @@ pub fn query_history_days(
         if status == ArchiveStatus::Loaded {
             block.and_then(first_positive_day_in_month).or_else(|| CivilDate::first_of_month(om))
         } else {
+            out.ledger_fault_seen = true;
             CivilDate::first_of_month(om)
         }
     } else {
@@ -349,6 +392,7 @@ pub fn query_history_days(
 
     if u64::from(out.total_native_seconds) > u64::from(ledger.total_seconds())
         || window_buckets > u64::from(ledger.total_seconds())
+        || cache.bucket_sum > u64::from(ledger.total_seconds())
     {
         out.inconsistent_totals = true;
         out.total_native_seconds = 0;
@@ -362,5 +406,28 @@ pub fn query_history_days(
         out.native_covered_days = 0;
     }
 
+    out.ledger_fault_seen |= cache.in_ledger_fault;
+    let expected = if ledger.oldest_month() != MONTH_NONE
+        && ledger.newest_month() >= ledger.oldest_month()
+    {
+        ledger.newest_month() - ledger.oldest_month() + 1
+    } else {
+        0
+    };
+    out.accounting = if out.future_activity_seen
+        || out.inconsistent_totals
+        || out.ledger_fault_seen
+        || out.coverage.has_errors()
+    {
+        AccountingCheck::Disproved
+    } else if expected > 0 && cache.seen_len == usize::from(expected) {
+        if cache.bucket_sum == u64::from(ledger.total_seconds()) {
+            AccountingCheck::Verified
+        } else {
+            AccountingCheck::Disproved
+        }
+    } else {
+        AccountingCheck::Unknown
+    };
     (out, oldest_bound, resolved_anchor_end)
 }

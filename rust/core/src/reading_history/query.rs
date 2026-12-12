@@ -35,6 +35,7 @@ pub struct HistorySummary {
     pub native_dated: bool,
     pub mixed_sources: bool,
     pub imports_only: bool,
+    pub accounting_verified: bool,
 }
 
 /// Single-pass Time of day summary with explicit authoritative total and coverage verification.
@@ -49,6 +50,7 @@ pub struct HistoryPeriods {
     pub bucket_exceeds_total: bool,
     pub future_activity_seen: bool,
     pub exact_unknown_supported: bool,
+    pub accounting_verified: bool,
 }
 
 /// Reconcile a loaded month block's daily seconds against its monthly time-of-day
@@ -71,10 +73,21 @@ pub(super) fn month_is_consistent(month: &StatsMonth) -> bool {
     if capped { days <= buckets } else { days == buckets }
 }
 
+#[inline]
 pub(super) fn load_verified_month(
     ledger: &StatsLedger,
     month: u16,
     load: &mut impl FnMut(u16, &mut StatsMonth) -> ArchiveStatus,
+    out: &mut StatsMonth,
+) -> ArchiveStatus {
+    load_verified_month_dyn(ledger, month, load, out)
+}
+
+#[inline(never)]
+pub(super) fn load_verified_month_dyn(
+    ledger: &StatsLedger,
+    month: u16,
+    load: &mut dyn FnMut(u16, &mut StatsMonth) -> ArchiveStatus,
     out: &mut StatsMonth,
 ) -> ArchiveStatus {
     if month == ledger.month().month && month != MONTH_NONE {
@@ -261,6 +274,7 @@ pub fn query_history_overview(
             for key in january..month {
                 calendar.record(ledger, key, ArchiveStatus::Absent, &block);
             }
+            calendar.finalize_accounting(ledger, january, today_month + 1);
             return HistoryOverview::Year(calendar);
         }
         let Some(first_of_m) = CivilDate::first_of_month(month) else { continue; };
@@ -326,9 +340,8 @@ pub fn query_history_overview(
         || cross_days.is_some_and(|c| c.newest_day >= u32::from(today.day()));
     out.today_verified = today_verified && visited >= 1 && no_faults;
     out.week_verified = week_verified && visited >= 7 && no_faults;
-    out.streaks_verified = out.coverage.is_complete()
-        && no_faults
-        && buckets_reconciled
+    out.accounting_verified = out.coverage.is_complete() && no_faults && buckets_reconciled;
+    out.streaks_verified = out.accounting_verified
         && newest_reaches_today
         && any_streak_covered
         && today_streak_covered;
@@ -364,6 +377,7 @@ pub fn query_history_periods(
         bucket_exceeds_total: false,
         future_activity_seen: detect_ledger_rollback(ledger, today, cross_ink),
         exact_unknown_supported: true,
+        accounting_verified: false,
     };
     let cross_split: u64 = out.graph.seconds.iter().map(|&v| u64::from(v)).sum();
     let mut native_split = 0u64;
@@ -409,5 +423,9 @@ pub fn query_history_periods(
     } else {
         out.graph.unknown_seconds = stats_unknown_seconds(&out.graph.seconds, auth);
     }
+    out.accounting_verified = out.coverage.is_complete()
+        && !out.future_activity_seen
+        && !out.bucket_exceeds_total
+        && native_split == u64::from(ledger.total_seconds());
     out
 }

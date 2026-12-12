@@ -3,14 +3,18 @@
 //! cursor, and visit-local state. Query and coverage live in `query.rs`.
 #![forbid(unsafe_code)]
 
+mod activity;
 mod calendar;
 mod coverage;
 mod days;
+mod insights;
 mod query;
+pub use activity::*;
 use calendar::CalendarCursor;
 pub use calendar::{CalendarDay, HistoryCalendar};
 pub use coverage::*;
 pub use days::*;
+pub use insights::*;
 pub use query::*;
 
 use crate::{
@@ -110,6 +114,15 @@ impl CivilDate {
     }
 }
 
+/// Top-level Reading history tabs shipped in Phase 2A (`Stats | Insights`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HistoryTab {
+    #[default]
+    Stats,
+    Insights,
+}
+
 /// Reading order on the dedicated Reading history page.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -120,17 +133,33 @@ pub enum HistoryView {
     #[default]
     AllTime,
     TimeOfDay,
+    Activity,
 }
 
 impl HistoryView {
-    pub const ALL: [Self; 5] = [Self::Days, Self::Month, Self::Year, Self::AllTime, Self::TimeOfDay];
+    pub const STATS: [Self; 5] = [Self::Days, Self::Month, Self::Year, Self::AllTime, Self::TimeOfDay];
+    pub const ALL: [Self; 5] = Self::STATS;
+
+    #[inline]
+    pub const fn tab(self) -> HistoryTab {
+        match self {
+            Self::Activity => HistoryTab::Insights,
+            _ => HistoryTab::Stats,
+        }
+    }
 
     pub fn previous(self) -> Option<Self> {
-        Self::ALL.get((self as usize).wrapping_sub(1)).copied()
+        match self {
+            Self::Activity => None,
+            _ => Self::STATS.get((self as usize).wrapping_sub(1)).copied(),
+        }
     }
 
     pub fn next(self) -> Option<Self> {
-        Self::ALL.get(self as usize + 1).copied()
+        match self {
+            Self::Activity => None,
+            _ => Self::STATS.get(self as usize + 1).copied(),
+        }
     }
 }
 
@@ -143,22 +172,26 @@ pub enum HistoryMode {
     Dates,
 }
 
-/// Typed touch command emitted by the A4 Reading history lower navigation bar.
+/// Typed touch command emitted by the A4 Reading history navigation controls.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryTap {
     View(HistoryView),
     Earlier,
     Later,
     ToggleYear,
+    Tab(HistoryTab),
 }
 
 impl HistoryTap {
     pub const fn index(self) -> u8 {
         match self {
+            Self::View(HistoryView::Activity) => 8,
             Self::View(view) => view as u8,
             Self::Earlier => 5,
             Self::Later => 6,
             Self::ToggleYear => 7,
+            Self::Tab(HistoryTab::Stats) => 9,
+            Self::Tab(HistoryTab::Insights) => 10,
         }
     }
 
@@ -167,7 +200,10 @@ impl HistoryTap {
             5 => Some(Self::Earlier),
             6 => Some(Self::Later),
             7 => Some(Self::ToggleYear),
-            _ => HistoryView::ALL.get(usize::from(index)).copied().map(Self::View),
+            8 => Some(Self::View(HistoryView::Activity)),
+            9 => Some(Self::Tab(HistoryTab::Stats)),
+            10 => Some(Self::Tab(HistoryTab::Insights)),
+            _ => HistoryView::STATS.get(usize::from(index)).copied().map(Self::View),
         }
     }
 }
@@ -269,13 +305,19 @@ pub enum HistoryDispatch {
 }
 
 const FLAG_CLOCK_OBSERVED: u8 = 1 << 0;
-const FLAG_READY: u8 = 1 << 1;
-const FLAG_CAN_EARLIER: u8 = 1 << 2;
-const FLAG_CAN_LATER: u8 = 1 << 3;
-const FLAG_TAP_APPLIED: u8 = 1 << 4;
-const FLAG_FUTURE_SEEN: u8 = 1 << 5;
-const FLAG_RINGS: u8 = 1 << 6;
-const FLAG_TOGGLE: u8 = 1 << 7;
+const FLAG_CAN_EARLIER: u8 = 1 << 1;
+const FLAG_CAN_LATER: u8 = 1 << 2;
+const FLAG_TAP_APPLIED: u8 = 1 << 3;
+const FLAG_FUTURE_SEEN: u8 = 1 << 4;
+const FLAG_ACCOUNTING_VERIFIED: u8 = 1 << 5;
+// Bits 6..=7 encode the four valid `(return_to_year, can_toggle, rings)` states so
+// invalid combinations (`rings && !can_toggle`) are unrepresentable in 1 byte of flags.
+const YEAR_STATE_SHIFT: u8 = 6;
+const YEAR_STATE_MASK: u8 = 0b11 << YEAR_STATE_SHIFT;
+const YEAR_RETURN_ALL_TIME: u8 = 0;
+const YEAR_RETURN_YEAR: u8 = 1;
+const YEAR_TOGGLE_MAP: u8 = 2;
+const YEAR_TOGGLE_RINGS: u8 = 3;
 
 /// Visit-local Reading history state. Never persisted; zeroed on visit exit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -311,7 +353,7 @@ impl HistoryVisit {
     pub fn reset(&mut self) { *self = Self::default(); }
 
     #[inline]
-    pub const fn ready(&self) -> bool { self.flags & FLAG_READY != 0 }
+    pub const fn ready(&self) -> bool { self.snapshot_rev != 0 }
     #[inline]
     pub const fn clock_observed(&self) -> bool { self.flags & FLAG_CLOCK_OBSERVED != 0 }
     #[inline]
@@ -329,11 +371,46 @@ impl HistoryVisit {
     #[inline]
     pub const fn future_activity_seen(&self) -> bool { self.flags & FLAG_FUTURE_SEEN != 0 }
 
-    pub const fn rings(&self) -> bool { self.flags & FLAG_RINGS != 0 }
-    pub const fn can_toggle(&self) -> bool { self.flags & FLAG_TOGGLE != 0 }
+    #[inline]
+    const fn year_state(&self) -> u8 { (self.flags & YEAR_STATE_MASK) >> YEAR_STATE_SHIFT }
+    #[inline]
+    fn set_year_state(&mut self, state: u8) {
+        self.flags = (self.flags & !YEAR_STATE_MASK) | ((state & 0b11) << YEAR_STATE_SHIFT);
+    }
+    #[inline]
+    pub const fn tab(&self) -> HistoryTab { self.view.tab() }
+    #[inline]
+    pub const fn rings(&self) -> bool { self.year_state() == YEAR_TOGGLE_RINGS }
+    #[inline]
+    pub const fn can_toggle(&self) -> bool {
+        matches!(self.year_state(), YEAR_TOGGLE_MAP | YEAR_TOGGLE_RINGS)
+    }
+    #[inline]
+    const fn returns_to_year(&self) -> bool { self.year_state() != YEAR_RETURN_ALL_TIME }
+    #[inline]
+    pub const fn accounting_verified(&self) -> bool { self.flags & FLAG_ACCOUNTING_VERIFIED != 0 }
+
+    pub fn set_accounting_verified(&mut self, ok: bool) {
+        self.set_flag(FLAG_ACCOUNTING_VERIFIED, ok && !self.future_activity_seen());
+    }
+
+    pub fn note_year_landed(&mut self) {
+        if !self.returns_to_year() {
+            self.set_year_state(YEAR_RETURN_YEAR);
+        }
+    }
 
     pub fn note_future_activity(&mut self, seen: bool) {
-        if seen { self.set_flag(FLAG_FUTURE_SEEN, true); }
+        if seen {
+            self.set_flag(FLAG_FUTURE_SEEN, true);
+            self.set_flag(FLAG_ACCOUNTING_VERIFIED, false);
+        }
+    }
+
+    fn clear_year_toggle(&mut self) {
+        if self.can_toggle() {
+            self.set_year_state(YEAR_RETURN_YEAR);
+        }
     }
 
     fn set_flag(&mut self, bit: u8, on: bool) {
@@ -370,15 +447,15 @@ impl HistoryVisit {
         &mut self, revision: u32, ready: bool, anchor_end: Option<CivilDate>,
         oldest: Option<CivilDate>, count: u8,
     ) {
-        self.set_flag(FLAG_READY, ready);
-        if !ready || revision != self.snapshot_rev {
-            self.snapshot_rev = if ready { revision } else { 0 };
+        let next_rev = if ready { revision.max(1) } else { 0 };
+        if !ready || next_rev != self.snapshot_rev {
+            self.snapshot_rev = next_rev;
             self.anchor = DaysWindowAnchor::new(if ready { anchor_end } else { None });
             self.oldest_day = if ready { oldest.map_or(DAY_UNSET, CivilDate::day) } else { DAY_UNSET };
             self.mode = HistoryMode::Views;
             self.set_flag(FLAG_FUTURE_SEEN, false);
-            self.set_flag(FLAG_RINGS, false);
-            self.set_flag(FLAG_TOGGLE, false);
+            self.set_year_state(YEAR_RETURN_ALL_TIME);
+            self.set_flag(FLAG_ACCOUNTING_VERIFIED, false);
         } else {
             if anchor_end.is_some() && (self.anchor.anchor_end().is_none()
                 || (self.view == HistoryView::Days && self.anchor.anchor_end() > anchor_end)) {
@@ -404,8 +481,15 @@ impl HistoryVisit {
     pub fn show_calendar(&mut self, calendar: &HistoryCalendar, count: u8) {
         self.view = if calendar.annual { HistoryView::Year } else { HistoryView::Month };
         self.note_future_activity(calendar.future_activity_seen);
-        self.set_flag(FLAG_TOGGLE, calendar.allows_rings() && !self.future_activity_seen());
-        if !self.can_toggle() { self.set_flag(FLAG_RINGS, false); }
+        let toggle = calendar.allows_rings() && !self.future_activity_seen();
+        if toggle {
+            if !self.rings() {
+                self.set_year_state(YEAR_TOGGLE_MAP);
+            }
+        } else {
+            self.clear_year_toggle();
+            self.note_year_landed();
+        }
         self.sync_step_bounds(count);
     }
 
@@ -416,7 +500,8 @@ impl HistoryVisit {
                 self.calendar.select(w.end);
                 (w.has_earlier, w.has_later)
             }),
-            HistoryView::Year | HistoryView::Month => self.calendar.bounds(self.view == HistoryView::Year),
+            HistoryView::Year => self.calendar.bounds(true),
+            HistoryView::Month | HistoryView::Activity => self.calendar.bounds(false),
             _ => (false, false),
         };
         self.set_flag(FLAG_CAN_EARLIER, self.ready() && earlier);
@@ -426,25 +511,46 @@ impl HistoryVisit {
 
     fn apply(&mut self, command: HistoryTap, count: u8) -> bool {
         match command {
+            HistoryTap::Tab(next_tab) if next_tab != self.view.tab() => {
+                self.view = match next_tab {
+                    HistoryTab::Insights => HistoryView::Activity,
+                    HistoryTab::Stats => {
+                        if self.calendar.date().is_some() && self.returns_to_year() {
+                            HistoryView::Year
+                        } else {
+                            HistoryView::AllTime
+                        }
+                    }
+                };
+                self.mode = HistoryMode::Views;
+                self.clear_year_toggle();
+            }
             HistoryTap::View(next) if next != self.view => {
                 self.view = next;
                 self.mode = HistoryMode::Views;
-                self.set_flag(FLAG_RINGS, false);
-                self.set_flag(FLAG_TOGGLE, false);
+                self.clear_year_toggle();
+                if matches!(next, HistoryView::Days | HistoryView::Month | HistoryView::Year) {
+                    self.note_year_landed();
+                }
             }
-            HistoryTap::ToggleYear if self.can_toggle() => self.set_flag(FLAG_RINGS, !self.rings()),
+            HistoryTap::ToggleYear if self.can_toggle() => {
+                let next = if self.rings() { YEAR_TOGGLE_MAP } else { YEAR_TOGGLE_RINGS };
+                self.set_year_state(next);
+            }
             HistoryTap::Earlier | HistoryTap::Later => {
                 let later = command == HistoryTap::Later;
                 if self.view == HistoryView::Days {
                     let moved = if later { self.anchor.step_later(self.oldest(), count) }
                         else { self.anchor.step_earlier(self.oldest(), count) };
                     if !moved { return false; }
-                } else if matches!(self.view, HistoryView::Month | HistoryView::Year)
+                    self.note_year_landed();
+                } else if matches!(self.view, HistoryView::Month | HistoryView::Year | HistoryView::Activity)
                     && self.calendar.step(self.view == HistoryView::Year, later) {
                     let end = self.calendar_date().and_then(|d| CivilDate::last_of_month(d.month_key()));
                     let today = CivilDate::from_clock(self.clock);
                     self.anchor = DaysWindowAnchor::new(end.map(|d| today.map_or(d, |t| d.min(t))));
                     self.anchor.limit = today.map_or(DAY_UNSET, CivilDate::day);
+                    self.note_year_landed();
                 } else { return false; }
             }
             _ => return false,
@@ -461,8 +567,20 @@ impl HistoryVisit {
         changed
     }
 
-    /// Dispatch a logical action on `Screen::Stats`.
+    /// Dispatch a logical action on `Screen::Stats` (front/touch input; `vertical = false`).
     pub fn dispatch(&mut self, action: Action, touch_first: bool, count: u8) -> HistoryDispatch {
+        self.dispatch_with_input(action, touch_first, false, count)
+    }
+
+    /// Dispatch a logical action on `Screen::Stats`, preserving X3 side-rocker origin
+    /// (`vertical == true`) for top-level `Stats | Insights` tab switching.
+    pub fn dispatch_with_input(
+        &mut self,
+        action: Action,
+        touch_first: bool,
+        vertical: bool,
+        count: u8,
+    ) -> HistoryDispatch {
         let tap_applied = self.flags & FLAG_TAP_APPLIED != 0;
         self.set_flag(FLAG_TAP_APPLIED, false);
         match action {
@@ -479,6 +597,17 @@ impl HistoryVisit {
             _ => {}
         }
         if !self.ready() { return HistoryDispatch::Ignored; }
+        // On X3, side keys (Up/Down) switch top-level tabs and leave Dates mode.
+        if !touch_first && vertical && matches!(action, Action::Previous | Action::Next) {
+            let next_tab = match self.view.tab() {
+                HistoryTab::Stats => HistoryTab::Insights,
+                HistoryTab::Insights => HistoryTab::Stats,
+            };
+            if self.apply(HistoryTap::Tab(next_tab), count) {
+                return HistoryDispatch::Repaint;
+            }
+            return HistoryDispatch::Ignored;
+        }
         let command = match (self.mode, action) {
             (HistoryMode::Dates, Action::Previous) => Some(HistoryTap::Earlier),
             (HistoryMode::Dates, Action::Next) => Some(HistoryTap::Later),
