@@ -12,6 +12,12 @@ use newt_input_policy::{self as input, native::QueueItem};
 #[cfg(feature = "dev-usb")]
 use crate::dev_usb::{Bridge, Diagnostics, PanelRing, Status};
 
+/// A page drawn into whichever target sink the device has: touch devices
+/// collect its targets, others pass `()` and carry none.
+pub trait TargetPage {
+    fn draw(&self, bar: &newt_system_ui::SystemBar, frame: &mut Frame, targets: impl newt_system_ui::HitTargetSink);
+}
+
 pub struct ModeUi<'sdk> {
     pub bus: BoardBus<'sdk, SerialConsole>,
     pub clock: HomeClockSource<BoardBus<'sdk, SerialConsole>>,
@@ -100,14 +106,28 @@ impl<'sdk> ModeUi<'sdk> {
         #[cfg(not(feature = "dev-usb"))]
         let _ = (view, logical, events);
     }
-    pub fn paint_add_books(
-        &mut self, frame: &mut Frame, radio_on: bool,
-        mut draw: impl FnMut(&newt_system_ui::SystemBar, &mut Frame),
+    /// Paint a full page. On touch devices it publishes the page's targets once
+    /// the refresh completes; contacts from before or during it expire.
+    pub fn paint_page(&mut self, frame: &mut Frame, radio_on: bool, control: &input::UiControl<'_>,
+        page: &impl TargetPage,
     ) -> Result<(), Error> {
-        self.with_parts(|board, parts| parts.paint_body(board, Some(frame), 0, radio_on, &mut |bar, frame| {
-            draw(bar, frame);
-            true
-        }))
+        self.displayed.invalidate_touch(control);
+        let painted = self.with_parts(|board, parts| if frame::INPUT_CAPS.touch.is_some() {
+            parts.paint_body_with(board, Some(frame), 0, radio_on, |bar, frame, displayed| {
+                match displayed.touch.get() {
+                    Some(touch) => page.draw(bar, frame, touch.stage(frame::SCREEN)),
+                    None => page.draw(bar, frame, ()),
+                }
+                true
+            })
+        } else {
+            parts.paint_body(board, Some(frame), 0, radio_on, &mut |bar, frame| {
+                page.draw(bar, frame, ());
+                true
+            })
+        });
+        self.displayed.publish_touch(control);
+        painted
     }
 
     pub fn paint(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool,
@@ -174,12 +194,18 @@ impl<'sdk> ModeUi<'sdk> {
         Ok(None)
     }
 
-    pub(crate) fn take_panel_action(&mut self, events: &mut Events<'_, '_>) -> Option<input::touch_dispatch::PanelAction> {
+    /// The next accepted tap. These boots leave by restarting, so a Home-key
+    /// hold is a single Back.
+    pub(crate) fn take_tap(&mut self, events: &mut Events<'_, '_>) -> Option<input::ResolvedTap> {
+        use input::touch_dispatch::PanelAction;
         let touch = self.displayed.touch.get()?;
         let action = touch.take(|| events.queue.try_receive_panel())?;
         #[cfg(feature = "dev-usb")]
         self.bridge.physical_input();
-        Some(action)
+        Some(match action {
+            PanelAction::Tap(tap) => tap,
+            PanelAction::Home => input::ResolvedTap { action: Action::Back, index: None },
+        })
     }
 
     #[cfg(feature = "dev-usb")]

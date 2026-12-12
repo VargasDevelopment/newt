@@ -2,9 +2,58 @@
 use core::fmt::Write;
 use newt_core::{add_books::{Outcome, SummaryGroup, summary_active, summary_overflow}, frame::Frame};
 use newt_device_ui::{UiCanvas, device_copy::*};
-use newt_system_ui::{PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT as LEFT, PAGE_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage};
+use newt_library_current_ui::{AddBooksPage, render_add_books};
+use newt_system_ui::{CONFIRM_ROW_SPACE, HitTargetSink, PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT as LEFT,
+    PAGE_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage};
 use super::{Attempt, ORIGIN};
 use newt_native_io::add_books_network::Join;
+
+/// Where a page whose own Confirm is a row draws it on touch devices: in the
+/// space its text leaves free at the bottom.
+const CONFIRM_ROW_TOP: i32 = PAGE_BOTTOM - CONFIRM_ROW_SPACE + 16;
+
+/// One page of the transfer boot. Its buttons are its touch targets, so only
+/// the pages that wait for the reader have any.
+pub enum Screen<'a> {
+    Join { join: &'a Join, added: usize },
+    Receiving { attempt: &'a Attempt, position: usize, total: usize, added: usize, state: Receiving },
+    Finishing(&'a Attempt),
+    Results { attempts: &'a [Attempt], idle: bool },
+    /// The Wi-Fi network did not open; the boot restarts on its own.
+    NoNetwork,
+    /// Charge or Paused before the visit opens; the boot restarts on its own.
+    Unstarted(AddBooksPage),
+}
+
+impl crate::update_ui::TargetPage for Screen<'_> {
+    fn draw(&self, bar: &SystemBar, frame: &mut Frame, targets: impl HitTargetSink) {
+        let buttons = match *self {
+            Self::Unstarted(page) => return render_add_books(page, frame, bar),
+            Self::Join { .. } => SystemButtons::back_only(b"Done"),
+            Self::Receiving { state: Receiving::Book, .. } => SystemButtons::back_only(b"Stop"),
+            Self::Receiving { state: Receiving::ConfirmStop, .. } => SystemButtons::back_confirm(b"Back", Some(b"Stop")),
+            Self::Finishing(_) | Self::NoNetwork => SystemButtons::none(),
+            Self::Results { .. } => SystemButtons::confirm_only(b"Books"),
+        };
+        let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), targets);
+        match *self {
+            Self::Join { join: network, added } => join(page.canvas(), network, added),
+            Self::Receiving { attempt, position, total, added, state: Receiving::Book } =>
+                receiving(page.canvas(), attempt, position, total, added),
+            Self::Receiving { attempt, state: Receiving::ConfirmStop, .. } => {
+                confirm_stop(page.canvas(), attempt);
+                page.confirm_row(b"Stop", || CONFIRM_ROW_TOP);
+            }
+            Self::Finishing(attempt) => finishing(page.canvas(), attempt),
+            Self::Results { attempts, idle } => {
+                results(page.canvas(), attempts, idle);
+                page.confirm_row(b"Books", || CONFIRM_ROW_TOP);
+            }
+            Self::NoNetwork => no_network(page.canvas()),
+            Self::Unstarted(_) => {}
+        }
+    }
+}
 
 const UNSURE: &[u8] = b"Couldn't confirm the save. You can retry.";
 
@@ -27,10 +76,7 @@ fn title(attempt: &Attempt) -> &[u8] {
     name.strip_suffix(b".epub").or_else(|| name.strip_suffix(b".EPUB")).unwrap_or(name)
 }
 
-pub fn join(frame: &mut Frame, bar: &SystemBar, join: &Join, added: usize) {
-    let buttons = SystemButtons::back_only(b"Done");
-    let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), ());
-    let c = page.canvas();
+fn join(c: &mut UiCanvas<'_>, join: &Join, added: usize) {
     c.paragraph(LEFT, PAGE_BODY_TOP - 2, Some(b"On your phone or computer, join this Wi-Fi network:"), 21, WIDTH, PAGE_BODY_TOP + 65);
     c.text(LEFT, PAGE_BODY_TOP + 68, Some(&join.ssid), 32, true, WIDTH, true);
 
@@ -63,35 +109,27 @@ pub fn join(frame: &mut Frame, bar: &SystemBar, join: &Join, added: usize) {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Receiving { Book, ConfirmStop }
 
-pub fn receiving(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt,
-    position: usize, total: usize, added: usize, state: Receiving,
-) {
-    let confirm = state == Receiving::ConfirmStop;
-    let buttons = SystemButtons::back_confirm(
-        if confirm { b"Back" } else { b"Stop" },
-        confirm.then_some(b"Stop"),
-    );
-    let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), ());
-    let c = page.canvas();
-    let name = title(attempt);
+fn receiving(c: &mut UiCanvas<'_>, attempt: &Attempt, position: usize, total: usize, added: usize) {
     let mut bytes = [0; 180];
     let mut line = crate::serial_console::Row::new(&mut bytes);
-    if confirm {
-        c.paragraph(LEFT, PAGE_BODY_TOP + 1, Some(b"Stop now? Books already added stay."), 28, WIDTH, PAGE_BODY_TOP + 154);
-        let _ = write!(line, "Newt will show what happened to {}.", core::str::from_utf8(name).unwrap_or(""));
-        c.paragraph(LEFT, PAGE_BODY_TOP + 178, Some(&line.bytes[..line.length]), 24, WIDTH, PAGE_BOTTOM - 123);
-    } else {
-        let _ = write!(line, "Receiving {position} of {total}");
-        c.text(LEFT, PAGE_BODY_TOP + 2, Some(&line.bytes[..line.length]), 28, true, WIDTH, true);
-        c.outline(LEFT, PAGE_BODY_TOP + 61, WIDTH, 14);
-        let finished = ((position - 1) * (WIDTH - 2) as usize / total) as i32;
-        c.rect(LEFT + 1, PAGE_BODY_TOP + 62, finished, 12, true);
-        c.paragraph(LEFT, PAGE_BODY_TOP + 111, Some(name), 26, WIDTH, PAGE_BODY_TOP + 237);
-        line.length = 0;
-        let _ = write!(line, "Added so far: {added}");
-        c.text(LEFT, PAGE_BODY_TOP + 257, Some(&line.bytes[..line.length]), 21, true, WIDTH, true);
-        keep_powered(c);
-    }
+    let _ = write!(line, "Receiving {position} of {total}");
+    c.text(LEFT, PAGE_BODY_TOP + 2, Some(&line.bytes[..line.length]), 28, true, WIDTH, true);
+    c.outline(LEFT, PAGE_BODY_TOP + 61, WIDTH, 14);
+    let finished = ((position - 1) * (WIDTH - 2) as usize / total) as i32;
+    c.rect(LEFT + 1, PAGE_BODY_TOP + 62, finished, 12, true);
+    c.paragraph(LEFT, PAGE_BODY_TOP + 111, Some(title(attempt)), 26, WIDTH, PAGE_BODY_TOP + 237);
+    line.length = 0;
+    let _ = write!(line, "Added so far: {added}");
+    c.text(LEFT, PAGE_BODY_TOP + 257, Some(&line.bytes[..line.length]), 21, true, WIDTH, true);
+    keep_powered(c);
+}
+
+fn confirm_stop(c: &mut UiCanvas<'_>, attempt: &Attempt) {
+    let mut bytes = [0; 180];
+    let mut line = crate::serial_console::Row::new(&mut bytes);
+    c.paragraph(LEFT, PAGE_BODY_TOP + 1, Some(b"Stop now? Books already added stay."), 28, WIDTH, PAGE_BODY_TOP + 154);
+    let _ = write!(line, "Newt will show what happened to {}.", core::str::from_utf8(title(attempt)).unwrap_or(""));
+    c.paragraph(LEFT, PAGE_BODY_TOP + 178, Some(&line.bytes[..line.length]), 24, WIDTH, PAGE_BOTTOM - 123);
 }
 
 fn keep_powered(c: &mut UiCanvas<'_>) {
@@ -99,9 +137,7 @@ fn keep_powered(c: &mut UiCanvas<'_>) {
     c.paragraph(LEFT, PAGE_BODY_TOP + 406, Some(line), 21, WIDTH, PAGE_BODY_TOP + 559);
 }
 
-pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
-    let mut page = SystemPage::primary(Some(frame), bar, SystemButtons::none(), Some(b"Add books"), ());
-    let c = page.canvas();
+fn finishing(c: &mut UiCanvas<'_>, attempt: &Attempt) {
     let mut bytes = [0; 128];
     let mut line = crate::serial_console::Row::new(&mut bytes);
     let _ = write!(line, "Finishing {}…", core::str::from_utf8(title(attempt)).unwrap_or(""));
@@ -109,10 +145,15 @@ pub fn finishing(frame: &mut Frame, bar: &SystemBar, attempt: &Attempt) {
     keep_powered(c);
 }
 
-pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: bool, failed: bool) {
-    let buttons = if failed { SystemButtons::none() } else { SystemButtons::confirm_only(b"Books") };
-    let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), ());
-    let c = page.canvas();
+fn no_network(c: &mut UiCanvas<'_>) {
+    c.text(LEFT, PAGE_BODY_TOP + 2, Some(b"Not started"), 28, true, WIDTH, true);
+    c.paragraph(LEFT, PAGE_BODY_TOP + 57, Some(b"Newt couldn't open its Wi-Fi network. Nothing changed."), 24, WIDTH, PAGE_BODY_TOP + 266);
+    c.text(LEFT, PAGE_BOTTOM - 43, Some(RESTARTS), 21, false, WIDTH, true);
+}
+
+const RESTARTS: &[u8] = b"Newt restarts to Books.";
+
+fn results(c: &mut UiCanvas<'_>, attempts: &[Attempt], idle: bool) {
     let mut y = PAGE_BODY_TOP + 2;
     let attempts = &attempts[..attempts.len().min(32)];
     let mut active = 0u32;
@@ -128,10 +169,7 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
             }
         }
     }
-    if failed {
-        c.text(LEFT, y, Some(b"Not started"), 28, true, WIDTH, true);
-        c.paragraph(LEFT, y + 55, Some(b"Newt couldn't open its Wi-Fi network. Nothing changed."), 24, WIDTH, PAGE_BODY_TOP + 266);
-    } else if remaining_groups == 0 {
+    if remaining_groups == 0 {
         c.text(LEFT, y, Some(b"No books were added."), 28, true, WIDTH, true);
         if idle { c.paragraph(LEFT, y + 55, Some(b"Add books closed after 10 minutes with nothing sent."), 24, WIDTH, PAGE_BODY_TOP + 266); }
     } else {
@@ -140,7 +178,7 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
             let count = counts[slot];
             if count == 0 { continue; }
             remaining_groups -= 1;
-            let y_limit = PAGE_BOTTOM - 58 - (remaining_groups as i32) * 110;
+            let y_limit = PAGE_BOTTOM - CONFIRM_ROW_SPACE - 58 - (remaining_groups as i32) * 110;
             let mut line = crate::serial_console::Row::new(&mut bytes);
             let _ = write!(line, "{heading} {count}");
             c.text(LEFT, y, Some(&line.bytes[..line.length]), 24, true, WIDTH, true);
@@ -184,6 +222,6 @@ pub fn results(frame: &mut Frame, bar: &SystemBar, attempts: &[Attempt], idle: b
     let has_failures = counts[SummaryGroup::NotConfirmed as usize] != 0
         || counts[SummaryGroup::NotAdded as usize] != 0;
     if !has_failures {
-        c.text(LEFT, PAGE_BOTTOM - 43, Some(b"Newt restarts to Books."), 21, false, WIDTH, true);
+        c.text(LEFT, PAGE_BOTTOM - CONFIRM_ROW_SPACE - 43, Some(RESTARTS), 21, false, WIDTH, true);
     }
 }

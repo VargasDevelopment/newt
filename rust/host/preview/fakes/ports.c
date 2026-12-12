@@ -180,10 +180,14 @@ static uint32_t final_press_paint_at;
 static uint32_t step_paint_at;
 static int step_painted;
 static void press_buttons(void);
+#ifdef NEWT_PREVIEW_A4
+static int play_touch_step(void);
+#endif
 static void trace_card(const char *operation, const char *path);
 void preview_trace_panel(const char *operation);
 /* "refresh.press=N": refresh N of this boot also presses "card.button", as a
- * hand would while the panel updates. */
+ * hand would while the panel updates. On A4, "refresh.touch=N" plays the next
+ * scripted touch step during refresh N instead. */
 void preview_settle_reset(void) {
     settled = 0;
     ++refreshes;
@@ -195,6 +199,12 @@ void preview_settle_reset(void) {
     if (preview_conf_is("card.trace.paint", "1")) trace_card("paint", "/newt-sd/Newt");
     preview_trace_panel("refresh");
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
+#ifdef NEWT_PREVIEW_A4
+    if (refreshes == (unsigned)preview_conf_long("refresh.touch", 0)) {
+        load_script();
+        play_touch_step();
+    }
+#endif
     if (refreshes == (unsigned)preview_conf_long("refresh.synthetic", 0))
         np_send_ticket(NULL, 1, 1);
     if (refreshes == (unsigned)preview_conf_long("refresh.freeze", 0)) preview_freeze();
@@ -545,6 +555,16 @@ static void preview_a4_step(uint8_t code, unsigned step) {
     preview_a4_sample(0, 0, 0);
     press(UINT8_MAX);
 }
+/* Script codes from 10 name touch.txt lines; plays the next if it is one.
+ * "touch.queue=N": step N+1 follows step N before the UI drains either, as
+ * two taps landing faster than the reader's loop polls. */
+static int play_touch_step(void) {
+    if (script_next >= script_count || script[script_next] < 10) return 0;
+    const uint8_t code = script[script_next++];
+    preview_a4_step(code, (unsigned)script_next);
+    if ((long)script_next == preview_conf_long("touch.queue", 0)) play_touch_step();
+    return 1;
+}
 #endif
 
 static uint32_t step_at;
@@ -620,11 +640,7 @@ void nb_delay_ms(uint32_t ms) {
                 fixture_unexpected("card return");
         }
 #ifdef NEWT_PREVIEW_A4
-        if (script[script_next] >= 10) {
-            const uint8_t code = script[script_next++];
-            preview_a4_step(code, (unsigned)script_next);
-            return;
-        }
+        if (play_touch_step()) return;
 #endif
         press(script[script_next++]);
         /* A queued press joins this one before the UI runs, so one input drain
