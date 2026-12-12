@@ -55,7 +55,6 @@ const usbFallbackHint = (device: TargetProfile): Child =>
   presentations[device.id].cardPath !== null &&
   h('p', { class: 'quiet card-hint' }, `Can't connect your ${device.shortName}? You may be able to install Newt from your SD card instead.`);
 const REPO_URL = 'https://github.com/VargasDevelopment/newt';
-const GUIDE_URL = `${REPO_URL}/blob/main/docs/INSTALL.md`;
 
 function slotRow(label: string, name: string, note?: string): HTMLElement {
   return h('div', { class: 'slot' }, h('div', { class: 'slot-label' }, label), h('div', { class: 'slot-name' }, name), note ? h('div', { class: 'slot-note' }, note) : null);
@@ -699,6 +698,7 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
   }
   const status = task.update(stage);
   if (status) content.append(status);
+  const { guide } = presentations[device.id];
   host.replaceChildren(
     h(
       'header',
@@ -715,9 +715,8 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
       'footer',
       {},
       'Newt never erases your books or settings. USB installation runs in your browser. ',
-      // Every footer link opens a new tab: leaving mid-install strands the X3.
-      link('Install guide', GUIDE_URL),
-      ' · ',
+      // Every footer link opens a new tab: leaving mid-install strands the device.
+      ...(guide ? [link('Install guide', guide), ' · '] : []),
       link('Newt on GitHub', REPO_URL),
       ' · ',
       link('Notices', 'NOTICES.txt'),

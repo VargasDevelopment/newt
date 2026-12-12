@@ -404,7 +404,9 @@ describe('the device the page is for', () => {
     }
     expect(renderView({ device, screen: { kind: 'start' } }).querySelector('.card-path') !== null).toBe(presentations[device.id].cardPath !== null);
     // The screens' own instructions, where the header's device name cannot answer for them.
-    const { press, otherFirmware } = presentations[device.id];
+    const { press, otherFirmware, guide } = presentations[device.id];
+    const footer = renderView({ device, screen: { kind: 'start' } }).querySelector('footer')?.textContent;
+    expect(footer?.includes('Install guide')).toBe(guide !== null);
     const chooser = renderView({ device, screen: { kind: 'choose' } }).textContent;
     for (const maker of Object.values(presentations).flatMap((each) => each.otherFirmware)) expect(chooser.includes(maker.name), maker.name).toBe(otherFirmware.includes(maker));
     const asking = renderView({ device, screen: { kind: 'start' }, setup: { kind: 'allow', wifi: false, reply: 'asking' }, concierge: { choices: readChoices('#orientation=portrait', device) } }).textContent;

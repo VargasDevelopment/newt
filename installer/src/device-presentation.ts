@@ -13,6 +13,8 @@ export interface Presentation {
   readonly allow: string;
   // How Allow is chosen elsewhere in the steps: "Press Allow on your X3."
   readonly press: 'Press' | 'Tap';
+  // The device's install guide, linked from every page's footer.
+  readonly guide: string | null;
   // Other firmware the device's readers install, linked from "Install another firmware".
   readonly otherFirmware: readonly { readonly name: string; readonly url: string }[];
   // The SD card install beside USB, when the device's own firmware offers one.
@@ -24,6 +26,7 @@ export const presentations: Record<TargetId, Presentation> = {
     released: true,
     allow: 'press the second button along the bottom to Allow',
     press: 'Press',
+    guide: 'https://github.com/VargasDevelopment/newt/blob/main/docs/INSTALL.md',
     otherFirmware: [
       { name: 'CrossPoint', url: 'https://github.com/crosspoint-reader/crosspoint-reader/releases' },
       { name: 'CrossInk', url: 'https://github.com/uxjulia/CrossInk/releases' },
@@ -37,6 +40,7 @@ export const presentations: Record<TargetId, Presentation> = {
     released: false,
     allow: 'tap Allow',
     press: 'Tap',
+    guide: null,
     otherFirmware: [],
     cardPath: null,
   },
