@@ -9,15 +9,16 @@ use newt_core::{
     pause_store::{Namespace, Store, StoreError},
 };
 use newt_system_ui::{
-    SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH, SystemBar,
-    SystemButtons, SystemPage,
+    ListRow, PAGE_BODY_TOP, PAGE_LEFT as LEFT, PAGE_WIDTH as WIDTH, PageList, RowEnd, SystemBar, SystemButtons,
+    SystemPage,
 };
 use newt_ui_canvas::{Frame, paragraph_rows};
 
 pub const BUILTIN_BYTES: &[u8; crate::WIRE_BYTES] = include_bytes!("pocket-pause.app");
-const BODY_TOP: i32 = SYSTEM_BODY_TOP + 4;
-const SUBTITLE_TOP: i32 = SYSTEM_BODY_TOP - 8;
-const SETTINGS_TOP: i32 = SYSTEM_BODY_TOP + 50;
+const BODY_TOP: i32 = PAGE_BODY_TOP + 4;
+// Under the body top, so the subtitle stays clear of A4's Back target.
+const SUBTITLE_TOP: i32 = PAGE_BODY_TOP;
+const SETTINGS_TOP: i32 = PAGE_BODY_TOP + 50;
 const EDIT: &[u8] = b"Edit";
 
 /// Exact zero-padded fields, including every card, identify the built-in app.
@@ -71,7 +72,7 @@ fn render_to(
     }
     if state.view == model::View::Settings {
         let on_save = state.settings_focus == model::PROMPT_COUNT;
-        let mut page = SystemPage::collect(
+        let mut page = SystemPage::primary(
             Some(frame),
             bar,
             SystemButtons {
@@ -91,40 +92,18 @@ fn render_to(
             SETTINGS_TOP
         };
         page.canvas().paragraph(LEFT, SUBTITLE_TOP, subtitle, 24, WIDTH, settings_top - 6);
+        let list = PageList::new(settings_top, model::PROMPT_COUNT + 1, Some(state.settings_focus));
         for index in 0..model::PROMPT_COUNT {
-            // Matches the pinned 48-byte snprintf scratch; the exact built-in
-            // title is at most 32 bytes and every suffix fits before its NUL.
-            let mut label = [0; 48];
             let title = &definition.cards[index as usize].title;
             let n = title.iter().position(|&b| b == 0).unwrap_or(title.len());
-            label[..n].copy_from_slice(&title[..n]);
-            label[n..n + 2].copy_from_slice(b": ");
-            let suffix: &[u8] = if state.draft_mask & (1 << index) != 0 {
-                b"On"
-            } else {
-                b"Off"
-            };
-            label[n + 2..n + 2 + suffix.len()].copy_from_slice(suffix);
-            page.selectable_row(
-                settings_top,
-                index,
-                Some(&label),
-                state.settings_focus == index,
-                index as u8,
-            );
+            let on: &[u8] = if state.draft_mask & (1 << index) != 0 { b"On" } else { b"Off" };
+            let row = ListRow { label: &title[..n], end: RowEnd::Value(on), target: index as u8, rule: index == 0 };
+            page.list_row(list, index, row);
         }
-        page.selectable_row(
-            settings_top,
-            model::PROMPT_COUNT,
-            Some(if writable {
-                b"Save pauses"
-            } else {
-                b"Save unavailable"
-            }),
-            on_save,
-            model::PROMPT_COUNT as u8,
-        );
-        let note_top = settings_top + (model::PROMPT_COUNT as i32 + 1) * SYSTEM_ROW_PITCH + 26;
+        let save: &[u8] = if writable { b"Save pauses" } else { b"Save unavailable" };
+        let row = ListRow { label: save, end: RowEnd::None, target: model::PROMPT_COUNT as u8, rule: true };
+        page.list_row(list, model::PROMPT_COUNT, row);
+        let note_top = list.note_top(model::PROMPT_COUNT + 1);
         if !writable {
             page.canvas().paragraph(
                 LEFT,
@@ -148,7 +127,7 @@ fn render_to(
     }
     let other = (writable && state.can_pick_other()).then_some(b"Other".as_slice());
     let failed = {
-        let mut page = SystemPage::collect(
+        let mut page = SystemPage::primary(
             Some(&mut *frame),
             bar,
             SystemButtons {

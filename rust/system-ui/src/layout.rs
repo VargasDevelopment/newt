@@ -159,6 +159,90 @@ impl ShellLayout {
     }
 }
 
+/// Text keeps this far from the glass, and at least `PAGE_SAFE_MARGIN` inside
+/// the safe area, so a bezel inset and a bare edge both get a calm gutter.
+const PAGE_GLASS_MARGIN: i32 = 26;
+const PAGE_SAFE_MARGIN: i32 = 12;
+/// The title band under the header; it grows to hold a full-height Back.
+const TITLE_BAND: i32 = 62;
+const TITLE_BASELINE: i32 = 37;
+const TITLE_PIXELS: i32 = 32;
+/// Body text stops this far above the footer, or the safe bottom without one.
+const PAGE_BOTTOM_GAP: i32 = 24;
+/// The typographic Back target where touch replaces the rail's Back.
+const BACK_TARGET_WIDTH: i32 = 104;
+const BACK_TARGET_HEIGHT: i32 = 64;
+/// Space between Back and a centred title.
+const BACK_TITLE_GAP: i32 = 8;
+
+/// A primary page: the whole frame under the header is its own paper, with
+/// no card. Text sits in one column; rows and Back take the full safe width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageLayout {
+    /// Every page pixel and target: the safe width, header to footer.
+    pub clip: Card,
+    pub left: i32,
+    pub width: i32,
+    pub title_top: i32,
+    /// The title's box: past Back's gap to the column's right edge.
+    pub title_left: i32,
+    pub title_width: i32,
+    /// Beside Back the title centres here, moving right only to clear Back.
+    pub title_centre: Option<i32>,
+    pub body_top: i32,
+    pub bottom: i32,
+    /// Back in the title band, only where no rail labels a Back button.
+    pub back: Option<Card>,
+}
+
+impl PageLayout {
+    pub(crate) const fn new(shell: ShellLayout, screen: Screen) -> Self {
+        let content = screen.content_rect();
+        let (safe_left, safe_right) = (content.left as i32, content.right as i32);
+        let left = max(PAGE_GLASS_MARGIN, safe_left + PAGE_SAFE_MARGIN);
+        let right = min_i32(screen.width as i32 - PAGE_GLASS_MARGIN, safe_right - PAGE_SAFE_MARGIN);
+        let width = max0(right - left);
+        let band = if shell.touch_actions { BACK_TARGET_HEIGHT } else { TITLE_BAND };
+        let back = if shell.touch_actions {
+            Some(Card { x: safe_left, y: shell.bar_bottom, width: BACK_TARGET_WIDTH, height: BACK_TARGET_HEIGHT })
+        } else {
+            None
+        };
+        let (title_left, title_width, title_centre) = match back {
+            Some(back) => {
+                let title_left = back.x + back.width + BACK_TITLE_GAP;
+                (title_left, max0(right - title_left), Some(shell.clock_x))
+            }
+            None => (left, width, None),
+        };
+        Self {
+            clip: Card {
+                x: safe_left,
+                y: shell.bar_bottom,
+                width: max0(safe_right - safe_left),
+                height: max0(shell.footer_top - shell.bar_bottom),
+            },
+            left,
+            width,
+            title_top: shell.bar_bottom + TITLE_BASELINE - TITLE_PIXELS,
+            title_left,
+            title_width,
+            title_centre,
+            body_top: shell.bar_bottom + band,
+            bottom: max(shell.bar_bottom + band, shell.footer_top - PAGE_BOTTOM_GAP),
+            back,
+        }
+    }
+}
+
+const fn max(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+const fn min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
 const fn min(a: usize, b: usize) -> usize {
     if a < b { a } else { b }
 }
@@ -179,6 +263,7 @@ const fn clamp_byte(byte: i32, low: usize, high: usize) -> usize {
 
 /// This device's shell. Drawing indexes the frame by `WIDTH`/`HEIGHT`.
 pub(crate) const SHELL: ShellLayout = ShellLayout::new(SCREEN, INPUT_CAPS);
+pub(crate) const PAGE: PageLayout = PageLayout::new(SHELL, SCREEN);
 const _: () = assert!(SCREEN.width as usize == WIDTH && SCREEN.height as usize == HEIGHT);
 
 #[cfg(test)]
@@ -277,6 +362,24 @@ mod tests {
     }
 
     #[test]
+    fn primary_pages_use_the_safe_width_under_the_header() {
+        // X3: no insets; Back stays on the rail, so the title starts the column.
+        if !SHELL.touch_actions {
+            assert_eq!((PAGE.left, PAGE.width, PAGE.body_top, PAGE.bottom), (26, 476, 126, 724));
+            assert_eq!(PAGE.clip, Card { x: 0, y: 64, width: 528, height: 684 });
+            assert_eq!((PAGE.title_left, PAGE.title_width, PAGE.title_top, PAGE.title_centre), (26, 476, 69, None));
+            assert_eq!(PAGE.back, None);
+        }
+        // A4: insets and touch; Back takes the band's left, the title centres clear of it.
+        let screen = Screen { safe: Insets { top: 24, right: 24, bottom: 8, left: 24 }, ..A4 };
+        let page = PageLayout::new(ShellLayout::new(screen, A4_CAPS), screen);
+        assert_eq!((page.left, page.width, page.body_top, page.bottom), (36, 480, 152, 736));
+        assert_eq!(page.clip, Card { x: 24, y: 88, width: 504, height: 672 });
+        assert_eq!(page.back, Some(Card { x: 24, y: 88, width: 104, height: 64 }));
+        assert_eq!((page.title_left, page.title_width, page.title_top, page.title_centre), (136, 380, 93, Some(276)));
+    }
+
+    #[test]
     fn any_screen_stays_in_bounds() {
         let insets = [
             Insets::ZERO,
@@ -292,6 +395,9 @@ mod tests {
                     let shell = ShellLayout::new(screen, INPUT_CAPS);
                     let content = screen.content_rect();
                     assert!(shell.card.width >= 0 && shell.card.height >= 0);
+                    let page = PageLayout::new(shell, screen);
+                    assert!(page.width >= 0 && page.title_width >= 0 && page.body_top <= page.bottom);
+                    assert!(page.clip.x >= 0 && page.clip.x + page.clip.width <= i32::from(width));
                     assert!(shell.footer_top <= shell.footer_bottom && shell.footer_bottom <= i32::from(height));
                     for pill in shell.rail.into_iter().flat_map(|rail| rail.pills) {
                         let (start, end) = pill.bytes;

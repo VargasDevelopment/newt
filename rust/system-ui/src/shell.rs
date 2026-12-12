@@ -299,7 +299,7 @@ pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
 const BACK_WIDTH: i32 = 80;
 const BACK_GAP: i32 = 16;
 const BACK_PADDING: i32 = 12;
-const BACK_FONT: u32 = 21;
+pub(crate) const BACK_FONT: u32 = 21;
 
 pub(crate) fn draw_page_title(
     canvas: &mut UiCanvas<'_>,

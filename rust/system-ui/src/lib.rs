@@ -4,6 +4,7 @@
 mod contract;
 mod data;
 mod layout;
+mod page;
 mod shell;
 mod sleep_frost;
 
@@ -33,6 +34,7 @@ pub use newt_core::{
     preferences::Geometry,
 };
 pub use newt_ui_canvas::{HomePlane, UiCanvas};
+pub use page::*;
 pub use shell::*;
 
 #[derive(Clone, Copy)]
@@ -169,9 +171,20 @@ const _: () = assert!(
         && SYSTEM_BODY_TOP > SYSTEM_TITLE_TOP
         && SYSTEM_BODY_TOP < SYSTEM_CARD.y + SYSTEM_CARD.height
 );
+
+/// Where a page draws: what clips its pixels and targets, and its text column.
+#[derive(Clone, Copy)]
+struct Area {
+    clip: Card,
+    left: i32,
+    width: i32,
+}
+const CARD_AREA: Area = Area { clip: SYSTEM_CARD, left: SYSTEM_CONTENT_LEFT, width: SYSTEM_CONTENT_WIDTH };
+
 pub struct SystemPage<'a, Targets = ()> {
     canvas: UiCanvas<'a>,
     targets: Targets,
+    area: Area,
 }
 impl<'a> SystemPage<'a> {
     pub fn new(
@@ -181,7 +194,7 @@ impl<'a> SystemPage<'a> {
         title: Option<&[u8]>,
     ) -> Self {
         let canvas = Self::draw(frame, bar, buttons, title, buttons.shows(ButtonSlot::Back), &mut ());
-        Self { canvas, targets: () }
+        Self { canvas, targets: (), area: CARD_AREA }
     }
 
     /// Draw a page whose Back action is declared independently of its rail label.
@@ -194,7 +207,7 @@ impl<'a> SystemPage<'a> {
         let canvas = Self::draw(
             frame, bar, contract.buttons, title, contract.handled.contains(Action::Back), &mut (),
         );
-        Self { canvas, targets: () }
+        Self { canvas, targets: (), area: CARD_AREA }
     }
 
     /// Draw a page and append its visible header Back target. The caller starts the generation.
@@ -206,7 +219,7 @@ impl<'a> SystemPage<'a> {
         targets: &'t mut T,
     ) -> SystemPage<'a, &'t mut T> {
         let canvas = Self::draw(Some(frame), bar, buttons, title, buttons.shows(ButtonSlot::Back), targets);
-        SystemPage { canvas, targets }
+        SystemPage { canvas, targets, area: CARD_AREA }
     }
 
     /// The same page composition with a caller-selected target sink.
@@ -223,7 +236,7 @@ impl<'a> SystemPage<'a> {
         } else {
             Self::new(frame, bar, buttons, title).canvas
         };
-        SystemPage { canvas, targets }
+        SystemPage { canvas, targets, area: CARD_AREA }
     }
 
     /// Draw a page with a Back action declared independently of its rail label.
@@ -237,8 +250,9 @@ impl<'a> SystemPage<'a> {
         let canvas = Self::draw(
             Some(frame), bar, contract.buttons, title, contract.handled.contains(Action::Back), targets,
         );
-        SystemPage { canvas, targets }
+        SystemPage { canvas, targets, area: CARD_AREA }
     }
+
     fn draw(
         mut frame: Option<&'a mut Frame>,
         bar: &SystemBar,
@@ -263,19 +277,12 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         &mut self.canvas
     }
     pub fn row(&mut self, top: i32, index: u32, label: Option<&[u8]>, focused: bool) {
-        draw_system_row(
-            &mut self.canvas,
-            SYSTEM_CONTENT_LEFT,
-            top,
-            index,
-            SYSTEM_CONTENT_WIDTH,
-            label,
-            focused,
-        );
+        let Area { left, width, .. } = self.area;
+        draw_system_row(&mut self.canvas, left, top, index, width, label, focused);
     }
 
     pub fn record_target(&mut self, rect: Card, action: Action, index: Option<u8>) {
-        self.targets.record(SYSTEM_CARD, rect, action, index);
+        self.targets.record(self.area.clip, rect, action, index);
     }
 
     /// Draw an indexed row and append its target. Use `row` for non-interactive rows.
@@ -289,7 +296,7 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         focus_index: u8,
     ) {
         if Targets::COLLECTS_TARGETS {
-            self.selectable_row_width(top, index, SYSTEM_CONTENT_WIDTH, label, focused, focus_index);
+            self.selectable_row_width(top, index, self.area.width, label, focused, focus_index);
         } else {
             self.row(top, index, label, focused);
         }
@@ -298,39 +305,39 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
     pub fn selectable_row_width(
         &mut self, top: i32, index: u32, width: i32, label: Option<&[u8]>, focused: bool, focus_index: u8,
     ) {
-        let row = row_rect(SYSTEM_CONTENT_LEFT, top, index, width);
-        draw_selectable_row(&mut self.canvas, SYSTEM_CARD, row, label, focused, focus_index, &mut self.targets);
+        let row = row_rect(self.area.left, top, index, width);
+        draw_selectable_row(&mut self.canvas, self.area.clip, row, label, focused, focus_index, &mut self.targets);
     }
 
     /// A page whose Confirm is its own action, not a row's, calls this with
     /// that label and where the row sits. A footer pill shows the label where
-    /// there is one, so this draws only where the card shows the actions;
+    /// there is one, so this draws only where the page shows the actions;
     /// `top` runs only there, so other devices pay nothing for it. A page whose
-    /// text can run to the card's bottom keeps `CONFIRM_ROW_SPACE` free for it.
+    /// text can run to its bottom keeps `CONFIRM_ROW_SPACE` free for it.
     #[inline(always)]
     pub fn confirm_row(&mut self, label: &[u8], top: impl FnOnce() -> i32) {
         if layout::SHELL.touch_actions {
-            draw_confirm_row(&mut self.canvas, &layout::SHELL, top(), label, &mut self.targets);
+            draw_confirm_row(&mut self.canvas, &layout::SHELL, self.area, top(), label, &mut self.targets);
         }
     }
 }
 
-/// Card height below a page's text for its `confirm_row`: a 16 px gap, the
+/// Height below a page's text for its `confirm_row`: a 16 px gap, the
 /// 36 px row and the few pixels a paragraph's last line may end past its limit.
-/// Zero where a footer shows Confirm, so those pages keep their whole card.
+/// Zero where a footer shows Confirm, so those pages keep their whole height.
 pub const CONFIRM_ROW_SPACE: i32 = if layout::SHELL.touch_actions { 56 } else { 0 };
 
 /// A tap anywhere on the row is the page's Confirm; it selects nothing.
 fn draw_confirm_row(
-    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, top: i32, label: &[u8],
+    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, area: Area, top: i32, label: &[u8],
     targets: &mut impl HitTargetSink,
 ) {
     if !layout.touch_actions {
         return;
     }
-    let row = row_rect(layout.card.x + CONTENT_INSET, top, 0, layout.card.width - 2 * CONTENT_INSET);
+    let row = row_rect(area.left, top, 0, area.width);
     draw_row(canvas, row, Some(label), true);
-    targets.record(layout.card, row, Action::Activate, None);
+    targets.record(area.clip, row, Action::Activate, None);
 }
 
 // Share the same row setup across the system painters on X3.

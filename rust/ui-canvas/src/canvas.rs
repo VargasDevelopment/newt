@@ -47,6 +47,9 @@ impl<'a> UiCanvas<'a> {
         self.modality = modality;
         self
     }
+    pub fn shows_navigation_focus(&self) -> bool {
+        self.modality.shows_navigation_focus()
+    }
     pub fn clip(&mut self, x: i32, y: i32, width: i32, height: i32) {
         self.clip = Clip {
             left: 0.max(x),

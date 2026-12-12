@@ -98,12 +98,13 @@ def home_focus(firmware):
 def settings_modality(firmware):
     # At row zero, Up is clamped. It should show focus once. A tap on
     # unavailable Other firmware is accepted but its action is a no-op.
-    taps = ((440, 658), (87, 396), (87, 396), (4, 430))
+    taps = ((440, 658), (87, 410), (87, 410), (4, 430))
     touch, _ = frame_after(firmware, [10], taps)
     buttons, counted = frame_after(firmware, [10, 4, 4], taps)
     resumed, counted_return = frame_after(firmware, [10, 4, 4, 11, 12], taps)
-    assert ink(touch, 74, 178, 83, 195) == 0, "touch Settings shows a row cursor"
-    assert ink(buttons, 74, 178, 83, 195) > 0, "physical navigation did not restore the Settings cursor"
+    # Button focus fills the first row black; its left edge is clear of the label.
+    assert ink(touch, 38, 160, 45, 190) == 0, "touch Settings shows a row cursor"
+    assert ink(buttons, 38, 160, 45, 190) > 0, "physical navigation did not restore the Settings cursor"
     assert counted[2] == 1 and counted[3] == 0, counted
     assert resumed == touch, "touch return left focus chrome in Settings"
     assert counted_return[4] == 1 and counted_return[5] == 0, f"touch transition repaint counts: {counted_return}"
@@ -127,7 +128,7 @@ def reader_page_turn(firmware):
 
 
 def update_back_tap(firmware):
-    taps = ((440, 658), (120, 438), (100, 125), (4, 430))
+    taps = ((440, 658), (120, 457), (100, 125), (4, 430))
     touch, _ = frame_after(firmware, [10, 11], taps, update="same")
     # Show button focus, open the confirm screen, then tap Back on that page.
     returned, _ = frame_after(firmware, [10, 11, 4, 1, 12], taps, update="same")
@@ -139,14 +140,23 @@ def saved_state(firmware):
     assert ink(zone, 351, 218, 423, 245) > 0, "saved zone has no current badge"
 
 
+def modal_boundary(firmware):
+    # Beside the time zone modal, over Settings' Update row: the tap only
+    # dismisses the modal and never reaches the page under it.
+    settings, _ = frame_after(firmware, [10], ((440, 658), (500, 120)))
+    dismissed, _ = frame_after(firmware, [10, 11, 12], ((440, 658), (160, 182), (38, 457), (500, 120)))
+    assert dismissed == settings, "a tap beside the modal reached the Settings page under it"
+
+
 # Home's Settings tile, then Settings' fifth row, Apps.
-APPS = ((440, 658), (87, 353))
+APPS = ((440, 658), (87, 363))
 
 
 def pause_layout(firmware):
     pauses, _ = frame_after(firmware, [10, 11, 1], (*APPS, (4, 430)))
-    assert ink(pauses, 74, 147, 420, 187) > 0, "pause subtitle collides with the header"
-    assert ink(pauses, 74, 194, 420, 220) > 0, "pause subtitle is missing its second line"
+    # The title band and the Back target end at y 152; the subtitle's one line sits under them.
+    assert ink(pauses, 36, 132, 516, 152) == 0, "pause subtitle collides with the header"
+    assert ink(pauses, 36, 150, 516, 176) > 0, "pause subtitle is missing under the title"
 
 
 def card_app_layout(firmware):
@@ -168,6 +178,7 @@ def main():
     books_modality(firmware)
     reader_page_turn(firmware)
     update_back_tap(firmware)
+    modal_boundary(firmware)
     saved_state(firmware)
     pause_layout(firmware)
     card_app_layout(firmware)
@@ -186,6 +197,11 @@ def main():
             ("saved state", saved_state, "saved zone", [
                 ("system-ui/src/lib.rs", 'Some(b"/ current"), 17, true, 95, true',
                  'Some(b""), 17, true, 95, true')]),
+            ("modal boundary", modal_boundary, "page under it", [
+                ("device-ui/src/screens.rs", "settings(Some(back), bar, state, zone, info, &mut ());",
+                 "settings(Some(back), bar, state, zone, info, targets);"),
+                ("device-ui/src/screens.rs", "settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());",
+                 "settings(frame.as_deref_mut(), bar, state, zone, info, targets);")]),
             ("pause layout", pause_layout, "pause subtitle", [
                 ("tiny-app/src/pause.rs", "LEFT, SUBTITLE_TOP, subtitle, 24, WIDTH, settings_top - 6",
                  "LEFT, SUBTITLE_TOP - 24, subtitle, 24, WIDTH, 190")]),

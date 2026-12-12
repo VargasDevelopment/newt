@@ -49,7 +49,7 @@ fn progress_bar(c: &mut UiCanvas<'_>, percent: u32) {
     let p = update_bar(percent);
     c.outline(p.left, p.top, p.width, p.height);
     if p.filled > 0 { c.rect(p.left, p.top, p.filled, p.height, true); }
-    c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 116, Some(named_copy!(KEEP_POWERED, DEVICE_SHORT_NAME).as_bytes()), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 214);
+    c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 116, Some(named_copy!(KEEP_POWERED, DEVICE_SHORT_NAME).as_bytes()), 21, PAGE_WIDTH, PAGE_BODY_TOP + 214);
 }
 fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
     if view.committing { return if view.forgetting { b"Forgetting..." } else { b"Saving..." }; }
@@ -125,21 +125,21 @@ pub fn render_online(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mu
 }
 
 fn render_online_to(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
-    let mut page = SystemPage::collect(frame, bar, online_buttons(view.online), Some(b"Update"), targets);
+    let mut page = SystemPage::primary(frame, bar, online_buttons(view.online), Some(b"Update"), targets);
     let c = page.canvas(); let mut line = [0; 96]; let text = online_text(view, &mut line);
     if view.online != OnlineCheck::Downloading {
-        c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(text), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
+        c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(text), 24, PAGE_WIDTH, PAGE_BODY_TOP + 254);
         #[cfg(feature = "dev-usb")]
         {
             let mut step = [0; 64];
             if view.online == OnlineCheck::CardFailed && card_step_line(&view.card_failure, &mut step) {
-                c.fixed_complete_paragraph(SYSTEM_CONTENT_LEFT,
-                    SYSTEM_BODY_TOP + 14 + newt_ui_canvas::paragraph_rows(Some(text), 24, SYSTEM_CONTENT_WIDTH) * 33 + 16,
-                    Some(&step), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
+                c.fixed_complete_paragraph(PAGE_LEFT,
+                    PAGE_BODY_TOP + 14 + newt_ui_canvas::paragraph_rows(Some(text), 24, PAGE_WIDTH) * 33 + 16,
+                    Some(&step), 21, PAGE_WIDTH, PAGE_BODY_TOP + 254);
             }
         }
     } else {
-        c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(text), 24, true, SYSTEM_CONTENT_WIDTH, true);
+        c.text(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(text), 24, true, PAGE_WIDTH, true);
         progress_bar(c, u32::from(view.percent));
     }
 }
@@ -158,15 +158,15 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
         UpdatePage::Result => (view.issue == InstallIssue::None, b"Update".as_slice()),
         _ => return,
     };
-    let mut page = SystemPage::collect(frame, bar, status_buttons(busy), Some(title), targets);
+    let mut page = SystemPage::primary(frame, bar, status_buttons(busy), Some(title), targets);
     let c = page.canvas();
     match view.page {
-        UpdatePage::Network => { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(network_result(view)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254); }
-        UpdatePage::Join => { c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(join_result(view.join)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254); }
+        UpdatePage::Network => { c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(network_result(view)), 24, PAGE_WIDTH, PAGE_BODY_TOP + 254); }
+        UpdatePage::Join => { c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(join_result(view.join)), 24, PAGE_WIDTH, PAGE_BODY_TOP + 254); }
         UpdatePage::Result => {
             let other = focused_offer(view).is_some_and(|index| dispatch::firmware(&view.offers[index]));
             let mut line = [0; 96];
-            c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(result_text(view.issue, other, &mut line)), 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
+            c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(result_text(view.issue, other, &mut line)), 24, PAGE_WIDTH, PAGE_BODY_TOP + 254);
         }
         _ => {}
     }
@@ -175,12 +175,12 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
 /// The same page body also serves partition progress while Core borrows the
 /// focused manifest. No offer, manifest or secret is copied for this paint.
 pub fn render_installing(checking: bool, percent: u8, bar: &SystemBar, frame: Option<&mut Frame>) {
-    let mut page = SystemPage::new(frame, bar, SystemButtons::none(), Some(b"Installing"));
+    let mut page = SystemPage::primary(frame, bar, SystemButtons::none(), Some(b"Installing"), ());
     let c = page.canvas();
     let mut line = [0; 48];
     let _ = if checking { write!(Buffer::new(&mut line), "Checking the file…") }
         else { write!(Buffer::new(&mut line), "Writing… {}%", percent) };
-    c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, Some(&line), 24, true, SYSTEM_CONTENT_WIDTH, true);
+    c.text(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(&line), 24, true, PAGE_WIDTH, true);
     progress_bar(c, if checking { 0 } else { u32::from(percent) });
 }
 

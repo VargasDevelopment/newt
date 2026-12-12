@@ -143,7 +143,12 @@ fn confirm_row_is_a_card_action_only_where_no_footer_labels_it() {
         let mut canvas = UiCanvas::new(Some(&mut frame), width as i32, height as i32);
         // As SystemPage draws: inside the card.
         canvas.clip(layout.card.x, layout.card.y, layout.card.width, layout.card.height);
-        draw_confirm_row(&mut canvas, &layout, top, b"Next", &mut targets);
+        let area = Area {
+            clip: layout.card,
+            left: layout.card.x + CONTENT_INSET,
+            width: layout.card.width - 2 * CONTENT_INSET,
+        };
+        draw_confirm_row(&mut canvas, &layout, area, top, b"Next", &mut targets);
         (frame, targets, top)
     };
     for (screen, layout) in [

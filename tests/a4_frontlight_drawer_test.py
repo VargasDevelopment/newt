@@ -25,7 +25,9 @@ TOGGLE = panel_tap(192, 58)
 CROSS = panel_tap(492, 56)
 HOME_HOLD = (0x03a0, 0x1020, 712)
 SETTINGS = panel_tap(449, 660)
-FRONTLIGHT_ROW = panel_tap(246, 617)
+# Frontlight is Settings' last row, y 622-669; without a light ten rows spread
+# to pitch 51 and Quick start ends at y 662, so this tap then meets nothing.
+FRONTLIGHT_ROW = panel_tap(246, 665)
 RETRY = panel_tap(442, 257)
 NEXT, POWER = 5, 6
 LIFT = (65535, 0, 0)
@@ -77,6 +79,12 @@ def pixel(pbm, x, y):
     width, height = map(int, size.split())
     assert 0 <= x < width and 0 <= y < height
     return bool(pixels[y * (width // 8) + x // 8] & (0x80 >> x % 8))
+
+
+def settings_labels(pbm):
+    # Row labels in Settings' text column; rules are 1 px and fall below the 5 px floor.
+    inked = [any(pixel(pbm, x, y) for x in range(47, 200)) for y in range(152, 736)]
+    return sum(len(band) > 5 for band in "".join("1" if row else "0" for row in inked).split("0"))
 
 
 def open_drawer(pbm, bottom=236):
@@ -177,8 +185,7 @@ def settings(firmware, world, *, present):
     if present:
         assert open_drawer(after), "Settings Frontlight row did not open the drawer"
     else:
-        assert not any(pixel(before, x, y) for y in range(606, 628) for x in range(60, 220)), \
-            "an absent light exposed a Settings target"
+        assert settings_labels(before) == 10, "an absent light exposed a Settings target"
         assert before == after and not open_drawer(after), "an absent light exposed a Settings target"
         assert light(world) == (None, 0), "an absent light received a driver write"
 

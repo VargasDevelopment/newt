@@ -5,12 +5,12 @@
 use crate::{BODY_PIXELS, CardAction, Definition, TITLE_PIXELS, cstr};
 use newt_core::{app::Action, app_store::Refusal};
 use newt_system_ui::{
-    ActionSet, ButtonContract, CONFIRM_ROW_SPACE, SYSTEM_BODY_TOP as BODY_TOP, SYSTEM_CONTENT_LEFT as LEFT,
-    SYSTEM_CONTENT_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage,
+    ActionSet, ButtonContract, CONFIRM_ROW_SPACE, PAGE_BODY_TOP as BODY_TOP, PAGE_LEFT as LEFT,
+    PAGE_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage,
 };
 use newt_ui_canvas::{Frame, UiCanvas};
 
-// Room for the Confirm row where the card shows it; card text can be long.
+// Room for the Confirm row where the page shows it; app text can be long.
 const BOTTOM: i32 = crate::BOTTOM - CONFIRM_ROW_SPACE;
 
 /// Why nothing was installed.
@@ -113,7 +113,7 @@ pub fn render_to(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar,
         Page::Unconfirmed(_) => b"Install not confirmed",
     };
     let page_buttons = buttons(page);
-    let mut page_frame = SystemPage::collect(Some(frame), bar, page_buttons, Some(title), targets);
+    let mut page_frame = SystemPage::primary(Some(frame), bar, page_buttons, Some(title), targets);
     let c = page_frame.canvas();
     let current = running.map(|app| cstr(&app.title));
     let below = match *page {

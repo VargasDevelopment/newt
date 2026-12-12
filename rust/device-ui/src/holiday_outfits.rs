@@ -4,7 +4,7 @@ use crate::{Buffer, HolidayOutfits, para};
 use core::fmt::Write;
 use newt_core::app::SettingsNotice;
 use newt_core::settings_contract::{HOLIDAY_OUTFITS, on_off};
-use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SYSTEM_ROW_PITCH, SystemBar, SystemPage};
+use newt_system_ui::{ListRow, PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT, PAGE_WIDTH, PageList, RowEnd, SystemBar, SystemPage};
 use newt_ui_canvas::Frame;
 
 pub(crate) fn holiday_outfits(
@@ -16,7 +16,8 @@ pub(crate) fn holiday_outfits(
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let pos = focus.min(2);
-    let mut page = SystemPage::collect(
+    let list = PageList::new(PAGE_BODY_TOP, 3, Some(pos));
+    let mut page = SystemPage::primary(
         frame,
         bar,
         crate::buttons::holiday_outfits_buttons(pos),
@@ -28,8 +29,9 @@ pub(crate) fn holiday_outfits(
     let names = const { HOLIDAY_OUTFITS.labels::<3>().texts };
     let mut buf = [0; 104];
     for i in 0..3 {
-        let _ = write!(Buffer::new(&mut buf), "{}: {}", names[i], on_off(on[i]));
-        page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos, i as u8);
+        let end = RowEnd::Value(on_off(on[i]).as_bytes());
+        let row = ListRow { label: names[i].as_bytes(), end, target: i as u8, rule: i == 0 };
+        page.list_row(list, i as u32, row);
     }
     let notes = [
         "Witch hat on October 31, when the clock is set.",
@@ -59,5 +61,5 @@ pub(crate) fn holiday_outfits(
     } else {
         notes[i].as_bytes()
     };
-    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 3 * SYSTEM_ROW_PITCH + 26, note, 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 284);
+    para(page.canvas(), PAGE_LEFT, list.note_top(3), note, 21, PAGE_WIDTH, PAGE_BOTTOM);
 }
