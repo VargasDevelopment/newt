@@ -158,10 +158,19 @@ def card_app_layout(firmware):
 def taps_only(firmware, world, taps):
     """Run raw touches alone; return the frame each tap met (before-touch; None
     after a restart renumbers them) and the serial."""
+    return keys_and_taps(firmware, world, list(range(10, 10 + len(taps))), taps)
+
+
+def keys_and_taps(firmware, world, actions, taps):
+    """Like taps_only, with physical keys among the touch steps (10 + tap index);
+    a shot per action, None for keys."""
     preview_driver.fresh(world)
+    # An earlier run's shots would stand in for steps this run never reached.
+    for stale in world.glob("before-touch-*.bin"):
+        stale.unlink()
     (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*tap) for tap in taps)))
-    _, serial = rust_preview.run(firmware, world, list(range(10, 10 + len(taps))))
-    shots = (world / f"before-touch-{step}.bin" for step in range(1, len(taps) + 1))
+    _, serial = rust_preview.run(firmware, world, actions)
+    shots = (world / f"before-touch-{step}.bin" for step in range(1, len(actions) + 1))
     return [shot.read_bytes() if shot.exists() else None for shot in shots], serial
 
 
@@ -221,30 +230,56 @@ def card_app_install(firmware):
         assert again[1] == opened, "Open did not show the installed app"
 
 
-def row_label_bottom(pbm):
-    """The lowest inked row in the card body, and the blank rows above that label."""
+def row_label_bottom(pbm, name):
+    """The bottom of the lowest inked band in the card body, checked to be a
+    lone row label: one line tall with a blank gap above. In touch modality a
+    row shows only its label."""
     rows = [y for y in range(160, 724) if ink(pbm, 80, y, 470, y + 1)]
     label = rows[-1]
     while label - 1 in rows:
         label -= 1
     above = label - max((y for y in rows if y < label), default=160) - 1
-    return rows[-1], above
+    # Text running into the row would merge with its label into a taller band.
+    assert rows[-1] - label < 24 and above >= 8, \
+        f"the {name} row is not clear of the page's text ({rows[-1] - label + 1} px tall, {above} px apart)"
+    return rows[-1]
+
+
+def wide_app(version):
+    source = json.loads((preview_driver.APP_FIXTURES / "quiet-hour.json").read_text())
+    source.update(title="MMMMMMMM MMMMMMMM MMMMMMMM MMMMM", subtitle="W" * 9 + (" " + "W" * 9) * 5, version=version)
+    return newt_package.encode_app(newt_package.validate_source(json.dumps(source).encode()))
 
 
 def card_app_long_offer(firmware):
-    # The widest title and a long subtitle still leave the Install row its own place.
-    source = json.loads((preview_driver.APP_FIXTURES / "quiet-hour.json").read_text())
-    source.update(title="MMMMMMMM MMMMMMMM MMMMMMMM MMMMM", subtitle="W" * 9 + (" " + "W" * 9) * 5)
-    package = newt_package.encode_app(newt_package.validate_source(json.dumps(source).encode()))
+    # The widest title and a long subtitle still leave the Install row its own
+    # place, also when the update's "It will replace ..." line no longer fits.
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         (world / "card/Newt/Apps").mkdir(parents=True)
-        (world / "card/Newt/Apps/wide.newt").write_bytes(package)
-        taps_only(firmware, world, ((276, 658),))
-        bottom, gap = row_label_bottom((world / "frame.pbm").read_bytes())
-        assert gap >= 8, f"the Install row overlaps the offer's text ({gap} px apart)"
-        taps_only(firmware, world, ((276, 658), (200, bottom - 12)))
-        assert (world / "nvs/newt_apps/slot0").exists(), "the long offer's Install row did not install"
+        slots = world / "nvs/newt_apps"
+        saved = lambda: {slot.name: slot.read_bytes() for slot in slots.glob("slot*")}
+        for version in ("1.2.0", "1.2.1"):
+            (world / "card/Newt/Apps/wide.newt").write_bytes(wide_app(version))
+            before = saved() if slots.exists() else {}
+            taps_only(firmware, world, ((276, 658),))
+            bottom = row_label_bottom((world / "frame.pbm").read_bytes(), f"{version} Install")
+            taps_only(firmware, world, ((276, 658), (200, bottom - 12)))
+            assert slots.exists() and saved() != before, f"the long {version} offer's Install row did not install"
+
+
+def card_app_select(firmware):
+    # An installed card app's choice is the page's own Select; the first one opens the book.
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        books = world / "card/Newt/Books"
+        books.mkdir(parents=True)
+        shutil.copyfile(preview_driver.SAMPLE, books / "Lantern.epub")
+        preview_driver.app_world(firmware, world, "installed")
+        taps_only(firmware, world, ((276, 658), INERT))
+        bottom = row_label_bottom((world / "frame.pbm").read_bytes(), "Select")
+        taps_only(firmware, world, ((276, 658), (200, bottom - 12), INERT))
+        assert screen(world) == "4", "the card app's Select row did not open the book"
 
 
 def pause_edit(firmware):
@@ -261,6 +296,7 @@ CONFIRM_ROWS = (
     ("Update Install", update_confirm_install, "Install row did not install"),
     ("card app Install", card_app_install, "Install row did not install"),
     ("long card app offer", card_app_long_offer, "Install row"),
+    ("card app Select", card_app_select, "Select row"),
     ("Pocket pause Edit", pause_edit, "Edit row did not open"),
 )
 
@@ -359,6 +395,18 @@ def main():
                 else:
                     raise AssertionError(f"{name} row negative control survived")
                 print(f"PASS A4 negative control: {name} row")
+            # An offer whose "It will replace ..." line does not fit drew the
+            # rest at the card's top, and the row over the header.
+            overflow = build([], dependencies=[
+                ("tiny-app/src/install.rs", "body(c, top.map(|y| y + 16), &capabilities(app))",
+                 "body(c, Some(top.unwrap_or(-1) + 16), &capabilities(app))")])
+            try:
+                card_app_long_offer(overflow)
+            except AssertionError as error:
+                assert "1.2.1" in str(error), error
+            else:
+                raise AssertionError("offer overflow negative control survived")
+            print("PASS A4 negative control: offer overflow")
             # Without the reserved space, long card text leaves the row no place on the card.
             no_room = build([], dependencies=[
                 ("system-ui/src/lib.rs", "if layout::SHELL.touch_actions { 56 } else { 0 }", "0")])
