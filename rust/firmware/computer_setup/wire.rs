@@ -30,8 +30,13 @@ const fn choices<const N: usize>(setting: Setting) -> [WireChoice; N] {
     }
     out
 }
+// A request may carry the one-choice and switch settings this device offers.
+const fn on_wire(setting: &Setting) -> bool {
+    matches!(setting.kind, Kind::One { .. } | Kind::Switches { .. }) && contract::supported_here(setting)
+}
 macro_rules! setting {
-    ($target:ident, $setting:ident) => {
+    ($target:ident, $setting:ident) => {{
+        assert!(on_wire(&contract::$setting));
         WireSetting {
             choices: &choices::<{ contract::$setting.choices.len() }>(contract::$setting),
             target: Target::$target,
@@ -39,13 +44,13 @@ macro_rules! setting {
             name: contract::$setting.name,
             switches: matches!(contract::$setting.kind, Kind::Switches { .. }),
         }
-    };
+    }};
 }
 pub const COUNT: usize = {
     let mut count = 0;
     let mut index = 0;
     while index < contract::SETTINGS.len() {
-        if matches!(contract::SETTINGS[index].kind, Kind::One { .. } | Kind::Switches { .. }) {
+        if on_wire(&contract::SETTINGS[index]) {
             count += 1;
         }
         index += 1;

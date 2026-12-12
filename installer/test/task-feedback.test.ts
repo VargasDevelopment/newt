@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { X3 } from '../src/devices.ts';
 import { TaskFeedback, taskStage } from '../src/task-feedback.ts';
 import type { Screen } from '../src/session.ts';
 import { Element } from './fake-dom.ts';
@@ -12,7 +13,7 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals()
 
 it('keeps the real task stable and rotates only secondary copy after a meaningful delay', () => {
   const feedback = new TaskFeedback();
-  const node = feedback.update(taskStage({ kind: 'checking' })) as unknown as Element;
+  const node = feedback.update(taskStage({ kind: 'checking' }, X3)) as unknown as Element;
   const [status, aside] = node.children;
   expect((feedback.announcement as unknown as Element).attributes.get('role')).toBe('status');
   expect(aside).toBeInstanceOf(Element);
@@ -21,7 +22,7 @@ it('keeps the real task stable and rotates only secondary copy after a meaningfu
   const accurate = status.textContent;
   vi.advanceTimersByTime(11999);
   expect(aside.textContent).toBe('');
-  expect(feedback.update(taskStage({ kind: 'checking' }))).toBe(node);
+  expect(feedback.update(taskStage({ kind: 'checking' }, X3))).toBe(node);
   vi.advanceTimersByTime(1);
   const first = aside.textContent;
   expect(first).not.toBe('');
@@ -69,4 +70,4 @@ it.each<Screen>([
   { kind: 'consent', survey: undefined! }, { kind: 'error', problem: { code: 'not-found' } },
   { kind: 'checking', settling: true }, { kind: 'starting', survey: undefined!, secondsLeft: 20 },
   { kind: 'done', survey: undefined!, restarted: true },
-])('has no rotating feedback for $kind or settlement', (screen) => expect(taskStage(screen)).toBeNull());
+])('has no rotating feedback for $kind or settlement', (screen) => expect(taskStage(screen, X3)).toBeNull());

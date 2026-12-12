@@ -17,6 +17,7 @@
 use crate::clock_format::{CLOCK_FORMAT_COUNT, ClockFormat};
 use crate::preferences::{Orientation, ReadingFont, TextSize, ViewSettings};
 use crate::time_zone::{TIME_ZONE_COUNT, TimeZone};
+use salamander_device::{Capability, TargetProfile};
 
 /// One choice of a setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +48,23 @@ pub struct Setting {
     pub name: &'static str,
     pub kind: Kind,
     pub choices: &'static [Choice],
+    /// What a device must have for any surface to offer the setting.
+    pub requires: Option<Capability>,
+}
+
+/// Whether `profile` offers `setting`. Firmware, the install page and the
+/// Concierge share this one rule; the installer's copy is `supported` in
+/// `installer/src/devices.ts`.
+pub const fn supported(setting: &Setting, profile: &TargetProfile) -> bool {
+    match setting.requires {
+        None => true,
+        Some(capability) => profile.has(capability),
+    }
+}
+
+/// Whether the device this image is built for offers `setting`.
+pub const fn supported_here(setting: &Setting) -> bool {
+    supported(setting, &salamander_device::CURRENT)
 }
 
 impl Setting {
@@ -172,6 +190,7 @@ pub const ORIENTATION: Setting = Setting {
     name: "Orientation",
     kind: Kind::One { default: ViewSettings::DEFAULT.orientation as u8 },
     choices: &ORIENTATIONS,
+    requires: None,
 };
 
 pub const TEXT_SIZE: Setting = Setting {
@@ -185,6 +204,7 @@ pub const TEXT_SIZE: Setting = Setting {
         Choice { id: "30", label: "Large", stored: TextSize::Px30.byte() },
         Choice { id: "34", label: "Extra large", stored: TextSize::Px34.byte() },
     ],
+    requires: None,
 };
 
 pub const FONT: Setting = Setting {
@@ -195,6 +215,7 @@ pub const FONT: Setting = Setting {
         Choice { id: "lexend", label: "Fen", stored: ReadingFont::Lexend as u8 },
         Choice { id: "serif", label: "Axotl", stored: ReadingFont::Serif as u8 },
     ],
+    requires: None,
 };
 
 pub const SLIM_PROGRESS_BAR: Setting = Setting {
@@ -202,6 +223,7 @@ pub const SLIM_PROGRESS_BAR: Setting = Setting {
     name: "Slim progress bar",
     kind: Kind::One { default: ViewSettings::DEFAULT.slim_progress_bar as u8 },
     choices: &ON_OFF,
+    requires: None,
 };
 
 pub const FULL_REFRESH: Setting = Setting {
@@ -213,6 +235,7 @@ pub const FULL_REFRESH: Setting = Setting {
         Choice { id: "5", label: "every 5 pages", stored: 5 },
         Choice { id: "10", label: "every 10 pages", stored: 10 },
     ],
+    requires: None,
 };
 
 /// In stored order, so a zone list's row is its stored value.
@@ -239,6 +262,7 @@ pub const TIME_ZONE: Setting = Setting {
     name: "Time zone",
     kind: Kind::One { default: TimeZone::Utc as u8 },
     choices: &TIME_ZONES,
+    requires: None,
 };
 
 pub const TIME_FORMAT: Setting = Setting {
@@ -249,9 +273,10 @@ pub const TIME_FORMAT: Setting = Setting {
         Choice { id: "12h", label: "12-hour", stored: ClockFormat::TwelveHour as u8 },
         Choice { id: "24h", label: "24-hour", stored: ClockFormat::TwentyFourHour as u8 },
     ],
+    requires: None,
 };
 
-pub const WIFI: Setting = Setting { id: "wifi", name: "Wi-Fi", kind: Kind::Network, choices: &[] };
+pub const WIFI: Setting = Setting { id: "wifi", name: "Wi-Fi", kind: Kind::Network, choices: &[], requires: None };
 
 /// The `newt_sleep` record's bits. Missing or damaged, every switch is Off.
 pub const SLEEP_SCREEN: Setting = Setting {
@@ -263,6 +288,7 @@ pub const SLEEP_SCREEN: Setting = Setting {
         Choice { id: "last-7-days", label: "Last 7 days", stored: 2 },
         Choice { id: "when-you-read", label: "When you read", stored: 4 },
     ],
+    requires: None,
 };
 
 /// The `newt_holiday` record's bits. Every outfit starts Off.
@@ -275,6 +301,7 @@ pub const HOLIDAY_OUTFITS: Setting = Setting {
         Choice { id: "thanksgiving", label: "Thanksgiving", stored: 2 },
         Choice { id: "christmas", label: "Christmas", stored: 4 },
     ],
+    requires: None,
 };
 
 pub const FRONTLIGHT: Setting = Setting {
@@ -285,6 +312,7 @@ pub const FRONTLIGHT: Setting = Setting {
         Choice { id: "off", label: "Off", stored: 0 },
         Choice { id: "on", label: "On", stored: 1 },
     ],
+    requires: Some(Capability::Frontlight),
 };
 
 /// Every reader-facing setting, in the order surfaces list them.

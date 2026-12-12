@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { usbLink } from '../src/setup-usb.ts';
 import { readChoices, Setup, setupMessage } from '../src/setup.ts';
 import fixture from './setup-wire.json';
+import { X3 } from '../src/devices.ts';
 
 const encoder = new TextEncoder();
-const choices = readChoices(fixture.hash);
+const choices = readChoices(fixture.hash, X3);
 
 function serial(sink?: UnderlyingSink<Uint8Array>) {
   let input!: ReadableStreamDefaultController<Uint8Array>;
@@ -117,7 +118,7 @@ describe('Web Serial setup link', () => {
 
   it('leaves Wi-Fi unavailable without asking for a second Allow', async () => {
     const { port, receive, writes } = serial();
-    const setup = new Setup(() => usbLink(port), readChoices(fixture.hash + '&wifi=set-up'));
+    const setup = new Setup(() => usbLink(port), readChoices(fixture.hash + '&wifi=set-up', X3));
     const screens = vi.fn();
     setup.subscribe(screens);
     const ended = setup.start();
@@ -134,7 +135,7 @@ describe('Web Serial setup link', () => {
 
   it('sends no message when the link supports none of the choices', async () => {
     const { port, writes } = serial();
-    const setup = new Setup(() => usbLink(port), readChoices('wifi=set-up'));
+    const setup = new Setup(() => usbLink(port), readChoices('wifi=set-up', X3));
     await setup.start();
     expect(writes).toEqual([]);
     expect(setup.screen).toEqual({ kind: 'ended', why: 'wifi-unavailable', results: { wifi: 'not-saved' } });

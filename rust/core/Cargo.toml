@@ -8,7 +8,8 @@ publish = false
 
 [features]
 dev-usb = []
-a4 = []
+# The A4 settings rows need the A4 device profile.
+a4 = ["salamander-device/a4"]
 # Opt-in page-turn diagnostic trace; never enabled in shipping builds.
 page-turn-trace = []
 # Pinned-translation harnesses compare against oracles that never ran the

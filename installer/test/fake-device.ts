@@ -2,8 +2,9 @@
 // switches. It records every write, so tests can prove what was touched.
 import { md5Hex } from '../src/digest.ts';
 import { appImage, otadata, X3_LAYOUT, type AppSpec, type RecordSpec } from '../src/fixtures.ts';
-import { TABLE_OFFSET, tableBytes, X3_TABLE } from '../src/partitions.ts';
-import { type Device, FLASH_BYTES } from '../src/session.ts';
+import { X3 } from '../src/devices.ts';
+import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
+import type { Device } from '../src/session.ts';
 
 export interface Faults {
   write?: (offset: number) => boolean; // true: this write fails
@@ -14,11 +15,11 @@ export interface Faults {
 }
 
 export class FakeX3 implements Device {
-  readonly flash = new Uint8Array(FLASH_BYTES).fill(0xff);
+  readonly flash = new Uint8Array(X3.flashBytes).fill(0xff);
   readonly writes: [offset: number, length: number][] = [];
   readonly events: string[] = [];
   chip = 'ESP32-C3';
-  flashBytes = FLASH_BYTES;
+  flashBytes: number = X3.flashBytes;
   reads = 0;
   faults: Faults = {};
 
@@ -64,7 +65,7 @@ export class FakeX3 implements Device {
 
 export async function x3(slots: readonly [AppSpec | null, AppSpec | null], records: readonly [RecordSpec, RecordSpec]): Promise<FakeX3> {
   const device = new FakeX3();
-  device.flash.set(tableBytes(X3_TABLE), TABLE_OFFSET);
+  device.flash.set(tableBytes(X3.partitions), TABLE_OFFSET);
   device.flash.set(otadata(...records), X3_LAYOUT.otadata);
   for (const [index, spec] of slots.entries()) if (spec) device.flash.set(await appImage(spec), X3_LAYOUT.slots[index]!.offset);
   return device;

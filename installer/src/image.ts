@@ -3,7 +3,6 @@
 // pass, and Newt's own release pair, newt.bin and newt.manifest.
 import { sha256Hex, toHex } from './digest.ts';
 import type { TargetProfile } from './device-registry.ts';
-import { X3 } from './devices.ts';
 import { manifestMatches, parseManifest } from './manifest.ts';
 export { parseManifest } from './manifest.ts';
 import { classify, HEAD_BYTES, type SlotImage, UNKNOWN_FIRMWARE } from './slots.ts';
@@ -72,7 +71,7 @@ function walked(data: Uint8Array, slotBytes: number, profile: TargetProfile): Wa
 
 // The structure walk checks, the XOR checksum as the last byte of its 16-byte
 // block and, when appended, the SHA-256 of every byte before the digest.
-export async function imageIntact(data: Uint8Array, slotBytes: number, profile: TargetProfile = X3): Promise<boolean> {
+export async function imageIntact(data: Uint8Array, slotBytes: number, profile: TargetProfile): Promise<boolean> {
   const found = walked(data, slotBytes, profile);
   if (!found || found.end > data.length || data[found.digestAt - 1] !== found.checksum) return false;
   if (found.end === found.digestAt) return true;
@@ -82,7 +81,7 @@ export async function imageIntact(data: Uint8Array, slotBytes: number, profile: 
 
 // The bytes the image at the start of `data` occupies, through its appended
 // SHA-256 when it has one, or null when its structure is not complete inside `data`.
-export function imageLength(data: Uint8Array, profile: TargetProfile = X3): number | null {
+export function imageLength(data: Uint8Array, profile: TargetProfile): number | null {
   const found = walked(data, data.length, profile);
   return found ? found.end : null;
 }
@@ -90,7 +89,7 @@ export function imageLength(data: Uint8Array, profile: TargetProfile = X3): numb
 // Whether a chosen file holds bytes other than erased padding (0xff) after the
 // image at its start (x3_slots.extra_data). The page writes the image alone,
 // so padding is dropped; anything else is not the image its digest describes.
-export function extraData(data: Uint8Array, profile: TargetProfile = X3): boolean {
+export function extraData(data: Uint8Array, profile: TargetProfile): boolean {
   const length = imageLength(data, profile);
   return length !== null && hasNonErasedTail(data, length);
 }
@@ -108,7 +107,7 @@ export async function slotImageIntact(
   read: (offset: number, length: number) => Promise<Uint8Array>,
   slot: { readonly offset: number; readonly size: number },
   head: Uint8Array,
-  profile: TargetProfile = X3,
+  profile: TargetProfile,
 ): Promise<boolean> {
   let data = head;
   for (;;) {
@@ -125,10 +124,6 @@ export async function slotImageIntact(
   }
 }
 
-// The largest image any known table's slot takes. The device's own slot size
-// is checked again once its table is read.
-export const SLOT_BYTES = X3.slots.bytes;
-
 export interface Firmware {
   readonly name: string; // what the page calls it: "Newt 0.1.0-alpha.11", "CrossPoint 2.0.0"
   readonly image: Uint8Array; // exactly the app image, through its digest
@@ -136,7 +131,7 @@ export interface Firmware {
   readonly version?: string; // Newt's manifest version, build and digest
   readonly build?: string;
   readonly sha256?: string;
-  readonly target?: TargetProfile['id']; // older X3 callers omit the target
+  readonly target: TargetProfile['id']; // the device it was checked for
 }
 
 // The name a slot or file goes by: Newt by its own mark, another firmware by
@@ -164,7 +159,7 @@ export type Checked = { readonly ok: true; readonly firmware: Firmware } | { rea
 // A chosen .bin: one ESP app image (with an app descriptor, so never a
 // bootloader or a merged flash image), intact, and small enough for a slot.
 // Only erased padding may follow it; the page writes the image alone.
-export async function checkFile(data: Uint8Array, profile: TargetProfile = X3): Promise<Checked> {
+export async function checkFile(data: Uint8Array, profile: TargetProfile): Promise<Checked> {
   if (data.length < HEAD_BYTES) return { ok: false, problem: 'not-firmware' };
   const identity = classify(data.subarray(0, HEAD_BYTES), profile);
   if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };
@@ -179,7 +174,7 @@ export async function checkFile(data: Uint8Array, profile: TargetProfile = X3): 
 }
 
 // The manifest and app must both describe Newt for this profile.
-export async function checkNewt(manifestText: string, data: Uint8Array, profile: TargetProfile = X3): Promise<Firmware | null> {
+export async function checkNewt(manifestText: string, data: Uint8Array, profile: TargetProfile): Promise<Firmware | null> {
   const manifest = parseManifest(manifestText);
   if (!manifest || !manifestMatches(manifest, profile) || data.length !== manifest.size ||
       data.length < HEAD_BYTES || data.length > profile.slots.usableBytes) return null;

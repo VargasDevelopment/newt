@@ -55,10 +55,12 @@ coredump, and never takes an address from the user.
 
 Before writing, the page reads and must accept:
 
-- **The chip and flash:** an ESP32-C3 with 16 MiB.
-- **The partition table** at 0x8000, byte for byte one of the known tables
-  (today only the X3 factory table, `rust/firmware/x3_existing_partitions.csv`).
-  Its MD5 entry and erased filler must match too.
+- **The device:** its chip, flash size and partition table at 0x8000 must
+  all name the page's device and no other (`identifyTarget`,
+  `src/identify.ts`). For the X3 that is an ESP32-C3 with 16 MiB and, byte
+  for byte, the X3 factory table (`rust/firmware/x3_existing_partitions.csv`),
+  its MD5 entry and erased filler included. Any disagreement is unknown, and
+  the page writes nothing. Another chip does not even get the flasher stub.
 - **Which slot boots**, from otadata, by the ESP-IDF bootloader's rule as
   `tools/x3_slots.py` ports it. The followed record must be the newest usable
   one and settled (valid, or undefined without rollback). A pending change is
@@ -92,8 +94,10 @@ boots app0. The page writes sequence 2 into sector 0 to select app1. The
 CrossPoint web flasher writes sequence 1 there, which boots app0 again; the
 page must not copy that, and a negative control proves its tests catch it.
 
-**Newt's own image** comes from the page's own files: `firmware/newt.bin` and
-`firmware/newt.manifest`, as `tools/update_publish.py` writes them. Both the
+**Newt's own image** comes from the page's own files:
+`firmware/xteink-x3/newt.bin` and `firmware/xteink-x3/newt.manifest`, as
+`tools/update_publish.py` writes them. The page fetches only these.
+The X3 copies at `firmware/newt.*` serve older links (see Build). Both the
 build and the page check the size, SHA-256, the whole-image digest and that
 the identity block names the manifest's version and build. If Newt already
 runs at exactly that version and build, the page says so and writes nothing.
@@ -143,13 +147,31 @@ log" button saves the log as one file.
 
 ## Known tables
 
-Only the X3 factory table is accepted. The CrossPoint flasher also accepts
+Each device's table is its profile's `partitions` in the generated registry
+(`src/device-registry.ts`, from `rust/salamander/device/registry.rs`). Only
+the X3 factory table is accepted on an X3. The CrossPoint flasher also accepts
 the X4 table on an X3 (app1 at 0x650000), so some X3s may carry it. The page
 refuses those ("This X3 is set up differently") and withholds the SD card
 recommendation: Newt's Update, Restart into another firmware, and SD card
 installation are untested on that layout.
-Accepting it means adding its exact entries to `KNOWN_TABLES`; the rest of
-the page already reads slot offsets and sizes from the table.
+
+## Devices
+
+The page installs on one device, `pageDevice()` (`src/device-presentation.ts`):
+the one registered device marked released. Every check and every screen takes
+that device's profile; nothing assumes the X3. `src/device-presentation.ts`
+holds what the registry does not: whether the public page offers the device,
+the words for Allow on its prompt, and its SD card install, if any
+(`src/card-path.ts` is the X3's).
+
+The EEGO A4 is registered but not released. The registry holds Newt's
+development table for it, not a table read from a factory unit, so no factory
+A4 identifies, and no public page or build offers it.
+
+Setup choices are read only for settings the device offers
+(`supported`, `src/devices.ts`, the same rule as the firmware's
+`rust/core/src/settings_contract.rs`): a setting's `requires` names a
+capability the device's profile must have.
 
 ## The slot rule's single source
 
@@ -185,29 +207,35 @@ python3 tests/installer_test.py --write
 
 ## CI
 
-With `--negative-controls`, `tests/installer_test.py` runs five controls,
-each breaking one rule in a scratch copy and expecting vitest to fail: blank
-otadata selecting with sequence 1; a write guard that allows any write; a
-selection taking the reserved sequence; the firmware that stays left
-unchecked; and an image the bootloader refuses for segment placement passing
-the check. Public CI installs the locked packages first, so it runs all of
-it. A CI runner without `installer/node_modules` (under `GITHUB_ACTIONS`)
-runs only the vector and wordmark checks and skips the rest with a loud line.
+With `--negative-controls`, `tests/installer_test.py` runs its `CONTROLS`,
+each breaking one rule in a scratch copy and expecting a test of that file to
+fail: among them blank otadata selecting with sequence 1, a write guard that
+allows any write, the firmware that stays left unchecked, a device the page
+did not identify reaching the survey, an unreleased device on the public page,
+and another device's release in its build. Public CI installs the locked
+packages first, so it runs all of it. A CI runner without
+`installer/node_modules` (under `GITHUB_ACTIONS`) runs only the vector and
+wordmark checks and skips the rest with a loud line.
 Locally a missing `installer/node_modules` fails the gate.
 
 ## Build the page
 
-The page serves its own `newt.bin`, so a build needs a Newt release folder
-holding `newt.bin`, `newt.manifest` and the firmware's `NOTICES.txt` (as
-`tools/update_publish.py` writes them). The build refuses a pair whose size,
-SHA-256 or identity disagree.
+The page serves its own `newt.bin`, so a build needs the Newt release folder
+for the page's device, holding `newt.bin`, `newt.manifest` and the firmware's
+`NOTICES.txt` (as `tools/update_publish.py` writes them). The build refuses a
+pair whose size, SHA-256 or identity disagree, or one made for another device,
+and bundles no other device's release (`src/bundle.ts`).
 
 ```sh
 NEWT_RELEASE=/path/to/release/vVERSION pnpm build   # writes dist/
+NEWT_RELEASES=/path/to/releases pnpm build          # takes <device id>/ from a folder of device folders
 ```
 
-`dist/` is the whole site: `index.html`, `assets/`, `firmware/newt.bin`,
-`firmware/newt.manifest`, `firmware/NOTICES.txt` and the page's `NOTICES.txt`.
+`dist/` is the whole site: `index.html`, `assets/`, the page's `NOTICES.txt`
+and `firmware/<device id>/newt.bin`, `newt.manifest` and `NOTICES.txt`, which
+the page loads. The X3's files are also at
+`firmware/newt.bin`, `firmware/newt.manifest` and `firmware/NOTICES.txt`, the
+paths older links and readnewt.com's deploy check use.
 A browser cannot download GitHub Release assets (no CORS header), so the site
 carries its own copy. readnewt.com builds it the same way, from a chosen commit
 of this folder and each published release (docs/RELEASING.md, "Install page").

@@ -1,6 +1,7 @@
 import { ESPLoader } from 'esptool-js';
 import { ESP32C3ROM } from 'esptool-js/lib/targets/esp32c3.js';
 import { describe, expect, it, vi } from 'vitest';
+import { A4, X3 } from '../src/devices.ts';
 import { fromHex, md5Hex } from '../src/digest.ts';
 import { type FlashReader, openX3, readFlash, X3Transport } from '../src/esp.ts';
 import { PortNotOpened } from '../src/session.ts';
@@ -130,8 +131,12 @@ describe('opening the port', () => {
     const stub = vi.spyOn(ESPLoader.prototype, 'runStub').mockResolvedValue(chip);
     const size = vi.spyOn(ESPLoader.prototype, 'detectFlashSize').mockRejectedValue(new Error('Flash ID read failed'));
     try {
-      await expect(openX3(new Port())).resolves.toMatchObject({ chip: 'ESP32-C3', flashBytes: 0 });
+      await expect(openX3(new Port(), X3)).resolves.toMatchObject({ chip: 'ESP32-C3', flashBytes: 0 });
       expect(size).toHaveBeenCalledOnce();
+      // Another device's chip gets no flasher stub: the survey refuses it as it is.
+      stub.mockClear();
+      await expect(openX3(new Port(), A4)).resolves.toMatchObject({ chip: 'ESP32-C3', flashBytes: 0 });
+      expect(stub).not.toHaveBeenCalled();
     } finally {
       size.mockRestore();
       stub.mockRestore();

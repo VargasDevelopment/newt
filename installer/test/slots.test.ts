@@ -18,6 +18,7 @@ import {
   slotOfSeq,
 } from '../src/slots.ts';
 import vectors from './x3-slot-vectors.json';
+import { X3 } from '../src/devices.ts';
 
 const { New, PendingVerify, Valid, Invalid, Aborted, Undefined } = OtaState;
 
@@ -40,7 +41,7 @@ function refusal(run: () => unknown): string | null {
 
 describe("tools/x3_slots.py's vectors", () => {
   it.each(vectors.heads)('classifies $name as $kind', ({ hex, kind, project, shown }) => {
-    const image = classify(fromHex(hex));
+    const image = classify(fromHex(hex), X3);
     expect(image.kind).toBe(kind);
     expect(image.name).toBe(shown);
     if (kind !== 'empty' && kind !== 'invalid') expect(image.project).toBe(project);
@@ -85,7 +86,7 @@ describe('the install plan', () => {
       const pair: [typeof spec | null, typeof spec | null] = [null, null];
       pair[running] = spec;
       const ota = confirmed(running);
-      const found = plan(X3_LAYOUT, ota, await heads(...pair));
+      const found = plan(X3_LAYOUT, ota, await heads(...pair), X3);
       expect([found.running, found.target]).toEqual([running, 1 - running]);
       // Both records are set: the one written is the one the next boot does not follow.
       const followed = bootRecord(readRecords(ota));
@@ -98,14 +99,14 @@ describe('the install plan', () => {
   });
 
   it('selects with the smallest higher sequence when only one record is set', async () => {
-    const found = plan(X3_LAYOUT, otadata(null, [4, Valid]), await heads(null, CROSSPOINT));
+    const found = plan(X3_LAYOUT, otadata(null, [4, Valid]), await heads(null, CROSSPOINT), X3);
     expect([found.running, found.target, found.selection.offset]).toEqual([1, 0, X3_LAYOUT.otadata]);
     expect(readRecords(applied(found))[0]!.seq).toBe(5);
   });
 
   it('on blank otadata, app0 runs and seq 2 in sector 0 selects app1', async () => {
     const blank = new Uint8Array(OTADATA_BYTES).fill(0xff);
-    const found = plan(X3_LAYOUT, blank, await heads(STOCK, null));
+    const found = plan(X3_LAYOUT, blank, await heads(STOCK, null), X3);
     expect([found.running, found.target, found.selection.offset]).toEqual([0, 1, X3_LAYOUT.otadata]);
     const records = readRecords(applied(found));
     // seq 1 would boot app0 again (the xteink-flasher bug the research names).
@@ -119,7 +120,7 @@ describe('the install plan', () => {
 
   it('refuses blank otadata when app0 holds no app', async () => {
     const blank = new Uint8Array(OTADATA_BYTES).fill(0xff);
-    expect(refusal(() => plan(X3_LAYOUT, blank, [new Uint8Array(HEAD_BYTES).fill(0xff), new Uint8Array(HEAD_BYTES)]))).toBe('boot-slot-not-app');
+    expect(refusal(() => plan(X3_LAYOUT, blank, [new Uint8Array(HEAD_BYTES).fill(0xff), new Uint8Array(HEAD_BYTES)], X3))).toBe('boot-slot-not-app');
   });
 
   it('refuses otadata that is neither blank nor selects a slot', async () => {
@@ -127,7 +128,7 @@ describe('the install plan', () => {
     const junk = new Uint8Array(OTADATA_BYTES).fill(0xff);
     junk[100] = 0;
     for (const ota of [junk, otadata([5, Invalid], [6, Aborted]), otadata([0, Valid], null)])
-      expect(refusal(() => plan(X3_LAYOUT, ota, pair))).toBe('no-selection');
+      expect(refusal(() => plan(X3_LAYOUT, ota, pair, X3))).toBe('no-selection');
   });
 
   it('refuses while a change is pending or unconfirmed, and accepts undefined (no rollback)', async () => {
@@ -139,18 +140,18 @@ describe('the install plan', () => {
       otadata(null, [8, PendingVerify]), // no confirmed fallback
       otadata([7, PendingVerify], [8, PendingVerify]),
     ])
-      expect(refusal(() => plan(X3_LAYOUT, ota, pair))).toBe('changing');
-    expect(plan(X3_LAYOUT, otadata([5, Undefined], null), pair).running).toBe(0);
+      expect(refusal(() => plan(X3_LAYOUT, ota, pair, X3))).toBe('changing');
+    expect(plan(X3_LAYOUT, otadata([5, Undefined], null), pair, X3).running).toBe(0);
     // A pending record behind the followed one is older: allowed, and it is the one rewritten.
-    const found = plan(X3_LAYOUT, otadata([7, Valid], [6, PendingVerify]), pair);
+    const found = plan(X3_LAYOUT, otadata([7, Valid], [6, PendingVerify]), pair, X3);
     expect([found.running, found.selection.offset]).toEqual([0, X3_LAYOUT.otadata + SECTOR]);
   });
 
   it('refuses when the slot that boots holds no readable app', async () => {
     const [crossPoint] = await heads(CROSSPOINT);
     const invalid = new Uint8Array(HEAD_BYTES);
-    expect(refusal(() => plan(X3_LAYOUT, confirmed(1), [crossPoint, new Uint8Array(HEAD_BYTES).fill(0xff)]))).toBe('boot-slot-not-app');
-    expect(refusal(() => plan(X3_LAYOUT, confirmed(1), [crossPoint, invalid]))).toBe('boot-slot-not-app');
+    expect(refusal(() => plan(X3_LAYOUT, confirmed(1), [crossPoint, new Uint8Array(HEAD_BYTES).fill(0xff)], X3))).toBe('boot-slot-not-app');
+    expect(refusal(() => plan(X3_LAYOUT, confirmed(1), [crossPoint, invalid], X3))).toBe('boot-slot-not-app');
   });
 
   it("on every shared selection and slot pair, never writes the running slot or the followed record", () => {
@@ -160,7 +161,7 @@ describe('the install plan', () => {
       for (const pair of pairs) {
         let found;
         try {
-          found = plan(X3_LAYOUT, ota, pair);
+          found = plan(X3_LAYOUT, ota, pair, X3);
         } catch (error) {
           if (error instanceof Refused) continue;
           throw error;
@@ -188,11 +189,11 @@ describe('sequence exhaustion', () => {
     [0xfffffffd, 0xfffffffe],
   ])('refuses when only the reserved sequence selects the spare (%i, %i)', async (first, second) => {
     const pair = await heads(CROSSPOINT, CROSSINK);
-    expect(refusal(() => plan(X3_LAYOUT, sectors(first, second), pair))).toBe('sequence-exhausted');
+    expect(refusal(() => plan(X3_LAYOUT, sectors(first, second), pair, X3))).toBe('sequence-exhausted');
   });
 
   it('still selects with the last usable sequence', async () => {
-    const found = plan(X3_LAYOUT, sectors(0xfffffffd, 0xfffffffc), await heads(CROSSPOINT, CROSSINK));
+    const found = plan(X3_LAYOUT, sectors(0xfffffffd, 0xfffffffc), await heads(CROSSPOINT, CROSSINK), X3);
     expect(found.running).toBe(0);
     expect(readRecords(applied(found)).map((record) => record.seq)).toEqual([0xfffffffd, 0xfffffffe]);
     expect(bootSlot(readRecords(applied(found)))).toBe(1);
@@ -201,7 +202,7 @@ describe('sequence exhaustion', () => {
 
 describe('the write guard', () => {
   it('allows the spare slot and the one selection sector, nothing else', async () => {
-    const found = plan(X3_LAYOUT, confirmed(0), await heads(CROSSPOINT, null));
+    const found = plan(X3_LAYOUT, confirmed(0), await heads(CROSSPOINT, null), X3);
     const spare = X3_LAYOUT.slots[1];
     guardWrite(found, spare.offset, 1);
     guardWrite(found, spare.offset, spare.size);
