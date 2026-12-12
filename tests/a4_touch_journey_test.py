@@ -218,16 +218,26 @@ def update_confirm_install(firmware):
 
 
 def card_app_install(firmware):
-    # Install, then Open from Installed; a later visit to Apps shows the same app.
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.app_world(firmware, world, "offer")
-        frames, _ = taps_only(firmware, world, ((276, 658), (200, 547), (200, 317), INERT))
+        taps_only(firmware, world, ((276, 658), (200, 547), INERT))
         assert (world / "nvs/newt_apps/slot0").exists(), "the card app offer's Install row did not install"
-        _, offer, installed, opened = frames
-        assert installed != offer and opened != installed, "Installed's Open row did not open the app"
+
+
+def card_app_open(firmware):
+    # Install with the Confirm key so only Open's row is under test; a later
+    # visit to Apps shows the same app.
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        preview_driver.app_world(firmware, world, "offer")
+        frames, _ = keys_and_taps(firmware, world, [10, preview_driver.CONFIRM, 11, 12],
+                                  ((276, 658), (200, 317), INERT))
+        assert (world / "nvs/newt_apps/slot0").exists(), "the Confirm key did not install the card app"
+        _, _, installed, opened = frames
+        assert opened != installed, "Installed's Open row did not open the app"
         again, _ = taps_only(firmware, world, ((276, 658), INERT))
-        assert again[1] == opened, "Open did not show the installed app"
+        assert again[1] == opened, "Installed's Open row did not open the installed app"
 
 
 def row_label_bottom(pbm, name):
@@ -295,6 +305,7 @@ CONFIRM_ROWS = (
     ("summary Next", setup_summary, "summary did not move on"),
     ("Update Install", update_confirm_install, "Install row did not install"),
     ("card app Install", card_app_install, "Install row did not install"),
+    ("card app Open", card_app_open, "Open row did not open"),
     ("long card app offer", card_app_long_offer, "Install row"),
     ("card app Select", card_app_select, "Select row"),
     ("Pocket pause Edit", pause_edit, "Edit row did not open"),
