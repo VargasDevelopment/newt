@@ -119,16 +119,16 @@ pub fn render_to(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar,
         Page::Offer(offered) => offer(c, offered, current),
         Page::Installed => {
             let name = current.unwrap_or_default();
-            let top = body(c, Some(BODY_TOP), &Text::new().push(name).push(b" is in Apps now."));
-            body(c, top.map(|y| y + 16), b"You can delete the file from your card.")
+            let top = paragraph(c, Some(BODY_TOP), &Text::new().push(name).push(b" is in Apps now."), BODY_PIXELS);
+            paragraph(c, top.map(|y| y + 16), b"You can delete the file from your card.", BODY_PIXELS)
         }
         Page::Refused(problem) => {
-            let top = body(c, Some(BODY_TOP), problem.reason());
+            let top = paragraph(c, Some(BODY_TOP), problem.reason(), BODY_PIXELS);
             let unchanged = match current {
                 Some(name) => Text::new().push(b"Nothing changed. ").push(name).push(b" is still in Apps."),
                 None => Text::new().push(b"Nothing changed."),
             };
-            body(c, top.map(|y| y + 16), &unchanged)
+            paragraph(c, top.map(|y| y + 16), &unchanged, BODY_PIXELS)
         }
         Page::Unconfirmed(offered) => {
             let line = Text::new().push(b"Newt could not confirm the install. After a restart, Apps shows ");
@@ -136,7 +136,7 @@ pub fn render_to(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar,
                 Some(name) => line.push(b"either ").push(name).push(b" or ").push(cstr(offered)).push(b"."),
                 None => line.push(cstr(offered)).push(b", an app saved earlier, or the message it shows now."),
             };
-            body(c, Some(BODY_TOP), &line)
+            paragraph(c, Some(BODY_TOP), &line, BODY_PIXELS)
         }
     };
     // Text that did not fit stops at BOTTOM; the row keeps its place below that.
@@ -145,21 +145,17 @@ pub fn render_to(page: &Page<'_>, running: Option<&Definition>, bar: &SystemBar,
     }
 }
 
-/// A body paragraph at `top`; the next paragraph's top, None once one did not
-/// fit. Option keeps a gap from being added to the canvas's -1 "did not fit".
-fn body(c: &mut UiCanvas<'_>, top: Option<i32>, text: &[u8]) -> Option<i32> {
-    paragraph(c, top?, text, BODY_PIXELS)
-}
-
-fn paragraph(c: &mut UiCanvas<'_>, top: i32, text: &[u8], pixels: u32) -> Option<i32> {
-    let below = c.fixed_complete_paragraph(LEFT, top, Some(text), pixels, WIDTH, BOTTOM);
+/// A paragraph at `top`; the next paragraph's top, None once one did not fit.
+/// Option keeps a gap from being added to the canvas's -1 "did not fit".
+fn paragraph(c: &mut UiCanvas<'_>, top: Option<i32>, text: &[u8], pixels: u32) -> Option<i32> {
+    let below = c.fixed_complete_paragraph(LEFT, top?, Some(text), pixels, WIDTH, BOTTOM);
     (below >= 0).then_some(below)
 }
 
 fn offer(c: &mut UiCanvas<'_>, app: &Definition, current: Option<&[u8]>) -> Option<i32> {
-    let mut top = paragraph(c, BODY_TOP, &app.title, TITLE_PIXELS)?;
+    let mut top = paragraph(c, Some(BODY_TOP), &app.title, TITLE_PIXELS)?;
     if app.subtitle[0] != 0 {
-        top = body(c, Some(top + 10), &app.subtitle)?;
+        top = paragraph(c, Some(top + 10), &app.subtitle, BODY_PIXELS)?;
     }
     c.rect(LEFT, top + 20, WIDTH, 1, true);
     let choices = Text::new()
@@ -173,8 +169,8 @@ fn offer(c: &mut UiCanvas<'_>, app: &Definition, current: Option<&[u8]>) -> Opti
         Some(name) => Text::new().push(b"It will replace ").push(name).push(b" in Apps."),
         None => Text::new().push(b"It will be the app in Apps."),
     };
-    let top = body(c, Some(top + 84), &replaces);
-    body(c, top.map(|y| y + 16), &capabilities(app))
+    let top = paragraph(c, Some(top + 84), &replaces, BODY_PIXELS);
+    paragraph(c, top.map(|y| y + 16), &capabilities(app), BODY_PIXELS)
 }
 
 /// "It works offline. It can ..." from the card actions this app uses, in

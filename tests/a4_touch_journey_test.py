@@ -428,8 +428,8 @@ def main():
             # An offer whose "It will replace ..." line does not fit drew the
             # rest at the card's top, and the row over the header.
             overflow = build([], dependencies=[
-                ("tiny-app/src/install.rs", "body(c, top.map(|y| y + 16), &capabilities(app))",
-                 "body(c, Some(top.unwrap_or(-1) + 16), &capabilities(app))")])
+                ("tiny-app/src/install.rs", "paragraph(c, top.map(|y| y + 16), &capabilities(app), BODY_PIXELS)",
+                 "paragraph(c, Some(top.unwrap_or(-1) + 16), &capabilities(app), BODY_PIXELS)")])
             try:
                 card_app_long_offer(overflow)
             except AssertionError as error:
