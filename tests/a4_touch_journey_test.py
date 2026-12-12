@@ -140,6 +140,14 @@ def saved_state(firmware):
     assert ink(zone, 351, 218, 423, 245) > 0, "saved zone has no current badge"
 
 
+def modal_boundary(firmware):
+    # Beside the time zone modal, over Settings' Update row: the tap only
+    # dismisses the modal and never reaches the page under it.
+    settings, _ = frame_after(firmware, [10], ((440, 658), (500, 120)))
+    dismissed, _ = frame_after(firmware, [10, 11, 12], ((440, 658), (160, 182), (38, 457), (500, 120)))
+    assert dismissed == settings, "a tap beside the modal reached the Settings page under it"
+
+
 # Home's Settings tile, then Settings' fifth row, Apps.
 APPS = ((440, 658), (87, 363))
 
@@ -170,6 +178,7 @@ def main():
     books_modality(firmware)
     reader_page_turn(firmware)
     update_back_tap(firmware)
+    modal_boundary(firmware)
     saved_state(firmware)
     pause_layout(firmware)
     card_app_layout(firmware)
@@ -188,6 +197,11 @@ def main():
             ("saved state", saved_state, "saved zone", [
                 ("system-ui/src/lib.rs", 'Some(b"/ current"), 17, true, 95, true',
                  'Some(b""), 17, true, 95, true')]),
+            ("modal boundary", modal_boundary, "page under it", [
+                ("device-ui/src/screens.rs", "settings(Some(back), bar, state, zone, info, &mut ());",
+                 "settings(Some(back), bar, state, zone, info, targets);"),
+                ("device-ui/src/screens.rs", "settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());",
+                 "settings(frame.as_deref_mut(), bar, state, zone, info, targets);")]),
             ("pause layout", pause_layout, "pause subtitle", [
                 ("tiny-app/src/pause.rs", "LEFT, SUBTITLE_TOP, subtitle, 24, WIDTH, settings_top - 6",
                  "LEFT, SUBTITLE_TOP - 24, subtitle, 24, WIDTH, 190")]),
