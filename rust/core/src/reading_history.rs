@@ -73,6 +73,8 @@ impl CivilDate {
     #[inline]
     pub const fn day(self) -> u16 { self.day }
 
+    // Keep the civil conversion shared across calendar cells, headings and navigation.
+    #[inline(never)]
     pub fn ymd(self) -> (u16, u8, u8) {
         let d = stats_date(self.day);
         (d.year, d.month, d.day)

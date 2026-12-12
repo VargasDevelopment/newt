@@ -230,29 +230,49 @@ def check(firmware, book, orientation="portrait"):
 
 
 def controls():
-    for name, edit, book, message in (
+    for name, edit, journey, message in (
         ("calendar toggle", ("home_startup/statistics.rs",
                              "calendar.future_activity_seen |= prior_future;",
                              "calendar.future_activity_seen |= prior_future; calendar.partial = true;"),
-         None, "Year in rings toggle failed"),
+         "calendar", "Year in rings toggle failed"),
+        ("calendar SD write", ("home_startup/statistics.rs",
+                          "calendar.future_activity_seen |= prior_future;",
+                          'calendar.future_activity_seen |= prior_future;\n'
+                          '                if store.begin("newt_stats_sk", false) == newt_core::durable::StorageOpen::Opened {\n'
+                          '                    let _ = newt_core::durable::commit_bytes(store, "slot0", b"x", &mut [0u8; 1]);\n'
+                          '                    store.end();\n'
+                          '                }'),
+         "calendar", "Calendar wrote to SD or NVS"),
+        ("rings NVS write", ("home_startup/statistics.rs",
+                          "let mut view = ReadingHistoryView::default();",
+                          'if visit.rings() {\n'
+                          '            use newt_core::durable::{Backend, StorageOpen, commit_bytes};\n'
+                          '            let mut probe = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n'
+                          '            if probe.begin("newt_probe", false) == StorageOpen::Opened {\n'
+                          '                let _ = commit_bytes(&mut probe, "k", b"x", &mut [0u8; 1]);\n'
+                          '                probe.end();\n'
+                          '            }\n'
+                          '        }\n'
+                          '        let mut view = ReadingHistoryView::default();'),
+         "calendar", "Calendar wrote to SD or NVS"),
         ("system tabs", ("app_runtime/touch_selection.rs",
                          "return ui.visit.with_history(|h| h.select_tap(index, days));", "return false;"),
-         False, "tabs did not open"),
+         "system", "tabs did not open"),
         ("book Earlier", ("reader_statistics_panel.rs",
                           "ui.stats_earlier = view.as_ref().is_some_and(|v| v.earlier);", "ui.stats_earlier = false;"),
-         True, "Earlier did not reach"),
+         "book", "Earlier did not reach"),
         ("Periods scan", ("home_startup/statistics.rs",
                           "let mut graph = query_history_periods(\n                ledger, clock, load, &periods, cross_ref, import_status, total,\n            );",
                           "let _ = query_history_overview(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), cross_ref, import_status, false);\n"
                           "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, cross_ref, import_status, total);"),
-         False, "expected two January opens, got 3"),
+         "system", "expected two January opens, got 3"),
         ("absent archive becomes zero", ("home_startup/statistics.rs",
                           "let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));",
                           "let load = |month, out: &mut _| match stats.load_month(month, out) {\n"
                           "        StatsLoad::Absent => { *out = newt_core::reading_stats::empty_stats_month(month); ArchiveStatus::Loaded }\n"
                           "        other => ArchiveStatus::from(other),\n"
                           "    };"),
-         False, "absent March archive rendered identically to verified zero"),
+         "system", "absent March archive rendered identically to verified zero"),
         ("zero writes (Days)", ("home_startup/statistics.rs",
                           "let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);",
                           "let (mut days, oldest, anchor_end) = query_history_days(ledger, &query, load);\n"
@@ -261,7 +281,7 @@ def controls():
                           "                let _ = newt_core::durable::commit_bytes(store, \"slot0\", b\"x\", &mut rb);\n"
                           "                store.end();\n"
                           "            }"),
-         False, "Reading history Days wrote to SD"),
+         "system", "Reading history Days wrote to SD"),
         ("zero NVS writes", ("home_startup/statistics.rs",
                           "let mut view = ReadingHistoryView::default();",
                           "let mut nvs_b = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n"
@@ -271,14 +291,14 @@ def controls():
                           "            newt_core::durable::Backend::end(&mut nvs_b);\n"
                           "        }\n"
                           "        let mut view = ReadingHistoryView::default();"),
-         False, "Reading history mutated NVS"),
+         "system", "Reading history mutated NVS"),
     ):
         broken = rust_preview.control([edit], a4=True, optimize=False)
         try:
-            if book is None:
+            if journey == "calendar":
                 calendar_views(broken)
             else:
-                check(broken, book)
+                check(broken, journey == "book")
         except AssertionError as error:
             assert message in str(error), (name, error)
         else:
