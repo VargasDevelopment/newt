@@ -105,11 +105,16 @@ def card_app_open(firmware):
         assert again[2] == opened, "Installed's Open row did not open the installed app"
 
 
+# The A4 page's safe bottom: a row whose label ends below it is off the page.
+PAGE_BOTTOM = 736
+
+
 def row_label_bottom(pbm, name):
-    """The bottom of the lowest inked band in the card body, checked to be a
-    lone row label: one line tall with a blank gap above. In touch modality a
-    row shows only its label."""
-    rows = [y for y in range(160, 724) if ink(pbm, 80, y, 470, y + 1)]
+    """The bottom of the lowest inked band under the header, checked to be a
+    lone row label inside the page: one line tall with a blank gap above. In
+    touch modality a row shows only its label."""
+    rows = [y for y in range(160, 768) if ink(pbm, 80, y, 470, y + 1)]
+    assert rows[-1] < PAGE_BOTTOM, f"the {name} row ends at y {rows[-1]}, below the page"
     label = rows[-1]
     while label - 1 in rows:
         label -= 1

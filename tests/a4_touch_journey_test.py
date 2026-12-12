@@ -146,8 +146,8 @@ APPS = ((440, 658), (87, 363))
 
 def pause_layout(firmware):
     pauses, _ = frame_after(firmware, [10, 11, 1], (*APPS, (4, 430)))
-    # The title band ends at y 152; the subtitle's one line sits just under it.
-    assert ink(pauses, 36, 132, 516, 149) == 0, "pause subtitle collides with the header"
+    # The title band and the Back target end at y 152; the subtitle's one line sits under them.
+    assert ink(pauses, 36, 132, 516, 152) == 0, "pause subtitle collides with the header"
     assert ink(pauses, 36, 150, 516, 176) > 0, "pause subtitle is missing under the title"
 
 

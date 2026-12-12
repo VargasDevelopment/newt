@@ -16,7 +16,8 @@ use newt_ui_canvas::{Frame, paragraph_rows};
 
 pub const BUILTIN_BYTES: &[u8; crate::WIRE_BYTES] = include_bytes!("pocket-pause.app");
 const BODY_TOP: i32 = PAGE_BODY_TOP + 4;
-const SUBTITLE_TOP: i32 = PAGE_BODY_TOP - 8;
+// Under the body top, so the subtitle stays clear of A4's Back target.
+const SUBTITLE_TOP: i32 = PAGE_BODY_TOP;
 const SETTINGS_TOP: i32 = PAGE_BODY_TOP + 50;
 const EDIT: &[u8] = b"Edit";
 
