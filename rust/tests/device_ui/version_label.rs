@@ -1,4 +1,4 @@
-use super::{FirmwareName, SYSTEM_CONTENT_WIDTH, switch_stays, updated_title, version_label, width};
+use super::{FirmwareName, PAGE_TITLE_WIDTH, PAGE_WIDTH, switch_stays, updated_title, version_label, width};
 
 #[test]
 fn version_label_preserves_short_and_full_width_text() {
@@ -21,11 +21,12 @@ fn updated_title_shows_the_whole_version() {
         (b"Updated to 0.4.0".as_slice(), None)
     );
     // The widest 23-character nightly (tools/nightly.py) with a date through
-    // 2035 measures exactly the line's 428 px: '4' is the widest digit and
-    // "0." kerns tighter. From 2040, a 4-digit counter may be cut.
+    // 2035 ('4' is the widest digit) does not fit beside "Updated to", so it
+    // takes the body's first line, which holds it whole.
     let widest = b"0.0.4-dev.20300404.4444";
     assert_eq!(updated_title(&mut line, widest), (b"Updated to".as_slice(), Some(widest.as_slice())));
-    assert_eq!(width(widest, 32, true), SYSTEM_CONTENT_WIDTH);
+    assert!(width(b"Updated to", 32, true) <= PAGE_TITLE_WIDTH);
+    assert!(width(widest, 32, true) <= PAGE_WIDTH);
 }
 
 #[test]
@@ -35,28 +36,49 @@ fn switch_firmware_unknown_copy_fits_above_switch_note() {
         text,
         b"Newt stays on this X3 unless the other firmware replaces it. To return to Newt, visit readnewt.com/install."
     );
-    let rows = newt_ui_canvas::paragraph_rows(Some(text), 21, SYSTEM_CONTENT_WIDTH);
+    let rows = newt_ui_canvas::paragraph_rows(Some(text), 21, PAGE_WIDTH);
     assert!(rows > 0 && 256 + (rows - 1) * 30 + 26 <= 400, "rows={rows}");
 }
 
 #[test]
-fn missing_firmware_hint_fits_with_an_extra_settings_row() {
+fn every_settings_note_fits_the_room_its_list_keeps() {
     use super::{
-        FirmwareSwitch, SettingsRow, SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_ROW_PITCH, SystemBar,
-        SystemButtons, SystemPage, cstr, switch_note,
+        ClockFormat, DeviceInfo, FirmwareSwitch, LIST_NOTE_SPACE, SettingsNotice, SettingsRow, TimeZone, cstr,
+        settings_note, switch_note,
     };
 
     let mut note = [0; 128];
     switch_note(FirmwareSwitch::Missing, FirmwareName::Unknown, &mut note);
-    let note = cstr(&note);
-    assert!(note.windows(b"/Newt/Update/".len()).any(|part| part == b"/Newt/Update/"));
-    assert!(note.ends_with(b"open Update."));
+    let hint = cstr(&note);
+    assert!(hint.windows(b"/Newt/Update/".len()).any(|part| part == b"/Newt/Update/"));
+    assert!(hint.ends_with(b"open Update."));
 
-    // The layout that exposed the clipping had one more row than public Settings.
-    let top = SYSTEM_BODY_TOP + (SettingsRow::ALL.len() as i32 + 1) * SYSTEM_ROW_PITCH + 26;
-    let mut page = SystemPage::new(None, &SystemBar::default(), SystemButtons::none(), None);
-    assert!(
-        page.canvas().paragraph(SYSTEM_CONTENT_LEFT, top, Some(note), 21, SYSTEM_CONTENT_WIDTH, top + 129),
-        "the Settings card clips the missing-firmware hint"
-    );
+    // Settings reserves LIST_NOTE_SPACE under its rows: two 21 px lines.
+    let lines = (LIST_NOTE_SPACE - 26 - 10) / 30 + 1;
+    let notices = [SettingsNotice::None, SettingsNotice::Saved, SettingsNotice::SaveFailed, SettingsNotice::FormatSaved,
+        SettingsNotice::FormatSaveFailed, SettingsNotice::UpdateNotStarted, SettingsNotice::WifiNotStarted,
+        SettingsNotice::QuickStartSaveFailed];
+    let switches = [FirmwareSwitch::Missing, FirmwareSwitch::Available, FirmwareSwitch::Failed,
+        FirmwareSwitch::SaveUnconfirmed, FirmwareSwitch::SwitchUnconfirmed];
+    let names = [FirmwareName::Unknown, FirmwareName::CrossInk, FirmwareName::CrossPoint];
+    let mut checked = 0;
+    for zone in (0..).map_while(TimeZone::from_id) {
+        for format in [ClockFormat::TwelveHour, ClockFormat::TwentyFourHour] {
+            for notice in notices {
+                for firmware_switch in switches {
+                    for other_firmware in names {
+                        let info = DeviceInfo { firmware_switch, other_firmware, ..DeviceInfo::default() };
+                        for row in SettingsRow::ALL {
+                            if settings_note(row, notice, zone, format, &info, &mut note) {
+                                let rows = newt_ui_canvas::paragraph_rows(Some(cstr(&note)), 21, PAGE_WIDTH);
+                                assert!((1..=lines).contains(&rows), "{:?}", core::str::from_utf8(cstr(&note)));
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
 }

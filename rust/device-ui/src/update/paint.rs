@@ -2,7 +2,7 @@
 use super::*;
 use super::dispatch::{can_check, connect_focused, firmware, forget_focused, network_rows, order, present_count,
     returning, sets_up_wifi};
-use crate::{Buffer, TEXT_BOTTOM, cstr};
+use crate::{Buffer, cstr};
 use crate::device_copy::*;
 use core::fmt::Write;
 use newt_core::update_card::FILE_BYTES;
@@ -70,20 +70,23 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
     let check = check_focused(view);
     let wifi = sets_up_wifi(view);
     let returning = offer.is_some_and(|index| returning(view, &view.offers[index]));
-    let mut page = SystemPage::collect(frame, bar, list_buttons(view), Some(b"Update"), targets);
+    let list = PageList::new(PAGE_BODY_TOP, u32::from(count) + 1, Some(u32::from(view.focus)));
+    let mut page = SystemPage::primary(frame, bar, list_buttons(view), Some(b"Update"), targets);
     let mut label = [0; 48]; let mut note = [0; 160]; let mut row = 0;
     for each in &view.offers {
         if !each.present { continue; }
         offer_label(each, &mut label);
-        page.selectable_row(SYSTEM_BODY_TOP, row, Some(&label), row == u32::from(view.focus), row as u8); row += 1;
+        let line = ListRow { label: cstr(&label), end: RowEnd::Opens, target: row as u8, rule: row == 0 };
+        page.list_row(list, row, line); row += 1;
     }
-    page.selectable_row(SYSTEM_BODY_TOP, row, Some(if wifi { b"Set up Wi-Fi".as_slice() } else { b"Check GitHub for updates" }), check, row as u8);
+    let label: &[u8] = if wifi { b"Set up Wi-Fi" } else { b"Check GitHub for updates" };
+    page.list_row(list, row, ListRow { label, end: RowEnd::Opens, target: row as u8, rule: true });
     row += 1;
-    let mut top = SYSTEM_BODY_TOP + row as i32 * SYSTEM_ROW_PITCH + 26;
+    let mut top = list.note_top(row);
     let c = page.canvas();
     let mut paragraph = |text: &[u8]| {
-        let rows = paragraph_rows(Some(text), 21, SYSTEM_CONTENT_WIDTH);
-        c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
+        let rows = paragraph_rows(Some(text), 21, PAGE_WIDTH);
+        c.paragraph(PAGE_LEFT, top, Some(text), 21, PAGE_WIDTH, PAGE_BOTTOM);
         top += rows.max(1) * 30 + 16;
     };
     let show_focus = bar.modality.shows_navigation_focus();
@@ -112,31 +115,30 @@ pub(super) fn networks_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButto
     clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.network_focus), network_rows(view))
 }
 fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
-    let mut page = SystemPage::collect(frame, bar, networks_buttons(view), Some(b"Wi-Fi networks"), targets);
+    let focus = Some(u32::from(view.network_focus));
+    let list = PageList::new(PAGE_BODY_TOP, u32::from(network_rows(view)), focus);
+    let mut page = SystemPage::primary(frame, bar, networks_buttons(view), Some(b"Wi-Fi networks"), targets);
     let mut name = [0; 64]; let mut label = [0; 80]; let mut row = 0;
-    page.selectable_row(SYSTEM_BODY_TOP, row, Some(b"Scan again"), view.network_focus == 0, 0);
+    page.list_row(list, row, ListRow { label: b"Scan again", end: RowEnd::None, target: 0, rule: true });
     for network in view.networks.iter().take(usize::from(view.network_count)) {
         row += 1;
         folded_name(Some(&network.name), b"Unnamed network", &mut name);
-        page.selectable_row_width(SYSTEM_BODY_TOP, row, SYSTEM_CONTENT_WIDTH - 96,
-            Some(&name), u32::from(view.network_focus) == row, row as u8);
-        let c = page.canvas();
         let signal = if network.rssi >= -60 { b"Strong".as_slice() } else if network.rssi >= -70 { b"Good" } else { b"Weak" };
-        c.text(SYSTEM_CONTENT_LEFT + SYSTEM_CONTENT_WIDTH - text_width(Some(signal), 21, false),
-            SYSTEM_BODY_TOP + row as i32 * SYSTEM_ROW_PITCH + 2, Some(signal), 21, false, 96, true);
+        let line = ListRow { label: cstr(&name), end: RowEnd::Value(signal), target: row as u8, rule: row == 1 };
+        page.list_row(list, row, line);
     }
     if view.saved.saved {
         folded_name(Some(&view.saved.name), b"Unnamed network", &mut name);
         for verb in [b"Test".as_slice(), b"Forget"] {
             row += 1; joined(&mut label, &[verb, b" ", &name]);
-            page.selectable_row(SYSTEM_BODY_TOP, row, Some(&label), u32::from(view.network_focus) == row, row as u8);
+            let line = ListRow { label: cstr(&label), end: RowEnd::None, target: row as u8, rule: verb == b"Test" };
+            page.list_row(list, row, line);
         }
     }
     let note = match view.scan { WifiScan::Scanning => Some(b"Looking for networks...".as_slice()),
         WifiScan::Failed => Some(b"Newt could not look for networks.".as_slice()),
         WifiScan::Done if view.network_count == 0 => Some(b"No networks found.".as_slice()), _ => None };
-    if let Some(note) = note { page.canvas().paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + (row + 1) as i32 * SYSTEM_ROW_PITCH + 26,
-        Some(note), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM); }
+    if let Some(note) = note { page.canvas().paragraph(PAGE_LEFT, list.note_top(row + 1), Some(note), 21, PAGE_WIDTH, PAGE_BOTTOM); }
 }
 pub(super) fn password_buttons<P: Password, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
@@ -158,28 +160,28 @@ fn row_hint(show_focus: bool) -> Option<&'static [u8]> {
 fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
     let complete = view.password.size() >= PASSWORD_MINIMUM;
-    let mut page = SystemPage::collect(frame, bar, password_buttons(view), Some(b"Wi-Fi password"), targets);
+    let mut page = SystemPage::primary(frame, bar, password_buttons(view), Some(b"Wi-Fi password"), targets);
     let c = page.canvas(); let mut text = [0; PASSWORD_BYTES + 1];
     folded_name(Some(&view.joining.name), b"Unnamed network", &mut text);
-    c.text(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP, Some(&text), 24, true, SYSTEM_CONTENT_WIDTH, true);
-    const FIELD_TOP: i32 = SYSTEM_BODY_TOP + 44;
-    c.outline(SYSTEM_CONTENT_LEFT, FIELD_TOP, SYSTEM_CONTENT_WIDTH, 52);
+    c.text(PAGE_LEFT, PAGE_BODY_TOP, Some(&text), 24, true, PAGE_WIDTH, true);
+    const FIELD_TOP: i32 = PAGE_BODY_TOP + 44;
+    c.outline(PAGE_LEFT, FIELD_TOP, PAGE_WIDTH, 52);
     let typed = view.password.size(); text[..typed].fill(b'*'); text[typed] = 0;
-    c.text(SYSTEM_CONTENT_LEFT + 12, FIELD_TOP + 13, Some(&text), 24, false, SYSTEM_CONTENT_WIDTH - 24, true);
+    c.text(PAGE_LEFT + 12, FIELD_TOP + 13, Some(&text), 24, false, PAGE_WIDTH - 24, true);
     let _ = write!(Buffer::new(&mut text), "{} {}.{}", typed, if typed == 1 { "character" } else { "characters" },
         if complete { "" } else { " At least 8." });
-    c.text(SYSTEM_CONTENT_LEFT, FIELD_TOP + 72, Some(&text), 21, false, SYSTEM_CONTENT_WIDTH, true);
+    c.text(PAGE_LEFT, FIELD_TOP + 72, Some(&text), 21, false, PAGE_WIDTH, true);
     if let Some(hint) = row_hint(bar.modality.shows_navigation_focus()) {
-        c.paragraph(SYSTEM_CONTENT_LEFT, FIELD_TOP + 110, Some(hint), 21, SYSTEM_CONTENT_WIDTH, FIELD_TOP + 170);
+        c.paragraph(PAGE_LEFT, FIELD_TOP + 110, Some(hint), 21, PAGE_WIDTH, FIELD_TOP + 170);
     }
-    const UNIT: i32 = SYSTEM_CONTENT_WIDTH / 20;
-    // The keyboard's last row ends 12 px above the card's bottom edge.
-    const KEYS_TOP: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 12 - 4 * 54 - 50;
+    const UNIT: i32 = PAGE_WIDTH / 20;
+    // The keyboard's last row ends on the page's bottom.
+    const KEYS_TOP: i32 = PAGE_BOTTOM - 4 * 54 - 50;
     const _: () = assert!(KEYS_TOP >= FIELD_TOP + 170, "the keys clear the hint text");
     for r in 0..keyboard::rows(view.symbols) {
         let count = keyboard::columns(view.symbols, view.shifted, r);
         let units: i32 = (0..count).filter_map(|k| keyboard::key(view.symbols, view.shifted, r, k)).map(|key| key.width).sum();
-        let mut x = SYSTEM_CONTENT_LEFT + (SYSTEM_CONTENT_WIDTH - units * UNIT) / 2;
+        let mut x = PAGE_LEFT + (PAGE_WIDTH - units * UNIT) / 2;
         let top = KEYS_TOP + i32::from(r) * 54;
         for k in 0..count {
             let Some(key) = keyboard::key(view.symbols, view.shifted, r, k) else { continue; };
@@ -209,7 +211,7 @@ fn confirm_return_note(name: FirmwareName, out: &mut [u8; 160]) {
 }
 fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let buttons = confirm_buttons(view);
-    let mut page = SystemPage::collect(frame, bar, buttons, Some(b"Update"), targets);
+    let mut page = SystemPage::primary(frame, bar, buttons, Some(b"Update"), targets);
     let Some(index) = focused_offer(view) else { return; };
     let bottom = confirm_text(view, &view.offers[index], page.canvas());
     if let Some(label) = buttons.confirm { page.confirm_row(label, || bottom); }
@@ -217,10 +219,10 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
 /// The question and its notes; returns the top of the space below them.
 fn confirm_text<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, c: &mut UiCanvas<'_>) -> i32 {
     let returning = returning(view, offer);
-    let mut top = SYSTEM_BODY_TOP + 14;
+    let mut top = PAGE_BODY_TOP + 14;
     let mut paragraph = |text: &[u8], size: u32| {
-        let rows = paragraph_rows(Some(text), size, SYSTEM_CONTENT_WIDTH);
-        c.paragraph(SYSTEM_CONTENT_LEFT, top, Some(text), size, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
+        let rows = paragraph_rows(Some(text), size, PAGE_WIDTH);
+        c.paragraph(PAGE_LEFT, top, Some(text), size, PAGE_WIDTH, PAGE_BOTTOM);
         top += rows.max(1) * (size as i32 + 9) + 16;
     };
     let mut text = [0; 160]; let other = firmware_title(view.target_name);
@@ -344,7 +346,7 @@ mod tests {
             b"Newt stays installed. The X3 then restarts into the new firmware. To return to Newt, visit readnewt.com/install."
         );
         assert!(unknown.len() < text.len());
-        assert!(paragraph_rows(Some(unknown), 21, SYSTEM_CONTENT_WIDTH) <= 4);
+        assert!(paragraph_rows(Some(unknown), 21, PAGE_WIDTH) <= 4);
 
         confirm_return_note(FirmwareName::CrossPoint, &mut text);
         let known = cstr(&text);

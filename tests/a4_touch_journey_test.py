@@ -98,12 +98,13 @@ def home_focus(firmware):
 def settings_modality(firmware):
     # At row zero, Up is clamped. It should show focus once. A tap on
     # unavailable Other firmware is accepted but its action is a no-op.
-    taps = ((440, 658), (87, 396), (87, 396), (4, 430))
+    taps = ((440, 658), (87, 410), (87, 410), (4, 430))
     touch, _ = frame_after(firmware, [10], taps)
     buttons, counted = frame_after(firmware, [10, 4, 4], taps)
     resumed, counted_return = frame_after(firmware, [10, 4, 4, 11, 12], taps)
-    assert ink(touch, 74, 178, 83, 195) == 0, "touch Settings shows a row cursor"
-    assert ink(buttons, 74, 178, 83, 195) > 0, "physical navigation did not restore the Settings cursor"
+    # Button focus fills the first row black; its left edge is clear of the label.
+    assert ink(touch, 38, 160, 45, 190) == 0, "touch Settings shows a row cursor"
+    assert ink(buttons, 38, 160, 45, 190) > 0, "physical navigation did not restore the Settings cursor"
     assert counted[2] == 1 and counted[3] == 0, counted
     assert resumed == touch, "touch return left focus chrome in Settings"
     assert counted_return[4] == 1 and counted_return[5] == 0, f"touch transition repaint counts: {counted_return}"
@@ -127,7 +128,7 @@ def reader_page_turn(firmware):
 
 
 def update_back_tap(firmware):
-    taps = ((440, 658), (120, 438), (100, 125), (4, 430))
+    taps = ((440, 658), (120, 457), (100, 125), (4, 430))
     touch, _ = frame_after(firmware, [10, 11], taps, update="same")
     # Show button focus, open the confirm screen, then tap Back on that page.
     returned, _ = frame_after(firmware, [10, 11, 4, 1, 12], taps, update="same")
@@ -140,13 +141,14 @@ def saved_state(firmware):
 
 
 # Home's Settings tile, then Settings' fifth row, Apps.
-APPS = ((440, 658), (87, 353))
+APPS = ((440, 658), (87, 363))
 
 
 def pause_layout(firmware):
     pauses, _ = frame_after(firmware, [10, 11, 1], (*APPS, (4, 430)))
-    assert ink(pauses, 74, 147, 420, 187) > 0, "pause subtitle collides with the header"
-    assert ink(pauses, 74, 194, 420, 220) > 0, "pause subtitle is missing its second line"
+    # The title band ends at y 152; the subtitle's one line sits just under it.
+    assert ink(pauses, 36, 132, 516, 149) == 0, "pause subtitle collides with the header"
+    assert ink(pauses, 36, 150, 516, 176) > 0, "pause subtitle is missing under the title"
 
 
 def card_app_layout(firmware):

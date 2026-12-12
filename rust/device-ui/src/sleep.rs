@@ -2,7 +2,7 @@ use crate::*;
 use crate::{Buffer, assets::*, cstr, para, valid_geometry, width};
 use core::fmt::Write;
 use newt_core::settings_contract::{HOLIDAY_OUTFITS, SLEEP_SCREEN, on_off};
-use newt_system_ui::{SYSTEM_BODY_TOP, SYSTEM_CONTENT_LEFT, SYSTEM_CONTENT_WIDTH, SYSTEM_ROW_PITCH};
+use newt_system_ui::{ListRow, PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT, PAGE_WIDTH, PageList, RowEnd};
 use newt_ui_canvas::{book_title, fold_text};
 pub fn sleep_inverted(e: &SleepExtras) -> bool {
     e.habit == ReadingHabit::Night
@@ -495,7 +495,8 @@ pub(crate) fn render_sleep_screen_settings_to(
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let pos = focus.min(3);
-    let mut page = SystemPage::collect(
+    let list = PageList::new(PAGE_BODY_TOP, 4, Some(pos));
+    let mut page = SystemPage::primary(
         frame,
         bar,
         crate::buttons::sleep_screen_buttons(pos),
@@ -507,10 +508,12 @@ pub(crate) fn render_sleep_screen_settings_to(
     let names = const { SLEEP_SCREEN.labels::<3>().texts };
     let mut buf = [0; 96];
     for i in 0..3 {
-        let _ = write!(Buffer::new(&mut buf), "{}: {}", names[i], on_off(on[i]));
-        page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&buf), i as u32 == pos, i as u8);
+        let end = RowEnd::Value(on_off(on[i]).as_bytes());
+        let row = ListRow { label: names[i].as_bytes(), end, target: i as u8, rule: i == 0 };
+        page.list_row(list, i as u32, row);
     }
-    page.selectable_row(SYSTEM_BODY_TOP, 3, Some(HOLIDAY_OUTFITS.name.as_bytes()), pos == 3, 3);
+    let holidays = ListRow { label: HOLIDAY_OUTFITS.name.as_bytes(), end: RowEnd::Opens, target: 3, rule: true };
+    page.list_row(list, 3, holidays);
     let notes = [
         "Shows your book's title and progress. Anyone who sees the device can read it.",
         "Dots for the last 7 days, filled on days you read. A full week also shows your streak.",
@@ -540,5 +543,5 @@ pub(crate) fn render_sleep_screen_settings_to(
     } else {
         notes[i].as_bytes()
     };
-    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 4 * SYSTEM_ROW_PITCH + 26, note, 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 327);
+    para(page.canvas(), PAGE_LEFT, list.note_top(4), note, 21, PAGE_WIDTH, PAGE_BOTTOM);
 }

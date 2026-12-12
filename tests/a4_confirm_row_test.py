@@ -45,7 +45,7 @@ def screen(world):
 # its own action draws it as a row; these taps land on those rows.
 INERT = (4, 430)
 # Home's Settings tile, then Settings' fifth row, Apps.
-APPS = ((440, 658), (87, 353))
+APPS = ((440, 658), (87, 363))
 
 
 def setup_summary(firmware):
@@ -75,7 +75,7 @@ def update_confirm_install(firmware):
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.update_fixtures.write(world, update="newer", a4=True)
         payload = (world / "card/Newt/Update/newt.bin").read_bytes()
-        _, serial = taps_only(firmware, world, ((440, 658), (220, 444), (220, 188), (200, 315)))
+        _, serial = taps_only(firmware, world, ((440, 658), (220, 457), (220, 180), (200, 296)))
         assert "Newt restarting into the new Newt" in serial, "Update's Install row did not install"
         app1 = (world / "partitions/app1.bin").read_bytes()
         assert app1[:len(payload)] == payload and rust_preview.other_slot_selected(world), \
@@ -86,7 +86,7 @@ def card_app_install(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.app_world(firmware, world, "offer")
-        taps_only(firmware, world, (*APPS, (200, 547), INERT))
+        taps_only(firmware, world, (*APPS, (200, 495), INERT))
         assert (world / "nvs/newt_apps/slot0").exists(), "the card app offer's Install row did not install"
 
 
@@ -97,7 +97,7 @@ def card_app_open(firmware):
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.app_world(firmware, world, "offer")
         frames, _ = keys_and_taps(firmware, world, [10, 11, preview_driver.CONFIRM, 12, 13],
-                                  (*APPS, (200, 317), INERT))
+                                  (*APPS, (200, 266), INERT))
         assert (world / "nvs/newt_apps/slot0").exists(), "the Confirm key did not install the card app"
         _, _, _, installed, opened = frames
         assert opened != installed, "Installed's Open row did not open the app"
@@ -122,13 +122,15 @@ def row_label_bottom(pbm, name):
 
 def wide_app(version):
     source = json.loads((preview_driver.APP_FIXTURES / "quiet-hour.json").read_text())
-    source.update(title="MMMMMMMM MMMMMMMM MMMMMMMM MMMMM", subtitle="W" * 9 + (" " + "W" * 9) * 5, version=version)
+    # Each word is wider than half a line, so the longest valid title and
+    # subtitle take a line per word: the tallest offer an app can ask for.
+    source.update(title=" ".join(["M" * 10] * 3), subtitle=" ".join(["W" * 12] * 5), version=version)
     return newt_package.encode_app(newt_package.validate_source(json.dumps(source).encode()))
 
 
 def card_app_long_offer(firmware):
-    # The widest title and a long subtitle still leave the Install row its own
-    # place, also when the update's "It will replace ..." line no longer fits.
+    # The tallest title and subtitle still leave the Install row its own
+    # place, also when the update's longer text no longer fits.
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         (world / "card/Newt/Apps").mkdir(parents=True)
@@ -160,7 +162,7 @@ def card_app_select(firmware):
 def pause_edit(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
-        frames, _ = taps_only(firmware, world, (*APPS, (200, 386), (112, 127), INERT))
+        frames, _ = taps_only(firmware, world, (*APPS, (200, 326), (112, 127), INERT))
         _, _, prompt, edit, back = frames
         assert edit != prompt, "Pocket pause's Edit row did not open Your pauses"
         assert back == prompt, "Back from Your pauses did not return to the pause"
@@ -171,7 +173,7 @@ def pause_edit_when_off(firmware):
     with host_common.native_fixture_root() as world:
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         # Apps, Edit, the three pauses' rows to Off, then Save pauses.
-        saved, _ = taps_only(firmware, world, (*APPS, (200, 386), (200, 267), (200, 312), (200, 353), (200, 398), INERT))
+        saved, _ = taps_only(firmware, world, (*APPS, (200, 326), (200, 230), (200, 287), (200, 343), (200, 399), INERT))
         off = saved[-1]
         bottom = row_label_bottom((world / "frame.pbm").read_bytes(), "pauses-off Edit")
         # A cold boot keeps the saved choice.
@@ -238,7 +240,7 @@ def main():
             print("PASS A4 negative control: pauses-off Edit")
             # Without the shared row, each page's Confirm is out of reach again.
             no_rows = build([], dependencies=[
-                ("system-ui/src/lib.rs", "draw_confirm_row(&mut self.canvas, &layout::SHELL, top(), label, &mut self.targets);",
+                ("system-ui/src/lib.rs", "draw_confirm_row(&mut self.canvas, &layout::SHELL, self.area, top(), label, &mut self.targets);",
                  "let _ = (top, label);")])
             for name, check, expected in CONFIRM_ROWS:
                 try:
@@ -248,11 +250,10 @@ def main():
                 else:
                     raise AssertionError(f"{name} row negative control survived")
                 print(f"PASS A4 negative control: {name} row")
-            # An offer whose "It will replace ..." line does not fit drew the
-            # rest at the card's top, and the row over the header.
+            # An offer whose last paragraph does not fit would hand the
+            # canvas's -1 "did not fit" on as its bottom, and put the row over the header.
             overflow = build([], dependencies=[
-                ("tiny-app/src/install.rs", "paragraph(c, top.map(|y| y + 16), &capabilities(app), BODY_PIXELS)",
-                 "paragraph(c, Some(top.unwrap_or(-1) + 16), &capabilities(app), BODY_PIXELS)")])
+                ("tiny-app/src/install.rs", "(below >= 0).then_some(below)", "Some(below)")])
             try:
                 card_app_long_offer(overflow)
             except AssertionError as error:

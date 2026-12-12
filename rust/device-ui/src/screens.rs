@@ -69,31 +69,33 @@ fn settings(
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let row = state.settings_row;
-    let mut page = SystemPage::collect(
+    let rows = state.settings_rows();
+    let count = rows.len() as u32;
+    let list = PageList::new(PAGE_BODY_TOP, count, rows.iter().position(|r| *r == row).map(|i| i as u32));
+    let mut page = SystemPage::primary(
         frame,
         bar,
         crate::buttons::settings_buttons(state, info.firmware_switch),
         Some(b"Settings"),
         targets,
     );
-    let mut label = [0; 48];
-    let mut note = [0; 128];
-    let rows = state.settings_rows();
+    let mut restart = [0; 48];
     for (i, r) in rows.iter().enumerate() {
-        let mut b = Buffer::new(&mut label);
-        let _ = match r {
-            SettingsRow::TimeZone => write!(b, "{}: {}", const { TIME_ZONE.name }, time_zone_label(zone)),
+        let (label, end): (&[u8], _) = match r {
+            SettingsRow::TimeZone => (TIME_ZONE.name.as_bytes(), RowEnd::Value(time_zone_label(zone).as_bytes())),
             SettingsRow::TimeFormat => {
-                write!(b, "{}: {}", const { TIME_FORMAT.name }, clock_format_label(bar.format))
+                (TIME_FORMAT.name.as_bytes(), RowEnd::Value(clock_format_label(bar.format).as_bytes()))
             }
             // With no other firmware there is nothing to restart into; the note says how to add one.
+            // Its tap is still accepted (a no-op), so it returns the page to touch like any row.
             SettingsRow::FirmwareSwitch if info.firmware_switch == FirmwareSwitch::Missing => {
-                b.write_str("Other firmware")
+                (b"Other firmware", RowEnd::Quiet(b"None"))
             }
             SettingsRow::FirmwareSwitch => {
-                write!(b, "Restart into {}", info.other_firmware.title())
+                let _ = write!(Buffer::new(&mut restart), "Restart into {}", info.other_firmware.title());
+                (cstr(&restart), RowEnd::Opens)
             }
-            _ => b.write_str(match r {
+            _ => (match r {
                 SettingsRow::SleepScreen => SLEEP_SCREEN.name,
                 SettingsRow::Diagnostics => "Diagnostics",
                 SettingsRow::Apps => "Apps",
@@ -104,80 +106,92 @@ fn settings(
                 #[cfg(feature = "a4")]
                 SettingsRow::Frontlight => newt_core::settings_contract::FRONTLIGHT.name,
                 _ => "",
-            }),
+            }.as_bytes(), RowEnd::Opens),
         };
-        page.selectable_row(SYSTEM_BODY_TOP, i as u32, Some(&label), *r == row, i as u8);
+        let rule = matches!(r, SettingsRow::TimeZone | SettingsRow::SleepScreen
+            | SettingsRow::FirmwareSwitch | SettingsRow::About);
+        page.list_row(list, i as u32, ListRow { label, end, target: i as u8, rule });
     }
-    let notice = state.settings_notice;
-    let row = if bar.modality.shows_navigation_focus() {
-        row
+    // Buttons describe the focused row; touch shows only a notice's note.
+    let note_row = if bar.modality.shows_navigation_focus() {
+        Some(row)
     } else {
-        match notice {
-            SettingsNotice::Saved | SettingsNotice::SaveFailed => SettingsRow::TimeZone,
-            SettingsNotice::FormatSaved | SettingsNotice::FormatSaveFailed => SettingsRow::TimeFormat,
-            SettingsNotice::UpdateNotStarted => SettingsRow::Update,
-            SettingsNotice::WifiNotStarted => SettingsRow::Wifi,
-            SettingsNotice::QuickStartSaveFailed => SettingsRow::QuickStart,
+        match state.settings_notice {
+            SettingsNotice::Saved | SettingsNotice::SaveFailed => Some(SettingsRow::TimeZone),
+            SettingsNotice::FormatSaved | SettingsNotice::FormatSaveFailed => Some(SettingsRow::TimeFormat),
+            SettingsNotice::UpdateNotStarted => Some(SettingsRow::Update),
+            SettingsNotice::WifiNotStarted => Some(SettingsRow::Wifi),
+            SettingsNotice::QuickStartSaveFailed => Some(SettingsRow::QuickStart),
             _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
-                | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => SettingsRow::FirmwareSwitch,
-            _ => return,
+                | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => Some(SettingsRow::FirmwareSwitch),
+            _ => None,
         }
     };
-    if row == SettingsRow::FirmwareSwitch {
-        switch_note(info.firmware_switch, info.other_firmware, &mut note);
-    } else {
-        let mut b = Buffer::new(&mut note);
-        let _ = match row {
-            SettingsRow::QuickStart if notice == SettingsNotice::QuickStartSaveFailed => {
-                b.write_str("Could not confirm the save. After a restart it may change.")
-            }
-            SettingsRow::QuickStart => b.write_str("Walk through setup again."),
-            SettingsRow::About => b.write_str("Newt's version and What's new."),
-            SettingsRow::Update => b.write_str(if notice == SettingsNotice::UpdateNotStarted {
-                "Save unconfirmed. Update not started. Open your book and go back to save again."
-            } else {
-                "Saves your place, then restarts to check for updates."
-            }),
-            SettingsRow::Wifi => b.write_str(if notice == SettingsNotice::WifiNotStarted {
-                "Save unconfirmed. Wi-Fi not opened. Open your book and go back to save again."
-            } else {
-                "Saves your place, then restarts to set up Wi-Fi."
-            }),
-            SettingsRow::TimeZone | SettingsRow::TimeFormat => {
-                let (failed, saved, value, help) = if row == SettingsRow::TimeZone {
-                    (
-                        SettingsNotice::SaveFailed,
-                        SettingsNotice::Saved,
-                        time_zone_label(zone),
-                        "Whole device. Sets the Home clock.",
-                    )
-                } else {
-                    (
-                        SettingsNotice::FormatSaveFailed,
-                        SettingsNotice::FormatSaved,
-                        clock_format_label(bar.format),
-                        "12-hour: 9:41 PM. 24-hour: 21:41.",
-                    )
-                };
-                if notice == failed {
-                    write!(
-                        b,
-                        "Could not confirm the save. Home keeps {}; after a restart it may change.",
-                        value
-                    )
-                } else {
-                    b.write_str(if notice == saved {
-                        "Saved. Home shows this time."
-                    } else {
-                        help
-                    })
-                }
-            }
-            _ => return,
-        };
+    let mut note = [0; 128];
+    if note_row.is_some_and(|r| settings_note(r, state.settings_notice, zone, bar.format, info, &mut note)) {
+        para(page.canvas(), PAGE_LEFT, list.note_top(count), &note, 21, PAGE_WIDTH, PAGE_BOTTOM);
     }
-    let note_top = SYSTEM_BODY_TOP + rows.len() as i32 * SYSTEM_ROW_PITCH + 26;
-    para(page.canvas(), SYSTEM_CONTENT_LEFT, note_top, &note, 21, SYSTEM_CONTENT_WIDTH, note_top + 129);
+}
+
+/// The note under Settings for `row`, or false when it has none.
+fn settings_note(
+    row: SettingsRow, notice: SettingsNotice, zone: TimeZone, format: ClockFormat, info: &DeviceInfo<'_>,
+    note: &mut [u8; 128],
+) -> bool {
+    if row == SettingsRow::FirmwareSwitch {
+        switch_note(info.firmware_switch, info.other_firmware, note);
+        return true;
+    }
+    let mut b = Buffer::new(note);
+    let _ = match row {
+        SettingsRow::QuickStart if notice == SettingsNotice::QuickStartSaveFailed => {
+            b.write_str("Could not confirm the save. After a restart it may change.")
+        }
+        SettingsRow::QuickStart => b.write_str("Walk through setup again."),
+        SettingsRow::About => b.write_str("Newt's version and What's new."),
+        SettingsRow::Update => b.write_str(if notice == SettingsNotice::UpdateNotStarted {
+            "Save unconfirmed. Update not started. Open your book and go back to save again."
+        } else {
+            "Saves your place, then restarts to check for updates."
+        }),
+        SettingsRow::Wifi => b.write_str(if notice == SettingsNotice::WifiNotStarted {
+            "Save unconfirmed. Wi-Fi not opened. Open your book and go back to save again."
+        } else {
+            "Saves your place, then restarts to set up Wi-Fi."
+        }),
+        SettingsRow::TimeZone | SettingsRow::TimeFormat => {
+            let (failed, saved, value, help) = if row == SettingsRow::TimeZone {
+                (
+                    SettingsNotice::SaveFailed,
+                    SettingsNotice::Saved,
+                    time_zone_label(zone),
+                    "Whole device. Sets the Home clock.",
+                )
+            } else {
+                (
+                    SettingsNotice::FormatSaveFailed,
+                    SettingsNotice::FormatSaved,
+                    clock_format_label(format),
+                    "12-hour: 9:41 PM. 24-hour: 21:41.",
+                )
+            };
+            if notice == failed {
+                write!(
+                    b,
+                    "Could not confirm the save. Home keeps {}; after a restart it may change.",
+                    value
+                )
+            } else {
+                b.write_str(if notice == saved {
+                    "Saved. Home shows this time."
+                } else {
+                    help
+                })
+            }
+        }
+        _ => return false,
+    };
+    true
 }
 // Leave room for the longest prefix and all 23 version bytes.
 fn version_label<'a>(line: &'a mut [u8; 34], prefix: &[u8], version: &[u8]) -> &'a [u8] {
@@ -195,7 +209,7 @@ const TITLE_PITCH: i32 = 40;
 /// a SemVer version with wide letters or build metadata may still be cut.
 fn updated_title<'a>(line: &'a mut [u8; 34], version: &'a [u8]) -> (&'a [u8], Option<&'a [u8]>) {
     let title = version_label(line, b"Updated to ", version);
-    if width(title, 32, true) <= SYSTEM_CONTENT_WIDTH {
+    if width(title, 32, true) <= PAGE_TITLE_WIDTH {
         (title, None)
     } else {
         (b"Updated to", Some(version))
@@ -204,7 +218,8 @@ fn updated_title<'a>(line: &'a mut [u8; 34], version: &'a [u8]) -> (&'a [u8], Op
 
 fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: BuildIdentity<'_>, targets: &mut impl newt_system_ui::HitTargetSink) {
     let selected = view == AboutView::WhatsNewRow;
-    let mut page = SystemPage::collect(
+    let list = PageList::new(PAGE_BODY_TOP + ABOUT_LIST_OFFSET, 2, Some(u32::from(selected)));
+    let mut page = SystemPage::primary(
         frame,
         bar,
         crate::buttons::about_buttons(view),
@@ -212,33 +227,29 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
         targets,
     );
     let heading = named_copy!(ABOUT_HEADING, DEVICE_NAME).as_bytes();
-    text(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, heading, 24, true, SYSTEM_CONTENT_WIDTH);
-    text(
-        page.canvas(),
-        SYSTEM_CONTENT_LEFT,
-        SYSTEM_BODY_TOP + 65,
-        b"Offline reading. Little apps.",
-        21,
-        false,
-        SYSTEM_CONTENT_WIDTH,
-    );
-    let mut version = [0; 34];
-    page.selectable_row(SYSTEM_BODY_TOP + 138, 0, Some(version_label(&mut version, b"Version: ", build.version)), !selected, 0);
+    text(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 8, heading, 24, true, PAGE_WIDTH);
+    text(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 50, b"Offline reading. Little apps.", 21, false, PAGE_WIDTH);
+    let version = ListRow { label: b"Version", end: RowEnd::Value(build.version), target: 0, rule: true };
+    page.list_row(list, 0, version);
+    page.list_row(list, 1, ListRow { label: b"What's new", end: RowEnd::Opens, target: 1, rule: false });
+    let mut top = list.note_top(2);
     let mut line = [0; 48];
     if format_build_line(build, &mut line) {
-        text(page.canvas(), SYSTEM_CONTENT_LEFT + INDENT, SYSTEM_BODY_TOP + 185, &line, 21, false, SYSTEM_CONTENT_WIDTH - INDENT);
+        text(page.canvas(), PAGE_LEFT, top, &line, 21, false, PAGE_WIDTH);
+        top += 40;
     }
-    page.selectable_row(SYSTEM_BODY_TOP + 138, 2, Some(b"What's new"), selected, 1);
     para(
         page.canvas(),
-        SYSTEM_CONTENT_LEFT,
-        SYSTEM_BODY_TOP + 313,
+        PAGE_LEFT,
+        top,
         b"Built on official FreeInk. Third-party source and font licenses are preserved.",
         21,
-        SYSTEM_CONTENT_WIDTH,
-        TEXT_BOTTOM,
+        PAGE_WIDTH,
+        PAGE_BOTTOM,
     );
 }
+/// About's heading and tagline sit above its rows.
+const ABOUT_LIST_OFFSET: i32 = 96;
 #[inline]
 fn switch_stays(name: FirmwareName) -> &'static [u8] {
     match name {
@@ -247,7 +258,7 @@ fn switch_stays(name: FirmwareName) -> &'static [u8] {
     }.as_bytes()
 }
 fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, name: FirmwareName, targets: &mut impl newt_system_ui::HitTargetSink) {
-    let mut page = SystemPage::collect(
+    let mut page = SystemPage::primary(
         frame,
         bar,
         crate::buttons::firmware_switch_buttons(slot),
@@ -258,7 +269,7 @@ fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, na
     let mut b = Buffer::new(&mut buf);
     if slot == FirmwareSwitch::Switching {
         let _ = write!(b, "Switching to {}…", name.title());
-        para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, &buf, 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 154);
+        para(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 14, &buf, 24, PAGE_WIDTH, PAGE_BODY_TOP + 154);
         return;
     }
     let _ = write!(
@@ -266,13 +277,13 @@ fn firmware(frame: Option<&mut Frame>, bar: &SystemBar, slot: FirmwareSwitch, na
         "Newt saves your place, then restarts into {}.",
         name.title()
     );
-    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 14, &buf, 24, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 94);
+    para(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 14, &buf, 24, PAGE_WIDTH, PAGE_BODY_TOP + 94);
     // Unnamed firmware (such as the X3's own) has no card picker; readnewt.com/install covers card and USB.
     // Whole strings, not a write!: a format call costs more flash than the repeated words.
-    para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 110, switch_stays(name), 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 254);
+    para(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 110, switch_stays(name), 21, PAGE_WIDTH, PAGE_BODY_TOP + 254);
     if slot != FirmwareSwitch::Available {
         switch_note(slot, name, &mut buf);
-        para(page.canvas(), SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 270, &buf, 21, SYSTEM_CONTENT_WIDTH, SYSTEM_BODY_TOP + 394);
+        para(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 270, &buf, 21, PAGE_WIDTH, PAGE_BODY_TOP + 394);
     }
 }
 pub struct WhatsNewUpdate<'a> {
@@ -287,28 +298,28 @@ pub fn draw_whats_new(c: &mut UiCanvas<'_>, updates: &[WhatsNewUpdate<'_>], mut 
         let mut rows = [0; 6];
         let mut bottom = top + 34;
         let Some(date) = u.date else { return false };
-        if u.changes[0].is_none() || width(date, 21, true) > SYSTEM_CONTENT_WIDTH {
+        if u.changes[0].is_none() || width(date, 21, true) > PAGE_WIDTH {
             return false;
         }
         for (i, s) in u.changes.iter().enumerate() {
             let Some(s) = s else { break };
-            rows[i] = newt_ui_canvas::paragraph_rows(Some(s), 21, SYSTEM_CONTENT_WIDTH - INDENT);
+            rows[i] = newt_ui_canvas::paragraph_rows(Some(s), 21, PAGE_WIDTH - INDENT);
             if rows[i] <= 0 {
                 return false;
             }
             bottom += rows[i] * 30 + 6;
         }
-        if bottom - 10 > TEXT_BOTTOM {
+        if bottom - 10 > PAGE_BOTTOM {
             return false;
         }
-        text(c, SYSTEM_CONTENT_LEFT, top, date, 21, true, SYSTEM_CONTENT_WIDTH);
+        text(c, PAGE_LEFT, top, date, 21, true, PAGE_WIDTH);
         top += 34;
         for (i, s) in u.changes.iter().enumerate() {
             let Some(s) = s else { break };
-            c.rect(SYSTEM_CONTENT_LEFT + 6, top + 11, 4, 1, true);
-            c.rect(SYSTEM_CONTENT_LEFT + 5, top + 12, 6, 4, true);
-            c.rect(SYSTEM_CONTENT_LEFT + 6, top + 16, 4, 1, true);
-            para(c, SYSTEM_CONTENT_LEFT + INDENT, top, s, 21, SYSTEM_CONTENT_WIDTH - INDENT, TEXT_BOTTOM);
+            c.rect(PAGE_LEFT + 6, top + 11, 4, 1, true);
+            c.rect(PAGE_LEFT + 5, top + 12, 6, 4, true);
+            c.rect(PAGE_LEFT + 6, top + 16, 4, 1, true);
+            para(c, PAGE_LEFT + INDENT, top, s, 21, PAGE_WIDTH - INDENT, PAGE_BOTTOM);
             top += rows[i] * 30 + 6;
         }
         top += 14;
@@ -316,7 +327,7 @@ pub fn draw_whats_new(c: &mut UiCanvas<'_>, updates: &[WhatsNewUpdate<'_>], mut 
     true
 }
 fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>, targets: &mut impl newt_system_ui::HitTargetSink) {
-    let mut page = SystemPage::collect(
+    let mut page = SystemPage::primary(
         frame,
         bar,
         crate::buttons::diagnostics_buttons(),
@@ -327,30 +338,30 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
     #[cfg(feature = "dev-usb")]
     if let Some(evidence) = info.wake_evidence.filter(|e| e.available) {
         c.text(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP - 7,
+            PAGE_LEFT,
+            PAGE_BODY_TOP - 7,
             Some(b"Wake details (this boot)"),
             21,
             true,
-            SYSTEM_CONTENT_WIDTH,
+            PAGE_WIDTH,
             true,
         );
         let mut line_text = [0; 64];
         for line in 0..newt_wake_evidence::LINES {
             crate::format_wake_evidence_line(evidence, line, &mut line_text);
             c.text(
-                SYSTEM_CONTENT_LEFT,
-                SYSTEM_BODY_TOP + 30 + line as i32 * 30,
+                PAGE_LEFT,
+                PAGE_BODY_TOP + 30 + line as i32 * 30,
                 Some(cstr(&line_text)),
                 21,
                 false,
-                SYSTEM_CONTENT_WIDTH,
+                PAGE_WIDTH,
                 true,
             );
         }
         c.text(
-            SYSTEM_CONTENT_LEFT,
-            SYSTEM_BODY_TOP + 439,
+            PAGE_LEFT,
+            PAGE_BODY_TOP + 439,
             Some(if info.storage().is_some() {
                 b"Storage"
             } else {
@@ -358,10 +369,10 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
             }),
             17,
             true,
-            SYSTEM_CONTENT_WIDTH,
+            PAGE_WIDTH,
             true,
         );
-        c.paragraph(SYSTEM_CONTENT_LEFT, SYSTEM_BODY_TOP + 465, info.storage().or(info.wake), 21, SYSTEM_CONTENT_WIDTH, TEXT_BOTTOM);
+        c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 465, info.storage().or(info.wake), 21, PAGE_WIDTH, PAGE_BOTTOM);
         return;
     }
     let mut value = [0; 64];
@@ -369,7 +380,7 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
         .into_iter()
         .enumerate()
     {
-        let y = SYSTEM_BODY_TOP + 7 + row as i32 * 83;
+        let y = PAGE_BODY_TOP + 7 + row as i32 * 83;
         let mut b = Buffer::new(&mut value);
         let _ = match row {
             0 => {
@@ -402,10 +413,10 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
             }
             _ => Ok(()),
         };
-        text(c, SYSTEM_CONTENT_LEFT, y, label, 17, true, SYSTEM_CONTENT_WIDTH);
+        text(c, PAGE_LEFT, y, label, 17, true, PAGE_WIDTH);
         text(
             c,
-            SYSTEM_CONTENT_LEFT,
+            PAGE_LEFT,
             y + 26,
             if row == 3 {
                 info.panel.unwrap_or(b"Not reported")
@@ -414,13 +425,13 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
             },
             24,
             false,
-            SYSTEM_CONTENT_WIDTH,
+            PAGE_WIDTH,
         );
     }
     text(
         c,
-        SYSTEM_CONTENT_LEFT,
-        SYSTEM_BODY_TOP + 422,
+        PAGE_LEFT,
+        PAGE_BODY_TOP + 422,
         if info.storage().is_some() {
             b"Storage"
         } else {
@@ -428,16 +439,16 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
         },
         17,
         true,
-        SYSTEM_CONTENT_WIDTH,
+        PAGE_WIDTH,
     );
     para(
         c,
-        SYSTEM_CONTENT_LEFT,
-        SYSTEM_BODY_TOP + 448,
+        PAGE_LEFT,
+        PAGE_BODY_TOP + 448,
         info.storage().or(info.wake).unwrap_or(b""),
         21,
-        SYSTEM_CONTENT_WIDTH,
-        TEXT_BOTTOM,
+        PAGE_WIDTH,
+        PAGE_BOTTOM,
     );
 }
 /// Scratch is independently borrowed; aliasing the output cannot be expressed.
@@ -545,18 +556,18 @@ pub fn render_device_ui_to(
             } else {
                 (b"What's new".as_slice(), None)
             };
-            let mut page = SystemPage::collect(
+            let mut page = SystemPage::primary(
                 frame,
                 bar,
                 crate::buttons::whats_new_buttons(),
                 Some(title),
                 targets,
             );
-            let mut top = SYSTEM_BODY_TOP;
+            let mut top = PAGE_BODY_TOP;
+            // A version too long for the title takes the body's first line.
             if let Some(version) = version {
-                let line_top = SYSTEM_TITLE_TOP + TITLE_PITCH;
-                text(page.canvas(), SYSTEM_CONTENT_LEFT, line_top, version, 32, true, SYSTEM_CONTENT_WIDTH);
-                top += TITLE_PITCH;
+                text(page.canvas(), PAGE_LEFT, top, version, 32, true, PAGE_WIDTH);
+                top += TITLE_PITCH + 8;
             }
             draw_whats_new(page.canvas(), &WHATS_NEW, top);
         }

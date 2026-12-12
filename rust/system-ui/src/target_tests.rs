@@ -143,7 +143,12 @@ fn confirm_row_is_a_card_action_only_where_no_footer_labels_it() {
         let mut canvas = UiCanvas::new(Some(&mut frame), width as i32, height as i32);
         // As SystemPage draws: inside the card.
         canvas.clip(layout.card.x, layout.card.y, layout.card.width, layout.card.height);
-        draw_confirm_row(&mut canvas, &layout, top, b"Next", &mut targets);
+        let area = Area {
+            clip: layout.card,
+            left: layout.card.x + CONTENT_INSET,
+            width: layout.card.width - 2 * CONTENT_INSET,
+        };
+        draw_confirm_row(&mut canvas, &layout, area, top, b"Next", &mut targets);
         (frame, targets, top)
     };
     for (screen, layout) in [
@@ -174,4 +179,54 @@ fn confirm_row_is_a_card_action_only_where_no_footer_labels_it() {
     let label = usize::from(left) + 22..usize::from(right);
     assert!((top as usize..top as usize + 32).any(|y| inked(label.clone(), y)), "the label is drawn inside its target");
     assert!(!(0..top as usize).chain(top as usize + 36..FRAME_BYTES * 8 / width).any(|y| inked(row.clone(), y)));
+}
+
+#[test]
+fn primary_list_rows_and_their_targets_span_the_safe_width() {
+    let mut frame = [0; FRAME_BYTES];
+    let mut targets = HitTargets::<4>::new(SCREEN);
+    let list = PageList::new(PAGE_BODY_TOP, 3, Some(0));
+    let mut page = SystemPage::primary(Some(&mut frame), &SystemBar::default(), SystemButtons::none(), None, &mut targets);
+    page.list_row(list, 0, ListRow { label: b"First", end: RowEnd::Opens, target: 7, rule: false });
+    page.list_row(list, 1, ListRow { label: b"Quiet", end: RowEnd::Quiet(b"None"), target: 8, rule: true });
+    page.list_row(list, 2, ListRow { label: b"Third", end: RowEnd::Value(b"On"), target: 9, rule: true });
+    let clip = layout::PAGE.clip;
+    let row = |index: u32, focus: u8| HitTarget {
+        action: Action::Activate,
+        index: Some(focus),
+        rect: LayoutRect {
+            left: clip.x as u16,
+            top: list.row_top(index) as u16,
+            right: (clip.x + clip.width) as u16,
+            bottom: list.row_top(index + 1) as u16,
+        },
+    };
+    assert_eq!(targets.as_slice(), &[row(0, 7), row(1, 8), row(2, 9)]);
+
+    let ink = |x: i32, y: i32| frame[(y as usize * WIDTH + x as usize) / 8] & (0x80 >> (x % 8)) != 0;
+    // Button focus fills its row across the column; text inside it is white.
+    let (top, pitch) = (list.row_top(0), list.row_top(1) - list.row_top(0));
+    assert!(ink(PAGE_LEFT, top) && ink(PAGE_LEFT + PAGE_WIDTH - 1, top + pitch - 1));
+    assert!(!ink(PAGE_LEFT - 1, top + 1) && !ink(PAGE_LEFT + PAGE_WIDTH, top + 1));
+    assert!((top..top + pitch).any(|y| (PAGE_LEFT..PAGE_LEFT + 100).any(|x| !ink(x, y))));
+    // The rule under a focused row would thicken it, so it is left out; later rules draw.
+    let interior = PAGE_LEFT + PAGE_WIDTH / 2;
+    assert!(!ink(interior, list.row_top(1)));
+    assert!(ink(interior, list.row_top(2)));
+}
+
+#[test]
+fn list_pitch_fits_the_page_between_finger_and_calm_bounds() {
+    // Rows stay between a finger's height and a calm pitch; a list that fits
+    // leaves its note's room below whether or not a note shows.
+    for count in [1, 4, 10, 11, 40] {
+        let list = PageList::new(PAGE_BODY_TOP, count, None);
+        let pitch = list.row_top(1) - list.row_top(0);
+        assert!((LIST_MIN_PITCH..=LIST_MAX_PITCH).contains(&pitch), "count={count} pitch={pitch}");
+        assert!(list.row_top(count) <= PAGE_BOTTOM - LIST_NOTE_SPACE || pitch == LIST_MIN_PITCH, "count={count}");
+    }
+    // X3 Settings: ten rows and a two-line note fill the page.
+    let settings = PageList::new(PAGE_BODY_TOP, 10, None);
+    assert_eq!(settings.row_top(1) - settings.row_top(0), 53);
+    assert!(settings.note_top(10) + 30 + 26 <= PAGE_BOTTOM);
 }
