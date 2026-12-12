@@ -128,7 +128,8 @@ class OwnedChildrenTest(unittest.TestCase):
                             except ProcessLookupError:
                                 pass
                     with owned_process([sys.executable, '-B', outer], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cleanup=cleanup_fixture) as process:
-                        deadline = time.monotonic() + 5
+                        # Allow nested Python startup under parallel CI CPU contention.
+                        deadline = time.monotonic() + 20
                         while not ready.exists() and time.monotonic() < deadline:
                             self.assertIsNone(process.poll(), 'cancellation fixture setup failed')
                             time.sleep(0.01)
@@ -166,7 +167,7 @@ class OwnedChildrenTest(unittest.TestCase):
                 enclosing.write_text(f'import sys,time\nfrom pathlib import Path\nsys.path.insert(0,{str(HERE)!r})\n'
                                      'import run_support as s\ns.install_signal_handlers()\n'
                                      f'out=Path({str(directory/"logs")!r});out.mkdir()\n'
-                                     'run=s.Run(out,{"rustc":Path(sys.executable),"rustdoc":Path(sys.executable)},time.monotonic()+20)\n'
+                                     'run=s.Run(out,{"rustc":Path(sys.executable),"rustdoc":Path(sys.executable)},time.monotonic()+40)\n'
                                      f'run.env["NEWT_OWNED_FIXTURE_HOLD"]={str(marker)!r}\n'
                                      f'run.env["NEWT_OWNED_FIXTURE_DETACHED"]={str(int(detached))!r}\n'
                                      f'run.run([sys.executable,"-B",{str(HERE/"owned_children_test.py")!r},'
@@ -189,7 +190,8 @@ class OwnedChildrenTest(unittest.TestCase):
                             except ProcessLookupError:
                                 pass
                 with owned_process([sys.executable, '-B', enclosing], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cleanup=cleanup_fixture) as process:
-                    deadline = time.monotonic() + 5
+                    # Allow nested Python startup under parallel CI CPU contention.
+                    deadline = time.monotonic() + 20
                     while not marker.exists() and time.monotonic() < deadline:
                         self.assertIsNone(process.poll(), 'enclosing fixture setup failed')
                         time.sleep(0.01)
