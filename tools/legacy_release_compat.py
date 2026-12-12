@@ -1,4 +1,5 @@
 """Run shipped X3 parsers on the GitHub draft before anything becomes public."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,7 +9,13 @@ from release_assets import LEGACY_ASSETS
 from rust_app_archive import verify_toolchain
 
 RELEASE_LIMIT = 512 * 1024
-LEGACY_TAGS = ('v0.12.0', 'v0.13.0', 'v0.13.1', 'v0.14.0', 'v0.14.1')
+LEGACY_RELEASES = (
+    ('v0.12.0', '18d80a6df829ebabf27a6daa1b633588021047be'),
+    ('v0.13.0', 'd7f3298cfca1647ce168a2b50b09d73a16d73901'),
+    ('v0.13.1', '17b3f096205d4d9b287556efb687c15eca9a4561'),
+    ('v0.14.0', '3ad5c2006d2cd25b295d1489610efc952379ad18'),
+    ('v0.14.1', 'ee845416f8d5390f9c83bdbfdf1b8d473faac95e'),
+)
 PARSERS = ('update_release.rs', 'update_release/parser.rs', 'update_manifest.rs', 'update_manifest/semver.rs')
 
 HARNESS = r'''
@@ -60,6 +67,49 @@ fn main() {
 '''
 
 
+def _ref_absent_on_files_backend(root, ref):
+    """For Git < 2.43 (which lacks `show-ref --exists` and uses only the files ref backend):
+    return True only when `ref` is absent from both loose refs and packed-refs."""
+    common = subprocess.run(['git', '--no-replace-objects', 'rev-parse', '--git-common-dir'],
+                            cwd=root, capture_output=True, text=True)
+    require(common.returncode == 0, f'Cannot locate git common dir: {common.stderr.strip()}')
+    common_dir = (Path(root) / common.stdout.strip()).resolve()
+    if os.path.lexists(common_dir / ref):
+        return False
+    packed = common_dir / 'packed-refs'
+    if packed.is_file():
+        for line in packed.read_text(encoding='utf-8', errors='replace').splitlines():
+            parts = line.split(' ', 1)
+            if not line.startswith(('#', '^')) and len(parts) == 2 and parts[1] == ref:
+                return False
+    return True
+
+
+def release_commit(root, tag, commit):
+    """Return `commit` after verifying `refs/tags/<tag>` either peels to `commit` or is absent.
+
+    Routine checkouts fetched with --no-tags carry the immutable ancestor commits on main without
+    local tag refs (show-ref --exists returns 2; older Git < 2.43 returns 129 and falls back to
+    the files-backend ref check). Any present, malformed, dangling, or non-commit tag ref must
+    peel to `commit` or fail closed.
+    """
+    ref = f'refs/tags/{tag}'
+    exists = subprocess.run(['git', '--no-replace-objects', 'show-ref', '--exists', ref],
+                            cwd=root, capture_output=True, text=True)
+    if exists.returncode == 2:
+        return commit
+    if exists.returncode == 129:
+        if _ref_absent_on_files_backend(root, ref):
+            return commit
+    else:
+        require(exists.returncode == 0, f'Cannot inspect {ref}: {exists.stderr.strip()}')
+    peeled = subprocess.run(['git', '--no-replace-objects', 'rev-parse', '--verify', '--quiet',
+                             f'{ref}^{{commit}}'], cwd=root, capture_output=True, text=True)
+    require(peeled.returncode == 0 and peeled.stdout.strip() == commit,
+            f'Tag {tag} names {peeled.stdout.strip() or "unresolvable object"}, expected {commit}')
+    return commit
+
+
 def verify(root, draft_json, legacy, download):
     # Test builds read the same object inside a one-element array.
     require(len(draft_json) + 2 <= RELEASE_LIMIT, 'Legacy X3 release JSON exceeds 512 KiB')
@@ -81,9 +131,11 @@ def verify(root, draft_json, legacy, download):
         (scratch / 'main.rs').write_text(HARNESS, encoding='utf-8')
         rustc = verify_toolchain(root) / 'rustc'
         checked = set()
-        for tag in LEGACY_TAGS:
-            sources = tuple(subprocess.check_output(['git', 'show', f'{tag}:rust/core/src/{path}'], cwd=root)
-                            for path in PARSERS)
+        for tag, commit in LEGACY_RELEASES:
+            resolved = release_commit(root, tag, commit)
+            sources = tuple(subprocess.check_output(
+                ['git', '--no-replace-objects', 'show', f'{resolved}:rust/core/src/{path}'], cwd=root)
+                for path in PARSERS)
             if sources in checked:
                 continue
             for path, data in zip(PARSERS, sources):

@@ -7,12 +7,15 @@ same releases always give the same bytes. GitHub Releases stay the authority for
 the catalog and pointers only name them. One run writes a new folder:
 
   catalog.json                          (schema newt-catalog-1)
-  updates/1/<target>/stable.manifest    (only when the target has a stable release)
-  updates/1/<target>/test.manifest      (only when the target has any release)
+  updates/1/<target>/stable.manifest    (only when the chosen stable release carries target-named assets)
+  updates/1/<target>/test.manifest      (only when the chosen test release carries target-named assets)
 
-A pointer is a byte copy of the release's newt-<target>.manifest. An X3 release from before
-target-named assets has only newt.bin and the format-1 newt.manifest; its pointer is that
-manifest in format 2 with target=xteink-x3, which format 1 means by definition.
+A pointer is an exact byte copy of the chosen release's newt-<target>.manifest. An X3 release from
+before target-named assets has only newt.bin and the format-1 newt.manifest; it still appears in
+catalog.json, but emits no pointer under updates/1/ because pointer-client firmware derives
+newt-<target>.bin from the pointer and would otherwise hit a dangling image URL. When the highest
+release for a channel is legacy-only, the pointer is omitted rather than silently falling back to
+an older release behind catalog.json.
 
 Input is VargasDevelopment/newt's releases through gh, or a snapshot folder: releases.json (GitHub's release
 objects) and assets/<tag>/<name> (the manifest files). --check writes nothing: it rebuilds the
@@ -24,7 +27,7 @@ output and refuses any missing, extra or different file in DIR.
 """
 from __future__ import annotations
 import argparse
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import os
@@ -39,7 +42,7 @@ from bench_candidate import require, sha
 from device_profiles import PROFILES
 from release_assets import LEGACY_ASSETS, target_asset_names
 from release_tools import ANY_NIGHTLY, CORE
-from update_manifest import parse_manifest, write_manifest
+from update_manifest import parse_manifest
 
 SCHEMA = 'newt-catalog-1'
 REPOSITORY = 'VargasDevelopment/newt'
@@ -65,9 +68,12 @@ def semver_key(version):
 
 @dataclass(frozen=True)
 class Build:
-    """One release's verified image and manifest for one target."""
+    """One release's verified image and manifest for one target.
+
+    `pointer` is the exact bytes of `newt-<target>.manifest`, or None for a legacy-only X3 release.
+    """
     entry: dict    # the catalog's view of it
-    pointer: bytes
+    pointer: bytes | None
 
 
 def digest(release, asset):
@@ -134,7 +140,7 @@ def verified(release, assets, profile, read, shared, legacy, names):
         'manifest': {'name': manifest['name'], 'sha256': digest(release, manifest)},
         'notices': shared['notices'],
     }
-    return Build(entry, write_manifest(replace(parsed, target=profile.id)) if legacy else data)
+    return Build(entry, None if legacy else data)
 
 
 def kind(release):
@@ -177,7 +183,7 @@ def catalog_files(releases, read):
     for (target, channel), release in chosen.items():
         found = release and builds[release['tag_name']][target]
         targets.setdefault(target, {})[channel] = found and found.entry
-        if found:
+        if found and found.pointer is not None:
             files[f'{POINTERS}/{target}/{channel}.manifest'] = found.pointer
     rows = [{'version': release['tag_name'][1:], 'channel': 'stable', 'targets': list(builds[release['tag_name']])}
             for release in history]
