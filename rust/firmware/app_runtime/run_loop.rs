@@ -273,7 +273,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 #[cfg(not(feature = "a4"))]
                 { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
             } {
-                if ui.home_unseen || !matches!(ui.setup.phase, Phase::Idle | Phase::Books | Phase::Consent) { continue; }
+                // Saving is the one setup phase with nothing to tap.
+                if ui.home_unseen || ui.setup.phase == Phase::Saving { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {

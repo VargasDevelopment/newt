@@ -127,3 +127,51 @@ fn header_back_target_matches_its_painted_edges() {
         }]);
     }
 }
+
+#[test]
+fn confirm_row_is_a_card_action_only_where_no_footer_labels_it() {
+    use newt_core::frame::{InputCaps, TouchCaps};
+    let rail_touch = InputCaps { touch: A4_CAPS.touch, ..newt_core::frame::INPUT_CAPS };
+    let no_touch = InputCaps { touch: None, ..A4_CAPS };
+    let bad_touch = InputCaps { touch: Some(TouchCaps { contacts: 0, wake: false }), ..A4_CAPS };
+    let render = |screen: Screen, layout: layout::ShellLayout| {
+        let mut frame = [0; FRAME_BYTES];
+        let width = usize::from(screen.width);
+        let height = FRAME_BYTES * 8 / width;
+        let mut targets = HitTargets::<2>::new(screen);
+        let top = layout.card.y + BODY_TOP_OFFSET;
+        let mut canvas = UiCanvas::new(Some(&mut frame), width as i32, height as i32);
+        // As SystemPage draws: inside the card.
+        canvas.clip(layout.card.x, layout.card.y, layout.card.width, layout.card.height);
+        draw_confirm_row(&mut canvas, &layout, top, b"Next", &mut targets);
+        (frame, targets, top)
+    };
+    for (screen, layout) in [
+        (SCREEN, layout::SHELL),
+        (SCREEN, layout::ShellLayout::new(SCREEN, rail_touch)),
+        (A4, layout::ShellLayout::new(A4, no_touch)),
+        (A4, layout::ShellLayout::new(A4, bad_touch)),
+    ] {
+        let (frame, targets, _) = render(screen, layout);
+        assert!(frame.iter().all(|&byte| byte == 0), "a footer or no touch: the row is not drawn");
+        assert!(targets.as_slice().is_empty());
+    }
+    // Text draws only on a full frame, so the touch screen here is X3-sized without a rail.
+    let touch = Screen { footer: newt_core::frame::FooterPolicy::None, ..SCREEN };
+    let layout = layout::ShellLayout::new(touch, A4_CAPS);
+    assert!(layout.touch_actions);
+    let (frame, targets, top) = render(touch, layout);
+    let left = (layout.card.x + CONTENT_INSET) as u16;
+    let right = (layout.card.x + layout.card.width - CONTENT_INSET) as u16;
+    assert_eq!(targets.as_slice(), &[HitTarget {
+        rect: LayoutRect { left, top: top as u16, right, bottom: top as u16 + 36 },
+        action: Action::Activate, index: None,
+    }]);
+    let width = usize::from(touch.width);
+    let inked = |xs: core::ops::Range<usize>, y: usize| xs.into_iter().any(|x| frame[(y * width + x) / 8] & (0x80 >> (x % 8)) != 0);
+    let row = usize::from(left)..usize::from(right);
+    // The label sits right of the focus marker and above the focus underline.
+    let label = usize::from(left) + 22..usize::from(right);
+    assert!((top as usize..top as usize + 32).any(|y| inked(label.clone(), y)), "the label is drawn inside its target");
+    assert!(!(0..top as usize).chain(top as usize + 36..FRAME_BYTES * 8 / width).any(|y| inked(row.clone(), y)));
+}

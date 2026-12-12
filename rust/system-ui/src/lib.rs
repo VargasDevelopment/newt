@@ -301,6 +301,36 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         let row = row_rect(SYSTEM_CONTENT_LEFT, top, index, width);
         draw_selectable_row(&mut self.canvas, SYSTEM_CARD, row, label, focused, focus_index, &mut self.targets);
     }
+
+    /// A page whose Confirm is its own action, not a row's, calls this with
+    /// that label and where the row sits. A footer pill shows the label where
+    /// there is one, so this draws only where the card shows the actions;
+    /// `top` runs only there, so other devices pay nothing for it. A page whose
+    /// text can run to the card's bottom keeps `CONFIRM_ROW_SPACE` free for it.
+    #[inline(always)]
+    pub fn confirm_row(&mut self, label: &[u8], top: impl FnOnce() -> i32) {
+        if layout::SHELL.touch_actions {
+            draw_confirm_row(&mut self.canvas, &layout::SHELL, top(), label, &mut self.targets);
+        }
+    }
+}
+
+/// Card height below a page's text for its `confirm_row`: a 16 px gap, the
+/// 36 px row and the few pixels a paragraph's last line may end past its limit.
+/// Zero where a footer shows Confirm, so those pages keep their whole card.
+pub const CONFIRM_ROW_SPACE: i32 = if layout::SHELL.touch_actions { 56 } else { 0 };
+
+/// A tap anywhere on the row is the page's Confirm; it selects nothing.
+fn draw_confirm_row(
+    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, top: i32, label: &[u8],
+    targets: &mut impl HitTargetSink,
+) {
+    if !layout.touch_actions {
+        return;
+    }
+    let row = row_rect(layout.card.x + CONTENT_INSET, top, 0, layout.card.width - 2 * CONTENT_INSET);
+    draw_row(canvas, row, Some(label), true);
+    targets.record(layout.card, row, Action::Activate, None);
 }
 
 // Share the same row setup across the system painters on X3.

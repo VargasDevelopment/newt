@@ -5,17 +5,18 @@ use newt_system_ui::{ActionSet, ButtonContract, SystemBar, SystemButtons, System
     SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP};
 use newt_core::frame::{HintPlacement, INPUT_CAPS};
 use newt_system_ui::clamped_list_buttons;
-use newt_ui_canvas::Frame;
+use newt_ui_canvas::{Frame, paragraph_rows};
 use super::{Phase, ResultWord, Setup};
 
 const TITLE: &[u8] = b"Set up from your computer?";
+const NEXT: &[u8] = b"Next";
 
 const fn buttons(phase: Phase, not_now: bool) -> SystemButtons<'static> {
     if matches!(INPUT_CAPS.hints, HintPlacement::None) { return SystemButtons::none(); }
     match phase {
         Phase::Consent => clamped_list_buttons(Some(b"Back"), Some(b"Choose"), not_now as u32, 2),
         Phase::Saving => SystemButtons::back_only(b"Cancel"),
-        Phase::Summary => SystemButtons::confirm_only(b"Next"),
+        Phase::Summary => SystemButtons::confirm_only(NEXT),
         Phase::Idle | Phase::Books => SystemButtons::none(),
     }
 }
@@ -97,6 +98,7 @@ pub fn render(setup: &Setup, notice: newt_core::quick_start::Notice, bar: &Syste
                 b"Change any of these in Settings."
             };
             paragraph(&mut page, line + 12, note);
+            page.confirm_row(NEXT, || line + 12 + paragraph_rows(Some(note), 21, WIDTH).max(1) * 30 + 20);
         }
         _ => {}
     }

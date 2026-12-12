@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 use newt_core::app::{self, Action, AppState, Screen};
 use newt_system_ui::{
-    SystemBar, SystemButtons, SystemPage, SYSTEM_CARD, SYSTEM_CONTENT_LEFT as LEFT,
+    CONFIRM_ROW_SPACE, SystemBar, SystemButtons, SystemPage, SYSTEM_CARD, SYSTEM_CONTENT_LEFT as LEFT,
     SYSTEM_BODY_TOP, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP as TOP,
 };
 use newt_ui_canvas::{Frame, UiCanvas};
@@ -218,6 +218,7 @@ pub fn apply_intent(state: &mut AppState, intent: Intent) -> bool {
 // Card apps draw their own wrapped title below the touch Back control.
 const CARD_APP_TOP: i32 = if newt_core::frame::INPUT_CAPS.touch_first() { SYSTEM_BODY_TOP } else { TOP };
 pub(crate) const BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 18;
+const SELECT: &[u8] = b"Select";
 pub fn draw_note(canvas: &mut UiCanvas<'_>, app: &Definition, selected: u32, mut top: i32) -> i32 {
     let index = if selected < u32::from(app.card_count) {
         selected as usize
@@ -323,7 +324,7 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
             bar,
             SystemButtons {
                 back: Some(b"Back"),
-                confirm: (!state.note_open).then_some(b"Select"),
+                confirm: (!state.note_open).then_some(SELECT),
                 previous: several.then_some(b"Up"),
                 next: several.then_some(b"Down"),
             },
@@ -369,8 +370,11 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
                         Some(&card.detail),
                         BODY_PIXELS,
                         WIDTH,
-                        BOTTOM,
+                        BOTTOM - CONFIRM_ROW_SPACE,
                     );
+                }
+                if top >= 0 {
+                    page.confirm_row(SELECT, || top + 16);
                 }
             }
         }
