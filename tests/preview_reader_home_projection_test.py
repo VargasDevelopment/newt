@@ -158,6 +158,17 @@ def no_chapter(binary, world):
     assert not (world / CACHE).exists(), 'cached a generated section on Home sleep'
 
 
+def refused_destination(binary, world):
+    # Start with a durable Reading destination so Back must replace it.
+    cold(binary, world, (BACK, POWER))
+    _, _, rows = cold(binary, world, (RIGHT, BACK), **{
+        'store.refuse': 'card-write:/newt-sd/Newt/State/newt-resume.nrs',
+    })
+    assert any(row.startswith('card-write ') and row.endswith('/newt-resume.nrs') for row in rows)
+    assert any(row.startswith('card-write ') and '.ntci.' in row for row in rows), 'no capture'
+    assert 'card-unlink /newt-sd/Newt/Cache/home.nhp' in rows and not (world / CACHE).exists(), 'destination'
+
+
 def refused(binary, world):
     before = (world / CACHE).read_bytes()
     _, log, trace = cold(binary, world, (BACK, RIGHT, POWER),
@@ -184,6 +195,7 @@ def main():
         neighbor(binary, root / 'neighbor')
         no_chapter(binary, root / 'no-chapter')
         refused(binary, shutil.copytree(root / 'x3', root / 'refused'))
+        refused_destination(binary, shutil.copytree(root / 'x3', root / 'destination'))
         print('PASS same and neighboring chapters, card return, wake, refused projection and failed checkpoint')
         if negative_controls(__file__):
             broken = rust_preview.control([NO_DURABLE_RESTORE], optimize=False)
@@ -193,6 +205,15 @@ def main():
                 assert str(error) == 'durable page', error
             else:
                 raise AssertionError('lost durable restore went undetected')
+            unchecked = ('reader_image_home.rs', 'if ready && capture.percent <= 100',
+                         'if { let _ = ready; true } && capture.percent <= 100')
+            broken = rust_preview.control([unchecked], optimize=False)
+            try:
+                refused_destination(broken, shutil.copytree(root / 'x3', root / 'no-gate'))
+            except AssertionError as error:
+                assert str(error) == 'destination', error
+            else:
+                raise AssertionError('unconfirmed destination was not checked')
             stale = ('reader_image_exit.rs', 'self.capture_exit_metadata(&peers, mount);',
                      'self.capture_exit_metadata(&peers, mount.wrapping_sub(2));')
             unchecked = ('reader_image_checkpoint.rs', ' || capture.mount != home.bus.board.sd_mount_generation()', '')
@@ -202,7 +223,7 @@ def main():
                 _, _, rows = cold(firmware, world, (BACK, RIGHT, POWER))
                 published = any(row.startswith('card-write ') and row.endswith('/home.nhp') for row in rows)
                 assert published == bypass, 'card swap guard'
-            print('PASS negative controls for durable restore and obsolete card mount')
+            print('PASS negative controls for durable restore, unconfirmed destination and obsolete card mount')
 
 
 if __name__ == '__main__':

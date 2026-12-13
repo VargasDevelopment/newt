@@ -74,7 +74,7 @@ HOME_METADATA_IGNORES_INPUT = (
 # Home trusted a title record kept for another place in the same chapter.
 STALE_TITLE = (
     'reader_metadata/identity.rs',
-    ' || get32(record, 16) != at.character',
+    ' && get32(record, 16) == at.character',
     '',
 )
 # Sleep captured Home's metadata but never wrote it.
