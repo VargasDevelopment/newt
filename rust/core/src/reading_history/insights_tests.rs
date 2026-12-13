@@ -267,6 +267,8 @@ fn integer_cross_product_boundaries_and_post_format_suppression() {
     assert_eq!(insights::math::round_pct_half_up(1, 200), Some((1, false)));
     assert_eq!(insights::math::round_pct_half_up(0, 10), Some((0, true)));
     assert_eq!(insights::math::round_pct_half_up(1, 0), None);
+    assert_eq!(insights::math::round_pct_half_up(u32::MAX, u32::MAX), Some((100, true)));
+    assert_eq!(insights::math::round_pct_half_up(u32::MAX - 1, u32::MAX), Some((100, false)));
 }
 
 #[test]

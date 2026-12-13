@@ -2,12 +2,12 @@
 //! Calendar views share the same dated facts and minute thresholds.
 #![forbid(unsafe_code)]
 
-use super::{AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, query::{
+use super::{
+    days_in_month,AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, query::{
     detect_ledger_rollback, first_positive_day_in_month, last_positive_day_in_month, load_verified_month,
 }};
 use crate::{
     reading_stats::{CrossInkHistory, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
 };
 
 #[repr(u8)]

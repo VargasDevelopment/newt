@@ -16,6 +16,7 @@ mod year;
 pub use year::InsightsReducer;
 
 use super::{
+    days_in_month,
     ArchiveStatus, CivilDate,
     query::{
         detect_ledger_rollback, first_positive_day_in_month, has_future_day_in_month,
@@ -24,7 +25,6 @@ use super::{
 };
 use crate::{
     reading_stats::{FIRST_MONTH, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
     stats_graph_data::stats_weekday,
 };
 use math::add_checked;
@@ -170,7 +170,6 @@ pub(super) struct WindowStats {
     pub(super) distinct_wknd_weeks: u16,
     last_wknd_week: i32,
     pub(super) buckets: [u32; 4],
-    pub(super) bucket_months: u8,
     pub(super) month_leader_votes: [u8; 4],
     pub(super) min_month_qual_days: u16,
     pub(super) months_seen: u8,
@@ -186,7 +185,7 @@ impl Default for WindowStats {
             weekend_days: 0, weekend_seconds: 0, weekend_qual_days: 0, weekday_qual_days: 0,
             distinct_qual_weeks: 0, last_qual_week: i32::MIN,
             distinct_wknd_weeks: 0, last_wknd_week: i32::MIN,
-            buckets: [0; 4], bucket_months: 0, month_leader_votes: [0; 4],
+            buckets: [0; 4], month_leader_votes: [0; 4],
             min_month_qual_days: u16::MAX, months_seen: 0,
             has_day_cap: false, has_bucket_cap: false, incomplete: false,
         }
@@ -194,43 +193,45 @@ impl Default for WindowStats {
 }
 
 impl WindowStats {
+    // Even the entire supported calendar has fewer than 27,100 dates.
+    // A u16 day count and a u32 sum of u16 seconds cover that bound.
     #[inline(never)]
     fn push_day(&mut self, day: u16, seconds: u16) {
-        self.covered_days = self.covered_days.saturating_add(1);
+        self.covered_days += 1;
         let sec = u32::from(seconds);
-        add_checked(&mut self.total_seconds, sec, &mut self.has_day_cap);
+        self.total_seconds += sec;
         if seconds == u16::MAX { self.has_day_cap = true; }
         let wd = stats_weekday(day);
         let is_wknd = wd >= 5;
         if is_wknd {
-            self.weekend_days = self.weekend_days.saturating_add(1);
-            add_checked(&mut self.weekend_seconds, sec, &mut self.has_day_cap);
+            self.weekend_days += 1;
+            self.weekend_seconds += sec;
         }
         if seconds >= STREAK_SECONDS {
-            self.qual_days = self.qual_days.saturating_add(1);
-            add_checked(&mut self.qual_seconds, sec, &mut self.has_day_cap);
+            self.qual_days += 1;
+            self.qual_seconds += sec;
             let wk = i32::from(day) - i32::from(wd as u16);
             if wk != self.last_qual_week {
-                self.distinct_qual_weeks = self.distinct_qual_weeks.saturating_add(1);
+                self.distinct_qual_weeks += 1;
                 self.last_qual_week = wk;
             }
             if is_wknd {
-                self.weekend_qual_days = self.weekend_qual_days.saturating_add(1);
+                self.weekend_qual_days += 1;
                 if wk != self.last_wknd_week {
-                    self.distinct_wknd_weeks = self.distinct_wknd_weeks.saturating_add(1);
+                    self.distinct_wknd_weeks += 1;
                     self.last_wknd_week = wk;
                 }
             } else {
-                self.weekday_qual_days = self.weekday_qual_days.saturating_add(1);
+                self.weekday_qual_days += 1;
             }
         }
     }
 
     #[inline(never)]
     fn push_whole_month(&mut self, buckets: &[u32; 4], month_qual: u16) {
-        self.months_seen = self.months_seen.saturating_add(1);
+        // Each scored window spans at most twelve whole months.
+        self.months_seen += 1;
         self.min_month_qual_days = self.min_month_qual_days.min(month_qual);
-        self.bucket_months = self.bucket_months.saturating_add(1);
         let (mut max_v, mut max_i, mut tied) = (0u32, 0usize, false);
         for (i, &b) in buckets.iter().enumerate() {
             if b == u32::MAX { self.has_bucket_cap = true; }
@@ -239,7 +240,7 @@ impl WindowStats {
             else if b == max_v && b > 0 { tied = true; }
         }
         if max_v > 0 && !tied {
-            self.month_leader_votes[max_i] = self.month_leader_votes[max_i].saturating_add(1);
+            self.month_leader_votes[max_i] += 1;
         }
     }
 
@@ -250,7 +251,7 @@ impl WindowStats {
             && (!multi_month || (self.months_seen > 0 && self.min_month_qual_days >= 4))
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn bucket_sum(&self) -> Option<u32> {
         self.buckets[0].checked_add(self.buckets[1])?.checked_add(self.buckets[2])?.checked_add(self.buckets[3])
     }
@@ -299,6 +300,7 @@ pub(super) struct BaselinePlan {
 }
 
 impl BaselinePlan {
+    #[inline(never)]
     fn empty(scope: InsightScope) -> Self {
         Self {
             scope, a_range: None, b_range: None, p_range: None,
@@ -309,6 +311,7 @@ impl BaselinePlan {
         }
     }
 
+    #[inline(never)]
     fn attach_k1(&mut self) {
         if let Some(p) = self.p_range {
             let wd = stats_weekday(p.end) as u16;
@@ -417,9 +420,9 @@ impl MonthInsights {
         if self.last_fed_month != MONTH_NONE && month <= self.last_fed_month { return false; }
         self.last_fed_month = month;
         if in_ledger {
-            self.stream_ledger_months_seen = self.stream_ledger_months_seen.saturating_add(1);
+            self.stream_ledger_months_seen += 1;
             if loaded {
-                for &b in buckets { self.stream_bucket_total = self.stream_bucket_total.saturating_add(u64::from(b)); }
+                for &b in buckets { self.stream_bucket_total += u64::from(b); }
             } else {
                 self.stream_ledger_fault = true;
             }
@@ -473,8 +476,8 @@ impl MonthInsights {
             }
             if self.plan.k1_possible && day >= self.plan.k1_start && day <= self.plan.k1_end {
                 let wi = usize::from((day - self.plan.k1_start) / 7);
-                self.k1_covered_days = self.k1_covered_days.saturating_add(1);
-                if qual && wi < 4 { self.k1_week_qual[wi] = self.k1_week_qual[wi].saturating_add(1); }
+                self.k1_covered_days += 1;
+                if qual && wi < 4 { self.k1_week_qual[wi] += 1; }
             }
         }
     }
@@ -529,6 +532,7 @@ impl MonthInsights {
         true
     }
 
+    #[inline(never)]
     pub fn ledger_mismatch(&self) -> bool {
         match self.proof {
             CoverageProof::IntervalVerified => false,
@@ -544,6 +548,7 @@ impl MonthInsights {
         }
     }
 
+    #[inline(never)]
     pub fn accounting_ok(&self) -> bool {
         if self.today.is_none() || self.future_activity_seen { return false; }
         match self.proof {

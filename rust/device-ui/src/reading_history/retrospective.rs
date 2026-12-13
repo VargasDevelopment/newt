@@ -4,15 +4,15 @@
 
 use super::{CONTENT_TOP, Line, MONTHS, NAV_RULE_Y, PAGE_LEFT, PAGE_WIDTH, activity, month_name};
 use crate::{UiCanvas, text, width};
-use newt_core::reading_history::Retrospective;
+use newt_core::reading_history::{BookSummary, Lookup, Observation, Retrospective};
 use newt_ui_canvas::{CROSSHATCH, HATCH_FWD};
 
 const TOP: i32 = CONTENT_TOP + 14;
-const SHELF: i32 = NAV_RULE_Y - 154;
+const SHELF: i32 = NAV_RULE_Y - 214;
 const HEIGHT: i32 = SHELF - TOP - 124;
 
 #[inline(never)]
-pub(super) fn draw(c: &mut UiCanvas<'_>, r: &Retrospective) {
+pub(super) fn draw(c: &mut UiCanvas<'_>, r: &Retrospective, lookup: Lookup, books: &BookSummary) {
     let mut buf = [0; 128];
     let mut l = Line::new(&mut buf);
     if !r.annual {
@@ -37,9 +37,16 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, r: &Retrospective) {
     let px = if width(&buf, 24, false) <= PAGE_WIDTH { 24 } else { 21 };
     text(c, PAGE_LEFT, TOP + 50, &buf, px, false, PAGE_WIDTH);
 
-    chart(c, r);
-    observation(r, &mut buf);
-    activity::draw_fit_para(c, PAGE_LEFT, SHELF + 44, &buf, 21, PAGE_WIDTH, 62);
+    chart(c, r, books.markers);
+    if books.observation != Observation::None {
+        super::books::observation(books, r.month, r.annual, &mut buf);
+    } else {
+        observation(r, &mut buf);
+    }
+    activity::draw_fit_para(c, PAGE_LEFT, SHELF + 35, &buf, 19, PAGE_WIDTH, 52);
+    if lookup == Lookup::Ready {
+        super::books::finishes(c, books, &mut buf);
+    }
     let mut l = Line::new(&mut buf);
     if r.clock_unset { l.str("The clock is unset. "); }
     l.coverage(&r.coverage, r.partial);
@@ -99,7 +106,7 @@ fn observation(r: &Retrospective, buf: &mut [u8]) {
 }
 
 #[inline(never)]
-fn chart(c: &mut UiCanvas<'_>, r: &Retrospective) {
+fn chart(c: &mut UiCanvas<'_>, r: &Retrospective, markers: u32) {
     let max = r.bars().flatten().max().unwrap_or(0);
     let mut buf = [0; 48];
     let mut l = Line::new(&mut buf);
@@ -119,6 +126,10 @@ fn chart(c: &mut UiCanvas<'_>, r: &Retrospective) {
     let center = |i: usize| PAGE_LEFT + (2 * i as i32 + 1) * PAGE_WIDTH / (2 * n as i32);
     for (i, value) in r.bars().enumerate() {
         let x = center(i);
+        let marked = !r.annual && markers & (1 << i) != 0;
+        if marked {
+            for d in 0..4 { c.rect(x - d, SHELF + 2 + d, 1 + d * 2, 1, true); }
+        }
         match value {
             None => activity::draw_cross(c, x, SHELF - 8, 4),
             Some(0) => c.outline(x - 2, SHELF - 6, 5, 5),
@@ -126,6 +137,8 @@ fn chart(c: &mut UiCanvas<'_>, r: &Retrospective) {
                 let h = ((sec * HEIGHT as u32 + max / 2) / max).max(1) as i32;
                 if r.annual {
                     spine(c, x - 14, h, r.peak() == Some(i));
+                } else if marked {
+                    c.rect(x - 5, SHELF - h, 11, h, true);
                 } else {
                     c.outline(x - 5, SHELF - h, 11, h);
                     for y in SHELF - h..SHELF { c.span(y, x - 5, x + 6, &HATCH_FWD); }
@@ -133,17 +146,23 @@ fn chart(c: &mut UiCanvas<'_>, r: &Retrospective) {
             }
         }
     }
+    let mut right = PAGE_LEFT;
     for i in 0..n {
         let s = if r.annual {
             MONTHS[i].as_bytes()
         } else {
-            if !matches!(i, 0 | 4 | 9 | 14 | 19 | 24) && i != n - 1 { continue; }
+            if markers != 0 {
+                if markers & (1 << i) == 0 { continue; }
+            } else if !matches!(i, 0 | 4 | 9 | 14 | 19 | 24) && i != n - 1 { continue; }
             Line::new(&mut buf).u32(i as u32 + 1);
             &buf
         };
         let w = width(s, 15, false);
         let x = (center(i) - w / 2).min(PAGE_LEFT + PAGE_WIDTH - w);
-        text(c, x, SHELF + 7, s, 15, false, w);
+        if x >= right {
+            text(c, x, SHELF + 7, s, 15, false, w);
+            right = x + w + 2;
+        }
     }
 }
 

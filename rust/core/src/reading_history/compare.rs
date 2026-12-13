@@ -6,13 +6,13 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, InsightSelection,
+    days_in_month,
+    AccountingCheck, ArchiveStatus, CivilDate, InsightCandidate,
     insights::{BaselinePlan, InsightScope, TOPIC_VOLUME},
     stream::{MonthStream, StreamedMonth, legacy_proof},
 };
 use crate::{
     reading_stats::{CrossInkHistory, FIRST_MONTH, MONTH_NONE, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
 };
 
 /// Days in the longest civil year.
@@ -50,6 +50,7 @@ impl Default for CompareYear {
 }
 
 impl CompareYear {
+    #[inline(never)]
     pub fn length(&self) -> u16 {
         if days_in_month(self.year * 12 + 1) == 29 { 366 } else { 365 }
     }
@@ -57,20 +58,29 @@ impl CompareYear {
     pub fn complete(&self) -> bool { self.valid_days == self.length() }
 
     /// Seconds read in the first `days` days (clamped to the trusted prefix).
+    #[inline(never)]
     pub fn through(&self, days: u16) -> u32 {
         let n = usize::from(days.min(self.valid_days));
         self.days[..n].iter().map(|&s| u32::from(s)).sum()
     }
 
     /// Days the chart draws: the trusted prefix, cut back to whole months when paired by month.
+    #[inline(never)]
     pub fn plotted_days(&self, monthly: bool) -> u16 {
         if !monthly {
             return self.valid_days;
         }
-        (0..12u8).map(|m| self.month_end(m)).take_while(|&d| d <= self.valid_days).last().unwrap_or(0)
+        let mut days = 0;
+        for month in self.year * 12..self.year * 12 + 12 {
+            let end = days + days_in_month(month) as u16;
+            if end > self.valid_days { break; }
+            days = end;
+        }
+        days
     }
 
     /// Day count from 1 January through the end of month `index` (0 = January).
+    #[inline(never)]
     pub fn month_end(&self, index: u8) -> u16 {
         (0..=u16::from(index.min(11))).map(|m| days_in_month(self.year * 12 + m) as u16).sum()
     }
@@ -124,8 +134,8 @@ pub struct HistoryCompare {
     pub future_activity_seen: bool,
     pub inconsistent_totals: bool,
     pub accounting: AccountingCheck,
-    pub coverage: CoverageCounts,
-    pub insights: InsightSelection,
+    pub lead: Option<InsightCandidate>,
+    pub books: super::BookSummary,
 }
 
 impl Default for HistoryCompare {
@@ -137,8 +147,8 @@ impl Default for HistoryCompare {
             future_activity_seen: false,
             inconsistent_totals: false,
             accounting: AccountingCheck::Unknown,
-            coverage: CoverageCounts::default(),
-            insights: InsightSelection::default(),
+            lead: None,
+            books: super::BookSummary::default(),
         }
     }
 }
@@ -181,10 +191,9 @@ pub fn query_history_compare_into(
         let series = if month < later * 12 { &mut out.earlier } else { &mut out.later };
         series.extend(&visited, &block, days_in_month(month));
     }
-    out.coverage = stream.coverage;
     out.future_activity_seen = stream.future_activity_seen;
     let end = stream.finish(all_in_stream, TOPIC_VOLUME);
     out.inconsistent_totals = end.inconsistent_totals;
     out.accounting = end.accounting;
-    out.insights = end.insights;
+    out.lead = end.insights.lead;
 }

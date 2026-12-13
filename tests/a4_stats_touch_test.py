@@ -254,7 +254,7 @@ def retrospectives(firmware):
                                           preview.UP, preview.WAIT_MINUTE, preview.BACK])
         before = nvs_snapshot(world)
         preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
-        tab, chart, switch = (412, 180), (276, 418), (276, 706)
+        tab, chart, switch = (412, 180), (276, 418), (196, 706)
         earlier, later, back = (70, 706), (480, 706), (76, 120)
         trace = world / "card-trace.txt"
 
@@ -356,8 +356,63 @@ def check(firmware, book, orientation="portrait"):
             absent_archive_distinct_from_verified_zero(firmware, world)
 
 
+def book_context(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        before = nvs_snapshot(world)
+        trace = world / "card-trace.txt"
+        retro, by_book, load, idle = (412, 180), (356, 706), (280, 582), (4, 430)
+        route = [*STATS, retro, by_book]
+
+        def run(binary, taps, delay=-1):
+            trace.unlink(missing_ok=True)
+            preview.write_conf(world, {
+                "card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1",
+                "script.press-after-paint-ms": str(delay), "script.next-press-after": "4",
+            })
+            frames, _ = taps_only(binary, world, taps)
+            lines = trace.read_text().splitlines()
+            assert not any(line.startswith(MUTATIONS) for line in lines), "Book lookup wrote to SD or NVS"
+            assert nvs_snapshot(world) == before, "Book lookup changed NVS"
+            assert None not in frames
+            return frames, lines
+
+        directory = "list /newt-sd/Newt/Stats"
+        frames, lines = run(firmware, [*route, idle])
+        requested = frames[-1]
+        assert requested != frames[-2] and directory not in lines, "By book must wait for a request"
+        frames, lines = run(firmware, [*route, load, (70, 706), (480, 706), idle])
+        assert lines.count(directory) == 1, "By book must scan once on request"
+        assert any(line.startswith("open /newt-sd/Newt/Stats/sd") for line in lines), "missing leased days"
+        loaded = frames[4]
+        assert loaded != requested and frames[-1] == requested, "By book leaked results across dates"
+
+        # The next tap arrives after the counting frame, inside the directory walk.
+        frames, lines = run(firmware, [*route, load, (280, 582), idle], delay=4)
+        assert directory in lines and frames[4] not in (requested, loaded), "missing counting frame"
+        assert frames[-1] == requested, "Cancel did not restore By book"
+
+        short = rust_preview.control([("reader_image_work.rs",
+            "home.lookup_books(visit, ui.home_refresh, logical, events.queue)",
+            "home.lookup_books(visit, ui.home_refresh, &mut logical[..1], events.queue)")],
+            a4=True, optimize=False)
+        frames, lines = run(short, [*route, load, load, idle])
+        assert directory not in lines and frames[4] == frames[5] and frames[4] not in (loaded, requested), (
+            "a short loan must refuse without reading or publishing book results")
+
+
 def controls():
     for name, edit, journey, message in (
+        ("book lookup write", ("home_startup/statistics.rs",
+                                "if visit.counting() {",
+                                'if visit.counting() {\n'
+                                '            use newt_core::durable::{Backend, StorageOpen, commit_bytes};\n'
+                                '            let mut probe = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n'
+                                '            if probe.begin("newt_probe", false) == StorageOpen::Opened {\n'
+                                '                let _ = commit_bytes(&mut probe, "k", b"x", &mut [0u8; 1]);\n'
+                                '                probe.end();\n'
+                                '            }'),
+         "books", "Book lookup wrote to SD or NVS"),
         ("insights credit", ("app_runtime/paint.rs",
                              "                self.rest.visit.with_history(|history| {\n"
                              "                    newt_device_ui::render_stats_to(history, &bar, frame, stats, targets);\n"
@@ -486,7 +541,9 @@ def controls():
     ):
         broken = rust_preview.control([edit], a4=True, optimize=False)
         try:
-            if journey == "retrospectives":
+            if journey == "books":
+                book_context(broken)
+            elif journey == "retrospectives":
                 retrospectives(broken)
             elif journey == "calendar":
                 calendar_views(broken)
@@ -516,6 +573,8 @@ if __name__ == "__main__":
     print("PASS A4 Insights Activity navigation, credit, paging and zero writes", flush=True)
     retrospectives(firmware)
     print("PASS A4 Retrospectives navigation, paging and zero writes", flush=True)
+    book_context(firmware)
+    print("PASS A4 By book request, cancel, short loan and zero writes", flush=True)
     insights_habits_compare(firmware)
     print("PASS A4 Insights Habits and Compare navigation, paging and zero writes", flush=True)
     for orientation in preview.QUICK_START:

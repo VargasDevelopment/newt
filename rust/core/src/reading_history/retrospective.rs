@@ -4,13 +4,13 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    AccountingCheck, CivilDate, CoverageCounts, InsightCandidate, InsightScope,
+    days_in_month,
+    AccountingCheck, ArchiveStatus, BookRows, CivilDate, CoverageCounts, InsightCandidate, InsightScope,
     insights::{BaselinePlan, TOPIC_DAY_RECORD, TOPIC_VOLUME},
     stream::{MonthLoad, MonthStream, legacy_proof},
 };
 use crate::{
     reading_stats::{CrossInkHistory, FIRST_MONTH, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -132,6 +132,49 @@ pub fn query_retrospective_into(
         out.lead = result.insights.lead;
         if stream.year_supported() {
             out.peak = out.unique_peak();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct BookChart {
+    pub month: u16,
+    pub elapsed: u8,
+    pub rows: BookRows,
+    pub partial: bool,
+    /// Missing library months break the connecting line.
+    pub library: [Option<u32>; 6],
+}
+
+impl BookChart {
+    pub fn query(&mut self, key: u16, today: Option<CivilDate>, ledger: &StatsLedger, load: MonthLoad<'_>) {
+        self.month = key;
+        let Some(start) = CivilDate::first_of_month(key) else { return };
+        let first = start.day();
+        self.elapsed = today.map_or(days_in_month(key), |t| usize::from((t.day() + 1).saturating_sub(first)).min(days_in_month(key))) as u8;
+        let mut block = StatsMonth::default();
+        let mut remaining = ledger.total_seconds();
+        for (i, slot) in self.library.iter_mut().enumerate() {
+            let m = key - 5 + i as u16;
+            if !(ledger.oldest_month()..=ledger.newest_month()).contains(&m)
+                || super::query::load_verified_month_dyn(ledger, m, load, &mut block) != ArchiveStatus::Loaded
+                || block.day_seconds.contains(&u16::MAX) { continue; }
+            if m == key {
+                if block.day_seconds[usize::from(self.elapsed)..].iter().any(|&s| s != 0) {
+                    self.elapsed = 0;
+                    return;
+                }
+                if today.is_none() && m == ledger.newest_month() {
+                    self.elapsed = block.day_seconds.iter().rposition(|&s| s > 0).map_or(0, |i| i as u8 + 1);
+                }
+            }
+            let seconds = block.day_seconds.iter().map(|&s| u32::from(s)).sum();
+            let Some(rest) = remaining.checked_sub(seconds) else {
+                self.library.fill(None);
+                return;
+            };
+            remaining = rest;
+            *slot = Some(seconds);
         }
     }
 }

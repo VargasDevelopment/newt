@@ -10,6 +10,7 @@ pub enum HomeRefresh {
     Invalid,
     Home(HomeKey),
     Year(HistoryCalendar),
+    Books(newt_core::reading_history::BookResult),
 }
 
 const _: () = assert!(core::mem::size_of::<HomeRefresh>() == core::mem::size_of::<HomeKey>());

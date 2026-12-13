@@ -10,8 +10,6 @@
 pub mod preferences;
 #[path = "home_startup/boot_resume.rs"]
 pub mod boot_resume;
-#[path = "home_startup/statistics.rs"]
-mod statistics;
 #[path = "home_startup/state.rs"]
 mod state;
 pub(crate) use state::with_state_parts;

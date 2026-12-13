@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
+    days_in_month,
     AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, InsightSelection,
     insights::{BaselinePlan, CoverageProof, MonthInsights},
     query::{
@@ -15,7 +16,6 @@ use super::{
 };
 use crate::{
     reading_stats::{CrossInkHistory, MONTH_NONE, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
 };
 use core::ops::Range;
 
@@ -45,7 +45,7 @@ pub(super) struct MonthStream<'a> {
     ledger: &'a StatsLedger,
     today: Option<CivilDate>,
     interval_verified: bool,
-    reducer: MonthInsights,
+    pub(super) reducer: MonthInsights,
     pub(super) coverage: CoverageCounts,
     pub(super) future_activity_seen: bool,
     ledger_fault: bool,
@@ -108,7 +108,7 @@ impl<'a> MonthStream<'a> {
         if visible && !pre_start && self.today.is_none_or(|t| first <= t) {
             self.coverage.record(month, status);
         }
-        let elapsed = self.today.map_or(len, |t| usize::from(t.day().saturating_add(1).saturating_sub(first.day())).min(len));
+        let elapsed = self.today.map_or(len, |t| usize::from((t.day() + 1).saturating_sub(first.day())).min(len));
         let mut end = 0;
         if loaded {
             self.add_buckets(&block.bucket_seconds);
@@ -176,14 +176,16 @@ impl<'a> MonthStream<'a> {
     }
 
     /// Saved months are disjoint, so their buckets together never exceed the lifetime total.
+    #[inline(never)]
     fn add_buckets(&mut self, buckets: &[u32; 4]) {
         for &b in buckets {
-            self.bucket_sum = self.bucket_sum.saturating_add(u64::from(b));
+            self.bucket_sum += u64::from(b);
         }
     }
 }
 
 /// Default legacy proof for a stream visiting `first..=last`.
+#[inline(never)]
 pub(super) fn legacy_proof(ledger: &StatsLedger, first: u16, last: u16, reconciled_prior: bool) -> (CoverageProof, bool) {
     let all = ledger.oldest_month() != MONTH_NONE && ledger.oldest_month() >= first && ledger.newest_month() <= last;
     let proof = CoverageProof::LegacyLedger {

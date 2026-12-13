@@ -6,13 +6,13 @@
 #![forbid(unsafe_code)]
 
 use super::{
+    days_in_month,
     AccountingCheck, ArchiveStatus, CivilDate, InsightSelection,
     insights::{BaselinePlan, TOPIC_CLOCK, TOPIC_WEEKEND},
     stream::{MonthStream, legacy_proof},
 };
 use crate::{
     reading_stats::{CrossInkHistory, FIRST_MONTH, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
     stats_graph_data::stats_weekday,
 };
 
@@ -145,7 +145,7 @@ pub fn query_history_habits_into(
         for idx in focal.trusted {
             let sec = block.day_seconds[idx];
             let weekday = usize::from(stats_weekday(focal.first_day + idx as u16));
-            out.weekday_seconds[weekday] = out.weekday_seconds[weekday].saturating_add(u32::from(sec));
+            out.weekday_seconds[weekday] += u32::from(sec);
             out.weekday_days[weekday] += 1;
             out.covered_days += 1;
             out.qual_days += u8::from(sec >= STREAK_SECONDS);

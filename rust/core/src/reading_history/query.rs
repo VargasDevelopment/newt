@@ -2,13 +2,14 @@
 //! Coverage-before-substitution All time and Time of day queries for Reading history.
 #![forbid(unsafe_code)]
 
-use super::{ArchiveStatus, CivilDate, CoverageCounts, HistoryCalendar};
+use super::{
+    days_in_month,ArchiveStatus, CivilDate, CoverageCounts, HistoryCalendar};
 use crate::{
     reading_stats::{
         CROSS_INK_HISTORY_DAYS, CrossInkHistory, DAY_UNSET, FIRST_DAY, MONTH_NONE, STREAK_SECONDS,
         StatsLedger, StatsMonth, StatsSummary,
     },
-    stats_clock::{StatsClock, days_in_month},
+    stats_clock::StatsClock,
     stats_graph_data::{StatsPeriodsGraph, stats_unknown_seconds},
 };
 
@@ -21,6 +22,7 @@ pub enum HistoryOverview {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HistorySummary {
     pub summary: StatsSummary,
+    pub unfinished: u16,
     pub coverage: CoverageCounts,
     pub import_status: ArchiveStatus,
     pub native_seconds: u32,
@@ -62,12 +64,12 @@ pub(super) fn month_is_consistent(month: &StatsMonth) -> bool {
     }
     let mut buckets = 0u64;
     for &b in &month.bucket_seconds {
-        buckets = buckets.saturating_add(u64::from(b));
+        buckets += u64::from(b);
     }
     let mut days = 0u64;
     let mut capped = false;
     for &d in &month.day_seconds[..days_in_month(month.month)] {
-        days = days.saturating_add(u64::from(d));
+        days += u64::from(d);
         if d == u16::MAX { capped = true; }
     }
     if capped { days <= buckets } else { days == buckets }
@@ -237,6 +239,7 @@ pub fn query_history_overview(
     let (mut visited, mut run) = (0u32, 0u32);
     let (mut current_open, mut today_verified, mut week_verified) = (true, true, true);
     let (mut any_streak_covered, mut today_streak_covered) = (false, false);
+    // At most 888 months of four u32 buckets and fewer than 27,100 days.
     let mut native_bucket_total = 0u64;
     let mut block = StatsMonth::default();
     let mut first_native_day: Option<CivilDate> = None;
@@ -254,7 +257,7 @@ pub fn query_history_overview(
             out.coverage.record(month, s);
             if s == ArchiveStatus::Loaded {
                 for &b in &block.bucket_seconds {
-                    native_bucket_total = native_bucket_total.saturating_add(u64::from(b));
+                    native_bucket_total += u64::from(b);
                 }
                 if month == ledger.oldest_month() {
                     first_native_day = first_positive_day_in_month(&block);
@@ -321,11 +324,11 @@ pub fn query_history_overview(
                 if seconds == u16::MAX { out.today_capped = true; }
             }
             if visited < 7 {
-                out.summary.week_seconds = out.summary.week_seconds.saturating_add(u32::from(seconds));
+                out.summary.week_seconds += u32::from(seconds);
                 if seconds == u16::MAX { out.week_capped = true; }
             }
             if streak_day && current_open {
-                out.summary.current_streak = out.summary.current_streak.saturating_add(1);
+                out.summary.current_streak += 1;
             }
             if !streak_day && visited > 0 { current_open = false; }
             visited += 1;
@@ -401,7 +404,7 @@ pub fn query_history_periods(
                 }
                 for (dst, &s) in out.graph.seconds.iter_mut().zip(&block.bucket_seconds) {
                     *dst = dst.saturating_add(s);
-                    native_split = native_split.saturating_add(u64::from(s));
+                    native_split += u64::from(s);
                 }
             }
         }

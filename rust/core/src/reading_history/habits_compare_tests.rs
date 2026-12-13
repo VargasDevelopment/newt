@@ -166,7 +166,7 @@ fn compare_full_years_cross_and_open_at_most_24_archives() {
     assert!(c.earlier.through(181) > c.later.through(181));
     assert!(c.earlier.through(365) < c.later.through(365));
     assert_eq!(c.later.through(365), total - c.earlier.through(365));
-    assert_eq!(c.insights.lead.map(|l| l.code), Some(InsightCode::T1));
+    assert_eq!(c.lead.map(|l| l.code), Some(InsightCode::T1));
 
     // The resident active month bounds the lifetime total too, without another read.
     let mut days = [0u16; 31];
@@ -177,7 +177,7 @@ fn compare_full_years_cross_and_open_at_most_24_archives() {
         let (c, opens) = compare_reconciled(CivilDate::from_ymd(2028, 1, 15), &ledger, true, |m| {
             Some((ArchiveStatus::Loaded, if m < y27 { early(m) } else { late(m) }))
         });
-        assert_eq!((opens, c.inconsistent_totals, c.insights.lead.is_none()), (24, conflict, conflict));
+        assert_eq!((opens, c.inconsistent_totals, c.lead.is_none()), (24, conflict, conflict));
     }
 }
 

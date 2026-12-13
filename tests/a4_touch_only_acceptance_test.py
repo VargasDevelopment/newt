@@ -484,6 +484,7 @@ INVENTORY = {
     **dict.fromkeys(("HistoryView.Month", "HistoryView.Year"), Elsewhere(("a4_stats_touch_test.py", "calendar_views"))),
     **dict.fromkeys(("HistoryTab.Retrospectives", "HistoryView.Monthly", "HistoryView.Annual"),
                     Elsewhere(("a4_stats_touch_test.py", "retrospectives"))),
+    "HistoryView.ByBook": Elsewhere(("a4_stats_touch_test.py", "book_context")),
     "SetupPhase.Saving": Exempt("a moment's progress while the installer's settings save"),
 }
 JOURNEYS = (quick_start, settings, wifi_and_update, update_outcomes, shelves, card_app, books_and_reader)

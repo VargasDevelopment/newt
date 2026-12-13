@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+mod books;
+pub use books::*;
 mod calendar;
 mod compare;
 mod coverage;
@@ -27,9 +29,13 @@ pub use retrospective::*;
 use crate::{
     app::Action,
     reading_stats::{DAY_UNSET, FIRST_DAY, FIRST_MONTH, LAST_DAY, LAST_MONTH},
-    stats_clock::{StatsClock, days_from_civil, days_in_month, stats_date},
+    stats_clock::{StatsClock, days_from_civil, stats_date},
     stats_graph_data::STATS_GRAPH_MAX_DAYS,
 };
+
+// Keep the leap-year calculation out of each chart, cursor and reducer.
+#[inline(never)]
+fn days_in_month(month: u16) -> usize { crate::stats_clock::days_in_month(month) }
 
 /// Explicit system Days window widths (independent of spare pixels).
 pub const X3_SYSTEM_DAYS: u8 = 35;
@@ -57,6 +63,7 @@ impl CivilDate {
     }
 
     /// Strict civil date validation over `2026..=2099` without overflow normalization.
+    #[inline(never)]
     pub fn from_ymd(year: u16, month: u8, day: u8) -> Option<Self> {
         if !(2026..=2099).contains(&year) || !(1..=12).contains(&month) || day < 1 {
             return None;
@@ -72,11 +79,13 @@ impl CivilDate {
         if clock.trusted() { Self::from_day(clock.day) } else { None }
     }
 
+    #[inline(never)]
     pub fn first_of_month(month: u16) -> Option<Self> {
         if !(FIRST_MONTH..=LAST_MONTH).contains(&month) { return None; }
         Self::from_ymd(month / 12, (month % 12 + 1) as u8, 1)
     }
 
+    #[inline(never)]
     pub fn last_of_month(month: u16) -> Option<Self> {
         Self::first_of_month(month)?.checked_add_days((days_in_month(month) - 1) as i32)
     }
@@ -91,6 +100,7 @@ impl CivilDate {
         (d.year, d.month, d.day)
     }
 
+    #[inline(never)]
     pub fn month_key(self) -> u16 {
         let (year, month, _) = self.ymd();
         year * 12 + u16::from(month) - 1
@@ -146,13 +156,14 @@ pub enum HistoryView {
     Compare,
     Annual,
     Monthly,
+    ByBook,
 }
 
 impl HistoryView {
     pub const STATS: [Self; 5] = [Self::Days, Self::Month, Self::Year, Self::AllTime, Self::TimeOfDay];
     pub const INSIGHTS: [Self; 3] = [Self::Habits, Self::Activity, Self::Compare];
 
-    pub const RETROSPECTIVES: [Self; 2] = [Self::Annual, Self::Monthly];
+    pub const RETROSPECTIVES: [Self; 3] = [Self::Annual, Self::Monthly, Self::ByBook];
 
     pub const fn dated(self) -> bool {
         !matches!(self, Self::AllTime | Self::TimeOfDay | Self::Compare)
@@ -164,7 +175,7 @@ impl HistoryView {
     pub const fn tab(self) -> HistoryTab {
         match self {
             Self::Habits | Self::Activity | Self::Compare => HistoryTab::Insights,
-            Self::Annual | Self::Monthly => HistoryTab::Retrospectives,
+            Self::Annual | Self::Monthly | Self::ByBook => HistoryTab::Retrospectives,
             _ => HistoryTab::Stats,
         }
     }
@@ -178,6 +189,7 @@ impl HistoryView {
         }
     }
 
+    #[inline(never)]
     fn step(self, delta: isize) -> Option<Self> {
         let group = self.group();
         let at = group.iter().position(|&view| view == self)?;
@@ -205,6 +217,7 @@ pub enum HistoryTap {
     Earlier,
     Later,
     ToggleYear,
+    Books,
     Tab(HistoryTab),
 }
 
@@ -217,6 +230,8 @@ impl HistoryTap {
             Self::View(HistoryView::Compare) => 12,
             Self::View(HistoryView::Annual) => 13,
             Self::View(HistoryView::Monthly) => 14,
+            Self::View(HistoryView::ByBook) => 16,
+            Self::Books => 17,
             Self::View(view) => view as u8,
             Self::Earlier => 5,
             Self::Later => 6,
@@ -240,6 +255,8 @@ impl HistoryTap {
             13 => Some(Self::View(HistoryView::Annual)),
             14 => Some(Self::View(HistoryView::Monthly)),
             15 => Some(Self::Tab(HistoryTab::Retrospectives)),
+            16 => Some(Self::View(HistoryView::ByBook)),
+            17 => Some(Self::Books),
             _ => HistoryView::STATS.get(usize::from(index)).copied().map(Self::View),
         }
     }
@@ -281,6 +298,7 @@ impl DaysWindowAnchor {
 
     /// Resolve the clamped window for `oldest` and `count` (`1..=42`).
     /// Shortens the leading edge if the step would extend before `CivilDate::MIN`.
+    #[inline(never)]
     pub fn resolve(self, oldest: Option<CivilDate>, count: u8) -> Option<DaysWindow> {
         let anchor = self.anchor_end()?;
         let count = count.min(STATS_GRAPH_MAX_DAYS as u8);
@@ -361,8 +379,9 @@ const YEAR_TOGGLE_RINGS: u8 = 3;
 pub struct HistoryVisit {
     pub view: HistoryView,
     pub mode: HistoryMode,
+    pub lookup: Lookup,
     flags: u8,
-    pub bar_clock: [u8; 5],
+    clock_digits: [u8; 4],
     pub clock: StatsClock,
     pub anchor: DaysWindowAnchor,
     calendar: CalendarCursor,
@@ -375,8 +394,9 @@ impl Default for HistoryVisit {
         Self {
             view: HistoryView::AllTime,
             mode: HistoryMode::Views,
+            lookup: Lookup::Hidden,
             flags: 0,
-            bar_clock: *b"--:--",
+            clock_digits: *b"----",
             clock: StatsClock::default(),
             anchor: DaysWindowAnchor::default(),
             calendar: CalendarCursor::default(),
@@ -399,7 +419,8 @@ impl HistoryVisit {
     pub const fn can_step_later(&self) -> bool { self.flags & FLAG_CAN_LATER != 0 }
     #[inline]
     pub const fn can_enter_dates(&self) -> bool {
-        self.ready() && (self.can_toggle() || self.can_step_earlier() || self.can_step_later())
+        self.ready() && (self.can_toggle() || self.can_step_earlier() || self.can_step_later()
+            || matches!(self.view, HistoryView::Monthly | HistoryView::Annual) && self.can_request())
     }
     #[inline]
     pub const fn oldest(&self) -> Option<CivilDate> { CivilDate::from_day(self.oldest_day) }
@@ -463,10 +484,11 @@ impl HistoryVisit {
         if !self.clock_observed() {
             let mut text = *b"--:--";
             self.clock = read_both(&mut text);
-            self.bar_clock = text;
+            self.clock_digits = [text[0], text[1], text[3], text[4]];
             self.set_flag(FLAG_CLOCK_OBSERVED, true);
         }
-        (self.clock, self.bar_clock)
+        let [h, hh, m, mm] = self.clock_digits;
+        (self.clock, [h, hh, b':', m, mm])
     }
 
     /// Observe the clock at most once per visit so midnight or drift never splits one visit.
@@ -487,6 +509,7 @@ impl HistoryVisit {
         let next_rev = if ready { revision.max(1) } else { 0 };
         if !ready || next_rev != self.snapshot_rev {
             self.snapshot_rev = next_rev;
+            self.lookup = Lookup::Hidden;
             self.anchor = DaysWindowAnchor::new(if ready { anchor_end } else { None });
             self.oldest_day = if ready { oldest.map_or(DAY_UNSET, CivilDate::day) } else { DAY_UNSET };
             self.mode = HistoryMode::Views;
@@ -545,8 +568,14 @@ impl HistoryVisit {
         if !self.can_enter_dates() { self.mode = HistoryMode::Views; }
     }
 
+    #[inline(never)]
     fn apply(&mut self, command: HistoryTap, count: u8) -> bool {
+        if self.counting() { return false; }
         match command {
+            HistoryTap::Books if self.can_request() => {
+                self.lookup = Lookup::Counting;
+                return true;
+            }
             HistoryTap::Tab(next_tab) if next_tab != self.view.tab() => {
                 self.view = match next_tab {
                     HistoryTab::Insights => HistoryView::Activity,
@@ -591,6 +620,7 @@ impl HistoryVisit {
             }
             _ => return false,
         }
+        self.lookup = Lookup::Hidden;
         self.sync_step_bounds(count);
         true
     }
@@ -621,6 +651,11 @@ impl HistoryVisit {
         self.set_flag(FLAG_TAP_APPLIED, false);
         match action {
             Action::Sleep => { self.reset(); return HistoryDispatch::Sleep; }
+            Action::Activate if touch_first && tap_applied => return HistoryDispatch::Repaint,
+            _ if self.counting() => {
+                self.lookup = Lookup::Offered;
+                return HistoryDispatch::Repaint;
+            }
             Action::Back => {
                 if self.mode == HistoryMode::Dates {
                     self.mode = HistoryMode::Views;
@@ -629,7 +664,6 @@ impl HistoryVisit {
                 self.reset();
                 return HistoryDispatch::LeaveToHome;
             }
-            Action::Activate if touch_first && tap_applied => return HistoryDispatch::Repaint,
             _ => {}
         }
         if !self.ready() { return HistoryDispatch::Ignored; }
@@ -647,6 +681,7 @@ impl HistoryVisit {
             return HistoryDispatch::Ignored;
         }
         let command = match (self.mode, action) {
+            (_, Action::Activate) if !touch_first && self.books_button() => Some(HistoryTap::Books),
             (HistoryMode::Dates, Action::Previous) => Some(HistoryTap::Earlier),
             (HistoryMode::Dates, Action::Next) => Some(HistoryTap::Later),
             (HistoryMode::Dates, Action::Activate) => Some(HistoryTap::ToggleYear),

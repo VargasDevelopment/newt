@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
+    days_in_month,
     AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts,
     insights::{BaselinePlan, CoverageProof, InsightSelection, TOPIC_ANY},
     stream::{MonthStream, legacy_proof},
@@ -16,7 +17,6 @@ use crate::{
         CrossInkHistory, FIRST_MONTH, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth,
     },
     rolling_window::{RollingSpan, RollingWindow},
-    stats_clock::days_in_month,
 };
 
 /// Maximum calendar days in any 5 consecutive months (`31+30+31+31+30 = 153`, padded to 155).
@@ -212,6 +212,7 @@ fn query_history_activity_dyn(
         let Some(m) = stream.visit(month, true, load, &mut block) else { break; };
         let len = days_in_month(month);
         let start_idx = out.day_count;
+        // A month has at most 31 u16 samples and the whole track at most 155 days.
         let mut missing_days = 0u8;
         for day_idx in 0..len {
             let idx = usize::from(out.day_count);
@@ -229,7 +230,7 @@ fn query_history_activity_dyn(
             if let Some(kind) = gap {
                 // Future days lie outside the window; every other gap breaks it.
                 if kind != ActivityDayKind::Future { window.push(None); }
-                if kind == ActivityDayKind::Missing { missing_days = missing_days.saturating_add(1); }
+                if kind == ActivityDayKind::Missing { missing_days += 1; }
                 out.kinds[idx] = kind;
                 prev_plotted = false;
                 continue;
@@ -239,9 +240,9 @@ fn query_history_activity_dyn(
             out.max_raw_seconds = out.max_raw_seconds.max(u32::from(sec));
             if sec > 0 { out.has_any_raw = true; }
             if month == focal_month {
-                out.focal_seconds = out.focal_seconds.saturating_add(u32::from(sec));
-                out.focal_covered_days = out.focal_covered_days.saturating_add(1);
-                if sec >= STREAK_SECONDS { out.focal_qual_days = out.focal_qual_days.saturating_add(1); }
+                out.focal_seconds += u32::from(sec);
+                out.focal_covered_days += 1;
+                if sec >= STREAK_SECONDS { out.focal_qual_days += 1; }
                 if sec == u16::MAX { out.focal_capped = true; }
             }
             if today.is_some_and(|t| m.first_day + day_idx as u16 == t.day()) {
@@ -257,8 +258,8 @@ fn query_history_activity_dyn(
                 out.kinds[idx] = ActivityDayKind::Plotted;
                 out.mean_num_sec[idx] = num;
                 out.max_mean_num_sec = out.max_mean_num_sec.max(num);
-                out.plotted_means = out.plotted_means.saturating_add(1);
-                if prev_plotted { out.adjacent_mean_pairs = out.adjacent_mean_pairs.saturating_add(1); }
+                out.plotted_means += 1;
+                if prev_plotted { out.adjacent_mean_pairs += 1; }
                 prev_plotted = true;
             } else {
                 out.kinds[idx] = ActivityDayKind::Warmup;
