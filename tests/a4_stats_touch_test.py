@@ -176,7 +176,7 @@ def insights_activity(firmware):
 
         before = nvs_snapshot(world)
         preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
-        stats_tab, insights_tab = (150, 180), (402, 180)
+        stats_tab, insights_tab = (88, 180), (226, 180)
         credit_inert, center_nav_inert = (276, 652), (276, 706)
         earlier, later, back = (70, 706), (480, 706), (76, 120)
 
@@ -215,7 +215,7 @@ def insights_habits_compare(firmware):
         seed(firmware, world, "portrait")
         before = nvs_snapshot(world)
         preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
-        insights_tab = (402, 180)
+        insights_tab = (226, 180)
         # Activity and Habits split the center [130,422) at 276; Compare splits [24,528) at 276.
         # Pixels 272-275 and 277-280 flank the divider and are inert; 271 and 281 are live.
         # Under the A4 board touch fit, panel_tap(279, 706) lands on x=280 and (280, 706) on x=281.
@@ -242,6 +242,49 @@ def insights_habits_compare(firmware):
         assert not [line for line in lines if line.startswith(MUTATIONS)], "Insights wrote to SD or NVS"
         assert nvs_snapshot(world) == before, "Insights changed NVS"
         assert not any("sm202604.nrs" in line for line in lines), "active month opened an archive on Habits"
+
+
+def retrospectives(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        # Same month a year later. The two preceding March archives are both gaps.
+        preview.fresh(world)
+        (world / "pcf8563.bin").write_bytes(pcf8563(2027, 4, 11, 10, 30))
+        rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.WAIT_MINUTE,
+                                          preview.UP, preview.WAIT_MINUTE, preview.BACK])
+        before = nvs_snapshot(world)
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
+        tab, chart, switch = (412, 180), (276, 418), (276, 706)
+        earlier, later, back = (70, 706), (480, 706), (76, 120)
+        trace = world / "card-trace.txt"
+
+        def other_reads():
+            return [line for line in trace.read_text().splitlines()
+                    if line.startswith(("list ", "card-open ")) and not line.startswith((
+                        "card-open /newt-sd/Newt/Stats/sm", "card-open /newt-sd/Newt/Stats/newt-stats"))]
+
+        # Exclude the ordinary book and cover reads on boot and on return to Home.
+        taps_only(firmware, world, [*STATS, back, (4, 430)])
+        home_reads = other_reads()
+        trace.unlink()
+        # Keep contacts inside the 8 px gaps even after panel_tap quantization.
+        steps = [*STATS, tab, tab, chart, later, (125, 706), (426, 706), earlier, later,
+                 switch, earlier, earlier, later, switch, back, (4, 430)]
+        frames, _ = taps_only(firmware, world, steps)
+        assert None not in frames
+        (home, stats, monthly, *rest) = frames
+        assert monthly != stats, "Retrospectives did not open Monthly"
+        assert rest[:5] == [monthly] * 5, "inert tap changed Monthly"
+        march, april, annual, old, clamped, returned, again, closed = rest[5:]
+        assert march != monthly and april == monthly, "Monthly Earlier/Later paging failed"
+        assert annual != monthly and annual == returned and old != annual, "Annual paging failed"
+        assert old == clamped and again == monthly and closed == home, "Retrospectives clamp or Back failed"
+        lines = (world / "card-trace.txt").read_text().splitlines()
+        assert not [line for line in lines if line.startswith(MUTATIONS)], "Retrospectives wrote to SD or NVS"
+        assert nvs_snapshot(world) == before, "Retrospectives changed NVS"
+        assert other_reads() == home_reads, "Retrospectives scanned books"
+        assert lines.count("open /newt-sd/Newt/Stats/sm202601.nrs") == 2, "unexpected January reads"
+        assert not any("sm202704.nrs" in line for line in lines), "active month opened an archive"
 
 
 MUTATIONS = ("card-write ", "card-truncate ", "card-sync ", "card-mkdir ", "card-unlink ", "card-rename ", "nvs-")
@@ -367,6 +410,18 @@ def controls():
                              '                        store.end();\n'
                              '                    }'),
          "habits", "Insights wrote to SD or NVS"),
+        ("retrospectives tab", ("app_runtime/touch_selection.rs",
+                                  "return ui.visit.with_history(|h| h.select_tap(index, days));",
+                                  "if newt_core::reading_history::HistoryTap::from_index(index) == Some(newt_core::reading_history::HistoryTap::Tab(newt_core::reading_history::HistoryTab::Retrospectives)) { return false; }\n            return ui.visit.with_history(|h| h.select_tap(index, days));"),
+         "retrospectives", "Retrospectives did not open Monthly"),
+        ("retrospectives SD write", ("home_startup/statistics.rs",
+                                     "review.future_activity_seen |= prior_future;",
+                                     'review.future_activity_seen |= prior_future;\n'
+                                     '                    if store.begin("newt_stats_sk", false) == newt_core::durable::StorageOpen::Opened {\n'
+                                     '                        let _ = newt_core::durable::commit_bytes(store, "slot0", b"x", &mut [0u8; 1]);\n'
+                                     '                        store.end();\n'
+                                     '                    }'),
+         "retrospectives", "Retrospectives wrote to SD or NVS"),
         ("calendar toggle", ("home_startup/statistics.rs",
                              "calendar.future_activity_seen |= prior_future;",
                              "calendar.future_activity_seen |= prior_future; calendar.partial = true;"),
@@ -431,7 +486,9 @@ def controls():
     ):
         broken = rust_preview.control([edit], a4=True, optimize=False)
         try:
-            if journey == "calendar":
+            if journey == "retrospectives":
+                retrospectives(broken)
+            elif journey == "calendar":
                 calendar_views(broken)
             elif journey == "insights":
                 insights_activity(broken)
@@ -457,6 +514,8 @@ if __name__ == "__main__":
     print("PASS A4 calendar navigation, bounded archive reads and no writes", flush=True)
     insights_activity(firmware)
     print("PASS A4 Insights Activity navigation, credit, paging and zero writes", flush=True)
+    retrospectives(firmware)
+    print("PASS A4 Retrospectives navigation, paging and zero writes", flush=True)
     insights_habits_compare(firmware)
     print("PASS A4 Insights Habits and Compare navigation, paging and zero writes", flush=True)
     for orientation in preview.QUICK_START:

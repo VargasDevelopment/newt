@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! One month of an Insights query stream, classified before any arithmetic.
 //!
-//! Activity, Habits and Compare share this loop so all three classify archives, trusted
+//! Insights and Retrospectives share this loop so both classify archives, trusted
 //! days, future activity and accounting the same way, with one copy in flash.
 #![forbid(unsafe_code)]
 
@@ -136,6 +136,11 @@ impl<'a> MonthStream<'a> {
             self.reducer.end_month(first.day(), len, &block.bucket_seconds);
         }
         Some(StreamedMonth { first_day: first.day(), status, pre_start, trusted, elapsed })
+    }
+
+    /// Annual highlights need the same whole-year support and proof as year rules.
+    pub(super) fn year_supported(&self) -> bool {
+        self.reducer.plan.full_year && self.reducer.accounting_ok() && self.reducer.p.base_supported(true)
     }
 
     /// Close the stream: conflicts withdraw insights; only a whole-ledger stream verifies.

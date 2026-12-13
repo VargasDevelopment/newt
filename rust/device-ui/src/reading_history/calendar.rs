@@ -7,7 +7,6 @@ use crate::{SystemPage, UiCanvas, text, width};
 use newt_core::{
     app::Action,
     reading_history::{CalendarDay, HistoryCalendar, HistoryTap, HistoryVisit},
-    reading_stats::MONTH_NONE,
     stats_graph_data::stats_weekday,
 };
 use newt_system_ui::{Card, HitTargetSink};
@@ -144,25 +143,16 @@ fn summary(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
     let mut note_buf = [0; 96];
     {
         let mut line = Line::new(&mut note_buf);
-        let coverage = data.coverage;
         if data.future_activity_seen {
             line.str("Dates conflict with the clock. Check the date.");
         } else if data.inconsistent_totals {
             line.str("The saved records disagree with All time.");
         } else if !data.clock_trusted() {
             line.str("The clock is unset. Only saved dates are shown.");
-        } else if coverage.newer_months != 0 {
-            line.str("A newer Newt saved some records. No changes made.");
-        } else if coverage.first_unreadable_month != MONTH_NONE {
-            line.str(month_name(coverage.first_unreadable_month));
-            line.str(" could not be read. Showing available dates.");
-        } else if coverage.first_missing_month != MONTH_NONE {
-            line.str(month_name(coverage.first_missing_month));
-            line.str(" unavailable. Showing available dates.");
-        } else if data.partial {
-            line.str("Records cover only part of this period.");
-        } else if data.annual && data.in_progress() {
+        } else if data.annual && data.in_progress() && !data.partial {
             line.str("Rings need a full year of records.");
+        } else {
+            line.coverage(&data.coverage, data.partial);
         }
     }
     if data.future_activity_seen || data.inconsistent_totals || data.coverage.loaded_months == 0 {
@@ -179,11 +169,7 @@ fn summary(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
     }
     let tw = width(&turns_buf, 17, false);
     let mut buf = [0; 64];
-    let mut line = Line::new(&mut buf);
-    line.maybe_capped(data.seconds, data.capped);
-    line.str(" · ");
-    line.u32(data.days_read.into());
-    line.str(if data.days_read == 1 { " day read" } else { " days read" });
+    Line::new(&mut buf).time_and_days(data.seconds, data.capped, data.days_read);
     let available = PAGE_WIDTH - tw - 12;
     if width(&buf, 21, true) <= available {
         text(c, PAGE_LEFT, TOP + 40, &buf, 21, true, available);

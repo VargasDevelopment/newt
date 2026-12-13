@@ -44,7 +44,7 @@ pub fn history_buttons(visit: &HistoryVisit, availability: StatsAvailability) ->
 }
 
 /// Button contract binding `history_buttons` to `HistoryVisit::dispatch_with_input`.
-/// On X3 (`!TOUCH`), side keys (Up/Down) switch `Stats | Insights` tabs even when a movement
+/// On X3 (`!TOUCH`), side keys (Up/Down) switch tabs even when a movement
 /// slot is omitted from the bottom rail (e.g. Activity or Stats view endpoints).
 pub fn history_contract(visit: &HistoryVisit, availability: StatsAvailability) -> ButtonContract<'static> {
     let buttons = history_buttons(visit, availability);
@@ -68,10 +68,12 @@ fn view_label(view: HistoryView) -> &'static [u8] {
         HistoryView::Habits => b"Habits",
         HistoryView::Activity => b"Activity",
         HistoryView::Compare => b"Compare",
+        HistoryView::Annual => b"Annual",
+        HistoryView::Monthly => b"Monthly",
     }
 }
 
-/// Top-level `Stats | Insights` tab bar (and X3 side-key hint when tabs are available).
+/// Top-level tabs and X3 side-key hint.
 pub(super) fn draw_upper_tabs<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
     let active_tab = visit.tab();
     let rule_y = if TOUCH { 206 } else { 174 };
@@ -84,15 +86,14 @@ pub(super) fn draw_upper_tabs<T: HitTargetSink>(page: &mut SystemPage<'_, T>, vi
         text(page.canvas(), PAGE_LEFT + PAGE_WIDTH - hw, PAGE_TITLE_TOP + 14, hint, 16, false, hw);
     }
     page.canvas().rect(PAGE_LEFT, rule_y, PAGE_WIDTH, 1, true);
-    let mid = SAFE_LEFT + (SAFE_RIGHT - SAFE_LEFT) / 2;
-    let col_mid = PAGE_LEFT + PAGE_WIDTH / 2;
-    for (i, (tab, label)) in [(HistoryTab::Stats, b"Stats".as_slice()), (HistoryTab::Insights, b"Insights".as_slice())]
-        .into_iter()
-        .enumerate()
-    {
+    let (first, second) = if TOUCH { (152, 300) } else { (144, 286) };
+    for (tab, label, tx0, tx1) in [
+        (HistoryTab::Stats, b"Stats".as_slice(), SAFE_LEFT, first),
+        (HistoryTab::Insights, b"Insights".as_slice(), first, second),
+        (HistoryTab::Retrospectives, b"Retrospectives".as_slice(), second, SAFE_RIGHT),
+    ] {
         let active = tab == active_tab;
-        let (tx0, tx1) = if i == 0 { (SAFE_LEFT, mid) } else { (mid, SAFE_RIGHT) };
-        let (cx0, cx1) = if i == 0 { (PAGE_LEFT, col_mid) } else { (col_mid, PAGE_LEFT + PAGE_WIDTH) };
+        let (cx0, cx1) = (tx0.max(PAGE_LEFT), tx1.min(PAGE_LEFT + PAGE_WIDTH));
         let lw = width(label, 21, active).min(cx1 - cx0);
         text(page.canvas(), cx0 + (cx1 - cx0 - lw) / 2, text_y, label, 21, active, lw);
         if active {
@@ -133,7 +134,7 @@ pub(super) fn draw_lower_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, vis
 fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
     let (text_y, mid_y) = (NAV_RULE_Y + 21, NAV_RULE_Y + 32);
     use HistoryView::*;
-    let dated = matches!(visit.view, Days | Month | Year | Habits | Activity);
+    let dated = visit.view.dated();
     if dated {
         if visit.can_step_earlier() {
             let rect = Card { x: SAFE_LEFT, y: NAV_RULE_Y, width: STEP_WIDTH, height: NAV_HEIGHT };
@@ -158,6 +159,8 @@ fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVi
         Habits => &[Activity, Compare],
         Activity => &[Habits, Compare],
         Compare => &[Habits, Activity],
+        Monthly => &[Annual],
+        Annual => &[Monthly],
     };
     let inset = if dated { STEP_WIDTH + STEP_GAP } else { 0 };
     let left = SAFE_LEFT + inset;
@@ -199,7 +202,7 @@ fn draw_x3_nav(c: &mut UiCanvas<'_>, visit: &HistoryVisit) {
     let group = visit.view.group();
     let mut x = PAGE_LEFT;
     for (i, view) in group.iter().enumerate() {
-        let w = if group.len() == 5 { [72, 88, 72, 102, PAGE_WIDTH - 334][i] } else { PAGE_WIDTH / 3 };
+        let w = if group.len() == 5 { [72, 88, 72, 102, PAGE_WIDTH - 334][i] } else { PAGE_WIDTH / group.len() as i32 };
         let active = *view == visit.view;
         let label = view_label(*view);
         let lw = width(label, 19, active).min(w);

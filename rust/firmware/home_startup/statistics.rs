@@ -9,9 +9,9 @@ use newt_core::{
     reading_history::{
         AccountingCheck, ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryActivity,
         HistoryCalendar, HistoryCompare, HistoryHabits, HistoryOverview, HistoryView, HistoryVisit,
-        InsightSelection, classify_cross_ink_load, classify_ledger_load, query_history_activity_into,
+        InsightSelection, Retrospective, classify_cross_ink_load, classify_ledger_load, query_history_activity_into,
         query_history_compare_into, query_history_days, query_history_habits_into,
-        query_history_overview, query_history_periods, snapshot_revision,
+        query_history_overview, query_history_periods, query_retrospective_into, snapshot_revision,
     },
     reading_stats::{CrossInkHistory, StatsState},
     reading_stats_service::StatsResult,
@@ -193,6 +193,23 @@ fn read_history<B: StatsBackend>(
                 query_history_compare_into(today, ledger, cross_ref, reconciled, &mut load, compare);
                 let future = &mut compare.future_activity_seen;
                 settle_insights(visit, prior_future, compare.accounting, future, &mut compare.insights);
+            }
+        }
+        HistoryView::Monthly | HistoryView::Annual => {
+            visit.observe_snapshot(rev, true, today, None, count);
+            if let Some(date) = visit.calendar_date() {
+                view.content = HistoryContent::Retrospective(Retrospective::default());
+                if let HistoryContent::Retrospective(ref mut review) = view.content {
+                    query_retrospective_into(
+                        date, visit.view == HistoryView::Annual, today, ledger, cross_ref,
+                        visit.accounting_verified(), &mut load, review,
+                    );
+                    review.future_activity_seen |= prior_future;
+                    apply_accounting(visit, review.accounting, review.future_activity_seen);
+                    visit.note_future_activity(review.future_activity_seen);
+                }
+            } else {
+                view.content = HistoryContent::Undated;
             }
         }
         HistoryView::TimeOfDay => {

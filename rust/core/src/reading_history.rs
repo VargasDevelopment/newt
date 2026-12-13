@@ -11,6 +11,7 @@ mod days;
 mod habits;
 mod insights;
 mod query;
+mod retrospective;
 mod stream;
 pub use activity::*;
 pub use compare::*;
@@ -21,6 +22,7 @@ pub use days::*;
 pub use habits::*;
 pub use insights::*;
 pub use query::*;
+pub use retrospective::*;
 
 use crate::{
     app::Action,
@@ -119,13 +121,14 @@ impl CivilDate {
     }
 }
 
-/// Top-level Reading history tabs (`Stats | Insights`).
+/// Top-level Reading history tabs.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum HistoryTab {
     #[default]
     Stats,
     Insights,
+    Retrospectives,
 }
 
 /// Reading order on the dedicated Reading history page.
@@ -141,16 +144,27 @@ pub enum HistoryView {
     Habits,
     Activity,
     Compare,
+    Annual,
+    Monthly,
 }
 
 impl HistoryView {
     pub const STATS: [Self; 5] = [Self::Days, Self::Month, Self::Year, Self::AllTime, Self::TimeOfDay];
     pub const INSIGHTS: [Self; 3] = [Self::Habits, Self::Activity, Self::Compare];
 
+    pub const RETROSPECTIVES: [Self; 2] = [Self::Annual, Self::Monthly];
+
+    pub const fn dated(self) -> bool {
+        !matches!(self, Self::AllTime | Self::TimeOfDay | Self::Compare)
+    }
+
+    const fn annual(self) -> bool { matches!(self, Self::Year | Self::Annual) }
+
     #[inline]
     pub const fn tab(self) -> HistoryTab {
         match self {
             Self::Habits | Self::Activity | Self::Compare => HistoryTab::Insights,
+            Self::Annual | Self::Monthly => HistoryTab::Retrospectives,
             _ => HistoryTab::Stats,
         }
     }
@@ -160,6 +174,7 @@ impl HistoryView {
         match self.tab() {
             HistoryTab::Stats => &Self::STATS,
             HistoryTab::Insights => &Self::INSIGHTS,
+            HistoryTab::Retrospectives => &Self::RETROSPECTIVES,
         }
     }
 
@@ -194,19 +209,21 @@ pub enum HistoryTap {
 }
 
 impl HistoryTap {
-    // Stats views keep their discriminants; Insights views use stable indices past the
-    // controls so existing A4 targets keep their numbers.
+    // Keep existing A4 command indices stable as new groups are added.
     pub const fn index(self) -> u8 {
         match self {
             Self::View(HistoryView::Habits) => 11,
             Self::View(HistoryView::Activity) => 8,
             Self::View(HistoryView::Compare) => 12,
+            Self::View(HistoryView::Annual) => 13,
+            Self::View(HistoryView::Monthly) => 14,
             Self::View(view) => view as u8,
             Self::Earlier => 5,
             Self::Later => 6,
             Self::ToggleYear => 7,
             Self::Tab(HistoryTab::Stats) => 9,
             Self::Tab(HistoryTab::Insights) => 10,
+            Self::Tab(HistoryTab::Retrospectives) => 15,
         }
     }
 
@@ -220,6 +237,9 @@ impl HistoryTap {
             10 => Some(Self::Tab(HistoryTab::Insights)),
             11 => Some(Self::View(HistoryView::Habits)),
             12 => Some(Self::View(HistoryView::Compare)),
+            13 => Some(Self::View(HistoryView::Annual)),
+            14 => Some(Self::View(HistoryView::Monthly)),
+            15 => Some(Self::Tab(HistoryTab::Retrospectives)),
             _ => HistoryView::STATS.get(usize::from(index)).copied().map(Self::View),
         }
     }
@@ -517,8 +537,7 @@ impl HistoryVisit {
                 self.calendar.select(w.end);
                 (w.has_earlier, w.has_later)
             }),
-            HistoryView::Year => self.calendar.bounds(true),
-            HistoryView::Month | HistoryView::Habits | HistoryView::Activity => self.calendar.bounds(false),
+            view if view.dated() => self.calendar.bounds(view.annual()),
             _ => (false, false),
         };
         self.set_flag(FLAG_CAN_EARLIER, self.ready() && earlier);
@@ -531,6 +550,7 @@ impl HistoryVisit {
             HistoryTap::Tab(next_tab) if next_tab != self.view.tab() => {
                 self.view = match next_tab {
                     HistoryTab::Insights => HistoryView::Activity,
+                    HistoryTab::Retrospectives => HistoryView::Monthly,
                     HistoryTab::Stats => {
                         if self.calendar.date().is_some() && self.returns_to_year() {
                             HistoryView::Year
@@ -561,8 +581,7 @@ impl HistoryVisit {
                         else { self.anchor.step_earlier(self.oldest(), count) };
                     if !moved { return false; }
                     self.note_year_landed();
-                } else if matches!(self.view, HistoryView::Month | HistoryView::Year | HistoryView::Habits | HistoryView::Activity)
-                    && self.calendar.step(self.view == HistoryView::Year, later) {
+                } else if self.view.dated() && self.calendar.step(self.view.annual(), later) {
                     let end = self.calendar_date().and_then(|d| CivilDate::last_of_month(d.month_key()));
                     let today = CivilDate::from_clock(self.clock);
                     self.anchor = DaysWindowAnchor::new(end.map(|d| today.map_or(d, |t| d.min(t))));
@@ -590,7 +609,7 @@ impl HistoryVisit {
     }
 
     /// Dispatch a logical action on `Screen::Stats`, preserving X3 side-rocker origin
-    /// (`vertical == true`) for top-level `Stats | Insights` tab switching.
+    /// (`vertical == true`) for top-level tab switching.
     pub fn dispatch_with_input(
         &mut self,
         action: Action,
@@ -616,9 +635,11 @@ impl HistoryVisit {
         if !self.ready() { return HistoryDispatch::Ignored; }
         // On X3, side keys (Up/Down) switch top-level tabs and leave Dates mode.
         if !touch_first && vertical && matches!(action, Action::Previous | Action::Next) {
-            let next_tab = match self.view.tab() {
-                HistoryTab::Stats => HistoryTab::Insights,
-                HistoryTab::Insights => HistoryTab::Stats,
+            use HistoryTab::*;
+            let next_tab = match (self.tab(), action == Action::Next) {
+                (Stats, true) | (Retrospectives, false) => Insights,
+                (Insights, true) | (Stats, false) => Retrospectives,
+                (Retrospectives, true) | (Insights, false) => Stats,
             };
             if self.apply(HistoryTap::Tab(next_tab), count) {
                 return HistoryDispatch::Repaint;
