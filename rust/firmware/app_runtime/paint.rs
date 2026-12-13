@@ -196,6 +196,7 @@ impl AppRuntime<'_, '_> {
                     clock_set: bar.clock != *b"--:--\0",
                     #[cfg(feature = "a4")]
                     frontlight: self.rest.app.frontlight,
+                    modality: bar.modality,
                 };
                 newt_tiny_app::quick_start::render_to(self.quick_start, &facts, &bar, frame, scratch, targets);
             }

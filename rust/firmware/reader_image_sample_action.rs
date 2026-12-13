@@ -11,6 +11,8 @@ impl Runtime {
     ) -> (Option<ReaderUiIntent>, u32) {
         let at = millis();
         let before = self.reading().map(|view| (view.page.spine, view.page.page));
+        // Chapters pages by touch but steps by side key: dispatch with this press's modality.
+        self.reader_ui.modality = ui.modality();
         let result = {
             let stage: &mut Frame = match home.bus.board.frame().and_then(|bytes| bytes.try_into()
                 .map_err(|_| newt_c3_board::Error::Length)) {

@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4187984,
+      "flash_bytes": 4188000,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,12 +28,12 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "ecbd7e3f8d9c67759046ce101ff8287591cd9894",
-      "before": 4187568,
-      "after": 4187984,
-      "reason": "NEWT-398 supplies the full existing GTS Root R4 DER anchor to ESP-IDF v5.5.2's esp_crt_bundle verifier so both X3 and A4 accept readnewt.com's live cross-signed Cloudflare chain (WE1 -> GTS Root R4 -> GlobalSign Root CA) and adds numeric TLS diagnostics (+752 B on X3 vs eedb1784; +416 B above PR #457's 4,187,568 B ceiling after PR #459's -320 B savings, 6,400 B below the 4,194,384 B ceiling). Static RAM (123,800 B), RTC, Wi-Fi lent memory, stack ceilings, and heap floors are unchanged or lower.",
-      "reviewer": "Independent cross-family Opus 5.5 high thermonuclear and adversarial review (2/7 clean) with clean X3 and A4 measurements.",
-      "owner_approval": "2026-12-13: owner-commissioned NEWT-398 live HTTPS/TLS verification fix on readnewt.com; exact measured flash-only ceiling update (+416 B) within pre-authorized 4,194,384 B X3 envelope with zero RAM/stack/heap floor regressions."
+      "source_revision": "778746c648ca093de0f320e825310c1909e4e11c",
+      "before": 4187984,
+      "after": 4188000,
+      "reason": "NEWT-397 fixes the sample-reader Chapters modality bug and shares ListWindow across Time zone, Chapters, and Card app touch paging. Clean X3 builds measured 4,187,984 B at 778746c6 and 4,188,000 B with the change (+16 B, one ESP32 image alignment step; 6,384 B below the 4,194,384 B ceiling). Static RAM (123,800 B), RTC, Wi-Fi lent memory, stack ceilings, and heap floors are unchanged.",
+      "reviewer": "Independent cross-family gpt-6.3-astra xhigh thermonuclear and adversarial review (5/7 rounds) with clean X3 and A4 measurements.",
+      "owner_approval": "2026-12-13: owner-commissioned NEWT-397 A4 touch-only acceptance suite & touch-nav gap closure; exact measured +16 B flash-only ceiling update (well under the 8 KB ask-first threshold and within 4,194,384 B) with zero RAM/stack/heap floor regressions."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

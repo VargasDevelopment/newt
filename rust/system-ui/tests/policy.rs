@@ -41,7 +41,7 @@ fn list_domain_and_rail() {
     let list = ListOverlay::new(None, &labels).unwrap();
     let mut focus = 255;
     assert_eq!(
-        dispatch_list_overlay(&list, &mut focus, Action::Read),
+        dispatch_list_overlay(&list, &mut focus, Action::Read, Default::default()),
         ListOverlayResult::Unhandled
     );
     assert_eq!(focus, 0);
@@ -110,7 +110,7 @@ fn button_contract_covers_contextual_unlabeled_and_physical_aliases() {
             }
             let mut next = focus;
             !matches!(
-                dispatch_list_overlay(&list, &mut next, action),
+                dispatch_list_overlay(&list, &mut next, action, Default::default()),
                 ListOverlayResult::Unhandled | ListOverlayResult::Clamped
             )
         };
@@ -132,7 +132,7 @@ fn button_contract_negative_controls() {
         }
         let mut next = focus;
         !matches!(
-            dispatch_list_overlay(&list, &mut next, action),
+            dispatch_list_overlay(&list, &mut next, action, Default::default()),
             ListOverlayResult::Unhandled | ListOverlayResult::Clamped
         )
     };

@@ -134,6 +134,11 @@ pub fn render_reader_overlay(
                         }
                     }
                 }
+                let pager = chapters_pager(ui, card, info);
+                if let Some((band, previous, next)) = pager {
+                    let clip = newt_system_ui::Card { x, y, width: w, height: h };
+                    newt_system_ui::draw_pager(&mut c, clip, band, previous, next, &mut ());
+                }
                 let line: &[u8] =
                     if ui.notice == ReaderUiNotice::ChapterJumpFailed && failure_line.is_some() {
                         failure_line.unwrap_or(b"")
@@ -148,7 +153,9 @@ pub fn render_reader_overlay(
                     } else {
                         b"This book has no contents list"
                     };
-                text(&mut c, x + 22, y + h - 63, line, 21, false, w - 44);
+                // Under a pager the line takes the touch-empty hint's place.
+                let line_top = if pager.is_some() { y + h - 32 } else { y + h - 63 };
+                text(&mut c, x + 22, line_top, line, 21, false, w - 44);
             }
         }
         ReaderPanel::Settings => {
@@ -235,6 +242,11 @@ pub fn reader_hit_targets<const N: usize>(
         ReaderPanel::Chapters => {
             if let Some(chapters) = chapters.filter(|view| chapters_listed(ready, view.info())) {
                 chapter_slots(chapters).for_each(|slot| row(slot, slot as u8));
+                if let Some((band, previous, next)) = chapters_pager(ui, card, chapters.info()) {
+                    for (side, action) in newt_system_ui::pager_sides(band, previous, next) {
+                        push(rect_in(screen, side.x, side.y, side.x + side.width, side.y + side.height), action, None);
+                    }
+                }
             }
         }
         ReaderPanel::Settings => (0..SettingsRow::ALL.len()).for_each(|i| row(i as i32, i as u8)),
@@ -312,6 +324,18 @@ fn menu_rows(ui: &ReaderUiState, ready: bool) -> impl Iterator<Item = (i32, u8)>
 /// overlay spells this condition out: through this call it costs X3 flash.
 fn chapters_listed(ready: bool, info: MenuInfo) -> bool {
     ready && info.valid && info.count != 0
+}
+
+/// Touch turns a Chapters list longer than its rows with a pager under them:
+/// its band and whether each side shows.
+fn chapters_pager(ui: &ReaderUiState, card: OverlayGeometry, info: MenuInfo) -> Option<(newt_system_ui::Card, bool, bool)> {
+    let window = newt_reader_navigation::chapter_window(info.count);
+    if ui.modality.shows_navigation_focus() || window.count <= window.shown {
+        return None;
+    }
+    let row = card.row(window.shown as i32);
+    let band = newt_system_ui::Card { x: row.x, y: row.y, width: row.width, height: newt_system_ui::PAGER_HEIGHT };
+    Some((band, info.first > 0, info.first < window.count - window.shown))
 }
 
 /// The visible slots holding a valid chapter; an invalid row leaves its slot empty.

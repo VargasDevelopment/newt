@@ -227,11 +227,16 @@ pub fn dispatch_reader_ui(
         ui.selected = 5;
     }
     if matches!(action, Action::Previous | Action::Next) {
-        if action == Action::Previous && ui.selected > 0 {
-            ui.selected -= 1;
-        }
-        if action == Action::Next && count > 0 && ui.selected < count - 1 {
-            ui.selected += 1;
+        if ui.panel == P::Chapters {
+            let window = newt_reader_navigation::chapter_window(count);
+            ui.selected = window.step(ui.selected, action == Action::Next, ui.modality).unwrap_or(ui.selected);
+        } else {
+            if action == Action::Previous && ui.selected > 0 {
+                ui.selected -= 1;
+            }
+            if action == Action::Next && count > 0 && ui.selected < count - 1 {
+                ui.selected += 1;
+            }
         }
         if skip && ui.selected == 4 {
             ui.selected = if action == Action::Previous { 3 } else { 5 };

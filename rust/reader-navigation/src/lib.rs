@@ -10,7 +10,7 @@ pub mod metadata;
 pub mod index_mapping;
 pub mod index_view;
 pub mod probe;
-pub use menu::{MenuInfo, MenuRow};
+pub use menu::{MenuInfo, MenuRow, chapter_window};
 use newt_core::{utf8, zip_container::hash_path};
 
 pub const MAX_TARGETS: usize = 12;
