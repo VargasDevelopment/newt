@@ -410,6 +410,7 @@ struct Panel<'a, 'sdk, 'events, 'task> {
     join: http::Join,
     last_activity: u32,
     exit: bool,
+    home_requested: bool,
     confirming: bool,
     last_battery_poll: u32,
     low_battery: bool,
@@ -443,8 +444,16 @@ impl Panel<'_, '_, '_, '_> {
     /// The next press or tap. On touch devices every action this boot takes
     /// repaints or restarts, so touch waits for that page instead of resuming.
     fn next_action(&mut self) -> Option<newt_core::app::Action> {
+        if self.home_requested { return None; }
         let action = self.press().or_else(|| {
-            newt_input_policy::touch_dispatch::action_with_selection(self.ui.take_tap(self.events)?, |_| false)
+            use newt_input_policy::touch_dispatch::{PanelAction, action_with_selection};
+            match self.ui.take_panel(self.events)? {
+                PanelAction::Tap(tap) => action_with_selection(tap, |_| false),
+                PanelAction::Home => {
+                    self.home_requested = true;
+                    None
+                }
+            }
         })?;
         self.ui.suspend_touch(self.events.control);
         self.mark_active();
@@ -511,6 +520,11 @@ impl Panel<'_, '_, '_, '_> {
                 (_, Action::Back | Action::Sleep) => self.confirming = !self.confirming,
                 _ => {}
             }
+        }
+        // Home never confirms Stop. Finish the book before leaving the visit.
+        if self.home_requested {
+            self.confirming = false;
+            return !stoppable;
         }
         false
     }
@@ -623,7 +637,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
         Ok(None)
     };
-    let Ok(session) = session else { restart(&mut ui.bus.board) };
+    let Ok(session) = session else { restart(&mut ui.bus.board, false) };
     if let Some(mut network) = session {
         sweep_incoming();
         #[cfg(not(feature = "dev-add-books-sta"))]
@@ -635,7 +649,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             Session::new(ip)
         };
         let last_activity = ui.bus.board.millis();
-        let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false,
+        let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, home_requested: false, confirming: false,
             last_battery_poll: last_activity, low_battery: false };
         panel.show_join(0);
         loop {
@@ -646,7 +660,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
                 if session.request(&request, &mut panel) { idle = panel.idle(); break; }
             }
         }
-        if network.close().is_err() { restart(&mut panel.ui.bus.board) }
+        if network.close().is_err() { restart(&mut panel.ui.bus.board, panel.home_requested) }
         panel.ui.bus.board.unmount_add_books_card();
         #[cfg(feature = "dev-usb")]
         {
@@ -657,8 +671,11 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         Wipe.wipe(&mut panel.join.password);
         Wipe.wipe(&mut panel.join.qr);
         panel.frame.fill(0);
-        panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false);
-        wait_for_books(&mut panel, idle);
+        if !panel.home_requested {
+            panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false);
+            wait_for_books(&mut panel, idle);
+        }
+        restart(&mut panel.ui.bus.board, panel.home_requested)
     } else {
         if mounted {
             ui.bus.board.unmount_add_books_card();
@@ -671,24 +688,24 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         };
         let _ = ui.paint_page(frame, false, events.control, &screen);
         crate::app_power::delay_ms(if powered { 5000 } else { 3500 });
+        restart(&mut ui.bus.board, false)
     }
-    restart(&mut ui.bus.board)
 }
 
 fn wait_for_books(panel: &mut Panel<'_, '_, '_, '_>, idle: bool) {
     let started = panel.now();
     let wait = if idle { 5000 } else { IDLE_MS };
     while panel.now().wrapping_sub(started) < wait {
-        if panel.next_action().is_some() { break; }
+        if panel.next_action().is_some() || panel.home_requested { break; }
         crate::app_power::delay_ms(25);
     }
 }
 
 /// B/W pages leave the panel booster on. Power it off and deep-sleep it before
 /// the chip resets, even by abort; a failing panel never blocks the restart.
-fn restart(board: &mut Board<'_>) -> ! {
+fn restart(board: &mut Board<'_>, home_requested: bool) -> ! {
     let _ = board.panel_sleep();
-    if crate::update_boot::request(board, UpdateModeRequest::BooksAfterAddBooks).is_err() {
+    if !home_requested && crate::update_boot::request(board, UpdateModeRequest::BooksAfterAddBooks).is_err() {
         crate::app_power::stop();
     }
     board.restart();

@@ -14,8 +14,11 @@ pub(crate) const TITLE_LINES: usize = 2;
 pub(crate) const TITLE_LINE_HEIGHT: i32 = 38;
 pub(crate) const READ_HINT_TOP: i32 = 46;
 pub(crate) const READ_HINT_HEIGHT: i32 = 30;
+pub(crate) const PILL_TOP: i32 = 37;
+pub(crate) const PILL_HEIGHT: i32 = 46;
 pub(crate) const BOOK_BOTTOM: i32 =
-    TITLE_Y + TITLE_LINES as i32 * TITLE_LINE_HEIGHT + READ_HINT_TOP + READ_HINT_HEIGHT;
+    TITLE_Y + TITLE_LINES as i32 * TITLE_LINE_HEIGHT
+    + if INPUT_CAPS.touch_first() { PILL_TOP + PILL_HEIGHT } else { READ_HINT_TOP + READ_HINT_HEIGHT };
 const TILE_STEP: i32 = 164;
 pub(crate) const SECTION_COUNT: usize = 3;
 
@@ -87,7 +90,8 @@ impl StageLayout {
     /// The book's cover, title and prompt, which read the book when tapped.
     pub const fn book(&self) -> LayoutRect {
         let left = self.centre - self.title_width / 2;
-        self.clamped(left, self.top + BOOK_TOP, left + self.title_width, self.top + BOOK_BOTTOM)
+        let padding = if INPUT_CAPS.touch_first() { 12 } else { 0 };
+        self.clamped(left, self.top + BOOK_TOP, left + self.title_width, self.top + BOOK_BOTTOM + padding)
     }
 
     /// Home's touch targets: the dock tiles, and the book when it can be read.

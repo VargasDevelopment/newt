@@ -48,7 +48,12 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             let (action, side, source) = match ui.next_action(view, Some(logical), events, &mut synthetic) {
                 Ok(Some((action, side, physical))) => (action, side, physical.then_some(InteractionModality::ButtonNavigation)),
                 Ok(None) => {
-                    let Some(tap) = ui.take_tap(events) else { break; };
+                    use newt_input_policy::touch_dispatch::PanelAction;
+                    let tap = match ui.take_panel(events) {
+                        Some(PanelAction::Tap(tap)) => tap,
+                        Some(PanelAction::Home) => leave(ui, view, Some(logical), sdk, events, "Newt"),
+                        None => break,
+                    };
                     let Some(action) = newt_input_policy::touch_dispatch::action_with_selection(tap, |index|
                         update::select_update_row(view, index)) else { continue; };
                     (action, false, Some(InteractionModality::TouchDirect))

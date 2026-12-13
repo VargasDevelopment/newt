@@ -34,6 +34,17 @@ fn normalization_follows_packed_frame_orientation_and_clamps_native_axes() {
     }
 }
 
+#[test]
+fn a4_digitizer_centre_matches_the_native_bus_witness_in_each_orientation() {
+    for (orientation, x, y) in [
+        (Orientation::Portrait, 291, 371),
+        (Orientation::LandscapeCcw, 371, 260),
+        (Orientation::LandscapeCw, 396, 291),
+    ] {
+        assert_eq!(normalize_touch(371, 260, PORTRAIT, orientation), Some(Point { x, y }));
+    }
+}
+
 fn sample(tracker: &mut TouchTracker, at_ms: u32, point: Option<Point>) -> TouchOutcome {
     tracker.sample(TouchSample { at_ms, point, generation: 0 }, 0)
 }
@@ -42,7 +53,7 @@ fn sample(tracker: &mut TouchTracker, at_ms: u32, point: Option<Point>) -> Touch
 fn tap_commits_at_lift_only_and_uses_the_contact_start() {
     let mut tracker = TouchTracker::new(TouchThresholds::default());
     assert_eq!(sample(&mut tracker, 0, Some(START)), TouchOutcome::None);
-    assert_eq!(sample(&mut tracker, 20, Some(Point { x: 112, y: 100 })), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 20, Some(Point { x: 132, y: 100 })), TouchOutcome::None);
     assert_eq!(sample(&mut tracker, 40, None), TouchOutcome::Tap(START));
     assert_eq!(sample(&mut tracker, 50, None), TouchOutcome::None);
 }
@@ -50,13 +61,13 @@ fn tap_commits_at_lift_only_and_uses_the_contact_start() {
 #[test]
 fn swipe_or_left_edge_back_commits_once_and_suppresses_tap_and_hold() {
     for (start, end, outcome) in [
-        (START, Point { x: 44, y: 100 }, TouchOutcome::Swipe(Direction::Left)),
-        (START, Point { x: 156, y: 100 }, TouchOutcome::Swipe(Direction::Right)),
-        (START, Point { x: 100, y: 44 }, TouchOutcome::Swipe(Direction::Up)),
-        (START, Point { x: 100, y: 156 }, TouchOutcome::Swipe(Direction::Down)),
-        (Point { x: 23, y: 100 }, Point { x: 79, y: 100 }, TouchOutcome::LeftEdgeBack),
-        (Point { x: 24, y: 100 }, Point { x: 80, y: 100 }, TouchOutcome::Swipe(Direction::Right)),
-        (Point { x: 23, y: 100 }, Point { x: 23, y: 156 }, TouchOutcome::Swipe(Direction::Down)),
+        (START, Point { x: 36, y: 100 }, TouchOutcome::Swipe(Direction::Left)),
+        (START, Point { x: 164, y: 100 }, TouchOutcome::Swipe(Direction::Right)),
+        (START, Point { x: 100, y: 36 }, TouchOutcome::Swipe(Direction::Up)),
+        (START, Point { x: 100, y: 164 }, TouchOutcome::Swipe(Direction::Down)),
+        (Point { x: 23, y: 100 }, Point { x: 87, y: 100 }, TouchOutcome::LeftEdgeBack),
+        (Point { x: 24, y: 100 }, Point { x: 88, y: 100 }, TouchOutcome::Swipe(Direction::Right)),
+        (Point { x: 23, y: 100 }, Point { x: 23, y: 164 }, TouchOutcome::Swipe(Direction::Down)),
     ] {
         let mut tracker = TouchTracker::new(TouchThresholds::default());
         assert_eq!(sample(&mut tracker, 0, Some(start)), TouchOutcome::None);
@@ -84,7 +95,7 @@ fn long_press_commits_across_clock_wrap_and_suppresses_swipe_and_tap() {
 fn dragging_past_tap_slop_disqualifies_stationary_gestures_even_after_returning() {
     let mut tracker = TouchTracker::new(TouchThresholds::default());
     assert_eq!(sample(&mut tracker, 0, Some(START)), TouchOutcome::None);
-    assert_eq!(sample(&mut tracker, 20, Some(Point { x: 113, y: 100 })), TouchOutcome::None);
+    assert_eq!(sample(&mut tracker, 20, Some(Point { x: 133, y: 100 })), TouchOutcome::None);
     assert_eq!(sample(&mut tracker, 800, Some(START)), TouchOutcome::None);
     assert_eq!(sample(&mut tracker, 900, None), TouchOutcome::None);
 }

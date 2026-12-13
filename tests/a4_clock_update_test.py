@@ -23,6 +23,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rust/host/preview")]
+from a4_touch_journey_test import panel_tap
 from device_profiles import A4, X3  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 import host_common  # noqa: E402
@@ -54,11 +55,6 @@ CONTROLS = (
      "        ports.request(page)?;\n        ports.restart(into)",
      "        let _ = (page, into);\n        Ok(false)"),
 )
-
-
-def panel_tap(x, y):
-    """Smallest raw GSLX680 digitizer coordinates mapping to portrait pixel (x, y)."""
-    return 920 - (y * 920 + 766) // 767, (x * 680 + 550) // 551, 16
 
 
 def bcd(value):
@@ -383,6 +379,19 @@ def check_update_mode_and_network_clock(binary):
         app1 = (world / "partitions/app1.bin").read_bytes()
         if app1[:len(payload)] != payload or not rust_preview.other_slot_selected(world):
             return "raw touch Update Install did not write and select app1"
+
+    # Home must take the ordinary exit without installing a ready update.
+    with tempfile.TemporaryDirectory(prefix="a4-update-home-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, with_network=True, binary=binary)
+        write_http_release(world, A4, update_fixtures.NEWER, fmt=2)
+        home_taps = (*install_taps[:-1], (0x03a0, 0x0020, 16))
+        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in home_taps))
+        _, log = rust_preview.run(binary, world, list(range(10, 10 + len(home_taps))))
+        if online_result(log) != READY or "screen=0" not in (world / "receipt.txt").read_text().split():
+            return "Home did not leave the ready Update page"
+        if rust_preview.other_slot_selected(world):
+            return "Home installed an update"
 
 
 def check(binary):

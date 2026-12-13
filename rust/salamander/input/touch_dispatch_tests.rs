@@ -19,8 +19,6 @@ fn home_key(touch: &mut TouchDispatch, hold: bool, generation: u32) -> Option<Pa
     touch.resolve(PanelEvent::HomeKey { hold, generation })
 }
 
-const BACK: PanelAction = PanelAction::Tap(ResolvedTap { action: Action::Back, index: None });
-
 fn tap(touch: &mut TouchDispatch, generation: u32, point: Point) -> Option<ResolvedTap> {
     assert_eq!(sample(touch, generation, Some(point)), None);
     sample(touch, generation, None)
@@ -102,7 +100,7 @@ fn focus_only_repaint_retains_rectangles_and_retires_queued_samples() {
     touch.resume();
     let after = touch.capture_frame().generation;
     assert!(tap(&mut touch, after, ROW_POINT).is_some());
-    assert_eq!(home_key(&mut touch, false, after), Some(BACK));
+    assert_eq!(home_key(&mut touch, false, after), Some(PanelAction::Home));
 }
 
 #[test]
@@ -117,7 +115,7 @@ fn wide_frames_cannot_supply_portrait_shelf_targets() {
 }
 
 #[test]
-fn home_key_tap_is_back_and_hold_returns_home_only_from_its_frame() {
+fn home_tap_and_hold_return_home_only_from_the_current_frame() {
     let mut touch = TouchDispatch::default();
     stage(&mut touch);
     touch.completed(Orientation::Portrait);
@@ -131,16 +129,18 @@ fn home_key_tap_is_back_and_hold_returns_home_only_from_its_frame() {
         assert_eq!(home_key(&mut touch, false, stale), None, "stale tap {stale}");
         assert_eq!(home_key(&mut touch, true, stale), None, "stale hold {stale}");
     }
-    assert_eq!(home_key(&mut touch, false, shown), Some(BACK));
+    assert_eq!(home_key(&mut touch, false, shown), Some(PanelAction::Home));
     assert_eq!(home_key(&mut touch, true, shown), Some(PanelAction::Home));
     let mut queued = [PanelEvent::HomeKey { hold: true, generation: before },
         PanelEvent::HomeKey { hold: true, generation: shown }].into_iter();
     assert_eq!(touch.take(|| queued.next()), Some(PanelAction::Home), "a stale hold cannot hide the next one");
     touch.suspend();
     assert_eq!(home_key(&mut touch, true, shown), None, "dispatch retired the frame");
+    let suspended = touch.capture_frame().generation;
+    assert_eq!(home_key(&mut touch, false, suspended), Some(PanelAction::Home));
 }
 
-/// The Backs a hold sends, given whether each one changed something and
+/// The Backs a Home press sends, given whether each one changed something and
 /// the screen it left showing.
 fn home_return(screens: &[(bool, app::Screen)]) -> usize {
     let mut home = HomeReturn::default();
@@ -253,4 +253,94 @@ fn modality_changes_only_for_admitted_navigation() {
     assert!(!tracker.observe(TouchDirect, Action::Next, true));
     assert_eq!(tracker.observe(TouchDirect, Action::Activate, false), INPUT_CAPS.touch_first());
     assert!(!tracker.observe(TouchDirect, Action::Activate, false));
+}
+
+fn reading_page() -> TouchDispatch {
+    let mut touch = TouchDispatch::default();
+    let targets = touch.stage_page(SCREEN, Orientation::Portrait).unwrap();
+    for (n, action) in [Action::Previous, Action::Activate, Action::Next].into_iter().enumerate() {
+        let left = n as u16 * 100;
+        assert!(targets.push(HitTarget {
+            rect: LayoutRect { left, top: 0, right: left + 100, bottom: 200 }, action, index: None,
+        }));
+    }
+    touch.completed(Orientation::Portrait);
+    touch
+}
+
+fn page_event(generation: u32, x: Option<i16>) -> PanelEvent {
+    PanelEvent::Touch(TouchSample { at_ms: 50, generation, point: x.map(|x| Point { x, y: 100 }) })
+}
+
+#[test]
+fn turns_coalesce_while_refreshing_and_home_wins_in_either_order() {
+    for (xs, expected) in [
+        (&[250, -1][..], Some(Action::Next)),
+        (&[250, -1, 250, -1, 50, -1], Some(Action::Next)),
+        (&[150, -1], None),
+        (&[150, 214, -1], Some(Action::Previous)),
+        (&[150, 86, -1], Some(Action::Next)),
+    ] {
+        let mut touch = reading_page();
+        touch.suspend_for(Action::Next);
+        let generation = touch.capture_frame().generation;
+        assert!(touch.stage_page(SCREEN, Orientation::Portrait).is_none());
+        let mut events = xs.iter().map(|&x| page_event(generation, (x >= 0).then_some(x)));
+        touch.collect_turn(|| events.next(), |_| true);
+        touch.completed(Orientation::Portrait);
+        assert_eq!(touch.take_pending(), expected.map(|action| PanelAction::Tap(ResolvedTap { action, index: None })));
+        assert_eq!(touch.take_pending(), None);
+    }
+    for first in [true, false] {
+        let mut touch = reading_page();
+        let generation = touch.capture_frame().generation;
+        touch.suspend_for(Action::Previous);
+        let home = PanelEvent::HomeKey { hold: false, generation };
+        let (down, up) = (page_event(generation, Some(50)), page_event(generation, None));
+        let mut events = if first { [home, down, up] } else { [down, up, home] }.into_iter();
+        touch.collect_turn(|| events.next(), |_| true);
+        touch.completed(Orientation::Portrait);
+        assert_eq!(touch.take_pending(), Some(PanelAction::Home));
+        assert_eq!(touch.take_pending(), None);
+    }
+}
+
+#[test]
+fn turn_refresh_respects_the_contact_owner_through_lift() {
+    let mut touch = reading_page();
+    let generation = touch.capture_frame().generation;
+    touch.suspend_for(Action::Next);
+    let mut down = Some(page_event(generation, Some(250)));
+    touch.collect_turn(|| down.take(), |_| false);
+    touch.completed(Orientation::Portrait);
+    assert_eq!(touch.resolve(page_event(generation, None)), None);
+    assert!(!touch.has_pending());
+    assert_eq!(tap(&mut touch, generation, Point { x: 250, y: 100 }).unwrap().action, Action::Next);
+}
+
+#[test]
+fn overlay_or_rotation_retires_turns_and_swipes() {
+    for rotation in [true, false] {
+        let mut touch = reading_page();
+        let generation = touch.capture_frame().generation;
+        touch.suspend_for(Action::Next);
+        let mut events = [Some(50), None].map(|x| page_event(generation, x)).into_iter();
+        touch.collect_turn(|| events.next(), |_| true);
+        assert!(touch.has_pending());
+        if rotation {
+            let orientation = Orientation::LandscapeCw;
+            assert!(touch.stage_page(orientation.screen(SCREEN), orientation).unwrap().push(ACTIVATE));
+            touch.completed(orientation);
+        } else {
+            stage(&mut touch);
+            touch.completed(Orientation::Portrait);
+        }
+        assert_eq!(touch.take_pending(), None);
+        assert_eq!(tap(&mut touch, generation, ROW_POINT), None);
+        if rotation { continue; }
+        let shown = touch.capture_frame().generation;
+        for x in [Some(150), Some(40), None] {
+            assert_eq!(touch.resolve(page_event(shown, x)), None);
+        }
+    }
 }

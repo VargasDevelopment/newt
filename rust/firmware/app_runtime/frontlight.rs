@@ -16,6 +16,8 @@ use newt_input_policy::{touch::{PanelEvent, TouchThresholds}, touch_dispatch::Pa
 use newt_ui_canvas::HomePlane;
 
 const TOP: i32 = 24;
+const SWIPE_BAND: i16 = 64;
+const PULL_DISTANCE: i32 = 44;
 const ROW: i32 = 64;
 const STATUS: i32 = 84;
 const FOOT: i32 = 20;
@@ -48,7 +50,7 @@ impl Layout {
     fn sheet(&self, retry: bool) -> Rect {
         Rect::new(24, TOP, self.right() - 24, self.status_top() - TOP + FOOT + STATUS * i32::from(retry))
     }
-    fn grabber(&self) -> Rect { Rect::new(self.width / 2 - 60, 0, 120, TOP) }
+    fn grabber(&self) -> Rect { Rect::new(self.width / 2 - 80, 0, 160, 48) }
     fn toggle(&self) -> Rect { Rect::new(40, TOP, 222, ROW) }
     fn close(&self) -> Rect { Rect::new(self.right() - 76, 0, 76, TOP + ROW) }
     fn rail(&self, level: Level) -> Rect {
@@ -93,7 +95,7 @@ impl Drawer {
 
     pub(super) fn open(&mut self) { self.open = true; }
 
-    pub(super) fn is_open(&self) -> bool { self.open }
+    pub(crate) fn is_open(&self) -> bool { self.open }
 
     pub(super) fn touching(&self) -> bool {
         !matches!(self.contact, None | Some(Contact::Screen))
@@ -124,7 +126,7 @@ impl Drawer {
         };
         let fallback = if self.open { Input::Consume } else { Input::Pass };
         if let Some(point) = sample.point {
-            if !self.open && self.contact.is_none() && i32::from(point.y) >= TOP {
+            if !self.open && self.contact.is_none() && point.y >= SWIPE_BAND {
                 self.contact = Some(Contact::Screen);
                 return Input::Pass;
             }
@@ -177,12 +179,11 @@ impl Drawer {
                 let dx = i32::from(last.x) - i32::from(start.x);
                 let dy = i32::from(last.y) - i32::from(start.y);
                 let tap = !moved && sample.at_ms.wrapping_sub(at) < thresholds.long_press_ms;
-                let swipe = dy.abs() >= i32::from(thresholds.swipe_distance) && dy.abs() > dx.abs();
                 if !self.open {
-                    if (tap && layout.grabber().contains(start)) || (swipe && dy > 0) {
+                    if (tap && layout.grabber().contains(start)) || (dy >= PULL_DISTANCE && dy > dx.abs()) {
                         self.open();
                     } else { return Input::Pass; }
-                } else if swipe && dy < 0 {
+                } else if -dy >= i32::from(thresholds.swipe_distance) && -dy > dx.abs() {
                     self.close(home);
                 } else if !tap {
                     return fallback;
@@ -213,12 +214,25 @@ impl Drawer {
 impl Application<'_> {
     pub(crate) fn frontlight_allowed(&self) -> bool {
         self.app.frontlight && self.visit.setup_phase() == crate::computer_setup::Phase::Idle && match self.app.screen {
-            Screen::Home | Screen::Reading | Screen::EpubReading => true,
+            Screen::Home | Screen::Reading | Screen::EpubReading | Screen::Stats => true,
             Screen::Library => !self.library.loading && self.library.add_books_page.is_none(),
             Screen::TinyApp => self.prompt.page().is_none(),
-            Screen::Device => app::device_page(&self.app) == DevicePage::Settings && !self.app.zone_list_open,
+            Screen::Device => !self.app.zone_list_open,
             _ => false,
         }
+    }
+
+    pub(crate) fn collect_page_turn(&mut self, events: &mut Events<'_, '_>) {
+        let orientation = self.displayed.orientation();
+        let Some(touch) = self.displayed.touch.get() else { return; };
+        if !touch.turning() { return; }
+        // The grabber overlaps the top of the forward zone. Its tap must
+        // never turn a page, even when the drawer cannot open mid-refresh.
+        let grabber = self.displayed.frontlight.as_mut().map(|drawer| {
+            drawer.contact = None;
+            Layout::new(orientation, drawer.dual).grabber()
+        });
+        touch.collect_turn(|| events.queue.try_receive_panel(), |p| !grabber.is_some_and(|r| r.contains(p)));
     }
 
     pub(super) fn take_panel(&mut self, home: &mut Home<'_>, events: &mut Events<'_, '_>,
@@ -227,6 +241,8 @@ impl Application<'_> {
         let allowed = self.frontlight_allowed() && !self.home_unseen;
         let orientation = self.displayed.orientation();
         let touch = self.displayed.touch.get()?;
+        if touch.turning() { return None; }
+        if let Some(action) = touch.take_pending() { return Some(action); }
         while let Some(event) = events.queue.try_receive_panel() {
             if allowed && let Some(drawer) = &mut self.displayed.frontlight {
                 if let PanelEvent::Touch(sample) = event
@@ -268,7 +284,8 @@ impl Application<'_> {
             drawer.close(home);
             if action != Action::Sleep { return Input::Repaint; }
         } else if action == Action::Activate && self.frontlight_allowed()
-            && self.app.screen == Screen::Device && self.app.settings_row == SettingsRow::Frontlight
+            && self.app.screen == Screen::Device && app::device_page(&self.app) == DevicePage::Settings
+            && self.app.settings_row == SettingsRow::Frontlight
             && let Some(drawer) = &mut self.displayed.frontlight
         {
             drawer.open();

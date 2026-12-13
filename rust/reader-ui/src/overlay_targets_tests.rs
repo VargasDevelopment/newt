@@ -239,8 +239,7 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
 }
 
 #[test]
-fn pages_split_the_safe_area_into_thirds() {
-    // 500 wide leaves a remainder of two to share out.
+fn pages_give_next_45_percent_and_keep_the_centre_in_menu() {
     let portraits = [reader_screen(PORTRAIT_X3), a4::SCREEN, Screen { safe: Insets::ZERO, ..a4::SCREEN },
         Screen { width: 500, ..a4::SCREEN }];
     for portrait in portraits {
@@ -255,7 +254,11 @@ fn pages_split_the_safe_area_into_thirds() {
             assert_eq!((back.rect.left, back.rect.right), (body.left, menu.rect.left));
             assert_eq!((menu.rect.right, forward.rect.right), (forward.rect.left, body.right));
             let widths = [back, menu, forward].map(|t| t.rect.right - t.rect.left);
-            assert!(widths.iter().all(|&w| w.abs_diff(widths[1]) <= 1), "{widths:?}");
+            let width = body.right - body.left;
+            for (actual, percent) in widths.into_iter().zip([28, 27, 45]) {
+                assert!((actual * 100).abs_diff(width * percent) < 100, "{widths:?}");
+            }
+            assert!((menu.rect.left..menu.rect.right).contains(&screen.centre_x()));
         }
     }
 }

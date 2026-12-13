@@ -285,13 +285,12 @@ pub fn select_overlay_row(
     true
 }
 
-/// A page's tap zones, in thirds of the safe area of `targets.screen()`: the
-/// left turns back, the middle opens the menu and the right turns forward.
+/// Give the forward turn more thumb room while keeping the centre in Menu.
 pub fn page_tap_targets<const N: usize>(targets: &mut HitTargets<N>) {
     let body = targets.screen().content_rect();
-    // Rounded so the zones differ by at most a pixel.
-    let third = (body.right - body.left + 1) / 3;
-    let (first, second) = (body.left + third, body.right - third);
+    let width = u32::from(body.right - body.left);
+    let first = body.left + (width * 28 / 100) as u16;
+    let second = body.left + (width * 55 / 100) as u16;
     for (left, right, action) in [
         (body.left, first, Action::Previous),
         (first, second, Action::Activate),

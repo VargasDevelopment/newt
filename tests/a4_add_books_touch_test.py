@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Drive the A4 Add books transfer boot with raw panel contacts: Done, Stop,
-cancelling Stop by Back or a Home hold, Books, contacts that must expire or
+cancelling Stop by Back, a safe Home return, Books, contacts that must expire or
 wait for their page, and a Finishing page that offers no way out."""
 from pathlib import Path
 import argparse
@@ -22,10 +22,10 @@ BACK = panel_tap(45, 100)
 # The page's own Confirm row: Stop on the Stop prompt, Books on the summary.
 ROW = panel_tap(200, 712)
 # A contact that lands without lifting, and the lift, each a separate step.
-# The panel starts a contact only after a lift on the same frame.
+# The panel starts a contact after a clean lift.
 DOWN = (*BACK[:2], 0)
 LIFT = (65535, 0, 0)
-# The A4's Home key, held: a single Back here.
+HOME_TAP = (0x03a0, 0x0020, 16)
 HOME_HOLD = (0x03a0, 0x1020, 712)
 # Where the title band draws `< Back`.
 BACK_LABEL = (20, 85, 120, 120)
@@ -103,12 +103,24 @@ def stop(firmware):
 
 
 def cancel_stop(firmware):
-    for dismiss, name in ((BACK, "Back"), (HOME_HOLD, "A Home hold")):
-        (receiving, prompt, join, _), waited, replies, added = visit(
-            firmware, [BACK, dismiss, BACK, ROW], **{"add-books.upload-at": 0, "add-books.body-at": 2})
-        assert prompt != receiving, "the Back tap did not ask to stop"
-        assert '"added"' in replies and added, f"{name} on the Stop prompt did not let the book finish"
-        assert join not in (receiving, prompt) and waited is not None, "the visit did not return to Join, then Books"
+    (receiving, prompt, join, _), waited, replies, added = visit(
+        firmware, [BACK, BACK, BACK, ROW], **{"add-books.upload-at": 0, "add-books.body-at": 2})
+    assert prompt != receiving, "the Back tap did not ask to stop"
+    assert '"added"' in replies and added, "Back on the Stop prompt did not let the book finish"
+    assert join not in (receiving, prompt) and waited is not None, "the visit did not return to Join, then Books"
+
+
+def return_home(firmware):
+    for steps in ([HOME_TAP], [BACK, HOME_TAP], [BACK, HOME_HOLD]):
+        with host_common.native_fixture_root() as world:
+            transfer = steps[-1] == HOME_HOLD
+            conf = {"add-books.upload-at": 0, "add-books.body-at": 2} if transfer else {}
+            reason, left = boot_transfer(firmware, world, "touch", steps, **conf)
+            assert reason == "restart" and not left, "Home did not end the visit"
+            if transfer:
+                assert (world / BOOK).exists(), "Home interrupted the transfer"
+            rust_preview.boot(firmware, world, [], "software")
+            assert "screen=0" in (world / "receipt.txt").read_text().split(), "Home restarted into Books"
 
 
 def blocked(firmware):
@@ -182,6 +194,7 @@ CASES = (
     ("Done and Books", done_then_books),
     ("Stop", stop),
     ("cancel Stop", cancel_stop),
+    ("return Home", return_home),
     ("input while a book blocks", blocked),
     ("queued taps", queued_taps),
     ("stale before paint", stale_before_paint),
@@ -203,7 +216,7 @@ def main():
     # Each safeguard a case names has a control that removes it, and the case must fail.
     for name, case, edit, expected in (
         ("tap dispatch", done_then_books,
-         ("add_books.rs", "self.ui.take_tap(self.events)?", "None?"),
+         ("add_books.rs", "self.ui.take_panel(self.events)?", "None?"),
          "Done tap did not leave"),
         ("Stop row", stop,
          ("add_books/screens.rs", 'page.confirm_row(b"Stop", || CONFIRM_ROW_TOP);', ""),
@@ -223,10 +236,9 @@ def main():
         ("one tap per page", queued_taps,
          ("add_books.rs", "        self.ui.suspend_touch(self.events.control);\n", ""),
          "dismissed the Stop prompt"),
-        ("Home hold", cancel_stop,
-         ("update_ui.rs", "PanelAction::Home => input::ResolvedTap { action: Action::Back, index: None },",
-          "PanelAction::Home => input::ResolvedTap { action: Action::Activate, index: None },"),
-         "A Home hold on the Stop prompt"),
+        ("Home key", return_home,
+         ("add_books.rs", "self.home_requested = true;", "self.home_requested = false;"),
+         "Home did not end the visit"),
         ("Finishing Back", finishing,
          ("add_books/screens.rs", "Self::Finishing(_) | Self::NoNetwork => SystemButtons::none(),",
           'Self::Finishing(_) | Self::NoNetwork => SystemButtons::back_only(b"Stop"),'),
@@ -246,7 +258,7 @@ def main():
     with rust_preview.dependency_control_batch(a4=True) as build:
         no_epochs = build([], dependencies=[
             ("salamander/input/touch_dispatch.rs",
-             "let active = if self.phase == Phase::Published { self.generation } else { sample.generation.wrapping_add(1) };",
+             "let active = if interactive { self.generation } else { sample.generation.wrapping_add(1) };",
              "let active = sample.generation;"),
             ("salamander/input/touch_dispatch.rs", "resolve(point, &self.targets, sample.generation, 0)",
              "resolve(point, &self.targets, self.targets.generation(), 0)")])

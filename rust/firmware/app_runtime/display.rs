@@ -78,6 +78,12 @@ impl DisplayReceipt {
         self.publish_touch(control);
     }
 
+    #[cfg(feature = "a4")]
+    pub fn suspend_for(&mut self, action: newt_core::app::Action, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() { touch.suspend_for(action); }
+        self.publish_touch(control);
+    }
+
     pub fn suspend_touch(&mut self, control: &UiControl<'_>) {
         if let Some(touch) = self.touch.get() { touch.suspend(); }
         self.publish_touch(control);

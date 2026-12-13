@@ -108,8 +108,10 @@ def main():
             for index, name, before, after, witness in (
                 (0, "reset-unverified", "    if (!ready) digitalWrite(ResetPin, LOW);", "", "touch left out of reset"),
                 (0, "poll-unverified", "    if (!ready) return Contact::Invalid;", "", "unverified touch used bus"),
-                (0, "sample", "!= ESP_OK) return Contact::Invalid;", "!= ESP_OK) return Contact::Lift;", "wrong panel event"),
-                (0, "multitouch", "frame[0] != 1", "frame[0] > 5", "expected a panel event"),
+                (0, "sample", "!= ESP_OK) return Contact::ReadError;", "!= ESP_OK) return Contact::Lift;", "phantom panel event"),
+                (0, "multitouch", "frame[0] < 5 ? frame[0] : 5", "frame[0] < 5 ? frame[0] : 4", "glass must win"),
+                (0, "two-fingers", "if (glass) return Contact::Invalid;", "if (glass) break;", "expected a panel event"),
+                (0, "calibration", "fit.rawMinY, fit.rawMaxY", "0, Board.displayHeight - 1", "wrong board fit"),
                 (1, "clkout-disable", "const uint8_t disable_clkout[] = {ClkoutRegister, ClkoutDisabled};\n    return a4_i2c::write(Clock, disable_clkout, sizeof(disable_clkout));",
                  "return ESP_OK;", "CLKOUT stayed enabled"),
                 (1, "control-stop", "if (raw[0] & ControlInvalidMask) return ESP_ERR_INVALID_RESPONSE;",
@@ -150,8 +152,13 @@ def main():
                  "result == ESP_OK ? value : cached", "a missed write doubled the light"),
                 (2, "unknown-bank", "result == ESP_OK || value > cached ? value : cached", "value",
                  "a missed write doubled the light"),
-                (3, "stale-contact", "(contact_active && !same_frame(captured, before))", "false", "phantom panel event"),
+                (3, "stale-contact", "(!contact_active || same_frame(captured, before))", "true", "phantom panel event"),
+                (3, "bezel", "if (stable && current == Contact::Filtered) return;",
+                 "if (current == Contact::Filtered) { previous = Contact::Invalid; return; }", "A4PanelKind::Down"),
                 (3, "overflow", "    xQueueReset(queue);", "", "wrong panel event"),
+                (3, "excursion", "if (coalescing && different(farthest, point)) send(Kind::Down, now, farthest);",
+                 "", "lost swipe under load"),
+                (3, "burst", "Capacity - (3 + 2 * 4 + 1)", "Capacity / 2", "burst displaced Home"),
                 (3, "hold", "HomeHoldMs = 700", "HomeHoldMs = 690", "phantom panel event"),
             ):
                 candidate = CLIENTS[index].read_text()
