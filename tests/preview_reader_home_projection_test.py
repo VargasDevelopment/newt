@@ -12,6 +12,7 @@ from preview_reader_wake_test import _repack_slot
 from preview_reader_wake_progress_test import _chapter_boundary_seed
 from a4_touch_journey_test import panel_tap
 from gate_tier import negative_controls
+from page_turn_fixtures import _build_epub, _chapter_xhtml
 from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
 
 CACHE = 'card/Newt/Cache/home.nhp'
@@ -142,6 +143,21 @@ def wake_during_exit(binary, world):
     assert (world / CACHE).read_bytes() == before
 
 
+def no_chapter(binary, world):
+    preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'empty']))
+    books = world / 'card/Newt/Books'
+    books.mkdir(exist_ok=True, parents=True)
+    (books / 'Untitled.epub').write_bytes(_build_epub(
+        'no-chapter', 'Without a TOC', [('one.xhtml', 'One', _chapter_xhtml('One', 0, 4, seed=274))],
+        toc_entries=[]))
+    _, log, _ = cold(binary, world, (CONFIRM, CONFIRM, RIGHT, BACK, POWER))
+    assert 'Newt sleep request: resume=0, record=valid' in log
+    assert list((world / 'card/Newt/State').glob('nb*.nrs'))
+    assert not (world / CACHE).exists(), 'cached a generated section on exit'
+    cold(binary, world, (POWER,))
+    assert not (world / CACHE).exists(), 'cached a generated section on Home sleep'
+
+
 def refused(binary, world):
     before = (world / CACHE).read_bytes()
     _, log, trace = cold(binary, world, (BACK, RIGHT, POWER),
@@ -166,6 +182,7 @@ def main():
         card_return(binary, shutil.copytree(root / 'x3', root / 'pull'))
         wake_during_exit(binary, shutil.copytree(root / 'x3', root / 'wake'))
         neighbor(binary, root / 'neighbor')
+        no_chapter(binary, root / 'no-chapter')
         refused(binary, shutil.copytree(root / 'x3', root / 'refused'))
         print('PASS same and neighboring chapters, card return, wake, refused projection and failed checkpoint')
         if negative_controls(__file__):

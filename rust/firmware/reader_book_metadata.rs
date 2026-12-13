@@ -10,12 +10,17 @@ use newt_reader_navigation::{Estimate, Section};
 
 /// Metadata may borrow the live reader only after parser ownership returns.
 pub(crate) trait MetadataReader {
-    fn section_at(&self, at: Locator) -> Section<'_>;
+    fn chapter_at(&self, at: Locator) -> Section<'_>;
     fn progress_estimate(&self) -> Estimate;
     fn overall_estimated(&self) -> bool;
 }
 impl MetadataReader for PhasedReader<'_, '_> {
-    fn section_at(&self, at: Locator) -> Section<'_> { self.section_at(at) }
+    fn chapter_at(&self, at: Locator) -> Section<'_> {
+        let mut section = self.section_at(at);
+        // A generated section number is a display fallback, not a saved identity.
+        if section.generic { section.label = b""; }
+        section
+    }
     fn progress_estimate(&self) -> Estimate { self.progress_estimate() }
     fn overall_estimated(&self) -> bool { self.info().overall_estimated }
 }
@@ -33,8 +38,8 @@ pub(crate) fn publish<S: IdentityStorage>(
     let eligible = !title_deferred && source_verified;
     if eligible && !producing {
         let _ = reader_metadata::save_checkpoint(
-            pages, digest, saved.locator, reader.section_at(saved.locator), peers,
-            |at| reader.section_at(at), stop,
+            pages, digest, saved.locator, reader.chapter_at(saved.locator), peers,
+            |at| reader.chapter_at(at), stop,
         );
     }
     if stop() { return true; }
@@ -99,8 +104,8 @@ pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, mount: u16, r
 ) {
     if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
     let Some(capture) = slot.as_deref_mut() else { return; };
-    capture.keep_identity(digest, saved, sequence, Some(reader.section_at(saved).label), peers,
-        |at| reader.section_at(at));
+    capture.keep_identity(digest, saved, sequence, Some(reader.chapter_at(saved).label), peers,
+        |at| reader.chapter_at(at));
     capture.mount = mount;
     // Home uses the saved character, before the reader's last-page 100% override.
     let page = reader.info();
