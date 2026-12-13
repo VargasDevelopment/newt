@@ -311,12 +311,11 @@ explicitly designated by the owner runs it with `--publish`.
    exact version and commit. The publisher checks the image against the
    receipt and the registry in `tools/devices.json`. Its chip ID and Newt
    mark must match the target. The image must fit the usable app slot.
-2. Select the devices with `--targets xteink-x3[,eego-a4]`. The default is
-   `xteink-x3`. Supply the bench and simulator journey receipts for each
-   named target. A missing or mismatched receipt stops the release. Keep
-   each device's exact qualified pair and identity receipt in the private
-   release candidates. X3 ships the `regional-dev-usb` build. A4 ships
-   the offline `a4` build.
+2. Stable releases carry only `xteink-x3` (the default). Supply the bench and
+   simulator journey receipts for the `regional-dev-usb` build. A missing or
+   mismatched receipt stops the release. Keep the exact qualified pair and
+   identity receipt in the private release candidates. The publisher refuses
+   EEGO A4 on stable releases, including releases that also carry X3.
 3. One GitHub Release per version. The source tag is `v<version>` and the
    title is `Newt <version>`. Published releases are immutable. A target
    qualified later ships at the next version, even when the code is the
@@ -335,11 +334,7 @@ explicitly designated by the owner runs it with `--publish`.
    The legacy pair is permanently reserved for X3. The names on the SD
    card remain `newt.bin` and `newt.manifest` for either device. Use the
    device's own image and manifest.
-5. A stable release carrying X3 is marked Latest. A stable release carrying
-   only A4 publishes with `make_latest=false` and the pre-release flag off.
-   GitHub Latest keeps serving the last X3 release. X3 devices with Test
-   builds on may briefly see no update if an A4-only release is newest.
-   The next nightly again carries X3. Only nightly test builds use the
+5. Mark the stable X3 release Latest. Only nightly test builds use the
    pre-release flag ([Nightly test builds](#nightly-test-builds)).
 6. The notes list each included device, with its What's new lines and its
    own identity (version, commit, build ID, image size and SHA-256). They
@@ -397,12 +392,9 @@ python3 -B tools/release_publish.py --targets xteink-x3 \
 # The owner or designated Lead repeats the command with --publish.
 ```
 
-For A4 use `tools/firmware-build-a4.py` and `update_publish.py newt --target
-eego-a4`. For two devices pass `--targets xteink-x3,eego-a4` and repeat each
-receipt option with `TARGET=PATH` (for example
-`--bench-receipt eego-a4=.build/release/bench-a4-VERSION.json`). The publisher
-finds clean firmware and identity receipts in the target build output by
-default. Override them with `--image [TARGET=]PATH` and `--receipt [TARGET=]PATH`.
+The publisher finds clean firmware and identity receipts in the target
+build output by default. Override them with `--image [TARGET=]PATH` and
+`--receipt [TARGET=]PATH`.
 With more than one target, qualify every supplied path with its target ID.
 
 Install the pair for each target from its card or with the applicable bench
@@ -432,22 +424,20 @@ The draft readback checks the exact asset set, including duplicate names,
 sizes and SHA-256s. It gives the original GitHub JSON to the parser source
 from X3 releases v0.12.0 through v0.14.1. Those parsers must bind only the two
 original names and accept the downloaded format-1 manifest when X3 is
-included. With an A4-only draft they must bind neither name. All target-named
-assets are at least 16 bytes in name length. The drafter checks the 512 KiB
-body limit, including the single-release list used by Test builds. The X3
-mark bytes and manifest format stay fixed, and the version fits the
-23-character identity field.
+included. All target-named assets are at least 16 bytes in name length.
+The drafter checks the 512 KiB body limit, including the single-release list
+used by Test builds. The X3 mark bytes and manifest format stay fixed, and
+the version fits the 23-character identity field.
 
 Once those checks pass, the publisher makes one PATCH with `draft=false` and
 the chosen `make_latest` value. It then reads the published release by ID and
-checks its tag, flag and assets. For a release carrying X3 it also checks
-`/releases/latest` serves that release and its exact assets. For a stable
-release without X3 it verifies the existing X3 release remains Latest.
+checks its tag, flag and assets. For stable releases it also checks that
+`/releases/latest` serves that release and its exact assets. The install
+page follows GitHub Latest.
 
-The first release with target-named assets is X3-only. Its release acceptance
-includes a bench X3 upgrading over Wi-Fi from v0.14.1 through GitHub.
-The install page still follows GitHub Latest. A4-only publication waits for
-the install site's target-aware rollout.
+The first stable release with target-named assets is X3-only. Its release
+acceptance includes a bench X3 upgrading over Wi-Fi from v0.14.1 through
+GitHub. A4 remains excluded from stable distribution and the public installer.
 
 ### When a step fails
 
@@ -502,7 +492,9 @@ Devices with the hidden Test builds setting on read their target's test pointer
 legacy X3 readers read `GET /repos/VargasDevelopment/newt/releases?per_page=1`,
 the newest release, pre-releases included, instead of `/releases/latest`. CI
 gives them a nightly test build of `main` as a GitHub pre-release. It carries
-the X3 legacy pair, the files named for each included target, and `NOTICES.txt`.
+the X3 legacy pair, named X3 and EEGO A4 assets, and `NOTICES.txt`.
+A4 is available for development testing only. It has no stable release or
+public installer and is not officially supported.
 Devices with Test builds off see only stable releases. A nightly has had no
 bench or hardware check.
 
@@ -519,9 +511,9 @@ statistics, scalar settings, Wi-Fi, apps and sample state), not layout caches.
 **When.** Public CI's `nightly` job runs after the `gate` job passes on a
 push to `main` by `VargasDevelopment`, or on a manual run by that account
 (Actions, "Public CI", Run workflow on `main`). A push builds a nightly only
-when something the image is built from
-changed since the last published nightly: a change only to `.github/`,
-`docs/` (but for the `docs/toolchain-*` locks, which choose the firmware
+when an image input changed or the newest published nightly lacks either
+target's named pair or the X3 legacy pair. With complete assets, a change
+only to `.github/`, `docs/` (but for the `docs/toolchain-*` locks, which choose the firmware
 toolchain), `installer/`, `tests/`, `rust/tests/`, `rust/host/` or a
 top-level `*.md` gets none. Only a nightly GitHub shows published for its tag
 counts: a tag whose publish failed, or that has only a draft, never
@@ -551,13 +543,15 @@ GitHub text-order hazard in the core version.
 and `firmware_version.h` and commits only that change on top of `main`'s tip,
 then tags that commit `v<version>` (annotated, naming its source). No branch
 carries the stamp commit, and the release gate refuses a nightly version on
-any branch. The job builds `main`'s tip plainly (`tools/firmware-build.py
---clean`), then the stamped commit as a release is built (`--clean
---health-report`), so its build ID is the stamp commit's, and fails unless both
-images are the same size: the firmware reads its version from the fixed-width
-app descriptor, so a longer version must not grow the image. Then it runs
-`tools/release_publish.py --prerelease --publish`, which holds a nightly to
-every release rule except these:
+any branch. The job builds both targets twice, once from the original commit
+and once from the stamp. X3 uses `tools/firmware-build.py --clean` and adds
+`--health-report` for the stamp. A4 uses `tools/firmware-build-a4.py
+--wifi-update`, which always builds clean and writes the `a4-wifi-update`
+identity receipt. Only the application image ships. It must fit the A4 app
+slot's 4,718,592 usable bytes. Each target's image size must stay the same
+across the stamp because its version occupies fixed-width fields. Then CI
+runs `tools/release_publish.py --prerelease --targets xteink-x3,eego-a4
+--publish`, which holds a nightly to every release rule except these:
 
 - It must be exactly a stamp of a commit on `origin/main`'s first-parent
   history, not itself on it, and it must carry the pre-release flag. Only a
@@ -575,6 +569,17 @@ every release rule except these:
   stays private). It publishes with `make_latest=false`,
   then reads back only the release it created, by id: its tag, the
   pre-release flag (GitHub never makes a pre-release Latest) and exact assets.
+
+The job's token does not trigger release workflows. Only after publication
+and readback does the job call `READNEWT_DEPLOY_HOOK`. It polls the live
+test pointers for the published version and exact manifest SHA-256s. The
+X3 pointer is required. While A4 test delivery rolls out, only a 404 can
+stand in for its pointer. An incorrect pointer fails the job.
+
+If the refresh fails after publication, rerunning the failed push job can
+skip the unchanged nightly and its refresh. Run the readnewt.com workflow
+manually instead. It checks stable delivery, so also compare each live
+test pointer with its published manifest. Leave the release and tag intact.
 
 A stable release published while a nightly is in flight may sit below that
 nightly for devices with Test builds on, until the next nightly, built on the
@@ -598,8 +603,10 @@ latest release's `newt.bin`, `newt.manifest` and `NOTICES.txt`, which its build
 fetches and checks.
 
 `.github/workflows/readnewt.yml` starts that site's rebuild on each published
-release, and by hand, and passes only when the live site offers the release. It
-holds one secret, `READNEWT_DEPLOY_HOOK`, which can only start that build. If it
+stable release and by hand. It checks the live installer manifest version
+and, for a release with named X3 assets, the live X3 stable pointer byte for
+byte against the release manifest. It shares `READNEWT_DEPLOY_HOOK` with the nightly
+job. This secret can only start that build. If it
 fails, the site keeps offering the previous release: rerun it in Actions, and
 read the site's build log if it fails again. To try the same page locally, see
 `installer/README.md`, "Try the site locally".
@@ -633,8 +640,8 @@ run that workflow by hand from a tag that still builds it (v0.8.1 or earlier):
   and the notes, the manifest and the tag already name the exact source
   commit, build ID and image SHA-256, so anyone can rebuild and compare.
 - **What stays manual.** Preparing a release, the bench and simulator checks and their
-  receipts, publishing (`release_publish.py --publish`) and Pages settings. CI's only writes are the release tag, the
-  nightly tag and its pre-release, and the Pages deployment; after a release
-  it also starts readnewt.com's build. CI never publishes a release, and neither releases nor nightlies need a secret,
-  token or credential: CI uses the job's own short-lived token. The one stored
+  receipts, publishing (`release_publish.py --publish`) and Pages settings.
+  CI uses its short-lived token for the release tag, the nightly tag and its
+  pre-release, and the Pages deployment. After stable and nightly publications
+  CI also starts readnewt.com's build. The one stored
   secret only starts that build ([Install page](#install-page)).

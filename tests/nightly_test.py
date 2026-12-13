@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(args.tool_root))
 import nightly
-from device_profiles import A4
+from device_profiles import A4, X3
 import release_tag
 import release_tools as release
 from release_tools_test import fixture_version
@@ -127,7 +127,8 @@ class NightlyTests(unittest.TestCase):
 
     def answer(self, tag):
         if self.releases.get(tag) is False:
-            return gh_answer(200, {'id': 1, 'tag_name': tag, 'draft': False, 'prerelease': True})
+            return gh_answer(200, {'id': 1, 'tag_name': tag, 'draft': False, 'prerelease': True,
+                                   'assets': [{'name': 'newt.bin'}, {'name': 'newt.manifest'}]})
         return gh_answer(404)
 
     def release(self, version, draft=False):
@@ -287,11 +288,30 @@ class NightlyTests(unittest.TestCase):
         tags = [tag]
         legacy = {'assets': [{'name': 'newt.bin'}, {'name': 'newt.manifest'}]}
         self.assertEqual(nightly.last_source(self.root, tags, lambda _: legacy), self.main)
-        self.assertIsNone(nightly.last_source(self.root, tags, lambda _: legacy, A4))
+        self.assertIsNone(nightly.last_source(self.root, tags, lambda _: legacy, (A4.id,)))
         partial = {'assets': [*legacy['assets'], {'name': 'newt-eego-a4.bin'}]}
-        self.assertIsNone(nightly.last_source(self.root, tags, lambda _: partial, A4))
+        self.assertIsNone(nightly.last_source(self.root, tags, lambda _: partial, (A4.id,)))
         full = {'assets': [*partial['assets'], {'name': 'newt-eego-a4.manifest'}]}
-        self.assertEqual(nightly.last_source(self.root, tags, lambda _: full, A4), self.main)
+        self.assertEqual(nightly.last_source(self.root, tags, lambda _: full, (A4.id,)), self.main)
+
+    def test_only_the_newest_publication_can_suppress_a_dual_stamp(self):
+        targets = nightly.release_targets('xteink-x3,eego-a4')
+        files = ['newt.bin', 'newt.manifest', 'newt-xteink-x3.bin', 'newt-xteink-x3.manifest',
+                 'newt-eego-a4.bin', 'newt-eego-a4.manifest']
+        older = 'v' + self.stamp()
+        self.git('checkout', '-q', '--detach', 'origin/main')
+        latest = 'v' + self.stamp(force=True)
+        self.git('checkout', '-q', '--detach', 'origin/main')
+        def published(tag, missing=None):
+            return {'assets': [{'name': name} for name in files if tag == older or name != missing]}
+
+        for missing in files:
+            with self.subTest(missing=missing):
+                self.assertIsNone(nightly.last_source(self.root, [older, latest], lambda tag: published(tag, missing), targets))
+        with redirect_stderr(io.StringIO()):
+            self.assertIsNone(nightly.stamp(published, self.root, self.next_minute(), targets=targets))
+            self.assertIsNotNone(nightly.stamp(lambda tag: published(tag, 'newt-eego-a4.bin'),
+                                               self.root, self.next_minute(), targets=targets))
 
     def test_same_minute_collision_waits_once_rechecks_and_refuses_if_still_taken(self):
         # A declined draft (or remote tag) in the same UTC minute triggers one bounded wait until the next minute.
@@ -465,8 +485,14 @@ CONTROLS = (
      'test_only_a_change_the_image_is_built_from_gets_a_nightly'),
     ('nightly.py', 'if IMAGE_DOCS.fullmatch(path) or not (', 'if not (',
      'test_only_a_change_the_image_is_built_from_gets_a_nightly'),
-    ('nightly.py', '            if not set(target_asset_names(profile.id)) <= names:',
-     '            if False:', 'test_a4_only_counts_a_nightly_with_its_complete_pair'),
+    ('nightly.py', 'if targets != (X3.id,) and any(', 'if False and any(',
+     'test_a4_only_counts_a_nightly_with_its_complete_pair'),
+    ('nightly.py', 'if X3.id in targets and not set(LEGACY_ASSETS) <= names:', 'if False:',
+     'test_only_the_newest_publication_can_suppress_a_dual_stamp'),
+    ('nightly.py', 'for target in targets):\n            return None', 'for target in targets):\n            continue',
+     'test_only_the_newest_publication_can_suppress_a_dual_stamp'),
+    ('nightly.py', 'last_source(root, tags, published, targets)', 'last_source(root, tags, published)',
+     'test_only_the_newest_publication_can_suppress_a_dual_stamp'),
     ('nightly.py', '        if release is None:\n            continue', '        if False:\n            continue',
      'test_only_a_published_nightly_counts_as_the_last_one'),
     ('nightly.py', '    if newest is not None and int(stamp_id) == newest:', '    if False:',

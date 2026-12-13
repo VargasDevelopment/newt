@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from bench_candidate import json_bytes, require, sha
-from daily_firmware import default_build
+from daily_firmware import A4_WIFI_UPDATE, default_build
 from device_profiles import PROFILES, X3, Profile
 from update_manifest import SEMVER2, UpdateManifest, parse_manifest, write_manifest
 from update_publish import newt_manifest
@@ -33,7 +33,7 @@ class TargetRelease:
     def checked(cls, target, candidate):
         profile = PROFILES[target]
         image, receipt = candidate.image, candidate.receipt
-        manifest = newt_manifest(image, receipt, profile, tagged=True)
+        manifest = newt_manifest(image, receipt, profile, tagged=True, a4_build=A4_WIFI_UPDATE)
         identity = UpdateManifest(receipt['firmware_version'], receipt['build_id'], len(image), sha(image), target)
         require(parse_manifest(manifest) == identity, f'{target}: format-2 manifest differs from the checked image')
         return cls(profile, image, manifest, identity, receipt['git_revision'], candidate.bench, candidate.simulator)
@@ -116,17 +116,22 @@ def target_paths(targets, option, values):
     return paths
 
 
-def release_inputs(args, root):
-    targets = args.targets.split(',')
+def release_targets(value):
+    targets = value.split(',')
     require(len(set(targets)) == len(targets) and all(target in PROFILES for target in targets),
             '--targets must list distinct registered target IDs')
+    return tuple(targets)
+
+
+def release_inputs(args, root):
+    targets = release_targets(args.targets)
     images = target_paths(targets, '--image', args.image)
     receipts = target_paths(targets, '--receipt', args.receipt)
     bench = target_paths(targets, '--bench-receipt', args.bench_receipt)
     simulator = target_paths(targets, '--simulator-receipt', args.simulator_receipt)
     inputs = {}
     for target in targets:
-        directory, receipt_path = default_build(PROFILES[target])
+        directory, receipt_path = default_build(PROFILES[target], a4_build=A4_WIFI_UPDATE)
         try:
             image = images.get(target, root / directory / 'firmware.bin').read_bytes()
             receipt = json_bytes(receipts.get(target, root / receipt_path).read_bytes())

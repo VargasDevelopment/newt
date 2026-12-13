@@ -21,7 +21,7 @@ import re
 import sys
 
 from bench_candidate import VARIANT, Candidate, json_bytes, require, sha, validate_image
-from daily_firmware import A4_FEATURES, A4_VARIANT, BUILD_DIRECTORY, IDENTITY_RECEIPT, IMAGE, default_build, require_daily_image
+from daily_firmware import A4_OFFLINE, BUILD_DIRECTORY, IDENTITY_RECEIPT, IMAGE, default_build, require_daily_image
 from device_profiles import PROFILES, X3, target_argument
 from update_manifest import SEMVER2, UpdateManifest, write_manifest
 import x3_slots
@@ -29,7 +29,7 @@ from x3_slots import HEAD, NEWT_BUILD_BYTES, NEWT_IDENTITY_AT, NEWT_VERSION_BYTE
 
 ROOT = Path(__file__).resolve().parents[1]
 
-def newt_manifest(image, receipt, profile=X3, *, tagged=False):
+def newt_manifest(image, receipt, profile=X3, *, tagged=False, a4_build=A4_OFFLINE):
     """A clean build's manifest, from its image and identity receipt."""
     require(isinstance(receipt, dict), 'The identity receipt is not a JSON object')
     if profile.legacy_release_alias:
@@ -37,9 +37,9 @@ def newt_manifest(image, receipt, profile=X3, *, tagged=False):
         require(receipt.get('target', profile.id) == profile.id, 'The build receipt names a different target')
         variant = VARIANT
     else:
-        require(receipt.get('image') == IMAGE and receipt.get('features') == list(A4_FEATURES) and
-                receipt.get('target') == profile.id, 'Publication requires the offline A4 image and target receipt')
-        variant = A4_VARIANT
+        require(receipt.get('image') == IMAGE and receipt.get('features') == list(a4_build.features) and
+                receipt.get('target') == profile.id, f'Publication requires the {a4_build.variant} image and target receipt')
+        variant = a4_build.variant
     require(receipt.get('dirty') is False, 'The build is dirty: commit the source and rebuild clean')
     require(receipt.get('variant') == variant, f'The receipt is not for the one firmware build ({variant})')
     build, revision = receipt.get('build_id'), receipt.get('git_revision')

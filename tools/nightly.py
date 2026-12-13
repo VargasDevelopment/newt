@@ -16,11 +16,11 @@ Every existing tag and draft release's tag counts as taken: a tag is never
 reused, and a stamp behind an existing one is refused. On an exact same-minute
 collision, `stamp` waits once until the next UTC minute, rechecks main's tip,
 tags and drafts, and refuses if the new minute is still taken. Devices hold at
-most 23 characters of a version, so a longer one is refused. A push that changes
-nothing the image is built from since the last published nightly gets none; a
-tag with no published release (none, or only a draft) never counts as one.
+most 23 characters of a version, so a longer one is refused. A push skips stamping only
+when the newest published nightly carries the requested targets and no image
+input changed. Unpublished tags and drafts never suppress a nightly.
 
-  nightly.py stamp --repository OWNER/NAME [--force]
+  nightly.py stamp --repository OWNER/NAME [--targets xteink-x3,eego-a4] [--force]
       (CI's nightly job; prints version=VERSION, empty when skipped; --force for a manual run)
 """
 import argparse
@@ -33,8 +33,8 @@ import sys
 import time
 
 from bench_candidate import require
-from device_profiles import PROFILES, X3, target_argument
-from release_assets import target_asset_names
+from device_profiles import A4, X3
+from release_assets import LEGACY_ASSETS, release_targets, target_asset_names
 from release_tools import (ANY_NIGHTLY, DESTINATION, NIGHTLY, NIGHTLY_STAMP, ROOT, VERSION_HEADER,
                            committed_release, declared_release, git_output, is_ancestor, resolve_commit)
 from x3_slots import NEWT_VERSION_BYTES
@@ -194,10 +194,13 @@ def push_tag(root, tag, source):
     return True
 
 
-def notes(repository, main, subject, release):
+def notes(repository, main, subject, release, targets):
     """A nightly's notes above its identity: what it is and the main commit it builds."""
+    development = ('EEGO A4 is available for development testing only. It is not officially supported.\n\n'
+                   if A4.id in targets else '')
     return ('## Test build\n\n'
             'A nightly build of main for devices with Test builds on. It has had no bench or hardware check.\n\n'
+            f'{development}'
             f'- Built from: {subject} ({main})\n'
             f'- Changes since {release}: https://github.com/{repository}/compare/v{release}...{main}\n')
 
@@ -209,24 +212,26 @@ def image_changes(root, since, head):
         path.startswith(NOT_IMAGE) or ('/' not in path and path.endswith('.md')))]
 
 
-def last_source(root, tags, published, profile=X3):
+def last_source(root, tags, published, targets=(X3.id,)):
     """The main commit the newest published nightly stamps, or None. Only a release GitHub shows
     published for the tag counts: a tag whose publish failed must not suppress the next nightly."""
     for *_, tag in reversed(nightly_tags(tags)):
         release = published(tag)
         if release is None:
             continue
-        # A shared version tag can carry multiple targets. A legacy nightly
-        # counts for X3; another target needs its own complete artifact pair.
-        if not profile.legacy_release_alias:
-            names = {asset['name'] for asset in release.get('assets', [])}
-            if not set(target_asset_names(profile.id)) <= names:
-                continue
+        # Only the newest published nightly counts. An older complete release
+        # must not hide a missing pair in the newest one.
+        names = {asset['name'] for asset in release.get('assets', [])
+                 if asset.get('state', 'uploaded') == 'uploaded'}
+        if X3.id in targets and not set(LEGACY_ASSETS) <= names:
+            return None
+        if targets != (X3.id,) and any(not set(target_asset_names(target)) <= names for target in targets):
+            return None
         return stamp_source(root, resolve_commit(root, 'refs/tags/' + tag), legacy=True)
     return None
 
 
-def stamp(published, root=ROOT, now=None, force=False, drafts=(), sleep=time.sleep, profile=X3):
+def stamp(published, root=ROOT, now=None, force=False, drafts=(), sleep=time.sleep, targets=(X3.id,)):
     """Commits and tags the nightly of HEAD, main's tip; returns its version, or None when main has
     moved on or the image has not changed since the last published nightly. `published(tag)` reads
     GitHub; `drafts` is a tag list or zero-arg reader for draft releases' tags. On a same-minute
@@ -238,7 +243,7 @@ def stamp(published, root=ROOT, now=None, force=False, drafts=(), sleep=time.sle
         return None
     require(resolve_commit(root, DESTINATION) == head, 'origin/main here is not origin\'s main: git fetch origin')
     tags = git_output(root, 'tag', '--list', 'v*-dev.*').split()
-    since = None if force else last_source(root, tags, published, profile)
+    since = None if force else last_source(root, tags, published, targets)
     if since is not None and is_ancestor(root, since, head) and not image_changes(root, since, head):
         print(f'No nightly: nothing the image is built from changed since the last published one ({since})',
               file=sys.stderr)
@@ -278,14 +283,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     commands = parser.add_subparsers(dest='command', required=True)
     command = commands.add_parser('stamp', help="stamp main's tip")
-    target_argument(command)
+    command.add_argument('--targets', '--target', default=X3.id, help='comma-separated target IDs')
     command.add_argument('--repository', required=True, help='where nightlies are published (OWNER/NAME)')
     command.add_argument('--force', action='store_true',
                          help='stamp even when the image has not changed since the last published nightly')
     args = parser.parse_args(argv)
     try:
         version = stamp(lambda tag: published(args.repository, tag), force=args.force,
-                        drafts=lambda: draft_tags(args.repository), profile=PROFILES[args.target])
+                        drafts=lambda: draft_tags(args.repository), targets=release_targets(args.targets))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f'Nightly stopped: {error}', file=sys.stderr)
         return 1
