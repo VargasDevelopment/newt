@@ -4,6 +4,7 @@
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_timer.h>
+#include <mbedtls/platform.h>
 #include <lwip/sockets.h>
 #include <arch/sys_arch.h>
 #include <cstddef>
@@ -14,7 +15,6 @@
 #include <freertos/task.h>
 #include <a4_sweep_gate.h>
 #else
-#include <mbedtls/platform.h>
 #include <multi_heap.h>
 #include <new>
 #endif
@@ -28,7 +28,42 @@ asm(".section .rodata.newt_crt_bundle,\"a\"\n"
     "_binary_x509_crt_bundle_start:\n"
     ".incbin \"" NEWT_CRT_BUNDLE_PATH "\"\n"
     ".global _binary_x509_crt_bundle_end\n"
-    "_binary_x509_crt_bundle_end:\n.previous\n");
+    "_binary_x509_crt_bundle_end:\n"
+    ".global newt_r4_start, newt_r4_end\n"
+    "newt_r4_start:\n"
+    ".incbin \"" NEWT_CRT_BUNDLE_PATH ".r4\"\n"
+    "newt_r4_end:\n.previous\n");
+extern "C" const unsigned char newt_r4_start[], newt_r4_end[];
+
+// Update boots suppress SDK logs. Only fixed stages and numeric codes may
+// reach USB, before cleanup discards the transport's last error.
+static bool checkResult(const char* stage, int result, esp_http_client_handle_t client = nullptr) {
+  if (result == 0) return true;
+#if FREEINK_DEVICE_EEGO_A4
+  int code = 0, flags = 0;
+  const auto tls = client ? esp_http_client_get_and_clear_last_tls_error(client, &code, &flags) : 0;
+  Serial.printf("HTTPS %s err=%d tls=%d code=%d flags=%x\n", stage, result, tls, code, unsigned(flags));
+#else
+  (void)stage;
+  (void)client;
+#endif
+  return false;
+}
+
+// The update boot owns one client at a time. The SDK attach callback has
+// no user context, so retain the parsed parent until client cleanup.
+static mbedtls_x509_crt* s_root = nullptr;
+
+// IDF's bundle checks the issuer of the last untrusted peer certificate.
+// A cross-signed R4 would send it looking for the retired GlobalSign root.
+// Keep the bundle verifier and let mbedTLS find our trusted R4 before the peer's.
+static esp_err_t attachRoots(void* config) {
+  const auto result = esp_crt_bundle_attach(config);
+  if (result == ESP_OK) {
+    mbedtls_ssl_conf_ca_chain(static_cast<mbedtls_ssl_config*>(config), s_root, nullptr);
+  }
+  return result;
+}
 
 extern "C" void newt_https_note_header(void*, const char*, const char*);
 static esp_err_t headerEvent(esp_http_client_event_t* event) {
@@ -49,27 +84,48 @@ extern "C" void* nh_http_init(const char* url,std::uint32_t timeout) {
   config.user_agent="Newt X3";
 #endif
   config.event_handler=headerEvent;
-  config.crt_bundle_attach=esp_crt_bundle_attach;
-  return esp_http_client_init(&config);
+  config.crt_bundle_attach=attachRoots;
+  auto* client = esp_http_client_init(&config);
+  if (!client) checkResult("init", ESP_FAIL);
+  return client;
 }
 extern "C" bool nh_http_open(void* client) {
-  return esp_http_client_open(static_cast<esp_http_client_handle_t>(client),0)==ESP_OK;
+  // Route the parsed root through the same allocator as TLS (X3's frame).
+  auto* http = static_cast<esp_http_client_handle_t>(client);
+  s_root = static_cast<mbedtls_x509_crt*>(mbedtls_calloc(1, sizeof(*s_root)));
+  if (!s_root) return checkResult("root", ESP_ERR_NO_MEM);
+  mbedtls_x509_crt_init(s_root);
+  return checkResult("root", mbedtls_x509_crt_parse_der_nocopy(s_root, newt_r4_start, newt_r4_end - newt_r4_start))
+      && checkResult("open", esp_http_client_open(http, 0), http);
 }
 extern "C" bool nh_http_set_context(void* client,void* context) {
   return esp_http_client_set_user_data(static_cast<esp_http_client_handle_t>(client),context)==ESP_OK;
 }
 extern "C" std::int64_t nh_http_headers(void* client) {
-  return esp_http_client_fetch_headers(static_cast<esp_http_client_handle_t>(client));
+  auto* http = static_cast<esp_http_client_handle_t>(client);
+  const auto length = esp_http_client_fetch_headers(http);
+  if (length < 0) checkResult("headers", static_cast<int>(length), http);
+  return length;
 }
 extern "C" int nh_http_status(void* client) { return esp_http_client_get_status_code(static_cast<esp_http_client_handle_t>(client)); }
 extern "C" int nh_http_read(void* client,std::uint8_t* bytes,int count) {
-  return esp_http_client_read(static_cast<esp_http_client_handle_t>(client),reinterpret_cast<char*>(bytes),count);
+  auto* http = static_cast<esp_http_client_handle_t>(client);
+  const auto got = esp_http_client_read(http, reinterpret_cast<char*>(bytes), count);
+  if (got < 0) checkResult("read", got, http);
+  return got;
 }
 extern "C" bool nh_http_complete(void* client) {
   return esp_http_client_is_complete_data_received(static_cast<esp_http_client_handle_t>(client));
 }
 extern "C" void nh_http_close(void* client) { esp_http_client_close(static_cast<esp_http_client_handle_t>(client)); }
-extern "C" void nh_http_cleanup(void* client) { esp_http_client_cleanup(static_cast<esp_http_client_handle_t>(client)); }
+extern "C" void nh_http_cleanup(void* client) {
+  esp_http_client_cleanup(static_cast<esp_http_client_handle_t>(client));
+  if (s_root) {
+    mbedtls_x509_crt_free(s_root);
+    mbedtls_free(s_root);
+    s_root = nullptr;
+  }
+}
 #if FREEINK_DEVICE_EEGO_A4
 namespace {
 struct FreertosSweepLock {
@@ -109,21 +165,24 @@ void sweepTrampoline(void* token) {
 }
 }  // namespace
 extern "C" void* nh_timer_create(esp_timer_cb_t callback,void* deadline) {
-  if (!ensureSweepWorker()) return nullptr;
+  if (!ensureSweepWorker()) {
+    checkResult("worker", ESP_ERR_NO_MEM);
+    return nullptr;
+  }
   const auto generation = s_sweep_gate.arm(callback, deadline);
   esp_timer_create_args_t args{};
   args.callback=sweepTrampoline;
   args.arg=reinterpret_cast<void*>(static_cast<std::uintptr_t>(generation));
   args.name="newt_https";
   esp_timer_handle_t timer=nullptr;
-  if (esp_timer_create(&args,&timer)!=ESP_OK) {
+  if (!checkResult("timer", esp_timer_create(&args,&timer))) {
     s_sweep_gate.cancel_and_drain();
     return nullptr;
   }
   return timer;
 }
 extern "C" bool nh_timer_start(void* timer,std::uint64_t interval) {
-  return esp_timer_start_periodic(static_cast<esp_timer_handle_t>(timer),interval)==ESP_OK;
+  return checkResult("start", esp_timer_start_periodic(static_cast<esp_timer_handle_t>(timer),interval));
 }
 extern "C" void nh_timer_stop(void* timer) {
   esp_timer_stop(static_cast<esp_timer_handle_t>(timer));

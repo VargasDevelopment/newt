@@ -11,6 +11,7 @@ import host_common
 import preview_driver
 import rust_preview
 from gate_tier import negative_controls
+from a4_clock_update_test import BACK, CONFIRM, OPEN_UPDATE, settings_row
 
 POWER = 6
 RESTORE = ("home_startup.rs",
@@ -51,8 +52,7 @@ def light(world):
     return ((warm, cool) if warm or cool else None), writes
 
 
-def boot(firmware, world, slots, keys=(), kind="power-on", conf=None):
-    """One boot over exactly these newt_light slots; returns the light it left."""
+def prepare(world, slots, conf=None):
     preview_driver.fresh(world)
     (world / "frontlight.log").unlink(missing_ok=True)
     folder = world / "nvs/newt_light"
@@ -63,6 +63,12 @@ def boot(firmware, world, slots, keys=(), kind="power-on", conf=None):
         if record:
             (folder / f"slot{index}").write_bytes(record)
     preview_driver.write_conf(world, {"a4.frontlight": conf or "present"})
+    return folder
+
+
+def boot(firmware, world, slots, keys=(), kind="power-on", conf=None):
+    """One boot over exactly these newt_light slots; returns the light it left."""
+    folder = prepare(world, slots, conf)
     rust_preview.run(firmware, world, keys, boot_kind=kind)
     assert [path.read_bytes() for path in sorted(folder.glob("slot*"))] == [r for r in slots if r], \
         "a boot changed the newt_light record"
@@ -71,6 +77,42 @@ def boot(firmware, world, slots, keys=(), kind="power-on", conf=None):
 
 # 80% is level 204: 70% of its current is 204 - 35.8 ln(10/7) and 30% is 204 - 35.8 ln(10/3).
 WARM_80 = (191, 161)
+
+
+def check_update(firmware, world):
+    on = nwtl(1, 80, 70, sequence=3)
+    off = nwtl(0, 80, 70, sequence=4)
+    wifi = [*settings_row(7), CONFIRM]
+    for entry, slots, fault, expected in (
+        (OPEN_UPDATE, [on], None, WARM_80),
+        (wifi, [on], "flaky", WARM_80),
+        (wifi, [on, off], None, None),
+        (OPEN_UPDATE, [], None, None),
+        (wifi, [nwtl(1, 80, 70, damaged=True)], None, None),
+        (OPEN_UPDATE, [on], "absent", None),
+    ):
+        # Stop at the real reset. Give the next process different NVS and
+        # discard the reading boot's pin trace so it cannot satisfy this test.
+        prepare(world, [off if expected else on])
+        assert rust_preview.boot(firmware, world, entry, "power-on") == ("restart", [])
+        folder = prepare(world, slots, fault)
+        assert rust_preview.boot(firmware, world, [], "software") == ("idle", [])
+        log = (world / "serial.log").read_text()
+        assert "Newt update mode start:" in log
+        if entry == wifi:
+            assert "Newt Wi-Fi scan:" in log
+        if light(world)[0] != expected:
+            return "retry" if fault == "flaky" else "restore"
+        assert [p.read_bytes() for p in sorted(folder.glob("slot*"))] == slots
+
+    prepare(world, [on])
+    assert rust_preview.boot(firmware, world, OPEN_UPDATE, "power-on") == ("restart", [])
+    prepare(world, [on])
+    assert rust_preview.boot(firmware, world, [BACK], "software") == ("restart", [])
+    state, writes = light(world)
+    if state is not None or not writes:
+        return "shutdown"
+    assert (world / "nvs/newt_light/slot0").read_bytes() == on
 
 
 def check(firmware, world):
@@ -104,6 +146,9 @@ def main():
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         failure = check(firmware, world)
         assert failure is None, failure
+        failure = check_update(firmware, world)
+        assert failure is None, failure
+        print("PASS Virtual A4 Update and Wi-Fi restore newt_light and power down before restart")
         if negative_controls(__file__):
             control = rust_preview.build([RESTORE], a4=True)
             assert check(control, world) is not None, "removing the durable restore still lit the light"
@@ -112,6 +157,15 @@ def main():
             assert check(control, world) == "a refused restore write was never retried", \
                 "removing the run-loop retry still relit the light"
             print("PASS retry negative control")
+            for name, source, statement in (
+                ("restore", "update_state.rs",
+                 "light.restore(&mut crate::nvs::NvsBlobBackend::new(&mut self.nvs), board);"),
+                ("retry", "update_mode.rs", "light.poll(ui.bus.board.millis(), &mut ui.bus.board);"),
+                ("shutdown", "update_mode.rs", "ui.bus.board.apply(Frontlight::DEFAULT);"),
+            ):
+                control = rust_preview.build([(source, statement, f"if false {{ {statement} }}")], a4=True)
+                assert check_update(control, world) == name, f"removing Update {name} was not detected"
+                print(f"PASS Update frontlight {name} negative control")
 
 
 if __name__ == "__main__":

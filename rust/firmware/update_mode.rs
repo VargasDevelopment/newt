@@ -28,6 +28,8 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
     sdk: &mut Sdk, events: &mut Events<'_, '_>, request: UpdateModeRequest, card_ready: bool,
     online: &mut impl Online,
 ) -> ! {
+    #[cfg(feature = "a4")]
+    let mut light = state.restore_light(&mut ui.bus.board);
     ui.begin_modality();
     let mut installer = Installer::new();
     view.quick_start = request == UpdateModeRequest::QuickStartWifi;
@@ -41,6 +43,10 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
     if initialized.is_err() { leave(ui, view, Some(logical), sdk, events, "Newt"); }
     let mut last_press = ui.bus.board.millis();
     loop {
+        #[cfg(feature = "a4")]
+        if light.pending() {
+            light.poll(ui.bus.board.millis(), &mut ui.bus.board);
+        }
         if ui.poll(view, Some(logical), events).is_err() { leave(ui, view, Some(logical), sdk, events, "Newt"); }
         let before = ui.generation();
         let mut synthetic = false;
@@ -232,6 +238,12 @@ pub fn leave(ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: Option<&Fr
     if ui.bus.board.with_retained(|mut words| {
         words.clear_sleep_magic(); words.clear_sd_resume_magic();
     }).is_err() { crate::app_power::stop(); }
+    #[cfg(feature = "a4")]
+    {
+        use newt_core::frontlight::{Frontlight, Light};
+        // A software restart skips the deep-sleep rail shutdown. Leave NVS alone.
+        ui.bus.board.apply(Frontlight::DEFAULT);
+    }
     let _ = ui.bus.board.panel_sleep();
     let _ = writeln!(ui.bus.log, "Newt restarting into {}", into);
     ui.bus.log.flush();

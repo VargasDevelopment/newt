@@ -9,7 +9,8 @@ for TLS servers as the pinned toolchain's certifi package carries it
 (MPL-2.0); this script refuses any other copy. The format is ESP-IDF 5.5's:
 one little-endian u32 offset per certificate, then for each, sorted by
 subject, a u16 subject length, a u16 key length, the subject Name's DER and
-its SubjectPublicKeyInfo's DER. Only those two parts of each root are kept.
+its SubjectPublicKeyInfo's DER. The sibling .r4 file supplies the same
+GTS Root R4 in full for mbedTLS's trusted-parent search.
 """
 import argparse
 import base64
@@ -29,6 +30,7 @@ SOURCE = ROOT / ".toolchain/platformio/penv/lib/python3.12/site-packages/certifi
 SOURCE_SHA256 = "9cc2a774b5198dcff14d9be1e66091f538975d867ce029a96bce15a55dfd730f"  # certifi 2026.7.22
 OUTPUT = ROOT / ".build" / FIRMWARE_BUILD / "crt/x509_crt_bundle"
 MAX_CERTS = 200  # CONFIG_MBEDTLS_CERT_BUNDLE_MAX_CERTS in the pinned sdkconfig
+GTS_R4_SHA256 = "349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d"
 
 
 def element(der: bytes, at: int) -> tuple[int, int, int]:
@@ -108,9 +110,18 @@ def pinned_pem() -> str:
     return data.decode("ascii")
 
 
+def gts_root_r4(pem: str) -> bytes:
+    for der in certificates(pem):
+        if hashlib.sha256(der).hexdigest() == GTS_R4_SHA256:
+            return der
+    raise ValueError("GTS Root R4 missing from pinned CA list")
+
+
 def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
-    write_bytes(ROOT, OUTPUT, bundle(pinned_pem()))
+    pem = pinned_pem()
+    write_bytes(ROOT, Path(f"{OUTPUT}.r4"), gts_root_r4(pem))
+    write_bytes(ROOT, OUTPUT, bundle(pem))
 
 
 if __name__ == "__main__":

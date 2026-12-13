@@ -33,7 +33,7 @@ import rust_preview  # noqa: E402
 import update_fixtures  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN = 0, 1, 2, 3, 4, 5
-READY, WRONG_FILE, WRONG_DEVICE = 3, 9, 14  # newt_core::update_online::OnlineCheck::diagnostic_code
+READY, UNREACHABLE, NO_RELEASE, WRONG_FILE, WRONG_DEVICE = 3, 7, 8, 9, 14  # OnlineCheck::diagnostic_code
 # Settings rows: Time zone (0), Time format (1), ..., Update (6), Wi-Fi (7).
 def settings_row(row):
     return [DOWN, DOWN, CONFIRM, *[DOWN] * row]
@@ -43,6 +43,8 @@ CHECK_ONLINE = [*OPEN_UPDATE, CONFIRM]
 SAVE_OPEN_NETWORK = [*settings_row(7), CONFIRM, *[DOWN] * 5, CONFIRM, BACK]
 
 CONTROLS = (
+    ("404-date", "update_https.rs",
+     "if opened && !self.answered {", "if opened && head.status != 404 && !self.answered {"),
     ("network-clock-write", "update_network_clock.rs",
      "    #[cfg(feature = \"a4\")]\n    if !board.write_clock_registers(0, &registers) { return report; }",
      "    #[cfg(feature = \"a4\")]\n    { let _ = &registers; return report; }"),
@@ -241,6 +243,30 @@ def check_update_mode_and_network_clock(binary):
                 return f"A4 accepted X3 card offer (format {fmt})"
             if (world / "partitions/app1.bin").exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
                 return f"refused X3 card offer (format {fmt}) modified flash"
+
+    # An unpublished channel still has an authenticated Date. These are
+    # whole SDK events, including a field larger than one HTTP receive buffer.
+    with tempfile.TemporaryDirectory(prefix="a4-clock-no-release-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, with_network=True, binary=binary)
+        initial = pcf8563(2020, 1, 1, 0, 0, 0, control1=0x20, vl=True, clkout=0)
+        (world / "pcf8563.bin").write_bytes(initial)
+        _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, BACK])
+        if online_result(log) != UNREACHABLE or "result=no-date" not in network_clock_line(log):
+            return "no HTTPS response should leave the clock unset"
+        if (world / "pcf8563.bin").read_bytes() != initial:
+            return "an unreachable server changed the clock"
+        responses = world / "http"
+        responses.mkdir(exist_ok=True)
+        pointer = update_fixtures.pointer_url(A4.id, "stable")
+        (responses / update_fixtures.http_name(pointer)).write_bytes(
+            b"404\nContent-Security-Policy: " + b"x" * 1100 +
+            b"\ndate: Mon, 15 Feb 2027 12:34:56 GMT\n\n" + b"y" * 1118)
+        _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, BACK])
+        if online_result(log) != NO_RELEASE or "result=written" not in network_clock_line(log):
+            return "404 with Date did not set the clock and report NoRelease"
+        if "local=12:34" not in boot_clock_line(log) or (world / "card/Newt/Update/newt.bin").exists():
+            return "404 did not return to Home with a synced clock and no download"
 
     # 3. Online Check: X3 format-2 manifest -> WrongDevice (code 14), PLUS HTTP Date syncs PCF8563
     #    from VL=1 & STOP=1 -> clears VL/STOP, disables CLKOUT, persists, and Home displays 12:34!

@@ -145,7 +145,11 @@ fn fetch(board: &mut Board<'_>, parts: &mut Parts<'_, '_>, page: &mut Page<'_>, 
     *page.online = OnlineCheck::Looking;
     http.with_frame(|frame| page.paint(board, parts, Some(frame.ok_or(Error::Mode)?)))?;
     outcome.result = OnlineCheck::Unreachable;
-    let Some(mut work) = Fixed::try_new_with(WorkOwner::new) else { return Ok(()); };
+    let Some(mut work) = Fixed::try_new_with(WorkOwner::new) else {
+        #[cfg(feature = "a4")]
+        let _ = writeln!(parts.log, "HTTPS workspace allocation failed");
+        return Ok(());
+    };
     let mut clock = UpdateClock(board.monotonic_clock());
     let fetched: Result<(), ImageError> = board.with_optional_sd_io(|board, io| {
         let mut card = Download::new(io);

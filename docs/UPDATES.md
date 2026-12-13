@@ -380,7 +380,12 @@ runs a one-second timer that shuts the sockets past the limit.
 mbedTLS, TLS 1.2. Every request attaches the certificate bundle; no path
 skips the certificate or hostname check. `tools/crt_bundle.py` writes the
 bundle from Mozilla's CA list in the pinned certifi and refuses any other
-copy (`tests/crt_bundle_test.py`). There are no date checks: the X3 has no
+copy (`tests/crt_bundle_test.py`). The client also loads GTS Root R4 from
+that list as a full certificate. This lets mbedTLS prefer the trusted
+parent over a cross-signed R4 sent by the server. Otherwise the bundle
+verifier looks for the cross-signer, which is absent from the list.
+The client releases the parsed root before returning the frame.
+There are no date checks: the X3 has no
 trusted clock, so an expired certificate is accepted.
 
 **One installer input.** The network never writes a slot. The download goes
@@ -389,10 +394,17 @@ manifest, write and sync `newt.bin`, then write and sync `newt.manifest`
 last. A manifest therefore only names a whole, hash-checked image. With
 Wi-Fi off, the list offers it, and the card installer checks it all again.
 
-**Memory.** TLS needs more heap than the join leaves, so Check lends the
+**Memory.** On the X3, TLS needs more heap than the join leaves, so Check lends the
 idle logical frame to mbedTLS during a session
 (`rust/salamander/board/update_https.rs`) and repaints only the download bar.
 If a block is still held after the last session, update mode restarts.
+The A4 uses the SDK allocator throughout.
+
+**A4 frontlight.** Wi-Fi and Update restore the saved light at startup
+and switch it off before restarting. Set the level before entering either
+menu. The drawer belongs to the reading boot. Update mode has its own
+touch targets, keeps queued taps live while typing a password and gives
+the network check exclusive use of the frame.
 
 ## Catalog and update pointers
 

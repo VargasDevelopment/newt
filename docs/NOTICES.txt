@@ -2553,8 +2553,9 @@ requirements of the license of GCC.
 
 Update mode checks the HTTPS servers it reaches against Mozilla's CA list
 for TLS servers, as certifi 2026.7.22 carries it (tools/crt_bundle.py, which
-accepts only that file, pinned by its SHA-256). Newt keeps only each root
-certificate's subject name and public key. Source: certifi's cacert.pem,
+accepts only that file, pinned by its SHA-256). Newt keeps each root's
+subject name and public key, plus the full GTS Root R4 certificate.
+Source: certifi's cacert.pem,
 https://github.com/certifi/python-certifi at version 2026.7.22, from
 Mozilla's CA program, https://wiki.mozilla.org/CA. The list is under the
 Mozilla Public License 2.0 (section 15).

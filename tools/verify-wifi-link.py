@@ -155,6 +155,10 @@ def rust_entries(reading_only=False, dev_add_books_sta=False):
     # These native functions register real callbacks into the SDK graph.
     for name in ("newt_wifi_join_register_wifi", "newt_wifi_join_register_ip", "nh_http_init"):
         entries[name]["library"] = True
+    # Parsing and freeing the trusted parent call mbedTLS through its Wi-Fi
+    # allocator. Both callers must still belong exclusively to Update mode.
+    for name in ("nh_http_open", "nh_http_cleanup"):
+        entries[name]["library"] = True
     for name in ("newt_wifi_gcm_open", "newt_wifi_gcm_seal", "newt_app_image::update_online_runtime::fetch"):
         entries[name] = {"callers": UPDATE, "range": None, "library": True}
     add_books = ("newt_add_net_open", "newt_add_net_close",

@@ -120,7 +120,7 @@ class Link:
     def function(self, name):
         return next(entry for entries in self.code.values() for entry in entries if entry[0] == name)
 
-    def failures(self):
+    def failures(self, entry_rules=link.ENTRIES):
         addresses = {name: SECTIONS[section][2] + 0x10 * index
                      for section, entries in self.code.items() for index, (name, _, _) in enumerate(entries)}
 
@@ -154,9 +154,9 @@ class Link:
         nm += [f"{address:08x} D {name}" for name, address in self.symbols.items()]
         image = link.Image(elf({name: (*SECTIONS[name][:3], bytes(content)) for name, content in contents.items()}),
                            "\n".join(nm), "\n".join(disassembly), "\n".join(link_map))
-        if self.relocations is None:
-            return link.analyse(image)["failures"]
-        return link.analyse(image, link.chance_words(image, lambda path: self.relocations[path], ROOT))["failures"]
+        chance = frozenset() if self.relocations is None else link.chance_words(
+            image, lambda path: self.relocations[path], ROOT)
+        return link.analyse(image, chance, entries=entry_rules)["failures"]
 
 
 class WifiLinkGate(unittest.TestCase):
@@ -263,6 +263,17 @@ class WifiLinkGate(unittest.TestCase):
                      CONSTRUCTORS):
             self.fails(lambda link_, name=name: link_.function("readerTask")[2].insert(0, f"jal @{name}"),
                        f"{name} is reached from outside update mode")
+
+    def test_https_root_allocator_is_update_only(self):
+        rust, _, _ = link.rust_entries()
+        for name in ("nh_http_open", "nh_http_cleanup"):
+            fixture = Link()
+            entries = {**link.ENTRIES, name: rust[name]}
+            fixture.code[".flash.text"].append((name, MAIN, [f"jal @{GCM}", "ret"]))
+            fixture.function(link.FETCH)[2].insert(0, f"jal @{name}")
+            self.assertEqual(fixture.failures(entries), [])
+            fixture.function("readerTask")[2].insert(0, f"jal @{name}")
+            self.assertIn(f"{name} is reached from outside update mode: ['readerTask']", fixture.failures(entries))
 
     def test_library_entry_callers_are_update_mode_code(self):
         # The cipher's caller, reached from a reading path too, is not update
