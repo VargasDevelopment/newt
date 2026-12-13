@@ -25,6 +25,9 @@ impl Runtime {
             };
             if let Some(saved) = saved { self.saved = saved; }
         }
+        if result.progress == Outcome::Unconfirmed || result.destination == Outcome::Unconfirmed {
+            if let Some(session) = self.session.as_mut() { session.clear_verified(); }
+        }
         self.saves.checkpoint_to(reading, result)
     }
 

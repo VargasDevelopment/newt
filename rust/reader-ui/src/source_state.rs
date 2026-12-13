@@ -21,6 +21,9 @@ impl ReaderSource<'_> {
     }
 }
 impl ReaderSourceState {
+    pub fn bytes(&self) -> u64 {
+        self.revision.bytes()
+    }
     /// Relend the original source, receipt, hash contexts and scratch. No
     /// reset, import, source probe or replacement authority runs on this path.
     pub fn lend<'op>(self, ports: RevisionPorts<'op>)

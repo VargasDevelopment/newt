@@ -165,9 +165,10 @@ impl PageCacheWriter {
     }
     /// Name is a per-operation loan; every operation must use the same name/store/resources.
     /// As SDK begin(), totalChars survives begin() on a reused writer.
+    #[inline(never)]
     pub fn begin(
         &mut self,
-        s: &mut impl CacheStorage,
+        s: &mut dyn CacheStorage,
         name: &[u8],
         hash: u32,
         m: &WriterMemory<'_>,
@@ -190,7 +191,7 @@ impl PageCacheWriter {
         put32(&mut h, 8, hash);
         self.raw(s, &h)
     }
-    fn raw(&mut self, s: &mut impl CacheStorage, b: &[u8]) -> bool {
+    fn raw(&mut self, s: &mut dyn CacheStorage, b: &[u8]) -> bool {
         if self.failed || !self.open {
             return false;
         }
@@ -209,9 +210,10 @@ impl PageCacheWriter {
             }
         }
     }
+    #[inline(never)]
     pub fn on_page(
         &mut self,
-        s: &mut impl CacheStorage,
+        s: &mut dyn CacheStorage,
         m: &mut WriterMemory<'_>,
         p: &Page<'_>,
     ) -> bool {
@@ -319,25 +321,37 @@ impl PageCacheWriter {
             .find(|a| a.hash == hash)
             .map(|a| a.chars)
     }
-    pub fn finish(&mut self, s: &mut impl CacheStorage, name: &[u8], m: &WriterMemory<'_>) -> bool {
-        self.seal(s, name, m, None)
+    pub fn finish(&mut self, s: &mut dyn CacheStorage, name: &[u8], m: &WriterMemory<'_>) -> bool {
+        self.seal(s, name, m, None, None)
+    }
+    pub fn finish_checked(
+        &mut self,
+        s: &mut dyn CacheStorage,
+        name: &[u8],
+        m: &WriterMemory<'_>,
+        receipt_live: &mut dyn FnMut() -> bool,
+        scratch: &mut [u8; 4096],
+    ) -> bool {
+        self.seal(s, name, m, None, Some((receipt_live, scratch)))
     }
     pub fn suspend(
         &mut self,
-        s: &mut impl CacheStorage,
+        s: &mut dyn CacheStorage,
         name: &[u8],
         m: &WriterMemory<'_>,
         consumed: u32,
         total: u32,
     ) -> bool {
-        self.seal(s, name, m, Some((consumed, total)))
+        self.seal(s, name, m, Some((consumed, total)), None)
     }
+    #[inline(never)]
     fn seal(
         &mut self,
-        s: &mut impl CacheStorage,
+        s: &mut dyn CacheStorage,
         name: &[u8],
         m: &WriterMemory<'_>,
         progress: Option<(u32, u32)>,
+        checked: Option<(&mut dyn FnMut() -> bool, &mut [u8; 4096])>,
     ) -> bool {
         if self.failed || !self.open {
             if self.open {
@@ -392,7 +406,10 @@ impl PageCacheWriter {
         };
         self.raw(s, &f[..len]);
         // Preserve short circuit: stream failure here skips endWrite, unlike entry failure.
-        let committed = !self.failed && s.end_write();
+        let committed = !self.failed && match checked {
+            Some((receipt_live, scratch)) => s.end_write_checked(receipt_live, Some(scratch)),
+            None => s.end_write(),
+        };
         self.open = false;
         if !committed {
             s.remove(cstr(name));

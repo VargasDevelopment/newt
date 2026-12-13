@@ -29,7 +29,9 @@ pub(super) struct State {
     /// its map absent (#192). A collision can only skip an optional cache.
     pub(super) absent: [u16; 3],
     pub(super) next_absent: u8,
-    /// Census entries left in this producer grant, at most PAGE_ENTRY_GRANT.
+    /// Census entries left in this producer or foreground write-through grant
+    /// (low 7 bits, at most PAGE_ENTRY_GRANT < 128); bit 7 flags an active
+    /// foreground write-through grant without growing State beyond 20 B.
     pub(super) entries: u8,
     pub(super) read_active: bool,
     /// The open record is a pre-#179 Pages/ name, copied to Meta/ on close.
@@ -41,6 +43,36 @@ pub(super) struct State {
     #[cfg(feature = "page-turn-trace")]
     pub(super) trace: SegmentTraceState,
 }
+
+impl State {
+    const FOREGROUND_BIT: u8 = 0x80;
+    const ENTRY_MASK: u8 = 0x7f;
+
+    pub(super) fn entry_count(&self) -> u8 {
+        self.entries & Self::ENTRY_MASK
+    }
+    pub(super) fn foreground_budget(&self) -> bool {
+        self.entries & Self::FOREGROUND_BIT != 0
+    }
+    pub(super) fn set_producer_entries(&mut self, entries: u8) {
+        self.entries = entries & Self::ENTRY_MASK;
+    }
+    pub(super) fn set_foreground_entry(&mut self) {
+        self.entries = Self::FOREGROUND_BIT | 1;
+    }
+    pub(super) fn clear_foreground_budget(&mut self) {
+        self.entries &= Self::ENTRY_MASK;
+    }
+    pub(super) fn take_entry(&mut self) -> bool {
+        let count = self.entries & Self::ENTRY_MASK;
+        if count == 0 {
+            return false;
+        }
+        self.entries = (self.entries & Self::FOREGROUND_BIT) | (count - 1);
+        true
+    }
+}
+const _: () = assert!(newt_core::cache_names::namespace::PAGE_ENTRY_GRANT < 0x80);
 
 /// Persistent cache state: the existing descriptor and existing cache scalars.
 /// No backend/route/policy borrow survives a synchronous loan.

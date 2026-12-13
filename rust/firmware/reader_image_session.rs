@@ -2,12 +2,39 @@
 //! The frozen optional revision session's physical owners, without self loans.
 use crate::{reader_hash::MbedHasher, reader_verification::ReaderVerification,
     sd_revision::SdRevisionState};
-use newt_native_storage::{Native, RouteState, Authority, LoanError,
+use newt_native_storage::{Native, RouteState, Authority, LoanError, SourceChangeHints,
     chapter_cache::{ChapterCacheState, ChapterCacheStorage}};
+use newt_phased_reader::BookLanguage;
 use newt_reader_ui::ReaderSourceState;
 use newt_phased_reader::imported_revision::RevisionPorts;
 use newt_sdk_heap::Fixed;
 use super::ReaderBacking;
+
+const VERIFIED_REUSED: u8 = 0x80;
+const RELEASE_FAILED: u8 = 0x40;
+const VERIFIED_LANG_MASK: u8 = 0x0f;
+const _: () = assert!(BookLanguage::ALL.len() < VERIFIED_LANG_MASK as usize);
+
+#[inline(never)]
+fn verified_source_tag(mount: u16, key: &str, digest: &[u8; 32], hints: SourceChangeHints) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for chunk in [
+        &mount.to_le_bytes()[..],
+        key.as_bytes(),
+        digest.as_slice(),
+        &hints.bytes.to_le_bytes(),
+        &hints.modified.to_le_bytes(),
+    ] {
+        for &byte in chunk {
+            h = (h ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        }
+    }
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    (h ^ (h >> 16)) | 1
+}
 
 pub(super) struct Session {
     pub(super) route: RouteState,
@@ -18,10 +45,87 @@ pub(super) struct Session {
     pub(super) scratch: [u8; 256],
     pub(super) source: Option<ReaderSourceState>,
     pub(super) verification: ReaderVerification<MbedHasher>,
-    /// A failed `release_for_cover` close, which `close` still reports.
-    release_failed: bool,
+    /// Compact 4-byte identity hash (nonzero when active) over `(mount, key,
+    /// digest, hints)` for Home->Reopen verification reuse; fits inside
+    /// `Session`'s existing tail padding with `meta` (0 B heap delta vs T0).
+    /// `mount` tracks `sd_mount_generation` (boot/Add-books remounts);
+    /// same-boot card swaps are guarded by card-missing/unconfirmed clears plus
+    /// mandatory cryptographic chapter verification whenever `VERIFIED_REUSED` is set.
+    verified_tag: u32,
+    /// Packs `VERIFIED_REUSED` (bit 7), `RELEASE_FAILED` (bit 6, replacing the
+    /// standalone bool), and `Option<BookLanguage>` (low 4 bits).
+    meta: u8,
 }
 impl Session {
+    pub(super) fn matches_verified(&mut self, mount: u16, key: &str, digest: &[u8; 32], hints: SourceChangeHints) -> bool {
+        mount & 1 != 0
+            && self.verified_tag != 0
+            && hints.valid()
+            && self.verification.state() == crate::reader_verification::Verification::Verified
+            && !self.verification.control().flags.prepared()
+            && self.verified_tag == verified_source_tag(mount, key, digest, hints)
+    }
+
+    pub(super) fn note_source_identity(&mut self, mount: u16, key: &str, digest: &[u8; 32],
+        hints: SourceChangeHints, reused: bool,
+    ) {
+        if mount & 1 != 0 && hints.valid() {
+            let tag = verified_source_tag(mount, key, digest, hints);
+            if self.verified_tag != tag {
+                self.meta &= RELEASE_FAILED;
+            }
+            self.verified_tag = tag;
+            if reused {
+                self.meta |= VERIFIED_REUSED;
+            } else {
+                self.meta &= !VERIFIED_REUSED;
+            }
+        } else {
+            self.clear_verified();
+        }
+    }
+
+    pub(super) fn verified_bytes(&self) -> u32 {
+        self.source.as_ref().and_then(|s| u32::try_from(s.bytes()).ok()).unwrap_or(0)
+    }
+
+    pub(super) fn clear_verified(&mut self) {
+        self.verified_tag = 0;
+        self.meta &= RELEASE_FAILED;
+    }
+
+    pub(super) fn reused_verified(&self) -> bool {
+        self.meta & VERIFIED_REUSED != 0
+    }
+
+    pub(super) fn clear_reused_verified(&mut self) {
+        self.meta &= !VERIFIED_REUSED;
+    }
+
+    pub(super) fn note_release_failed(&mut self) {
+        self.meta |= RELEASE_FAILED;
+    }
+
+    pub(super) fn known_language(&self) -> Option<BookLanguage> {
+        match self.meta & VERIFIED_LANG_MASK {
+            1 => Some(BookLanguage::Default),
+            2 => Some(BookLanguage::Chinese),
+            3 => Some(BookLanguage::Japanese),
+            4 => Some(BookLanguage::Korean),
+            _ => None,
+        }
+    }
+
+    pub(super) fn note_language(&mut self, language: BookLanguage) {
+        let code = match language {
+            BookLanguage::Default => 1,
+            BookLanguage::Chinese => 2,
+            BookLanguage::Japanese => 3,
+            BookLanguage::Korean => 4,
+        };
+        self.meta = (self.meta & !VERIFIED_LANG_MASK) | code;
+    }
+
     pub(super) fn prepared_change<N: Native>(&mut self,
         selected: &mut super::selected::SelectedSource, source_native: &mut N,
         receipt_native: &mut N, cancel: &dyn Authority, yielded: &dyn Fn(), now: fn() -> u32,
@@ -37,6 +141,7 @@ impl Session {
             with_source(&mut self.source, RevisionPorts { source: Some(raw), store: &mut receipt,
                 whole: &mut whole, block: Some(&mut block), scratch: &mut self.scratch },
                 |revision| revision.digest())).ok()?.ok()?;
+        self.clear_verified();
         self.verification.adopt_changed().then_some(digest)
     }
 
@@ -60,7 +165,8 @@ impl Session {
                 block: unsafe { MbedHasher::new(None) },
                 scratch: [0; 256], source: None,
                 verification: ReaderVerification::new(),
-                release_failed: false,
+                verified_tag: 0,
+                meta: 0,
             }
         })
     }
@@ -68,17 +174,32 @@ impl Session {
     pub(super) fn close<N: Native>(&mut self, native: &mut N,
         cancel: &dyn Authority, now: fn() -> u32,
     ) -> Result<bool, LoanError> {
-        self.verification.reset();
+        self.prepare_reopen(native, cancel, now, false)
+    }
+
+    pub(super) fn prepare_reopen<N: Native>(&mut self, native: &mut N,
+        cancel: &dyn Authority, now: fn() -> u32, keep_verification: bool,
+    ) -> Result<bool, LoanError> {
+        if !keep_verification {
+            self.verification.reset();
+            self.clear_verified();
+        }
         self.source = None;
         let route = self.route.lend(cancel, now);
         // Both real descriptors are closed, even if the first close fails.
         let receipt = self.receipt.close(native, &route);
         let pages = self.pages.close(native, &route);
-        let released = !core::mem::take(&mut self.release_failed);
-        match (receipt, pages) {
+        let released = self.meta & RELEASE_FAILED == 0;
+        self.meta &= !RELEASE_FAILED;
+        let clean = match (receipt, pages) {
             (Ok(receipt), Ok(pages)) => Ok(receipt.clean && pages.clean && released),
             (Err(error), _) | (_, Err(error)) => Err(error),
+        };
+        if !matches!(clean, Ok(true)) {
+            self.verification.reset();
+            self.clear_verified();
         }
+        clean
     }
 
     /// Frees the third of the card's three open files, for one record at a time.
@@ -102,7 +223,9 @@ impl Session {
         let pages = self.release_pages(native, cancel, now)?;
         let route = self.route.lend(cancel, now);
         let receipt = self.receipt.close(native, &route)?.clean;
-        self.release_failed |= !(pages && receipt);
+        if !(pages && receipt) {
+            self.note_release_failed();
+        }
         Ok(pages && receipt)
     }
 }

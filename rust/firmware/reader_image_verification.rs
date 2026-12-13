@@ -117,13 +117,126 @@ impl Runtime {
     pub(super) fn verify_picture_source_image(&mut self, home: &mut Home<'_>, logical: &Frame,
         events: &Events<'_, '_>,
     ) -> bool {
-        if !self.session.as_ref().is_some_and(|s| s.verification.can_finish_quickly()) {
+        let Some((state, reused)) = self.session.as_ref().map(|s| (s.verification.state(), s.reused_verified())) else {
+            return false;
+        };
+        if state == Verification::Verified && !reused {
+            return true;
+        }
+        if state == Verification::Verified {
+            return self.verify_reused_chapter_image(home, logical, events);
+        }
+        if state != Verification::Pending {
             return false;
         }
-        // The foreground open owns cancellation. Power stays queued while
-        // Back and the open deadline can still stop the digest.
-        self.verify_source_pass(home, logical, events, VerifyPass::Foreground, false, true);
-        self.session.as_ref().is_some_and(|s| s.verification.state() == Verification::Verified)
+        if self.session.as_ref().is_some_and(|s| s.verification.can_finish_quickly()) {
+            // The foreground open owns cancellation. Power stays queued while
+            // Back and the open deadline can still stop the digest.
+            self.verify_source_pass(home, logical, events, VerifyPass::Foreground, false, true);
+            return self.session.as_ref().is_some_and(|s| s.verification.state() == Verification::Verified);
+        }
+        self.verify_picture_chapter_image(home, logical, events).is_ok()
+    }
+
+    /// Authenticate the displayed chapter against `.receipt` when an open kept
+    /// `Verification::Verified` across Home->Reopen. Must succeed before either
+    /// `resume.pic` or cached `.fibp` pages can be shown on a reused session.
+    /// Non-mismatch errors demote cleanly to `Pending` (never `Uninitialized`
+    /// or `Changed`) so cancellation/I/O errors never fabricate `BookChanged`.
+    #[inline(never)]
+    pub(super) fn verify_reused_chapter_image(&mut self, home: &mut Home<'_>, logical: &Frame,
+        events: &Events<'_, '_>,
+    ) -> bool {
+        let res = self.verify_picture_chapter_image(home, logical, events);
+        let Some(session) = self.session.as_mut() else { return false; };
+        match res {
+            Ok(()) => {
+                session.clear_reused_verified();
+                true
+            }
+            Err(newt_core::zip_container::Status::Stale) => {
+                session.verification.mark_changed();
+                session.clear_verified();
+                false
+            }
+            Err(_) => {
+                let bytes = session.verified_bytes();
+                session.clear_verified();
+                // SAFETY: pending context is constructed under Home's SDK loan.
+                let hash = unsafe { crate::reader_hash::MbedHasher::new(None) };
+                if bytes == 0 || !session.verification.begin_with(bytes, hash) {
+                    session.verification.mark_failed();
+                }
+                false
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn verify_picture_chapter_image(&mut self, home: &mut Home<'_>, logical: &Frame,
+        events: &Events<'_, '_>,
+    ) -> Result<(), newt_core::zip_container::Status> {
+        use crate::{reader_pages::ReaderPages, sd_revision::SdRevisionStorage};
+        use newt_core::zip_container::Status;
+        use newt_native_storage::chapter_cache::ChapterCacheStorage;
+        use newt_phased_reader::imported_revision::RevisionPorts;
+        let Some(binding) = self.picture_binding_image() else { return Err(Status::NotFound); };
+        let (Some(source), Some(session)) = (self.source.as_mut(), self.session.as_mut()) else {
+            return Err(Status::NotFound);
+        };
+        let session = &mut **session;
+        let clock = home.bus.board.monotonic_clock();
+        let duty = ReaderDuty::new(events.control, &self.cadence, &clock, None, events.action);
+        let yielded = || duty.yield_now();
+        let allowed = || !duty.cancelled();
+        let cancel = Cancel(&allowed);
+        let mut release_failed = false;
+        let verified = home.with_reader_io(|scope| {
+            let mut source_native = scope.card.port(scope.io);
+            let mut receipt_native = scope.card.port(scope.io);
+            let mut pages_native = scope.card.port(scope.io);
+            let session::Session { route, receipt, pages, whole, block, scratch,
+                source: state, .. } = session;
+            let route = route.lend(&cancel, millis);
+            let Ok(mut receipt) = SdRevisionStorage::lend(receipt, &mut receipt_native, &route)
+                else { return Err(Status::IoError); };
+            let Ok(pages) = ChapterCacheStorage::lend(pages, &mut pages_native, &route)
+                else { return Err(Status::IoError); };
+            let mut pages = ReaderPages(pages);
+            let mut whole = whole.borrow_with_yield(&yielded);
+            let mut block = block.borrow_with_yield(&yielded);
+            let result = source.with_source(&mut source_native, Some(&cancel), |raw| {
+                session::with_source(state, RevisionPorts { source: Some(raw),
+                    store: &mut receipt, whole: &mut whole, block: Some(&mut block),
+                    scratch }, |revision| {
+                    scope.bus.panel.with_parse(|parse| {
+                        revision.verify_picture_chapter(&mut pages, &binding.book, binding.anchor.spine, parse, &allowed)
+                    }).unwrap_or(Err(Status::OutOfMemory))
+                }).unwrap_or(Err(Status::IoError))
+            }).unwrap_or(Err(Status::IoError));
+            if !pages.0.access().release_for_state() {
+                release_failed = true;
+                return Err(Status::IoError);
+            }
+            result
+        }).unwrap_or(Err(Status::IoError));
+        if release_failed {
+            session.note_release_failed();
+            session.clear_verified();
+        } else if let Ok(language) = verified {
+            session.note_language(language);
+        }
+        self.restore_verified_frame(home, logical, newt_core::frame::FRAME_BYTES);
+        verified.map(|_| ())
+    }
+
+    #[inline(never)]
+    fn restore_verified_frame(&self, home: &mut Home<'_>, logical: &Frame, bytes: usize) {
+        let Ok(native) = home.bus.board.frame() else { crate::app_power::stop(); };
+        let Ok(native) = native.try_into() else { crate::app_power::stop(); };
+        if !frame::restore_native_frame_prefix(logical, native, bytes, self.settings.orientation) {
+            crate::app_power::stop();
+        }
     }
 
     fn verify_source_pass(&mut self, home: &mut Home<'_>, logical: &Frame,
@@ -171,12 +284,8 @@ impl Runtime {
         });
         if !matches!(result, Ok(Ok(Ok(())))) { session.verification.mark_failed(); }
         self.invalidate_failed_index(home);
-        let Ok(native) = home.bus.board.frame() else { crate::app_power::stop(); };
-        let Ok(native) = native.try_into() else { crate::app_power::stop(); };
-        if !frame::restore_native_frame_prefix(logical, native,
-            if idle { 4096 } else { newt_core::frame::FRAME_BYTES }, self.settings.orientation) {
-            crate::app_power::stop();
-        }
+        self.restore_verified_frame(home, logical,
+            if idle { 4096 } else { newt_core::frame::FRAME_BYTES });
     }
 
     #[inline(never)]

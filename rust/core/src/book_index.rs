@@ -357,7 +357,7 @@ impl<'b> Writer<'b> {
             return Err(WriteError::Invalid);
         }
         self.flush(s)?;
-        if s.end_write_checked(receipt_live) { Ok(()) } else { Err(WriteError::Storage) }
+        if s.end_write_checked(receipt_live, None) { Ok(()) } else { Err(WriteError::Storage) }
     }
     fn put<S: CacheStorage + ?Sized>(mut self, s: &mut S, bytes: &[u8]) -> Result<Self, WriteError> {
         if self.buffer.len() - self.used < bytes.len() {

@@ -53,7 +53,7 @@ impl<C: CacheStorage + ?Sized> CacheStorage for GuardedStore<'_, '_, C> {
     }
     fn end_write(&mut self) -> bool {
         if !self.good() { return false; }
-        let written = self.inner.end_write_checked(&mut || (self.check)(ProducerCheck::Receipt));
+        let written = self.inner.end_write_checked(&mut || (self.check)(ProducerCheck::Receipt), None);
         written && self.good()
     }
     #[cfg(feature = "page-turn-trace")]

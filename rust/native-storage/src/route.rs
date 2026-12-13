@@ -165,9 +165,12 @@ impl Route<'_> {
     }
 }
 
-impl Route<'_> {
+impl<'a> Route<'a> {
     /// The cache root every census on this route walks under.
     pub(crate) fn root(&self) -> &str {
         &self.state.root
+    }
+    pub(crate) fn cancel(&self) -> &'a dyn Authority {
+        self.cancel
     }
 }

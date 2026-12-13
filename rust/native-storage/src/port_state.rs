@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 #[must_use = "explicitly close native state at the enclosing source boundary"]
 pub struct FilePortState {
     pub(super) path: Path,
-    pub(super) final_bytes: usize,
-    pub(super) suffix_bytes: usize,
+    pub(super) final_bytes: u8,
+    pub(super) suffix_bytes: u8,
     pub(super) names: Option<Vec<Path>>,
     pub(super) fd: Option<i32>,
     pub(super) bytes: u32,

@@ -177,6 +177,16 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         request: CacheRequest,
         r: &mut OperationPhased<'_, 'trace, '_, '_, B, L>,
     ) -> CapturedPage<'trace> {
+        let mut plain = super::PlainSource(source);
+        self.capture_traced_checked(&mut plain, digest, request, r)
+    }
+    pub(crate) fn capture_traced_checked<'trace, B: ParserBackend + ?Sized, L: BuildLoan>(
+        &mut self,
+        source: &mut dyn super::ReceiptCheck,
+        digest: &Digest,
+        request: CacheRequest,
+        r: &mut OperationPhased<'_, 'trace, '_, '_, B, L>,
+    ) -> CapturedPage<'trace> {
         r.reader.reset_last_layout_pages();
         if r.reader.pending.is_some() {
             return CapturedPage::failed(Status::Unsupported);
@@ -284,12 +294,30 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         if request.cache_only {
             return CapturedPage::failed(Status::NotFound);
         }
-        // Original capture remains the failed/missing-cache fallback. Cache
-        // construction is an explicit Session build operation.
+        // Original capture remains the failed/missing-cache fallback. Preserve
+        // single-segment (`<= 128`-page) chapter-crossing layouts directly to
+        // `.fibp` (#168) so sleeping or returning Home right after a chapter
+        // cross does not discard the layout just computed.
         let _action = ActionScope::new(trace, ActionStage::OrdinaryFallback);
         admission::open_route(trace, ReaderOpenRoute::OrdinaryPage);
         r.staged = None;
-        let status = r.reader.capture_indexed(
+        let status = self.capture_fallback(source, digest, request, r);
+        CapturedPage { result: ShowResult { status, hit: false }, publication: _action }
+    }
+    #[inline(never)]
+    fn capture_fallback<B: ParserBackend + ?Sized, L: BuildLoan>(
+        &mut self,
+        source: &mut dyn ReceiptCheck,
+        digest: &Digest,
+        request: CacheRequest,
+        r: &mut OperationPhased<'_, '_, '_, '_, B, L>,
+    ) -> Status {
+        let write_through = if request.build_on_miss {
+            self.write_through_target(r.reader, digest, request.spine)
+        } else {
+            None
+        };
+        r.reader.capture_indexed_with_cache(
             source, self.store, digest,
             request.spine,
             request.target,
@@ -302,8 +330,8 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             r.lender,
             r.backend,
             r.breaker,
-        );
-        CapturedPage { result: ShowResult { status, hit: false }, publication: _action }
+            write_through.as_ref(),
+        )
     }
     fn read_entry<B: ParserBackend + ?Sized, L: BuildLoan>(
         &mut self,
@@ -465,7 +493,7 @@ impl<'trace, B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresen
         let digest = *self.revision.digest();
         let result = self
             .cache
-            .capture_traced(self.revision, &digest, request, self.reader);
+            .capture_traced_checked(self.revision, &digest, request, self.reader);
         if before != session::stamp(self.revision)
             || (result.result.status == Status::Ok && !self.revision.good())
         {
@@ -541,8 +569,13 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
         let before = session::stamp(self.revision);
         let r = &mut self.reader;
         let digest = *self.revision.digest();
-        let status = r.reader.capture_chapter_indexed(self.revision, self.cache.store, &digest, spine, toc,
-            r.storage, r.lender, r.backend, r.breaker);
+        let write_through = if toc == NO_TOC {
+            self.cache.write_through_target(r.reader, &digest, spine)
+        } else {
+            None
+        };
+        let status = r.reader.capture_chapter_indexed_with_cache(self.revision, self.cache.store, &digest, spine, toc,
+            r.storage, r.lender, r.backend, r.breaker, write_through.as_ref());
         if before != session::stamp(self.revision) || (status == Status::Ok && !self.revision.good()) {
             // Pure resolution failure preserves the previous plan. Only a
             // successful candidate or changed authority requires revocation.
@@ -550,6 +583,27 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
             return Status::Stale;
         }
         status
+    }
+}
+
+impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
+    #[inline(never)]
+    fn write_through_target(
+        &mut self,
+        reader: &PhasedReader<'_, '_>,
+        digest: &Digest,
+        spine: u32,
+    ) -> Option<([u8; 69], u32)> {
+        if !reader.has_page()
+            || spine == reader.info.spine
+            || !session_adapter::reader_settings_match(reader, self.settings)
+        {
+            return None;
+        }
+        // Defer SD presence/census admission until after select_indexed so a
+        // retained .IDX descriptor is never evicted before chapter selection.
+        reader.book_language()
+            .and_then(|language| session_adapter::identity(self.settings, digest, spine, self.hash, language).ok())
     }
 }
 

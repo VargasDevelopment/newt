@@ -37,7 +37,7 @@ impl<'a, S: Native> FilePort<'a, S> {
         // Existing canonical bytes bind every named/live generation. Empty
         // state has never acquired a name or fd; no extra key/path is retained.
         if !state.path.is_empty()
-            && !route.owns_name(&state.path[..state.final_bytes], state.suffix_bytes)
+            && !route.owns_name(&state.path[..usize::from(state.final_bytes)], usize::from(state.suffix_bytes))
         {
             return Err(LoanError::SourceDomain);
         }
@@ -109,7 +109,7 @@ impl<S: Native> Operation<'_, '_, S> {
     // Every native call the port starts passes here, so the route's authority
     // (an exit's budget, say) and an attached producer stop the next call, not
     // the next record. Only cleanup bypasses it: see `close`, `release` and
-    // `rollback`, and CONTRACT.md for the whole rule.
+    // `rollback_pair`, and CONTRACT.md for the whole rule.
     // Native calls borrow retained names instead of copying their 256B backing.
     fn io_state<T>(&mut self, op: impl FnOnce(&mut S, &FilePortState) -> Result<T>) -> Result<T> {
         self.gate()?;
@@ -123,10 +123,6 @@ impl<S: Native> Operation<'_, '_, S> {
             return Err(Error::Cancelled);
         }
         Ok(())
-    }
-    fn named_io<T>(&mut self, op: impl FnOnce(&mut S, &Path, &[Path]) -> Result<T>) -> Result<T> {
-        self.io_state(|native, state|
-            op(native, &state.path, state.names.as_ref().expect("transaction names")))
     }
     // Not gated: it only gives back the descriptor this port already holds.
     fn close(&mut self, fd: i32) -> Result<()> {
@@ -187,7 +183,7 @@ impl<S: Native> Operation<'_, '_, S> {
         let fd = self.port.state.fd.take();
         let temporary = self.port.state.owns.then(|| self.port.state.path);
         if self.port.state.owns && newt_core::book_index::FileName::parse(self.suffix().as_bytes()).is_some() {
-            self.port.state.path.truncate(self.port.state.final_bytes-3);
+            self.port.state.path.truncate(usize::from(self.port.state.final_bytes) - 3);
             // Cannot fail: it rewrites the three bytes just truncated.
             let _ = self.port.state.path.write_str("IDX");
         }
@@ -197,7 +193,7 @@ impl<S: Native> Operation<'_, '_, S> {
         self.port.state.failed = false;
         self.port.state.synced = false;
         self.port.state.bytes = 0;
-        self.port.state.path.truncate(self.port.state.final_bytes);
+        self.port.state.path.truncate(usize::from(self.port.state.final_bytes));
         self.port.state.names = None;
         if let Some(fd) = fd {
             if self.close(fd).is_err() {
@@ -249,8 +245,8 @@ impl<S: Native> Operation<'_, '_, S> {
         else {
             return false;
         };
-        self.port.state.final_bytes = path.len();
-        self.port.state.suffix_bytes = suffix.len();
+        self.port.state.final_bytes = path.len() as u8;
+        self.port.state.suffix_bytes = suffix.len() as u8;
         self.port.state.path = path;
         true
     }
@@ -263,7 +259,8 @@ impl<S: Native> Operation<'_, '_, S> {
         self.suffix() == name
     }
     pub fn suffix(&self) -> &str {
-        &self.port.state.path[self.port.state.final_bytes - self.port.state.suffix_bytes..self.port.state.final_bytes]
+        let end = usize::from(self.port.state.final_bytes);
+        &self.port.state.path[end - usize::from(self.port.state.suffix_bytes)..end]
     }
     // Native pageRead discriminator, widened to every block-envelope file
     // (pages and book indexes); page namespace membership is separately
@@ -281,7 +278,7 @@ impl<S: Native> Operation<'_, '_, S> {
     /// The displayed page only; an open book index is pinned by its own census.
     pub fn pinned_page(&self) -> Option<&str> {
         (self.envelope_read() && self.suffix().ends_with(".fibp"))
-            .then(|| self.port.state.path[..self.port.state.final_bytes].rsplit('/').next())
+            .then(|| self.port.state.path[..usize::from(self.port.state.final_bytes)].rsplit('/').next())
             .flatten()
     }
     fn snapshot(&mut self, path: &str, maximum: u32, exact: bool) -> bool {
@@ -419,8 +416,9 @@ impl<S: Native> Operation<'_, '_, S> {
         if !self.allowed() || !self.make_directory() || !self.allowed() {
             return false;
         }
+        let final_bytes = usize::from(self.port.state.final_bytes);
         for _ in 0..32 {
-            self.port.state.path.truncate(self.port.state.final_bytes);
+            self.port.state.path.truncate(final_bytes);
             let short=newt_core::book_index::FileName::parse(self.suffix().as_bytes());
             let named=if short.is_some() {
                 self.port.state.path.truncate(self.port.state.path.len()-3);
@@ -430,7 +428,7 @@ impl<S: Native> Operation<'_, '_, S> {
                 write!(self.port.state.path,".{nonce:08x}.tmp").is_ok()
             };
             if !named {
-                self.port.state.path.truncate(self.port.state.final_bytes);
+                self.port.state.path.truncate(final_bytes);
                 return false;
             }
             let path = self.port.state.path;
@@ -444,13 +442,13 @@ impl<S: Native> Operation<'_, '_, S> {
                 }
                 Err(Error::Exists) => (),
                 Err(_) => {
-                    self.port.state.path.truncate(self.port.state.final_bytes);
+                    self.port.state.path.truncate(final_bytes);
                     return false;
                 }
             }
         }
         let Some(fd) = self.port.state.fd else {
-            self.port.state.path.truncate(self.port.state.final_bytes);
+            self.port.state.path.truncate(final_bytes);
             return false;
         };
         let ready = (!fixed || self.io(|s| s.truncate(fd, bytes)).is_ok())
@@ -503,7 +501,7 @@ impl<S: Native> Operation<'_, '_, S> {
         }
         if !self.port.state.writing && self.port.state.names.is_some() {
             if !matches!(self.io_state(|s, state|
-                s.stat(&state.path[..state.final_bytes], false)), Err(Error::Missing)) {
+                s.stat(&state.path[..usize::from(state.final_bytes)], false)), Err(Error::Missing)) {
                 self.settle(false);
                 return Freshness::PathFailed;
             }
@@ -830,21 +828,19 @@ impl<S: Native> Operation<'_, '_, S> {
             self.fail()
         }
     }
-    fn rollback(&mut self) -> bool {
+    fn rollback_pair(&mut self, canonical: &str, canonical_c: &core::ffi::CStr,
+        backup_c: &core::ffi::CStr,
+    ) -> bool {
         // Not gated, like close and the provisional's unlink: it settles a
         // backup rename already issued, which may or may not have moved the
         // record. One stat of the canonical and, only if it is missing, one
-        // rename of the backup back. Promotion returns right after it and
-        // release then drops the names, so a save runs it at most once.
+        // rename of the backup back. Promotion returns right after it, so a
+        // save runs it at most once.
         self.boundary();
-        let Some(names) = self.port.state.names.as_ref() else { return false; };
         let native = &mut *self.port.native;
-        let restored = match native.stat(&names[0], false) {
+        let restored = match native.stat(canonical, false) {
             Ok(_) => Ok(()),
-            Err(Error::Missing) => match (names[1].as_c_str(), names[0].as_c_str()) {
-                (Some(backup), Some(canonical)) => native.rename_cstr(backup, canonical),
-                _ => Err(Error::Other),
-            },
+            Err(Error::Missing) => native.rename_cstr(backup_c, canonical_c),
             Err(error) => Err(error),
         };
         if restored.is_err() {
@@ -852,26 +848,34 @@ impl<S: Native> Operation<'_, '_, S> {
         }
         false
     }
-    fn promote(&mut self) -> bool {
+    fn promote_pair(&mut self, canonical_buf: &[u8; 256], backup_buf: &mut [u8; 256]) -> bool {
+        let Some(canonical_c) = core::ffi::CStr::from_bytes_until_nul(canonical_buf).ok() else {
+            return false;
+        };
+        let Ok(canonical) = canonical_c.to_str() else { return false; };
+        if self.receipt_invalid() {
+            return false;
+        }
         if self.producer.is_some() && !self.destination_safe(true) {
             return false;
         }
-        match self.named_io(|s, temporary, names| s.rename_cstr(
-            temporary.as_c_str().ok_or(Error::Other)?, names[0].as_c_str().ok_or(Error::Other)?)) {
+        match self.io_state(|s, state| s.rename_cstr(
+            state.path.as_c_str().ok_or(Error::Other)?, canonical_c)) {
             Ok(()) => return true,
             Err(Error::Exists) => (),
             Err(_) => return false,
         }
-        if self.port.state.final_bytes + 4 >= 256 || !self.allowed() {
+        if usize::from(self.port.state.final_bytes) + 4 >= 256 || !self.allowed()
+            || !self.copy_backup(canonical, backup_buf)
+        {
             return false;
         }
-        {
-            let Some(backup)=self.backup_name() else {return false;};
-            let Some(names)=self.port.state.names.as_mut() else {return false;};
-            names[1]=backup;
-        }
+        let Some(backup_c) = core::ffi::CStr::from_bytes_until_nul(backup_buf).ok() else {
+            return false;
+        };
+        let Ok(backup) = backup_c.to_str() else { return false; };
         if !matches!(
-            self.named_io(|s, _, names| s.stat(&names[0], false)),
+            self.io(|s| s.stat(canonical, false)),
             Ok(Stat {
                 kind: Kind::Regular,
                 ..
@@ -880,7 +884,7 @@ impl<S: Native> Operation<'_, '_, S> {
         {
             return false;
         }
-        let previous = self.named_io(|s, _, names| s.stat(&names[1], false));
+        let previous = self.io(|s| s.stat(backup, false));
         if self.producer.is_some() && previous.is_ok() {
             return self.settle(false);
         }
@@ -894,43 +898,35 @@ impl<S: Native> Operation<'_, '_, S> {
         if !self.settle(usable) || !self.allowed() {
             return false;
         }
-        if previous.is_ok() && (self.named_io(|s, _, names| s.unlink(&names[1])).is_err() || !self.allowed()) {
+        if previous.is_ok() && (self.io(|s| s.unlink(backup)).is_err() || !self.allowed()) {
             return false;
         }
         // A native rename can report failure after moving the entry.
-        match self.named_io(|s, _, names| Ok(s.rename_cstr(
-            names[0].as_c_str().ok_or(Error::Other)?, names[1].as_c_str().ok_or(Error::Other)?))) {
+        match self.io(|s| Ok(s.rename_cstr(canonical_c, backup_c))) {
             Ok(Ok(())) => (),
             Err(Error::Cancelled) => return false,
             _ => {
                 self.producer_failure();
-                return self.rollback();
+                return self.rollback_pair(canonical, canonical_c, backup_c);
             }
         }
-        if !self.allowed() {
-            return self.rollback();
+        if !self.allowed() || self.receipt_invalid() {
+            return self.rollback_pair(canonical, canonical_c, backup_c);
         }
-        let published = self.named_io(|s, temporary, names| s.rename_cstr(
-            temporary.as_c_str().ok_or(Error::Other)?, names[0].as_c_str().ok_or(Error::Other)?)).is_ok();
+        let published = self.io_state(|s, state| s.rename_cstr(
+            state.path.as_c_str().ok_or(Error::Other)?, canonical_c)).is_ok();
         if self.settle(published) {
             true
         } else {
-            self.rollback()
+            self.rollback_pair(canonical, canonical_c, backup_c)
         }
-    }
-    // Transaction construction ends before native publication starts.
-    #[inline(never)]
-    fn prepare_final_names(&mut self) -> bool {
-        let mut names = Vec::new();
-        if names.try_reserve_exact(2).is_err() {
-            return false;
-        }
-        names.push(self.canonical());
-        names.push(Path::empty());
-        self.port.state.names = Some(names);
-        true
     }
     pub fn commit(&mut self, maximum: u32, retain: bool) -> bool {
+        self.commit_with_scratch(maximum, retain, None)
+    }
+    pub fn commit_with_scratch(&mut self, maximum: u32, retain: bool,
+        scratch: Option<&mut [u8; 4096]>,
+    ) -> bool {
         self.port.state.promoted = false;
         if !self.port.state.writing || !self.port.state.synced || !self.stable(self.port.state.generation) {
             return self.fail();
@@ -939,17 +935,38 @@ impl<S: Native> Operation<'_, '_, S> {
         if self.close(fd).is_err() || !self.allowed() {
             return self.fail();
         }
-        if !self.prepare_final_names() {
+        let mut heap_names = Vec::new();
+        let (canonical_buf, backup_buf): (&mut [u8; 256], &mut [u8; 256]) = if let Some(buf) = scratch {
+            let (first_slice, rest) = buf.split_at_mut(256);
+            let (Ok(first), Ok(second)) = (
+                <&mut [u8; 256]>::try_from(first_slice),
+                <&mut [u8; 256]>::try_from(&mut rest[..256]),
+            ) else {
+                return self.fail();
+            };
+            (first, second)
+        } else {
+            if heap_names.try_reserve_exact(2).is_err() {
+                return self.fail();
+            }
+            heap_names.push(Path::empty());
+            heap_names.push(Path::empty());
+            let (first, second) = heap_names.split_at_mut(1);
+            (first[0].bytes_mut(), second[0].bytes_mut())
+        };
+        if !self.copy_canonical(canonical_buf) {
             return self.fail();
         }
-        if !self.allowed() || !self.promote() {
+        backup_buf[0] = 0;
+        let promoted = self.allowed() && self.promote_pair(canonical_buf, backup_buf);
+        drop(heap_names);
+        if !promoted {
             return self.fail();
         }
         self.port.state.promoted = true;
-        self.port.state.names = None;
         self.port.state.owns = false;
         self.port.state.writing = false;
-        self.port.state.path.truncate(self.port.state.final_bytes);
+        self.port.state.path.truncate(usize::from(self.port.state.final_bytes));
         if !self.allowed() {
             return self.fail();
         }

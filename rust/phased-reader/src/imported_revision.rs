@@ -96,6 +96,7 @@ struct Core<'a> {
     provisional: bool,
     retained_header: bool,
     retain_source_for_reopen: bool,
+    block_mismatch: bool,
     counters: Counters,
 }
 impl<'a> ImportedRevision<'a> {
@@ -143,6 +144,7 @@ impl<'a> ImportedRevision<'a> {
                 provisional: false,
                 retained_header: false,
                 retain_source_for_reopen: false,
+                block_mismatch: false,
                 counters: Counters::default(),
             },
             scratch,
@@ -261,6 +263,11 @@ impl<'a> ImportedRevision<'a> {
     pub fn verify_range(&mut self, offset: u64, bytes: u64) -> bool {
         self.core.verify_range(self.scratch, offset, bytes)
     }
+    /// True iff the most recent block verification failed on a cryptographic
+    /// digest mismatch against the receipt (as opposed to I/O, cancel, or timeout).
+    pub fn block_mismatch(&self) -> bool {
+        self.core.block_mismatch
+    }
     pub fn work_scratch(&mut self) -> &mut [u8] {
         self.core.cached_block = u32::MAX;
         let n = self.scratch.len().min(BLOCK_BYTES);
@@ -337,6 +344,11 @@ impl<'a> Action<'_, 'a> {
     pub fn verify_range(&mut self, offset: u64, bytes: u64) -> bool {
         self.core.verify_range(self.scratch, offset, bytes)
     }
+    /// True iff the most recent block verification failed on a cryptographic
+    /// digest mismatch against the receipt (as opposed to I/O, cancel, or timeout).
+    pub fn block_mismatch(&self) -> bool {
+        self.core.block_mismatch
+    }
     pub fn good(&mut self) -> bool {
         self.core.good()
     }
@@ -408,6 +420,7 @@ impl<'a> Core<'a> {
         self.blocks = 0;
         self.receipt_bytes = 0;
         self.valid = false;
+        self.block_mismatch = false;
         self.provisional = false;
         self.cached_block = u32::MAX;
         self.digest = [0; 32];
@@ -677,10 +690,6 @@ impl<'a> Core<'a> {
         self.store.abort();
         self.begin_import(source, scratch)
     }
-    fn digest_matches(&mut self, offset: u32, actual: &Digest) -> bool {
-        let mut expected = [0; 32];
-        self.store.read(offset, &mut expected) && expected == *actual
-    }
     fn finish_import(&mut self, scratch: &mut [u8]) -> bool {
         if !self.valid || !self.provisional || !self.guard(0) {
             return self.fail();
@@ -788,6 +797,7 @@ impl<'a> Core<'a> {
         count as i32
     }
     fn verify_range(&mut self, scratch: &mut [u8], mut offset: u64, mut bytes: u64) -> bool {
+        self.block_mismatch = false;
         if !self.valid {
             return false;
         }
@@ -813,6 +823,7 @@ impl<'a> Core<'a> {
         begin: usize,
         bytes: usize,
     ) -> bool {
+        let mut expected = [0; 32];
         if self.block.is_none() {
             if !self.guard(0) || !self.valid {
                 return self.fail();
@@ -825,9 +836,15 @@ impl<'a> Core<'a> {
                     &mut scratch[..count],
                     0,
                 ) || !self.whole.hash(&scratch[..count], &mut actual)
-                    || !self.digest_matches(HEADER_BYTES as u32 + block * 32, &actual)
-                    || !self.guard(0)
+                    || !self.store.read(HEADER_BYTES as u32 + block * 32, &mut expected)
                 {
+                    return self.fail();
+                }
+                if expected != actual {
+                    self.block_mismatch = true;
+                    return self.fail();
+                }
+                if !self.guard(0) {
                     return self.fail();
                 }
                 self.cached_block = block;
@@ -902,6 +919,7 @@ impl<'a> Core<'a> {
             drop(receipt);
             return self.fail();
         };
+        let mut mismatch = false;
         let result = (|| {
             if !lease_guard(source, self.bytes, &mut receipt) || !self.valid || !hasher.begin() {
                 return false;
@@ -939,8 +957,11 @@ impl<'a> Core<'a> {
                 if !receipt.read(
                     HEADER_BYTES as u32 + block * 32 + at as u32,
                     &mut scratch[..take],
-                ) || scratch[..take] != actual[at..at + take]
-                {
+                ) {
+                    return false;
+                }
+                if scratch[..take] != actual[at..at + take] {
+                    mismatch = true;
                     return false;
                 }
                 at += take;
@@ -950,6 +971,7 @@ impl<'a> Core<'a> {
         // Failure invalidates before cancel (the native fail unwinds its lease).
         if !result {
             self.valid = false;
+            self.block_mismatch = mismatch;
             self.cached_block = u32::MAX;
             self.retained_header = false;
         }

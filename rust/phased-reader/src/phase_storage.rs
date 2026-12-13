@@ -126,16 +126,17 @@ pub(crate) fn with_menu_mapping<R>(
     }).ok_or(Status::OutOfMemory)?
 }
 pub(crate) struct ScopedToc;
-impl newt_core::package_parsers::TocBacking for ScopedToc {
-    fn with_toc<R>(
-        &mut self,
+impl ScopedToc {
+    #[inline(never)]
+    fn with_toc_dyn(
         arena: &mut Arena<'_>,
         count: usize,
-        operation: impl FnOnce(&mut Arena<'_>, &mut [TocEntry]) -> R,
-    ) -> Result<R, Status> {
+        operation: &mut dyn FnMut(&mut Arena<'_>, &mut [TocEntry]),
+    ) -> Result<(), Status> {
         // SDK fills an empty TOC even when no backing can be allocated.
         if count == 0 {
-            return Ok(operation(arena, &mut []));
+            operation(arena, &mut []);
+            return Ok(());
         }
         let size = size_of::<TocEntry>()
             .checked_mul(count)
@@ -143,9 +144,27 @@ impl newt_core::package_parsers::TocBacking for ScopedToc {
         arena
             .with_tail(size, align_of::<TocEntry>(), |prefix, bytes| {
                 let entries = Parts(bytes).array::<TocEntry>(count)?;
-                Ok(operation(prefix, entries))
+                operation(prefix, entries);
+                Ok(())
             })
             .ok_or(Status::OutOfMemory)?
+    }
+}
+impl newt_core::package_parsers::TocBacking for ScopedToc {
+    fn with_toc<R>(
+        &mut self,
+        arena: &mut Arena<'_>,
+        count: usize,
+        operation: impl FnOnce(&mut Arena<'_>, &mut [TocEntry]) -> R,
+    ) -> Result<R, Status> {
+        let mut op = Some(operation);
+        let mut out = None;
+        Self::with_toc_dyn(arena, count, &mut |a, entries| {
+            if let Some(f) = op.take() {
+                out = Some(f(a, entries));
+            }
+        })?;
+        out.ok_or(Status::OutOfMemory)
     }
 }
 #[derive(Clone, Copy)]
@@ -700,6 +719,40 @@ impl Phase<'_> {
             &mut ParseResources<'_, B>,
         ) -> R,
     ) -> Result<R, Status> {
+        self.layout_with_tail(backend, breaker, |slot, lr, io, _| operation(slot, lr, io))
+    }
+    pub(crate) fn layout_with_tail<B: ParserBackend + ?Sized, R>(
+        &mut self,
+        backend: &mut B,
+        breaker: &mut dyn LineBreak,
+        operation: impl FnOnce(
+            &mut styles::Slot<'_>,
+            &mut LayoutResources<'_>,
+            &mut ParseResources<'_, B>,
+            &mut [u8],
+        ) -> R,
+    ) -> Result<R, Status> {
+        let mut operation = Some(operation);
+        let mut out = None;
+        self.layout_with_tail_dyn(backend, breaker, &mut |slot, lr, io, tail| {
+            if let Some(op) = operation.take() {
+                out = Some(op(slot, lr, io, tail));
+            }
+        })?;
+        out.ok_or(Status::OutOfMemory)
+    }
+    #[inline(never)]
+    fn layout_with_tail_dyn<B: ParserBackend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+        breaker: &mut dyn LineBreak,
+        operation: &mut dyn FnMut(
+            &mut styles::Slot<'_>,
+            &mut LayoutResources<'_>,
+            &mut ParseResources<'_, B>,
+            &mut [u8],
+        ),
+    ) -> Result<(), Status> {
         if !*self.held {
             return Err(Status::OutOfMemory);
         }
@@ -731,6 +784,7 @@ impl Phase<'_> {
             paragraph_links: shared.array::<layout::ParLink>(6)?,
         };
         let path_scratch = shared.bytes(1024, 1)?;
+        let tail = shared.0;
         let mut lr = LayoutResources {
             storage,
             breaker,
@@ -741,7 +795,7 @@ impl Phase<'_> {
         };
         let mut parse = Parts(parse);
         let mut io = io(&mut parse, backend)?;
-        let result = initialized::<Home>(loan_bytes).with_slot(|slot| operation(slot, &mut lr, &mut io));
+        initialized::<Home>(loan_bytes).with_slot(|slot| operation(slot, &mut lr, &mut io, tail));
         // End every layout/shared view BEFORE reconstructing the home there.
         drop(lr);
         let (_, destination) = top::<Home>(self.shared)?;
@@ -753,7 +807,7 @@ impl Phase<'_> {
             );
         }
         *self.held = true;
-        Ok(result)
+        Ok(())
     }
     pub(crate) fn settle<
         S: crate::zip_window::source::BookSource + ?Sized,
@@ -1033,10 +1087,49 @@ mod join_state_tests {
         home.rules[0].decl.text_case = newt_core::css::SMALL_CAPS_NORMAL;
         assert_ne!(sealed, seal(home));
     }
+
+    #[test]
+    fn write_through_memory_fits_shared_layout_tail() {
+        #[repr(align(16))]
+        struct Bank([u8; BANK_BYTES]);
+        let mut bank = Bank([0; BANK_BYTES]);
+        let mut shared = Parts(&mut bank.0);
+        let _text = shared.fixed::<3072>().unwrap();
+        let _breaks = shared.fixed::<3072>().unwrap();
+        let _levels = shared.fixed::<3072>().unwrap();
+        let _spans = shared.array::<layout::Span>(96).unwrap();
+        let _lines = shared.array::<layout::Line>(176).unwrap();
+        let _elements = shared.array::<layout::Element>(16).unwrap();
+        let _runs = shared.array::<layout::Run>(304).unwrap();
+        let _images = shared.array::<layout::Image>(8).unwrap();
+        let _links = shared.array::<layout::Link>(16).unwrap();
+        let _page = shared.fixed::<7168>().unwrap();
+        let _style_text = shared.fixed::<{ newt_core::chapter_layout::engine::TABLE_SCRATCH_BYTES }>().unwrap();
+        let _paragraph_links = shared.array::<layout::ParLink>(6).unwrap();
+        let _path_scratch = shared.bytes(1024, 1).unwrap();
+        let (mem, scratch) = write_through_memory(shared.0).expect("write-through memory + 4 KiB commit scratch must fit in shared tail");
+        assert_eq!(mem.anchors.len(), 192);
+        assert_eq!(mem.chunks.len(), 1);
+        assert_eq!(scratch.len(), 4096);
+    }
 }
 
 #[path = "producer_storage.rs"]
 pub mod producer;
+
+/// Carve single-segment (`<= 128`-page) chapter-cache writer scratch AND the
+/// 4 KiB finalization/promotion buffer out of the unused shared-bank tail
+/// during an ordinary layout pass (0 extra RAM/heap/stack).
+pub(crate) fn write_through_memory(
+    tail: &mut [u8],
+) -> Option<(newt_core::page_cache::WriterMemory<'_>, &mut [u8; 4096])> {
+    use newt_core::page_cache::{Anchor, IndexChunk, WriterMemory};
+    let mut parts = Parts(tail);
+    let anchors = parts.array::<Anchor>(192).ok()?;
+    let chunks = parts.array::<IndexChunk>(1).ok()?;
+    let scratch = parts.fixed::<4096>().ok()?;
+    Some((WriterMemory { chunks, anchors }, scratch))
+}
 
 /// Temporary 8192-byte index loan from two disjoint existing Plan arrays.
 /// The canonical Plan buffers are separate loans, so never pretend they form

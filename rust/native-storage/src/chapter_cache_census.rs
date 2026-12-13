@@ -9,12 +9,28 @@ impl<S: crate::page_entries::PageEntries> ChapterCacheStorage<'_, S> {
         let port = &mut self.file;
         let pinned = (self.state.read_active && port.state.fd.is_some() && !port.state.writing
             && port.state.suffix_bytes == 69
-            && port.state.path[..port.state.final_bytes].ends_with(".fibp"))
-            .then(|| port.state.path[..port.state.final_bytes].rsplit('/').next()).flatten();
+            && port.state.path[..usize::from(port.state.final_bytes)].ends_with(".fibp"))
+            .then(|| port.state.path[..usize::from(port.state.final_bytes)].rsplit('/').next()).flatten();
         crate::page_entry_census::entry_census(&mut *port.native, crate::page_entry_census::Request {
             policy: &crate::page_entry_census::PAGES, root: Some(port.route.root()), cancel, clock, wait,
             pinned: pinned.map(str::as_bytes), need,
         })
+    }
+    /// Admit a single foreground chapter write-through under the same Pages
+    /// 128-entry / 32 MiB quota enforced for background producers.
+    pub fn admit_foreground_page(&mut self) -> bool {
+        let mut need = newt_core::cache_names::namespace::PageCacheNeed::default();
+        need.files = 1;
+        let cancel = self.file.route.cancel();
+        let grant = self.census(cancel, None, None, Some(&need));
+        if grant.outcome != crate::MissingProbe::Ready
+            || grant.entries == 0
+            || grant.units < newt_core::cache_names::namespace::PAGE_REQUIRED_UNITS
+        {
+            return false;
+        }
+        self.access().set_foreground_page_grant(grant.units);
+        true
     }
     /// Book indexes: their own folder and quota. `pinned` is the open book's
     /// 8.3 index file name in that folder; only that `.IDX` is never evicted.
