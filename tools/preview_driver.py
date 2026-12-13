@@ -428,16 +428,16 @@ def first_boots(firmware, directory, keys):
     shutil.copytree(kept, directory, dirs_exist_ok=True)
 
 
-def world(firmware, directory, options):
+def world(firmware, directory, options, a4=False):
     """Setup: a new card's first boots, then this preview's fixture data."""
     orientation = options['orientation']
     first_boots(firmware, directory, [QUICK_START[orientation] if orientation else SKIP_QUICK_START,
                                       *([BAR_OFF] if options['bar'] == 'off' else [])])
     conf = library(options['library'], directory / 'card')
     if options['stats']:
-        conf.update(seed_statistics(firmware, directory, options['stats'], options['a4']))
+        conf.update(seed_statistics(firmware, directory, options['stats'], a4))
     fresh(directory)
-    update_fixtures.write(directory, update=options['update'], other_firmware=options['other'], a4=options['a4'],
+    update_fixtures.write(directory, update=options['update'], other_firmware=options['other'], a4=a4,
                           run=lambda keys: (play(firmware, directory, keys), fresh(directory)))
     if options['update'] in ('updated', 'updated-longest'):
         older_seen_build(directory / 'card/Newt/State/newt-seen.nrs')
@@ -447,7 +447,7 @@ def world(firmware, directory, options):
         conf.update(app_world(firmware, directory, options['app']))
     write_conf(directory, conf)
     fresh(directory)
-    set_clock(directory, options['a4'], (*options['date'], *options['clock']) if options['clock'] else None)
+    set_clock(directory, a4, (*options['date'], *options['clock']) if options['clock'] else None)
 
 
 def installer_setup_world(directory, scene):
@@ -468,13 +468,13 @@ def installer_setup_world(directory, scene):
 
 
 def preview(firmware, arguments, a4=False):
-    options = {**parse(arguments), 'a4': a4}
+    options = parse(arguments)
     with tempfile.TemporaryDirectory(prefix='newt-preview-') as scratch:
         directory = Path(scratch)
         if scene := options['installer_setup']:
             play(firmware, directory, (*installer_setup_world(directory, scene), *options['keys']))
         else:
-            world(firmware, directory, options)
+            world(firmware, directory, options, a4)
             play(firmware, directory, options['keys'])
         if os.environ.get('NEWT_PREVIEW_KEEP'):
             # Debugging aid: keep the finished world (card, NVS, serial.log).
