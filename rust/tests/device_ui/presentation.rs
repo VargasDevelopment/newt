@@ -850,6 +850,10 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
             (HistoryView::Year, Some(oldest), false, HistoryMode::Dates),
             (HistoryView::Year, Some(oldest), true, HistoryMode::Dates),
             (HistoryView::TimeOfDay, None, false, HistoryMode::Views),
+            (HistoryView::Annual, Some(oldest), false, HistoryMode::Views),
+            (HistoryView::Annual, Some(oldest), true, HistoryMode::Dates),
+            (HistoryView::Monthly, Some(oldest), false, HistoryMode::Views),
+            (HistoryView::Monthly, Some(oldest), false, HistoryMode::Dates),
             (HistoryView::Activity, None, false, HistoryMode::Views),
             (HistoryView::Activity, Some(oldest), false, HistoryMode::Views),
             (HistoryView::Activity, Some(oldest), false, HistoryMode::Dates),
@@ -899,7 +903,7 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
             for rocker in [Action::Previous, Action::Next] {
                 let mut s = visit;
                 assert_eq!(s.dispatch_with_input(rocker, false, true, X3_SYSTEM_DAYS), HistoryDispatch::Repaint);
-                assert_ne!(s.tab(), visit.tab(), "side key must switch Stats <-> Insights tab");
+                assert_ne!(s.tab(), visit.tab(), "side key must switch tabs");
                 assert_eq!(s.mode, HistoryMode::Views, "side key tab switch must leave Dates mode");
             }
         }

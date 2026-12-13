@@ -167,6 +167,8 @@ pub(super) fn cross_ink_newest_day(cross_ink: &CrossInkHistory) -> Option<CivilD
 
 /// Single-pass All time summary over `oldest_month..=newest_month`, certifying
 /// relative metrics only when actual coverage holds and rejecting future activity.
+// Keep overview scratch off the stack while painting other history views.
+#[inline(never)]
 pub fn query_history_overview(
     ledger: &StatsLedger,
     clock: StatsClock,

@@ -377,10 +377,7 @@ fn format_focal_fact(a: &HistoryActivity, out: &mut [u8]) {
         l.bytes(" · 0 min recorded".as_bytes());
     } else {
         l.bytes(" · ".as_bytes());
-        l.maybe_capped(a.focal_seconds, a.focal_capped);
-        l.bytes(" · ".as_bytes());
-        l.u32(u32::from(a.focal_qual_days));
-        l.str(if a.focal_qual_days == 1 { " day read" } else { " days read" });
+        l.time_and_days(a.focal_seconds, a.focal_capped, a.focal_qual_days.into());
     }
 }
 
@@ -395,6 +392,7 @@ fn push_period(l: &mut Line<'_>, label: PeriodLabel) {
             l.str(MONTHS[usize::from(m % 12)]);
         }
         PeriodLabel::Year(y) => l.u32(u32::from(y)),
+        PeriodLabel::Half(_, half) => l.str(if half == 0 { "Jan-Jun" } else { "Jul-Dec" }),
         _ => {}
     }
 }

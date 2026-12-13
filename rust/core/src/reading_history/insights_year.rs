@@ -16,6 +16,8 @@ use crate::{
 };
 
 impl BaselinePlan {
+    // Firmware callers know the scope, so unused history-wide work can drop out.
+    #[inline(always)]
     pub(in crate::reading_history) fn lock_full(
         scope: InsightScope,
         today: Option<CivilDate>,
@@ -36,14 +38,13 @@ impl BaselinePlan {
                 plan.focal_year = focal_year;
                 let jan = focal_year * 12;
                 if focal_year < ty {
-                    if let (Some(a), Some(b), Some(p)) = (
+                    if let (Some(a), Some(b)) = (
                         span_months(jan, jan + 5),
                         span_months(jan + 6, jan + 11),
-                        span_months(jan, jan + 11),
                     ) {
                         plan.a_range = Some(a);
                         plan.b_range = Some(b);
-                        plan.p_range = Some(p);
+                        plan.p_range = Some(DayRange { start: a.start, end: b.end });
                         plan.label_a = PeriodLabel::Half(focal_year, 0);
                         plan.label_b = PeriodLabel::Half(focal_year, 1);
                         plan.label_p = PeriodLabel::Year(focal_year);

@@ -7,6 +7,7 @@ mod calendar;
 mod compare;
 mod habits;
 mod nav;
+mod retrospective;
 pub use activity::INSIGHTS_CREDIT;
 pub use nav::{history_buttons, history_contract};
 
@@ -22,8 +23,9 @@ use crate::{
 use nav::{CONTENT_TOP, NAV_RULE_Y, TOUCH, draw_all_time_periods_row, draw_lower_nav, draw_upper_tabs};
 use newt_core::{
     reading_history::{
-        ArchiveStatus, CivilDate, DayEvidence, HistoryActivity, HistoryCalendar, HistoryCompare,
-        HistoryDays, HistoryHabits, HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit, system_history_days,
+        ArchiveStatus, CivilDate, CoverageCounts, DayEvidence, HistoryActivity, HistoryCalendar, HistoryCompare,
+        HistoryDays, HistoryHabits, HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit,
+        Retrospective, system_history_days,
     },
     reading_stats::{DAY_UNSET, MONTH_NONE},
     stats_clock::stats_date,
@@ -45,6 +47,7 @@ pub enum HistoryContent {
     Activity(HistoryActivity),
     Habits(HistoryHabits),
     Compare(HistoryCompare),
+    Retrospective(Retrospective),
     Undated,
     Days(HistoryDays),
     TimeOfDay(HistoryPeriods),
@@ -103,6 +106,32 @@ impl<'a> Line<'a> {
         }
     }
 
+    #[inline(never)]
+    fn time_and_days(&mut self, seconds: u32, capped: bool, days: u16) {
+        self.maybe_capped(seconds, capped);
+        self.str(" · ");
+        self.u32(days.into());
+        self.str(if days == 1 { " day read" } else { " days read" });
+    }
+
+    #[inline(never)]
+    fn coverage(&mut self, coverage: &CoverageCounts, partial: bool) {
+        if coverage.newer_months != 0 {
+            self.str("A newer Newt saved some records. No changes made.");
+        } else if !coverage.is_complete() {
+            if coverage.first_unreadable_month != MONTH_NONE {
+                self.str(month_name(coverage.first_unreadable_month));
+                self.str(" could not be read.");
+            } else {
+                self.str(month_name(coverage.first_missing_month));
+                self.str(" unavailable.");
+            }
+            if coverage.loaded_months != 0 { self.str(" Showing available dates."); }
+        } else if partial {
+            self.str("Records cover only part of this period.");
+        }
+    }
+
     fn maybe_capped(&mut self, seconds: u32, capped: bool) {
         if capped {
             self.bytes(b"At least ");
@@ -144,6 +173,7 @@ pub fn render_history_to(
         HistoryContent::Activity(data) => activity::draw(page.canvas(), data),
         HistoryContent::Habits(data) => habits::draw(page.canvas(), data),
         HistoryContent::Compare(data) => compare::draw(page.canvas(), data),
+        HistoryContent::Retrospective(data) => retrospective::draw(page.canvas(), data),
         HistoryContent::Undated => match visit.view {
             HistoryView::Activity => activity::draw_undated(page.canvas(), b"7-day average"),
             HistoryView::Habits => activity::draw_undated(page.canvas(), b"Time of day"),

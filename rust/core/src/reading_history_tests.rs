@@ -637,3 +637,6 @@ mod insights_tests;
 
 #[path = "reading_history/habits_compare_tests.rs"]
 mod habits_compare_tests;
+
+#[path = "reading_history/retrospective_tests.rs"]
+mod retrospective_tests;
