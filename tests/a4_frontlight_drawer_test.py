@@ -251,6 +251,31 @@ def gray_home(firmware, world):
                 assert not ((binary[index] ^ gray[index]) & mask), "gray Home inverted the frontlight"
 
 
+def one_pass_gray_home(firmware, world):
+    """Without a drawer Home paints both gray planes in one pass. The planes it
+    uploads must equal the per-plane paints a present drawer keeps, outside the
+    grabber pill only the drawer draws."""
+    start(firmware, world, on=DEFAULT_ON)
+    faults = {"gray.direct.fail": "display", "a4.gray.capture": 1, "card.trace": "panel", "card.trace.panel": 1}
+    names = ("gray-lsb.bin", "gray-msb.bin")
+    planes = {}
+    for present in (True, False):
+        # Each run must upload its own planes, once each and Lsb first.
+        for name in (*names, "card-trace.txt"):
+            (world / name).unlink(missing_ok=True)
+        play(firmware, world, present=present, **faults)
+        copies = [op for line in (world / "card-trace.txt").read_text().splitlines()
+                  if (op := line.split()[0]).startswith("gray-copy-")]
+        assert copies == ["gray-copy-lsb", "gray-copy-msb"], ("one-pass gray Home planes differ", copies)
+        planes[present] = [bytearray((world / name).read_bytes()) for name in names]
+        for plane in planes[present]:
+            for x in range(260, 292):
+                row = (551 - x) * (768 // 8)
+                for y in range(10, 13):
+                    plane[row + y // 8] &= ~(0x80 >> y % 8)
+    assert planes[True] == planes[False], "one-pass gray Home planes differ from per-plane paints"
+
+
 def resume_picture(firmware, world):
     start(firmware, world, on=DEFAULT_ON)
     play(firmware, world, *OPEN_BOOK, NEXT, HOME_HOLD)
@@ -352,12 +377,18 @@ def controls(cases):
          "let _ = orientation;", "the resume picture caused a second refresh"),
         ("fast Home drawer", 12, 'Refresh::Fast, "home-frontlight"', 'Refresh::Full, "home-frontlight"',
          "Home drawer must use one fast refresh"),
+        ("one-pass plane order", 13,
+         "    if !allow_gray_io(board.gray_copy_frame(GrayPlane::Lsb))? { return Ok(false); }\n"
+         "    native(board, logical, true)?;\n",
+         "    native(board, logical, true)?;\n"
+         "    if !allow_gray_io(board.gray_copy_frame(GrayPlane::Lsb))? { return Ok(false); }\n",
+         "one-pass gray Home planes differ"),
     )
     for name, case, old, new, expected in mutations:
         file = {
             8: "app_runtime/run_loop.rs", 9: "app_runtime/run_loop.rs",
             10: "app_runtime/display.rs", 11: "reader_image_picture.rs",
-            12: "app_runtime/display.rs",
+            12: "app_runtime/display.rs", 13: "app_runtime/display.rs",
         }.get(case, DRAWER)
         try:
             firmware = rust_preview.control([(file, old, new)], optimize=False, a4=True)
@@ -515,6 +546,7 @@ def main():
         ("gray Home polarity", gray_home),
         ("resume picture", resume_picture),
         ("fast Home paints and one restore", home_refresh),
+        ("one-pass gray Home planes", one_pass_gray_home),
     )
     for name, check in cases:
         with host_common.native_fixture_root() as world:

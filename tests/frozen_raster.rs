@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
-use newt_core::frame::{FooterPolicy, Frame, HEIGHT, SCREEN, WIDTH, to_native_selector_regions};
-use newt_stage_home::{AppState, HeaderInfo, HomeData, HomePlane, HomeStyle, STAGE_FOCUS_REGIONS};
+use newt_core::frame::{FRAME_BYTES, FooterPolicy, Frame, HEIGHT, SCREEN, WIDTH, to_native_selector_regions,
+    to_native_selectors};
+use newt_core::preferences::Orientation;
+use newt_stage_home::{AppState, HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle, PreparedHomeCover,
+    STAGE_FOCUS_REGIONS};
 use newt_system_ui::{SystemBar, SystemButtons};
 
 // The 528-wide system frost is centred on the panel; these fixtures have no
@@ -23,6 +26,54 @@ fn footer_is_visible(frame: &Frame, plane: HomePlane) {
     let white = if plane == HomePlane::Monochrome { 0 } else { 255 };
     assert!(frame[(HEIGHT - 10) * (WIDTH / 8)..].iter().any(|&b| b != white),
             "footer stays at the panel's bottom");
+}
+
+// Home's one-pass Direct paint against its two separate plane paints, the Lsb
+// plane rotated as the firmware rotates it, over Home's states and focus styles.
+fn direct_planes() {
+    let mut pixels = [0; 3384];
+    for (i, byte) in pixels.iter_mut().enumerate() { *byte = (i * 37 % 251) as u8; }
+    let covers = [None, Some(PreparedHomeCover { pixels: &pixels, ready: true }),
+        Some(PreparedHomeCover { pixels: &pixels, ready: false })];
+    let mut chapter = [0; 96];
+    chapter[..9].copy_from_slice(b"Chapter 3");
+    let reading = HomeData { percent: 42, chapter_title: chapter, clock: Some(c"9:41"), ..HomeData::default() };
+    use newt_stage_home::{BOOK_ON_CARD, ESTIMATE, FINISHED, NO_CARD, SAMPLE_CHOSEN, SAVE_WARNING, TWELVE_HOUR};
+    let homes = [
+        HomeData::default(),
+        HomeData { flags: ESTIMATE | TWELVE_HOUR, ..reading },
+        HomeData { flags: FINISHED, ..reading },
+        HomeData { flags: SAVE_WARNING | BOOK_ON_CARD, ..reading },
+        HomeData { flags: NO_CARD, ..reading },
+        HomeData { book_title: None, ..reading },
+        HomeData { progress_unavailable: true, ..reading },
+        HomeData { reading_available: false, flags: SAMPLE_CHOSEN, ..reading },
+        HomeData { fixture_cover: true, ..reading },
+    ];
+    let (mut differ, mut total) = (0, 0);
+    let (mut lsb, mut expected, mut msb, mut mono) = ([0; FRAME_BYTES], [0; FRAME_BYTES], [0; FRAME_BYTES], [0; FRAME_BYTES]);
+    for (i, data) in homes.iter().enumerate() {
+        for (j, focus) in [HomeFocusStyle::Approved, HomeFocusStyle::BinaryCursor, HomeFocusStyle::None]
+            .into_iter().enumerate() {
+            let state = AppState { selected: ((i + j) % 3) as u32, ..AppState::default() };
+            let info = HeaderInfo { battery_known: j != 1, battery_percent: 73 };
+            let style = HomeStyle { focus, ..HomeStyle::default() };
+            let cover = covers[(i + j) % 3].as_ref();
+            newt_stage_home::render_home(&state, &info, data, HomePlane::Lsb, Some(&mut lsb), &style, cover);
+            to_native_selectors(&lsb, &mut expected, Orientation::Portrait);
+            newt_stage_home::render_home(&state, &info, data, HomePlane::Msb, Some(&mut msb), &style, cover);
+            newt_stage_home::render_home(&state, &info, data, HomePlane::Monochrome, Some(&mut mono), &style, cover);
+            // Stale bytes stand in for the previous screen in both buffers.
+            let (mut paired, mut native) = ([0xa5; FRAME_BYTES], [0x5a; FRAME_BYTES]);
+            newt_stage_home::render_home_direct(&state, &info, data, &mut paired, &mut native, &style, cover);
+            // Golden-pinned Monochrome anchors Msb outside the shared paint:
+            // tone >= 2 against tone < 2 over the inverted paper.
+            let complement = paired.iter().zip(&mono).all(|(m, w)| *m == !*w);
+            differ += usize::from(paired != msb || native != expected || !complement);
+            total += 1;
+        }
+    }
+    println!("DIRECT {differ} of {total} one-pass Home paints differ");
 }
 
 fn inset_home(frame: &mut Frame) {
@@ -64,6 +115,7 @@ fn inset_home(frame: &mut Frame) {
 
 fn main() {
     let mut frame = [0; newt_core::frame::FRAME_BYTES];
+    direct_planes();
     if SCREEN.safe.top != 0 {
         inset_home(&mut frame);
         return;

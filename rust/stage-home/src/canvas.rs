@@ -4,11 +4,22 @@ use crate::{
     layout::{HALO_MARGIN, LAYOUT},
     span::{Span, fit},
 };
+use newt_core::frame::{portrait_native_bit, to_native_selectors};
+use newt_core::preferences::Orientation;
 use newt_ui_canvas::atlas::{self, Face};
 
 // The portrait frame, in the i32 pixel coordinates this canvas draws with.
 const WIDTH: i32 = LAYOUT.screen.width as i32;
 const HEIGHT: i32 = LAYOUT.screen.height as i32;
+// A paired canvas addresses the panel frame through newt_core's portrait mapping.
+const _: () = assert!(
+    WIDTH as usize == newt_core::frame::WIDTH && HEIGHT as usize == newt_core::frame::HEIGHT
+);
+// The backdrop covers the frame exactly, so each plane is a straight copy.
+const BACKDROP_FILLS_FRAME: bool = WIDTH as usize == BACKDROP_WIDTH
+    && HEIGHT as usize == BACKDROP_HEIGHT
+    && LAYOUT.backdrop_left() == 0
+    && LAYOUT.top == 0;
 #[derive(Clone, Copy)]
 pub(crate) enum Anchor {
     Start,
@@ -23,7 +34,31 @@ pub(crate) enum Paper {
 pub(crate) struct StageCanvas<'a> {
     plane: HomePlane,
     frame: &'a mut Frame,
+    // A paired canvas also draws the Lsb plane here, in native panel order.
+    native_lsb: Option<&'a mut Frame>,
     backdrop: &'a StageBackdrop,
+}
+fn put(frame: &mut Frame, at: usize, set: bool) {
+    let mask = 0x80 >> (at % 8);
+    if set {
+        frame[at / 8] |= mask;
+    } else {
+        frame[at / 8] &= !mask;
+    }
+}
+// Paints one backdrop plane pixel by pixel, for a backdrop that does not fill
+// the frame. Pixels outside the backdrop read as set.
+fn lay_paper(frame: &mut Frame, paper: &[u8], invert: bool, target: impl Fn(i32, i32) -> usize) {
+    frame.fill(0);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let bit = LAYOUT.backdrop_pixel(x, y).is_none_or(|source| paper[source / 8] & (0x80 >> (source % 8)) != 0);
+            if bit != invert {
+                let at = target(x, y);
+                frame[at / 8] |= 0x80 >> (at % 8);
+            }
+        }
+    }
 }
 fn inside(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32, r: i32) -> bool {
     if w <= 0 || h <= 0 || px < x || py < y || px >= x + w || py >= y + h {
@@ -52,31 +87,35 @@ impl<'a> StageCanvas<'a> {
         } else {
             BACKDROP_PLANE_BYTES
         };
-        if WIDTH as usize == BACKDROP_WIDTH && HEIGHT as usize == BACKDROP_HEIGHT
-            && LAYOUT.backdrop_left() == 0 && LAYOUT.top == 0
-        {
-            frame.copy_from_slice(&backdrop[offset..offset + BACKDROP_PLANE_BYTES]);
-            if plane == HomePlane::Monochrome {
+        let paper = &backdrop[offset..offset + BACKDROP_PLANE_BYTES];
+        let invert = plane == HomePlane::Monochrome;
+        if BACKDROP_FILLS_FRAME {
+            frame.copy_from_slice(paper);
+            if invert {
                 for b in frame.iter_mut() { *b = !*b; }
             }
         } else {
-            frame.fill(0);
-            for y in 0..HEIGHT {
-                for x in 0..WIDTH {
-                    let bit = LAYOUT.backdrop_pixel(x, y).is_none_or(|source| {
-                        backdrop[offset + source / 8] & (0x80 >> (source % 8)) != 0
-                    });
-                    if bit != (plane == HomePlane::Monochrome) {
-                        let target = (y * WIDTH + x) as usize;
-                        frame[target / 8] |= 0x80 >> (target % 8);
-                    }
-                }
-            }
+            lay_paper(frame, paper, invert, |x, y| (y * WIDTH + x) as usize);
         }
         Self {
             plane,
             frame,
+            native_lsb: None,
             backdrop,
+        }
+    }
+    /// One drawing pass for both Direct planes: Msb in portrait order in
+    /// `frame`, and Lsb in `native_lsb` exactly as `to_native_selectors`
+    /// would turn a separate Lsb paint.
+    pub fn paired(frame: &'a mut Frame, native_lsb: &'a mut Frame, backdrop: &'a StageBackdrop) -> Self {
+        let paper = &backdrop[..BACKDROP_PLANE_BYTES];
+        match <&Frame>::try_from(paper) {
+            Ok(paper) if BACKDROP_FILLS_FRAME => to_native_selectors(paper, native_lsb, Orientation::Portrait),
+            _ => lay_paper(native_lsb, paper, false, |x, y| portrait_native_bit(x as usize, y as usize)),
+        }
+        Self {
+            native_lsb: Some(native_lsb),
+            ..Self::new(HomePlane::Msb, frame, backdrop)
         }
     }
     fn backdrop_tone(&self, x: i32, y: i32) -> u32 {
@@ -94,17 +133,14 @@ impl<'a> StageCanvas<'a> {
         {
             return;
         }
-        let at = (y * WIDTH + x) as usize;
-        let mask = 0x80 >> (at % 8);
         let set = match self.plane {
             HomePlane::Monochrome => tone < 2,
             HomePlane::Lsb => tone & 1 != 0,
             HomePlane::Msb => tone & 2 != 0,
         };
-        if set {
-            self.frame[at / 8] |= mask;
-        } else {
-            self.frame[at / 8] &= !mask;
+        put(self.frame, (y * WIDTH + x) as usize, set);
+        if let Some(native) = self.native_lsb.as_deref_mut() {
+            put(native, portrait_native_bit(x as usize, y as usize), tone & 1 != 0);
         }
     }
     pub fn rrect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tone: u32) {
