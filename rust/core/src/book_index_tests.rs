@@ -124,8 +124,9 @@ fn index_names_route_to_their_own_folder() {
     name(&[0xa5; 32], &mut suffix);
     assert_eq!(&suffix[..4], b"a5a5");
     assert_eq!(&suffix[64..], b".fibx");
-    assert_eq!(envelope_kind(&suffix), Some(Kind::Index));
-    assert_eq!(cache_folder(Some(&suffix)), Some("Index"));
+    let short_idx = FileName::new(&[0xa5; 32], FileKind::Index);
+    assert_eq!(envelope_kind(short_idx.as_bytes()), Some(Kind::Index));
+    assert_eq!(cache_folder(Some(short_idx.as_bytes())), Some("Index"));
     let mut digest = [0; 32];
     assert!(route(Some(&suffix), &mut digest, true));
     assert_eq!(digest, [0xa5; 32]);
@@ -136,12 +137,11 @@ fn index_names_route_to_their_own_folder() {
     full[64] = b'-';
     full[65..].copy_from_slice(&suffix);
     let parsed = PageName::parse(Some(&full));
-    assert_eq!((parsed.kind, parsed.canonical_bytes), (Kind::Index, 134));
-    // Pages keep their folder; an unknown envelope extension is metadata.
-    suffix[68] = b'p';
-    assert_eq!((envelope_kind(&suffix), cache_folder(Some(&suffix))), (Some(Kind::Page), None));
+    assert_eq!((parsed.kind, parsed.legacy), (Kind::Index, true));
+    // 8.3 Pages route to default folder (None); 8.3 Meta routes to "Meta".
+    assert_eq!((envelope_kind(b"AAAAAAAA.FBP"), cache_folder(Some(b"AAAAAAAA.FBP"))), (Some(Kind::Page), None));
+    assert_eq!((envelope_kind(b"AAAAAAAA.NPE"), cache_folder(Some(b"AAAAAAAA.NPE"))), (None, Some("Meta")));
     suffix[68] = b'q';
-    assert_eq!((envelope_kind(&suffix), cache_folder(Some(&suffix))), (None, Some("Meta")));
     assert!(!route(Some(&suffix), &mut digest, true));
 }
 

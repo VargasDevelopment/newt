@@ -110,6 +110,7 @@ impl Runtime {
         if self.source.is_none() { self.source = Fixed::try_new_with(selected::SelectedSource::new); }
         if home.bus.board.ensure_sd_mounted().is_err() {
             if let Some(session) = self.session.as_mut() { session.clear_verified(); }
+            self.legacy_sweep.reset();
             if self.source.is_some() {
                 *self.selection.flags_mut() |= flag::CARD_MISSING | flag::UNCONFIRMED;
                 self.cover_generation = self.cover_generation.wrapping_add(1);

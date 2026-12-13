@@ -11,7 +11,7 @@ use chapter_cache::{ChapterCacheState, ChapterCacheStorage};
 use model::{Effect, Fault, Op};
 use newt_core::book_index::{self, Header, Identity, Member, Reader, SpineItem, WriteError, Writer, NONE, TITLE_BYTES};
 use newt_core::phased_metadata::BookLanguage;
-use newt_core::page_cache::CacheStorage;
+use newt_core::page_cache::{CacheStorage, ReadScope};
 use newt_core::page_cache_access::VerifiedAccess;
 use newt_core::page_envelope::VerifiedStore;
 
@@ -630,7 +630,11 @@ fn a_producer_refuses_a_damaged_page_that_a_foreground_hint_finds() {
     let producer_finds = |card: &mut Card| with_store(card, |store|
         store.produce(&ProducerPolicy::new(&Never), |access| access.exists(name.as_bytes())).unwrap());
     assert!(producer_finds(&mut card));
-    let path = card.model.files.keys().find(|path| path.ends_with(&name)).unwrap().clone();
+    let short = newt_core::cache_names::short_name::ShortName::for_page(
+        &[0xab; 32],
+        newt_core::cache_names::namespace::Form::Canonical,
+    );
+    let path = card.model.files.keys().find(|path| path.ends_with(short.as_str())).unwrap().clone();
     let file = card.model.files.get_mut(&path).unwrap();
     file.readable[4100] ^= 1;
     file.durable[4100] ^= 1;
@@ -786,8 +790,13 @@ fn page_name(seed: u8) -> [u8; 69] {
 fn foreground_write_through_enforces_receipt_live_before_publish() {
     let mut card = Card::new();
     let name = page_name(0x1a);
-    let leaf_str = core::str::from_utf8(&name).unwrap();
-    let canonical = format!("{ROOT}/Pages/{KEY}-{leaf_str}");
+    let mut route = [0u8; 32];
+    assert!(newt_core::cache_names::short_name::parse_hex_digest(&name[..64], &mut route));
+    let short = newt_core::cache_names::short_name::ShortName::for_page(
+        &route,
+        newt_core::cache_names::namespace::Form::Canonical,
+    );
+    let canonical = format!("{ROOT}/Pages/{}", short.as_str());
     let mut scratch = [0u8; 4096];
     let ok = with_store(&mut card, |store| {
         assert!(store.admit_foreground_page());
@@ -830,8 +839,274 @@ fn foreground_write_through_enforces_pages_entry_cap() {
         });
         assert!(ok, "page {i} should publish after quota census");
         let count = card.model.files.keys()
-            .filter(|k| k.starts_with(&format!("{ROOT}/Pages/")) && k.ends_with(".fibp"))
+            .filter(|k| k.starts_with(&format!("{ROOT}/Pages/")) && k.ends_with(".FBP"))
             .count();
         assert!(count <= 128, "/Pages exceeded 128-entry cap: {count}");
     }
+}
+
+/// Two distinct 32-byte page route keys sharing the first 5 bytes collide on
+/// the same 8.3 `.FBP` filename. Neither a cold read nor an already-open
+/// descriptor (`same()` / `exists()` / `page_hint()`) may ever return a hit
+/// for the colliding route key.
+#[test]
+fn page_short_name_collision_refuses_other_route_key_cold_and_open() {
+    let mut card = Card::new();
+    let name_a = page_name(0x7c);
+    let mut name_b = name_a;
+    // Flip the last hex nibble (byte 31): same first 5 bytes -> identical 8.3 .FBP!
+    name_b[63] = if name_b[63] == b'0' { b'1' } else { b'0' };
+
+    let mut route_a = [0u8; 32];
+    let mut route_b = [0u8; 32];
+    assert!(newt_core::cache_names::short_name::parse_hex_digest(&name_a[..64], &mut route_a));
+    assert!(newt_core::cache_names::short_name::parse_hex_digest(&name_b[..64], &mut route_b));
+    assert_eq!(
+        newt_core::cache_names::short_name::ShortName::for_page(
+            &route_a,
+            newt_core::cache_names::namespace::Form::Canonical
+        ),
+        newt_core::cache_names::short_name::ShortName::for_page(
+            &route_b,
+            newt_core::cache_names::namespace::Form::Canonical
+        ),
+        "test requires a real 8.3 filename collision"
+    );
+
+    let mut scratch = [0u8; 4096];
+    let ok = with_store(&mut card, |store| {
+        assert!(store.admit_foreground_page());
+        let mut access = store.access();
+        assert!(access.begin_write(&name_a));
+        assert!(access.write(b"payload-for-route-a"));
+        access.end_write_checked(&mut || true, Some(&mut scratch))
+    });
+    assert!(ok, "route_a page publish must succeed");
+
+    // (1) Verified query with route_a opens and reads cleanly; while route_a is
+    // actively open, exists() for colliding route_b MUST be false, and a cold
+    // query for colliding route_b MUST fail closed (NTBE manifest binds full 32-byte route).
+    with_store(&mut card, |store| {
+        let mut access = store.access();
+        let mut out = [0u8; 19];
+        let mut scratch = [0u8; 8256];
+        let got = access.query(&name_a, false, &mut scratch, &mut || true, |verified| {
+            let mut buf = [0u8; 19];
+            (verified.read_at(&name_a, 0, &mut buf) == 19).then_some(buf)
+        });
+        assert_eq!(got, Ok((Some(*b"payload-for-route-a"), true)), "route_a verified query must succeed");
+        // (2) While route_a is actively open, exists() for colliding route_b MUST be false!
+        assert!(access.exists(&name_a));
+        assert!(!access.exists(&name_b), "open descriptor for route_a must NOT match colliding route_b");
+        // (3) Querying colliding route_b directly (both while route_a is open and cold) MUST miss!
+        let bad_open = access.query(&name_b, false, &mut scratch, &mut || true, |verified| {
+            (verified.read_at(&name_b, 0, &mut out) == 19).then_some(out)
+        });
+        assert!(matches!(bad_open, Ok((None, _)) | Err(_)), "query of colliding route_b while route_a open must fail closed: {bad_open:?}");
+        access.close();
+        assert!(!access.exists(&name_b), "cold exists of colliding route_b must fail closed");
+        let bad_cold = access.query(&name_b, false, &mut scratch, &mut || true, |verified| {
+            (verified.read_at(&name_b, 0, &mut out) == 19).then_some(out)
+        });
+        assert!(matches!(bad_cold, Ok((None, _)) | Err(_)), "cold query of colliding route_b must fail closed: {bad_cold:?}");
+    });
+}
+
+fn seed_card_file(card: &mut Card, path: &str, data: Vec<u8>) {
+    card.model.files.insert(path.to_owned(), model::File { durable: data.clone(), readable: data });
+}
+
+/// Legacy long-named `.fibp` files in `Pages/` count toward the quota/entry cap
+/// and are swept cleanly (at most VICTIMS=8 per uncrowded census) without
+/// touching live 8.3 `.FBP` pages.
+#[test]
+fn pages_census_sweeps_legacy_lfn_files_and_counts_them_against_quota() {
+    let mut card = Card::new();
+    let pages_dir = format!("{ROOT}/Pages");
+    card.model.dirs.insert(ROOT.to_owned());
+    card.model.dirs.insert(pages_dir.clone());
+    // Seed 10 pre-P2b long-named .fibp files + 1 live 8.3 .FBP file.
+    for i in 0..10u8 {
+        let legacy = format!("{pages_dir}/{:064x}-{:064x}.fibp", i, i + 1);
+        seed_card_file(&mut card, &legacy, vec![0xaa; 512]);
+    }
+    let live_name = page_name(0x33);
+    let mut scratch = [0u8; 4096];
+    let ok = with_store(&mut card, |store| {
+        assert!(store.admit_foreground_page());
+        let mut access = store.access();
+        assert!(access.begin_write(&live_name));
+        assert!(access.write(b"live-83-page"));
+        access.end_write_checked(&mut || true, Some(&mut scratch))
+    });
+    assert!(ok);
+    let legacy_after_one = card.model.files.keys().filter(|k| k.ends_with(".fibp")).count();
+    assert_eq!(legacy_after_one, 2, "first uncrowded census sweeps 8 of 10 legacy .fibp files");
+    assert_eq!(card.model.files.keys().filter(|k| k.ends_with(".FBP")).count(), 1);
+
+    // Second census sweeps the remaining 2 legacy .fibp files while preserving the live .FBP.
+    with_store(&mut card, |store| {
+        assert!(store.admit_foreground_page());
+    });
+    assert_eq!(card.model.files.keys().filter(|k| k.ends_with(".fibp")).count(), 0);
+    assert_eq!(card.model.files.keys().filter(|k| k.ends_with(".FBP")).count(), 1);
+}
+
+/// Bounded `sweep_legacy_folder` cleans legacy LFN records and orphan 8.3
+/// temporaries in `Meta/` and `Imported/` (8 per pass), preserves live 8.3
+/// canonical/backup records and unknown files, and honors cancellation.
+#[test]
+fn sweep_legacy_folder_cleans_meta_and_imported_lfn_and_orphan_temps_without_touching_live_records() {
+    use page_entry_census::{SweepFolder, SweepOutcome, sweep_legacy_folder};
+    let mut card = Card::new();
+    card.model.dirs.insert(ROOT.to_owned());
+    let meta = format!("{ROOT}/Meta");
+    let imported = format!("{ROOT}/Imported");
+    card.model.dirs.insert(meta.clone());
+    card.model.dirs.insert(imported.clone());
+
+    // 10 legacy Meta files (mix of .ntpe, .ntsm, .ntci, .bak, .tmp) + 1 orphan 8.3 .PTM
+    // + 1 live 8.3 .NPE + 1 live 8.3 .PBK + 1 unknown file.
+    for i in 0..9u8 {
+        let name = format!("{meta}/{:064x}-pe-{:064x}.ntpe", i, i);
+        seed_card_file(&mut card, &name, vec![1; 32]);
+    }
+    // Real c36faeb4 base32hex .ntci digest (51 'v' + 'g', non-hex [g-v] chars)
+    let legacy_ci = format!("{meta}/{:064x}-c0-{}g.ntci.bak", 1u8, "v".repeat(51));
+    seed_card_file(&mut card, &legacy_ci, vec![2; 32]);
+    let orphan_ptm = format!("{meta}/AAAAAAAA.PTM");
+    seed_card_file(&mut card, &orphan_ptm, vec![3; 16]);
+    let live_npe = format!("{meta}/BBBBBBBB.NPE");
+    let live_pbk = format!("{meta}/BBBBBBBB.PBK");
+    let unknown_meta = format!("{meta}/user-note.txt");
+    let bad_slot_ci = format!("{meta}/{:064x}-c3-{}g.ntci", 1u8, "v".repeat(51));
+    seed_card_file(&mut card, &live_npe, vec![4; 32]);
+    seed_card_file(&mut card, &live_pbk, vec![5; 32]);
+    seed_card_file(&mut card, &unknown_meta, vec![6; 32]);
+    seed_card_file(&mut card, &bad_slot_ci, vec![6; 32]);
+
+    // Cancelled sweep does nothing.
+    struct Always;
+    impl Authority for Always { fn cancelled(&self) -> bool { true } }
+    assert_eq!(
+        sweep_legacy_folder(&mut card, Some(ROOT), SweepFolder::Meta, &Always, None, None),
+        SweepOutcome::Stopped
+    );
+    assert!(card.model.files.contains_key(&orphan_ptm));
+
+    // Pass 1 removes 8 of 11 removable entries and reports More.
+    assert_eq!(
+        sweep_legacy_folder(&mut card, Some(ROOT), SweepFolder::Meta, &Never, None, None),
+        SweepOutcome::More
+    );
+    // Pass 2 removes the remaining 3 and reports Clean.
+    assert_eq!(
+        sweep_legacy_folder(&mut card, Some(ROOT), SweepFolder::Meta, &Never, None, None),
+        SweepOutcome::Clean
+    );
+    assert!(card.model.files.contains_key(&live_npe));
+    assert!(card.model.files.contains_key(&live_pbk));
+    assert!(card.model.files.contains_key(&unknown_meta));
+    assert!(card.model.files.contains_key(&bad_slot_ci));
+    assert_eq!(card.model.files.keys().filter(|k| k.starts_with(&meta)).count(), 4);
+
+    // Imported/: legacy .receipt (including uppercase FAT), .source-hints, .bak + orphan .RTM swept;
+    // malformed lookalike (<64hex>-personal.receipt), live .RCP/.SHN/.RBK/.HBK, and unknown files kept.
+    let legacy_rcp = format!("{imported}/{:064X}.RECEIPT", 7u8);
+    let legacy_shn = format!("{imported}/{:064x}.source-hints.bak", 8u8);
+    let orphan_rtm = format!("{imported}/CCCCCCCC.RTM");
+    let live_rcp = format!("{imported}/DDDDDDDD.RCP");
+    let live_shn = format!("{imported}/DDDDDDDD.SHN");
+    let live_hbk = format!("{imported}/DDDDDDDD.HBK");
+    let unknown_imp = format!("{imported}/keep.bin");
+    let lookalike_imp = format!("{imported}/{:064x}-personal.receipt", 9u8);
+    for p in [&legacy_rcp, &legacy_shn, &orphan_rtm, &live_rcp, &live_shn, &live_hbk, &unknown_imp, &lookalike_imp] {
+        seed_card_file(&mut card, p, vec![9; 32]);
+    }
+    assert_eq!(
+        sweep_legacy_folder(&mut card, Some(ROOT), SweepFolder::Imported, &Never, None, None),
+        SweepOutcome::Clean
+    );
+    assert!(!card.model.files.contains_key(&legacy_rcp));
+    assert!(!card.model.files.contains_key(&legacy_shn));
+    assert!(!card.model.files.contains_key(&orphan_rtm));
+    for keep in [&live_rcp, &live_shn, &live_hbk, &unknown_imp, &lookalike_imp] {
+        assert!(card.model.files.contains_key(keep), "{keep} must not be swept");
+    }
+}
+
+/// Crowded segmented chapter admission counts a backup-only `.FBK` segment as
+/// complete and puts its canonical `.FBP` in `need.keep`. Census MUST protect
+/// that `.FBK` from eviction even when it is the oldest file in `Pages/`.
+#[test]
+fn crowded_pages_census_keeps_backup_only_segment_in_need_keep() {
+    use newt_core::cache_names::{
+        namespace::{Form, PAGE_ENTRY_GRANT, PageCacheNeed},
+        short_name::ShortName,
+    };
+    let mut card = Card::new();
+    let pages_dir = format!("{ROOT}/Pages");
+    card.model.dirs.insert(ROOT.to_owned());
+    card.model.dirs.insert(pages_dir.clone());
+
+    // Oldest entry (mtime=1): backup-only `.FBK` for a kept segment.
+    let kept_route = [0x11u8; 32];
+    let kept_fbp = ShortName::for_page(&kept_route, Form::Canonical);
+    let kept_fbk = ShortName::for_page(&kept_route, Form::Backup);
+    let kept_path = format!("{pages_dir}/{}", kept_fbk.as_str());
+    seed_card_file(&mut card, &kept_path, vec![0x55; 256]);
+    card.times.insert(kept_path.clone(), 1);
+
+    // Fill Pages/ past PAGE_ENTRY_GRANT (120) with newer expendable `.FBP` entries.
+    for i in 0..(usize::from(PAGE_ENTRY_GRANT) + 2) {
+        let mut route = [0u8; 32];
+        route[0] = 0x20 + (i / 256) as u8;
+        route[1] = (i % 256) as u8;
+        let fbp = ShortName::for_page(&route, Form::Canonical);
+        let path = format!("{pages_dir}/{}", fbp.as_str());
+        seed_card_file(&mut card, &path, vec![0xaa; 256]);
+        card.times.insert(path, 10 + i as i64);
+    }
+
+    let mut need = PageCacheNeed::default();
+    need.files = 2;
+    need.keep.add(kept_fbp.as_bytes());
+    let grant = with_store(&mut card, |store| store.census(&Never, None, None, Some(&need)));
+    assert_eq!(grant.outcome, MissingProbe::Ready);
+    assert!(
+        card.model.files.contains_key(&kept_path),
+        "backup-only .FBK listed in need.keep must not be evicted during crowded admission"
+    );
+}
+
+/// A partial sweep on Card A (Meta clean, Imported interrupted) MUST reset when
+/// the SD mount generation changes to Card B, so Card B's Meta/ is swept before
+/// `SHORT83.OK` is persisted on Card B.
+#[test]
+fn legacy_sweep_resets_across_mount_changes_and_never_stamps_uninspected_card() {
+    use page_entry_census::{LegacySweep, legacy_sweep_step};
+    let mut card_a = Card::new();
+    card_a.model.dirs.extend([ROOT.to_owned(), format!("{ROOT}/Meta"), format!("{ROOT}/Imported")]);
+    // Card A: Meta clean, Imported has 9 legacy receipts -> pass 1 sweeps 8 and pauses in Imported.
+    for i in 0..9u8 {
+        seed_card_file(&mut card_a, &format!("{ROOT}/Imported/{i:064x}.receipt"), vec![1; 16]);
+    }
+    let mut sweep = LegacySweep::new();
+    sweep.observe_mount(1, false);
+    legacy_sweep_step(&mut card_a, Some(ROOT), &mut sweep, &Never, None, None);
+    assert!(!card_a.model.files.contains_key(&format!("{ROOT}/SHORT83.OK")));
+
+    // Swap to Card B (mount generation 3): Meta has a legacy file, Imported is empty.
+    let mut card_b = Card::new();
+    card_b.model.dirs.extend([ROOT.to_owned(), format!("{ROOT}/Meta"), format!("{ROOT}/Imported")]);
+    let b_meta = format!("{ROOT}/Meta/{:064x}-pe-{:064x}.ntpe", 42u8, 42u8);
+    seed_card_file(&mut card_b, &b_meta, vec![2; 16]);
+
+    sweep.observe_mount(3, false);
+    legacy_sweep_step(&mut card_b, Some(ROOT), &mut sweep, &Never, None, None);
+    assert!(
+        !card_b.model.files.contains_key(&b_meta),
+        "Card B Meta/ must be swept after mount change before stamping SHORT83.OK"
+    );
+    assert!(card_b.model.files.contains_key(&format!("{ROOT}/SHORT83.OK")));
 }

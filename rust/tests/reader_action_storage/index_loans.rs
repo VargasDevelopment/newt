@@ -70,7 +70,7 @@ impl<N: Native + newt_native_storage::page_entries::PageEntries, L: BuildLoan>
 }
 pub(crate) fn index(runtime: &mut Runtime, home: &mut app_image::Home<'_>, logical: &mut newt_core::frame::Frame,
     long: bool) -> Indexed {
-    let probe: &[u8] = if runtime.session.is_some() { b"session-loan-probe" } else { b"standalone-loan-probe" };
+    let probe: &[u8] = if runtime.session.is_some() { b"AAAAAAAA.NPE" } else { b"BBBBBBBB.NPE" };
     runtime.memory.probe = probe;
     let mut bank = [0; newt_phased_reader::phase_storage::BANK_BYTES];
     let mut storage = Storage::new(&mut bank);

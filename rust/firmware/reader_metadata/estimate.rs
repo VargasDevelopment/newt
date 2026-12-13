@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: MIT
 //! firmware/progress_estimate_record.h: exact NTPE0001 fields and publication.
 use super::IdentityStorage;
-use newt_core::{book_semantic_index::POLICY_VERSION, page_cache::CacheStorage,
+use newt_core::{book_semantic_index::POLICY_VERSION,
+    cache_names::{namespace::Form, short_name::ShortName},
+    page_cache::CacheStorage,
     durable::RecordReadError::{self, MissingOrInvalid, Unreadable}, wire::{get32, put32}};
 use newt_native_storage::chapter_cache::CACHE_READ_ATTEMPTS;
 use newt_reader_navigation::Estimate;
 pub const BYTES: usize = 80;
-pub type Key = [u8; 73];
+pub type Key = [u8; 13];
 
 pub fn make_key(digest: &[u8; 32], key: &mut Key) {
-    key[..3].copy_from_slice(b"pe-");
-    for (index, byte) in digest.iter().copied().enumerate() {
-        key[3 + 2 * index] = b"0123456789abcdef"[usize::from(byte >> 4)];
-        key[4 + 2 * index] = b"0123456789abcdef"[usize::from(byte & 15)];
-    }
-    key[67..].copy_from_slice(b".ntpe\0");
+    *key = ShortName::for_progress(digest, Form::Canonical).into_key();
 }
 fn load<S: CacheStorage>(store: &mut S, digest: &[u8; 32], policy: u32) -> Result<Estimate, RecordReadError> {
-    let mut key = [0; 73];
+    let mut key = [0; 13];
     let mut record = [0; BYTES];
     make_key(digest, &mut key);
     if store.record_size(&key)? != BYTES as u32 { return Err(MissingOrInvalid); }
@@ -52,7 +49,7 @@ pub fn save<S: IdentityStorage>(store: &mut S, digest: &[u8; 32], estimate: Esti
         Err(Unreadable) => return false,
         Ok(_) | Err(MissingOrInvalid) => {}
     }
-    let mut key = [0; 73];
+    let mut key = [0; 13];
     let mut record = [0; BYTES];
     make_key(digest, &mut key);
     record[..8].copy_from_slice(b"NTPE0001");

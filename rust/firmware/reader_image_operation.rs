@@ -111,7 +111,7 @@ impl Runtime {
         // genuine failure stays latched (#228).
         let reload_owed = core::mem::take(&mut self.receipt_reload_owed);
         let Self { memory, reader_ui, source, session: context, checkpoint, statistics, recovery,
-            cadence, selection, idle, saves, index_trim_owed, settings: current_settings, .. } = self;
+            cadence, selection, idle, saves, index_trim_owed, legacy_sweep, settings: current_settings, .. } = self;
         let (Some(memory), Some(source)) = (memory.external_mut(), source.as_mut()) else {
                 return Err(BookFailure::Open(Status::OutOfMemory));
             };
@@ -179,6 +179,7 @@ impl Runtime {
             let mut source_native = scope.card.port(scope.io);
             let mut receipt_native = scope.card.port(scope.io);
             let mut pages_native = scope.card.port(scope.io);
+            legacy_sweep.observe_mount(scope.bus.panel.sd_mount_generation(), card_missing);
             let opening_presence = opening.as_ref().and_then(|opening| {
                 let (name, generation) = opening.opening_presence?;
                 (generation == scope.bus.panel.sd_mount_generation()).then_some(name)
@@ -224,7 +225,7 @@ impl Runtime {
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut strict, &request, &callbacks, &mut pause,
-                                None, run_turn(false), &yielded, &observed, saves, title_deferred, index_trim_owed)
+                                None, run_turn(false), &yielded, &observed, saves, title_deferred, index_trim_owed, legacy_sweep)
                     }).map_err(|_| BookFailure::Source)?
                 };
                 let closed = state.close(&mut pages_native, &route);
@@ -270,7 +271,7 @@ impl Runtime {
                             .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, &mut pending, &request, &callbacks, &mut pause,
-                                None, run_turn(prepared), &yielded, &observed, saves, title_deferred, index_trim_owed)
+                                None, run_turn(prepared), &yielded, &observed, saves, title_deferred, index_trim_owed, legacy_sweep)
                     } else {
                         if verification.state() != crate::reader_verification::Verification::Verified {
                             return Err(BookFailure::Open(Status::Stale));
@@ -282,7 +283,7 @@ impl Runtime {
                                 .run(super::drive::Ports { io: scope.io, panel: &mut *scope.bus.panel,
                                 card: &mut *scope.card, preferences: &mut *scope.preferences,
                                 nvs: &mut *scope.nvs, facts: &mut *scope.facts }, &mut pages, revision, &request, &callbacks, &mut pause,
-                                    Some((ledger, view)), run_turn(prepared), &yielded, &observed, saves, title_deferred, index_trim_owed))
+                                    Some((ledger, view)), run_turn(prepared), &yielded, &observed, saves, title_deferred, index_trim_owed, legacy_sweep))
                             .ok_or(BookFailure::Revision)?
                     }
                 }).map_err(|_| BookFailure::Revision)?

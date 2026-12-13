@@ -27,15 +27,19 @@ def trace(directory):
     return (directory / 'card-trace.txt').read_text().splitlines()
 
 
-def wrote_temporary(directory):
-    return any(row.startswith('open ') and row.endswith('.tmp') for row in trace(directory))
+TEMP_EXT_FOR = {'.NSM': '.STM', '.NPE': '.PTM', '.NCI': '.CTM', '.RCP': '.RTM', '.SHN': '.HTM'}
+
+
+def wrote_temporary(directory, suffix=None):
+    exts = (TEMP_EXT_FOR[suffix],) if suffix else tuple(TEMP_EXT_FOR.values())
+    return any(row.startswith('open ') and row.endswith(exts) for row in trace(directory))
 
 
 def title_record(binary, offset=328, *, skip=0, baseline=None):
     with tempfile.TemporaryDirectory(prefix='newt-title-record-') as tmp:
         directory = Path(tmp)
         seed(baseline or binary, directory, 'healthy', 0)
-        record, live = seeded_record(directory, '*.ntsm')
+        record, live = seeded_record(directory, '*.NSM')
 
         # Use the actual book binding and add a complete count table.
         payload = bytearray(record.read_bytes()[:328])
@@ -46,7 +50,7 @@ def title_record(binary, offset=328, *, skip=0, baseline=None):
         record.write_bytes(complete)
 
         faults = {
-            'card.trace': record.name, 'card.slow': record.name,
+            'card.trace': record.stem, 'card.slow': record.name,
             'card.slow.offset': str(offset), 'card.slow.press': '1',
             'card.slow.ms': '0', 'card.slow.eio': '1',
         }
@@ -55,7 +59,7 @@ def title_record(binary, offset=328, *, skip=0, baseline=None):
         log = run(binary, directory, (BACK,), faults)
         assert screen_of(log) == READER, log
         assert any(row.startswith('read-eio ') for row in trace(directory)), trace(directory)
-        if live.read_bytes() != complete or wrote_temporary(directory):
+        if live.read_bytes() != complete or wrote_temporary(directory, '.NSM'):
             return 'unreadable title record was replaced'
 
         # The same publisher repairs an invalid payload and fills a missing one.
@@ -77,11 +81,11 @@ def neighbouring_record(binary, pattern, *, baseline=None):
         record, live = seeded_record(directory, pattern)
         before = record.read_bytes()
         log = run(binary, directory, (BACK, RIGHT, BACK), {
-            'card.trace': record.name, 'card.trace.reads': '1',
+            'card.trace': record.stem, 'card.trace.reads': '1',
             'store.refuse': f'card-read:/newt-sd/{record.relative_to(directory / "seed-card")}$',
         })
         assert any(row.startswith('read ') for row in trace(directory)), trace(directory)
-        if live.read_bytes() != before or wrote_temporary(directory):
+        if live.read_bytes() != before or wrote_temporary(directory, record.suffix):
             return f'unreadable {pattern} was replaced'
         log = run(binary, directory, (BACK,))
         assert screen_of(log) == READER, log
@@ -89,7 +93,7 @@ def neighbouring_record(binary, pattern, *, baseline=None):
 
 def receipt_writes(directory):
     """How many new receipts this boot began."""
-    return sum(row.startswith('open ') and '.receipt.' in row and row.endswith('.tmp') for row in trace(directory))
+    return sum(row.startswith('open ') and row.endswith('.RTM') for row in trace(directory))
 
 
 def bad_card(*files):
@@ -115,7 +119,7 @@ def receipt_case(binary, baseline, prefix, case):
     with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
         directory = Path(tmp)
         saved = seed(baseline or binary, directory, 'healthy', 1)
-        record, live = seeded_record(directory, '*.receipt')
+        record, live = seeded_record(directory, '*.RCP')
         copy_seed_card(directory)
         return case(directory, saved, record.read_bytes(), live)
 
@@ -131,14 +135,14 @@ def receipt_rebuilt(binary, *, baseline=None):
     def case(directory, saved, before, live):
         faults = bad_card(live)
         log = run(binary, directory, (BACK,), faults, from_seed=False)
-        assert any(row.startswith('read-bad ') and row.endswith('.receipt') for row in trace(directory))
+        assert any(row.startswith('read-bad ') and row.endswith('.RCP') for row in trace(directory))
         got = diag_of(log)
         if got.get('reader_open') != '1':
             return f'unreadable receipt was not rebuilt (screen={screen_of(log)}, diag={got})'
-        backup = live.with_name(live.name + '.bak')
+        backup = live.with_suffix('.RBK')
         if not backup.exists() or backup.read_bytes() != before:
             return 'unreadable receipt was not kept as .bak'
-        if receipt_writes(directory) != 1 or live.read_bytes()[:8] != b'NTRV0001':
+        if receipt_writes(directory) != 1 or live.read_bytes()[:8] != b'NTRV0002':
             return 'no new receipt was written'
         if (got['current_book'], got['actual_spine'], got['actual_character']) != saved:
             return f'the rebuild moved the reading position {saved} ({got})'
@@ -158,7 +162,7 @@ def receipt_needs_whole_book(binary, *, baseline=None):
         log = run(binary, directory, (BACK,), bad_card(live, *books), from_seed=False)
         rows = trace(directory)
         assert any(row.startswith('read-bad ') and '/Books/' in row for row in rows), rows
-        if receipt_writes(directory) or live.read_bytes() != before or live.with_name(live.name + '.bak').exists():
+        if receipt_writes(directory) or live.read_bytes() != before or live.with_suffix('.RBK').exists():
             return 'receipt was written before a complete hash of the book'
         assert screen_of(log) == READER and diag_of(log).get('reader_open') == '0', log
     return receipt_case(binary, baseline, 'newt-receipt-book-', case)
@@ -172,7 +176,7 @@ def receipt_rebuilt_once(binary, *, baseline=None):
             'card.trace': '/newt-sd/', 'card.rename.fat': '1',
             'store.refuse': f'card-read:/newt-sd/{live.relative_to(directory / "card")}$'}, from_seed=False)
         rows = trace(directory)
-        assert sum(row.startswith('open ') and row.endswith('.receipt') for row in rows) >= 3, rows
+        assert sum(row.startswith('open ') and row.endswith('.RCP') for row in rows) >= 3, rows
         if receipt_writes(directory) != 1:
             return f'a failing receipt was rebuilt {receipt_writes(directory)} times in one boot'
         assert diag_of(log).get('reader_open') == '0', log
@@ -185,7 +189,7 @@ def wake_keeps_receipt(binary, *, baseline=None):
     def case(directory, saved, before, live):
         run(binary, directory, (BACK, POWER), from_seed=False)
         log = wake(binary, directory, bad_card(live))
-        assert any(row.startswith('read-bad ') and row.endswith('.receipt') for row in trace(directory))
+        assert any(row.startswith('read-bad ') and row.endswith('.RCP') for row in trace(directory))
         if receipt_writes(directory) or live.read_bytes() != before:
             return 'a wake rebuilt an unreadable receipt'
         assert diag_of(log).get('reader_open') == '0', log
@@ -205,7 +209,7 @@ def preparation(directory):
     """From the receipt open through source admission, before the index probe."""
     rows = trace(directory)
     start = next(i for i, row in enumerate(rows)
-                 if row.startswith('card-open ') and row.endswith('.receipt'))
+                 if row.startswith('card-open ') and row.endswith('.RCP'))
     end = next((i for i, row in enumerate(rows[start:], start)
                 if row.startswith('card-stat /newt-sd/Newt/Cache/Index/')), len(rows))
     return rows[start:end]
@@ -241,8 +245,8 @@ def warm_lookup(binary, directory, saved, live):
     log = traced_read(binary, directory)
     assert restored(log, saved) and not hashed_source(directory, log), log
     rows = preparation(directory)
-    assert not any(row.endswith('.bak') or row.startswith('list ') for row in rows), rows
-    for record in (live, live.with_suffix('.source-hints')):
+    assert not any(row.endswith(('.RBK', '.HBK')) or row.startswith('list ') for row in rows), rows
+    for record in (live, live.with_suffix('.SHN')):
         path = card_path(directory, record)
         stat = f'card-stat {path}'
         read = f'card-read {path}'
@@ -253,7 +257,7 @@ def warm_lookup(binary, directory, saved, live):
 
 def missing_receipt(binary, directory, saved, live, *, use_backup):
     copy_seed_card(directory)
-    backup = live.with_name(live.name + '.bak')
+    backup = live.with_suffix('.RBK')
     original = live.read_bytes()
     if use_backup:
         live.rename(backup)
@@ -273,25 +277,25 @@ def corrupt_receipt(binary, directory, saved, live):
     copy_seed_card(directory)
     original = live.read_bytes()
     # A corrupt canonical follows reimport even when a valid backup exists.
-    shutil.copy2(live, live.with_name(live.name + '.bak'))
+    shutil.copy2(live, live.with_suffix('.RBK'))
     live.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     log = traced_read(binary, directory, from_seed=False, **{'card.rename.fat': '1'})
     if not restored(log, saved) or not receipt_writes(directory) or not hashed_source(directory, log):
         return 'a corrupt canonical receipt bypassed reimport'
-    assert not any(row.startswith('card-read ') and row.endswith('.receipt.bak') for row in preparation(directory))
+    assert not any(row.startswith('card-read ') and row.endswith('.RBK') for row in preparation(directory))
     assert live.read_bytes() == original
 
 def mismatched_hints(binary, directory, saved):
-    seed_hint, hint = seeded_record(directory, '*.source-hints')
+    seed_hint, hint = seeded_record(directory, '*.SHN')
     original = seed_hint.read_bytes()
-    for offset in (16, 24, 32, 64):
+    for offset in (16, 24, 32, 64, 96):
         copy_seed_card(directory)
-        # Keep the CRC valid for size, mtime and digest mismatches. Offset 64
-        # instead corrupts the CRC while the other fields would match.
+        # Keep the CRC valid for size, mtime, digest and route_key mismatches.
+        # Offset 96 instead corrupts the CRC while the other fields would match.
         bad = bytearray(original)
         bad[offset] ^= 1
-        if offset < 64:
-            struct.pack_into('<I', bad, 64, zlib.crc32(bad[:64]))
+        if offset < 96:
+            struct.pack_into('<I', bad, 96, zlib.crc32(bad[:96]))
         hint.write_bytes(bad)
         log = traced_read(binary, directory, from_seed=False)
         assert restored(log, saved), log
@@ -303,7 +307,7 @@ def unlinked_record(binary, directory, saved, live, suffix):
     path = card_path(directory, live.with_suffix(suffix))
     log = traced_read(binary, directory, **{'card.unlink.on_read': path})
     assert f'unlinked {path}' in trace(directory)
-    if suffix == '.source-hints':
+    if suffix == '.SHN':
         if not restored(log, saved) or not hashed_source(directory, log):
             return 'unlinked hint bypassed whole-source verification'
     elif diag_of(log).get('reader_open') != '0' or receipt_writes(directory):
@@ -311,7 +315,7 @@ def unlinked_record(binary, directory, saved, live, suffix):
 
 
 def removed_card(binary, directory, saved):
-    _, hint = seeded_record(directory, '*.source-hints')
+    _, hint = seeded_record(directory, '*.SHN')
     log = traced_read(binary, directory, **{'card.remove.read': hint.name, 'card.return.press': '9'})
     assert f'removed {card_path(directory, hint)}' in trace(directory)
     assert diag_of(log).get('reader_open') == '0' and not receipt_writes(directory), log
@@ -327,13 +331,13 @@ def receipt_admission(binary):
     with tempfile.TemporaryDirectory(prefix='newt-receipt-admission-') as tmp:
         directory = Path(tmp)
         saved = seed(binary, directory, 'healthy', 1)
-        _, live = seeded_record(directory, '*.receipt')
+        _, live = seeded_record(directory, '*.RCP')
         frame = warm_lookup(binary, directory, saved, live)
         for use_backup in (True, False):
             missing_receipt(binary, directory, saved, live, use_backup=use_backup)
         assert (problem := corrupt_receipt(binary, directory, saved, live)) is None, problem
         assert (problem := mismatched_hints(binary, directory, saved)) is None, problem
-        for suffix in ('.source-hints', '.receipt'):
+        for suffix in ('.SHN', '.RCP'):
             assert (problem := unlinked_record(binary, directory, saved, live, suffix)) is None, problem
         assert removed_card(binary, directory, saved) == frame
         print('PASS warm source admission used one open and two path stats per record; '
@@ -344,13 +348,13 @@ def admission_controls(build, binary):
     with tempfile.TemporaryDirectory(prefix='newt-receipt-controls-') as tmp:
         directory = Path(tmp)
         saved = seed(binary, directory, 'healthy', 1)
-        _, live = seeded_record(directory, '*.receipt')
+        _, live = seeded_record(directory, '*.RCP')
         no_recheck = build([], optimize=False, dependencies=[
             ('native-storage/src/port.rs', 'self.finish_path_check() && fresh', 'fresh'),
         ])
-        assert unlinked_record(no_recheck, directory, saved, live, '.source-hints') == (
+        assert unlinked_record(no_recheck, directory, saved, live, '.SHN') == (
             'unlinked hint bypassed whole-source verification')
-        assert unlinked_record(no_recheck, directory, saved, live, '.receipt') == 'unlinked receipt was admitted'
+        assert unlinked_record(no_recheck, directory, saved, live, '.RCP') == 'unlinked receipt was admitted'
         no_receipt_hash = build([], optimize=False, dependencies=[
             ('phased-reader/src/imported_revision.rs',
              'if actual != expected { return Err(MissingOrInvalid); }',
@@ -388,7 +392,7 @@ def main():
     for offset, skip in ((336, 0), (0, 0), (0, 1), (328, 0), (0, 2)):
         if problem := title_record(binary, offset, skip=skip):
             raise SystemExit(f'FAIL offset {offset} skip {skip}: {problem}')
-    for pattern in ('*.ntpe', '*.source-hints'):
+    for pattern in ('*.NPE', '*.SHN'):
         if problem := neighbouring_record(binary, pattern):
             raise SystemExit(f'FAIL: {problem}')
     print('PASS unreadable titles, estimates and source hints are preserved')
@@ -408,10 +412,10 @@ def main():
          lambda broken: title_record(broken, baseline=binary)),
         ('reader_metadata/estimate.rs', 'Err(Unreadable) => return false,\n        Ok(_) | Err(MissingOrInvalid)',
          'Ok(_) | Err(MissingOrInvalid | Unreadable)',
-         lambda broken: neighbouring_record(broken, '*.ntpe', baseline=binary)),
+         lambda broken: neighbouring_record(broken, '*.NPE', baseline=binary)),
         ('reader_image_hints.rs', 'Err(Unreadable) => {}\n            Ok(_) | Err(MissingOrInvalid)',
          'Ok(_) | Err(MissingOrInvalid | Unreadable)',
-         lambda broken: neighbouring_record(broken, '*.source-hints', baseline=binary)),
+         lambda broken: neighbouring_record(broken, '*.SHN', baseline=binary)),
     )
     for file, original, changed, case in controls:
         result = case(rust_preview.control([(file, original, changed)], optimize=False))

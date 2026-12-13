@@ -4,8 +4,9 @@ mod source_loan;
 use core::cell::Cell;
 use newt_core::zip_window::source::BookSource;
 use newt_phased_reader::imported_revision::{
-    Digest, ImportedRevision, RevisionHasher, RevisionPorts, RevisionStorage,
+    Digest, HEADER_BYTES, ImportedRevision, RevisionHasher, RevisionPorts, RevisionStorage,
 };
+const RECEIPT_BYTES: usize = HEADER_BYTES + 64;
 use newt_reader_ui::ReaderSource;
 
 struct Source<'a>(&'a Cell<u32>);
@@ -18,10 +19,11 @@ impl BookSource for Source<'_> {
         count as i32
     }
 }
-struct Store { generation: u64, bytes: [u8; 160] }
+struct Store { generation: u64, bytes: [u8; RECEIPT_BYTES] }
 impl RevisionStorage for Store {
-    fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> { Ok(160) }
-    fn begin(&mut self, bytes: u32) -> bool { self.generation += 1; bytes == 160 }
+    fn route_key(&self) -> Digest { [0; 32] }
+    fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> { Ok(RECEIPT_BYTES as u32) }
+    fn begin(&mut self, bytes: u32) -> bool { self.generation += 1; bytes == RECEIPT_BYTES as u32 }
     fn read(&mut self, at: u32, out: &mut [u8]) -> bool {
         let at = at as usize;
         let Some(input) = self.bytes.get(at..at.saturating_add(out.len())) else { return false; };
@@ -51,7 +53,7 @@ enum Exit { Success, Error, Unwind }
 fn exercise(exit: Exit) {
     let reads = Cell::new(0);
     let mut raw = Source(&reads);
-    let mut store = Store { generation: 7, bytes: [0; 160] };
+    let mut store = Store { generation: 7, bytes: [0; RECEIPT_BYTES] };
     let mut whole = Hash;
     let mut block = Hash;
     let mut owned = [0; 256];
@@ -113,7 +115,7 @@ fn unwind_restores_original_scratch() { exercise(Exit::Unwind); }
 fn refused_small_loan_preserves_state_without_running_the_operation() {
     let reads = Cell::new(0);
     let mut raw = Source(&reads);
-    let mut store = Store { generation: 7, bytes: [0; 160] };
+    let mut store = Store { generation: 7, bytes: [0; RECEIPT_BYTES] };
     let mut whole = Hash;
     let mut block = Hash;
     let mut owned = [0; 256];

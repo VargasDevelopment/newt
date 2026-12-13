@@ -2,6 +2,10 @@
 //! Cancellation and cleanup at the FAT replacement boundary.
 extern crate alloc;
 
+use newt_core::cache_names::{
+    namespace::Form,
+    short_name::{ShortKind, ShortName, parse_hex_digest},
+};
 use newt_native_storage::{
     Authority, Directory, Error, FilePort, FilePortState, Kind, Native, Open, ProducerPolicy,
     ReaderSourceHints, ReaderSourceHintsState, Result, RouteState, SourceChangeHints, Stat,
@@ -30,8 +34,14 @@ impl Authority for CancelAfterBackup {
     }
 }
 
+fn hints_short(form: Form) -> ShortName {
+    let mut key = [0u8; 32];
+    assert!(parse_hex_digest(KEY.as_bytes(), &mut key));
+    ShortName::for_imported(&key, ShortKind::SourceHints, form).unwrap()
+}
+
 fn observe_backup_move(line: &str) {
-    if line.starts_with("rename ") && line.ends_with(".source-hints.bak = 0") {
+    if line.starts_with("rename ") && line.ends_with(".HBK = 0") {
         MOVED_ASIDE.set(true);
     }
 }
@@ -45,8 +55,8 @@ fn cancelled_replacement_restores_the_canonical_record() {
     let cancel = CancelAfterBackup;
     let route = route.lend(&cancel, || 0);
     let mut state = ReaderSourceHintsState::new(&mut card, &route);
-    let canonical = format!("{ROOT}/Imported/{KEY}.source-hints");
-    let backup = format!("{canonical}.bak");
+    let canonical = format!("{ROOT}/Imported/{}", hints_short(Form::Canonical).as_str());
+    let backup = format!("{ROOT}/Imported/{}", hints_short(Form::Backup).as_str());
     let digest = [0xa5; 32];
     let initial = SourceChangeHints {
         bytes: 256,
@@ -80,8 +90,9 @@ impl Authority for Never {
     fn cancelled(&self) -> bool { false }
 }
 
-fn producer_replace(card: &mut model::Model, policy: &ProducerPolicy<'_>) -> String {
-    let canonical = format!("{ROOT}/Imported/{KEY}.source-hints");
+fn producer_replace(card: &mut model::Model, policy: &ProducerPolicy<'_>) -> (String, String) {
+    let canonical = format!("{ROOT}/Imported/{}", hints_short(Form::Canonical).as_str());
+    let backup = format!("{ROOT}/Imported/{}", hints_short(Form::Backup).as_str());
     card.dirs.extend(["/sd".into(), ROOT.into(), format!("{ROOT}/Imported")]);
     card.files.insert(canonical.clone(), model::File {
         durable: vec![1],
@@ -90,13 +101,13 @@ fn producer_replace(card: &mut model::Model, policy: &ProducerPolicy<'_>) -> Str
     let route = RouteState::new(ROOT, KEY);
     let route = route.lend(&Never, || 0);
     let (mut state, named) =
-        FilePortState::new_named(card, &route, "Imported", "source-hints", true);
+        FilePortState::new_imported(card, &route, ShortKind::SourceHints);
     assert!(named);
-    let mut port = FilePort::lend(&mut state, card, &route, "Imported").unwrap();
+    let mut port = FilePort::lend(&mut state, card, &route).unwrap();
     let mut op = port.attach_producer(policy).unwrap();
     assert!(op.begin(1, true) && op.write(0, &[2], false) && op.sync());
     assert!(!op.commit(1, false), "the replacement must not report success");
-    canonical
+    (canonical, backup)
 }
 
 #[test]
@@ -107,10 +118,10 @@ fn producer_rollback_failure_overrides_cancellation() {
     // The temp-to-canonical attempt collides, the old record moves, then restore fails.
     card.faults.push(model::Fault::new(model::Op::Rename, 3, 1, model::Effect::Errno("EIO"), 0));
     let policy = ProducerPolicy::new(&CancelAfterBackup);
-    let canonical = producer_replace(&mut card, &policy);
+    let (_canonical, backup) = producer_replace(&mut card, &policy);
     assert!(MOVED_ASIDE.get() && policy.cancellation_observed());
     assert_eq!(card.files.len(), 1, "the provisional file must be removed");
-    assert_eq!(card.files[&format!("{canonical}.bak")].durable, [1]);
+    assert_eq!(card.files[&backup].durable, [1]);
     assert!(policy.failed(), "rollback I/O failure must override producer cancellation");
 }
 
@@ -135,10 +146,10 @@ fn producer_cancel_before_backup_rename_skips_rollback() {
     STAT_AFTER_CANCEL.set(false);
     let mut card = model::Model::default();
     card.sink = Some(|line| {
-        if line.starts_with("rename ") && line.ends_with(".source-hints = EEXIST") {
+        if line.starts_with("rename ") && line.ends_with(".SHN = EEXIST") {
             REPLACEMENT_STARTED.set(true);
         } else if REPLACEMENT_STARTED.get() && line.starts_with("stat ") {
-            if line.ends_with(".source-hints.bak = ENOENT") {
+            if line.ends_with(".HBK = ENOENT") {
                 // Allow the backup check, then refuse the rename at its I/O boundary.
                 POLLS_BEFORE_CANCEL.set(Some(1));
             } else if POLLS_BEFORE_CANCEL.get() == Some(0) {
@@ -147,7 +158,7 @@ fn producer_cancel_before_backup_rename_skips_rollback() {
         }
     });
     let policy = ProducerPolicy::new(&CancelBeforeMove);
-    let canonical = producer_replace(&mut card, &policy);
+    let (canonical, _backup) = producer_replace(&mut card, &policy);
     assert!(policy.cancellation_observed() && !policy.failed());
     assert_eq!(card.files.len(), 1, "the provisional file must be removed");
     assert_eq!(card.files[&canonical].durable, [1]);
@@ -161,7 +172,7 @@ fn producer_cancelled_replacement_restores_the_canonical_record() {
     let mut card = model::Model::default();
     card.sink = Some(observe_backup_move);
     let policy = ProducerPolicy::new(&CancelAfterBackup);
-    let canonical = producer_replace(&mut card, &policy);
+    let (canonical, _backup) = producer_replace(&mut card, &policy);
     assert!(MOVED_ASIDE.get() && policy.cancellation_observed());
     assert_eq!(
         card.files.get(&canonical).map(|file| file.durable.as_slice()),
@@ -178,7 +189,7 @@ fn producer_backup_rename_failing_after_the_move_is_rolled_back() {
     // The temp-to-canonical attempt collides; the backup rename moves, then reports EIO.
     card.faults.push(model::Fault::new(model::Op::Rename, 2, 1, model::Effect::After("EIO"), 0));
     let policy = ProducerPolicy::new(&Never);
-    let canonical = producer_replace(&mut card, &policy);
+    let (canonical, _backup) = producer_replace(&mut card, &policy);
     assert_eq!(
         card.files.get(&canonical).map(|file| file.durable.as_slice()),
         Some([1].as_slice()),
@@ -194,7 +205,7 @@ fn producer_rollback_stat_failure_is_reported() {
     ROLLBACK_STAT_FAILED.set(false);
     let mut card = model::Model::default();
     card.sink = Some(|line| {
-        if MOVED_ASIDE.get() && line.starts_with("stat ") && line.ends_with(".source-hints = EIO") {
+        if MOVED_ASIDE.get() && line.starts_with("stat ") && line.ends_with(".SHN = EIO") {
             ROLLBACK_STAT_FAILED.set(true);
         }
         observe_backup_move(line);
@@ -202,10 +213,10 @@ fn producer_rollback_stat_failure_is_reported() {
     // Stat 12 is rollback's check of the canonical name, right after the backup move.
     card.faults.push(model::Fault::new(model::Op::Stat, 12, 1, model::Effect::Errno("EIO"), 0));
     let policy = ProducerPolicy::new(&CancelAfterBackup);
-    let canonical = producer_replace(&mut card, &policy);
+    let (_canonical, backup) = producer_replace(&mut card, &policy);
     assert!(ROLLBACK_STAT_FAILED.get(), "the fault must hit rollback's canonical stat");
     assert!(policy.cancellation_observed());
-    assert_eq!(card.files[&format!("{canonical}.bak")].durable, [1]);
+    assert_eq!(card.files[&backup].durable, [1]);
     assert_eq!(card.files.len(), 1, "the provisional file must be removed");
     assert!(policy.failed(), "a rollback stat failure must be reported");
 }

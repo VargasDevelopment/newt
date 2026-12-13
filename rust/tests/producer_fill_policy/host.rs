@@ -149,6 +149,7 @@ impl<R: RevisionStorage> RevisionStorage for StaleOnFinish<'_, R> {
     fn load_record(&mut self) -> core::result::Result<u32, RecordReadError> {
         self.inner.load_record()
     }
+    fn route_key(&self) -> Digest { self.inner.route_key() }
     fn begin(&mut self, bytes: u32) -> bool { self.inner.begin(bytes) }
     fn read(&mut self, offset: u32, output: &mut [u8]) -> bool { self.inner.read(offset, output) }
     fn write(&mut self, offset: u32, input: &[u8]) -> bool { self.inner.write(offset, input) }
@@ -188,7 +189,7 @@ fn page_files(card: &card::Card) -> Vec<String> {
         .model
         .files
         .keys()
-        .filter(|path| path.contains("/Pages/") && path.ends_with(".fibp"))
+        .filter(|path| path.contains("/Pages/") && path.ends_with(".FBP"))
         .cloned()
         .collect()
 }
@@ -637,7 +638,7 @@ where
                 &mut accepted, &mut recovery, book, saved, digest, &blocked_cb,
                 Some(&mut ledger), Some(&indexed), false,
                 false, Some(VisitParts { view: &mut visit_view, flags: &mut visit_flags }),
-                false, None, &mut index_trim_owed, |_, _, _| None, &mut noop_pause,
+                false, None, &mut index_trim_owed, None, |_, _, _| None, &mut noop_pause,
             )
             .unwrap();
             let info = reader.info();
@@ -661,7 +662,7 @@ where
                         &mut accepted, &mut recovery, book, saved, digest, callbacks,
                         Some(&mut ledger), None, false, false,
                         Some(VisitParts { view: &mut visit_view, flags: &mut visit_flags }),
-                        false, None, trim_owed, |_, _, _| step.take(), &mut pause,
+                        false, None, trim_owed, None, |_, _, _| step.take(), &mut pause,
                     )
                     .unwrap();
                     let (target, tries, target_tries, admission, pending) =
@@ -1174,7 +1175,7 @@ fn cleanup_unlink_fault_during_interrupt_denies_immediately(bytes: &[u8]) {
                 .borrow()
                 .handles
                 .values()
-                .find(|p| p.contains("/Pages/") && p.ends_with(".tmp"))
+                .find(|p| p.contains("/Pages/") && p.ends_with(".FTM"))
                 .cloned();
             if page_files(card).len() == 1 {
                 if let Some(path) = writing_temp {
@@ -1293,7 +1294,7 @@ fn duty_due_while_read_held_completes(bytes: &[u8]) {
         let held = || {
             let state = card.0.borrow();
             let pages: Vec<_> = state.handles.values().filter(|p| p.contains("/Pages/")).collect();
-            !pages.is_empty() && pages.iter().all(|p| p.ends_with(".fibp"))
+            !pages.is_empty() && pages.iter().all(|p| p.ends_with(".FBP"))
         };
         let held_path = core::cell::RefCell::new(None::<String>);
         let pause_request = |_: u32, _: u8| {
@@ -1366,7 +1367,6 @@ fn crowded_pages_dir_fills_across_four_entry_grants(bytes: &[u8]) {
     assert!(sha256(bytes, &mut digest));
     let stale = Cell::new(false);
     let seeded_count = usize::from(PAGE_ENTRY_GRANT) - 4;
-    let route_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let pages_dir = format!("{}/Pages", reader_book::CACHE_ROOT);
 
     let card = with_reader_session_seeded(
@@ -1375,8 +1375,14 @@ fn crowded_pages_dir_fills_across_four_entry_grants(bytes: &[u8]) {
         measured.char_start,
         &stale,
         |card| {
+            let alpha = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
             for i in 0..seeded_count {
-                card.seed(&format!("{pages_dir}/{route_key}-{i:064x}.fibp"), vec![b'x'; 64]);
+                let mut stem = [0u8; 8];
+                for (k, slot) in stem.iter_mut().enumerate() {
+                    *slot = alpha[(i >> (5 * (7 - k))) & 31];
+                }
+                let stem = core::str::from_utf8(&stem).unwrap();
+                card.seed(&format!("{pages_dir}/{stem}.FBP"), vec![b'x'; 64]);
             }
         },
         |idle, card, info| {
@@ -1485,7 +1491,7 @@ fn final_pause_request_terminal_denies_visit(bytes: &[u8]) {
         let final_terminal_fired = Cell::new(false);
         let pause_request = |_: u32, _: u8| {
             if duty_calls.get() == 0 {
-                let writing_next = card.0.borrow().handles.values().any(|p| p.contains("/Pages/") && p.ends_with(".tmp"));
+                let writing_next = card.0.borrow().handles.values().any(|p| p.contains("/Pages/") && p.ends_with(".FTM"));
                 if page_files(card).len() == 1 && writing_next {
                     None
                 } else {
@@ -1693,7 +1699,7 @@ fn prefetch_cleanup_unlink_fault_preserves_legacy_interrupted_behavior(bytes: &[
                 .borrow()
                 .handles
                 .values()
-                .find(|p| p.contains("/Pages/") && p.ends_with(".tmp"))
+                .find(|p| p.contains("/Pages/") && p.ends_with(".FTM"))
                 .cloned();
             if let Some(path) = writing_temp {
                 *temp_path.borrow_mut() = Some(path);

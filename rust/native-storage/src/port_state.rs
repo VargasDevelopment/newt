@@ -9,7 +9,6 @@ use alloc::vec::Vec;
 pub struct FilePortState {
     pub(super) path: Path,
     pub(super) final_bytes: u8,
-    pub(super) suffix_bytes: u8,
     pub(super) names: Option<Vec<Path>>,
     pub(super) fd: Option<i32>,
     pub(super) bytes: u32,
@@ -52,7 +51,6 @@ impl FilePortState {
         Self {
             path: Path::empty(),
             final_bytes: 0,
-            suffix_bytes: 0,
             names: None,
             fd: None,
             bytes: 0,
@@ -74,26 +72,53 @@ impl FilePortState {
             index_read: IndexRead::Idle,
         }
     }
-    /// Name a freshly created state through the one existing operation body.
-    /// No existing state enters here, so no fallible reloan validation is needed.
-    pub fn new_named<S: Native>(
-        native: &mut S, route: &Route<'_>, directory: &str,
-        suffix: &str, receipt: bool,
+    /// Name a freshly created state with a typed canonical 8.3 short name.
+    pub fn new_short<S: Native>(
+        native: &mut S, route: &Route<'_>, short: newt_core::cache_names::short_name::ShortName,
     ) -> (Self, bool) {
         let mut state = Self::new();
         let named = {
-            let mut view = FilePort { native, route, directory, state: &mut state };
-            view.operation().name(suffix, receipt, None)
+            let mut view = FilePort { native, route, state: &mut state };
+            view.operation().name(short)
         };
         (state, named)
+    }
+    /// Name a freshly created `Imported/` state bound to `route`'s 32-byte key.
+    pub fn new_imported<S: Native>(
+        native: &mut S, route: &Route<'_>, kind: newt_core::cache_names::short_name::ShortKind,
+    ) -> (Self, bool) {
+        match route.imported_short(kind) {
+            Some(short) => Self::new_short(native, route, short),
+            None => (Self::new(), false),
+        }
+    }
+    /// Shared active pinned leaf name for an open `Pages/` descriptor (canonical or backup).
+    pub(super) fn pinned_page(&self) -> Option<&str> {
+        let end = usize::from(self.final_bytes);
+        if self.fd.is_none() || self.writing || end < 12 {
+            return None;
+        }
+        let suffix = &self.path[end - 12..end];
+        let is_page = newt_core::cache_names::short_name::ShortName::parse(suffix.as_bytes())
+            .is_some_and(|s| s.kind() == newt_core::cache_names::short_name::ShortKind::Page);
+        if !is_page {
+            return None;
+        }
+        let active = self
+            .names
+            .as_ref()
+            .and_then(|names| names.first())
+            .map(|path| &**path)
+            .unwrap_or(&self.path[..end]);
+        active.rsplit('/').next()
     }
     pub fn generation(&self) -> u64 { self.generation }
     /// One final release through the same operation body, retaining actual
     /// cleanup failure flags. No snapshot is restored on any failure.
     pub fn close<S: Native>(
-        &mut self, native: &mut S, route: &Route<'_>, directory: &str,
+        &mut self, native: &mut S, route: &Route<'_>,
     ) -> core::result::Result<CloseOutcome, LoanError> {
-        let mut view = FilePort::lend(self, native, route, directory)?;
+        let mut view = FilePort::lend(self, native, route)?;
         let mut operation = view.operation();
         let generation = operation.release();
         Ok(CloseOutcome { generation, clean: operation.released_cleanly(generation) })

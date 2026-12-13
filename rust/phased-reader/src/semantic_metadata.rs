@@ -4,12 +4,13 @@
 use crate::SemanticProjection;
 use newt_core::{
     book_semantic_index::{Digest, Index, MAX_SPINE_ITEMS, POLICY_VERSION},
+    cache_names::{namespace::Form, short_name::ShortName},
     durable::RecordReadError::{self, MissingOrInvalid, Unreadable},
     page_cache::CacheStorage,
     utf8,
 };
 pub type Title = [u8; 256];
-pub type Key = [u8; 123];
+pub type Key = [u8; 13];
 pub const HEADER_BYTES: u32 = 328;
 pub const READ_ATTEMPTS: u32 = 32 + (MAX_SPINE_ITEMS as u32 + 7) / 8;
 pub const SDK_COMMIT: &[u8; 40] = b"cd6f5b831c8fad899723b6d406586f00c575f021";
@@ -42,19 +43,7 @@ fn unknown() -> SemanticProjection {
     }
 }
 fn make_key(digest: &Digest, key: &mut Key, policy: u32) {
-    let hex = b"0123456789abcdef";
-    key[..3].copy_from_slice(b"sm-");
-    for (i, b) in digest.iter().enumerate() {
-        key[3 + 2 * i] = hex[(b >> 4) as usize];
-        key[4 + 2 * i] = hex[(b & 15) as usize];
-    }
-    key[67] = b'-';
-    key[68..108].copy_from_slice(SDK_COMMIT);
-    key[108] = b'-';
-    for i in 0..8 {
-        key[109 + i] = hex[((policy >> (28 - 4 * i)) & 15) as usize];
-    }
-    key[117..].copy_from_slice(b".ntsm\0");
+    *key = ShortName::for_semantic(digest, &SDK, policy, Form::Canonical).into_key();
 }
 pub fn invalidate(title: &mut Title, index: &mut Index) {
     title.fill(0);
@@ -74,7 +63,7 @@ fn get32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 fn read(s: &mut impl CacheStorage, key: &Key, offset: u32, out: &mut [u8]) -> Result<(), RecordReadError> {
-    (s.read_at(&key[..122], offset, out) == out.len() as i32)
+    (s.read_at(&key[..12], offset, out) == out.len() as i32)
         .then_some(()).ok_or(Unreadable)
 }
 fn parse_binding(raw: &[u8; 72], d: &Digest, policy: u32) -> Option<Header> {
@@ -104,7 +93,7 @@ fn begin(
     policy: u32,
 ) -> Result<(), RecordReadError> {
     make_key(d, k, policy);
-    let bytes = s.record_size(&k[..122])?;
+    let bytes = s.record_size(&k[..12])?;
     if bytes < HEADER_BYTES || bytes > HEADER_BYTES + 4 * MAX_SPINE_ITEMS as u32 {
         return Err(MissingOrInvalid);
     }
@@ -193,7 +182,7 @@ impl ReaderSemanticMetadata {
             }
             spines = canonical;
         }
-        let mut key = [0; 123];
+        let mut key = [0; 13];
         make_key(d, &mut key, POLICY_VERSION);
         let mut prefix = [0; 72];
         prefix[..8].copy_from_slice(b"NTSM0001");
@@ -202,8 +191,8 @@ impl ReaderSemanticMetadata {
         prefix[16..48].copy_from_slice(d);
         prefix[48..68].copy_from_slice(&SDK);
         prefix[68..70].copy_from_slice(&(length as u16).to_le_bytes());
-        if !s.begin_write(&key[..122]) {
-            s.remove(&key[..122]);
+        if !s.begin_write(&key[..12]) {
+            s.remove(&key[..12]);
             return false;
         }
         let mut good = s.write(&prefix) && s.write(&title[..length]);
@@ -230,7 +219,7 @@ impl ReaderSemanticMetadata {
             good = s.end_write();
         }
         if !good {
-            s.remove(&key[..122]);
+            s.remove(&key[..12]);
         }
         good
     }
@@ -244,7 +233,7 @@ impl ReaderSemanticMetadata {
         index: &mut Index,
     ) -> bool {
         invalidate(t, index);
-        let mut key = [0; 123];
+        let mut key = [0; 13];
         let mut h = Header::default();
         let mut b = [0; 32];
         let mut good = begin(s, d, canonical, t, &mut key, &mut h, false, POLICY_VERSION).is_ok();
@@ -336,7 +325,7 @@ impl ReaderSemanticMetadata {
         preserve: bool,
         policy: u32,
     ) -> Result<(), RecordReadError> {
-        let mut key = [0; 123];
+        let mut key = [0; 13];
         let mut h = Header::default();
         let mut b = [0; 32];
         begin(s, d, canonical, t, &mut key, &mut h, preserve, policy)?;

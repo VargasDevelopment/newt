@@ -639,6 +639,7 @@ fn layout_page_counter_tracks_open_early_stop_misses_and_zero_layout_cache_hits(
             generation: u64,
         }
         impl RevisionStorage for MemRevStore {
+            fn route_key(&self) -> Digest { [0; 32] }
             fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> {
                 Err(newt_core::durable::RecordReadError::MissingOrInvalid)
             }

@@ -845,12 +845,22 @@ static int card_files;
 static unsigned char card_counted[256];
 static unsigned char card_synced[256];
 static int tamper_used;
+static int is_temp_path(const char *path) {
+    if (strstr(path, ".tmp")) return 1;
+    size_t len = strlen(path);
+    if (len < 4 || path[len - 4] != '.') return 0;
+    const char *ext = path + len - 3;
+    return strcmp(ext, "TMP") == 0 || strcmp(ext, "FTM") == 0
+        || strcmp(ext, "PTM") == 0 || strcmp(ext, "STM") == 0
+        || strcmp(ext, "CTM") == 0 || strcmp(ext, "RTM") == 0
+        || strcmp(ext, "HTM") == 0;
+}
 static void tamper_synced_tmp(const char *path) {
     if (tamper_used) return;
     const char *replace = preview_conf("card.tamper.replace");
     const char *flip = preview_conf("card.tamper.flip");
     const char *pattern = (replace && *replace) ? replace : (flip && *flip) ? flip : NULL;
-    if (!pattern || !strstr(path, pattern) || !strstr(path, ".tmp")) return;
+    if (!pattern || !strstr(path, pattern) || !is_temp_path(path)) return;
     const char *host = fixture_path(path);
     struct stat before;
     if (stat(host, &before) != 0 || before.st_size <= 0) return;

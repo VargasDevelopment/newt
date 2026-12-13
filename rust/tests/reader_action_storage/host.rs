@@ -235,7 +235,7 @@ mod image {
         pub cadence: newt_core::reader_scheduler::YieldCadence, pub settings: ViewSettings,
         pub exit_metadata: Option<Fixed<reader_exit_metadata::ExitMetadata>>, pub metadata_at: u32,
         pub last_progress: Cell<u32>, pub saves: Saves, pub idle: Idle, pub index_trim_owed: bool,
-        pub receipt_reload_owed: bool,
+        pub legacy_sweep: newt_native_storage::page_entry_census::LegacySweep, pub receipt_reload_owed: bool,
     }
     impl Runtime {
         pub fn book(&self) -> Option<&newt_c3_board::reader_memory::Runtime<'static,'static>> { Some(&self.memory.runtime) }
@@ -279,7 +279,7 @@ mod image {
                 source: &mut impl newt_reader_ui::SourceOperations, request: &reader_book::BookRequest<'_>, _: &reader_book::ProducerCallbacks<'_>,
                 _: &mut reader_book::ProducerPauseFn<'_,'io,Flash,card::Card>, _: Option<(&mut [u8;256],&mut u16)>, turn: Turn<'_>,
                 _: &dyn Fn(), _: &dyn Fn(newt_core::admission::WorkEvent),
-                _: &mut Saves, _: bool, _: &mut bool,
+                _: &mut Saves, _: bool, _: &mut bool, _: &mut newt_native_storage::page_entry_census::LegacySweep,
             ) -> core::result::Result<reader_book::BookExit,BookFailure> {
                 PREPARED.with(|prepared| prepared.set(Some(matches!(turn.open, newt_reader_ui::PhysicalOpen::Prepared))));
                 if matches!(turn.step, Some(reader_book::BookStep::Idle { .. })) {
@@ -409,7 +409,7 @@ fn main() {
         saved:Progress::default(), projection:image::Projection,
         source:Some(source), session:Some(session), checkpoint:ReaderCheckpoint::new(),
         statistics:ReadingStatsRuntime::default(), recovery:None, cadence:newt_core::reader_scheduler::YieldCadence::new(),
-        settings:ViewSettings::default(), exit_metadata:None, metadata_at:0, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false, receipt_reload_owed:false,
+        settings:ViewSettings::default(), exit_metadata:None, metadata_at:0, last_progress:Cell::new(u32::MAX), saves:image::Saves, idle:image::Idle, index_trim_owed:false, legacy_sweep:newt_native_storage::page_entry_census::LegacySweep::new(), receipt_reload_owed:false,
     };
     let mut ui=app_image::Application {
         info:newt_reader_ui::DeviceInfo::default(), app:newt_core::app::AppState::default(),

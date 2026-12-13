@@ -3,7 +3,7 @@
 use super::*;
 use crate::{app_image::{Application, Events, Home},
     reader_duty::ReaderDuty, reader_verification::Verification};
-use newt_core::{durable::Load, selection_authority::flag};
+use newt_core::{cache_names::short_name::ShortKind, durable::Load, selection_authority::flag};
 use newt_native_storage::{Authority, ReaderSourceHints, ReaderSourceHintsState};
 use newt_phased_reader::imported_revision::Digest;
 use newt_reader_ui::ReaderUiNotice;
@@ -38,7 +38,7 @@ fn discard_or_adopt_changed(home: &mut Home<'_>,
         let mut hints = ReaderSourceHintsState::new(&mut native, &route);
         if let Ok(mut record) = ReaderSourceHints::lend(&mut hints, &mut native, &route) { record.remove(); }
         let _ = hints.close(&mut native, &route);
-        route.remove_record(&mut native, "Imported", "receipt", true)
+        route.remove_imported(&mut native, ShortKind::Receipt)
     }).unwrap_or(false)
 }
 

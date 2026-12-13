@@ -31,15 +31,16 @@ pub(super) struct State {
     pub(super) next_absent: u8,
     /// Census entries left in this producer or foreground write-through grant
     /// (low 7 bits, at most PAGE_ENTRY_GRANT < 128); bit 7 flags an active
-    /// foreground write-through grant without growing State beyond 20 B.
+    /// foreground write-through grant.
     pub(super) entries: u8,
     pub(super) read_active: bool,
-    /// The open record is a pre-#179 Pages/ name, copied to Meta/ on close.
-    pub(super) legacy: bool,
     pub(super) lookup: Lookup,
     pub(super) last_published: bool,
     pub(super) payload: u32,
     pub(super) crc: u32,
+    /// Full 32-byte route for an active `Pages/` 8.3 `.FBP` read or write.
+    /// Never trust the 40-bit filename alone.
+    pub(super) active_route: Option<newt_core::page_envelope::Route>,
     #[cfg(feature = "page-turn-trace")]
     pub(super) trace: SegmentTraceState,
 }

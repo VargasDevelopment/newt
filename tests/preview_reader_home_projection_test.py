@@ -101,8 +101,8 @@ def peer_writes(binary, world):
     _, _, rows = cold(binary, world, (BACK, RIGHT, BACK, BACK, RIGHT, POWER))
     writes = [line for line in rows if line.startswith('card-write ') and '/Cache/Meta/' in line]
     # One changed locator per turn. Each sealed identity has a payload and a footer.
-    assert sum('.ntci.' in line for line in writes) == 4, 'duplicate chapter write'
-    assert not any('.ntpe.' in line for line in writes), 'unchanged estimate'
+    assert sum(line.endswith('.CTM') for line in writes) == 4, 'duplicate chapter write'
+    assert not any(line.endswith('.PTM') for line in writes), 'unchanged estimate'
 
 
 def card_return(binary, world):
@@ -112,7 +112,7 @@ def card_return(binary, world):
         'card.remove.read': 'home.nhp', 'card.remove.after_press': '3', 'card.return.press': '3',
     })
     cut = rows.index('removed /newt-sd/Newt/Cache/home.nhp')
-    writes = [i for i, row in enumerate(rows) if row.startswith('card-write ') and '.ntci.' in row]
+    writes = [i for i, row in enumerate(rows) if row.startswith('card-write ') and row.endswith('.CTM')]
     assert len(writes) == 4 and min(writes) > cut, 'missing peer after card return'
     assert sum(row.startswith('card-write ') and row.endswith('/home.nhp') for row in rows) == 1
 
@@ -124,8 +124,8 @@ def neighbor(binary, world):
         faults = {'store.refuse': 'card-write:/newt-sd/Newt/Cache/home.nhp'} if refuse else {}
         _, _, rows = cold(binary, card, (BACK, *(RIGHT,) * turns, POWER), **faults)
         writes = [line for line in rows if line.startswith('card-write ') and '/Cache/Meta/' in line]
-        assert sum('.ntci.' in line for line in writes) == 2, writes
-        assert sum('.ntpe.' in line for line in writes) == 2, writes
+        assert sum(line.endswith('.CTM') for line in writes) == 2, writes
+        assert sum(line.endswith('.PTM') for line in writes) == 2, writes
         (card / RESUME).unlink()
         frame, _, rows = cold(binary, card)
         assert frame == expected and any('/Cache/Meta/' in row for row in rows) == refuse
@@ -165,7 +165,7 @@ def refused_destination(binary, world):
         'store.refuse': 'card-write:/newt-sd/Newt/State/newt-resume.nrs',
     })
     assert any(row.startswith('card-write ') and row.endswith('/newt-resume.nrs') for row in rows)
-    assert any(row.startswith('card-write ') and '.ntci.' in row for row in rows), 'no capture'
+    assert any(row.startswith('card-write ') and row.endswith('.CTM') for row in rows), 'no capture'
     assert 'card-unlink /newt-sd/Newt/Cache/home.nhp' in rows and not (world / CACHE).exists(), 'destination'
 
 

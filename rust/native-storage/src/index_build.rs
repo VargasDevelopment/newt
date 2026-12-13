@@ -21,7 +21,7 @@ impl<'op, 'a, N: Native> IndexBuildStore<'op, 'a, N> {
     pub fn lend(cache: &'op mut ChapterCacheStorage<'a, N>, work: &'op mut IndexWorkState, digest: &[u8; 32]) -> Option<Self> {
         if work.path_bytes != 0 { return Some(Self { cache, work }); }
         let suffix=newt_core::book_index::FileName::new(digest,newt_core::book_index::FileKind::Work);
-        let name=cache.file.route.name("Index",suffix.as_str(),false)?;
+        let name=cache.file.route.short_path(suffix.as_short())?;
         let mut path = [0; 256];
         path[..name.len()].copy_from_slice(name.as_bytes());
         let (parent, _) = name.rsplit_once('/')?;

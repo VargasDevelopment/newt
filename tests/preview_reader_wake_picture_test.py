@@ -24,7 +24,7 @@ WRITTEN = '0'
 
 
 def drop_pages(directory):
-    for path in (directory / 'card/Newt/Cache/Pages').glob('*.fibp'):
+    for path in (directory / 'card/Newt/Cache/Pages').glob('*.FBP'):
         path.unlink()
 
 
@@ -207,7 +207,7 @@ def reopen_with_one_fast_path(binary):
                 rust_preview.run(binary, world, (CONFIRM, CONFIRM, RIGHT, exit_key), 'power-on')
                 picture = world / PICTURE
                 want = str(u32(picture.read_bytes(), 76))
-                pages = list((world / 'card/Newt/Cache/Pages').glob('*.fibp'))
+                pages = list((world / 'card/Newt/Cache/Pages').glob('*.FBP'))
                 assert pages and int(want) > 0
                 if keep == 'picture':
                     drop_pages(world)

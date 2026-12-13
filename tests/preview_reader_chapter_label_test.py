@@ -204,18 +204,26 @@ def check_cases_a_through_e_and_a1(binary: Path) -> str | None:
         seed_a1 = d / 'seed-a1'
         shutil.copytree(seed_2ch, seed_a1)
         pdir = seed_a1 / 'Newt/Cache/Pages'
-        existing = sorted(pdir.glob('*.fibp'), key=lambda p: p.stat().st_size)
+        existing = sorted(pdir.glob('*.FBP'), key=lambda p: p.stat().st_size)
         assert len(existing) == 2
         ch0_f, ch1_f = existing[0], existing[1]
-        prefix = ch0_f.name.split('-')[0]
-        other = '1' * len(prefix)
         base_ts = 1790800000
         os.utime(ch1_f, (base_ts, base_ts))
         os.utime(ch0_f, (base_ts + 5000, base_ts + 5000))
-        for i in range(118):
-            dum = pdir / f'{other}-{i:064x}.fibp'
+        alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+        existing_names = {p.name for p in existing}
+        n = 0
+        for i in range(256):
+            if n == 118:
+                break
+            stem = ''.join(alphabet[(i >> (5 * k)) & 31] for k in range(7, -1, -1))
+            cand = f'{stem}.FBP'
+            if cand in existing_names:
+                continue
+            dum = pdir / cand
             dum.write_bytes(b'dummy')
-            os.utime(dum, (base_ts + 1000 + i, base_ts + 1000 + i))
+            os.utime(dum, (base_ts + 1000 + n, base_ts + 1000 + n))
+            n += 1
         open_close = (QUEUED, CONFIRM, QUEUED, RIGHT, QUEUED, CONFIRM, QUEUED, BACK, QUEUED, BACK)
         p_a1_miss, a_a1, _, _, d_a1 = run_card(binary, d, seed_a1, (BACK, RIGHT, RIGHT, *open_close, WAIT_MINUTE, RIGHT))
         p_a1_back, a_a1b, _, _, _ = run_card(binary, d, seed_a1, (BACK, RIGHT, RIGHT, *open_close, WAIT_MINUTE, RIGHT, LEFT))

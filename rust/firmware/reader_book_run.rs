@@ -16,7 +16,7 @@ pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::N
     indexed: Option<&newt_phased_reader::index_build::Indexed>, paint_first: bool, accepted_save: bool,
     visit_parts: Option<VisitParts<'_>>,
     title_deferred: bool, mut saves: Option<&mut newt_core::save_notice::ReadingSaveNotice>,
-    index_trim_owed: &mut bool,
+    index_trim_owed: &mut bool, mut legacy_sweep: Option<&mut newt_native_storage::page_entry_census::LegacySweep>,
     mut next: F, pause: &mut ProducerPauseFn<'_, 'io, N, P>,
 ) -> Result<BookExit, BookFailure>
 where
@@ -271,10 +271,15 @@ where
                                 owner.tracker.snapshot(now()), None,
                             );
                             if repaint || restored.is_err() { composed = Some(restored); }
-                        } else if quiet_from.is_none() && *index_trim_owed && !request.cancel.cancelled() {
-                            // Index housekeeping yields to page production: it runs only on
-                            // a pass where the producer did no work, so it never delays pages.
-                            *index_trim_owed = trim_index(resources.pages, request, producer.wait, &opened_digest);
+                        } else if quiet_from.is_none() && !request.cancel.cancelled() {
+                            idle_cache_housekeeping(
+                                resources.pages,
+                                request,
+                                producer.wait,
+                                &opened_digest,
+                                index_trim_owed,
+                                legacy_sweep.as_deref_mut(),
+                            );
                         }
                     }
                     continue;
@@ -331,15 +336,26 @@ where
     result
 }
 
-/// Trims the index folder to its grant with the open index pinned; true while the
-/// trim is still owed. Only input-cancelled trims resume; a failed delete waits for
-/// the next built index, so a bad card can't retry on every idle pass.
+/// Idle cache housekeeping yields to page production: runs only on a pass where
+/// the producer did no work, trimming the index folder first and then sweeping
+/// pre-P2b long-named files and orphan temporaries in `Meta/` and `Imported/`.
 // Keep census scratch and the pinned name out of the shared drive frame.
 #[inline(never)]
-fn trim_index<N: newt_native_storage::Native + newt_native_storage::page_entries::PageEntries>(
-    pages: &mut crate::reader_pages::ReaderPages<'_, N>, request: &BookRequest<'_>, wait: Option<fn()>, digest: &Digest,
-) -> bool {
-    let pinned = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
-    pages.0.index_trim(request.cancel, request.now, wait, pinned.as_bytes()).outcome
-        == newt_native_storage::MissingProbe::Stopped
+fn idle_cache_housekeeping<N: newt_native_storage::Native + newt_native_storage::page_entries::PageEntries>(
+    pages: &mut crate::reader_pages::ReaderPages<'_, N>,
+    request: &BookRequest<'_>,
+    wait: Option<fn()>,
+    digest: &Digest,
+    index_trim_owed: &mut bool,
+    legacy_sweep: Option<&mut newt_native_storage::page_entry_census::LegacySweep>,
+) {
+    if *index_trim_owed {
+        let pinned = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
+        *index_trim_owed = pages.0.index_trim(request.cancel, request.now, wait, pinned.as_bytes()).outcome
+            == newt_native_storage::MissingProbe::Stopped;
+        return;
+    }
+    if let Some(sweep) = legacy_sweep {
+        pages.0.legacy_sweep_step(sweep, request.cancel, Some(request.now), wait);
+    }
 }

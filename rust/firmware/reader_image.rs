@@ -208,6 +208,7 @@ pub struct Runtime {
     restore_failure: newt_reader_ui::RestoreFailure,
     progress_ready: bool,
     index_trim_owed: bool,
+    legacy_sweep: newt_native_storage::page_entry_census::LegacySweep,
     /// One immediate publication attempt. The selection flag owns later retries.
     accept_open: bool,
     closed_exit: ClosedExit,
@@ -254,6 +255,7 @@ impl Runtime {
             cover_generation: 0, reading_refresh: newt_core::refresh::ReadingRefresh::default(),
             standalone_status: newt_core::zip_container::Status::NotFound,
             restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
+            legacy_sweep: newt_native_storage::page_entry_census::LegacySweep::new(),
             closed_exit: ClosedExit::None, receipt_reload_owed: false, accept_open: false,
             exit_metadata_idle_timeouts: 0,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),

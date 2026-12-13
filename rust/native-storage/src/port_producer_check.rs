@@ -1,37 +1,28 @@
 // Newt MIT; scoped callback at frozen FilePort::producerDestinationSafe.
 impl<'op, 'a, S: Native> Operation<'op, 'a, S> {
-    fn copy_canonical(&self, out: &mut [u8; 256]) -> bool {
+    fn copy_canonical(&self, out: &mut [u8; crate::text::PATH_BYTES]) -> bool {
+        let mut path = self.port.state.path;
         let len = usize::from(self.port.state.final_bytes);
-        if len >= 256 {
+        if len < 12 || len >= crate::text::PATH_BYTES {
             return false;
         }
-        out[..len].copy_from_slice(&self.port.state.path.as_bytes()[..len]);
-        if self.port.state.owns
-            && len >= 3
-            && newt_core::book_index::FileName::parse(self.suffix().as_bytes()).is_some()
-        {
-            out[len - 3..len].copy_from_slice(b"IDX");
+        if self.port.state.owns && !set_short_form(&mut path, len, newt_core::cache_names::namespace::Form::Canonical) {
+            return false;
         }
+        out[..len].copy_from_slice(&path.as_bytes()[..len]);
         out[len] = 0;
         true
     }
-    fn copy_backup(&self, canonical: &str, out: &mut [u8; 256]) -> bool {
-        let clen = canonical.len();
-        if newt_core::book_index::FileName::parse(self.suffix().as_bytes()).is_some() {
-            if clen < 3 || clen >= 256 {
-                return false;
-            }
-            out[..clen].copy_from_slice(canonical.as_bytes());
-            out[clen - 3..clen].copy_from_slice(b"BAK");
-            out[clen] = 0;
-        } else {
-            if clen + 5 > 256 {
-                return false;
-            }
-            out[..clen].copy_from_slice(canonical.as_bytes());
-            out[clen..clen + 4].copy_from_slice(b".bak");
-            out[clen + 4] = 0;
+    fn copy_backup(&self, canonical: &str, out: &mut [u8; crate::text::PATH_BYTES]) -> bool {
+        let Some(mut path) = Path::from_str(canonical) else {
+            return false;
+        };
+        let len = path.len();
+        if !set_short_form(&mut path, len, newt_core::cache_names::namespace::Form::Backup) {
+            return false;
         }
+        out[..len].copy_from_slice(&path.as_bytes()[..len]);
+        out[len] = 0;
         true
     }
     #[inline(never)]

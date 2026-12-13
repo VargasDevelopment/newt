@@ -133,7 +133,13 @@ fn current_and_staged_segments_use_the_book_language() {
             assert_eq!(need.files, 0);
             assert_eq!(cache.store.files.len(), ChapterSegment::count(info.page_count) as usize + 1);
             for name in cache.store.files.keys() {
-                assert!(need.keep.may_contain(name), "protect the current Japanese segments and map");
+                let mut route = [0u8; 32];
+                assert!(newt_core::cache_names::short_name::parse_hex_digest(&name[..64], &mut route));
+                let short = newt_core::cache_names::short_name::ShortName::for_page(
+                    &route,
+                    newt_core::cache_names::namespace::Form::Canonical,
+                );
+                assert!(need.keep.may_contain(short.as_bytes()), "protect the current Japanese segments and map");
             }
         }
     }

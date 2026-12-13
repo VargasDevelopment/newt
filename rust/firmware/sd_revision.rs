@@ -1,5 +1,5 @@
 //! MIT. SD-backed `RevisionStorage` without a second file owner.
-use newt_core::durable::RecordReadError::{self, MissingOrInvalid, Unreadable};
+use newt_core::{cache_names::short_name::ShortKind, durable::RecordReadError::{self, MissingOrInvalid, Unreadable}};
 use newt_native_storage::{FilePort, Native, Route, FilePortState, LoanError, CloseOutcome};
 use newt_phased_reader::imported_revision::{MAX_RECEIPT_BYTES, RevisionStorage};
 
@@ -11,13 +11,13 @@ pub struct SdRevisionState {
 }
 impl SdRevisionState {
     pub fn new<N: Native>(native: &mut N, route: &Route<'_>) -> Self {
-        let (file, named) = FilePortState::new_named(native, route, "Imported", "receipt", true);
+        let (file, named) = FilePortState::new_imported(native, route, ShortKind::Receipt);
         Self { file, named }
     }
     pub fn close<N: Native>(
         &mut self, native: &mut N, route: &Route<'_>,
     ) -> core::result::Result<CloseOutcome, LoanError> {
-        self.file.close(native, route, "Imported")
+        self.file.close(native, route)
     }
 }
 /// Freshness performs native I/O through this exclusive operation loan.
@@ -29,7 +29,7 @@ impl<'a, N: Native> SdRevisionStorage<'a, N> {
     pub fn lend(
         state: &'a mut SdRevisionState, native: &'a mut N, route: &'a Route<'a>,
     ) -> core::result::Result<Self, LoanError> {
-        Ok(Self { file: FilePort::lend(&mut state.file, native, route, "Imported")?, named: state.named })
+        Ok(Self { file: FilePort::lend(&mut state.file, native, route)?, named: state.named })
     }
     pub fn close(&mut self) {
         self.file.operation().release();
@@ -73,6 +73,9 @@ impl<N: Native> RevisionStorage for SdRevisionStorage<'_, N> {
             return if file.released_cleanly(lease) { Err(MissingOrInvalid) } else { Err(Unreadable) };
         }
         Ok(bytes)
+    }
+    fn route_key(&self) -> [u8; 32] {
+        *self.file.route_key()
     }
     fn begin(&mut self, bytes: u32) -> bool {
         let mut file = self.file.operation();

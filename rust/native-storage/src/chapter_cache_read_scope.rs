@@ -43,7 +43,7 @@ impl<N: Native> ChapterCacheAccess<'_, '_, N> {
             return false;
         }
         let name = newt_core::book_index::FileName::new(digest, newt_core::book_index::FileKind::Index);
-        self.file.port.route.remove_record(self.file.port.native, "Index", name.as_str(), false)
+        self.file.port.route.remove_short(self.file.port.native, name.as_short())
     }
 
     #[inline(never)]

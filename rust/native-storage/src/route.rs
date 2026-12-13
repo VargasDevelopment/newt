@@ -1,10 +1,13 @@
 use crate::{
     Authority,
-    text::{Path, Text},
+    text::{PATH_BYTES, Path, Text},
 };
 use newt_sdk_heap::Fixed;
-use core::{cell::Cell, fmt::Write};
-use newt_core::{book_index::{FileKind, FileName}, cache_names::namespace::hex};
+use core::cell::Cell;
+use newt_core::cache_names::{
+    namespace::Form,
+    short_name::{ShortKind, ShortName, parse_hex_digest},
+};
 #[derive(Clone, Copy)]
 struct Budget {
     started: u32,
@@ -16,21 +19,21 @@ struct Budget {
 /// Budget access is synchronous and cannot call back into the route.
 pub struct RouteState {
     root: Text<161>,
-    key: Text<65>,
+    key: [u8; 32],
     valid: bool,
     budget: Cell<Option<Fixed<Budget>>>,
 }
 impl RouteState {
     pub fn new(root: &str, key: &str) -> Self {
+        let mut key_bytes = [0u8; 32];
         let valid = !root.is_empty()
             && root.len() <= 160
             && !root.contains("..")
             && !root.contains('\0')
-            && key.len() == 64
-            && hex(key.as_bytes());
+            && parse_hex_digest(key.as_bytes(), &mut key_bytes);
         Self {
             root: Text::from_str(root).unwrap_or(Text::empty()),
-            key: Text::from_str(key).unwrap_or(Text::empty()),
+            key: key_bytes,
             valid,
             budget: Cell::new(None),
         }
@@ -50,27 +53,38 @@ impl Route<'_> {
     pub fn allowed(&self) -> bool {
         self.state.valid && !self.cancel.cancelled()
     }
+    /// Full 32-byte catalog-filename route key bound inside `Imported/` records.
+    pub fn key_bytes(&self) -> &[u8; 32] {
+        &self.state.key
+    }
+    /// Build a canonical 8.3 short name for an `Imported/` record bound to this route.
+    pub fn imported_short(&self, kind: ShortKind) -> Option<ShortName> {
+        ShortName::for_imported(&self.state.key, kind, Form::Canonical)
+    }
     /// A reopen hint. Only the index reader validates the file under its read budget.
     pub fn index_present(&self, native: &mut impl crate::Native, digest: &[u8; 32]) -> bool {
         if !self.allowed() { return false; }
-        let index = FileName::new(digest, FileKind::Index);
-        let Some(path) = self.name("Index", index.as_str(), false) else { return false; };
+        let index = ShortName::for_index(digest, Form::Canonical);
+        let mut path = Path::empty();
+        if !self.write_short(index, &mut path) { return false; }
         matches!(native.stat(&path, true), Ok(crate::Stat { kind: crate::Kind::Regular, size, .. }) if size > 0)
     }
-    /// Remove both names through the same bounded route codec. A failed
-    /// canonical removal must not prevent the backup cleanup attempt. The
-    /// route is checked only before the first unlink, so the backup's can
-    /// start after it stops: a skipped one would let reads fall back to it.
-    pub fn remove_record(&self, native: &mut impl crate::Native, directory: &str,
-        suffix: &str, receipt: bool) -> bool {
-        if !self.allowed() { return false; }
-        let Some(mut path) = self.name(directory, suffix, receipt) else { return false; };
-        if path.len() + 4 >= 256 { return false; }
+    /// Remove both canonical and backup 8.3 names for an `Imported/` kind.
+    pub fn remove_imported(&self, native: &mut impl crate::Native, kind: ShortKind) -> bool {
+        self.imported_short(kind).is_some_and(|short| self.remove_short(native, short))
+    }
+    /// Remove both canonical and backup 8.3 names through the same bounded route
+    /// codec. A failed canonical removal must not prevent the backup cleanup
+    /// attempt. The route is checked only before the first unlink, so the
+    /// backup's can start after it stops: a skipped one would let reads fall
+    /// back to it.
+    pub fn remove_short(&self, native: &mut impl crate::Native, short: ShortName) -> bool {
+        if !self.allowed() || !short.is_canonical() { return false; }
+        let mut path = Path::empty();
+        if !self.write_short(short, &mut path) { return false; }
+        let len = path.len();
         let canonical = matches!(native.unlink(&path), Ok(()) | Err(crate::Error::Missing));
-        if directory=="Index" {
-            path.truncate(path.len()-3);
-            if path.write_str("BAK").is_err() {return false;}
-        } else if path.write_str(".bak").is_err() { return false; }
+        if !set_short_form(&mut path, len, Form::Backup) { return false; }
         let backup = matches!(native.unlink(&path), Ok(()) | Err(crate::Error::Missing));
         canonical && backup && self.allowed()
     }
@@ -126,43 +140,68 @@ impl Route<'_> {
         self.state.budget.set(budget);
         ok
     }
-    /// Compare the existing canonical name, not a second retained identity.
-    /// Directory overrides stay allowed. Index names share the content-addressed
-    /// folder and bind identity in their header; other records retain this
-    /// exact root/key and receipt separator. Private state keeps UTF-8 bounds.
-    pub(crate) fn owns_name(&self, path: &str, suffix_bytes: usize) -> bool {
-        if !self.state.valid || suffix_bytes == 0 { return false; }
+    /// Verify that a retained canonical path belongs to this cache root and
+    /// (for `Imported/`) to this route key. Every cache folder uses 12-byte
+    /// uppercase 8.3 short names; content-addressed folders (`Index`, `Pages`,
+    /// `Meta`) bind their full cryptographic identity inside each file.
+    #[inline(never)]
+    pub(crate) fn owns_name(&self, path: &str) -> bool {
+        if !self.state.valid { return false; }
         let Some(tail) = path.strip_prefix(&*self.state.root).and_then(|p| p.strip_prefix('/'))
             else { return false; };
-        if suffix_bytes==12 && tail.strip_prefix("Index/").and_then(|name|
-            newt_core::book_index::FileName::parse(name.as_bytes())).is_some() { return true; }
-        let Some(key_end) = tail.len().checked_sub(suffix_bytes + 1) else { return false; };
-        let Some(prefix) = tail.get(..key_end) else { return false; };
-        let Some(directory) = prefix.strip_suffix(&*self.state.key) else { return false; };
-        directory.ends_with('/') && matches!(tail.as_bytes().get(key_end), Some(b'.' | b'-'))
-    }
-    pub(crate) fn name(&self, directory: &str, suffix: &str, receipt: bool) -> Option<Path> {
-        if !self.state.valid { return None; }
-        let mut path = Path::empty();
-        if directory == "Index" {
-            FileName::parse(suffix.as_bytes())?;
-            path.write_str(&self.state.root).ok()?;
-            path.write_str("/Index/").ok()?;
-            path.write_str(suffix).ok()?;
-            return Some(path);
+        let Some((directory, leaf)) = tail.split_once('/') else { return false; };
+        let Some(short) = ShortName::parse(leaf.as_bytes()) else { return false; };
+        if short.folder() != directory { return false; }
+        if directory == "Imported" {
+            let Some(expected) = ShortName::for_imported(&self.state.key, short.kind(), Form::Canonical)
+                else { return false; };
+            return short.as_bytes()[..8] == expected.as_bytes()[..8];
         }
-        write!(
-            path,
-            "{}/{}/{}{}{}",
-            &*self.state.root,
-            directory,
-            &*self.state.key,
-            if receipt { '.' } else { '-' },
-            suffix
-        )
-        .ok()?;
-        Some(path)
+        true
     }
+    pub(crate) fn short_path(&self, short: ShortName) -> Option<Path> {
+        let mut path = Path::empty();
+        self.write_short(short, &mut path).then_some(path)
+    }
+    #[inline(never)]
+    pub(crate) fn write_short(&self, short: ShortName, out: &mut Path) -> bool {
+        if !self.state.valid { return false; }
+        let root = self.state.root.as_bytes();
+        let dir = short.folder().as_bytes();
+        let total = root.len() + 1 + dir.len() + 1 + 12;
+        if total >= PATH_BYTES {
+            return false;
+        }
+        let dst = out.bytes_mut();
+        let mut pos = 0usize;
+        dst[pos..pos + root.len()].copy_from_slice(root);
+        pos += root.len();
+        dst[pos] = b'/';
+        pos += 1;
+        dst[pos..pos + dir.len()].copy_from_slice(dir);
+        pos += dir.len();
+        dst[pos] = b'/';
+        pos += 1;
+        dst[pos..pos + 12].copy_from_slice(short.as_bytes());
+        dst[pos + 12] = 0;
+        true
+    }
+}
+
+/// Rewrite the 3-byte uppercase 8.3 extension ending at `len` to `form`.
+#[inline(never)]
+pub(crate) fn set_short_form(path: &mut Path, len: usize, form: Form) -> bool {
+    if len < 12 || len >= PATH_BYTES {
+        return false;
+    }
+    let dst = path.bytes_mut();
+    let Some(short) = ShortName::parse(&dst[len - 12..len]) else {
+        return false;
+    };
+    let ext = short.kind().extension(form);
+    dst[len - 3..len].copy_from_slice(ext);
+    dst[len] = 0;
+    true
 }
 
 impl<'a> Route<'a> {
