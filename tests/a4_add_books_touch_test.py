@@ -237,7 +237,7 @@ def main():
          ("add_books.rs", "        self.ui.suspend_touch(self.events.control);\n", ""),
          "dismissed the Stop prompt"),
         ("Home key", return_home,
-         ("add_books.rs", "self.home_requested = true;", "self.home_requested = false;"),
+         ("add_books.rs", "self.home_requested.fill(true);", "self.home_requested.fill(false);"),
          "Home did not end the visit"),
         ("Finishing Back", finishing,
          ("add_books/screens.rs", "Self::Finishing(_) | Self::NoNetwork => SystemButtons::none(),",
