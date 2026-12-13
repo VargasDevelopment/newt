@@ -4,7 +4,7 @@ use super::*;
 use crate::{app_image::{Application, Events, Home, PressState},
     reader_book::{self, BookStep}, app_runtime::display};
 use newt_core::{app::Screen, frame::{self, Frame}, preferences::Orientation};
-use newt_c3_board::{Error, Refresh, grayscale::{GrayEncoding, GrayMode, GrayPlane}};
+use newt_c3_board::{Error, Refresh, grayscale::{GrayEncoding, GrayMode, GrayPlane}, wake_mark, wake_role};
 use newt_device_ui::{HomePlane, HomeStyle, SleepExtras};
 
 impl Runtime {
@@ -97,11 +97,13 @@ impl Runtime {
         drop(composition);
         let inverse = ui.displayed.valid && ui.displayed.overlay;
         let check = self.picture.check(ui.displayed.generation, logical);
+        wake_mark!(PictureCheck, check as u16);
         #[cfg(feature = "dev-usb")]
         if check == newt_core::resume_picture::Check::Differs { self.trace_picture_miss_image(home); }
         let covered = check == newt_core::resume_picture::Check::Covered;
         if !covered {
             let _display = events.action.scope(crate::reader_action::ActionStage::BlockingDisplay);
+            wake_role!(Page);
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
             panel_binary(home, ui, if full && !inverse { Refresh::Full } else { Refresh::Fast }, "reader")?;
         }
@@ -120,6 +122,7 @@ impl Runtime {
     }
 
     fn paint_unavailable(&mut self, ui: &Application<'_>, logical: &mut Frame) {
+        wake_mark!(Composed, 0);
         #[cfg(feature = "embedded-sample")]
         if self.memory.has_sample() {
             self.compose_sample_unavailable(ui, logical);

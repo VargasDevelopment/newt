@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "a4_peripherals.h"
 #include "a4_panel.h"
+#include "a4_wake_trace.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -13,6 +14,7 @@ using salamander::a4::TouchPoint;
 
 using Kind = A4PanelKind;
 using Event = A4PanelEvent;
+namespace wake_trace = salamander::a4::wake_trace;
 struct Frame {
     uint32_t generation;
     uint8_t orientation;
@@ -102,6 +104,7 @@ extern "C" void np_a4_panel_publish(uint32_t generation, uint8_t orientation) {
     portENTER_CRITICAL(&frame_lock);
     frame = {generation, orientation};
     portEXIT_CRITICAL(&frame_lock);
+    wake_trace::mark(wake_trace::Event::TargetPublish, uint16_t(generation));
 }
 
 extern "C" uint8_t np_a4_panel_receive(Event* event) {
@@ -148,6 +151,7 @@ extern "C" void np_a4_panel_poll(uint32_t now) {
         captured = before;
         down_at = now;
         held = false;
+        if (current == Contact::HomeKey) wake_trace::mark(wake_trace::Event::TouchDown, 1);
     }
 
     const auto last = previous;
@@ -155,11 +159,15 @@ extern "C" void np_a4_panel_poll(uint32_t now) {
     if (last == Contact::Panel) {
         const bool lift = current == Contact::Lift;
         motion(lift ? last_point : point, now, lift);
-        if (lift && previous != Contact::Invalid) send(Kind::Up, now);
+        if (lift && previous != Contact::Invalid) {
+            send(Kind::Up, now);
+            wake_trace::mark(wake_trace::Event::TouchUp);
+        }
     } else if (current == Contact::Panel) {
         start_point = last_point = point;
         coalescing = false;
         send(Kind::Down, now, point);
+        wake_trace::mark(wake_trace::Event::TouchDown);
     } else if (current == Contact::HomeKey && !held && now - down_at >= HomeHoldMs) {
         held = true;
         send(Kind::HomeHold, now);

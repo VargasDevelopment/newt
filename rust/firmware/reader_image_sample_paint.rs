@@ -10,8 +10,10 @@ impl Runtime {
         now: u32,
     ) -> Result<bool, Status> {
         let memory = self.memory.sample_mut().ok_or(Status::NotFound)?;
-        super::sample::with_operation(memory, &mut self.standalone_status, |sample, chapters|
-            sample.paint_ui(chapters, &mut self.reader_ui, &ui.info, now, logical))
+        let ready = super::sample::with_operation(memory, &mut self.standalone_status, |sample, chapters|
+            sample.paint_ui(chapters, &mut self.reader_ui, &ui.info, now, logical));
+        newt_c3_board::wake_mark!(Composed, u16::from(matches!(ready, Ok(true))));
+        ready
     }
 
     pub(super) fn compose_sample_unavailable(&self, ui: &Application<'_>, logical: &mut Frame) {

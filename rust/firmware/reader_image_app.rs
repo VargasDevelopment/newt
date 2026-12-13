@@ -11,7 +11,7 @@ use crate::{
     rest_app::Work,
     retained_runtime::record::BootSnapshot,
 };
-use newt_c3_board::Error;
+use newt_c3_board::{Error, wake_role};
 use newt_core::{
     app::{Action, Screen},
     frame::Frame,
@@ -265,9 +265,12 @@ impl Runtime {
         logical: &mut Frame, work: newt_reader_ui::SlowWork,
         control: &newt_input_policy::UiControl<'_>, trace: crate::reader_action::Trace<'_>,
     ) -> bool {
-        let painted = match ui.acknowledge_reader_work(home, work, self.settings, logical, control, trace) {
-            Ok(painted) => painted,
-            Err(_) => crate::app_power::stop(),
+        let painted = {
+            wake_role!(Working(work));
+            match ui.acknowledge_reader_work(home, work, self.settings, logical, control, trace) {
+                Ok(painted) => painted,
+                Err(_) => crate::app_power::stop(),
+            }
         };
         if painted {
             self.note_idle_paint(ui.app.screen, ui.displayed.generation, false, home.bus.board.millis());

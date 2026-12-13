@@ -25,7 +25,7 @@ use crate::reader_pages::ReaderPages;
 use crate::reading_state_medium::MountedStateMedium;
 use crate::stats_clock::read_panel_stats_session_clock;
 pub use checkpoint::ReaderCheckpoint;
-use newt_c3_board::ReaderPanel;
+use newt_c3_board::{ReaderPanel, wake_mark};
 use newt_core::chapter_layout::types::LineBreak;
 use newt_core::progress::Progress;
 use newt_core::zip_container::Status;
@@ -324,7 +324,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         if owner.tracker.stats_marks().day.state == DayMarkState::Empty {
             let at = (request.now)();
             let mut utc = 0;
+            wake_mark!(StatsClockBegin, 0);
             read_panel_stats_session_clock(resources.panel, request.zone, Some(&mut utc));
+            wake_mark!(StatsClockEnd, 0);
             owner
                 .tracker
                 .stats_marks_mut()

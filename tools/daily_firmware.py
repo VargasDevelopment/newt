@@ -29,6 +29,14 @@ class A4Profile:
         return 'wifi-update' in self.features
 
     @property
+    def wake_trace(self):
+        return WAKE_TRACE_FEATURE in self.features
+
+    def with_wake_trace(self):
+        """The bench-only trace build of this profile, in its own lane."""
+        return A4Profile(f'{self.variant}-wake-trace', (*self.features, WAKE_TRACE_FEATURE))
+
+    @property
     def lane(self):
         return f'.build/{self.variant}'
 
@@ -41,6 +49,7 @@ class A4Profile:
         return f'{self.build_directory}/firmware-identity-{self.variant}.json'
 
 
+WAKE_TRACE_FEATURE = 'a4-wake-trace'
 A4_VARIANT = 'a4'
 A4_FEATURES = ('a4', 'embedded-sample')
 A4_OFFLINE = A4Profile(A4_VARIANT, A4_FEATURES)

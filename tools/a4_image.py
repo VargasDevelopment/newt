@@ -28,6 +28,8 @@ WIFI_UPDATE_SYMBOLS = (
 )
 OFFLINE_FORBIDDEN_SYMBOLS = re.compile(r'\s(?:esp_wifi_init|esp_http_client_init)$')
 STRONG_TIMER_TASK_SYMBOL = re.compile(r'^[0-9a-f]+\s+[Tt]\s+xTimerCreateTimerTask$', re.MULTILINE)
+# The bench-only wake trace's C++ namespace, Rust module and Rust-to-C entry.
+WAKE_TRACE_SYMBOL = re.compile(r'wake_trace::|\bnb_a4_wake_mark\b')
 
 
 def require_wire_free(symbols: str) -> None:
@@ -53,6 +55,14 @@ def require_s3_link_boundaries(symbols: str, *, wifi_update: bool = False) -> No
         leaked = [line for line in symbols.splitlines() if OFFLINE_FORBIDDEN_SYMBOLS.search(line)]
         if leaked:
             raise ValueError('Offline A4 ELF unexpectedly links Wi-Fi/HTTPS symbols:\n' + '\n'.join(leaked))
+
+
+def require_wake_trace_boundary(symbols: str, *, wake_trace: bool) -> None:
+    found = [line for line in symbols.splitlines() if WAKE_TRACE_SYMBOL.search(line)]
+    if wake_trace and not found:
+        raise ValueError('A4 wake-trace ELF has no wake-trace symbols')
+    if found and not wake_trace:
+        raise ValueError('A4 ELF links bench-only wake-trace symbols:\n' + '\n'.join(found))
 
 
 def parse_size_sections(output: str) -> dict[str, tuple[int, int]]:
@@ -137,7 +147,8 @@ def require_partitions(binary_table, expected, image_bytes):
 
 
 def verify(directory: Path, nm: Path, version: str, build_id: str,
-           partition_table, partition_csv: Path, *, wifi_update: bool = False) -> None:
+           partition_table, partition_csv: Path, *, wifi_update: bool = False,
+           wake_trace: bool = False) -> None:
     from esptool.bin_image import LoadFirmwareImage
 
     elf = directory / 'firmware.elf'
@@ -147,6 +158,7 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
     symbols = subprocess.check_output([nm, '-aC', elf], text=True)
     require_wire_free(symbols)
     require_s3_link_boundaries(symbols, wifi_update=wifi_update)
+    require_wake_trace_boundary(symbols, wake_trace=wake_trace)
     if not re.search(r'\bT newt_rust_app_run$', symbols, re.MULTILINE):
         raise ValueError('A4 ELF has no Newt Rust application entry')
     for name in ('bootloader.bin', 'firmware.bin'):

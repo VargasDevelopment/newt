@@ -79,6 +79,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     ) -> Result<(), Status> {
         let settings = resources.settings;
         let painted = resources.owner().paint_ui(reader, revision, owner, ui, now);
+        newt_c3_board::wake_mark!(Composed, u16::from(painted.ready()));
         let progress = *owner.tracker.snapshot(now);
         let view = if ui.panel == newt_reader_ui::ReaderPanel::Statistics && painted.ready() {
             // As frozen panelStatsBook (#238): the paint writes nothing, so a

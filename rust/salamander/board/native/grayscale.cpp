@@ -5,6 +5,7 @@
 #if FREEINK_DEVICE_EEGO_A4
 #include "a4_display.h"
 #include "a4_peripherals.h"
+#include "a4_wake_trace.h"
 #endif
 extern "C" const freeink::BinaryGrayRegion newt_stage_focus_regions[3];
 namespace {
@@ -81,10 +82,13 @@ int32_t nb_gray_display(void* pointer, uint32_t off) {
     if (off > 1) return NB_MODE;
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    salamander::a4::wake_trace::Paint paint{salamander::a4::wake_trace::GrayPaint};
     // A4 stages absolute planes in memory. Only this call refreshes the panel.
     salamander::a4::start_touch();
-#endif
+    return paint.done(static_cast<Display*>(pointer)->displayGrayBuffer(off != 0)) ? NB_OK : NB_IO;
+#else
     return static_cast<Display*>(pointer)->displayGrayBuffer(off != 0) ? NB_OK : NB_IO;
+#endif
 }
 int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_t* accepted) {
     if (!pointer || !accepted) return NB_NULL;

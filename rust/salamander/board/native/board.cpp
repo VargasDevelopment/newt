@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "board.h"
 #include "frame_check.h"
+// Shared mount and loan paths mark too; off builds see empty inline calls.
+#include "a4_wake_trace.h"
 #if FREEINK_DEVICE_EEGO_A4
 #include "../../input/native/a4_buttons.h"
 #include "a4_display.h"
@@ -50,11 +52,13 @@ static_assert(InputManager::BTN_BACK == 0 && InputManager::BTN_CONFIRM == 1 &&
               InputManager::BTN_POWER == 6);
 #endif
 using Display = freeink::FreeInkDisplay;
+namespace wake_trace = salamander::a4::wake_trace;
 int32_t nb_select_x3(void *display) {
     if (!display) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
     // The SDK selects UC8279C from the active profile at begin().
     salamander::a4::begin_board_bus();
+    wake_trace::mark(wake_trace::Event::BoardBus, BoardConfig::ACTIVE.sd.powerEnable >= 0);
 #else
     static_cast<Display*>(display)->setDisplayX3();
 #endif
@@ -91,7 +95,12 @@ static int32_t mount_sd(bool prepare) {
         [](const char* path) { return ::mkdir(path, 0700); })
         ? NB_OK : NB_IO;
 }
-int32_t nb_mount_sd(void) { return mount_sd(true); }
+int32_t nb_mount_sd(void) {
+    wake_trace::mark(wake_trace::Event::MountBegin);
+    const auto status = mount_sd(true);
+    wake_trace::mark(wake_trace::Event::MountEnd, uint16_t(status));
+    return status;
+}
 int32_t nb_mount_add_books_sd(void) { return mount_sd(false); }
 void nb_unmount_add_books_sd(void) { SD.end(); }
 int32_t nb_frame(void *display, struct nb_frame *out) {
@@ -124,6 +133,7 @@ int32_t nb_lend_build(void *display, struct nb_storage *out) {
         return NB_FRAME;
     }
     *out = {data, size_t(bytes)};
+    wake_trace::first_loan();
     return NB_OK;
 }
 void nb_return_build(void *display) {
@@ -166,16 +176,18 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     auto& panel = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    wake_trace::Paint paint{uint16_t(mode)};
     salamander::a4::start_touch();
     panel.displayBuffer(modes[mode], false);
     salamander::a4::schedule_idle();
+    return paint.done(panel.displayCommitted()) ? NB_OK : NB_IO;
 #else
     // Avoid holding UC8279d's booster on while a B/W screen idles.
     const bool turnOff = turn_off != 0 ||
         BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279;
     panel.displayBuffer(modes[mode], turnOff);
-#endif
     return panel.displayCommitted() ? NB_OK : NB_IO;
+#endif
 }
 int32_t nb_panel_sleep(void *display) {
     if (!display) return NB_NULL;
@@ -191,6 +203,8 @@ int32_t nb_panel_sleep(void *display) {
 extern "C" void nb_a4_controller_idle() { salamander::a4::service_idle(); }
 extern "C" uint8_t nb_a4_sample_vcom(void* display) {
     salamander::a4::DisplayLock lock;
+    // Sampling begins the controller again, so the next B/W paint is cold.
+    wake_trace::mark(wake_trace::Event::VcomSample);
     return static_cast<Display*>(display)->measureA4Vcom();
 }
 extern "C" void nb_a4_set_vcom(void* display, uint8_t value) {

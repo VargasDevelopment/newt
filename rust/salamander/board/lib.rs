@@ -36,6 +36,7 @@ mod clock_write;
 pub use startup::{PendingInput, allow_reading_crash_output, withhold_console};
 mod selection_init;
 pub mod reader_memory;
+pub mod wake_trace;
 #[cfg(feature = "embedded-sample")]
 pub mod sample_memory;
 

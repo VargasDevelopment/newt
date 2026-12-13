@@ -4,9 +4,13 @@
 #include <cstddef>
 #include <FreeInkDisplay.h>
 #include "a4_peripherals.h"
+#include "a4_wake_trace.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#if NEWT_A4_WAKE_TRACE
+#include <Arduino.h>
+#endif
 
 namespace salamander::a4 {
 namespace {
@@ -27,6 +31,13 @@ void idle_loop(void*) {
         // rounding never wakes early before the driver's 500 ms threshold.
         while (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500) + 1) != 0) {}
         service_idle();
+#if NEWT_A4_WAKE_TRACE
+        // A quiet panel follows the measured action, so serial output here
+        // cannot delay it. Each line is one write, which HWCDC keeps whole.
+        wake_trace::dump_settled([](const char* line, size_t length) {
+            return Serial && Serial.write(line, length) == length;
+        });
+#endif
     }
 }
 
@@ -43,7 +54,12 @@ bool begin_display(freeink::FreeInkDisplay& display) {
                                   nullptr, 2, idle_stack, &idle_task_storage);
     if (!idle_task) return false;
     DisplayLock guard;
+#if NEWT_A4_WAKE_TRACE
+    display.setBusyWaitHooks(wake_trace::busy_begin, wake_trace::busy_end);
+#endif
+    wake_trace::mark(wake_trace::Event::PanelBegin);
     display.begin();
+    wake_trace::mark(wake_trace::Event::PanelReady);
     panel = &display;
     return true;
 }

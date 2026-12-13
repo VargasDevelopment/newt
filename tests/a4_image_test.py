@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from device_profiles import A4, X3
 from a4_image import (elf_memory_usage_from_sections, parse_size_sections,
                       require_descriptor, require_partitions, require_s3_header,
-                      require_s3_link_boundaries, require_wire_free)
+                      require_s3_link_boundaries, require_wake_trace_boundary, require_wire_free)
 
 
 class A4ImageTest(unittest.TestCase):
@@ -59,6 +59,18 @@ class A4ImageTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, 'missing required defined symbols'):
             require_s3_link_boundaries(undefined_only, wifi_update=True)
+
+    def test_wake_trace_symbols_only_in_the_trace_build(self):
+        plain = '40120000 T newt_rust_app_run\n00000000 a a4_wake_trace.cpp\n'
+        traced = ('42001000 T salamander::a4::wake_trace::mark(salamander::a4::wake_trace::Ring, '
+                  'salamander::a4::wake_trace::Event, unsigned short)\n42001100 T nb_a4_wake_mark\n')
+        require_wake_trace_boundary(plain, wake_trace=False)
+        require_wake_trace_boundary(plain + traced, wake_trace=True)
+        for line in traced.splitlines():
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'bench-only'):
+                require_wake_trace_boundary(plain + line + '\n', wake_trace=False)
+        with self.assertRaisesRegex(ValueError, 'no wake-trace symbols'):
+            require_wake_trace_boundary(plain, wake_trace=True)
 
     def test_wrong_chip_fails_the_header_gate(self):
         image = bytearray(24)

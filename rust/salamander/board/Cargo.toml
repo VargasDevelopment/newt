@@ -26,3 +26,5 @@ rust-app = []
 dev-usb = []
 embedded-sample = []
 page-turn-trace = []
+# Bench-only A4 wake-to-read trace; never enabled in shipping images.
+a4-wake-trace = ["a4"]
