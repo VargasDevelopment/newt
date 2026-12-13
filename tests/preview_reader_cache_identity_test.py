@@ -398,8 +398,8 @@ WARM_HIT, WARM_MISS = 1 << 1, 1 << 2
 CACHE_MISS, ORDINARY_PAGE = 1 << 16, 1 << 18
 PROBE_CALLS = ('card-open', 'close', 'card-stat', 'card-fstat', 'card-seek', 'card-read')
 # One more scoped presence check opens and closes a descriptor, reads the
-# envelope, and checks the path and descriptor before, during and after it.
-EXTRA_PROBE = (1, 1, 3, 3, 1, 1)
+# envelope, and checks the path and descriptor before and after it.
+EXTRA_PROBE = (1, 1, 2, 2, 1, 1)
 
 
 def reopen(binary, seed, name, *, remove=None, replaced=False, **conf):
@@ -428,7 +428,7 @@ def warm_read_presence(binary, directory, controls):
     card.launch('home', (BACK,))
     frame, anchor, flags, chapter, calls = reopen(binary, card.directory, 'warm')
     assert saved > 0 and anchor == (0, saved) and frame == page and flags & WARM_HIT
-    assert calls == (2, 2, 6, 6, 8, 8), f'expected one presence probe and one checked read, got {calls}'
+    assert calls == (2, 2, 4, 4, 8, 8), f'expected one presence probe and one checked read, got {calls}'
 
     for name, fault in [('missing', {'remove': chapter}), ('corrupt on checked open', {'card.change': chapter})]:
         frame, exact, flags, _, _ = reopen(binary, card.directory, name, **fault)

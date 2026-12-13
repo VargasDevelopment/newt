@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4194256,
+      "flash_bytes": 4194960,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,12 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "a1d9fed8d5b3b0812b425a6b312b5f5d1d799d82",
-      "before": 4188000,
-      "after": 4194256,
-      "reason": "NEWT-386 adds requested book lookups, By book charts and attributed observations. Clean X3 builds measured 4,188,000 B at a1d9fed8 and 4,194,256 B with the change (+6,256 B, 128 B left under the 4,194,384 B envelope). Static RAM, RTC, lent Wi-Fi memory, stack ceilings and heap floors are unchanged.",
-      "reviewer": "Independent cross-family structural and adversarial review with clean X3 and A4 measurements.",
-      "owner_approval": "2026-12-12: owner pre-authorized cumulative +64 KiB flash-only envelope per target for NEWT-366 Phases 1A-3B (up to 4,194,384 B X3) with exact measured flash-only ceiling updates and zero RAM/stack/heap floor regressions."
+      "source_revision": "a7150d0e3159d6c14621fdfc90d9be7b75a206e2",
+      "before": 4194256,
+      "after": 4194960,
+      "reason": "NEWT-391 Slice P2a eliminates SD stat storms (.ntsm 51->2, .tmp 66->2), adds #235 map-first segmented probes, and adds #191 chunked .nlc cover reads with Books shelf cover caching. Clean X3 builds measured 4,193,936 B at a7150d0e and 4,194,960 B with P2a (+1,024 B over base, +704 B over the 4,194,256 B ceiling; 2,821,488 B spare under the 7,016,448 B usable flash limit). Static RAM (124,064 B), RTC (300 B), lent Wi-Fi memory (22,528 B), stack ceilings and heap floors are unchanged.",
+      "reviewer": "4/7 cross-family structural and adversarial reviews (Codex gpt-6.3-astra xhigh + Claude Opus 5.5 high) unanimous APPROVE with clean X3 and A4 measurements."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

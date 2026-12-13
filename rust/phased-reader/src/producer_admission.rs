@@ -35,40 +35,46 @@ impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
         if !self.producer_name(digest, spine, &mut name, &mut generation, language) {
             return MissingProbe::Denied;
         }
-        let whole = self.store.producer_probe(&name[..69], cancelled);
-        if whole == MissingProbe::Complete && spine != info.spine {
-            if let Some(need) = need.as_deref_mut() {
-                *parsed = true;
-                need.short_chapter = r.storage.short_cached(r.lender, self.store,
-                    &name[..69], generation, source, r.reader.source_bytes);
-                if !self.store.release_for_admission() { return MissingProbe::Denied; }
-                if cancelled() { return MissingProbe::Stopped; }
-            }
-        }
+        let mut base = [0u8; 69];
+        base.copy_from_slice(&name[..69]);
         let count = if r.reader.has_page() && info.spine == spine {
             ChapterSegment::count(info.page_count)
         } else { 0 };
-        if whole == MissingProbe::Ready && spine != info.spine {
-            if !segment::map_name(&mut name, &mut |b, d| self.hash.hash(b, d)) {
-                return MissingProbe::Denied;
+        if count == 0 {
+            let whole = self.store.producer_probe(&base, cancelled);
+            if whole == MissingProbe::Complete && spine != info.spine {
+                if let Some(need) = need.as_deref_mut() {
+                    *parsed = true;
+                    need.short_chapter = r.storage.short_cached(r.lender, self.store,
+                        &base, generation, source, r.reader.source_bytes);
+                    if !self.store.release_for_admission() { return MissingProbe::Denied; }
+                    if cancelled() { return MissingProbe::Stopped; }
+                }
             }
-            if let Some(need) = need.as_deref_mut() {
-                need.files = 2;
-                need.keep.add(&name[..69]);
+            if whole == MissingProbe::Ready && spine != info.spine {
+                if !segment::map_name(&mut name, &mut |b, d| self.hash.hash(b, d)) {
+                    return MissingProbe::Denied;
+                }
+                if let Some(need) = need.as_deref_mut() {
+                    need.files = 2;
+                    need.keep.add(&name[..69]);
+                }
+                let mapped = self.store.producer_probe(&name[..69], cancelled);
+                if mapped != MissingProbe::Complete { return mapped; }
+                *parsed = true;
+                let Some(first) = self.locate(source, &name[..69], generation, 0, r) else {
+                    return MissingProbe::Ready;
+                };
+                name[..69].copy_from_slice(&base);
+                name[69] = 0;
+                if !segment::segment_name(first.segment, &mut name, &mut |b, d| self.hash.hash(b, d)) {
+                    return MissingProbe::Denied;
+                }
+                if let Some(need) = need.as_deref_mut() { need.keep.add(&name[..69]); }
+                return self.store.producer_probe(&name[..69], cancelled);
             }
-            let mapped = self.store.producer_probe(&name[..69], cancelled);
-            if mapped != MissingProbe::Complete { return mapped; }
-            *parsed = true;
-            let Some(first) = self.locate(source, &name[..69], generation, 0, r) else {
-                return MissingProbe::Ready;
-            };
-            if !self.producer_name(digest, spine, &mut name, &mut generation, language)
-                || !segment::segment_name(first.segment, &mut name, &mut |b, d| self.hash.hash(b, d))
-            { return MissingProbe::Denied; }
-            if let Some(need) = need.as_deref_mut() { need.keep.add(&name[..69]); }
-            return self.store.producer_probe(&name[..69], cancelled);
+            return whole;
         }
-        if whole != MissingProbe::Ready || count == 0 { return whole; }
         let mut work = MissingProbe::Complete;
         let mut skipped = false;
         let start = (info.page / segment::PAGES).min(count - 1);
@@ -83,9 +89,10 @@ impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
                 if idx >= count { idx - count } else { idx }
             };
             let current = ChapterSegment { index: k, pages: info.page_count, chars: info.total_chars };
-            if !self.producer_name(digest, spine, &mut name, &mut generation, language)
-                || !(if map { segment::map_name(&mut name, &mut |b, d| self.hash.hash(b, d)) }
-                    else { segment::segment_name(current, &mut name, &mut |b, d| self.hash.hash(b, d)) })
+            name[..69].copy_from_slice(&base);
+            name[69] = 0;
+            if !(if map { segment::map_name(&mut name, &mut |b, d| self.hash.hash(b, d)) }
+                else { segment::segment_name(current, &mut name, &mut |b, d| self.hash.hash(b, d)) })
             { return MissingProbe::Denied; }
             if let Some(need) = need.as_deref_mut() {
                 need.keep.add(&name[..69]);
@@ -100,6 +107,11 @@ impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
                 work = found;
                 if let Some(need) = need.as_deref_mut() { need.files += 1; }
             }
+        }
+        if work == MissingProbe::Ready {
+            // Only probe a legacy whole-chapter base .fibp if segmented cache is incomplete.
+            let whole = self.store.producer_probe(&base, cancelled);
+            if whole != MissingProbe::Ready { return whole; }
         }
         work
     }

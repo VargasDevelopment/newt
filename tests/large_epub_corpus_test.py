@@ -232,8 +232,8 @@ def cache_limit_cases(run, workspace, target, support, *, builds=None):
     binary = test_binary(run, workspace, target, unit=True)
     command = lambda executable: [executable, "cache_page_limit_cases::", "--nocapture"]
     output = run.run(command(binary), workspace)
-    support.require("test result: ok. 3 passed; 0 failed; 0 ignored" in output,
-                    "three cache-boundary tests must pass before controls")
+    support.require("test result: ok. 4 passed; 0 failed; 0 ignored" in output,
+                    "four cache-boundary tests must pass before controls")
     print("PASS cache boundaries: exact 4096/4097, settled producer and foreground bypass", flush=True)
     if builds is None:
         return

@@ -1457,8 +1457,8 @@ def estimate_save_uses_checked_snapshot(binary):
             tail = trace[len(trace) - trace[::-1].index('paint /newt-sd/Newt'):]
             if scenario == 'current':
                 probes = tail.count(f'card-stat {card_path}')
-                if probes != 3:
-                    return f'expected three name checks for the estimate snapshot, observed {probes}'
+                if probes != 2:
+                    return f'expected two name checks for the estimate snapshot, observed {probes}'
                 if u32(path.read_bytes(), 12) != 1:
                     return 'checked estimate update left the old chapter estimate'
             elif scenario in ('missing', 'bad-crc'):

@@ -94,14 +94,14 @@ PORT_IGNORES_ROUTE = (
 # there, so the record's name stayed missing.
 NO_ROLLBACK = (
     'native-storage/src/port.rs',
-    '        if !self.allowed() {\n            return self.rollback();\n        }',
-    '        if !self.allowed() {\n            return false;\n        }',
+    '        if !self.allowed() || self.receipt_invalid() {\n            return self.rollback_pair(canonical, canonical_c, backup_c);\n        }',
+    '        if !self.allowed() || self.receipt_invalid() {\n            return false;\n        }',
 )
 # With neither the check after the backup move nor the one before each call,
 # the replacement went on to publish its provisional after the budget.
 NO_CALL_LIMIT = [PORT_IGNORES_ROUTE, (
     'native-storage/src/port.rs',
-    '        if !self.allowed() {\n            return self.rollback();\n        }\n',
+    '        if !self.allowed() || self.receipt_invalid() {\n            return self.rollback_pair(canonical, canonical_c, backup_c);\n        }\n',
     '',
 )]
 # Each native call the sleep's metadata route makes, stalled in turn past the

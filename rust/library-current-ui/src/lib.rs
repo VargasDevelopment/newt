@@ -47,6 +47,7 @@ pub trait LibraryCoverSource {
     fn inspect(&mut self, _files: &mut dyn Files, _filename: Option<&[u8]>, _slot: usize) -> CoverSlotStatus {
         CoverSlotStatus::NoCover
     }
+    fn note_slot_status(&mut self, _slot: usize, _status: CoverSlotStatus) {}
     fn shelf_painted(&mut self, _any_making: bool) {}
 }
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -553,8 +554,12 @@ fn render_shelf(
                 Some(ref mut source) => Some(&mut **source as &mut dyn LibraryCoverSource),
                 None => None,
             };
+            let source_slot = slot - usize::from(first == 0) * state.tile_offset();
             let status = cover_slot(frame, files, filename, &title, slot, tile,
-                slot - usize::from(first == 0) * state.tile_offset(), focused, source);
+                source_slot, focused, source);
+            if let Some(ref mut source) = covers {
+                source.note_slot_status(source_slot, status);
+            }
             if status == CoverSlotStatus::Making {
                 any_making = true;
             }
@@ -699,6 +704,8 @@ fn shelf_canvas(frame: &mut Frame) -> UiCanvas<'_> {
 }
 
 mod shelf_layout;
+mod shelf_covers;
+pub use shelf_covers::{ShelfCoverCache, ShelfCoverSnapshot};
 #[cfg(test)]
 mod shelf_layout_tests;
 use shelf_layout::{COUNTER_HEIGHT, COUNTER_WIDTH, SHELF, TITLE_BAND_BOTTOM, TITLE_BAND_TOP};

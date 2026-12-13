@@ -181,3 +181,144 @@ fn known_oversize_chapter_skips_all_cache_queries() {
     assert_eq!(result, ShowResult { status: Status::NotFound, hit: false });
     assert_eq!((files.probes, hash.0), (0, 0));
 }
+
+#[test]
+fn segmented_chapter_falls_back_to_whole_base_cache_and_skips_when_complete() {
+    use super::session_adapter::{cached_for_language_ordered, identity};
+    use newt_core::cache_names::segment::{self, ChapterSegment};
+    use std::vec;
+
+    struct DistinctHash { fail_at: usize, calls: usize }
+    impl CacheHash for DistinctHash {
+        fn hash(&mut self, input: &[u8], out: &mut [u8; 32]) -> bool {
+            self.calls += 1;
+            if self.fail_at != 0 && self.calls == self.fail_at {
+                return false;
+            }
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for &b in input {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            for chunk in out.chunks_exact_mut(8) {
+                chunk.copy_from_slice(&h.to_le_bytes());
+                h = h.rotate_left(13) ^ 0x9e37_79b9_7f4a_7c15;
+            }
+            true
+        }
+    }
+    struct RoutingStore {
+        present: Vec<[u8; 69]>,
+        queried: Vec<[u8; 69]>,
+        probed: Vec<[u8; 69]>,
+    }
+    impl CacheStorage for RoutingStore {
+        fn file_size(&mut self, _: &[u8]) -> i64 { -1 }
+        fn read_at(&mut self, _: &[u8], _: u32, _: &mut [u8]) -> i32 { -1 }
+        fn remove(&mut self, _: &[u8]) -> bool { false }
+        fn begin_write(&mut self, _: &[u8]) -> bool { false }
+        fn write(&mut self, _: &[u8]) -> bool { false }
+        fn end_write(&mut self) -> bool { false }
+    }
+    impl CachePresence for RoutingStore {
+        fn with_index<R>(&mut self, _: &[u8; 32], _: impl FnOnce(&mut dyn crate::index_build::Store) -> R) -> Option<R> { None }
+        fn present(&mut self, name: &[u8], _: bool) -> bool {
+            self.present.iter().any(|p| p.as_slice() == name)
+        }
+    }
+    impl ReadScope for RoutingStore {
+        fn query<R>(&mut self, name: &[u8], _: bool, _: &mut [u8], _: &mut dyn FnMut() -> bool,
+            _: impl FnOnce(&mut dyn CacheStorage) -> R,
+        ) -> Result<(R, bool), Status> {
+            let mut key = [0u8; 69];
+            key.copy_from_slice(&name[..69]);
+            self.queried.push(key);
+            Err(Status::NotFound)
+        }
+    }
+    impl ProducerProbe for RoutingStore {
+        fn producer_probe(&mut self, name: &[u8], _: &dyn Fn() -> bool) -> MissingProbe {
+            let mut key = [0u8; 69];
+            key.copy_from_slice(&name[..69]);
+            self.probed.push(key);
+            if self.present.iter().any(|p| p == &key) {
+                MissingProbe::Complete
+            } else {
+                MissingProbe::Ready
+            }
+        }
+        fn release_for_admission(&mut self) -> bool { true }
+    }
+
+    let digest = [0x42u8; 32];
+    let mut hash = DistinctHash { fail_at: 0, calls: 0 };
+    let (base, _) = identity(settings(), &digest, 0, &mut hash, BookLanguage::default()).unwrap();
+    let derive_seg = |index: u32, h: &mut DistinctHash| -> [u8; 69] {
+        let mut buf = [0u8; 128];
+        buf[..69].copy_from_slice(&base);
+        let seg = ChapterSegment { index, pages: 129, chars: 129_000 };
+        assert!(segment::segment_name(seg, &mut buf, &mut |b, d| h.hash(b, d)));
+        let mut out = [0u8; 69];
+        out.copy_from_slice(&buf[..69]);
+        out
+    };
+    let seg0 = derive_seg(0, &mut hash);
+    let seg1 = derive_seg(1, &mut hash);
+    let map = {
+        let mut buf = [0u8; 128];
+        buf[..69].copy_from_slice(&base);
+        assert!(segment::map_name(&mut buf, &mut |b, d| hash.hash(b, d)));
+        let mut out = [0u8; 69];
+        out.copy_from_slice(&buf[..69]);
+        out
+    };
+
+    let mut selections = [Selection::default(), Selection::default()];
+    let mut runs = [newt_phased_sink::Run::default(); newt_phased_sink::RUNS];
+    let mut text = [0; newt_phased_sink::TEXT];
+    let mut plan = Plan::new(&mut runs, &mut text);
+    let mut reader = PhasedReader::new(&mut selections, Some(&mut plan), PageLayout::PORTRAIT);
+    reader.opened = true;
+    reader.has_page = true;
+    reader.info.spine = 0;
+    reader.info.page_count = 129;
+    reader.info.total_chars = 129_000;
+    let mut shared = Box::new([0; BANK_BYTES]);
+    let mut storage = Storage::new(&mut shared);
+    let mut loan = Box::new(Bank([0; newt_phased_sink::FRAME_BYTES]));
+    let (mut source, mut parser, mut breaker) = (Source, Parser, Breaks);
+
+    // 1. 129-page whole-only cache: !request.anchor misses seg0 and falls back to base .fibp,
+    // and producer_stored recognizes complete base .fibp without scheduling production.
+    let mut whole_only = RoutingStore { present: vec![base], queried: Vec::new(), probed: Vec::new() };
+    {
+        let mut op = OperationPhased::new(&mut reader, &mut storage, &mut *loan, &mut parser, &mut breaker);
+        let mut cache = PhasedChapterCache { store: &mut whole_only, hash: &mut hash, settings: settings() };
+        let req = CacheRequest { spine: 0, target: 1, anchor: false, staged: false, build_on_miss: false, cache_only: true };
+        let _ = cache.capture(&mut source, &digest, req, &mut op);
+        let mut parsed = false;
+        let status = cache.producer_stored(&mut source, &digest, u32::MAX, None, &|| false, &mut parsed, &mut op);
+        assert_eq!(status, MissingProbe::Complete);
+    }
+    assert_eq!(whole_only.queried, vec![seg0, base], "segment miss must fall back to base .fibp");
+    assert_eq!(whole_only.probed.last(), Some(&base), "incomplete segments must check base .fibp");
+
+    // 2. Complete segmented cache: producer_stored returns Complete with 0 base .fibp probes.
+    let mut seg_complete = RoutingStore { present: vec![seg0, seg1, map], queried: Vec::new(), probed: Vec::new() };
+    {
+        let mut op = OperationPhased::new(&mut reader, &mut storage, &mut *loan, &mut parser, &mut breaker);
+        let mut cache = PhasedChapterCache { store: &mut seg_complete, hash: &mut hash, settings: settings() };
+        let mut parsed = false;
+        let status = cache.producer_stored(&mut source, &digest, u32::MAX, None, &|| false, &mut parsed, &mut op);
+        assert_eq!(status, MissingProbe::Complete);
+    }
+    assert!(!seg_complete.probed.contains(&base), "complete segmented chapter must not probe base .fibp");
+
+    // 3. cached_for_language_ordered reports base (Some(false)) even when map_name hash fails.
+    let mut flaky = DistinctHash { fail_at: 2, calls: 0 };
+    let matched = cached_for_language_ordered(
+        settings(), &digest, 0, &mut flaky, BookLanguage::default(), true,
+        &mut |name| name == base.as_slice(),
+    );
+    assert_eq!(matched, Some(false), "base fallback after failed map hash must report is_map=false");
+}

@@ -16,6 +16,7 @@ const REPAINT_PENDING: u8 = 0x80;
 #[derive(Clone, Copy, Default)]
 pub struct ShelfCoverState {
     pub view: u32,
+    pub cover_generation: u32,
     pub settled_slots: u8,
     pub all_stopped: bool,
     pub paused_retryable: bool,
@@ -101,6 +102,7 @@ impl CoverIdleState {
     pub fn library_state(&self) -> ShelfCoverState {
         ShelfCoverState {
             view: self.view,
+            cover_generation: 0,
             settled_slots: self.settled_slots(),
             all_stopped: self.failures > FAILURE_BUDGET,
             paused_retryable: self.paused_retryable() || self.failures > FAILURE_BUDGET,

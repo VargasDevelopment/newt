@@ -109,9 +109,12 @@ pub trait Reader {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum PressState { #[default] Idle, Accepted, Deferred, AnsweredFast, AnsweredCleanup }
 
+pub use newt_library_current_ui::ShelfCoverCache;
+
 pub struct Application<'sdk> {
     pub app: AppState,
     pub library: LibraryUiState<'static>,
+    pub shelf_covers: ShelfCoverCache,
     pub catalog: Option<Fixed<Catalog>>,
     pub tiny: TinyState,
     pub pause: PocketPause,
@@ -172,7 +175,8 @@ impl<'sdk> Application<'sdk> {
         } else { newt_device_ui::FirmwareSwitch::Missing };
         info.panel = Some(crate::app_runtime::info::panel_label(probe));
         Ok(Self {
-            app: AppState::default(), library: LibraryUiState::default(), catalog: None,
+            app: AppState::default(), library: LibraryUiState::default(),
+            shelf_covers: ShelfCoverCache::default(), catalog: None,
             tiny: TinyState::default(), pause,
             quick_start: quick_start::State::default(),
             installed, prompt: Prompt::Ready, info,
@@ -324,6 +328,7 @@ impl<'sdk> Application<'sdk> {
         // Books rescans on entry. Release its window before allocating history.
         if before != Screen::Stats && self.app.screen == Screen::Stats { self.catalog = None; }
         if before == Screen::Stats && self.app.screen != Screen::Stats { self.home_refresh.invalidate(); }
+        if self.app.screen != Screen::Library { self.shelf_covers.invalidate(); }
         Ok(result)
     }
 

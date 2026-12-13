@@ -382,19 +382,37 @@ pub fn cached_for_language(
     language: BookLanguage,
     present: &mut dyn FnMut(&[u8]) -> bool,
 ) -> bool {
+    cached_for_language_ordered(settings, digest, spine, hash, language, false, present).is_some()
+}
+
+/// Like [`cached_for_language`], but probes the segment `.map` first when
+/// `prefer_map` is true (falling back cleanly to the base `.fibp` on a miss).
+/// Returns `Some(true)` if the segment `.map` matched, `Some(false)` if the
+/// whole-chapter base `.fibp` matched, or `None` on miss.
+#[inline(never)]
+pub fn cached_for_language_ordered(
+    settings: ViewSettings,
+    digest: &Digest,
+    spine: u32,
+    hash: &mut dyn crate::hash_provider::CacheHash,
+    language: BookLanguage,
+    prefer_map: bool,
+    present: &mut dyn FnMut(&[u8]) -> bool,
+) -> Option<bool> {
     let Ok((name, _)) = identity(settings, digest, spine, hash, language) else {
-        return false;
+        return None;
     };
-    if present(&name) {
-        return true;
+    if !prefer_map && present(&name) {
+        return Some(false);
     }
     let mut map = [0; 128];
     map[..name.len()].copy_from_slice(&name);
-    if !newt_core::cache_names::segment::map_name(&mut map, &mut |input, out| hash.hash(input, out))
+    if newt_core::cache_names::segment::map_name(&mut map, &mut |input, out| hash.hash(input, out))
+        && present(&map[..69])
     {
-        return false;
+        return Some(true);
     }
-    present(&map[..69])
+    (prefer_map && present(&name)).then_some(false)
 }
 
 /// Legacy/no-authority presence over the actual store's raw exists callback.

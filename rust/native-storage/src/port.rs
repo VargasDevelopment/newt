@@ -353,18 +353,17 @@ impl<S: Native> Operation<'_, '_, S> {
         if !self.allowed() {
             return self.fail();
         }
+        // The open snapshot already checked the canonical descriptor and path.
+        // Reuse it up to the checked exit of this read scope. A backup opened
+        // a different name; keep the canonical absence check before reading it.
+        if self.checks_deferred() && self.port.state.names.is_none() {
+            self.port.state.deferred_fresh = true;
+        }
         true
     }
     pub fn open_record(&mut self, maximum: u32) -> core::result::Result<u32, newt_core::durable::RecordReadError> {
         use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
         if self.open_read(maximum) {
-            // The open snapshot already checked the canonical descriptor and
-            // path. Reuse it up to the checked exit of this read scope.
-            // A backup opened a different name. Keep the canonical absence
-            // check before reading that descriptor.
-            if self.checks_deferred() && self.port.state.names.is_none() {
-                self.port.state.deferred_fresh = true;
-            }
             Ok(self.bytes())
         } else if self.released_cleanly(self.generation()) && (self.absent() || self.invalid()) {
             Err(MissingOrInvalid)
@@ -462,6 +461,9 @@ impl<S: Native> Operation<'_, '_, S> {
         true
     }
     pub fn read_freshness(&mut self, lease: u64) -> Freshness {
+        self.read_freshness_checked(lease, false)
+    }
+    fn read_freshness_checked(&mut self, lease: u64, defer_synced_write: bool) -> Freshness {
         if lease != self.port.state.generation
             || self.port.state.fd.is_none()
             || self.port.state.failed
@@ -506,7 +508,10 @@ impl<S: Native> Operation<'_, '_, S> {
                 return Freshness::PathFailed;
             }
         }
-        if self.port.state.writing && !self.port.state.synced {
+        // Exclusive post-fsync .tmp read-back defers path stat() until
+        // commit_with_scratch(), which runs a full stable() path/identity
+        // check immediately before close() + rename().
+        if self.port.state.writing && (!self.port.state.synced || defer_synced_write) {
             return if self.permitted(lease) {
                 Freshness::Fresh
             } else {
@@ -659,7 +664,7 @@ impl<S: Native> Operation<'_, '_, S> {
     fn read_check(&mut self, lease: u64, token: Option<u64>) -> bool {
         match token {
             Some(t) => self.stable_read(lease, t),
-            None => self.stable(lease),
+            None => self.read_freshness_checked(lease, true) == Freshness::Fresh,
         }
     }
     fn read_impl(
@@ -822,7 +827,7 @@ impl<S: Native> Operation<'_, '_, S> {
             return self.fail();
         }
         self.port.state.synced = true;
-        if self.stable(self.port.state.generation) {
+        if self.permitted(self.port.state.generation) {
             true
         } else {
             self.fail()
