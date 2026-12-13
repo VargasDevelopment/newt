@@ -1005,16 +1005,34 @@ fn select_mode<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     Ok(undeclared)
 }
 
+struct PageTee<'a> {
+    writer: newt_core::page_cache::PageCacheWriter,
+    store: &'a mut dyn newt_core::page_cache::CacheStorage,
+    memory: newt_core::page_cache::WriterMemory<'a>,
+    failed: bool,
+}
+
 // Observation-only adapters: actual sink/watch remain the semantic authority.
-struct ObservedSink<'a, 'b, 'p> {
+struct ObservedSink<'a, 'b, 'p, 't> {
     sink: &'a mut SelectingSink<'b, 'p>,
     reached: &'a core::cell::Cell<bool>,
+    tee: Option<&'a mut PageTee<'t>>,
 }
-impl newt_core::chapter_layout::types::Sink for ObservedSink<'_, '_, '_> {
+impl newt_core::chapter_layout::types::Sink for ObservedSink<'_, '_, '_, '_> {
     fn anchor(&mut self, hash: u32, chars: u32) {
         newt_core::chapter_layout::types::Sink::anchor(self.sink, hash, chars);
+        if let Some(tee) = self.tee.as_deref_mut() && !tee.failed {
+            tee.writer.on_anchor(&mut tee.memory, hash, chars);
+        }
     }
     fn page(&mut self, page: newt_core::chapter_layout::types::Page<'_>) -> bool {
+        if let Some(tee) = self.tee.as_deref_mut() && !tee.failed {
+            if tee.writer.page_count() >= newt_core::cache_names::segment::PAGES
+                || !tee.writer.on_page(&mut *tee.store, &mut tee.memory, &page)
+            {
+                tee.failed = true;
+            }
+        }
         let result = newt_core::chapter_layout::types::Sink::page(self.sink, page);
         self.reached.set(self.sink.state.reached);
         result
@@ -1065,10 +1083,11 @@ fn pass<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         filter: r.filter.as_deref_mut(),
     };
     pass_stream(
-        source, selected, target, mode, page_layout, frame, plan, slot, lr, &mut io, reuse, on_yield,
+        source, selected, target, mode, page_layout, frame, plan, slot, lr, &mut io, reuse, on_yield, None,
     )
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     source: &mut S,
@@ -1083,6 +1102,7 @@ fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     r: &mut crate::phase_storage::ParseResources<'_, B>,
     reuse: bool,
     on_yield: newt_core::admission::Yield<'_>,
+    tee: Option<&mut PageTee<'_>>,
 ) -> Result<PassResult, Status> {
     let mut scheduled = ScheduledSource::new(source, on_yield, None);
     let mut chapter = ChapterSource::open(
@@ -1113,6 +1133,7 @@ fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         let mut observed = ObservedSink {
             sink: &mut sink,
             reached: &reached,
+            tee,
         };
         let mut font = ReaderAtlas::new(page_layout.font);
         let mut backend = newt_core::chapter_layout::types::SplitBackend {
@@ -1655,7 +1676,7 @@ pub use cache_build::{BuildResult, CacheBuild};
 
 #[path = "session_adapter.rs"]
 mod session_adapter;
-pub use session_adapter::{cached, CachePresence, OperationCache, OperationReader, PresenceStore, producer};
+pub use session_adapter::{cached, cached_for_language, CachePresence, OperationCache, OperationReader, PresenceStore, producer};
 
 #[cfg(test)]
 pub use session_adapter::presence_cases::{actual_reader_cases, actual_sha_cases};

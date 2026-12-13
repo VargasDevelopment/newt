@@ -57,6 +57,7 @@ impl Runtime {
         #[cfg(feature = "dev-usb")]
         index_profile.trace(&mut home.bus.log);
         if result.as_ref().is_ok_and(Indexed::source_reopened) {
+            if let Some(session) = self.session.as_mut() { session.clear_verified(); }
             *self.selection.flags_mut() |= newt_core::selection_authority::flag::UNCONFIRMED;
         }
         if result.as_ref().is_ok_and(Indexed::built) { self.index_trim_owed = true; }

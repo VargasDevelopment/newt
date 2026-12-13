@@ -77,6 +77,36 @@ impl<'a> ReaderSource<'a> {
             ReaderSourceMode::Closed => [0; 32],
         }
     }
+    /// Cryptographically verify block 0, ZIP EOCD, the displayed chapter, and
+    /// declared stylesheets against the loaded receipt before painting a bound
+    /// resume picture.
+    pub fn verify_picture_chapter<C: newt_phased_reader::phase_storage::ReadScope>(
+        &mut self,
+        store: &mut C,
+        digest: &Digest,
+        spine: u32,
+        scratch: &mut [u8],
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<newt_phased_reader::BookLanguage, newt_core::zip_container::Status> {
+        if !matches!(self.mode, ReaderSourceMode::Revision) {
+            return Err(newt_core::zip_container::Status::Stale);
+        }
+        self.revision.begin_immutable_read();
+        let result = newt_phased_reader::verify_chapter_for_picture(
+            &mut self.revision, store, digest, spine, scratch, allowed,
+        );
+        let fresh = self.revision.finish_immutable_read();
+        if !fresh {
+            self.revision.close_receipt();
+            self.mode = ReaderSourceMode::Closed;
+            return Err(if matches!(result, Err(newt_core::zip_container::Status::Stale)) {
+                newt_core::zip_container::Status::Stale
+            } else {
+                newt_core::zip_container::Status::IoError
+            });
+        }
+        result
+    }
     /// Reopen an already-verified receipt after a cancelled deferred-path check
     /// closed the receipt handle. Fails closed unless the stored receipt still
     /// matches `expected` and passes validation.

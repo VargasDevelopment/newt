@@ -75,7 +75,6 @@ struct Census<'a, 'folder> {
     request: Request<'a>,
     cadence: YieldCadence,
     folder: Option<&'folder core::ffi::CStr>,
-    path: [u8; 400],
     victim: [Victim; VICTIMS],
     backups: PageNameSet,
     total: u64, count: u32, deleted: u32,
@@ -84,7 +83,7 @@ struct Census<'a, 'folder> {
 }
 impl<'a, 'folder> Census<'a, 'folder> {
     fn new(request: Request<'a>, folder: Option<&'folder core::ffi::CStr>) -> Self {
-        Self { request, cadence: YieldCadence::new(), folder, path: [0;400],
+        Self { request, cadence: YieldCadence::new(), folder,
             victim: [Victim::default();VICTIMS], backups: PageNameSet::default(), total:0, count:0, deleted:0,
             victims:0, met:0, entries:0, pass:Pass::Names, valid:folder.is_some(), outcome:MissingProbe::Ready }
     }
@@ -133,15 +132,15 @@ impl<'a, 'folder> Census<'a, 'folder> {
         let sized=self.read_entries(native,true);
         self.result(sized) && self.poll()
     }
-    fn make_path(&mut self, name: &[u8]) -> Option<&str> {
-        let folder=self.folder?.to_bytes();
-        let folder_bytes=folder.len();
-        let bytes=folder_bytes.checked_add(1)?.checked_add(name.len())?;
-        if bytes>=self.path.len() { return None; }
-        self.path[..folder_bytes].copy_from_slice(folder);
-        self.path[folder_bytes]=b'/';
-        self.path[folder_bytes+1..bytes].copy_from_slice(name);
-        core::str::from_utf8(&self.path[..bytes]).ok()
+    fn make_path<'p>(folder: Option<&core::ffi::CStr>, name: &[u8], buf: &'p mut [u8; 400]) -> Option<&'p str> {
+        let folder = folder?.to_bytes();
+        let folder_bytes = folder.len();
+        let bytes = folder_bytes.checked_add(1)?.checked_add(name.len())?;
+        if bytes >= buf.len() { return None; }
+        buf[..folder_bytes].copy_from_slice(folder);
+        buf[folder_bytes] = b'/';
+        buf[folder_bytes + 1..bytes].copy_from_slice(name);
+        core::str::from_utf8(&buf[..bytes]).ok()
     }
     fn read_entries<N: PageEntries>(&mut self,native:&mut N,sized:bool)->bool {
         let Some(folder)=self.folder else { return false; };
@@ -195,13 +194,16 @@ impl<'a, 'folder> Census<'a, 'folder> {
         let hash=name_hash(name);
         (0..self.victims).find(|&i|self.victim[i].rank!=Rank::None && self.victim[i].name==hash)
     }
+    #[inline(never)]
     fn remove<N: Native>(&mut self,native:&mut N,entry:&Entry<'_>,index:usize)->bool {
         let Some(name)=entry.name else { return self.result(false); };
         let victim=self.victim[index];
+        let mut buf=[0u8;400];
+        let path=Self::make_path(self.folder,name,&mut buf);
         let good=entry.regular && entry.bytes==victim.bytes && entry.time==victim.time
-            && self.make_path(name).is_some() && self.deleted<self.request.policy.entry_cap;
+            && path.is_some() && self.deleted<self.request.policy.entry_cap;
         if !self.result(good) || !self.poll() { return false; }
-        let Some(path)=self.make_path(name) else { return self.result(false); };
+        let Some(path) = path else { return false; };
         let removed=native.unlink(path).is_ok();
         if !self.result(removed) { return false; }
         self.victim[index].rank=Rank::None;self.met+=1;self.deleted=self.deleted.wrapping_add(1);

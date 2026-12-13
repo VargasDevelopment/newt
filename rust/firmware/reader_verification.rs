@@ -65,8 +65,22 @@ impl<H: RevisionHasher> ReaderVerification<H> {
     pub fn begin<S: BookSource + ?Sized>(&mut self, source: &S, make_hash: impl FnOnce() -> H) -> bool {
         self.clear();
         self.control.phase = Phase::Uninitialized;
-        let mut hash = make_hash();
+        let hash = make_hash();
         let bytes = source.size() as u32;
+        self.begin_initialized(bytes, hash)
+    }
+
+    /// Start or demote into `Pending` using a pre-constructed hasher.
+    /// On failure (`false`), phase is left `Uninitialized`; callers that must
+    /// not leave a `Verified` state call `mark_failed()`.
+    #[inline(never)]
+    pub fn begin_with(&mut self, bytes: u32, hash: H) -> bool {
+        self.clear();
+        self.control.phase = Phase::Uninitialized;
+        self.begin_initialized(bytes, hash)
+    }
+
+    fn begin_initialized(&mut self, bytes: u32, mut hash: H) -> bool {
         if !hash.begin() { return false; }
         self.region.pending = ManuallyDrop::new(Deferred { hash, bytes, offset: 0 });
         self.control.phase = Phase::Pending;

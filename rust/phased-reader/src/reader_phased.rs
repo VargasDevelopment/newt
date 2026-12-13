@@ -323,6 +323,135 @@ impl PhasedReader<'_, '_> {
         self.proofs.selection = true;
         Status::Ok
     }
+}
+
+/// Receipt-liveness capability for foreground write-through publication.
+/// Only `ImportedRevision` returns `true` (via the producer's receipt-renewal
+/// contract `finish_immutable_read(); begin_immutable_read(); fresh && good()`).
+pub(crate) trait ReceiptCheck: BookSource {
+    fn as_book_source(&mut self) -> &mut dyn BookSource;
+    fn check_receipt_live(&mut self) -> bool {
+        false
+    }
+}
+
+struct PlainSource<'a, S: BookSource + ?Sized>(&'a mut S);
+impl<S: BookSource + ?Sized> BookSource for PlainSource<'_, S> {
+    fn size(&self) -> u64 { self.0.size() }
+    fn read_at(&mut self, at: u64, output: &mut [u8]) -> i32 { self.0.read_at(at, output) }
+}
+impl<S: BookSource + ?Sized> ReceiptCheck for PlainSource<'_, S> {
+    fn as_book_source(&mut self) -> &mut dyn BookSource { self }
+}
+
+impl ReceiptCheck for crate::imported_revision::ImportedRevision<'_> {
+    fn as_book_source(&mut self) -> &mut dyn BookSource { self }
+    fn check_receipt_live(&mut self) -> bool {
+        use newt_core::producer_policy::ProducerReceipt;
+        self.producer_receipt_live()
+    }
+}
+
+pub(crate) trait LayoutAccess<B: ParserBackend + ?Sized> {
+    fn select(
+        &mut self,
+        reader: &mut PhasedReader<'_, '_>,
+        source: &mut dyn BookSource,
+        spine: u32,
+        phase: &mut Phase<'_>,
+        backend: &mut B,
+    ) -> Result<bool, Status>;
+    fn admit_write_through(&mut self, _name: &[u8; 69]) -> Option<&mut dyn newt_core::page_cache::CacheStorage> {
+        None
+    }
+}
+
+struct WriteThrough<'a> {
+    name: &'a [u8; 69],
+    tee: PageTee<'a>,
+    scratch: &'a mut [u8; 4096],
+}
+
+impl<'a> WriteThrough<'a> {
+    fn begin<B: ParserBackend + ?Sized>(
+        access: &'a mut dyn LayoutAccess<B>,
+        tail: &'a mut [u8],
+        name: &'a [u8; 69],
+        generation: u32,
+    ) -> Option<Self> {
+        let (memory, scratch) = crate::phase_storage::write_through_memory(tail)?;
+        let store = access.admit_write_through(name)?;
+        let mut writer = newt_core::page_cache::PageCacheWriter::new(
+            newt_core::page_cache::Profile::Small,
+        );
+        if !writer.begin(&mut *store, name, generation, &memory) {
+            store.remove(name);
+            return None;
+        }
+        Some(Self {
+            name,
+            tee: PageTee { writer, store, memory, failed: false },
+            scratch,
+        })
+    }
+
+    fn finish_or_abort(
+        mut self,
+        pass: &Result<PassResult, Status>,
+        slot_issues: u16,
+        source: &mut dyn ReceiptCheck,
+        source_bytes: u64,
+    ) {
+        let commit = match pass {
+            Ok((status, pages, chars, complete, state, verdict)) => {
+                *status == Status::Ok
+                    && !verdict.stopped
+                    && *complete
+                    && *pages > 0
+                    && *pages <= newt_core::cache_names::segment::PAGES
+                    && !state.malformed
+                    && !self.tee.failed
+                    && !self.tee.writer.failed()
+                    && self.tee.writer.page_count() == *pages
+                    && slot_issues & styles::MALFORMED == 0
+                    && validate(source.as_book_source(), source_bytes) == Status::Ok
+                    && {
+                        let mut live = || {
+                            validate(source.as_book_source(), source_bytes) == Status::Ok && source.check_receipt_live()
+                        };
+                        self.tee.writer.set_total_chars(*chars);
+                        self.tee.writer.finish_checked(
+                            &mut *self.tee.store,
+                            self.name,
+                            &self.tee.memory,
+                            &mut live,
+                            self.scratch,
+                        )
+                    }
+            }
+            Err(_) => false,
+        };
+        if !commit {
+            self.tee.store.remove(self.name);
+        }
+    }
+}
+
+struct PhysicalAccess;
+impl<B: ParserBackend + ?Sized> LayoutAccess<B> for PhysicalAccess {
+    fn select(
+        &mut self,
+        reader: &mut PhasedReader<'_, '_>,
+        source: &mut dyn BookSource,
+        spine: u32,
+        phase: &mut Phase<'_>,
+        backend: &mut B,
+    ) -> Result<bool, Status> {
+        reader.select_physical(source, spine, phase, backend, false)
+    }
+}
+
+impl PhasedReader<'_, '_> {
     fn layout_phased<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         &mut self,
         source: &mut S,
@@ -334,12 +463,17 @@ impl PhasedReader<'_, '_> {
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
     ) -> Status {
-        self.layout_phased_selected(source, spine, target, mode, storage, lender, backend, breaker,
-            |reader, source, spine, phase, backend| reader.select_physical(source, spine, phase, backend, false))
+        let mut plain = PlainSource(source);
+        let mut access = PhysicalAccess;
+        self.layout_phased_selected(
+            &mut plain, spine, target, mode, storage, lender, backend, breaker,
+            None, &mut access,
+        )
     }
-    fn layout_phased_selected<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+    #[inline(never)]
+    pub(crate) fn layout_phased_selected<B: ParserBackend + ?Sized>(
         &mut self,
-        source: &mut S,
+        source: &mut dyn ReceiptCheck,
         spine: u32,
         target: u32,
         mode: Target,
@@ -347,7 +481,8 @@ impl PhasedReader<'_, '_> {
         lender: &mut impl BuildLoan,
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
-        mut select: impl FnMut(&mut Self, &mut S, u32, &mut Phase<'_>, &mut B) -> Result<bool, Status>,
+        write_through: Option<&([u8; 69], u32)>,
+        access: &mut dyn LayoutAccess<B>,
     ) -> Status {
         self.pending = None;
         self.pending_cached = false;
@@ -370,7 +505,7 @@ impl PhasedReader<'_, '_> {
         if !self.opened {
             return self.layout_failed(resolving, Status::NotFound);
         }
-        let status = self.validate(source);
+        let status = self.validate(source.as_book_source());
         if status != Status::Ok {
             return self.layout_failed(resolving, status);
         }
@@ -400,7 +535,7 @@ impl PhasedReader<'_, '_> {
                 self.selections[inactive]
                     .navigation
                     .stage_required_toc(required);
-                let result = select(self, source, spine, phase, backend);
+                let result = access.select(self, source.as_book_source(), spine, phase, backend);
                 match result {
                     Ok(u) => {
                         self.styles_ready = true;
@@ -409,6 +544,8 @@ impl PhasedReader<'_, '_> {
                     Err(e) => return Err(e),
                 }
             }
+            let mut write_through = write_through
+                .filter(|_| !reuse && !matches!(mode, Target::TocResolve | Target::TocPage));
             let mut passes = 0;
             let outcome = loop {
                 passes += 1;
@@ -420,9 +557,13 @@ impl PhasedReader<'_, '_> {
                     selected.navigation.begin_anchors();
                 }
                 let _work = WorkScope::new_scoped(self.on_yield, self.work, WorkPhase::Layout);
-                let result = phase.layout(backend, breaker, |slot, lr, io| {
-                    pass_stream(
-                        source,
+                let wt = write_through.take();
+                let result = phase.layout_with_tail(backend, breaker, |slot, lr, io, tail| {
+                    let mut tx = wt.and_then(|(name, generation)| {
+                        WriteThrough::begin(access, tail, name, *generation)
+                    });
+                    let pass = pass_stream(
+                        source.as_book_source(),
                         selected,
                         target,
                         mode,
@@ -434,8 +575,14 @@ impl PhasedReader<'_, '_> {
                         io,
                         reuse,
                         self.on_yield,
-                    )
-                })?;
+                        tx.as_mut().map(|t| &mut t.tee),
+                    );
+                    if let Some(tx) = tx {
+                        tx.finish_or_abort(&pass, slot.issues, source, self.source_bytes);
+                    }
+                    pass
+                });
+                let result = result?;
                 // XML, decoder, Engine, sink and layout views have ended. Style
                 // payload has moved from parse top back into shared top and sealed.
                 let (mut status, mut pages, mut chars, complete, state, verdict) = match result {
@@ -450,7 +597,7 @@ impl PhasedReader<'_, '_> {
                 }
                 if verdict.stopped {
                     status =
-                        phase.settle(source, backend, selected, spine, verdict, self.on_yield)?;
+                        phase.settle(source.as_book_source(), backend, selected, spine, verdict, self.on_yield)?;
                     if status != Status::Ok {
                         self.styles_ready = false;
                         break Err(status);
@@ -518,7 +665,7 @@ impl PhasedReader<'_, '_> {
         if resolving {
             return Status::Ok;
         }
-        let status = self.validate(source);
+        let status = self.validate(source.as_book_source());
         if status != Status::Ok {
             return self.layout_failed(resolving, status);
         }
@@ -560,19 +707,25 @@ impl PhasedReader<'_, '_> {
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
     ) -> Status {
-        self.capture_chapter_selected(source, spine, toc_index, storage, lender, backend, breaker,
-            |reader, source, spine, phase, backend| reader.select_physical(source, spine, phase, backend, false))
+        let mut plain = PlainSource(source);
+        let mut access = PhysicalAccess;
+        self.capture_chapter_selected(
+            &mut plain, spine, toc_index, storage, lender, backend, breaker,
+            None, &mut access,
+        )
     }
-    fn capture_chapter_selected<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+    #[inline(never)]
+    pub(crate) fn capture_chapter_selected<B: ParserBackend + ?Sized>(
         &mut self,
-        source: &mut S,
+        source: &mut dyn ReceiptCheck,
         spine: u32,
         toc_index: u16,
         storage: &mut PhaseStorage<'_>,
         lender: &mut impl BuildLoan,
         backend: &mut B,
         breaker: &mut dyn newt_core::chapter_layout::types::LineBreak,
-        mut select: impl FnMut(&mut Self, &mut S, u32, &mut Phase<'_>, &mut B) -> Result<bool, Status>,
+        write_through: Option<&([u8; 69], u32)>,
+        access: &mut dyn LayoutAccess<B>,
     ) -> Status {
         self.reset_last_layout_pages();
         if self.plan.is_none() { return Status::Unsupported; }
@@ -586,7 +739,8 @@ impl PhasedReader<'_, '_> {
                 lender,
                 backend,
                 breaker,
-                &mut select,
+                write_through,
+                access,
             );
         }
         let status = self.layout_phased_selected(
@@ -598,13 +752,14 @@ impl PhasedReader<'_, '_> {
             lender,
             backend,
             breaker,
-            &mut select,
+            None,
+            access,
         );
         if status != Status::Ok {
             return status;
         }
         let result = storage.with_loan(lender, |phase| {
-            let status = self.validate(source);
+            let status = self.validate(source.as_book_source());
             if status != Status::Ok {
                 return Err(status);
             }
@@ -616,7 +771,7 @@ impl PhasedReader<'_, '_> {
             let _work = WorkScope::new_scoped(self.on_yield, self.work, WorkPhase::Layout);
             let status = phase.stream(backend, |io| {
                 validate_exact_anchor_stream(
-                    source,
+                    source.as_book_source(),
                     &selected.entry,
                     target.fragment,
                     io,
@@ -632,7 +787,7 @@ impl PhasedReader<'_, '_> {
             Ok(page) => page,
             Err(e) => return e,
         };
-        let status = self.validate(source);
+        let status = self.validate(source.as_book_source());
         if status != Status::Ok {
             return status;
         }
@@ -648,7 +803,8 @@ impl PhasedReader<'_, '_> {
             lender,
             backend,
             breaker,
-            &mut select,
+            None,
+            access,
         )
     }
 }

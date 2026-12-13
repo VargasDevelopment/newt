@@ -18,7 +18,14 @@ impl SourceRecord {
         text: &mut [u8],
         operation: impl FnOnce(&mut styles::Sources<'_>) -> R,
     ) -> R {
-        let mut sources = styles::Sources {
+        let mut sources = self.load_sources(text);
+        let result = operation(&mut sources);
+        self.save_sources(&sources);
+        result
+    }
+    #[inline(never)]
+    fn load_sources<'a>(&self, text: &'a mut [u8]) -> styles::Sources<'a> {
+        styles::Sources {
             links: self.links,
             start: self.start,
             length: self.length,
@@ -27,8 +34,10 @@ impl SourceRecord {
             events: self.events,
             external_mask: self.external_mask,
             text,
-        };
-        let r = operation(&mut sources);
+        }
+    }
+    #[inline(never)]
+    fn save_sources(&mut self, sources: &styles::Sources<'_>) {
         self.links = sources.links;
         self.start = sources.start;
         self.length = sources.length;
@@ -36,6 +45,5 @@ impl SourceRecord {
         self.used = sources.used;
         self.events = sources.events;
         self.external_mask = sources.external_mask;
-        r
     }
 }

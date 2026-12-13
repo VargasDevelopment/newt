@@ -202,9 +202,9 @@ impl CacheStorage for ObservedStore<'_, '_> {
     }
     fn write(&mut self, bytes: &[u8]) -> bool { self.inner.write(bytes) }
     fn end_write(&mut self) -> bool { self.inner.end_write() }
-    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool) -> bool {
+    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool, scratch: Option<&mut [u8; 4096]>) -> bool {
         stage(self.hook, 6);
-        let committed = self.inner.end_write_checked(live);
+        let committed = self.inner.end_write_checked(live, scratch);
         stage(self.hook, 0);
         committed
     }

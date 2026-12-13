@@ -18,8 +18,13 @@ pub trait CacheStorage {
     fn write(&mut self, bytes: &[u8]) -> bool;
     fn end_write(&mut self) -> bool;
     /// Native stores lend this check to the final destination-safety boundary.
-    /// Memory stores have no rename boundary and check immediately before end.
-    fn end_write_checked(&mut self, receipt_live: &mut dyn FnMut() -> bool) -> bool {
+    /// Optional caller-owned 4 KiB scratch avoids heap allocation during finalization
+    /// and promotion. Memory stores have no rename boundary and check immediately.
+    fn end_write_checked(
+        &mut self,
+        receipt_live: &mut dyn FnMut() -> bool,
+        _scratch: Option<&mut [u8; 4096]>,
+    ) -> bool {
         receipt_live() && self.end_write()
     }
     fn read_back_at(&mut self, _offset: u32, _dst: &mut [u8]) -> i32 {
@@ -66,6 +71,11 @@ pub trait ReadScope: CacheStorage {
         source_live:&mut dyn FnMut()->bool,read:impl FnOnce(&mut dyn CacheStorage)->R)
         ->Result<(R,bool),Status> {
         self.query(name,opening,scratch,source_live,read)
+    }
+    /// Admit a single foreground chapter write-through under the store's Pages
+    /// quota. Fails closed by default so stores must explicitly enforce quota.
+    fn admit_foreground_page(&mut self) -> bool {
+        false
     }
     fn query<R>(
         &mut self,

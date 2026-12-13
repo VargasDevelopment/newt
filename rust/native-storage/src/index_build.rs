@@ -110,8 +110,12 @@ impl<N: Native> CacheStorage for IndexBuildStore<'_, '_, N> {
         self.cache.access().write_indexed(bytes, &mut self.work.publish_position)
     }
     fn end_write(&mut self) -> bool { self.cache.access().end_write() }
-    fn end_write_checked(&mut self, receipt_live: &mut dyn FnMut() -> bool) -> bool {
-        self.cache.access().end_write_checked(receipt_live)
+    fn end_write_checked(
+        &mut self,
+        receipt_live: &mut dyn FnMut() -> bool,
+        scratch: Option<&mut [u8; 4096]>,
+    ) -> bool {
+        self.cache.access().end_write_checked(receipt_live, scratch)
     }
     fn read_back_at(&mut self, offset: u32, output: &mut [u8]) -> i32 {
         self.work.publish_position = None;

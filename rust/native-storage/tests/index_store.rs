@@ -647,7 +647,7 @@ impl<S: CacheStorage + ?Sized> CacheStorage for Unsized<'_, S> {
     fn begin_write(&mut self, name: &[u8]) -> bool { self.0.begin_write(name) }
     fn write(&mut self, bytes: &[u8]) -> bool { self.0.write(bytes) }
     fn end_write(&mut self) -> bool { self.0.end_write() }
-    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool) -> bool { self.0.end_write_checked(live) }
+    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool, scratch: Option<&mut [u8; 4096]>) -> bool { self.0.end_write_checked(live, scratch) }
     fn read_back_at(&mut self, offset: u32, dst: &mut [u8]) -> i32 { self.0.read_back_at(offset, dst) }
 }
 
@@ -768,4 +768,70 @@ fn next_chapter_preparation_reads_large_indexes_in_one_scope() {
     let mut card = large_index(book_index::MAX_MEMBERS);
     let (member, fresh) = producer_last_member(&mut card);
     assert!(fresh && member.is_some_and(|m| m.hash == u64::from(book_index::MAX_MEMBERS)));
+}
+
+fn page_name(seed: u8) -> [u8; 69] {
+    let mut name = [b'0'; 69];
+    let hex = b"0123456789abcdef";
+    name[0] = hex[(seed >> 4) as usize];
+    name[1] = hex[(seed & 0xf) as usize];
+    name[64..69].copy_from_slice(b".fibp");
+    name
+}
+
+/// Foreground write-through via ChapterCacheAccess (no producer policy) MUST
+/// still enforce receipt_live atomically before renaming into /Pages, and MUST
+/// publish cleanly when receipt_live is true using only the borrowed 4 KiB scratch.
+#[test]
+fn foreground_write_through_enforces_receipt_live_before_publish() {
+    let mut card = Card::new();
+    let name = page_name(0x1a);
+    let leaf_str = core::str::from_utf8(&name).unwrap();
+    let canonical = format!("{ROOT}/Pages/{KEY}-{leaf_str}");
+    let mut scratch = [0u8; 4096];
+    let ok = with_store(&mut card, |store| {
+        assert!(store.admit_foreground_page());
+        let mut access = store.access();
+        assert!(access.begin_write(&name));
+        assert!(access.write(b"page-payload"));
+        access.end_write_checked(&mut || false, Some(&mut scratch))
+    });
+    assert!(!ok, "refused receipt_live must prevent canonical publication");
+    assert!(!card.model.files.contains_key(&canonical));
+    assert!(
+        card.model.files.keys().filter(|k| k.starts_with(&format!("{ROOT}/Pages/"))).count() == 0,
+        "aborted foreground write-through must leave no temporary in /Pages"
+    );
+
+    let ok = with_store(&mut card, |store| {
+        assert!(store.admit_foreground_page());
+        let mut access = store.access();
+        assert!(access.begin_write(&name));
+        assert!(access.write(b"page-payload"));
+        access.end_write_checked(&mut || true, Some(&mut scratch))
+    });
+    assert!(ok, "live receipt must publish canonical page with borrowed scratch");
+    assert!(card.model.files.contains_key(&canonical));
+}
+
+/// Foreground write-through shares the /Pages 128-entry cap via admit_foreground_page.
+#[test]
+fn foreground_write_through_enforces_pages_entry_cap() {
+    let mut card = Card::new();
+    let mut scratch = [0u8; 4096];
+    for i in 0u8..130 {
+        let name = page_name(i);
+        let ok = with_store(&mut card, |store| {
+            assert!(store.admit_foreground_page());
+            let mut access = store.access();
+            assert!(access.begin_write(&name));
+            assert!(access.write(b"page-payload"));
+            access.end_write_checked(&mut || true, Some(&mut scratch))
+        });
+        assert!(ok, "page {i} should publish after quota census");
+        let count = card.model.files.keys()
+            .filter(|k| k.starts_with(&format!("{ROOT}/Pages/")) && k.ends_with(".fibp"))
+            .count();
+        assert!(count <= 128, "/Pages exceeded 128-entry cap: {count}");
+    }
 }

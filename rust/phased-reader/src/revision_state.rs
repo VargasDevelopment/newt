@@ -70,6 +70,7 @@ impl ImportedRevision<'_> {
 
 impl RevisionState {
     pub fn digest(&self) -> &Digest { &self.digest }
+    pub fn bytes(&self) -> u64 { self.bytes }
     pub fn provisional(&self) -> bool { self.provisional }
     pub fn counters(&self) -> Counters { self.counters }
 
@@ -103,6 +104,7 @@ impl RevisionState {
                 provisional: self.provisional,
                 retained_header: self.retained_header,
                 retain_source_for_reopen: self.retain_source_for_reopen,
+                block_mismatch: false,
                 counters: self.counters,
             },
             scratch: ports.scratch,

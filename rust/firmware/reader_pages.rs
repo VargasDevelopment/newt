@@ -34,6 +34,9 @@ impl<N: Native> CacheStorage for ReaderPages<'_, N> {
     fn end_write(&mut self) -> bool {
         self.0.access().end_write()
     }
+    fn end_write_checked(&mut self, receipt_live: &mut dyn FnMut() -> bool, scratch: Option<&mut [u8; 4096]>) -> bool {
+        self.0.access().end_write_checked(receipt_live, scratch)
+    }
     fn read_back_at(&mut self, offset: u32, dst: &mut [u8]) -> i32 {
         self.0.access().read_back_at(offset, dst)
     }
@@ -60,8 +63,9 @@ impl<N: Native + newt_native_storage::page_entries::PageEntries> CachePresence f
 /// The verified query sits in the parse loan beyond the index, as pinned
 /// `new(scratch) VerifiedPageStore(name)`. A failed attach still runs the
 /// checked exit, and its read is Stale.
-impl<N: Native> ReadScope for ReaderPages<'_, N> {
+impl<N: Native + newt_native_storage::page_entries::PageEntries> ReadScope for ReaderPages<'_, N> {
     fn invalidate_index(&mut self, digest: &[u8; 32]) -> bool { self.0.access().invalidate_index(digest) }
+    fn admit_foreground_page(&mut self) -> bool { self.0.admit_foreground_page() }
     #[inline(always)]
     fn query<R>(
         &mut self,
@@ -79,7 +83,7 @@ impl<N: Native> ReadScope for ReaderPages<'_, N> {
         self.0.access().query_index(name,digest,opening,scratch,source_live,read)
     }
 }
-impl<N: Native> newt_phased_reader::producer_probe::ProducerProbe for ReaderPages<'_, N> {
+impl<N: Native + newt_native_storage::page_entries::PageEntries> newt_phased_reader::producer_probe::ProducerProbe for ReaderPages<'_, N> {
     fn producer_probe(&mut self, name: &[u8], cancelled: &dyn Fn() -> bool)
         -> newt_core::producer_visit::MissingProbe
     {
@@ -133,6 +137,6 @@ impl<N: Native> CacheStorage for ReaderIndex<'_, '_, N> {
     }
     fn write(&mut self, bytes: &[u8]) -> bool { self.0.write(bytes) }
     fn end_write(&mut self) -> bool { self.0.end_write() }
-    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool) -> bool { self.0.end_write_checked(live) }
+    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool, scratch: Option<&mut [u8; 4096]>) -> bool { self.0.end_write_checked(live, scratch) }
     fn read_back_at(&mut self, at: u32, out: &mut [u8]) -> i32 { self.0.read_back_at(at, out) }
 }

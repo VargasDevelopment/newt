@@ -109,12 +109,15 @@ impl Runtime {
         // an invented source or a successful reader admission.
         if self.source.is_none() { self.source = Fixed::try_new_with(selected::SelectedSource::new); }
         if home.bus.board.ensure_sd_mounted().is_err() {
+            if let Some(session) = self.session.as_mut() { session.clear_verified(); }
             if self.source.is_some() {
                 *self.selection.flags_mut() |= flag::CARD_MISSING | flag::UNCONFIRMED;
                 self.cover_generation = self.cover_generation.wrapping_add(1);
             }
             return Err(BookFailure::Source);
         }
+        let mount_gen = home.bus.board.sd_mount_generation();
+        let saves_clean = !self.saves.unconfirmed() && self.saves.source() == 0 && !home.facts.barrier_owed();
         let source = self.source.as_mut().ok_or(BookFailure::Open(Status::OutOfMemory))?;
         let context = &mut self.session;
         let idle = &mut self.idle;
@@ -125,7 +128,8 @@ impl Runtime {
         let selection = &mut self.selection;
         home.with_reader_io(|mut scope| {
             let mut native = scope.card.port(scope.io);
-            if source.bound() {
+            let was_bound = source.bound();
+            if was_bound {
                 let live = source.with_source_observed(&mut native, Some(&cancel), file_observer, |raw|
                     raw.size() != 0 && raw.read_at(0, &mut []) == 0).unwrap_or(false);
                 if !live {
@@ -142,6 +146,7 @@ impl Runtime {
                     if !closed { return Err(BookFailure::Source); }
                 }
             }
+            let same_bound_source = was_bound && source.bound();
             if !source.bound() && !source.open_observed(&mut native, path, Some(&cancel), file_observer) {
                 return Err(BookFailure::Source);
             }
@@ -155,60 +160,94 @@ impl Runtime {
                 }).map_err(|_| BookFailure::Source)?;
             };
             let context = &mut **context;
-            if !matches!(context.close(&mut native, &cancel, millis), Ok(true)) {
-                return Err(BookFailure::Revision);
-            }
-            let session::Session { route, receipt, whole, block, scratch, source: state,
-                verification, .. } = context;
-            let route = route.lend(&cancel, millis);
-            let mut receipt = SdRevisionStorage::lend(receipt, &mut native, &route)
-                .map_err(|_| BookFailure::Route)?;
-            let mut source_native = scope.card.port(scope.io);
             let mut hints_native = scope.card.port(scope.io);
             let hints = super::hints::current(&mut hints_native, path);
-            let mut whole = whole.borrow_with_yield(&yielded);
-            let mut block = block.borrow_with_yield(&yielded);
-            source.with_source_observed(&mut source_native, Some(&cancel), file_observer, |source| {
-                let mut revision = ImportedRevision::compact(&mut receipt, &mut whole, &mut block, scratch);
-                let mut admit = |raw: &mut dyn newt_core::zip_window::source::BookSource,
-                    digest: &[u8; 32]| {
-                    hints.valid() && hints.bytes == raw.size()
-                        && super::hints::matching(&mut hints_native, &route, digest, hints)
-                        && verification.begin(raw, || {
+            let reuse_verified = same_bound_source
+                && saves_clean
+                && selection.flags() & (flag::CARD_MISSING | flag::SAVE_FAILED | flag::UNAVAILABLE | flag::UNCONFIRMED) == 0
+                && expected.is_some_and(|expected| context.matches_verified(mount_gen, key, &expected, hints));
+            if !matches!(context.prepare_reopen(&mut native, &cancel, millis, reuse_verified), Ok(true)) {
+                return Err(BookFailure::Revision);
+            }
+            let result = {
+                let session::Session { route, receipt, whole, block, scratch, source: state,
+                    verification, .. } = context;
+                let route = route.lend(&cancel, millis);
+                let mut receipt = SdRevisionStorage::lend(receipt, &mut native, &route)
+                    .map_err(|_| BookFailure::Route)?;
+                let mut source_native = scope.card.port(scope.io);
+                let mut whole = whole.borrow_with_yield(&yielded);
+                let mut block = block.borrow_with_yield(&yielded);
+                source.with_source_observed(&mut source_native, Some(&cancel), file_observer, |source| {
+                    let mut revision = ImportedRevision::compact(&mut receipt, &mut whole, &mut block, scratch);
+                    let mut reused_admit = false;
+                    let mut admit = |raw: &mut dyn newt_core::zip_window::source::BookSource,
+                        digest: &[u8; 32]| {
+                        let hints_ok = hints.valid() && hints.bytes == raw.size()
+                            && super::hints::matching(&mut hints_native, &route, digest, hints);
+                        if !hints_ok {
+                            if reuse_verified { verification.reset(); }
+                            return false;
+                        }
+                        if reuse_verified && expected == Some(*digest)
+                            && verification.state() == crate::reader_verification::Verification::Verified
+                        {
+                            reused_admit = true;
+                            return true;
+                        }
+                        verification.begin(raw, || {
                             // SAFETY: this is the actual session's pending
                             // context, constructed only under Home's SDK loan.
                             unsafe { crate::reader_hash::MbedHasher::new(None) }
                         })
-                };
-                let mut before = |scratch: &mut [u8]| {
-                    let Ok(frame) = scratch.try_into() else { crate::app_power::stop(); };
-                    super::picture_work::answer_slow(&mut scope, ui, frame, settings, key,
-                        events.control, events.action, idle, wake);
-                };
-                let mut rebuild = || rebuilds.claim(key);
-                let rebuild = (origin == OpenOrigin::Reader).then_some(&mut rebuild as &mut dyn FnMut() -> bool);
-                let chosen = revision.select_source_admitted_before_work(source, logical,
-                    &|| !cancel.cancelled(), &mut admit, &mut before, rebuild);
-                let Some(chosen) = chosen else {
-                    verification.mark_failed();
-                    return Err(BookFailure::Revision);
-                };
-                let (prepared, digest) = chosen;
-                if expected.is_some_and(|expected| expected != digest) {
+                    };
+                    let mut before = |scratch: &mut [u8]| {
+                        let Ok(frame) = scratch.try_into() else { crate::app_power::stop(); };
+                        super::picture_work::answer_slow(&mut scope, ui, frame, settings, key,
+                            events.control, events.action, idle, wake);
+                    };
+                    let mut rebuild = || rebuilds.claim(key);
+                    let rebuild = (origin == OpenOrigin::Reader).then_some(&mut rebuild as &mut dyn FnMut() -> bool);
+                    let chosen = revision.select_source_admitted_before_work(source, logical,
+                        &|| !cancel.cancelled(), &mut admit, &mut before, rebuild);
+                    let Some(chosen) = chosen else {
+                        verification.mark_failed();
+                        return Err(BookFailure::Revision);
+                    };
+                    let (prepared, digest) = chosen;
+                    if expected.is_some_and(|expected| expected != digest) {
+                        *state = Some(ReaderSource::new(revision).into_state());
+                        verification.control().flags.set_prepared(prepared);
+                        verification.mark_changed();
+                        return Err(BookFailure::Open(Status::Stale));
+                    }
                     *state = Some(ReaderSource::new(revision).into_state());
                     verification.control().flags.set_prepared(prepared);
-                    verification.mark_changed();
-                    return Err(BookFailure::Open(Status::Stale));
-                }
-                *state = Some(ReaderSource::new(revision).into_state());
-                verification.control().flags.set_prepared(prepared);
-                if verification.state() == crate::reader_verification::Verification::Verified {
-                    if hints == super::hints::current(&mut hints_native, path) {
+                    let fresh_hints = hints.valid() && hints == super::hints::current(&mut hints_native, path);
+                    if reused_admit && !fresh_hints {
+                        verification.mark_failed();
+                        return Err(BookFailure::Open(Status::Stale));
+                    }
+                    if verification.state() == crate::reader_verification::Verification::Verified && fresh_hints {
                         super::hints::record(&mut hints_native, &route, &digest, hints);
                     }
+                    Ok((digest, fresh_hints, reused_admit))
+                }).map_err(|_| BookFailure::Source)?
+            };
+            match result {
+                Ok((digest, true, reused)) => {
+                    context.note_source_identity(mount_gen, key, &digest, hints, reused);
+                    Ok(digest)
                 }
-                Ok(digest)
-            }).map_err(|_| BookFailure::Source)?
+                Ok((digest, false, _)) => {
+                    context.clear_verified();
+                    Ok(digest)
+                }
+                Err(error) => {
+                    context.clear_verified();
+                    Err(error)
+                }
+            }
         }).map_err(|_| BookFailure::Source)?
     }
 
@@ -236,8 +275,14 @@ impl Runtime {
             == crate::reader_verification::Verification::Changed) {
             return self.reopen_changed_image(home, ui, logical, events);
         }
-        super::profile::with_profile(|profile|
-            self.open_selected_profile(home, ui, logical, events, profile, None, session_checkpoint, origin))
+        let opened = super::profile::with_profile(|profile|
+            self.open_selected_profile(home, ui, logical, events, profile, None, session_checkpoint, origin));
+        if self.session.as_ref().is_some_and(|s| s.verification.state()
+            == crate::reader_verification::Verification::Changed) && !self.opened()
+        {
+            return self.reopen_changed_image(home, ui, logical, events);
+        }
+        opened
     }
 
     pub(super) fn open_selected_profile(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -416,6 +461,22 @@ impl Runtime {
         }
         let result = match self.index_image(home, logical, events, profile) {
             Ok(indexed) => {
+                // Reused Verification::Verified must cryptographically authenticate
+                // the displayed chapter against `.receipt` before cached `.fibp`
+                // pages can be shown (after `.IDX` is confirmed/rebuilt).
+                if self.session.as_ref().is_some_and(|s| s.reused_verified()) {
+                    let _ = self.verify_reused_chapter_image(home, logical, events);
+                }
+                if self.session.as_ref().is_some_and(|s| s.verification.state()
+                    == crate::reader_verification::Verification::Changed)
+                {
+                    return true;
+                }
+                if self.interrupted_open(home, events) {
+                    self.observe_wake_attempt(newt_wake_evidence::Attempt::OpenFailed, attempted_policy);
+                    self.publish_notice_image(ui);
+                    return true;
+                }
                 let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
                     accepted_save: !recovery_open || session_checkpoint, session_checkpoint, at, indexed,
                     opening_presence }), None, true, profile, None);
@@ -426,6 +487,12 @@ impl Runtime {
         };
         match result {
             Ok(exit) => {
+                let language = self.book()
+                    .filter(|book| book.owner.state.opened())
+                    .map(|book| book.reader.selection().language);
+                if let (Some(language), Some(session)) = (language, self.session.as_mut()) {
+                    session.note_language(language);
+                }
                 self.clear_exit_metadata();
                 self.restore_failure = newt_reader_ui::RestoreFailure::None;
                 self.accept_open = exit.accept_open;

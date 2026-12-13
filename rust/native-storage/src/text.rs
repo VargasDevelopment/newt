@@ -21,6 +21,7 @@ impl<const N: usize> Text<N> {
         assert!(len <= self.len() && self.is_char_boundary(len));
         self.bytes[len] = 0;
     }
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8; N] { &mut self.bytes }
 }
 impl<const N: usize> Deref for Text<N> {
     type Target = str;

@@ -11,7 +11,7 @@ use newt_native_storage::chapter_cache::ChapterCacheStorage;
 use newt_phased_reader::CachePresence;
 
 impl Runtime {
-    fn picture_binding_image(&self) -> Option<Binding> {
+    pub(super) fn picture_binding_image(&self) -> Option<Binding> {
         let saved = self.recovery.as_ref().map_or(&self.saved, |pending| pending.progress());
         if !self.selection.active() || saved.book != self.selection.book_id() { return None; }
         let model = saved.counting_model;
@@ -102,7 +102,9 @@ impl Runtime {
     ) -> Option<&'name [u8; 69]> {
         let binding = self.picture_binding_image()?;
         let session = self.session.as_deref_mut()?;
-        let found = home.with_storage_io(|home, io| {
+        let known = session.known_language();
+        let mut found = None;
+        let hit = home.with_storage_io(|home, io| {
             let route = session.route.lend(&super::boot::NoCancel, super::millis);
             let mut native = home.card.port(io);
             if !route.index_present(&mut native, &binding.book) { return false; }
@@ -110,14 +112,23 @@ impl Runtime {
                 else { return false; };
             let mut pages = ReaderPages(storage);
             let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
-            newt_phased_reader::cached(binding.settings, &binding.book, binding.anchor.spine,
-                &mut hash, &mut |name| {
+            let mut probe = |language| newt_phased_reader::cached_for_language(
+                binding.settings, &binding.book, binding.anchor.spine, &mut hash, language, &mut |name| {
                     if !pages.present(name, true) { return false; }
                     present.copy_from_slice(name);
                     true
-                })
+                });
+            found = if let Some(language) = known {
+                probe(language).then_some(language)
+            } else {
+                newt_phased_reader::BookLanguage::ALL.into_iter().find(|&language| probe(language))
+            };
+            found.is_some()
         }).unwrap_or(false);
-        found.then_some(present)
+        if let Some(language) = found {
+            session.note_language(language);
+        }
+        hit.then_some(present)
     }
 
     #[inline(never)]

@@ -258,7 +258,12 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     pub fn set_producer_allowance(&mut self, units: u8, entries: u8) {
         self.file
             .set_write_credit(u64::from(units.min(127)) * u64::from(PAGE_CREDIT_UNIT));
-        self.state.entries = entries.min(PAGE_ENTRY_GRANT);
+        self.state.set_producer_entries(entries.min(PAGE_ENTRY_GRANT));
+    }
+    pub(crate) fn set_foreground_page_grant(&mut self, units: u8) {
+        self.file
+            .set_write_credit(u64::from(units.min(127)) * u64::from(PAGE_CREDIT_UNIT));
+        self.state.set_foreground_entry();
     }
     pub fn producing(&self) -> bool {
         self.file.producing()
@@ -324,7 +329,9 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     /// Producers spend the grant per byte before each write (an abort keeps
     /// the debit); every other writer only debits.
     fn spend(&mut self, bytes: u64) -> bool {
-        if self.file.producing() && bytes > self.file.write_credit() {
+        if (self.file.producing() || self.state.foreground_budget())
+            && bytes > self.file.write_credit()
+        {
             return false;
         }
         self.file.charge_write(bytes);
@@ -461,16 +468,24 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     }
     /// Directory entries come from SD readback, never from input writes; the
     /// finished candidate then gets a second full readback before promotion.
-    fn finalize_page(&mut self) -> bool {
+    fn finalize_page(&mut self, borrowed: Option<&mut [u8; 4096]>) -> bool {
         let payload = self.state.payload;
         if payload == 0 || payload > MAX_BYTES {
             return false;
         }
         let mut route = [0; 32];
-        let Some(mut scratch) = Self::scratch() else {
-            return false;
+        let mut owned = if borrowed.is_none() {
+            let Some(buf) = Self::scratch() else { return false; };
+            Some(buf)
+        } else {
+            None
         };
-        if !self.envelope_route(&mut route,false) {
+        let scratch: &mut [u8] = match (borrowed, owned.as_mut()) {
+            (Some(buf), _) => &mut buf[..],
+            (None, Some(buf)) => buf.as_mut(),
+            (None, None) => return false,
+        };
+        if !self.envelope_route(&mut route, false) {
             return false;
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
@@ -481,7 +496,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         let mut at = 0;
         for block in 0..count {
             let take = BLOCK_BYTES.min(payload - at);
-            let data = &mut scratch.as_mut()[..take as usize];
+            let data = &mut scratch[..take as usize];
             #[cfg(feature = "page-turn-trace")]
             let read_started = self.file.trace_micros();
             let read_ok = self.file.read(at, data);
@@ -568,7 +583,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         }
         #[cfg(feature = "page-turn-trace")]
         let verify_started = self.file.trace_micros();
-        let verified = self.verify_page_payload(&route, payload, scratch.as_mut(), None);
+        let verified = self.verify_page_payload(&route, payload, scratch, None);
         #[cfg(feature = "page-turn-trace")]
         {
             self.state.trace.seal.verify_us = self.file.trace_micros().wrapping_sub(verify_started);
@@ -588,16 +603,17 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if !self.file.name(text, false, cache_folder(Some(name))) {
             return false;
         }
-        if self.file.producing() {
+        if self.file.producing() || self.state.foreground_budget() {
             let page = text.len() == 69 && hex(&text.as_bytes()[..64]) && text.ends_with(".fibp");
             // write() and finalize_page() spend the credit; one census entry
             // per file, temporary included.
-            if !page || self.file.write_credit() == 0 || self.state.entries == 0 {
+            if !page || self.file.write_credit() == 0 || !self.state.take_entry() {
+                self.state.clear_foreground_budget();
                 return false;
             }
-            self.state.entries -= 1;
         }
         if !self.file.begin(extent, extent != 0) {
+            self.state.clear_foreground_budget();
             return false;
         }
         self.state.crc = u32::MAX;
@@ -776,6 +792,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         ChapterCacheAccess::exists(self, name)
     }
     fn remove(&mut self, _name: &[u8]) -> bool {
+        self.state.clear_foreground_budget();
         self.close();
         true
     }
@@ -930,67 +947,17 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
             -1
         }
     }
-    fn end_write_checked(&mut self, receipt_live: &mut dyn FnMut() -> bool) -> bool {
+    fn end_write_checked(
+        &mut self,
+        receipt_live: &mut dyn FnMut() -> bool,
+        scratch: Option<&mut [u8; 4096]>,
+    ) -> bool {
         let state = &mut *self.state;
         self.file.with_receipt_check(receipt_live, |file|
-            ChapterCacheAccess { file, state }.end_write())
+            ChapterCacheAccess { file, state }.end_write_with(scratch))
     }
     fn end_write(&mut self) -> bool {
-        self.state.last_published = false;
-        if !self.file.writing() {
-            return false;
-        }
-        let lease = self.file.generation();
-        let committed = if self.envelope_name().is_some() {
-            #[cfg(feature = "page-turn-trace")]
-            let fin_started = self.file.trace_micros();
-            let finalized = self.finalize_page();
-            #[cfg(feature = "page-turn-trace")]
-            {
-                self.state.trace.seal.finalize_us =
-                    self.file.trace_micros().wrapping_sub(fin_started);
-            }
-            if finalized {
-                #[cfg(feature = "page-turn-trace")]
-                let commit_started = self.file.trace_micros();
-                let committed = self.file.commit(MAX_EXTENT, false);
-                #[cfg(feature = "page-turn-trace")]
-                {
-                    self.state.trace.seal.commit_us =
-                        self.file.trace_micros().wrapping_sub(commit_started);
-                }
-                committed
-            } else {
-                false
-            }
-        } else {
-            let mut footer = [0; FOOTER_BYTES as usize];
-            footer[..4].copy_from_slice(&(self.state.crc ^ u32::MAX).to_le_bytes());
-            footer[4..8].copy_from_slice(&self.state.payload.to_le_bytes());
-            footer[8..].copy_from_slice(b"NTCC");
-            if !self.file.producing() {
-                self.file.charge_write(u64::from(FOOTER_BYTES));
-            }
-            self.file.write(self.state.payload, &footer, true)
-                && self.file.sync()
-                && self.validate()
-                && self.file.commit(MAX_BYTES + FOOTER_BYTES, false)
-        };
-        #[cfg(feature = "page-turn-trace")]
-        {
-            self.state.trace.bytes = self.state.payload;
-        }
-        self.state.last_published = committed || self.file.promoted();
-        if !committed {
-            self.file.settle(false);
-            // Not close(): see adopt_legacy.
-            if self.file.generation() == lease {
-                self.reset();
-            }
-            return false;
-        }
-        self.state.read_active = false;
-        true
+        self.end_write_with(None)
     }
     #[cfg(feature = "page-turn-trace")]
     fn trace_micros(&self) -> u32 {
@@ -1032,8 +999,70 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
     }
     fn producer_can_begin(&self) -> bool {
         !self.file.producing()
-            || (self.state.entries > 0
+            || (self.state.entry_count() > 0
                 && self.file.write_credit() >= u64::from(newt_core::cache_names::namespace::PAGE_CANDIDATE))
+    }
+}
+
+impl<S: Native> ChapterCacheAccess<'_, '_, S> {
+    fn end_write_with(&mut self, mut scratch: Option<&mut [u8; 4096]>) -> bool {
+        self.state.last_published = false;
+        if !self.file.writing() {
+            self.state.clear_foreground_budget();
+            return false;
+        }
+        let lease = self.file.generation();
+        let committed = if self.envelope_name().is_some() {
+            #[cfg(feature = "page-turn-trace")]
+            let fin_started = self.file.trace_micros();
+            let finalized = self.finalize_page(scratch.as_deref_mut());
+            #[cfg(feature = "page-turn-trace")]
+            {
+                self.state.trace.seal.finalize_us =
+                    self.file.trace_micros().wrapping_sub(fin_started);
+            }
+            if finalized {
+                #[cfg(feature = "page-turn-trace")]
+                let commit_started = self.file.trace_micros();
+                let committed = self.file.commit_with_scratch(MAX_EXTENT, false, scratch);
+                #[cfg(feature = "page-turn-trace")]
+                {
+                    self.state.trace.seal.commit_us =
+                        self.file.trace_micros().wrapping_sub(commit_started);
+                }
+                committed
+            } else {
+                false
+            }
+        } else {
+            let mut footer = [0; FOOTER_BYTES as usize];
+            footer[..4].copy_from_slice(&(self.state.crc ^ u32::MAX).to_le_bytes());
+            footer[4..8].copy_from_slice(&self.state.payload.to_le_bytes());
+            footer[8..].copy_from_slice(b"NTCC");
+            if !self.file.producing() {
+                self.file.charge_write(u64::from(FOOTER_BYTES));
+            }
+            self.file.write(self.state.payload, &footer, true)
+                && self.file.sync()
+                && self.validate()
+                && self.file.commit_with_scratch(MAX_BYTES + FOOTER_BYTES, false, scratch)
+        };
+        self.state.clear_foreground_budget();
+        #[cfg(feature = "page-turn-trace")]
+        {
+            self.state.trace.bytes = self.state.payload;
+        }
+        self.state.last_published = committed || self.file.promoted();
+        if !committed {
+            self.file.settle(false);
+            // Not close(): see adopt_legacy.
+            if self.file.generation() == lease {
+                self.reset();
+            }
+            return false;
+        }
+        self.state.read_active = false;
+        true
     }
 }
 

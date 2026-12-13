@@ -251,6 +251,9 @@ def picture_needs_digest_without_pages(binary):
 
 
 def large_picture_reopen_acknowledges_hash(binary):
+    """A >128 KiB EPUB whose displayed chapter fits QUICK_VERIFY_BYTES shows
+    resume.pic in one refresh; an oversized displayed chapter (>128 KiB) still
+    refuses resume.pic and acknowledges with Opening…."""
     with tempfile.TemporaryDirectory(prefix='newt-picture-large-') as scratch:
         world = Path(scratch)
         preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
@@ -265,8 +268,30 @@ def large_picture_reopen_acknowledges_hash(binary):
         preview_driver.write_conf(world, {'card.trace': '/newt-sd', 'card.trace.panel': '1'})
         _, log = rust_preview.run(binary, world, (), 'power-on')
         trace = (world / 'card-trace.txt').read_text().splitlines()
+        if SHOWN not in log or diag_fields(log).get('reader_open') != '1' or trace.count('refresh /newt-sd/ panel') != 1:
+            return 'a >128 KiB book with a small displayed chapter did not show its verified resume picture'
+    with tempfile.TemporaryDirectory(prefix='newt-picture-huge-chapter-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+        book = sorted((world / 'card/Newt/Books').glob('*.epub'))[0]
+        with zipfile.ZipFile(book, 'r') as src:
+            entries = [(info, src.read(info)) for info in src.infolist()]
+        pad = b'<!-- ' + b'a' * (160 * 1024) + b' -->'
+        with zipfile.ZipFile(book, 'w', zipfile.ZIP_STORED) as dst:
+            for info, data in entries:
+                if info.filename.endswith('one.xhtml'):
+                    data = data.replace(b'</body>', pad + b'</body>')
+                dst.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+        rust_preview.run(binary, world, SLEEP_IN_BOOK, 'power-on')
+        assert (world / PICTURE).is_file()
+        drop_pages(world)
+        (world / 'retained.bin').unlink()
+        preview_driver.fresh(world)
+        preview_driver.write_conf(world, {'card.trace': '/newt-sd', 'card.trace.panel': '1'})
+        _, log = rust_preview.run(binary, world, (), 'power-on')
+        trace = (world / 'card-trace.txt').read_text().splitlines()
         if SHOWN in log or diag_fields(log).get('reader_open') != '1' or trace.count('refresh /newt-sd/ panel') != 2:
-            return 'a large picture-only reopen did not acknowledge its source verification'
+            return 'an oversized (>128 KiB) displayed chapter did not acknowledge its deferred verification'
 
 
 def wake_composes_its_page_once(binary):
@@ -410,6 +435,9 @@ CASES = [
         ('reader_verification.rs',
          'u64::from(pending.bytes - pending.offset) <= newt_phased_reader::QUICK_VERIFY_BYTES',
          'pending.bytes >= pending.offset'),
+        ('reader_image_verification.rs',
+         'self.verify_picture_chapter_image(home, logical, events).is_ok()',
+         'false'),
     ]),
     (stale_picture_repaints_once, [
         UNCHECKED,
@@ -469,6 +497,14 @@ def main():
     zero_base = rust_preview.control([], optimize=False, dependencies=[ZERO_ATLAS_DIGEST])
     zero_changed = rust_preview.control([], optimize=False, dependencies=[ZERO_ATLAS_DIGEST, ATLAS_CHANGE])
     assert switch_atlas(zero_base, zero_changed) == 'wake showed a picture from the other atlas'
+    uncapped_chapter = rust_preview.control([], optimize=False, dependencies=[
+        ('phased-reader/src/reader_indexed.rs',
+         'if bytes > *budget { return Err(Status::Unsupported); }',
+         'if false && bytes > *budget { return Err(Status::Unsupported); }'),
+    ])
+    assert large_picture_reopen_acknowledges_hash(uncapped_chapter) == (
+        'an oversized (>128 KiB) displayed chapter did not acknowledge its deferred verification'
+    )
     print(f'PASS: {total} wake and cold-start flows run the firmware; each control fails')
 
 
