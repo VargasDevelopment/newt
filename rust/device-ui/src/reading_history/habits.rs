@@ -9,12 +9,17 @@ use super::{
 };
 use crate::{UiCanvas, para, text, width};
 use newt_core::reading_history::{ArchiveStatus, HistoryHabits, RING_TURN};
-use newt_ui_canvas::{AnnularWedge, CROSSHATCH, FULL_TURN, HATCH_FWD, LIGHT_STIPPLE, Pattern, SOLID};
+use newt_ui_canvas::{AnnularWedge, CROSSHATCH, FULL_TURN, Pattern, SOLID};
 
 const _: () = assert!(RING_TURN == FULL_TURN);
 
-/// Morning dots, Afternoon diagonal, Evening solid, Night crosshatch.
-const PATTERNS: [&Pattern; 4] = [&LIGHT_STIPPLE, &HATCH_FWD, &SOLID, &CROSSHATCH];
+/// 4/64 staggered dots, 4 px apart. The shared 25% stipple averaged to the same gray as the
+/// thin hatch on a 200+ PPI panel, so Morning is markedly lighter here than every other group.
+const MORNING_DOTS: Pattern = Pattern([0x88, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00]);
+/// 24/64 forward (`/`) diagonal, 3 px runs on an 8 px period: bolder than Night's 1 px lattice.
+const AFTERNOON_HATCH: Pattern = Pattern([0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0, 0xC1, 0x83]);
+/// Morning dots, Afternoon diagonal, Evening solid, Night crosshatch; ring and legend share it.
+const PATTERNS: [&Pattern; 4] = [&MORNING_DOTS, &AFTERNOON_HATCH, &SOLID, &CROSSHATCH];
 const HOURS: [&[u8]; 4] = [b"05:00-12:00", b"12:00-17:00", b"17:00-21:00", b"21:00-05:00"];
 const WEEKDAYS: [&[u8]; 7] = [b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat", b"Sun"];
 const OUTER: i32 = if TOUCH { 100 } else { 107 };
@@ -264,6 +269,70 @@ mod tests {
     use super::*;
     use crate::cstr;
     use newt_core::reading_history::CivilDate;
+    use newt_ui_canvas::{FRAME_BYTES, WIDTH};
+
+    fn ink(p: &Pattern) -> u32 {
+        p.0.iter().map(|row| row.count_ones()).sum()
+    }
+
+    #[test]
+    fn time_of_day_patterns_step_up_from_morning_to_night_afternoon_evening() {
+        let [morning, afternoon, evening, night] = PATTERNS.map(ink);
+        assert!(morning < night && night < afternoon && afternoon < evening, "{:?}", PATTERNS.map(ink));
+    }
+
+    #[test]
+    fn morning_dots_stand_apart_and_stay_dotted_inside_a_swatch() {
+        for (x, y) in (0..8).flat_map(|x| (0..8).map(move |y| (x, y))) {
+            if MORNING_DOTS.ink_at(x, y) {
+                for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                    assert!((dx, dy) == (0, 0) || !MORNING_DOTS.ink_at(x + dx, y + dy), "({x},{y}) touches");
+                }
+            }
+        }
+        // At every panel phase, the 14 px interior inside a swatch's outline shows nine dots or more.
+        for (ox, oy) in (0..8).flat_map(|x| (0..8).map(move |y| (x, y))) {
+            let dots = (ox..ox + 14).flat_map(|x| (oy..oy + 14).map(move |y| (x, y)));
+            assert!(dots.filter(|&(x, y)| MORNING_DOTS.ink_at(x, y)).count() >= 9, "phase ({ox},{oy})");
+        }
+    }
+
+    #[test]
+    fn afternoon_hatch_is_a_bold_forward_diagonal_unlike_night() {
+        for (y, &row) in AFTERNOON_HATCH.0.iter().enumerate() {
+            // One unbroken 3 px run per row (about 2 px across the stripe), moving 1 px left a row.
+            assert!((0..8).any(|n| row.rotate_left(n) == 0xE0), "row {y}: {row:#04x}");
+            assert_eq!(AFTERNOON_HATCH.0[(y + 1) % 8], row.rotate_left(1), "row {y}");
+        }
+        // Night's crosshatch never inks two neighbours in a row: 1 px lines only.
+        assert!(CROSSHATCH.0.iter().all(|&row| row & row.rotate_left(1) == 0));
+    }
+
+    #[test]
+    fn ring_and_legend_fill_each_group_with_its_own_pattern() {
+        let h = HistoryHabits { status: ArchiveStatus::Loaded, buckets: [3600; 4], ..HistoryHabits::default() };
+        let (cx, top) = (PAGE_LEFT + OUTER + 2, CY - 2 * ROW_PITCH + 2);
+        let mut frame = [0u8; FRAME_BYTES];
+        {
+            let mut c = UiCanvas::portrait(Some(&mut frame));
+            draw_ring(&mut c, &h, cx, CY);
+            draw_legend(&mut c, &h, top);
+        }
+        let black = |x: i32, y: i32| frame[(y * WIDTH as i32 + x) as usize / 8] & (0x80 >> (x & 7)) != 0;
+        // Equal groups make quarter wedges, clockwise from noon; sample an 8 px block mid-wedge.
+        let d = (INNER + OUTER) / 2 * 707 / 1000;
+        // Spelled out, not read from PATTERNS, so a fill swapped back in the table fails here too.
+        let fills = [&MORNING_DOTS, &AFTERNOON_HATCH, &SOLID, &CROSSHATCH];
+        for (k, (pattern, (sx, sy))) in fills.iter().zip([(1, -1), (1, 1), (-1, 1), (-1, -1)]).enumerate() {
+            let (wx, wy) = (cx + sx * d - 4, CY + sy * d - 4);
+            let swatch_y = top + ROW_PITCH * k as i32 + 4;
+            let wedge = (wx..wx + 8).flat_map(|x| (wy..wy + 8).map(move |y| (x, y)));
+            let swatch = (LEGEND_X + 1..LEGEND_X + 15).flat_map(|x| (swatch_y..swatch_y + 14).map(move |y| (x, y)));
+            for (x, y) in wedge.chain(swatch) {
+                assert_eq!(black(x, y), pattern.ink_at(x, y), "group {k} at ({x},{y})");
+            }
+        }
+    }
 
     #[test]
     fn every_caveat_combination_is_stated_and_fits_its_reserved_room() {
