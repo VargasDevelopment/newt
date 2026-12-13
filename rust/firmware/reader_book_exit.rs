@@ -99,7 +99,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                     if !self.facts.barrier_owed() =>
                 {
                     metadata::repair_estimate(resources.pages, reader, &opened_digest, saved.locator,
-                        &|| request.cancelled(), || crate::reader_metadata::invalidate_home_cache(&mut io.port()));
+                        &|| request.cancelled(), || crate::reader_metadata::invalidate_home_cache(&mut card.port(io)));
                 }
                 _ => {}
             }
