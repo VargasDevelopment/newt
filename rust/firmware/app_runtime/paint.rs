@@ -44,6 +44,22 @@ impl AppRuntime<'_, '_> {
         true
     }
 
+    /// Home's Direct planes from one paint: Msb into portrait `msb`, Lsb into
+    /// `native_lsb` in panel order (see `newt_stage_home::render_home_direct`).
+    pub fn paint_home_direct(
+        &self,
+        info: &HeaderInfo,
+        data: &HomeData<'_>,
+        msb: &mut Frame,
+        native_lsb: &mut Frame,
+        style: &HomeStyle<'_>,
+        cover: Option<&PreparedHomeCover<'_>>,
+    ) -> bool {
+        if self.rest.app.screen != Screen::Home { return false; }
+        newt_stage_home::render_home_direct(self.rest.app, info, data, msb, native_lsb, style, cover);
+        true
+    }
+
     /// Root reads the bar before lending its actual catalog/files; no Board
     /// loan coexists with a Home clock read. Preserve the existing focus-only/full-paint result for refresh.
     pub fn paint_library(

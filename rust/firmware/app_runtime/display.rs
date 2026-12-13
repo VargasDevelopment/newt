@@ -14,7 +14,7 @@ use newt_core::{
     sd_resume::SdResumeRecord,
 };
 use newt_input_policy::UiControl;
-use newt_stage_home::{HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle};
+use newt_stage_home::{HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle, PreparedHomeCover};
 
 /// Frozen display_receipt.h: current only after a blocking display return.
 #[derive(Default)]
@@ -376,14 +376,9 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
             if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Direct, with_regions, Refresh::Half), "home-stage")? {
                 continue;
             }
-            for (plane, sdk) in [(HomePlane::Lsb, GrayPlane::Lsb), (HomePlane::Msb, GrayPlane::Msb)] {
-                runtime.paint_home(info, data, plane, Some(logical), style, cover.as_ref());
-                #[cfg(feature = "a4")]
-                if let Some(drawer) = frontlight { drawer.compose_home(logical, plane); }
-                native(board, logical, true)?;
-                if !allow_gray_io(board.gray_copy_frame(sdk))? {
-                    break 'direct;
-                }
+            if !direct_planes(runtime, board, info, data, logical, style, cover.as_ref(),
+                #[cfg(feature = "a4")] frontlight)? {
+                break 'direct;
             }
             if allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home-stage").map(|_| ()))? {
                 return Ok(true);
@@ -397,6 +392,33 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
     native(board, logical, false)?;
     binary_panel(board, panels.as_deref_mut(), Refresh::Full, "home-fallback")?;
     Ok(false)
+}
+
+/// Copies Home's Lsb then Msb plane to the panel; false when it refused one.
+/// `logical` ends holding the Msb plane, which focus-only paints patch.
+fn direct_planes(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo,
+    data: &HomeData<'_>, logical: &mut Frame, style: &HomeStyle<'_>, cover: Option<&PreparedHomeCover<'_>>,
+    #[cfg(feature = "a4")] frontlight: Option<&super::frontlight::Drawer>,
+) -> Result<bool, Error> {
+    // The drawer composes over portrait planes, so each plane takes its own paint.
+    #[cfg(feature = "a4")]
+    if let Some(drawer) = frontlight {
+        for (plane, sdk) in [(HomePlane::Lsb, GrayPlane::Lsb), (HomePlane::Msb, GrayPlane::Msb)] {
+            runtime.paint_home(info, data, plane, Some(logical), style, cover);
+            drawer.compose_home(logical, plane);
+            native(board, logical, true)?;
+            if !allow_gray_io(board.gray_copy_frame(sdk))? { return Ok(false); }
+        }
+        return Ok(true);
+    }
+    // One paint for both planes: the Lsb plane lands in the panel frame already
+    // rotated. Off Home nothing paints, and both planes rotate `logical` as before.
+    if !runtime.paint_home_direct(info, data, logical, frame(board)?, style, cover) {
+        native(board, logical, true)?;
+    }
+    if !allow_gray_io(board.gray_copy_frame(GrayPlane::Lsb))? { return Ok(false); }
+    native(board, logical, true)?;
+    allow_gray_io(board.gray_copy_frame(GrayPlane::Msb))
 }
 
 /// An unconfirmed grayscale panel transaction falls through to B/W recovery;

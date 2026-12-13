@@ -1,6 +1,6 @@
 {
   "source_commit": "7f4a08f4dea9585d3ed441cc739c76d51e28a1c7",
-  "patch_sha256": "6ae4f2086c736fc38aff2708a8006424805f93e38d9e920705b9d4f48f9498e8",
+  "patch_sha256": "dc80bfdb3fa28cc4d3c2cee70325bdfe7dc30f4092f3780c8ee0010407ec89c8",
   "license": "MIT; Copyright (c) 2026 FreeInk; LICENSE retained in generated SDK",
   "files": {
     "libs/display/FreeInkDisplay/include/FreeInkDisplay.h": {
@@ -37,11 +37,11 @@
     },
     "libs/display/FreeInkDisplay/src/driver/Uc8279Driver.cpp": {
       "source_sha256": "8dc661cd20b745dfa4b8b62e939d30aac1fda599f19d38c0efc06c4d9434aa3c",
-      "patched_sha256": "f66f30d5dc3b3fceff38d07d65b4d6608461a31f176e98eba2d43fd89ebfb5e2"
+      "patched_sha256": "0e650c3fcd2a3789bee64edcf6fdf87388e6945232972602fc23fec10ed2bff7"
     },
     "libs/display/FreeInkDisplay/src/driver/Uc8279Driver.h": {
       "source_sha256": "7a322eca00db7b58e9b8e8f8d9be24af616123054277cc5247944fe00a905dd5",
-      "patched_sha256": "5cafcbf39b05775d07b487054269ec051899b79e74f4a7aba9424655609156c9"
+      "patched_sha256": "1ae7853115649e23e8bf6c5c837053cb49c9391c3d6f5ad5f69b973270db3121"
     },
     "libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp": {
       "source_sha256": "5f88dc2810736d67d19004fc20f5f6c492d89a7afcda170b9e3503e3d3709d50",
