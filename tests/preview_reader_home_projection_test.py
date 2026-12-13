@@ -102,12 +102,18 @@ def peer_writes(binary, world):
     # One changed locator per turn. Each sealed identity has a payload and a footer.
     assert sum('.ntci.' in line for line in writes) == 4, 'duplicate chapter write'
     assert not any('.ntpe.' in line for line in writes), 'unchanged estimate'
-    # A different card with the same durable records but no derived records
-    # needs both the current identity and its previous checkpoint again.
-    for record in (world / 'card/Newt/Cache/Meta').glob('*.ntci'):
-        record.unlink()
-    _, _, rows = cold(binary, world, (RIGHT, POWER))
-    assert len(list((world / 'card/Newt/Cache/Meta').glob('*.ntci'))) >= 2, 'missing peer'
+
+
+def card_return(binary, world):
+    # Remove the card before the first exit can publish. After reinsertion
+    # in this process both the missed peer and the new place need identities.
+    _, _, rows = cold(binary, world, (BACK, RIGHT, BACK, BACK, RIGHT, POWER), **{
+        'card.remove.read': 'home.nhp', 'card.remove.after_press': '3', 'card.return.press': '3',
+    })
+    cut = rows.index('removed /newt-sd/Newt/Cache/home.nhp')
+    writes = [i for i, row in enumerate(rows) if row.startswith('card-write ') and '.ntci.' in row]
+    assert len(writes) == 4 and min(writes) > cut, 'missing peer after card return'
+    assert sum(row.startswith('card-write ') and row.endswith('/home.nhp') for row in rows) == 1
 
 
 def neighbor(binary, world):
@@ -122,6 +128,18 @@ def neighbor(binary, world):
         (card / RESUME).unlink()
         frame, _, rows = cold(binary, card)
         assert frame == expected and any('/Cache/Meta/' in row for row in rows) == refuse
+
+
+def wake_during_exit(binary, world):
+    before = (world / CACHE).read_bytes()
+    _, log, rows = cold(binary, world, (BACK, RIGHT, POWER), **{
+        'sleep.wake_on_path': 'home.nhp', 'sleep.wake_on_operation': 'card-open',
+    })
+    assert 'Newt sleep request: resume=4, record=valid' in log
+    tap = rows.index('wake-tap /newt-sd/Newt/Cache/home.nhp')
+    assert not any(row.startswith(('card-write ', 'card-unlink ', 'card-rename '))
+                   and '/Cache/' in row for row in rows[tap + 1:])
+    assert (world / CACHE).read_bytes() == before
 
 
 def refused(binary, world):
@@ -145,9 +163,11 @@ def main():
                 projection(firmware, world, a4, direct)
             print(f'PASS {"A4" if a4 else "X3"} Reading sleep and Back update one Home sector')
         peer_writes(binary, shutil.copytree(root / 'x3', root / 'peers'))
+        card_return(binary, shutil.copytree(root / 'x3', root / 'pull'))
+        wake_during_exit(binary, shutil.copytree(root / 'x3', root / 'wake'))
         neighbor(binary, root / 'neighbor')
         refused(binary, shutil.copytree(root / 'x3', root / 'refused'))
-        print('PASS same and neighboring chapters, replacement card, refused projection and failed checkpoint')
+        print('PASS same and neighboring chapters, card return, wake, refused projection and failed checkpoint')
         if negative_controls(__file__):
             broken = rust_preview.control([NO_DURABLE_RESTORE], optimize=False)
             try:
