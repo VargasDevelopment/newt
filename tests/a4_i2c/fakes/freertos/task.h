@@ -16,3 +16,10 @@ void vTaskDelay(TickType_t ticks);
 void vTaskDelete(TaskHandle_t task);
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char* name, uint32_t stack_bytes, void* argument,
                                    UBaseType_t priority, TaskHandle_t* created, BaseType_t core);
+
+using StackType_t = unsigned char;
+struct StaticTask_t {};
+TaskHandle_t xTaskCreateStatic(TaskFunction_t, const char*, unsigned, void*, unsigned,
+                              StackType_t*, StaticTask_t*);
+void xTaskNotifyGive(TaskHandle_t);
+unsigned ulTaskNotifyTake(int, TickType_t);

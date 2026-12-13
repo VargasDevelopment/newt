@@ -5,6 +5,7 @@
 #include "../../input/native/a4_buttons.h"
 #include "a4_display.h"
 #include "a4_panel.h"
+#include "a4_peripherals.h"
 #include "a4_startup.h"
 #else
 #include "clock_transaction.h"
@@ -165,6 +166,7 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     auto& panel = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    salamander::a4::start_touch();
     panel.displayBuffer(modes[mode], false);
     salamander::a4::schedule_idle();
 #else

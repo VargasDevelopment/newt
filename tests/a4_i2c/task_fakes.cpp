@@ -15,6 +15,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char*, uint32_t, 
     return pdPASS;
 }
 #else
+#include <freertos/semphr.h>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -23,6 +24,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char*, uint32_t, 
 // owner_test.cpp's clock.
 void wait_ticks(TickType_t ticks);
 
+extern SemaphoreHandle_t display_mutex;
 bool loader_live;
 // The next loader creation fails.
 bool create_fails;
@@ -85,6 +87,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char* name, uint3
     assert(std::string(name) == "newt_gsl" && stack_bytes == 4096 && priority == 1 && !created);
     assert(core == 0 && "loader shares the UI core");
     assert(!loader_live && "two touch loaders");
+    assert((!display_mutex || display_mutex->held) && "paint started touch outside display lock");
     if (std::exchange(create_fails, false)) return 0;
     loader_live = true;
     loader_deleted = false;

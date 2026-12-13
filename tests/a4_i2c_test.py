@@ -83,6 +83,31 @@ def main():
             assert wrong_target.returncode and "A4 I2C port requires an A4 build" in wrong_target.stderr
         print("PASS A4 sources excluded from X3 and rejected if compiled there", flush=True)
 
+        # Compile the same board ABI functions that own the display lock, with
+        # GPIO, RTOS and SDK fakes in place of the device-only headers.
+        inputs = PORT.parents[2] / "input/native"
+        board = PORT.with_name("board.cpp").read_text()
+        buttons = (inputs / "input_bridge.cpp").read_text()
+        gray = PORT.with_name("grayscale.cpp").read_text()
+        button_start = buttons.index("using salamander::a4::Buttons;")
+        wake = "\n".join((
+            buttons[button_start:buttons.index("#else", button_start)],
+            board[board.index("int32_t nb_frame("):board.index("uint32_t nb_millis(")],
+            board[board.index("void nb_restart("):board.index("void nb_delay_ms(")],
+            gray,
+        ))
+        (scratch / "sdkconfig.h").write_text(
+            "#define CONFIG_IDF_TARGET_ESP32S3 1\n#define FREEINK_DRIVER_UC8279C 1\n#define FREEINK_CAP_TOUCH 1\n")
+
+        def compile_wake(code):
+            (scratch / "wake.inc").write_text(code)
+            for path in (FIXTURE / "wake_test.cpp", PORT.with_name("a4_display.cpp")):
+                subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1", "-I", scratch,
+                                "-I", FIXTURE / "fakes", "-I", PORT.parent, "-I", inputs,
+                                "-I", ROOT / "vendor/freeink-sdk/libs/display/FreeInkDisplay/include",
+                                "-c", path, "-o", scratch / (path.stem + ".o")],
+                               cwd=ROOT, env=environment, check=True)
+
         def run(source, name, clients=CLIENTS, overrides=()):
             program = scratch / name
             subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1",
@@ -90,15 +115,30 @@ def main():
                             "-I", GSL_INCLUDE,
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/BoardConfig/include",
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/FrontlightManager/src", source, *clients, FIXTURE / "owner_test.cpp",
-                            FIXTURE / "panel_fakes.cpp", FIXTURE / "task_fakes.cpp", "-o", program],
+                            FIXTURE / "panel_fakes.cpp", FIXTURE / "task_fakes.cpp",
+                            scratch / "wake_test.o", scratch / "a4_display.o", "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
                                   capture_output=True, text=True)
 
+        compile_wake(wake)
         positive = run(PORT, "owner")
         assert positive.returncode == 0, positive.stderr
         print(positive.stdout.strip(), flush=True)
         if args.negative_controls:
+            start = "    salamander::a4::start_touch();\n"
+            loan = "    auto* data = d.lendBuildStorage(&bytes);"
+            for name, before, after, witness in (
+                ("loan-start", loan, start + loan, "build storage started touch"),
+                ("bw-start", start + "    panel.displayBuffer", "    panel.displayBuffer", "B/W paint missed touch start"),
+                ("gray-start", start + "#endif", "#endif", "gray paint missed touch start"),
+            ):
+                assert wake.count(before) == 1, name
+                compile_wake(wake.replace(before, after))
+                result = run(PORT, name)
+                assert result.returncode != 0 and witness in result.stderr, (name, result.stderr)
+                print(f"PASS {name} negative control", flush=True)
+            compile_wake(wake)
             source = PORT.read_text()
             for name, before, after, witness in CONTROLS:
                 assert source.count(before) == 1, name

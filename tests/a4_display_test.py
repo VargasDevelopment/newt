@@ -219,14 +219,15 @@ public:
     subprocess.run(compile_test, check=True, cwd=ROOT)
     subprocess.run([program], check=True, cwd=root)
     if negative_controls(__file__):
-        for source, old, message in (
-            (worker, "        service_idle();", "blocking work left the booster on"),
-            (worker, "    start_touch();\n", "a frame never started the touch upload"),
-            (worker, "    join_touch();\n", "restart left the touch upload running"),
-            (restart, "    salamander::a4::sleep_display();", "restart skipped display sleep"),
+        for source, old, new, message in (
+            (worker, "        service_idle();", "", "blocking work left the booster on"),
+            (worker, "xSemaphoreTake(lock, portMAX_DELAY);", "xSemaphoreTake(lock, portMAX_DELAY); start_touch();",
+             "display lock started touch without a paint"),
+            (worker, "    join_touch();\n", "", "restart left the touch upload running"),
+            (restart, "    salamander::a4::sleep_display();", "", "restart skipped display sleep"),
         ):
             original = source.read_text()
-            source.write_text(replace(original, old, ""))
+            source.write_text(replace(original, old, new))
             subprocess.run(compile_test, check=True, cwd=ROOT)
             failed = subprocess.run([program], cwd=root, text=True, capture_output=True)
             assert failed.returncode != 0 and message in failed.stderr, failed.stderr
