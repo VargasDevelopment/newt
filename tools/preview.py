@@ -47,7 +47,7 @@ def main() -> None:
                         help="directory for PBM and lossless PNG files")
     parser.add_argument("--a4", action="store_true", help="the EEGO A4 build, whose frames are 552 x 768")
     args = parser.parse_args()
-    binary = cli(build(a4=args.a4))
+    binary = cli(build(a4=args.a4), a4=args.a4)
     name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
     export_preview(binary, name, args.screen, args.telemetry, args.actions, args.output,
                    args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,

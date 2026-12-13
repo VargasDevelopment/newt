@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""tools/preview.py --a4 writes the A4 frame as a lossless 552 x 768 PNG; X3 exports still refuse it."""
+"""tools/preview.py --a4 writes the A4 frame as a lossless 552 x 768 PNG from A4 fixtures; X3 exports
+still refuse it."""
 from pathlib import Path
 import struct
 import subprocess
@@ -27,12 +28,18 @@ def decoded(png):
                                    for y in range(height))
 
 
-def main():
+def export(*arguments):
+    """The A4 Home preview's PBM and PNG bytes."""
     with tempfile.TemporaryDirectory() as directory:
-        subprocess.run([sys.executable, "-B", str(ROOT / "tools/preview.py"), "--a4", "--output", directory],
-                       cwd=ROOT, check=True, capture_output=True)
-        pbm = (Path(directory) / "preview.pbm").read_bytes()
-        png = (Path(directory) / "preview.png").read_bytes()
+        subprocess.run([sys.executable, "-B", str(ROOT / "tools/preview.py"), "--a4", "--output", directory,
+                        *arguments], cwd=ROOT, check=True, capture_output=True)
+        return (Path(directory) / "preview.pbm").read_bytes(), (Path(directory) / "preview.png").read_bytes()
+
+
+def main():
+    pbm, png = export("--clock", "01:23")
+    # Only the A4's own clock chip fixture can carry the invented time to Home.
+    assert export("--clock", "14:59")[0] != pbm, "the A4 preview ignored its clock fixture"
     header = b"P4\n552 768\n"
     assert pbm.startswith(header), pbm[:16]
     assert decoded(png) == (552, 768, pbm[len(header):]), "the A4 PNG lost PBM pixels"
@@ -42,7 +49,7 @@ def main():
         assert "528 x 792 or 792 x 528" in str(error), error
     else:
         raise AssertionError("an X3 export accepted an A4 frame")
-    print("PASS preview --a4 exports a lossless 552 x 768 PNG; X3 exports refuse A4 frames")
+    print("PASS preview --a4 exports a lossless 552 x 768 PNG over A4 fixtures; X3 exports refuse A4 frames")
 
 
 if __name__ == "__main__":

@@ -79,6 +79,31 @@ def clock_registers(year, month, day, hour, minute):
     return bytes([0, bcd(minute), bcd(hour), weekday, bcd(day), bcd(month), bcd(year % 100)]) + bytes(9)
 
 
+def pcf8563(year, month, day, hour, minute, second=0, *, control1=0x00, vl=False, clkout=0x80):
+    """PCF8563 registers 0x00..0x0f: what the A4 board fake's clock reads."""
+    bcd = lambda value: (value // 10) << 4 | value % 10
+    regs = bytearray(16)
+    regs[0x00] = control1
+    regs[0x02] = bcd(second) | (0x80 if vl else 0x00)
+    regs[0x03] = bcd(minute)
+    regs[0x04] = bcd(hour)
+    regs[0x05] = bcd(day)
+    regs[0x06] = __import__('datetime').date(year, month, day).isoweekday() - 1
+    regs[0x07] = bcd(month) | (0x80 if year < 2000 else 0x00)
+    regs[0x08] = bcd(year % 100)
+    regs[0x0d] = clkout
+    return bytes(regs)
+
+
+def set_clock(directory, a4, when=None):
+    """The next run's clock chip: the X3's DS3231 or the A4's PCF8563, set to
+    `when` (year, month, day, hour, minute) or left unset."""
+    path = directory / ('pcf8563.bin' if a4 else 'clock.bin')
+    path.unlink(missing_ok=True)
+    if when:
+        path.write_bytes((pcf8563 if a4 else clock_registers)(*when))
+
+
 def clock_value(text):
     hours, colon, minutes = text.partition(':')
     if not (len(text) == 5 and colon and hours.isdigit() and minutes.isdigit()
@@ -306,7 +331,7 @@ def play(firmware, directory, keys):
         raise Invalid(str(error)) from None
 
 
-def seed_statistics(firmware, directory, state):
+def seed_statistics(firmware, directory, state, a4=False):
     """Statistics the firmware itself counted: Library's first book (the
     embedded sample counts nothing) read on each fixture evening, with a
     page turn every four minutes so no interval idles out."""
@@ -318,8 +343,7 @@ def seed_statistics(firmware, directory, state):
     dated = state not in ('undated', 'crossink-undated')
     for (year, month, day, hour, minute), minutes in READING:
         fresh(directory)
-        if dated:
-            (directory / 'clock.bin').write_bytes(clock_registers(year, month, day, hour, minute))
+        set_clock(directory, a4, (year, month, day, hour, minute) if dated else None)
         turns = []
         for index in range(minutes // 4):
             turns += [WAIT_MINUTE] * 4 + [RIGHT if index % 2 == 0 else LEFT]
@@ -411,9 +435,9 @@ def world(firmware, directory, options):
                                       *([BAR_OFF] if options['bar'] == 'off' else [])])
     conf = library(options['library'], directory / 'card')
     if options['stats']:
-        conf.update(seed_statistics(firmware, directory, options['stats']))
+        conf.update(seed_statistics(firmware, directory, options['stats'], options['a4']))
     fresh(directory)
-    update_fixtures.write(directory, update=options['update'], other_firmware=options['other'],
+    update_fixtures.write(directory, update=options['update'], other_firmware=options['other'], a4=options['a4'],
                           run=lambda keys: (play(firmware, directory, keys), fresh(directory)))
     if options['update'] in ('updated', 'updated-longest'):
         older_seen_build(directory / 'card/Newt/State/newt-seen.nrs')
@@ -423,8 +447,7 @@ def world(firmware, directory, options):
         conf.update(app_world(firmware, directory, options['app']))
     write_conf(directory, conf)
     fresh(directory)
-    if options['clock']:
-        (directory / 'clock.bin').write_bytes(clock_registers(*options['date'], *options['clock']))
+    set_clock(directory, options['a4'], (*options['date'], *options['clock']) if options['clock'] else None)
 
 
 def installer_setup_world(directory, scene):
@@ -444,8 +467,8 @@ def installer_setup_world(directory, scene):
     return () if scene == 'consent' else (CONFIRM,)
 
 
-def preview(firmware, arguments):
-    options = parse(arguments)
+def preview(firmware, arguments, a4=False):
+    options = {**parse(arguments), 'a4': a4}
     with tempfile.TemporaryDirectory(prefix='newt-preview-') as scratch:
         directory = Path(scratch)
         if scene := options['installer_setup']:
@@ -493,12 +516,14 @@ def prepared_library(firmware, arguments):
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--firmware', type=Path, required=True)
+    # The A4 build reads A4 fixtures: its own clock chip and image mark.
+    parser.add_argument('--a4', action='store_true')
     known, arguments = parser.parse_known_args()
     try:
         if arguments[:1] == ['prepared-library']:
             frame, receipt = prepared_library(known.firmware, arguments[1:])
         else:
-            frame, receipt = preview(known.firmware, arguments)
+            frame, receipt = preview(known.firmware, arguments, known.a4)
     except Invalid as error:
         print(f'newt-preview: {error}', file=sys.stderr)
         return 2

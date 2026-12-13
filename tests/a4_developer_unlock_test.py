@@ -40,6 +40,15 @@ def developer_after_cold_boot(firmware, switch):
         return frame[len(HEADER):]
 
 
+def value_left(frame):
+    """The leftmost pixel of Test builds' right-aligned value, which focus draws light on dark."""
+    def ink(x, y):
+        return bool(frame[y * 69 + x // 8] & (0x80 >> x % 8))
+    xs = range(VALUE_COLUMNS.start * 8, VALUE_COLUMNS.stop * 8)
+    background = ink(xs.start, VALUE_ROWS.start)
+    return min(x for y in VALUE_ROWS for x in xs if ink(x, y) != background)
+
+
 def test_builds_survive(firmware):
     # The unswitched world is the matched control: the same page, Test builds Off.
     on = developer_after_cold_boot(firmware, switch=True)
@@ -48,6 +57,8 @@ def test_builds_survive(firmware):
     assert changed, "Test builds did not survive a cold boot"
     assert all(row in VALUE_ROWS and column in VALUE_COLUMNS for row, column in changed), \
         "the Developer page changed outside Test builds' value"
+    # In the pinned face "On" is narrower than "Off", so the switched value starts further right.
+    assert value_left(on) > value_left(off), "Test builds did not switch On"
     print("PASS A4 touch unlocks Developer, switches Test builds on and keeps it over a cold boot")
 
 
@@ -67,6 +78,16 @@ def main():
         else:
             raise AssertionError("unsaved Test builds negative control survived")
         print("PASS A4 negative control: unsaved Test builds")
+        with rust_preview.dependency_control_batch(a4=True) as build:
+            swapped = build([], dependencies=[
+                ("device-ui/src/developer.rs", 'if on { b"On" } else { b"Off" }', 'if on { b"Off" } else { b"On" }')])
+            try:
+                test_builds_survive(swapped)
+            except AssertionError as error:
+                assert "did not switch On" in str(error), error
+            else:
+                raise AssertionError("swapped Test builds value negative control survived")
+        print("PASS A4 negative control: swapped Test builds value")
 
 
 if __name__ == "__main__":

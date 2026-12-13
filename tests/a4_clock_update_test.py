@@ -12,7 +12,7 @@ cancel/return to Reading.
 These are Virtual A4 host facts only; physical RF, TLS, and PCF8563 battery
 retention remain hardware checks.
 """
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
 import re
@@ -28,6 +28,7 @@ from device_profiles import A4, X3  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 import host_common  # noqa: E402
 import preview_driver  # noqa: E402
+from preview_driver import pcf8563  # noqa: E402
 import rust_preview  # noqa: E402
 import update_fixtures  # noqa: E402
 
@@ -55,27 +56,6 @@ CONTROLS = (
      "        ports.request(page)?;\n        ports.restart(into)",
      "        let _ = (page, into);\n        Ok(false)"),
 )
-
-
-def bcd(value):
-    return (value // 10) << 4 | (value % 10)
-
-
-def pcf8563(year, month, day, hour, minute, second=0, *, control1=0x00, vl=False, clkout=0x80):
-    """Build a 16-byte PCF8563 register bank (0x00..0x0f)."""
-    weekday = date(year, month, day).isoweekday() - 1  # 0..6
-    century = 0x80 if year < 2000 else 0x00
-    regs = bytearray(16)
-    regs[0x00] = control1
-    regs[0x02] = bcd(second) | (0x80 if vl else 0x00)
-    regs[0x03] = bcd(minute)
-    regs[0x04] = bcd(hour)
-    regs[0x05] = bcd(day)
-    regs[0x06] = weekday
-    regs[0x07] = bcd(month) | century
-    regs[0x08] = bcd(year % 100)
-    regs[0x0d] = clkout
-    return bytes(regs)
 
 
 def target_image(profile, version, project="Newt"):
