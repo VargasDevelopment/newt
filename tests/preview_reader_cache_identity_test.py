@@ -423,7 +423,7 @@ def reopen(binary, seed, name, *, remove=None, replaced=False, **conf):
     spine, character = map(int, PAGE.findall(log)[-1])
     rows = [line.split(' ', 1) for line in (world / 'card-trace.txt').read_text().splitlines()]
     # Missing Meta identities also probe their legacy paths under Pages.
-    rows = [(op, path) for op, path in rows if path.endswith('.fibp')]
+    rows = [(op, path) for op, path in rows if path.endswith('.FBP')]
     counts = Counter(op for op, _ in rows)
     chapter = next(Path(path).name for op, path in rows if op == 'card-open')
     return frames[-1], (spine, character), flags, chapter, tuple(counts[op] for op in PROBE_CALLS)
