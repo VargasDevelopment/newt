@@ -129,7 +129,7 @@ fn draw_ring(c: &mut UiCanvas<'_>, h: &HistoryHabits, cx: i32, cy: i32) {
             c.annular_wedge(edge, None);
         }
     }
-    let total = h.buckets.iter().map(|&b| u64::from(b)).sum::<u64>().min(u64::from(u32::MAX)) as u32;
+    let total = h.buckets.iter().copied().fold(0, u32::saturating_add);
     let room = 2 * INNER - 8;
     let mut buf = [0u8; 24];
     Line::new(&mut buf).dur(total, true);

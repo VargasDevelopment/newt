@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+mod books;
 mod calendar;
 mod compare;
 mod habits;
@@ -25,10 +26,9 @@ use newt_core::{
     reading_history::{
         ArchiveStatus, CivilDate, CoverageCounts, DayEvidence, HistoryActivity, HistoryCalendar, HistoryCompare,
         HistoryDays, HistoryHabits, HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit,
-        Retrospective, system_history_days,
+        BookChart, BookSummary, Lookup, Retrospective, system_history_days,
     },
     reading_stats::{DAY_UNSET, MONTH_NONE},
-    stats_clock::stats_date,
     stats_graph_data::STATS_GRAPH_MAX_DAYS,
 };
 use newt_system_ui::{HitTargetSink, PAGE_BODY_TOP, PAGE_LEFT, PAGE_WIDTH};
@@ -47,7 +47,8 @@ pub enum HistoryContent {
     Activity(HistoryActivity),
     Habits(HistoryHabits),
     Compare(HistoryCompare),
-    Retrospective(Retrospective),
+    Retrospective(Retrospective, BookSummary),
+    ByBook(BookChart),
     Undated,
     Days(HistoryDays),
     TimeOfDay(HistoryPeriods),
@@ -66,6 +67,7 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
+    #[inline(never)]
     fn new(buf: &'a mut [u8]) -> Self {
         if let Some(first) = buf.first_mut() { *first = 0; }
         Self { buf, len: 0 }
@@ -80,6 +82,7 @@ impl<'a> Line<'a> {
         if self.len < self.buf.len() { self.buf[self.len] = 0; }
     }
 
+    #[inline(never)]
     fn str(&mut self, s: &str) { self.bytes(s.as_bytes()); }
 
     #[inline(never)]
@@ -132,6 +135,7 @@ impl<'a> Line<'a> {
         }
     }
 
+    #[inline(never)]
     fn maybe_capped(&mut self, seconds: u32, capped: bool) {
         if capped {
             self.bytes(b"At least ");
@@ -155,6 +159,11 @@ pub fn render_history_to(
     let mut page = SystemPage::primary(
         frame, bar, history_buttons(visit, data.availability), Some(b"Reading history"), targets,
     );
+    if visit.counting() {
+        render_unavailable(page.canvas(), StatsAvailability::Counting, false);
+        books::cancel(&mut page);
+        return;
+    }
     if data.availability != StatsAvailability::Ready {
         let insights = visit.tab() == HistoryTab::Insights;
         render_unavailable(page.canvas(), data.availability, insights);
@@ -166,14 +175,15 @@ pub fn render_history_to(
     draw_upper_tabs(&mut page, visit);
     match &data.content {
         HistoryContent::AllTime(summary) => {
-            render_all_time(page.canvas(), summary);
+            render_all_time(page.canvas(), summary, visit.lookup);
             draw_all_time_periods_row(&mut page);
         }
         HistoryContent::Calendar(data) => calendar::draw(&mut page, visit, data),
         HistoryContent::Activity(data) => activity::draw(page.canvas(), data),
         HistoryContent::Habits(data) => habits::draw(page.canvas(), data),
-        HistoryContent::Compare(data) => compare::draw(page.canvas(), data),
-        HistoryContent::Retrospective(data) => retrospective::draw(page.canvas(), data),
+        HistoryContent::Compare(data) => compare::draw(page.canvas(), data, visit.lookup),
+        HistoryContent::Retrospective(data, result) => retrospective::draw(page.canvas(), data, visit.lookup, result),
+        HistoryContent::ByBook(chart) => books::draw(page.canvas(), chart, visit.lookup),
         HistoryContent::Undated => match visit.view {
             HistoryView::Activity => activity::draw_undated(page.canvas(), b"7-day average"),
             HistoryView::Habits => activity::draw_undated(page.canvas(), b"Time of day"),
@@ -189,7 +199,14 @@ pub fn render_history_to(
             }
         }
     }
+    if visit.can_request() { books::request(&mut page, visit); }
     draw_lower_nav(&mut page, visit);
+}
+
+#[inline(never)]
+fn date_parts(day: u16) -> (u16, u8, u8) {
+    let d = newt_core::stats_clock::stats_date(day);
+    (d.year, d.month, d.day)
 }
 
 fn month_name(month: u16) -> &'static str { FULL_MONTHS[usize::from(month % 12)] }
@@ -204,6 +221,7 @@ fn import_error_msg(status: ArchiveStatus) -> Option<&'static [u8]> {
     }
 }
 
+#[inline(never)]
 fn note_line(c: &mut UiCanvas<'_>, top: &mut i32, limit: i32, s: &[u8]) {
     if *top + 22 <= limit {
         text(c, PAGE_LEFT, *top, s, 17, false, PAGE_WIDTH);
@@ -211,6 +229,7 @@ fn note_line(c: &mut UiCanvas<'_>, top: &mut i32, limit: i32, s: &[u8]) {
     }
 }
 
+#[inline(never)]
 fn foot_line(c: &mut UiCanvas<'_>, y: i32, s: &[u8]) {
     text(c, PAGE_LEFT, y, s, 19, false, PAGE_WIDTH);
 }
@@ -233,12 +252,14 @@ fn render_unavailable(c: &mut UiCanvas<'_>, availability: StatsAvailability, res
     para(c, PAGE_LEFT, top + 46, body, 21, PAGE_WIDTH, limit);
 }
 
+#[inline(never)]
 fn metric_row(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: &[u8]) {
     let vw = width(value, 24, true).min(264);
     text(c, PAGE_LEFT, top, label, 21, false, (PAGE_WIDTH - vw - 12).max(0));
     text(c, PAGE_LEFT + PAGE_WIDTH - vw, top - 2, value, 24, true, vw);
 }
 
+#[inline(never)]
 fn metric_count(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: u32, one: &str, many: &str) {
     let mut buf = [0u8; 32];
     let mut l = Line::new(&mut buf);
@@ -248,7 +269,7 @@ fn metric_count(c: &mut UiCanvas<'_>, top: i32, label: &[u8], value: u32, one: &
     metric_row(c, top, label, &buf);
 }
 
-fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary) {
+fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
     let s = &h.summary;
     text(c, PAGE_LEFT, CONTENT_TOP + if TOUCH { 4 } else { 6 }, b"All time", 32, true, PAGE_WIDTH);
     let empty_totals = s.total_seconds == 0 && s.books_finished == 0
@@ -300,7 +321,12 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary) {
     metric_count(c, top, b"Sessions (1 min+)", s.sessions, "session", "sessions");
     top += pitch;
     metric_count(c, top, b"Page turns", s.pages, "page", "pages");
-    top = if TOUCH { 546 } else { top + pitch + 10 };
+    if lookup == Lookup::Ready {
+        let mut l = Line::new(&mut buf);
+        l.u32(h.unfinished.into());
+        metric_row(c, 559, b"Books listed as started but unfinished", &buf);
+    }
+    top = if lookup != Lookup::Hidden { 611 } else if TOUCH { 546 } else { top + pitch + 10 };
 
     let limit = NAV_RULE_Y - 6;
     if h.future_activity_seen {
@@ -331,14 +357,14 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary) {
     } else if !h.week_verified && h.first_observed_day != DAY_UNSET && h.coverage.is_complete()
         && !h.future_activity_seen && !h.import_status.is_error()
     {
-        let first = stats_date(h.first_observed_day);
+        let (_, month, day) = date_parts(h.first_observed_day);
         let mut line = [0u8; 48];
         {
             let mut l = Line::new(&mut line);
             l.bytes(b"Records start on ");
-            l.u32(u32::from(first.day));
+            l.u32(u32::from(day));
             l.bytes(b" ");
-            l.str(MONTHS[usize::from(first.month.saturating_sub(1)) % 12]);
+            l.str(MONTHS[usize::from(month - 1)]);
             l.bytes(b".");
         }
         note_line(c, &mut top, limit, &line);
@@ -527,11 +553,11 @@ fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
             if d.longest_tied {
                 l.bytes(" · tied".as_bytes());
             } else {
-                let date = stats_date(g.last_day.wrapping_sub(u16::from(g.count - 1 - d.longest_slot)));
+                let (_, month, day) = date_parts(g.last_day - u16::from(g.count - 1 - d.longest_slot));
                 l.bytes(" · ".as_bytes());
-                l.u32(u32::from(date.day));
+                l.u32(u32::from(day));
                 l.bytes(b" ");
-                l.str(MONTHS[usize::from(date.month.saturating_sub(1)) % 12]);
+                l.str(MONTHS[usize::from(month - 1)]);
             }
         }
         let vw = width(&val, 21, true).min(PAGE_WIDTH - 170);

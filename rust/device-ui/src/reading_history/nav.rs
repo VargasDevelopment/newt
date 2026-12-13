@@ -27,17 +27,20 @@ pub fn history_buttons(visit: &HistoryVisit, availability: StatsAvailability) ->
     if availability != StatsAvailability::Ready {
         return SystemButtons::back_only(b"Back");
     }
+    let request = visit.books_button().then_some(if visit.view == HistoryView::ByBook {
+        b"Load".as_slice()
+    } else { b"Books".as_slice() });
     if visit.mode == HistoryMode::Dates {
         return SystemButtons::explicit(
             Some(b"Views"),
-            visit.can_toggle().then_some(if visit.rings() { b"Map".as_slice() } else { b"Rings" }),
+            request.or_else(|| visit.can_toggle().then_some(if visit.rings() { b"Map".as_slice() } else { b"Rings" })),
             visit.can_step_earlier().then_some(b"Earlier".as_slice()),
             visit.can_step_later().then_some(b"Later".as_slice()),
         );
     }
     SystemButtons::explicit(
         Some(b"Back"),
-        (!TOUCH && visit.can_enter_dates()).then_some(b"Dates".as_slice()),
+        request.or_else(|| (!TOUCH && visit.can_enter_dates()).then_some(b"Dates".as_slice())),
         visit.view.previous().map(|_| b"Prev".as_slice()),
         visit.view.next().map(|_| b"Next".as_slice()),
     )
@@ -70,6 +73,7 @@ fn view_label(view: HistoryView) -> &'static [u8] {
         HistoryView::Compare => b"Compare",
         HistoryView::Annual => b"Annual",
         HistoryView::Monthly => b"Monthly",
+        HistoryView::ByBook => b"By book",
     }
 }
 
@@ -159,8 +163,9 @@ fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVi
         Habits => &[Activity, Compare],
         Activity => &[Habits, Compare],
         Compare => &[Habits, Activity],
-        Monthly => &[Annual],
-        Annual => &[Monthly],
+        Monthly => &[Annual, ByBook],
+        Annual => &[Monthly, ByBook],
+        ByBook => &[Annual, Monthly],
     };
     let inset = if dated { STEP_WIDTH + STEP_GAP } else { 0 };
     let left = SAFE_LEFT + inset;

@@ -6,7 +6,7 @@
 use super::{
     CandList, InsightCandidate, InsightCode, InsightScope, InsightsReducer, MonthInsights,
     PeriodLabel, QuarterStats, WindowStats,
-    math::{frac_diff_ge, frac_ratio_ge, ratio_band, round_pct_half_up, s2_adjusted_band, share_diff_band},
+    math::{frac_diff_ge, frac_ratio_ge, ratio_band, round_pct_half_up, weekend_band, share_diff_band},
 };
 
 #[inline]
@@ -78,8 +78,8 @@ fn eval_s1(r: &MonthInsights, out: &mut CandList<'_>) {
     if !ab_ready(r, true) { return; }
     let (Some((la, sum_a)), Some((lb, sum_b))) = (bucket_leader(&r.a), bucket_leader(&r.b)) else { return; };
     if la == lb { return; }
-    if r.plan.multi_month_ab && (u16::from(r.a.month_leader_votes[la]) * 3 < u16::from(r.a.bucket_months) * 2
-        || u16::from(r.b.month_leader_votes[lb]) * 3 < u16::from(r.b.bucket_months) * 2)
+    if r.plan.multi_month_ab && (u16::from(r.a.month_leader_votes[la]) * 3 < u16::from(r.a.months_seen) * 2
+        || u16::from(r.b.month_leader_votes[lb]) * 3 < u16::from(r.b.months_seen) * 2)
     { return; }
     let (fb, fp) = share_diff_band(r.a.buckets[la], sum_a, r.b.buckets[la], sum_b);
     let (gb, gp) = share_diff_band(r.b.buckets[lb], sum_b, r.a.buckets[lb], sum_a);
@@ -148,19 +148,17 @@ fn eval_s2(r: &MonthInsights, out: &mut CandList<'_>) {
     if !ab_ready(r, false) || r.a.weekend_qual_days < 3 || r.a.weekday_qual_days < 3
         || r.b.weekend_qual_days < 3 || r.b.weekday_qual_days < 3
     { return; }
-    let (raw_band, raw_pos) = share_diff_band(r.b.weekend_seconds, r.b.total_seconds, r.a.weekend_seconds, r.a.total_seconds);
-    if raw_band == 0 { return; }
-    let adj_band = s2_adjusted_band(
+    let (band, raw_pos) = weekend_band(
         (r.a.weekend_seconds, r.a.total_seconds, r.a.weekend_days, r.a.covered_days),
         (r.b.weekend_seconds, r.b.total_seconds, r.b.weekend_days, r.b.covered_days),
-        raw_pos,
     );
+    if band == 0 { return; }
     let (Some((pa, ea)), Some((pb, eb))) = (
         round_pct_half_up(r.a.weekend_seconds, r.a.total_seconds),
         round_pct_half_up(r.b.weekend_seconds, r.b.total_seconds),
     ) else { return; };
-    if adj_band > 0 && pa != pb && (pb > pa) == raw_pos {
-        out.push_ab(r, InsightCode::S2, raw_band.min(adj_band), u8::from(raw_pos), (u8::from(ea) << 1) | u8::from(eb), u32::from(pa), u32::from(pb));
+    if pa != pb && (pb > pa) == raw_pos {
+        out.push_ab(r, InsightCode::S2, band, u8::from(raw_pos), (u8::from(ea) << 1) | u8::from(eb), u32::from(pa), u32::from(pb));
     }
 }
 

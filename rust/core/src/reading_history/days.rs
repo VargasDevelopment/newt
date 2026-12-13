@@ -134,7 +134,7 @@ impl<'a, F: FnMut(u16, &mut StatsMonth) -> ArchiveStatus> CheckedMonthCache<'a, 
             self.seen_len += 1;
         }
         for &bs in &block.bucket_seconds {
-            self.bucket_sum = self.bucket_sum.saturating_add(u64::from(bs));
+            self.bucket_sum += u64::from(bs);
         }
     }
 
@@ -260,6 +260,7 @@ pub fn query_history_days(
 
     let mut recorded_months = [MONTH_NONE; 3];
     let mut recorded_len = 0usize;
+    // At most STATS_GRAPH_MAX_DAYS u16 native values and four u32 buckets per month.
     let mut window_buckets = 0u64;
     let mut record_month = |coverage: &mut CoverageCounts, month: u16, status: ArchiveStatus| {
         if !recorded_months[..recorded_len].contains(&month) && recorded_len < recorded_months.len() {
@@ -298,7 +299,7 @@ pub fn query_history_days(
             if record_month(&mut out.coverage, month, status) {
                 if let Some(b) = block {
                     for &bs in &b.bucket_seconds {
-                        window_buckets = window_buckets.saturating_add(u64::from(bs));
+                        window_buckets += u64::from(bs);
                     }
                     if let Some(t) = today {
                         if month == t.month_key() && has_future_day_in_month(b, t) {
@@ -342,19 +343,19 @@ pub fn query_history_days(
         };
 
         out.evidence[slot] = evidence;
-        if evidence.is_covered() { out.covered_days = out.covered_days.saturating_add(1); }
-        if evidence.is_native_covered() { out.native_covered_days = out.native_covered_days.saturating_add(1); }
+        if evidence.is_covered() { out.covered_days += 1; }
+        if evidence.is_native_covered() { out.native_covered_days += 1; }
         if evidence == DayEvidence::Imported || (evidence == DayEvidence::Measured && cross_read) {
-            out.imported_days = out.imported_days.saturating_add(1);
+            out.imported_days += 1;
         }
-        if evidence.is_missing_or_damaged() { out.missing_days = out.missing_days.saturating_add(1); }
+        if evidence.is_missing_or_damaged() { out.missing_days += 1; }
         match evidence {
             DayEvidence::Measured => {
                 out.graph.kinds[slot] = StatsDayKind::Timed;
                 out.graph.seconds[slot] = display_secs;
-                out.total_native_seconds = out.total_native_seconds.saturating_add(display_secs);
+                out.total_native_seconds += display_secs;
                 if native_secs >= STREAK_SECONDS || cross_read {
-                    out.qualifying_days = out.qualifying_days.saturating_add(1);
+                    out.qualifying_days += 1;
                 } else {
                     out.all_positive_qualifying = false;
                 }
@@ -377,7 +378,7 @@ pub fn query_history_days(
             DayEvidence::Imported => {
                 out.graph.kinds[slot] = StatsDayKind::Untimed;
                 out.graph.seconds[slot] = display_secs;
-                out.qualifying_days = out.qualifying_days.saturating_add(1);
+                out.qualifying_days += 1;
             }
             DayEvidence::PreStart
             | DayEvidence::AbsentArchive

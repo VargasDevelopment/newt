@@ -98,7 +98,10 @@ fn retrospective_navigation_clamps_at_the_ends_and_preserves_the_selected_month(
     let front = |v: &mut HistoryVisit, a| v.dispatch(a, false, X3_SYSTEM_DAYS);
     assert_eq!(side(&mut visit, Action::Previous), HistoryDispatch::Repaint);
     assert_eq!(visit.view, HistoryView::Monthly);
+    assert_eq!(front(&mut visit, Action::Next), HistoryDispatch::Repaint);
+    assert_eq!(visit.view, HistoryView::ByBook);
     assert_eq!(front(&mut visit, Action::Next), HistoryDispatch::Ignored);
+    assert_eq!(front(&mut visit, Action::Previous), HistoryDispatch::Repaint);
     assert_eq!(front(&mut visit, Action::Previous), HistoryDispatch::Repaint);
     assert_eq!(visit.view, HistoryView::Annual);
     assert_eq!(front(&mut visit, Action::Previous), HistoryDispatch::Ignored);

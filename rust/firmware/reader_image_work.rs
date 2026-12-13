@@ -233,6 +233,10 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
     ) -> bool {
+        if ui.app.screen == Screen::Stats && let crate::rest_app::VisitState::History(visit) = &mut ui.visit
+            && visit.counting() {
+            return home.lookup_books(visit, ui.home_refresh, logical, events.queue);
+        }
         if self.exit_metadata.is_some()
             && self.exit_metadata_idle_timeouts < 2
             && !home.facts.barrier_owed()

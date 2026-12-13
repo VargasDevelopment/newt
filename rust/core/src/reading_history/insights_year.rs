@@ -6,18 +6,18 @@
 #![forbid(unsafe_code)]
 
 use super::{
+    days_in_month,
     ArchiveStatus, BaselinePlan, CandList, CivilDate, CoverageProof, DayRange, InsightCandidate,
     InsightScope, InsightSelection, MonthInsights, PeriodLabel, QuarterStats, math::add_checked,
     month_range, rules,
 };
 use crate::{
     reading_stats::{MONTH_NONE, StatsLedger, StatsMonth},
-    stats_clock::days_in_month,
 };
 
 impl BaselinePlan {
-    // Firmware callers know the scope, so unused history-wide work can drop out.
-    #[inline(always)]
+    // Share the same locked period boundaries across charts and book lookups.
+    #[inline(never)]
     pub(in crate::reading_history) fn lock_full(
         scope: InsightScope,
         today: Option<CivilDate>,
@@ -99,10 +99,10 @@ pub(super) fn span_months(first: u16, last: u16) -> Option<DayRange> {
 
 impl QuarterStats {
     fn push_month(&mut self, days: u16, mq: u16, mtot: u32, mbuck: u32, dcap: bool, bcap: bool) {
-        self.covered_days = self.covered_days.saturating_add(days);
-        self.qual_days = self.qual_days.saturating_add(mq);
+        self.covered_days += days;
+        self.qual_days += mq;
         self.min_month_qual = self.min_month_qual.min(mq);
-        self.months_seen = self.months_seen.saturating_add(1);
+        self.months_seen += 1;
         add_checked(&mut self.total_seconds, mtot, &mut self.has_day_cap);
         add_checked(&mut self.bucket_seconds, mbuck, &mut self.has_bucket_cap);
         self.has_day_cap |= dcap;
@@ -181,7 +181,7 @@ impl InsightsReducer {
             if s == u16::MAX {
                 dcap = true;
             }
-            add_checked(&mut mtot, u32::from(s), &mut dcap);
+            mtot += u32::from(s);
         }
         for &b in &block.bucket_seconds {
             if b == u32::MAX {

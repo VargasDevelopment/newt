@@ -9,13 +9,13 @@ use super::{
 };
 use crate::{UiCanvas, para, text, width};
 use newt_core::{
-    reading_history::{CivilDate, CompareState, CompareStop, CompareYear, HistoryCompare},
+    reading_history::{CivilDate, CompareState, CompareStop, CompareYear, HistoryCompare, Lookup, Observation},
     reading_stats::FIRST_MONTH,
 };
 use newt_ui_canvas::{HATCH_FWD, HATCH_REV};
 
 const AXIS_W: i32 = 52;
-const PLOT_H: i32 = if TOUCH { 222 } else { 246 };
+const PLOT_H: i32 = if TOUCH { 170 } else { 204 };
 const HEAD_Y: i32 = nav::CONTENT_TOP + 6;
 const LEGEND_Y: i32 = HEAD_Y + 44;
 const BASE_Y: i32 = LEGEND_Y + 60 + PLOT_H;
@@ -36,7 +36,7 @@ const STEPS: [u32; 24] = [
 const INITIALS: &[u8; 12] = b"JFMAMJJASOND";
 
 #[inline(never)]
-pub(super) fn draw(c: &mut UiCanvas<'_>, h: &HistoryCompare) {
+pub(super) fn draw(c: &mut UiCanvas<'_>, h: &HistoryCompare, lookup: Lookup) {
     text(c, PAGE_LEFT, HEAD_Y, b"Time read", 32, true, 200);
     activity::draw_credit(c);
     let body_y = HEAD_Y + 52;
@@ -65,7 +65,7 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, h: &HistoryCompare) {
             l.bytes(b" once both are on record.");
         }
         CompareState::Ready => {
-            draw_ready(c, h);
+            draw_ready(c, h, lookup);
             return;
         }
     }
@@ -73,7 +73,7 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, h: &HistoryCompare) {
 }
 
 #[inline(never)]
-fn draw_ready(c: &mut UiCanvas<'_>, h: &HistoryCompare) {
+fn draw_ready(c: &mut UiCanvas<'_>, h: &HistoryCompare, lookup: Lookup) {
     let monthly = h.monthly();
     let mode: &[u8] = if monthly { b"Cumulative by month" } else { b"Cumulative from 1 Jan" };
     let mw = width(mode, 17, false);
@@ -84,7 +84,7 @@ fn draw_ready(c: &mut UiCanvas<'_>, h: &HistoryCompare) {
     let (left, w) = (PAGE_LEFT + AXIS_W, PAGE_WIDTH - AXIS_W);
     let base = BASE_Y;
     let most = [&h.earlier, &h.later].iter().map(|y| y.through(y.plotted_days(monthly))).max().unwrap_or(0);
-    let step = STEPS.iter().copied().find(|s| u64::from(*s) * 240 >= u64::from(most)).unwrap_or(STEPS[23]);
+    let step = STEPS.iter().copied().find(|s| *s * 240 >= most).unwrap_or(STEPS[23]);
     draw_axis(c, left, w, base, step);
     draw_curves(c, h, monthly, left, w, base, step * 240);
     for (m, initial) in INITIALS.iter().enumerate() {
@@ -92,7 +92,8 @@ fn draw_ready(c: &mut UiCanvas<'_>, h: &HistoryCompare) {
         let lw = width(lbl, 16, false);
         text(c, left + (2 * m as i32 + 1) * w / 24 - lw / 2, base + 6, lbl, 16, false, lw);
     }
-    draw_notes(c, h, monthly);
+    draw_notes(c, h, monthly, lookup);
+
 }
 
 #[inline(never)]
@@ -167,7 +168,8 @@ fn level(y: &CompareYear, monthly: bool, x: i32, w: i32) -> Option<u32> {
         return (d <= y.valid_days).then(|| y.through(d));
     }
     let edge = |k: u8| u32::from(k) * w / 12;
-    let k = (0..12u8).rev().find(|&k| edge(k) <= x).unwrap_or(0);
+    // Largest k with floor(k*w/12) <= x, capped at the last segment.
+    let k = (((x + 1) * 12 - 1) / w).min(11) as u8;
     let before = if k == 0 { 0 } else { y.month_end(k - 1) };
     if edge(k) == x {
         return (before <= y.valid_days).then(|| y.through(before));
@@ -176,7 +178,7 @@ fn level(y: &CompareYear, monthly: bool, x: i32, w: i32) -> Option<u32> {
     if after > y.valid_days { return None; }
     let (v0, v1) = (y.through(before), y.through(after));
     let (dx, span) = (x - edge(k), edge(k + 1) - edge(k));
-    Some(v0 + (u64::from(v1 - v0) * u64::from(dx) / u64::from(span)) as u32)
+    Some(v0 + (v1 - v0) * dx / span)
 }
 
 #[inline(never)]
@@ -233,14 +235,31 @@ fn end_marker(c: &mut UiCanvas<'_>, x: i32, y: i32, series: &CompareYear, later:
 }
 
 #[inline(never)]
-fn draw_notes(c: &mut UiCanvas<'_>, h: &HistoryCompare, monthly: bool) {
+fn draw_notes(c: &mut UiCanvas<'_>, h: &HistoryCompare, monthly: bool, lookup: Lookup) {
     let (mut top, limit) = (NOTES_Y, NOTES_LIMIT);
     let mut buf = [0u8; 144];
+    if monthly {
+        let leap = if h.later.length() == 366 { h.later.year } else { h.earlier.year };
+        let mut l = Line::new(&mut buf);
+        l.bytes(b"Paired by month: February ");
+        l.u32(u32::from(leap));
+        l.bytes(b" has 29 days.");
+        text(c, PAGE_LEFT, top, &buf, 17, false, PAGE_WIDTH);
+        top += NOTE;
+    }
+    if lookup != Lookup::Hidden {
+        if lookup != Lookup::Ready { return; }
+        if h.books.observation != Observation::None {
+            super::books::observation(&h.books, h.later.year, false, &mut buf);
+            draw_prose(c, top, &buf, limit - top);
+            return;
+        }
+    }
     // Stop reasons and the leap pairing explain the chart, and an eligible insight outranks the
     // descriptive difference, so their room is reserved before the difference is fitted.
     let stops = [&h.earlier, &h.later].iter().filter(|y| !y.complete()).count() as i32;
-    let mut required = (stops + i32::from(monthly)) * NOTE;
-    if let Some(lead) = h.insights.lead {
+    let mut required = stops * NOTE;
+    if let Some(lead) = h.lead {
         activity::format_insight(&lead, &mut buf);
         let fits = |&&(px, tall): &&(u32, i32)| activity::fits_para(&buf, px, PAGE_WIDTH, tall);
         required += PROSE.iter().filter(fits).map(|&(_, tall)| tall + 2).min().unwrap_or(0);
@@ -255,16 +274,7 @@ fn draw_notes(c: &mut UiCanvas<'_>, h: &HistoryCompare, monthly: bool) {
         text(c, PAGE_LEFT, top, &buf, 17, false, PAGE_WIDTH);
         top += NOTE;
     }
-    if monthly {
-        let leap = if h.later.length() == 366 { h.later.year } else { h.earlier.year };
-        let mut l = Line::new(&mut buf);
-        l.bytes(b"Paired by month: February ");
-        l.u32(u32::from(leap));
-        l.bytes(b" has 29 days.");
-        text(c, PAGE_LEFT, top, &buf, 17, false, PAGE_WIDTH);
-        top += NOTE;
-    }
-    if let Some(lead) = h.insights.lead {
+    if let Some(lead) = h.lead {
         activity::format_insight(&lead, &mut buf);
         if buf[0] != 0 {
             draw_prose(c, top, &buf, limit - top);

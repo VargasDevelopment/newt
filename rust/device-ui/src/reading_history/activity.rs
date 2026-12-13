@@ -10,7 +10,6 @@ use newt_core::{
         ActivityDayKind, ArchiveStatus, HistoryActivity, InsightCandidate, InsightCode, PeriodLabel,
     },
     reading_stats::MONTH_NONE,
-    stats_clock::stats_date,
 };
 use newt_ui_canvas::{FINE_STIPPLE, LIGHT_STIPPLE};
 
@@ -500,10 +499,10 @@ fn format_fields(
             l.dur(val_b, true);
         }
         InsightCode::M1 => {
-            let d = stats_date(val_a as u16);
-            l.u32(u32::from(d.day));
+            let (_, month, day) = super::date_parts(val_a as u16);
+            l.u32(u32::from(day));
             l.bytes(b" ");
-            l.str(MONTHS[usize::from(d.month.saturating_sub(1)) % 12]);
+            l.str(MONTHS[usize::from(month - 1)]);
             l.bytes(b" held the most reading time in ");
             push_period(&mut l, label_a);
             l.bytes(b", at ");

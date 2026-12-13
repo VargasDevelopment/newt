@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4188000,
+      "flash_bytes": 4194256,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,12 +28,12 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "778746c648ca093de0f320e825310c1909e4e11c",
-      "before": 4187984,
-      "after": 4188000,
-      "reason": "NEWT-397 fixes the sample-reader Chapters modality bug and shares ListWindow across Time zone, Chapters, and Card app touch paging. Clean X3 builds measured 4,187,984 B at 778746c6 and 4,188,000 B with the change (+16 B, one ESP32 image alignment step; 6,384 B below the 4,194,384 B ceiling). Static RAM (123,800 B), RTC, Wi-Fi lent memory, stack ceilings, and heap floors are unchanged.",
-      "reviewer": "Independent cross-family gpt-6.3-astra xhigh thermonuclear and adversarial review (5/7 rounds) with clean X3 and A4 measurements.",
-      "owner_approval": "2026-12-13: owner-commissioned NEWT-397 A4 touch-only acceptance suite & touch-nav gap closure; exact measured +16 B flash-only ceiling update (well under the 8 KB ask-first threshold and within 4,194,384 B) with zero RAM/stack/heap floor regressions."
+      "source_revision": "a1d9fed8d5b3b0812b425a6b312b5f5d1d799d82",
+      "before": 4188000,
+      "after": 4194256,
+      "reason": "NEWT-386 adds requested book lookups, By book charts and attributed observations. Clean X3 builds measured 4,188,000 B at a1d9fed8 and 4,194,256 B with the change (+6,256 B, 128 B left under the 4,194,384 B envelope). Static RAM, RTC, lent Wi-Fi memory, stack ceilings and heap floors are unchanged.",
+      "reviewer": "Independent cross-family structural and adversarial review with clean X3 and A4 measurements.",
+      "owner_approval": "2026-12-12: owner pre-authorized cumulative +64 KiB flash-only envelope per target for NEWT-366 Phases 1A-3B (up to 4,194,384 B X3) with exact measured flash-only ceiling updates and zero RAM/stack/heap floor regressions."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

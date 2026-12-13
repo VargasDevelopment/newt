@@ -30,6 +30,8 @@ use newt_device_ui::{DeviceInfo, BuildIdentity, reading_history::HistoryContent}
 use newt_input_policy::{UiControl, native::UiQueue};
 use newt_library_current::Catalog;
 use newt_library_current_ui::LibraryUiState;
+#[path = "home_startup/statistics.rs"]
+mod statistics;
 #[path = "app_input.rs"]
 mod input_events;
 pub use input_events::TaskAccess;
@@ -372,15 +374,12 @@ impl<'sdk> Application<'sdk> {
             true
         } else if stats {
             let mut read_stats = |shown: &mut _, count| {
-                let year = match &**home_refresh {
-                    HomeRefresh::Year(year) => Some(year),
-                    _ => None,
-                };
-                let view = home.read_stats_screen(shown, count, year);
-                **home_refresh = match view.content {
-                    HistoryContent::Calendar(year) if shown.can_toggle() => HomeRefresh::Year(year),
-                    _ => HomeRefresh::Invalid,
-                };
+                let view = home.read_stats_screen(shown, count, home_refresh);
+                match view.content {
+                    HistoryContent::Calendar(year) if shown.can_toggle() => **home_refresh = HomeRefresh::Year(year),
+                    _ if shown.lookup != newt_core::reading_history::Lookup::Ready => home_refresh.invalidate(),
+                    _ => {}
+                }
                 view
             };
             if let Some(touch) = displayed.touch.get() {

@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! Read-only Reading history composition for `Screen::Stats`.
 //! Single clock observation and single snapshot revision per visit; zero writes.
-use super::{CardPort, HomeRuntime};
-use crate::{nvs, stats_clock::read_stats_session_clock};
+use crate::{
+    app_runtime::home_refresh::HomeRefresh,
+    home_startup::{FirmwareCard, HomeRuntime},
+    nvs::{self, NvsBlobBackend},
+    reading_state_medium::MountedStateMedium,
+    stats_clock::read_stats_session_clock,
+};
+use newt_native_io::{OsNative, UiIo};
+use newt_native_storage::reading_state::ReadingStateRouter;
 use core::fmt::Write;
 use newt_core::{
     crossink_stats::{CrossInkGlobalCopy, cross_ink_history},
     reading_history::{
-        AccountingCheck, ArchiveStatus, CivilDate, DaysQuery, DaysWindowAnchor, HistoryActivity,
-        HistoryCalendar, HistoryCompare, HistoryHabits, HistoryOverview, HistoryView, HistoryVisit,
-        InsightSelection, Retrospective, classify_cross_ink_load, classify_ledger_load, query_history_activity_into,
+        AccountingCheck, ArchiveStatus, BookChart, BookResult, BookSummary, CivilDate, DaysQuery, DaysWindowAnchor, HistoryActivity,
+        HistoryCalendar, HistoryCompare, HistoryHabits, HistoryOverview, HistoryView, HistoryVisit, Lookup,
+        Retrospective, classify_cross_ink_load, classify_ledger_load, query_history_activity_into,
         query_history_compare_into, query_history_days, query_history_habits_into,
         query_history_overview, query_history_periods, query_retrospective_into, snapshot_revision,
     },
@@ -24,17 +31,38 @@ use newt_device_ui::{
     stats::StatsAvailability,
 };
 
-impl<L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'_, L, N, P> {
+#[path = "statistics_books.rs"]
+mod books;
+
+impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
+    fn history_store<R>(&mut self, read: impl for<'s, 'io> FnOnce(
+        &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
+            MountedStateMedium<'s, 's, 's, 'io, OsNative<'io>>>, &'io UiIo,
+    ) -> R) -> Option<R> {
+        self.with_storage_io(|home, io| {
+            let mut medium = MountedStateMedium::new(io, None);
+            let mut port = io.port();
+            let mut store = ReadingStateRouter::new(NvsBlobBackend::new(&mut home.nvs),
+                &mut home.facts, &mut medium, &mut port);
+            read(&mut store, io)
+        }).ok()
+    }
+
     /// Uses the sole State router. The callback is invoked only without a
     /// Board pixel/parser loan; the logical application frame is independent.
     pub fn read_stats_screen(
-        &mut self, visit: &mut HistoryVisit, count: u8, cache: Option<&HistoryCalendar>,
+        &mut self, visit: &mut HistoryVisit, count: u8, cache: &HomeRefresh,
     ) -> ReadingHistoryView {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
         });
         let mut view = ReadingHistoryView::default();
-        let result = self.with_state_store(|_, store| read_history(store, clock, visit, count, &mut view, cache));
+        if visit.counting() {
+            view.availability = StatsAvailability::Counting;
+            return view;
+        }
+        let result = self.history_store(|store, _| read_history(store, clock, visit, count, &mut view, cache))
+            .unwrap_or(StatsResult::Unavailable);
         view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
             StatsResult::Unseeded => StatsAvailability::Counting,
@@ -55,7 +83,7 @@ fn read_history<B: StatsBackend>(
     visit: &mut HistoryVisit,
     count: u8,
     view: &mut ReadingHistoryView,
-    cache: Option<&HistoryCalendar>,
+    cache: &HomeRefresh,
 ) -> StatsResult {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
@@ -75,6 +103,17 @@ fn read_history<B: StatsBackend>(
     let rev = snapshot_revision(ledger, cross_ref, import_status);
     let same_rev = visit.snapshot_rev() == rev;
 
+    let books = match cache {
+        HomeRefresh::Books(result) if same_rev && visit.lookup == Lookup::Ready => Some(result),
+        _ => {
+            if visit.lookup == Lookup::Ready { visit.lookup = Lookup::Hidden; }
+            None
+        }
+    };
+    let summary = match books {
+        Some(BookResult::Summary(s)) => *s,
+        _ => BookSummary::default(),
+    };
     let mut load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));
 
     let prior_future = same_rev && visit.future_activity_seen();
@@ -103,6 +142,10 @@ fn read_history<B: StatsBackend>(
                     }
                     visit.note_future_activity(summary.future_activity_seen);
                     visit.set_accounting_verified(summary.accounting_verified);
+                    visit.offer_books(ledger.leased() || ledger.total_seconds() != 0);
+                    if let Some(BookResult::Summary(s)) = books {
+                        summary.unfinished = s.count;
+                    }
                     view.content = HistoryContent::AllTime(summary);
                 }
             }
@@ -112,7 +155,7 @@ fn read_history<B: StatsBackend>(
             if let Some(date) = visit.calendar_date() {
                 // Revalidate the ledger and import revision before reusing a closed year.
                 let mut calendar = match cache {
-                    Some(saved) if same_rev && visit.can_toggle() && saved.date == date => *saved,
+                    HomeRefresh::Year(saved) if same_rev && visit.can_toggle() && saved.date == date => *saved,
                     _ => HistoryCalendar::query(date, visit.view == HistoryView::Year, today, ledger, cross_ref, load),
                 };
                 calendar.future_activity_seen |= prior_future;
@@ -192,14 +235,32 @@ fn read_history<B: StatsBackend>(
                 let reconciled = same_rev && visit.accounting_verified();
                 query_history_compare_into(today, ledger, cross_ref, reconciled, &mut load, compare);
                 let future = &mut compare.future_activity_seen;
-                settle_insights(visit, prior_future, compare.accounting, future, &mut compare.insights);
+                settle_insights(visit, prior_future, compare.accounting, future, &mut compare.lead);
+                visit.offer_books(!*future && !compare.inconsistent_totals
+                    && compare.earlier.complete() && compare.later.complete());
+                compare.books = summary;
+            }
+        }
+        HistoryView::ByBook => {
+            visit.observe_snapshot(rev, true, today, None, count);
+            if let Some(date) = visit.calendar_date() {
+                let mut chart = BookChart::default();
+                if let Some(BookResult::Examples(rows, partial)) = books {
+                    chart.rows = *rows;
+                    chart.partial = *partial;
+                }
+                chart.query(date.month_key(), today, ledger, &mut load);
+                visit.offer_books(!prior_future && chart.elapsed > 0 && ledger.oldest_month() != 0);
+                view.content = HistoryContent::ByBook(chart);
+            } else {
+                view.content = HistoryContent::Undated;
             }
         }
         HistoryView::Monthly | HistoryView::Annual => {
             visit.observe_snapshot(rev, true, today, None, count);
             if let Some(date) = visit.calendar_date() {
-                view.content = HistoryContent::Retrospective(Retrospective::default());
-                if let HistoryContent::Retrospective(ref mut review) = view.content {
+                view.content = HistoryContent::Retrospective(Retrospective::default(), summary);
+                if let HistoryContent::Retrospective(ref mut review, _) = view.content {
                     query_retrospective_into(
                         date, visit.view == HistoryView::Annual, today, ledger, cross_ref,
                         visit.accounting_verified(), &mut load, review,
@@ -207,6 +268,7 @@ fn read_history<B: StatsBackend>(
                     review.future_activity_seen |= prior_future;
                     apply_accounting(visit, review.accounting, review.future_activity_seen);
                     visit.note_future_activity(review.future_activity_seen);
+                    visit.offer_books(review.available());
                 }
             } else {
                 view.content = HistoryContent::Undated;
@@ -242,12 +304,12 @@ fn settle_insights(
     prior_future: bool,
     check: AccountingCheck,
     future: &mut bool,
-    insights: &mut InsightSelection,
+    insights: &mut impl Default,
 ) -> bool {
     *future |= prior_future;
     apply_accounting(visit, check, *future);
     if *future {
-        *insights = InsightSelection::default();
+        *insights = Default::default();
     }
     visit.note_future_activity(*future);
     *future

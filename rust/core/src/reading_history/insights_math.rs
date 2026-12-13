@@ -5,17 +5,6 @@
 //! cross-product helpers used by every ratio and share rule.
 #![forbid(unsafe_code)]
 
-#[inline(never)]
-pub(super) fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
-
-#[inline]
 pub(super) fn add_checked(dst: &mut u32, val: u32, overflow: &mut bool) {
     match dst.checked_add(val) {
         Some(sum) => *dst = sum,
@@ -60,37 +49,21 @@ pub(crate) fn ratio_band(hi_n: u32, hi_d: u32, lo_n: u32, lo_d: u32) -> u8 {
     0
 }
 
+/// Compare a measured share to each threshold plus the calendar adjustment.
+/// In twentieths, n/d - shift/days >= k/20 exactly when
+/// n * (20 * days) >= d * (k * days + 20 * shift).
+/// Calendar factors are at most 366², so each multiplier fits in u32.
 #[inline(never)]
-fn mul_u128_small(mut a: u128, mut m: u8) -> u128 {
-    let mut acc = 0u128;
-    while m != 0 {
-        if (m & 1) != 0 { acc += a; }
-        a <<= 1;
-        m >>= 1;
-    }
-    acc
-}
-
-/// Effect band (`0`, `15`, `25`, `35`) for non-negative share difference `diff / denom`
-/// where `diff, denom < 2^120` (so `* 20` never overflows `u128`).
-/// Exact reduced thresholds: `2/5` (40%), `1/4` (25%), `3/20` (15%).
-#[inline(never)]
-fn share_band_u128(diff: u128, denom: u128) -> u8 {
-    if denom == 0 || diff == 0 {
-        return 0;
-    }
-    for (mul_diff, mul_den, pts) in [(5u8, 2u8, 35u8), (4, 1, 25), (20, 3, 15)] {
-        if mul_u128_small(diff, mul_diff) >= mul_u128_small(denom, mul_den) {
-            return pts;
-        }
+fn share_band(n: u64, d: u64, days: u32, shift: u32) -> u8 {
+    if d == 0 || days == 0 { return 0; }
+    for (k, points) in [(8, 35), (5, 25), (3, 15)] {
+        if mul_cmp(n, 20 * days, d, k * days + 20 * shift) { return points; }
     }
     0
 }
 
-/// Effect band (`0`, `15`, `25`, `35`) for `u64` share difference `diff / denom`.
-#[inline(never)]
 pub(crate) fn share_band_u64(diff: u64, denom: u64) -> u8 {
-    share_band_u128(u128::from(diff), u128::from(denom))
+    share_band(diff, denom, 1, 0)
 }
 
 /// Signed share difference `x/u - y/v`: returns `(effect_band, x/u >= y/v)`.
@@ -106,7 +79,7 @@ pub(super) fn share_diff_band(x: u32, u: u32, y: u32, v: u32) -> (u8, bool) {
 
 /// Exact test `|hi_n/hi_d - lo_n/lo_d| >= min_num / min_den` (with `hi >= lo`).
 #[inline(never)]
-pub(super) fn frac_diff_ge(
+pub(crate) fn frac_diff_ge(
     hi_n: u32, hi_d: u32, lo_n: u32, lo_d: u32, min_num: u32, min_den: u32,
 ) -> bool {
     if hi_d == 0 || lo_d == 0 || min_den == 0 {
@@ -117,36 +90,22 @@ pub(super) fn frac_diff_ge(
     a >= b && mul_cmp(a - b, min_den, u64::from(hi_d) * u64::from(lo_d), min_num)
 }
 
-/// Calendar-adjusted weekend share shift for S2: `(wb/tb - wa/ta) - (jb/db - ja/da)`.
-/// Returns effect band (`0`, `15`, `25`, `35`) only if non-zero and same sign as `want_pos`.
-///
-/// Bound proof: `raw_abs, raw_den < 2^64` and `cal_abs, cal_den <= 366^2 < 2^18`, so
-/// `t1, t2, denom < 2^82` and `diff < 2^83 << 2^120` (overflow-free by construction).
+/// S2 uses the smaller of raw and calendar-adjusted effects. A calendar
+/// change against the observed direction cannot increase that smaller band.
 #[inline(never)]
-pub(super) fn s2_adjusted_band(
+pub(super) fn weekend_band(
     a: (u32, u32, u16, u16),
     b: (u32, u32, u16, u16),
-    want_pos: bool,
-) -> u8 {
+) -> (u8, bool) {
     let ((wa, ta, ja, da), (wb, tb, jb, db)) = (a, b);
-    if ta == 0 || tb == 0 || da == 0 || db == 0 {
-        return 0;
-    }
-    let (r1, r2) = (u64::from(wb) * u64::from(ta), u64::from(wa) * u64::from(tb));
-    let (raw_pos, raw_abs, raw_den) = (r1 >= r2, r1.abs_diff(r2), u64::from(tb) * u64::from(ta));
-    let (c1, c2) = (u32::from(jb) * u32::from(da), u32::from(ja) * u32::from(db));
-    let (cal_pos, cal_abs, cal_den) = (c1 >= c2, c1.abs_diff(c2), u32::from(db) * u32::from(da));
-    let t1 = mul_u64_u32(raw_abs, cal_den);
-    let t2 = mul_u64_u32(raw_den, cal_abs);
-    let (adj_pos, diff) = if raw_pos == cal_pos {
-        (if t1 >= t2 { raw_pos } else { !raw_pos }, t1.abs_diff(t2))
-    } else {
-        (raw_pos, t1 + t2)
-    };
-    if diff == 0 || adj_pos != want_pos {
-        return 0;
-    }
-    share_band_u128(diff, mul_u64_u32(raw_den, cal_den))
+    let x = u64::from(wb) * u64::from(ta);
+    let y = u64::from(wa) * u64::from(tb);
+    let ca = u32::from(ja) * u32::from(db);
+    let cb = u32::from(jb) * u32::from(da);
+    let shift = if x >= y { cb.saturating_sub(ca) } else { ca.saturating_sub(cb) };
+    let points = share_band(x.abs_diff(y), u64::from(ta) * u64::from(tb),
+        u32::from(da) * u32::from(db), shift);
+    (points, x >= y)
 }
 
 /// Half-up rounded whole percentage `0..=100` plus exactness flag. Pure `u64` (zero `u128` division).
@@ -155,9 +114,18 @@ pub(crate) fn round_pct_half_up(num: u32, den: u32) -> Option<(u8, bool)> {
     if den == 0 || num > den {
         return None;
     }
-    let g = gcd_u32(num, den);
-    let (n, d) = (u64::from(num / g), u64::from(den / g));
-    let exact = (n * 100) % d == 0;
-    let pct = (n * 200 + d) / (d * 2);
-    Some((pct.min(100) as u8, exact))
+    // A u32 percentage numerator fits in u64 even after scaling.
+    let (n, d) = (u64::from(num) * 100, u64::from(den));
+    let pct = (n + d / 2) / d;
+    Some((pct as u8, pct * d == n))
+}
+
+#[test]
+fn calendar_adjustment_preserves_exact_share_thresholds_in_both_directions() {
+    for (amount, points) in [(199, 0), (200, 15), (299, 15), (300, 25), (449, 25), (450, 35)] {
+        let a = (100, 1000, 5, 20);
+        let b = (100 + amount, 1000, 6, 20);
+        assert_eq!(weekend_band(a, b), (points, true));
+        assert_eq!(weekend_band(b, a), (points, false));
+    }
 }

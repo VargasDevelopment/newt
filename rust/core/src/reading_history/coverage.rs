@@ -125,6 +125,7 @@ pub struct CoverageCounts {
 }
 
 impl CoverageCounts {
+    #[inline(never)]
     pub fn record(&mut self, month: u16, status: ArchiveStatus) {
         match status {
             ArchiveStatus::Loaded => self.loaded_months = self.loaded_months.saturating_add(1),
@@ -189,6 +190,13 @@ pub fn snapshot_revision(
     fnv_u32(&mut hash, ledger.month().pages);
     for &b in &ledger.month().bucket_seconds { fnv_u32(&mut hash, b); }
     for &d in &ledger.month().day_seconds { fnv_u32(&mut hash, u32::from(d)); }
+    for word in ledger.lease_digest().as_chunks::<4>().0 {
+        fnv_u32(&mut hash, u32::from_le_bytes(*word));
+    }
+    let f = ledger.lease_facts();
+    for value in [f.first_day, f.last_day, f.end_day, f.manual_finish_day, f.start_permille, f.flags] {
+        fnv_u32(&mut hash, value.into());
+    }
     fnv_u32(&mut hash, import_status as u32);
     if let Some(cross) = cross_ink {
         fnv_u32(&mut hash, 1);
