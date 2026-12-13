@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Pure Quick Start transition policy. MIT; see LICENSE.
 use super::Step;
-use crate::{app::Action, preferences::Orientation, time_zone::{TimeZone, TIME_ZONE_COUNT}};
+use crate::{app::Action, frame::RuntimeModality, list_window::ListWindow, preferences::Orientation, time_zone::{TimeZone, TIME_ZONE_COUNT}};
 
 pub const ORDER: [Step; 6] = [Step::Welcome, Step::Reading, Step::TimeZone, Step::Wifi, Step::Books, Step::Done];
 
@@ -50,12 +50,15 @@ pub struct Facts {
     pub clock_set: bool,
     #[cfg(feature = "a4")]
     pub frontlight: bool,
+    /// Touch turns the time zone list a card at a time.
+    pub modality: RuntimeModality,
 }
 impl Default for Facts {
     fn default() -> Self {
         Self { orientation: Orientation::Portrait, zone: TimeZone::Utc, wifi_saved: false, clock_set: false,
             #[cfg(feature = "a4")]
             frontlight: false,
+            modality: RuntimeModality::default(),
         }
     }
 }
@@ -109,8 +112,12 @@ pub fn dispatch(state: &mut State, facts: &Facts, action: Action) -> Intent {
         // The source's list dispatcher clamps even an unhandled press.
         state.focus = state.focus.min((TIME_ZONE_COUNT - 1) as u8);
         return match action {
-            Action::Previous if state.focus > 0 => { state.focus -= 1; Intent::Repaint }
-            Action::Next if u32::from(state.focus) + 1 < TIME_ZONE_COUNT => { state.focus += 1; Intent::Repaint }
+            Action::Previous | Action::Next => {
+                match ListWindow::overlay(TIME_ZONE_COUNT).step(state.focus.into(), action == Action::Next, facts.modality) {
+                    Some(next) => { state.focus = next as u8; Intent::Repaint }
+                    None => Intent::None,
+                }
+            }
             Action::Back => { state.zone_list_open = false; state.focus = 0; Intent::Repaint }
             Action::Activate => Intent::SaveZone,
             _ => Intent::None,

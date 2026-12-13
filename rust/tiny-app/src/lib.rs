@@ -266,9 +266,14 @@ pub fn render_unavailable(reason: Option<&[u8]>, bar: &SystemBar, frame: Option<
 }
 
 pub fn render_unavailable_to(reason: Option<&[u8]>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl newt_system_ui::HitTargetSink) {
-    let Some(frame) = frame else {
-        return;
-    };
+    if let Some(frame) = frame {
+        unavailable_page(reason, bar, frame, targets);
+    }
+}
+
+fn unavailable_page<'a, T: newt_system_ui::HitTargetSink>(
+    reason: Option<&[u8]>, bar: &SystemBar, frame: &'a mut Frame, targets: T,
+) -> SystemPage<'a, T> {
     let mut page = SystemPage::primary(
         Some(frame),
         bar,
@@ -294,6 +299,7 @@ pub fn render_unavailable_to(reason: Option<&[u8]>, bar: &SystemBar, frame: Opti
         WIDTH,
         BOTTOM,
     );
+    page
 }
 pub fn render(app: &Definition, state: &State, bar: &SystemBar, frame: Option<&mut Frame>) {
     render_to(app, state, bar, frame, &mut ());
@@ -318,6 +324,8 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
         0
     };
     let several = app.card_count > 1 && !state.note_open;
+    // Touch has no Up or Down, so a pager stands in for them.
+    let paged = several && !bar.modality.shows_navigation_focus();
     let failed = {
         let mut page = SystemPage::primary(
             Some(&mut *frame),
@@ -329,7 +337,7 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
                 next: several.then_some(b"Down"),
             },
             None,
-            targets,
+            &mut *targets,
         );
         let c = page.canvas();
         let mut top = CARD_APP_TOP;
@@ -354,7 +362,11 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
                 pos[..13].copy_from_slice(b"Choice 1 of 1");
                 pos[7] = b'1' + selected as u8;
                 pos[12] = b'0' + app.card_count;
-                c.text(LEFT, top + 40, Some(&pos), 21, false, 0, true);
+                // The choice line becomes the pager, around the count. The
+                // choices wrap, so both sides always show.
+                let x = if paged { LEFT + (WIDTH - newt_ui_canvas::text_width(Some(&pos[..13]), 21, false)) / 2 } else { LEFT };
+                c.text(x, top + 40, Some(&pos), 21, false, 0, true);
+                let band = newt_system_ui::Card { x: LEFT, y: top + 31, width: WIDTH, height: newt_system_ui::PAGER_HEIGHT };
                 top = c.fixed_complete_paragraph(
                     LEFT,
                     top + 84,
@@ -373,7 +385,12 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
                         BOTTOM - CONFIRM_ROW_SPACE,
                     );
                 }
+                // Record the pager and Select only once the text fits; the fallback
+                // page below draws its own pager and has no Select.
                 if top >= 0 {
+                    if paged {
+                        page.pager(band, true, true);
+                    }
                     page.confirm_row(SELECT, || top + 16);
                 }
             }
@@ -381,11 +398,15 @@ pub fn render_to(app: &Definition, state: &State, bar: &SystemBar, frame: Option
         top < 0
     };
     if failed {
-        render_unavailable(
-            Some(b"This app's text does not fit at a readable size."),
-            bar,
-            Some(frame),
-        );
+        let reason = Some(b"This app's text does not fit at a readable size.".as_slice());
+        if paged {
+            // One choice too long to show still leaves the others reachable.
+            let mut page = unavailable_page(reason, bar, frame, targets);
+            let below = newt_system_ui::Card { x: LEFT, y: PAGE_BODY_TOP + 400, width: WIDTH, height: newt_system_ui::PAGER_HEIGHT };
+            page.pager(below, true, true);
+        } else {
+            render_unavailable(reason, bar, Some(frame));
+        }
     }
 }
 

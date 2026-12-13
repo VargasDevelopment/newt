@@ -108,6 +108,7 @@ pub fn dispatch_with<'sdk, L: Write, N: nvs::Native, P: CardPort>(
         clock_set: false,
         #[cfg(feature = "a4")]
         frontlight: false,
+        modality: facts.modality,
     };
     with_effect(home, effect, |ports| {
         app.dispatch_quick_start(shown, &current, action, settings_quick_start, ports)

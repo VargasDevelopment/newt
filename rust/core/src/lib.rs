@@ -23,6 +23,7 @@ pub mod clock_format;
 pub mod ds3231;
 pub mod frame;
 pub mod hit_target;
+pub mod list_window;
 pub mod time_zone;
 
 pub mod library_name;

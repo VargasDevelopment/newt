@@ -5,6 +5,7 @@ mod contract;
 mod data;
 mod layout;
 mod page;
+mod pager;
 mod shell;
 mod sleep_frost;
 
@@ -26,7 +27,7 @@ mod test_device {
 pub use contract::*;
 pub use sleep_frost::{SLEEP_FROST_SCRATCH_BYTES, SleepFrostError, frost_sleep_backdrop_in_place};
 use core::ffi::CStr;
-use newt_core::{frame::{LayoutRect, RuntimeModality, Screen as LayoutScreen}, hit_target::{HitTarget, HitTargets}};
+use newt_core::{frame::{LayoutRect, RuntimeModality, Screen as LayoutScreen}, hit_target::{HitTarget, HitTargets}, list_window::ListWindow};
 pub use newt_core::{
     app::{Action, AppState, Screen},
     clock_format::{CLOCK_TEXT_BYTES, ClockFormat, format_clock_text},
@@ -35,6 +36,7 @@ pub use newt_core::{
 };
 pub use newt_ui_canvas::{HomePlane, UiCanvas};
 pub use page::*;
+pub use pager::*;
 pub use shell::*;
 
 #[derive(Clone, Copy)]
@@ -171,6 +173,11 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         self.targets.record(self.area.clip, rect, action, index);
     }
 
+    /// Draw the touch pager in `band` (see `draw_pager`) with targets clipped to the page.
+    pub fn pager(&mut self, band: Card, previous: bool, next: bool) {
+        draw_pager(&mut self.canvas, self.area.clip, band, previous, next, &mut self.targets);
+    }
+
     /// A page whose Confirm is its own action, not a row's, calls this with
     /// that label and where the row sits. A footer pill shows the label where
     /// there is one, so this draws only where the page shows the actions;
@@ -288,6 +295,14 @@ impl<'a> ListOverlay<'a> {
     pub fn count(&self) -> u8 {
         self.labels.len() as u8
     }
+    pub fn window(&self) -> ListWindow {
+        ListWindow::overlay(self.count().into())
+    }
+    /// Touch turns the rows with a pager under them when they overflow the card.
+    fn paged(&self, modality: RuntimeModality) -> bool {
+        let window = self.window();
+        !modality.shows_navigation_focus() && window.shown < window.count
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListOverlayResult {
@@ -301,19 +316,19 @@ pub fn dispatch_list_overlay(
     list: &ListOverlay<'_>,
     focus: &mut u8,
     action: Action,
+    modality: RuntimeModality,
 ) -> ListOverlayResult {
     let last = list.count() - 1;
     *focus = (*focus).min(last);
     match action {
-        Action::Previous if *focus == 0 => ListOverlayResult::Clamped,
-        Action::Previous => {
-            *focus -= 1;
-            ListOverlayResult::Moved
-        }
-        Action::Next if *focus == last => ListOverlayResult::Clamped,
-        Action::Next => {
-            *focus += 1;
-            ListOverlayResult::Moved
+        Action::Previous | Action::Next => {
+            match list.window().step((*focus).into(), action == Action::Next, modality) {
+                Some(next) => {
+                    *focus = next as u8;
+                    ListOverlayResult::Moved
+                }
+                None => ListOverlayResult::Clamped,
+            }
         }
         Action::Activate => ListOverlayResult::Picked,
         Action::Back => ListOverlayResult::Cancelled,
@@ -331,13 +346,15 @@ pub fn list_overlay_buttons(list: &ListOverlay<'_>, focus: u8) -> SystemButtons<
 pub fn list_overlay_contract(list: &ListOverlay<'_>, focus: u8) -> ButtonContract<'static> {
     ButtonContract::from_buttons(list_overlay_buttons(list, focus), ActionSet::SYSTEM_SLEEP)
 }
-pub fn list_overlay_card(list: &ListOverlay<'_>) -> Card {
-    let height = 76 + i32::from(list.count().min(9)) * SYSTEM_ROW_PITCH + 28;
+pub fn list_overlay_card(list: &ListOverlay<'_>, modality: RuntimeModality) -> Card {
+    let height = 76 + list.window().shown as i32 * SYSTEM_ROW_PITCH + 28;
+    // A pager extends the card down, so the rows stay where focus put them.
+    let pager = if list.paged(modality) { PAGER_HEIGHT } else { 0 };
     Card {
         x: 40,
         y: (HEIGHT as i32 - height) / 2,
         width: 448,
-        height,
+        height: height + pager,
     }
 }
 pub fn render_list_overlay(
@@ -368,9 +385,9 @@ pub fn render_list_overlay_to(
         HomePlane::Monochrome,
     );
     let focus = focus.min(list.count() - 1);
-    let shown = list.count().min(9);
-    let first = focus.saturating_sub(shown / 2).min(list.count() - shown);
-    let card = list_overlay_card(list);
+    let shown = list.window().shown as u8;
+    let first = list.window().first(focus.into()) as u8;
+    let card = list_overlay_card(list, modality);
     let mut c = UiCanvas::portrait(Some(frame)).with_modality(modality);
     c.panel(card.x, card.y, card.width, card.height);
     c.text(62, card.y + 24, list.title, 24, true, 404, true);
@@ -387,6 +404,11 @@ pub fn render_list_overlay_to(
             c.clip(card.x, card.y, card.width, card.height);
             c.text(row.x + row.width - 95, row.y + 4, Some(b"/ current"), 17, true, 95, true);
         }
+    }
+    if list.paged(modality) {
+        let band = Card { x: 62, y: card.y + 76 + i32::from(shown) * SYSTEM_ROW_PITCH, width: 382, height: PAGER_HEIGHT };
+        let last = list.window().count - list.window().shown;
+        draw_pager(&mut c, card, band, first > 0, u32::from(first) < last, targets);
     }
     let screen = Card { x: 0, y: 0, width: WIDTH as i32, height: HEIGHT as i32 };
     let bottom = card.y + card.height;

@@ -741,7 +741,7 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
             let list = ListOverlay::new(Some(b"Time zone"), &labels).unwrap();
             let mut focus = state.list_focus;
             return !matches!(
-                dispatch_list_overlay(&list, &mut focus, action),
+                dispatch_list_overlay(&list, &mut focus, action, Default::default()),
                 ListOverlayResult::Unhandled | ListOverlayResult::Clamped
             );
         }

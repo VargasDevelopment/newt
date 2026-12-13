@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 use crate::{home_startup::{CardPort, HomeChoice, HomeRuntime}, nvs};
 use core::fmt::Write;
-use newt_core::{app::{self, Action, AppState, DevicePage, Screen, SettingsNotice, SettingsRow}, clock_format::ClockFormat, durable::Commit, settings_contract::TIME_ZONE, time_zone::{TimeZone,TIME_ZONE_LABELS}, update_online::TestBuilds};
+use newt_core::{app::{self, Action, AppState, DevicePage, Screen, SettingsNotice, SettingsRow}, clock_format::ClockFormat, durable::Commit, frame::RuntimeModality, settings_contract::TIME_ZONE, time_zone::{TimeZone,TIME_ZONE_LABELS}, update_online::TestBuilds};
 use newt_system_ui::{ListOverlay,ListOverlayResult,dispatch_list_overlay};
 
 /// Required real Root operations; no success defaults. One borrowed capability
@@ -18,11 +18,11 @@ pub trait Platform<'sdk,L,N,P> {
 /// Library/reader bypass the entire Settings chain. QuickStart's own branch
 /// runs before this one; Sleep still falls through to the existing sleep owner.
 pub fn dispatch<'sdk,L:Write,N:nvs::Native,P:CardPort>(
-    home:&mut HomeRuntime<'sdk,L,N,P>,app:&mut AppState,action:Action,
+    home:&mut HomeRuntime<'sdk,L,N,P>,app:&mut AppState,action:Action,modality:RuntimeModality,
     platform:&mut dyn Platform<'sdk,L,N,P>,
 )->bool {
     if matches!(app.screen,Screen::Library|Screen::EpubReading|Screen::QuickStart) {return false;}
-    if zone(home,app,action) {return true;}
+    if zone(home,app,action,modality) {return true;}
     if format(home,app,action) {return true;}
     if sleep(home,app,action) {return true;}
     if holiday_outfits(home,app,action) {return true;}
@@ -30,7 +30,7 @@ pub fn dispatch<'sdk,L:Write,N:nvs::Native,P:CardPort>(
     if platform.firmware_switch(home,app,action) {return true;}
     platform.update_entry(home,app,action)
 }
-fn zone<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
+fn zone<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action,modality:RuntimeModality)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings {return false;}
     if !app.zone_list_open {
         if action!=Action::Activate || app.settings_row!=SettingsRow::TimeZone {return false;}
@@ -38,7 +38,7 @@ fn zone<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&m
     }
     let labels=TIME_ZONE_LABELS.map(|label|Some(label.as_bytes()));
     let Some(list)=ListOverlay::new(Some(TIME_ZONE.name.as_bytes()),&labels) else {return false;};
-    match dispatch_list_overlay(&list,&mut app.list_focus,action) {
+    match dispatch_list_overlay(&list,&mut app.list_focus,action,modality) {
         ListOverlayResult::Unhandled|ListOverlayResult::Clamped=>return false,
         ListOverlayResult::Moved=>return true,
         ListOverlayResult::Cancelled=>{app.zone_list_open=false;return true;}

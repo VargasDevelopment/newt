@@ -139,6 +139,7 @@ impl AppRuntime<'_, '_> {
             clock_set: false,
             #[cfg(feature = "a4")]
             frontlight: false,
+            modality: press.modality,
         };
         let quick = quick_start_ports::dispatch_with(
             home,
@@ -178,7 +179,7 @@ impl AppRuntime<'_, '_> {
         if self.rest.app.screen == Screen::Library {
             return self.rest.dispatch_library(press.action, press.catalog_count, press.modality);
         }
-        let changed = device_lifecycle::dispatch(home, self.rest.app, press.action, platform);
+        let changed = device_lifecycle::dispatch(home, self.rest.app, press.action, press.modality, platform);
         self.rest.dispatch(
             &mut nvs::NvsBlobBackend::new(&mut home.nvs),
             press.action, press.vertical, press.random, changed,

@@ -35,12 +35,12 @@ impl Default for MenuRow<'_> {
         }
     }
 }
+/// Chapters shows five rows, the focus fourth until the list ends.
+pub const fn chapter_window(count: u32) -> newt_core::list_window::ListWindow {
+    newt_core::list_window::ListWindow { count, shown: 5, lead: 3 }
+}
 fn window_first(focus: u32, count: u32) -> u32 {
-    if count > 5 {
-        focus.saturating_sub(3).min(count - 5)
-    } else {
-        0
-    }
+    chapter_window(count).first(focus)
 }
 fn visit_rows(
     spines: u32,
@@ -185,7 +185,7 @@ impl Navigation {
             |spine, toc, generic| {
                 let index = row;
                 row = row.wrapping_add(1);
-                if index < first || index >= first + 5 {
+                if index < first || index >= first + chapter_window(total).shown {
                     return;
                 }
                 let is_current = exact && index == matched;
