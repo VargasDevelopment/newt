@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Read-only Reading history composition for `Screen::Stats`.
-//! Single clock observation and single snapshot revision per visit; zero writes.
+//! Observe the clock once and check the mounted snapshot on each composition.
 use crate::{
-    app_runtime::home_refresh::HomeRefresh,
+    app_runtime::{history_cache::HistoryCache, home_refresh::HomeRefresh},
     home_startup::{FirmwareCard, HomeRuntime},
     nvs::{self, NvsBlobBackend},
     reading_state_medium::MountedStateMedium,
@@ -37,21 +37,35 @@ mod books;
 impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
     fn history_store<R>(&mut self, read: impl for<'s, 'io> FnOnce(
         &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
-            MountedStateMedium<'s, 's, 's, 'io, OsNative<'io>>>, &'io UiIo,
+            MountedStateMedium<'s, 's, 's, 'io, OsNative<'io>>>, &'io UiIo, u16,
     ) -> R) -> Option<R> {
+        // A pending durability barrier would turn even a read into an SD write.
+        if self.facts.barrier_owed() { return None; }
         self.with_storage_io(|home, io| {
             let mut medium = MountedStateMedium::new(io, None);
             let mut port = io.port();
             let mut store = ReadingStateRouter::new(NvsBlobBackend::new(&mut home.nvs),
                 &mut home.facts, &mut medium, &mut port);
-            read(&mut store, io)
+            read(&mut store, io, home.bus.board.sd_mount_generation())
         }).ok()
+    }
+
+    #[inline(never)]
+    pub(crate) fn count_history(&mut self, cache: &mut HomeRefresh, queue: &newt_input_policy::native::UiQueue<'_>) -> bool {
+        if !matches!(cache, HomeRefresh::Counting) { return false; }
+        let counted = self.history_store(|store, _, mount| {
+            let ledger = newt_core::reading_stats_service::count_saved_stats(store, None, Some(&mut || queue.pending())).ok()?;
+            HistoryCache::counted(mount, ledger)
+        }).flatten();
+        if queue.pending() { return false; }
+        *cache = counted.map_or(HomeRefresh::CountFailed, HomeRefresh::Stats);
+        true
     }
 
     /// Uses the sole State router. The callback is invoked only without a
     /// Board pixel/parser loan; the logical application frame is independent.
     pub fn read_stats_screen(
-        &mut self, visit: &mut HistoryVisit, count: u8, cache: &HomeRefresh,
+        &mut self, visit: &mut HistoryVisit, count: u8, cache: &mut HomeRefresh,
     ) -> ReadingHistoryView {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
@@ -61,7 +75,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             view.availability = StatsAvailability::Counting;
             return view;
         }
-        let result = self.history_store(|store, _| read_history(store, clock, visit, count, &mut view, cache))
+        let result = self.history_store(|store, _, mount| read_history(store, clock, visit, count, &mut view, cache, mount))
             .unwrap_or(StatsResult::Unavailable);
         view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
@@ -70,6 +84,11 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             _ => StatsAvailability::Unavailable,
         };
         if view.availability != StatsAvailability::Ready {
+            if result == StatsResult::Unseeded {
+                *cache = HomeRefresh::Counting;
+            } else {
+                cache.invalidate();
+            }
             visit.observe_snapshot(0, false, None, None, count);
             view.content = HistoryContent::None;
         }
@@ -83,12 +102,16 @@ fn read_history<B: StatsBackend>(
     visit: &mut HistoryVisit,
     count: u8,
     view: &mut ReadingHistoryView,
-    cache: &HomeRefresh,
+    cache: &mut HomeRefresh,
+    mount: u16,
 ) -> StatsResult {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
     let loaded = stats.load_ledger(&mut state);
-    if loaded != StatsLoad::Loaded {
+    let counted = matches!(cache, HomeRefresh::Stats(saved)
+        if saved.mount == mount && saved.use_count(loaded, &mut state));
+    if !counted && loaded != StatsLoad::Loaded {
+        if matches!(cache, HomeRefresh::CountFailed) { return StatsResult::Unavailable; }
         return classify_ledger_load(loaded);
     }
     let Some(ledger) = state.seeded() else {
@@ -101,30 +124,38 @@ fn read_history<B: StatsBackend>(
     let history = if imported { cross_ink_history(&copy) } else { CrossInkHistory::default() };
     let cross_ref = imported.then_some(&history);
     let rev = snapshot_revision(ledger, cross_ref, import_status);
+    // A replacement card can have the same revision, even with different archives.
+    if matches!(cache, HomeRefresh::Stats(saved) if saved.mount != mount) {
+        visit.observe_snapshot(0, false, None, None, count);
+    }
     let same_rev = visit.snapshot_rev() == rev;
-
-    let books = match cache {
-        HomeRefresh::Books(result) if same_rev && visit.lookup == Lookup::Ready => Some(result),
-        _ => {
-            if visit.lookup == Lookup::Ready { visit.lookup = Lookup::Hidden; }
-            None
+    if !same_rev || !matches!(cache, HomeRefresh::Stats(_)) {
+        visit.bind_calendar(ledger.oldest_month(), ledger.newest_month());
+        if !counted {
+            cache.invalidate();
+            *cache = HomeRefresh::Stats(HistoryCache::start(mount));
         }
-    };
+    }
+    let HomeRefresh::Stats(saved) = cache else { return StatsResult::Unavailable; };
+    if import_status == ArchiveStatus::Unavailable { saved.months.clear_months(); }
+    if !same_rev || visit.lookup != Lookup::Ready { saved.books = None; }
+    let books = saved.books.as_ref();
     let summary = match books {
         Some(BookResult::Summary(s)) => *s,
         _ => BookSummary::default(),
     };
-    let mut load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));
+    let mut load = |month, out: &mut _| saved.months.load(&mut stats, month, out);
 
     let prior_future = same_rev && visit.future_activity_seen();
-    if !same_rev {
-        visit.bind_calendar(ledger.oldest_month(), ledger.newest_month());
-    }
     let today = CivilDate::from_clock(clock);
+    let opening = !visit.ready();
+    // Days binds its own observed window after the query.
+    if visit.view != HistoryView::Days {
+        visit.observe_snapshot(rev, true, today, None, count);
+    }
     match visit.view {
         HistoryView::AllTime => {
-            let overview = query_history_overview(ledger, clock, load, cross_ref, import_status, !visit.ready());
-            visit.observe_snapshot(rev, true, today, None, count);
+            let overview = query_history_overview(ledger, clock, load, cross_ref, import_status, opening);
             match overview {
                 HistoryOverview::Year(calendar) => {
                     apply_accounting(visit, calendar.accounting, calendar.future_activity_seen || prior_future);
@@ -151,13 +182,8 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::Month | HistoryView::Year => {
-            visit.observe_snapshot(rev, true, today, None, count);
             if let Some(date) = visit.calendar_date() {
-                // Revalidate the ledger and import revision before reusing a closed year.
-                let mut calendar = match cache {
-                    HomeRefresh::Year(saved) if same_rev && visit.can_toggle() && saved.date == date => *saved,
-                    _ => HistoryCalendar::query(date, visit.view == HistoryView::Year, today, ledger, cross_ref, load),
-                };
+                let mut calendar = HistoryCalendar::query(date, visit.view == HistoryView::Year, today, ledger, cross_ref, load);
                 calendar.future_activity_seen |= prior_future;
                 apply_accounting(visit, calendar.accounting, calendar.future_activity_seen);
                 visit.show_calendar(&calendar, count);
@@ -188,7 +214,6 @@ fn read_history<B: StatsBackend>(
             view.content = HistoryContent::Days(days);
         }
         HistoryView::Activity => {
-            visit.observe_snapshot(rev, true, today, None, count);
             if let Some(date) = visit.calendar_date() {
                 view.content = HistoryContent::Activity(HistoryActivity::default());
                 if let HistoryContent::Activity(ref mut activity) = view.content {
@@ -214,7 +239,6 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::Habits => {
-            visit.observe_snapshot(rev, true, today, None, count);
             if let Some(date) = visit.calendar_date() {
                 // Built in place: the payload never crosses a stack frame by value.
                 view.content = HistoryContent::Habits(HistoryHabits::default());
@@ -229,7 +253,6 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::Compare => {
-            visit.observe_snapshot(rev, true, today, None, count);
             view.content = HistoryContent::Compare(HistoryCompare::default());
             if let HistoryContent::Compare(ref mut compare) = view.content {
                 let reconciled = same_rev && visit.accounting_verified();
@@ -242,7 +265,6 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::ByBook => {
-            visit.observe_snapshot(rev, true, today, None, count);
             if let Some(date) = visit.calendar_date() {
                 let mut chart = BookChart::default();
                 if let Some(BookResult::Examples(rows, partial)) = books {
@@ -257,7 +279,6 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::Monthly | HistoryView::Annual => {
-            visit.observe_snapshot(rev, true, today, None, count);
             if let Some(date) = visit.calendar_date() {
                 view.content = HistoryContent::Retrospective(Retrospective::default(), summary);
                 if let HistoryContent::Retrospective(ref mut review, _) = view.content {
@@ -288,7 +309,6 @@ fn read_history<B: StatsBackend>(
                 graph.exact_unknown_supported = false;
                 graph.graph.unknown_seconds = 0;
             }
-            visit.observe_snapshot(rev, true, CivilDate::from_clock(clock), None, count);
             visit.set_accounting_verified(graph.accounting_verified && !graph.future_activity_seen);
             visit.note_future_activity(graph.future_activity_seen);
             view.content = HistoryContent::TimeOfDay(graph);

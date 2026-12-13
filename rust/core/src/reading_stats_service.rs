@@ -590,6 +590,34 @@ pub fn seed_stats<B: NamespaceBackend>(
     if result != StatsResult::Unseeded {
         return report;
     }
+    let seed = match cancelled.as_mut() {
+        Some(c) => count_saved_stats(store, open, Some(&mut **c)),
+        None => count_saved_stats(store, open, None),
+    };
+    let seeded = match seed {
+        Ok(ledger) => ledger,
+        Err(result) => return StatsReport { result, ..report },
+    };
+    let Some(effects) = admitted::<B>(&mut cancelled) else {
+        report.result = StatsResult::Cancelled;
+        return report;
+    };
+    report.result = committed(StatsStore::new(store).save_ledger(&effects, &seeded));
+    if report.result == StatsResult::Done {
+        report.seconds = seeded.total_seconds();
+        report.pages = seeded.total_pages();
+    }
+    report
+}
+
+/// The same cancellable count serves first use and the durable Home seed.
+/// A Reading history visit never admits a write or repairs the ledger.
+#[inline(never)]
+pub fn count_saved_stats<B: NamespaceBackend>(
+    store: &mut B,
+    open: Option<&StatsDigest>,
+    cancelled: Option<&mut dyn FnMut() -> bool>,
+) -> Result<StatsLedger, StatsResult> {
     let mut scan = SeedScan {
         open,
         cancelled,
@@ -605,25 +633,11 @@ pub fn seed_stats<B: NamespaceBackend>(
     let listed = store.for_each_namespace("nb", &mut |s, n| scan.progress(s, n))
         && store.for_each_namespace("sb", &mut |s, n| scan.facts(s, n));
     if !listed || scan.failed || scan.stopped {
-        report.result = if scan.stopped {
-            StatsResult::Cancelled
-        } else {
-            StatsResult::Unavailable
-        };
-        return report;
+        return Err(if scan.stopped { StatsResult::Cancelled } else { StatsResult::Unavailable });
     }
-    let Some(effects) = admitted::<B>(&mut scan.cancelled) else {
-        report.result = StatsResult::Cancelled;
-        return report;
-    };
-    let seeded = seed_ledger(&scan.seed);
-    report.result = committed(StatsStore::new(store).save_ledger(&effects, &seeded));
-    if report.result == StatsResult::Done {
-        report.seconds = seeded.total_seconds();
-        report.pages = seeded.total_pages();
-    }
-    report
+    Ok(seed_ledger(&scan.seed))
 }
+
 pub fn read_result(loaded: StatsLoad) -> StatsResult {
     match loaded {
         StatsLoad::Loaded => StatsResult::Done,

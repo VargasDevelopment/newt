@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Home and Reading history never have live refresh data at the same time.
-use newt_core::{app::{AppState, home_section}, reading_history::HistoryCalendar};
+use super::history_cache::HistoryCache;
+use newt_core::app::{AppState, home_section};
 use newt_stage_home::{HeaderInfo, HomeData, ESTIMATE};
 use core::ffi::CStr;
 
@@ -9,8 +10,9 @@ pub enum HomeRefresh {
     #[default]
     Invalid,
     Home(HomeKey),
-    Year(HistoryCalendar),
-    Books(newt_core::reading_history::BookResult),
+    Counting,
+    CountFailed,
+    Stats(HistoryCache),
 }
 
 const _: () = assert!(core::mem::size_of::<HomeRefresh>() == core::mem::size_of::<HomeKey>());
@@ -52,6 +54,10 @@ fn battery(info: &HeaderInfo) -> i32 {
     if info.battery_known && info.battery_percent <= 100 { i32::from(info.battery_percent) } else { -1 }
 }
 impl HomeRefresh {
+    // Changes to controls or lighting invalidate Home pixels only.
+    pub fn invalidate_home(&mut self) {
+        if matches!(self, Self::Home(_)) { self.invalidate(); }
+    }
     pub fn invalidate(&mut self) { *self = Self::Invalid; }
     pub fn selected(&self) -> u8 {
         match self { Self::Home(key) => key.selected, _ => 0 }

@@ -233,9 +233,13 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
     ) -> bool {
-        if ui.app.screen == Screen::Stats && let crate::rest_app::VisitState::History(visit) = &mut ui.visit
-            && visit.counting() {
-            return home.lookup_books(visit, ui.home_refresh, logical, events.queue);
+        // Leave idle writes (metadata, seeding, import and streaks) for Home.
+        if ui.app.screen == Screen::Stats {
+            let crate::rest_app::VisitState::History(visit) = &mut ui.visit else { return false; };
+            if visit.counting() {
+                return home.lookup_books(visit, ui.home_refresh, logical, events.queue);
+            }
+            return home.count_history(ui.home_refresh, events.queue);
         }
         if self.exit_metadata.is_some()
             && self.exit_metadata_idle_timeouts < 2
@@ -257,9 +261,7 @@ impl Runtime {
                 self.retry_home_title_image(home, events.queue);
                 if events.queue.pending() { return false; }
             }
-            if let Some(repaint) = self.service_home_reading_stats_image(home, ui, events) {
-                return repaint;
-            }
+            if self.service_home_reading_stats_image(home, ui, events) { return false; }
             return self.service_covers_image(home, ui, logical, events);
         }
         if ui.app.screen == Screen::EpubReading && !events.queue.pending()

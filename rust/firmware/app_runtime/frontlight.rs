@@ -280,7 +280,7 @@ impl Application<'_> {
     }
 
     pub(super) fn frontlight_paint_needed(&mut self) {
-        self.home_refresh.invalidate();
+        self.home_refresh.invalidate_home();
         newt_library_current_ui::invalidate_frame(&mut self.library);
     }
 

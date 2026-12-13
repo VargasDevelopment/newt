@@ -72,6 +72,8 @@ fn unsaved(ledger: &StatsLedger, clock: StatsClock, utc: u32, session: &Session<
     }
 }
 
+// Share the panel query across the different reader source types.
+#[inline(never)]
 pub(super) fn read<B: StatsBackend>(
     store: &mut B,
     digest: &StatsDigest,

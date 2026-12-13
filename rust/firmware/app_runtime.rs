@@ -12,6 +12,8 @@ pub mod package;
 pub mod installed_app;
 #[path = "app_runtime/card_app.rs"]
 pub mod card_app;
+#[path = "app_runtime/history_cache.rs"]
+pub mod history_cache;
 #[path = "app_runtime/home_refresh.rs"]
 pub mod home_refresh;
 #[path = "app_runtime/display.rs"]
