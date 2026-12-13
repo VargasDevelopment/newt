@@ -27,7 +27,10 @@ pub const INPUT_CAPS: InputCaps = InputCaps {
 };
 
 pub const DEFAULT_ORIENTATION: &str = "portrait";
-pub const ORIENTATION_NOTES: &[(&str, &str)] = &[];
+pub const ORIENTATION_NOTES: &[(&str, &str)] = &[
+    ("landscape-ccw", "home button right"),
+    ("landscape-cw", "home button left"),
+];
 
 // ESP32-S3 chip ID and mapped windows from ESP-IDF; A4 uses 64 KiB MMU pages.
 pub const APP_IMAGE: AppImage = AppImage {

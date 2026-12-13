@@ -100,13 +100,25 @@ fn counter(c: &mut UiCanvas<'_>, step: Step) -> i32 {
 /// A small page, with a bar on the side where the front buttons sit.
 fn page_preview(c: &mut UiCanvas<'_>, center_x: i32, center_y: i32, orientation: Orientation) {
     let (w, h) = if orientation.is_landscape() { (92, 64) } else { (64, 92) };
-    let (x, y) = (center_x - w / 2, center_y - h / 2);
+    let y_shift = if newt_core::frame::INPUT_CAPS.home_key && !orientation.is_landscape() { 4 } else { 0 };
+    let (x, y) = (center_x - w / 2, center_y - h / 2 - y_shift);
     if matches!(newt_core::frame::INPUT_CAPS.hints, newt_core::frame::HintPlacement::Rail { .. }) {
         match orientation {
             Orientation::Portrait => c.rect(x + 14, y + h + 4, w - 28, 4, true),
             Orientation::LandscapeCcw => c.rect(x + w + 4, y + 14, 4, h - 28, true),
             Orientation::LandscapeCw => c.rect(x - 8, y + 14, 4, h - 28, true),
         }
+    } else if newt_core::frame::INPUT_CAPS.home_key {
+        let (hx, hy) = match orientation {
+            Orientation::Portrait => (center_x, y + h + 7),
+            Orientation::LandscapeCcw => (x + w + 7, center_y),
+            Orientation::LandscapeCw => (x - 7, center_y),
+        };
+        // Small open ring representing the capacitive ○ home button.
+        c.rect(hx - 4, hy - 2, 9, 5, true);
+        c.rect(hx - 2, hy - 4, 5, 9, true);
+        c.rect(hx - 3, hy - 3, 7, 7, true);
+        c.rect(hx - 2, hy - 2, 5, 5, false);
     }
     c.rect(x, y, w, 3, true);
     c.rect(x, y + h - 3, w, 3, true);
