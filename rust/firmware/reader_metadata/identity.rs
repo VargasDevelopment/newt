@@ -2,7 +2,7 @@
 //! firmware/chapter_identity_record.h: one checked three-slot snapshot.
 use super::IdentityStorage;
 use newt_core::{cache_names::identity::{self, Key}, progress::Locator,
-    progress_store::PeerLocators, utf8, wire::{get32, put32}};
+    progress_store::PeerLocators, wire::{get32, put32}};
 use newt_reader_navigation::{Section, TITLE_BYTES};
 
 pub const BYTES: usize = 60 + TITLE_BYTES;
@@ -34,7 +34,7 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
         let mut chosen = false;
         let mut generation = 0;
         for slot in 0..3 {
-            if self.read_record(digest, slot) && valid(self.cold(), digest, at)
+            if self.read_record(digest, slot) && at_place(self.cold(), at) && valid(self.cold(), digest)
                 && get32(self.cold(), 56) >= generation {
                 chosen = true;
                 generation = get32(self.cold(), 56);
@@ -74,8 +74,8 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
         let mut generation = 0;
         for slot in 0..3 {
             let record = self.record(slot);
-            if self.scratch[SNAPSHOT_STATE + slot] != 0 && get32(record, 12) == at.spine
-                && get32(record, 16) == at.character && get32(record, 56) >= generation {
+            if self.scratch[SNAPSHOT_STATE + slot] != 0 && at_place(record, at)
+                && get32(record, 56) >= generation {
                 chosen = Some(slot);
                 generation = get32(record, 56);
             }
@@ -92,8 +92,7 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
             let mut uncertain = false;
             let found = self.store.inspect_identity(key, record, &mut uncertain);
             if uncertain { return false; }
-            let at = Locator { spine: get32(record, 12), character: get32(record, 16) };
-            let usable = found && valid(record, digest, at);
+            let usable = found && valid(record, digest);
             if usable { newest = newest.max(get32(record, 56)); }
             self.scratch[SNAPSHOT_STATE + slot] = u8::from(usable);
         }
@@ -143,7 +142,7 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
         if slot >= 3 || label.is_empty() || label.len() >= TITLE_BYTES { return false; }
         let record = &mut self.scratch[KEY_BYTES + slot * BYTES..KEY_BYTES + (slot + 1) * BYTES];
         record.fill(0);
-        if !newt_reader_navigation::copy_label(Some(section.label), &mut record[60..]) { return false; }
+        record[60..60 + label.len()].copy_from_slice(label);
         record[..8].copy_from_slice(b"NTCI0002");
         put32(record, 8, POLICY); put32(record, 12, at.spine); put32(record, 16, at.character);
         put32(record, 20, label.len() as u32); put32(record, 56, generation);
@@ -162,15 +161,15 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     }
 }
 fn cstr(bytes: &[u8]) -> &[u8] { &bytes[..bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len())] }
-fn valid(record: &[u8], digest: &[u8; 32], at: Locator) -> bool {
+fn at_place(record: &[u8], at: Locator) -> bool {
+    get32(record, 12) == at.spine && get32(record, 16) == at.character
+}
+fn valid(record: &[u8], digest: &[u8; 32]) -> bool {
     let length = get32(record, 20) as usize;
     if &record[..8] != b"NTCI0002" || get32(record, 8) != POLICY || get32(record, 56) == 0
-        || get32(record, 12) != at.spine || get32(record, 16) != at.character || &record[24..56] != digest
-        || length == 0 || length >= TITLE_BYTES || record[60 + length] != 0 { return false; }
-    if record[60 + length + 1..].iter().any(|&byte| byte != 0) { return false; }
-    let (mut offset, mut scalar) = (0, 0);
-    while offset < length {
-        if !utf8::next(Some(&record[60..60 + length]), &mut offset, &mut scalar) || scalar == 0 { return false; }
-    }
-    true
+        || &record[24..56] != digest
+        || length == 0 || length >= TITLE_BYTES { return false; }
+    let label = &record[60..60 + length];
+    !label.contains(&0) && core::str::from_utf8(label).is_ok()
+        && record[60 + length..].iter().all(|&byte| byte == 0)
 }
