@@ -10,7 +10,7 @@
 #include <cstdio>
 
 namespace {
-unsigned ms, notices, timed_waits, touch_starts, touch_joins;
+unsigned ms, notices, timed_waits, touch_starts, touch_joins, starts_at_paint;
 bool held, restarted;
 void (*worker)(void*);
 struct EndWorker {};
@@ -18,6 +18,7 @@ struct EndWorker {};
 void display_work(freeink::FreeInkDisplay& display) {
     // The work itself never calls the display idle service.
     salamander::a4::DisplayLock lock;
+    starts_at_paint = touch_starts;
     display.paint(ms);
     salamander::a4::schedule_idle();
 }
@@ -74,10 +75,11 @@ void nb_restart();
 int main() {
     freeink::FreeInkDisplay display;
     assert(salamander::a4::begin_display(display));
-    // Boot arms touch after the display is up, so the next frame must start it.
+    // Boot arms touch after the display is up, so the next frame must start
+    // the upload before its panel work, which the upload overlaps.
     const auto armed_at = touch_starts;
     display_work(display);
-    assert(touch_starts > armed_at && "a frame never started the touch upload");
+    assert(starts_at_paint > armed_at && "a frame never started the touch upload");
     // Run the real task entry over fake RTOS waits while the UI is blocked.
     try { worker(nullptr); } catch (EndWorker&) {}
     assert(timed_waits == 2 && display.parks == 1 && !display.powered &&

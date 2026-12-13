@@ -9,7 +9,7 @@ use crate::{ResolvedTap, resolve, touch::{Direction, PanelEvent, TouchFrame, Tou
 pub const TARGETS: usize = 42;
 pub type Targets = HitTargets<TARGETS>;
 
-/// Only admitted input can change presentation. A failed panel boot pins focus.
+/// Only admitted input can change presentation. A failed panel boot pins focus; a failed later upload shows it on the first navigation key.
 #[derive(Default)]
 pub struct ModalityTracker {
     touch_ready: [bool; INPUT_CAPS.touch_first() as usize],
