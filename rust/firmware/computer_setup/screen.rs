@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::wire::SETTINGS;
 use newt_core::app::Action;
-use newt_system_ui::{ActionSet, ButtonContract, SystemBar, SystemButtons, SystemPage, SYSTEM_BODY_TOP,
-    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_TITLE_TOP};
+use newt_system_ui::{ActionSet, ButtonContract, ListRow, PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT as LEFT,
+    PAGE_TITLE_TOP, PAGE_WIDTH as WIDTH, PageList, RowEnd, SystemBar, SystemButtons, SystemPage};
 use newt_core::frame::{HintPlacement, INPUT_CAPS};
 use newt_system_ui::clamped_list_buttons;
 use newt_ui_canvas::{Frame, paragraph_rows};
@@ -55,21 +55,27 @@ const _: () = {
 pub fn render(setup: &Setup, notice: newt_core::quick_start::Notice, bar: &SystemBar,
     frame: &mut Frame, targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
-    let title = match setup.phase {
-        Phase::Consent => None,
-        Phase::Saving => Some(b"Setting up".as_slice()),
-        Phase::Summary => Some(TITLE.split_at(TITLE.len() - 1).0),
+    // The setup's own name is too long for the title band, so it takes the column.
+    let (band, column) = match setup.phase {
+        Phase::Consent => (None, Some(TITLE)),
+        Phase::Saving => (Some(b"Setting up".as_slice()), None),
+        Phase::Summary => (None, Some(TITLE.split_at(TITLE.len() - 1).0)),
         _ => return,
     };
-    let mut page = SystemPage::collect(Some(frame), bar, buttons(setup.phase, setup.not_now), title, targets);
-    let top = SYSTEM_BODY_TOP;
+    let mut page = SystemPage::primary(Some(frame), bar, buttons(setup.phase, setup.not_now), band, targets);
+    if column.is_some() {
+        page.canvas().text(LEFT, PAGE_TITLE_TOP, column, 30, true, WIDTH, true);
+    }
+    let top = PAGE_BODY_TOP;
     match setup.phase {
         Phase::Consent => {
-            page.canvas().text(LEFT, SYSTEM_TITLE_TOP, Some(TITLE), 30, true, WIDTH, true);
             paragraph(&mut page, top, b"Your computer wants to choose some of your settings.");
-            page.selectable_row(top + 88, 0, Some(b"Allow"), !setup.not_now, 0);
-            page.selectable_row(top + 88, 1, Some(b"Not now"), setup.not_now, 1);
-            paragraph(&mut page, top + 200, b"You can change all of it in Settings.");
+            let list = PageList::new(top + 88, 2, Some(u32::from(setup.not_now)));
+            for (index, label) in [b"Allow".as_slice(), b"Not now"].into_iter().enumerate() {
+                let row = ListRow { label, end: RowEnd::None, target: index as u8, rule: true };
+                page.list_row(list, index as u32, row);
+            }
+            paragraph(&mut page, list.note_top(2), b"You can change all of it in Settings.");
         }
         Phase::Saving => {
             paragraph(&mut page, top, b"Your computer is setting up Newt. Keep the cable on.");
@@ -105,5 +111,5 @@ pub fn render(setup: &Setup, notice: newt_core::quick_start::Notice, bar: &Syste
 }
 
 fn paragraph(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, top: i32, text: &[u8]) {
-    page.canvas().paragraph(LEFT, top, Some(text), 21, WIDTH, 700);
+    page.canvas().paragraph(LEFT, top, Some(text), 21, WIDTH, PAGE_BOTTOM);
 }

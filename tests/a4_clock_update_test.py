@@ -345,9 +345,8 @@ def check_update_mode_and_network_clock(binary):
     with tempfile.TemporaryDirectory(prefix="a4-touch-update-") as scratch:
         world = Path(scratch)
         write_a4_world(world, with_network=True, binary=binary)
-        # A4 portrait safe insets (24, 24) put SYSTEM_TITLE_TOP at 108 (Back at x=74..150,
-        # y=108..146) and SYSTEM_BODY_TOP at 170 with 43 px row pitch (row 0 at y=170..206,
-        # Settings row 6 "Update" at y=428..464).
+        # The A4 page's title band holds Back at x=24..128, y=88..152; y 446 is
+        # inside Settings' row 6, "Update".
         cancel_taps = (
             panel_tap(440, 660),  # Home: Settings dock tile
             panel_tap(220, 446),  # Settings: Update (row 6)

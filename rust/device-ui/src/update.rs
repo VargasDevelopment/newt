@@ -11,7 +11,7 @@ mod keyboard;
 mod paint;
 mod status;
 pub use dispatch::{add_wifi_network, check_after_save, check_focused, dispatch_update,
-    focused_offer, open_networks, select_update_row, update_choice, update_consent};
+    focused_offer, keyboard_layout, open_networks, select_update_row, update_choice, update_consent};
 pub use paint::{render_update, render_update_to, update_buttons, update_contract};
 pub use status::{OnlineStatus, render_installing, render_online};
 #[cfg(feature = "dev-usb")]
@@ -19,6 +19,8 @@ pub use status::card_step_line;
 
 pub const NETWORK_ROWS: usize = 10;
 pub const PASSWORD_MINIMUM: usize = 8;
+/// Touch targets the password page records: each key and Back.
+pub const PASSWORD_TARGETS: usize = keyboard::MOST_KEYS + 1;
 
 /// The actual noncopyable Secret owner supplies its original editing methods.
 /// Painting uses size only; password bytes never become display text.

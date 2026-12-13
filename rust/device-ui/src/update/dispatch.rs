@@ -144,14 +144,24 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
     view.page = UpdatePage::Installing; view.checking = true; view.percent = 0;
     UpdateIntent::Install
 }
-/// Apply the selected visible row before the normal Update action dispatch.
+/// Apply the selected visible row, or keyboard key, before the normal Update action dispatch.
 pub fn select_update_row<P, S>(view: &mut UpdateView<'_, P, S>, index: u8) -> bool {
     match view.page {
         UpdatePage::List if u32::from(index) <= present_count(view) => view.focus = index,
         UpdatePage::Networks if u32::from(index) < network_rows(view) => view.network_focus = index,
+        UpdatePage::Password => match keyboard::targeted(view.symbols, view.shifted, index) {
+            Some(key) => (view.key_row, view.key_column) = key,
+            None => return false,
+        },
         _ => return false,
     }
     true
+}
+
+/// The password keyboard's layout, if it is showing. Its touch targets depend
+/// on this alone, so a repaint that keeps it keeps every key in place.
+pub fn keyboard_layout<P, S>(view: &UpdateView<'_, P, S>) -> Option<(bool, bool)> {
+    (view.page == UpdatePage::Password).then_some((view.symbols, view.shifted))
 }
 
 pub fn dispatch_update<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action,

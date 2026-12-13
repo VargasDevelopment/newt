@@ -278,7 +278,8 @@ impl<'sdk> Application<'sdk> {
         }
         #[cfg(not(feature = "wifi-update"))]
         let _ = physical;
-        let press = Press { action, vertical, catalog_count: count, random, wifi_saved };
+        let press = Press { action, vertical, catalog_count: count, random, wifi_saved,
+            modality: self.displayed.modality.current() };
         #[cfg(feature = "dev-usb")]
         let facts = crate::app_runtime::publication::Facts::current(self);
         let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, info,

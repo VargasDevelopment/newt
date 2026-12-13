@@ -1,6 +1,6 @@
 use crate::{
-    Action, ButtonSlot, Card, CLOCK_TEXT_BYTES, HitTargetSink, CONTENT_INSET, Frame, Geometry, HEIGHT, HomePlane, SystemBar,
-    SystemButtons, TITLE_TOP_OFFSET, UiCanvas, WIDTH, data, format_clock_text,
+    ButtonSlot, CLOCK_TEXT_BYTES, Frame, Geometry, HEIGHT, HomePlane, SystemBar,
+    SystemButtons, WIDTH, data, format_clock_text,
     layout::{Rail, SHELL, ShellLayout},
 };
 use core::ffi::CStr;
@@ -334,42 +334,13 @@ pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
         .any(|y| (left..right).any(|byte| frame[y * (WIDTH / 8) + byte] != 0))
 }
 
-const BACK_WIDTH: i32 = 80;
-const BACK_GAP: i32 = 16;
-const BACK_PADDING: i32 = 12;
 pub(crate) const BACK_FONT: u32 = 21;
-
-pub(crate) fn draw_page_title(
-    canvas: &mut UiCanvas<'_>,
-    layout: &ShellLayout,
-    title: Option<&[u8]>,
-    has_back: bool,
-    targets: &mut impl HitTargetSink,
-) {
-    let mut left = layout.card.x + CONTENT_INSET;
-    let mut width = layout.card.width - 2 * CONTENT_INSET;
-    let top = layout.card.y + TITLE_TOP_OFFSET;
-    if layout.touch_actions && has_back && width >= BACK_WIDTH {
-        let back = Card { x: left, y: top, width: BACK_WIDTH, height: 38 };
-        canvas.outline(back.x, back.y, back.width, back.height);
-        canvas.text(
-            back.x + BACK_PADDING, back.y + 6, Some(b"Back"), BACK_FONT, false,
-            back.width - 2 * BACK_PADDING, true,
-        );
-        targets.record(layout.card, back, Action::Back, None);
-        left += BACK_WIDTH + BACK_GAP;
-        width -= BACK_WIDTH + BACK_GAP;
-    }
-    if width > 0 {
-        canvas.text(left, top, title, 32, true, width, true);
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_device::{A4, A4_CAPS};
-    use newt_core::frame::{ButtonSet, FooterPolicy, INPUT_CAPS, InputCaps, Insets, SCREEN, Screen, TouchCaps};
+    use newt_core::frame::{ButtonSet, FooterPolicy, INPUT_CAPS, InputCaps, Insets, SCREEN, Screen};
 
     #[test]
     fn footer_only_paints_supported_button_slots() {
@@ -396,46 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn header_back_needs_touch_no_rail_and_a_back_action() {
-        assert!(atlas::text_width(Some(b"Back"), BACK_FONT, false) <= BACK_WIDTH - 2 * BACK_PADDING);
-        let render = |screen: Screen, caps, title, has_back| {
-            let layout = ShellLayout::new(screen, caps);
-            let mut frame = [0; crate::FRAME_BYTES];
-            let mut canvas = UiCanvas::portrait(Some(&mut frame));
-            draw_page_title(&mut canvas, &layout, title, has_back, &mut ());
-            frame
-        };
-        let title = Some(b"Settings" as &[u8]);
-        let no_footer = Screen { footer: FooterPolicy::None, ..SCREEN };
-        let touch_back = render(no_footer, A4_CAPS, title, true);
-        let touch_root = render(no_footer, A4_CAPS, title, false);
-        let back_only = render(no_footer, A4_CAPS, None, true);
-        let card = ShellLayout::new(no_footer, A4_CAPS).card;
-        let left = (card.x + CONTENT_INSET) as usize;
-        let top = (card.y + TITLE_TOP_OFFSET) as usize;
-        let ink = |frame: &Frame, x: usize, y: usize| {
-            frame[(y * WIDTH + x) / 8] & (0x80 >> (x % 8)) != 0
-        };
-        let back_label_inks = (top + 1..top + 37).any(|y| {
-            (left + 1..left + BACK_WIDTH as usize - 1).any(|x| ink(&back_only, x, y))
-        });
-        assert!(back_label_inks);
-        assert!(touch_root.iter().any(|&byte| byte != 0));
-        let title_left = left + (BACK_WIDTH + BACK_GAP) as usize;
-        assert!((top..top + 38).any(|y| (title_left..WIDTH).any(|x| ink(&touch_back, x, y))));
-        let buttons_only = InputCaps { touch: None, ..A4_CAPS };
-        assert!(render(no_footer, buttons_only, title, true) == touch_root);
-        let invalid_touch = InputCaps { touch: Some(TouchCaps { contacts: 0, wake: false }), ..A4_CAPS };
-        assert!(render(no_footer, invalid_touch, title, true) == touch_root);
-        let hybrid = InputCaps { touch: A4_CAPS.touch, ..INPUT_CAPS };
-        assert!(render(SCREEN, hybrid, title, true) == render(SCREEN, hybrid, title, false));
-        assert!(render(no_footer, hybrid, title, true) == touch_back);
-        let narrow = Screen { safe: Insets { left: 168, right: 168, ..Insets::ZERO }, ..no_footer };
-        assert!(render(narrow, A4_CAPS, title, true) == render(narrow, A4_CAPS, None, true));
-        assert_non_identity_monochrome_header_omits_frost_strip_and_keeps_wordmark();
-    }
-
-    fn assert_non_identity_monochrome_header_omits_frost_strip_and_keeps_wordmark() {
+    fn non_identity_monochrome_header_omits_frost_strip_and_keeps_wordmark() {
         let bar = SystemBar::new(Some(c"09:41"), crate::ClockFormat::TwentyFourHour, true, 84);
         let inset = Screen {
             safe: Insets { top: 24, right: 24, bottom: 8, left: 24 },

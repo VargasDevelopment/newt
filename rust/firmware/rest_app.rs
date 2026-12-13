@@ -7,7 +7,7 @@
 use newt_core::{
     app::{self, Action, AppState, Screen},
     durable::Backend,
-    frame::INPUT_CAPS,
+    frame::{INPUT_CAPS, RuntimeModality},
     reading_history::{HistoryDispatch, HistoryVisit, system_history_days},
 };
 use newt_library_current_ui::{self as library, LibraryIntent, LibraryUiState};
@@ -175,8 +175,9 @@ impl RestApp<'_, '_> {
 
     /// Library precedes Settings/storage dispatch in frozen main.cpp. Its
     /// selection is borrowed directly; no Home backend is opened for a press.
-    pub fn dispatch_library(&mut self, action: Action, count: usize) -> Dispatch {
-            let intent = library::dispatch(self.library, count, action);
+    /// `count` is the current catalog size, never a second catalog snapshot.
+    pub fn dispatch_library(&mut self, action: Action, count: usize, modality: RuntimeModality) -> Dispatch {
+            let intent = library::dispatch(self.library, count, action, modality);
             let work = match intent {
                 LibraryIntent::Open => Work::OpenSelection(self.library.selected),
                 LibraryIntent::OpenSample => Work::OpenSample,
@@ -203,23 +204,19 @@ impl RestApp<'_, '_> {
     }
 
     /// Call after the existing settings handlers, passing their consumed/change
-    /// result. Reader and Library routes bypass those handlers in main.cpp.
-    /// `count` is the current catalog size, never a second catalog snapshot.
+    /// result. Reader and Library routes bypass those handlers in main.cpp;
+    /// the caller sends Library to `dispatch_library` before this.
     pub fn dispatch<B: Backend>(
         &mut self,
         backend: &mut B,
         action: Action,
         vertical: bool,
-        count: usize,
         random: u32,
         settings_changed: bool,
     ) -> Dispatch {
         let before = self.app.screen;
         if before == Screen::EpubReading {
             return Dispatch { changed: false, work: Work::ReaderAction(action) };
-        }
-        if before == Screen::Library {
-            return self.dispatch_library(action, count);
         }
         if before == Screen::Stats {
             let touch = INPUT_CAPS.touch_first();

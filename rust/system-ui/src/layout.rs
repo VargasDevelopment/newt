@@ -9,10 +9,8 @@ use newt_core::frame::{
 const BAR_HEIGHT: i32 = 64;
 /// Clock and status baseline within the header band.
 const BAR_BASELINE: i32 = 31;
-/// The card's inset from the safe sides; the status text ends on its edge.
-const CARD_SIDE_INSET: i32 = 28;
-/// Gap between the card and the footer (or the safe bottom without one).
-const CARD_FOOTER_GAP: i32 = 30;
+/// The status text ends this far inside the safe right edge.
+const STATUS_INSET: i32 = 28;
 const PILL_HALF_WIDTH: i32 = 49;
 
 /// One footer pill: its label centre and the byte columns its cell repaints.
@@ -60,12 +58,11 @@ pub(crate) struct ShellLayout {
     pub bar_baseline: i32,
     /// Exclusive bottom of the header band.
     pub bar_bottom: i32,
-    pub card: Card,
     /// Footer rows `footer_top..footer_bottom`; empty without a footer.
     pub footer_top: i32,
     pub footer_bottom: i32,
     pub rail: Option<Rail>,
-    /// No rail labels the buttons and touch reaches the card, so the card
+    /// No rail labels the buttons and touch reaches the page, so the page
     /// itself shows the footer's actions: Back in the header, a page's own
     /// Confirm as a row.
     pub touch_actions: bool,
@@ -96,13 +93,6 @@ impl ShellLayout {
         let safe_bottom = screen.height as i32 - screen.safe.bottom as i32;
         let footer_bottom = footer_top + screen.footer.height() as i32;
         let footer_bottom = if footer_bottom > safe_bottom { footer_top } else { footer_bottom };
-        let card_x = left + CARD_SIDE_INSET;
-        let card = Card {
-            x: card_x,
-            y: bar_bottom,
-            width: max0(right - CARD_SIDE_INSET - card_x),
-            height: max0(footer_top - CARD_FOOTER_GAP - bar_bottom),
-        };
         let frost_left = centre - (data::BASE_WIDTH / 2) as i32;
         let frost_top = content.top as i32;
         let frost_clip = LayoutRect { bottom: footer_bottom as u16, ..content };
@@ -112,10 +102,9 @@ impl ShellLayout {
         };
         Self {
             clock_x: centre,
-            status_right: card.x + card.width,
+            status_right: max(left + STATUS_INSET, right - STATUS_INSET),
             bar_baseline: content.top as i32 + BAR_BASELINE,
             bar_bottom,
-            card,
             footer_top,
             footer_bottom,
             rail,
@@ -288,7 +277,6 @@ mod tests {
     fn x3_keeps_the_reviewed_pixels() {
         assert_eq!((SCREEN.width, SCREEN.height), (528, 792));
         assert_eq!((SHELL.clock_x, SHELL.status_right, SHELL.bar_baseline, SHELL.bar_bottom), (264, 500, 31, 64));
-        assert_eq!(SHELL.card, Card { x: 28, y: 64, width: 472, height: 654 });
         assert_eq!((SHELL.footer_top, SHELL.footer_bottom), (748, 792));
         assert_eq!(centres(SHELL), [95, 201, 331, 437]);
         assert_eq!(SHELL.rail.unwrap().pills.map(|pill| pill.bytes), [(5, 19), (19, 32), (35, 48), (48, 61)]);
@@ -300,7 +288,6 @@ mod tests {
     fn wide_button_screen_uses_its_own_centres() {
         let shell = wide(Insets::ZERO, FooterPolicy::ButtonHints, WIDE_RAIL);
         assert_eq!((shell.clock_x, shell.status_right), (276, 524));
-        assert_eq!(shell.card, Card { x: 28, y: 64, width: 496, height: 630 });
         assert_eq!((shell.footer_top, shell.footer_bottom), (724, 768));
         assert_eq!(centres(shell), [107, 213, 343, 449]);
         // The raster is centred: 12 px of white each side, footer bottom-anchored.
@@ -315,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn no_footer_reclaims_its_rows_for_the_card() {
+    fn no_footer_reclaims_its_rows() {
         let hints = wide(Insets::ZERO, FooterPolicy::ButtonHints, WIDE_RAIL);
         let none = wide(Insets::ZERO, FooterPolicy::None, A4_CAPS);
         assert_eq!(none, wide(Insets::ZERO, FooterPolicy::ButtonHints, A4_CAPS));
@@ -325,8 +312,7 @@ mod tests {
         assert_eq!((none.clock_x, none.status_right), (276, 524));
         assert_eq!(none.rail, None);
         assert_eq!((none.footer_top, none.footer_bottom), (768, 768));
-        assert_eq!(none.card.height, hints.card.height + 44);
-        assert_eq!(none.card.y + none.card.height, 768 - 30);
+        assert_eq!((hints.footer_top, hints.footer_bottom), (724, 768));
         // Without a footer, no row shows the source's button-hint cutout.
         for y in 0..768 {
             assert!(!matches!(none.frost_source(12, y), Some((_, sy)) if sy >= 748));
@@ -334,13 +320,12 @@ mod tests {
     }
 
     #[test]
-    fn safe_insets_move_header_card_footer_and_frost() {
+    fn safe_insets_move_header_footer_and_frost() {
         // The A4 fixture's insets (rust/core/tests/screen_geometry.rs).
         let safe = Insets { top: 24, right: 24, bottom: 8, left: 24 };
         let shell = wide(safe, FooterPolicy::ButtonHints, WIDE_RAIL);
         assert_eq!((shell.clock_x, shell.status_right), (276, 500));
         assert_eq!((shell.bar_baseline, shell.bar_bottom), (55, 88));
-        assert_eq!(shell.card, Card { x: 52, y: 88, width: 448, height: 598 });
         assert_eq!((shell.footer_top, shell.footer_bottom), (716, 760));
         assert_eq!(centres(shell), [107, 213, 343, 449]);
         // The raster stays centred and starts at the safe top, so its wordmark
@@ -353,9 +338,8 @@ mod tests {
         assert_eq!(shell.frost_source(528, 24), None);
         assert_eq!(shell.frost_source(24, 716), Some((12, 748)));
         assert_eq!(shell.frost_source(24, 760), None);
-        // Without a footer the card gains 44 px and the bottom inset stays white.
+        // Without a footer its 44 px go to the page and the bottom inset stays white.
         let none = wide(safe, FooterPolicy::None, A4_CAPS);
-        assert_eq!(none.card.height, shell.card.height + 44);
         assert_eq!((none.footer_top, none.footer_bottom), (760, 760));
         assert_eq!(none.frost_source(24, 759), Some((12, 735)));
         assert_eq!(none.frost_source(24, 760), None);
@@ -394,7 +378,6 @@ mod tests {
                     let screen = Screen { width, height, safe, footer };
                     let shell = ShellLayout::new(screen, INPUT_CAPS);
                     let content = screen.content_rect();
-                    assert!(shell.card.width >= 0 && shell.card.height >= 0);
                     let page = PageLayout::new(shell, screen);
                     assert!(page.width >= 0 && page.title_width >= 0 && page.body_top <= page.bottom);
                     assert!(page.clip.x >= 0 && page.clip.x + page.clip.width <= i32::from(width));

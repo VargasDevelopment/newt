@@ -102,7 +102,7 @@ impl Runtime{
             home_eligible = view.cover_eligible && view.identity.is_some_and(|i| i.valid());
         }
         let shelf=screen==Screen::Library&&!ui.library.no_card&&!ui.library.loading
-            &&!ui.library.add_books_focused&&ui.library.add_books_page.is_none()
+            &&!ui.library.add_books_holds(ui.modality())
             &&ui.catalog.as_ref().is_some_and(|c|c.status()==newt_library_current::LibraryStatus::Ok&&c.size()!=0);
         let mut shelf_count=0usize;
         let dispatched=if !shelf&&!home_eligible{empty_visit(&mut self.idle,screen,&poll)}else{

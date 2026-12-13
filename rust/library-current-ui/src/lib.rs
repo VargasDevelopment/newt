@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 use core::fmt::{self, Write};
-use newt_core::{frame::SCREEN, hit_target::HitTargets};
+use newt_core::{frame::{RuntimeModality, SCREEN}, hit_target::HitTargets};
 pub use newt_core::{app::Action, cover::NoCoverReason, frame::Frame};
 pub use newt_library_current::{Catalog, LibraryStatus};
 use newt_library_current::{library_base_name, library_name::FILENAME_BYTES, list::Files};
@@ -100,10 +100,15 @@ impl LibraryUiState<'_> {
             return false;
         }
         self.add_books_focused = self.add_books_available && visual == 0;
-        if !self.add_books_focused {
-            self.selected = visual - self.tile_offset();
-        }
+        self.selected = visual.saturating_sub(self.tile_offset());
         true
+    }
+
+    /// Add books holds the shelf while its page is open or its tile shows focus.
+    /// Touch draws no focus, so a tile focus left by a tap or a button press
+    /// must not pause the shelf's cover work.
+    pub fn add_books_holds(&self, modality: RuntimeModality) -> bool {
+        self.add_books_page.is_some() || self.add_books_focused && modality.shows_navigation_focus()
     }
 
     pub fn shelf_span(&self) -> (usize, usize) {
@@ -117,7 +122,7 @@ pub fn invalidate_frame(state: &mut LibraryUiState<'_>) {
     state.painted_focus = 0;
     state.focus_pending = false;
 }
-pub fn dispatch(state: &mut LibraryUiState<'_>, count: usize, action: Action) -> LibraryIntent {
+pub fn dispatch(state: &mut LibraryUiState<'_>, count: usize, action: Action, modality: RuntimeModality) -> LibraryIntent {
     if action != Action::Next && action != Action::Previous {
         invalidate_frame(state);
     }
@@ -149,6 +154,16 @@ pub fn dispatch(state: &mut LibraryUiState<'_>, count: usize, action: Action) ->
     let previous = state.visual_selection();
     let last = count + state.tile_offset() - 1;
     let selected = match action {
+        // Without a cursor (touch), Previous and Next turn whole shelves; the ends
+        // stay put. The unseen selection is the shelf's first slot.
+        Action::Previous | Action::Next if !modality.shows_navigation_focus() => {
+            let first = shelf_first(previous);
+            match action {
+                Action::Next if first + SHELF_BOOKS <= last => first + SHELF_BOOKS,
+                Action::Previous if first > 0 => first - SHELF_BOOKS,
+                _ => previous,
+            }
+        }
         Action::Previous => previous.saturating_sub(1),
         Action::Next => (previous + 1).min(last),
         _ => previous,
@@ -358,27 +373,21 @@ fn add_books_tile(frame: &mut Frame, slot: usize, tile: Card, focused: bool) {
 fn selected_details(
     frame: &mut Frame, files: &mut dyn Files, catalog: &mut Catalog, state: &LibraryUiState<'_>,
     selected_cover_note: Option<&[u8]>,
-    modality: newt_core::frame::RuntimeModality,
+    modality: RuntimeModality,
 ) {
     let c = &mut shelf_canvas(frame);
     let s = SHELF;
     if !modality.shows_navigation_focus() {
         let count = catalog.size();
+        let paged = pages(count, state) > 1;
         if count > 0 {
             let mut label = Counter { bytes: [0; 48], used: 0 };
-            let pages = (count + state.tile_offset()).div_ceil(SHELF_BOOKS);
-            let _ = if pages > 1 {
-                write!(label, "Page {} of {pages}", shelf_first(state.visual_selection()) / SHELF_BOOKS + 1)
-            } else if count == 1 {
-                label.write_str("1 book")
-            } else {
-                write!(label, "{count} books")
-            };
+            let _ = if count == 1 { label.write_str("1 book") } else { write!(label, "{count} books") };
             let width = text_width(Some(&label.bytes), 18, false);
             c.text(s.right() - width, s.counter_top + 5, Some(&label.bytes), 18, false, width, true);
         }
         let notice = note(Some(catalog), state);
-        if count == 0 || notice.is_some() {
+        if count == 0 || notice.is_some() || paged {
             c.rect(s.left, s.rule_top, s.width, 1, true);
         }
         if count == 0 {
@@ -390,7 +399,7 @@ fn selected_details(
                 let tile = s.tile(1);
                 (tile.x, tile.y, tile.y + tile.height)
             } else {
-                (s.left, s.title_top, s.text_bottom)
+                (s.left, if paged { PAGER_BOTTOM + 6 } else { s.title_top }, s.text_bottom)
             };
             c.paragraph(left, top, Some(line), 18, s.right() - left, bottom);
         }
@@ -411,6 +420,71 @@ fn selected_details(
         selected_title(c, filename, if line.is_some() { s.noted_title_bottom } else { s.title_bottom });
         if let Some(line) = line { c.text(s.left, s.note_top, Some(line), 18, false, s.width, true); }
     }
+}
+
+/// Touch's pager row under the rule: a finger tall, its targets reaching the
+/// page's edges, its chevrons this far inside the text column.
+const PAGER_TOP: i32 = SHELF.rule_top + 8;
+const PAGER_HEIGHT: i32 = 56;
+const PAGER_BOTTOM: i32 = PAGER_TOP + PAGER_HEIGHT;
+const PAGER_TARGET: i32 = 180;
+const PAGER_INSET: i32 = 4;
+const PAGER_CHEVRON: i32 = 8;
+
+fn pages(count: usize, state: &LibraryUiState<'_>) -> usize {
+    (count + state.tile_offset()).div_ceil(SHELF_BOOKS)
+}
+
+/// Touch's way between shelves: `< Previous`, the page and `Next >` under the
+/// covers. A shelf with nothing before or after it leaves that side empty.
+fn pager(frame: &mut Frame, count: usize, state: &LibraryUiState<'_>, targets: &mut impl HitTargetSink) {
+    let pages = pages(count, state);
+    if pages < 2 {
+        return;
+    }
+    let page = shelf_first(state.visual_selection()) / SHELF_BOOKS;
+    let c = &mut shelf_canvas(frame);
+    let s = SHELF;
+    let baseline = PAGER_TOP + PAGER_HEIGHT / 2 + 8;
+    let mut label = Counter { bytes: [0; 48], used: 0 };
+    let _ = write!(label, "Page {} of {pages}", page + 1);
+    let width = text_width(Some(&label.bytes), 21, false);
+    let counter = (s.left + (s.width - width) / 2, width);
+    c.text(counter.0, baseline - 21, Some(&label.bytes), 21, false, width, true);
+    let middle = PAGER_TOP + PAGER_HEIGHT / 2;
+    for (shown, action, text) in [
+        (page > 0, Action::Previous, b"Previous".as_slice()),
+        (page + 1 < pages, Action::Next, b"Next".as_slice()),
+    ] {
+        if !shown {
+            continue;
+        }
+        let width = text_width(Some(text), 21, true);
+        let forward = action == Action::Next;
+        // The chevron points the way the shelf moves, outside the word.
+        let (tip, x) = if forward {
+            (s.right() - PAGER_INSET, s.right() - PAGER_INSET - PAGER_CHEVRON - 8 - width)
+        } else {
+            (s.left + PAGER_INSET, s.left + PAGER_INSET + PAGER_CHEVRON + 8)
+        };
+        let back = if forward { tip - PAGER_CHEVRON } else { tip + PAGER_CHEVRON };
+        c.line(back, middle - PAGER_CHEVRON, tip, middle, 2, true);
+        c.line(tip, middle, back, middle + PAGER_CHEVRON, 2, true);
+        c.text(x, baseline - 21, Some(text), 21, true, width, true);
+        targets.record(PAGE_CLIP, pager_target(forward, counter), action, None);
+    }
+}
+
+/// A pager side's target: from the page's edge toward the counter, never onto
+/// it, so a tap on the page number turns nothing.
+fn pager_target(forward: bool, (counter_left, counter_width): (i32, i32)) -> Card {
+    let (left, right) = (PAGE_CLIP.x, PAGE_CLIP.x + PAGE_CLIP.width);
+    let (x, end) = if forward {
+        ((right - PAGER_TARGET).max(counter_left + counter_width), right)
+    } else {
+        (left, (left + PAGER_TARGET).min(counter_left))
+    };
+    Card { x, y: PAGER_TOP, width: end - x, height: PAGER_HEIGHT }
 }
 
 pub fn render(
@@ -492,6 +566,9 @@ fn render_shelf(
             source.shelf_painted(any_making);
         }
         selected_details(frame, files, catalog, state, selected_cover_note, bar.modality);
+        if !bar.modality.shows_navigation_focus() {
+            pager(frame, catalog.size(), state, targets);
+        }
     }
 }
 

@@ -12,6 +12,9 @@ use newt_input_policy::{self as input, native::QueueItem};
 #[cfg(feature = "dev-usb")]
 use crate::dev_usb::{Bridge, Diagnostics, PanelRing, Status};
 
+// A page with more targets than the list holds would publish none at all.
+const _: () = assert!(update::PASSWORD_TARGETS <= input::touch_dispatch::TARGETS, "every Wi-Fi key gets a touch target");
+
 /// A page drawn into whichever target sink the device has: touch devices
 /// collect its targets, others pass `()` and carry none.
 pub trait TargetPage {
@@ -133,10 +136,21 @@ impl<'sdk> ModeUi<'sdk> {
     pub fn paint(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool,
         control: &input::UiControl<'_>,
     ) -> Result<(), Error> {
-        self.displayed.invalidate_touch(control);
+        if !self.touch_held() { self.displayed.invalidate_touch(control); }
         self.with_parts(|board, parts| parts.paint(board, view, logical, radio_on))?;
         self.displayed.publish_touch(control);
         Ok(())
+    }
+
+    /// Keep the published targets through the next paint, which must draw the
+    /// same ones; contacts on them while it refreshes stay live.
+    pub fn hold_touch(&mut self, control: &input::UiControl<'_>) {
+        if let Some(touch) = self.displayed.touch.get() { touch.hold(); }
+        self.displayed.publish_touch(control);
+    }
+
+    fn touch_held(&mut self) -> bool {
+        self.displayed.touch.get().is_some_and(|touch| touch.turning())
     }
 
     pub fn suspend_touch(&mut self, control: &input::UiControl<'_>) {
@@ -277,10 +291,11 @@ impl Parts<'_, '_> {
         if frame::INPUT_CAPS.touch.is_some() {
             self.paint_body_with(board, logical, percent, radio_on, |bar, frame, displayed| {
                 let scanning = view.page == UpdatePage::Networks && view.scan == update::WifiScan::Scanning;
-                if !scanning && let Some(touch) = displayed.touch.get() {
-                    update::render_update_to(view, bar, Some(frame), touch.stage(frame::SCREEN));
-                } else {
-                    update::render_update(view, bar, Some(frame));
+                // A held page keeps the targets it published.
+                match displayed.touch.get() {
+                    Some(touch) if !scanning && !touch.turning() =>
+                        update::render_update_to(view, bar, Some(frame), touch.stage(frame::SCREEN)),
+                    _ => update::render_update(view, bar, Some(frame)),
                 }
                 Self::password_repaint(view)
             })
@@ -310,7 +325,7 @@ impl Parts<'_, '_> {
     fn paint_body_with(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
         draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame, &mut DisplayReceipt) -> bool,
     ) -> Result<(), Error> {
-        if let Some(touch) = self.displayed.touch.get() { touch.invalidate(); }
+        if let Some(touch) = self.displayed.touch.get() && !touch.turning() { touch.invalidate(); }
         let started = display::refresh_start(board);
         let full = if let Some(logical) = logical {
             let mut bar = self.clock.with_context(read_clock, |clock| clock.read_system_bar(

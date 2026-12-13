@@ -30,13 +30,15 @@ pub unsafe extern "C" fn system_ui_borrowed(
     } else {
         let mut bar = SystemBar::default();
         bar.radio_on = flags & 2 != 0;
-        let mut page = SystemPage::new(
+        let mut page = SystemPage::primary(
             Some(frame),
             &bar,
             list_overlay_buttons(&list, focus),
             Some(title),
+            (),
         );
-        page.row(newt_system_ui::SYSTEM_BODY_TOP, focus.into(), Some(title), true);
+        let rows = PageList::new(PAGE_BODY_TOP, u32::from(focus) + 1, Some(focus.into()));
+        page.list_row(rows, focus.into(), ListRow { label: title, end: RowEnd::None, target: focus, rule: false });
     }
     frame
         .iter()

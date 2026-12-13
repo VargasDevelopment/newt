@@ -165,7 +165,8 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
     let (row, column) = keyboard::focus(view.symbols, view.shifted, view.key_row, view.key_column);
     let complete = view.password.size() >= PASSWORD_MINIMUM;
     let mut page = SystemPage::primary(frame, bar, password_buttons(view), Some(b"Wi-Fi password"), targets);
-    let c = page.canvas(); let mut text = [0; PASSWORD_BYTES + 1];
+    let mut text = [0; PASSWORD_BYTES + 1];
+    let c = page.canvas();
     folded_name(Some(&view.joining.name), b"Unnamed network", &mut text);
     c.text(PAGE_LEFT, PAGE_BODY_TOP, Some(&text), 24, true, PAGE_WIDTH, true);
     const FIELD_TOP: i32 = PAGE_BODY_TOP + 44;
@@ -196,8 +197,11 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
                 keyboard::Kind::Delete => b"Del", keyboard::Kind::Submit => b"Save",
                 keyboard::Kind::Mode => if view.symbols { b"ABC" } else { b"?123" },
                 keyboard::Kind::Shift => if view.symbols { if view.shifted { b"123" } else { b"#+=" } } else { b"Shift" } };
+            let c = page.canvas();
             if focused { c.rect(x + 2, top, width - 4, 50, true); } else { c.outline(x + 2, top, width - 4, 50); }
             c.text(x + (width - text_width(Some(label), 21, bold)) / 2, top + 13, Some(label), 21, bold, width - 6, !focused);
+            // The whole cell, gaps included, so a tap between keys still lands on one.
+            page.record_target(Card { x, y: top - 2, width, height: 54 }, Action::Activate, Some(keyboard::target(r, k)));
             x += width;
         }
     }
@@ -331,6 +335,68 @@ mod tests {
             let mut note = [0; 160];
             offer_note(&view, &offer, &mut note);
             assert!(cstr(&note).ends_with(suffix), "running={running:?}");
+        }
+    }
+
+    #[test]
+    fn every_drawn_key_has_its_own_touch_target() {
+        use newt_core::{frame::SCREEN, hit_target::HitTargets};
+        let mut view = UpdateView::new(c"0.6.0", Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
+        view.page = UpdatePage::Password;
+        for (symbols, shifted) in [(false, false), (false, true), (true, false), (true, true)] {
+            (view.symbols, view.shifted) = (symbols, shifted);
+            let mut targets = HitTargets::<64>::new(SCREEN);
+            render_update_to(&view, &SystemBar::default(), None, &mut targets);
+            assert!(!targets.overflowed());
+            let mut keys = 0;
+            for row in 0..keyboard::rows(symbols) {
+                for column in 0..keyboard::columns(symbols, shifted, row) {
+                    let index = keyboard::target(row, column);
+                    let hits = targets.as_slice().iter().filter(|target| target.index == Some(index)).count();
+                    assert_eq!(hits, 1, "key {row},{column} of layout {symbols},{shifted}");
+                    assert_eq!(keyboard::targeted(symbols, shifted, index), Some((row, column)));
+                    keys += 1;
+                }
+            }
+            assert!(keys <= keyboard::MOST_KEYS && targets.as_slice().len() <= PASSWORD_TARGETS);
+            assert_eq!(targets.as_slice().iter().filter(|target| target.index.is_some()).count(), keys);
+        }
+    }
+
+    struct Typed(usize, [u8; PASSWORD_BYTES]);
+    impl Secret<PASSWORD_BYTES> for Typed {
+        fn size(&self) -> usize { self.0 }
+        fn bytes(&self) -> &[u8; PASSWORD_BYTES] { &self.1 }
+        fn clear(&mut self, _: &dyn NativeWipe) {}
+        fn fill(&mut self, _: usize, _: &dyn NativeWipe, _: &mut dyn FnMut(&mut [u8]) -> bool) -> bool { false }
+    }
+    impl Password for Typed {
+        fn append(&mut self, _: &[u8]) -> bool { false }
+        fn erase(&mut self) -> bool { false }
+    }
+
+    #[test]
+    fn keyboard_targets_depend_only_on_the_layout() {
+        // The update loop holds these targets through a typed key's repaint, so
+        // what is typed, the focus and the modality must not move any key.
+        use newt_core::{frame::{InteractionModality, RuntimeModality, SCREEN}, hit_target::HitTargets};
+        let record = |layout: (bool, bool), typed, focus: (u8, u8), modality, targets: &mut HitTargets<64>| {
+            let mut view = UpdateView::new(c"0.6.0", Typed(typed, [0; PASSWORD_BYTES]), Empty([0; 32]));
+            view.page = UpdatePage::Password;
+            (view.symbols, view.shifted) = layout;
+            (view.key_row, view.key_column) = focus;
+            render_update_to(&view, &SystemBar { modality, ..SystemBar::default() }, None, targets);
+        };
+        let touch = RuntimeModality::new(InteractionModality::TouchDirect);
+        for layout in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut first = HitTargets::<64>::new(SCREEN);
+            record(layout, 0, (0, 0), RuntimeModality::default(), &mut first);
+            for (typed, focus, modality) in [(PASSWORD_MINIMUM, (2, 3), touch), (PASSWORD_BYTES, (3, 1), touch),
+                                             (1, (1, 4), RuntimeModality::default())] {
+                let mut again = HitTargets::<64>::new(SCREEN);
+                record(layout, typed, focus, modality, &mut again);
+                assert_eq!(first.as_slice(), again.as_slice(), "layout {layout:?}, {typed} typed");
+            }
         }
     }
 
