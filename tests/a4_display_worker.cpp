@@ -10,7 +10,7 @@
 #include <cstdio>
 
 namespace {
-unsigned ms, notices, timed_waits, touch_starts, touch_joins, starts_at_paint;
+unsigned ms, notices, timed_waits, touch_joins;
 bool held, restarted;
 void (*worker)(void*);
 struct EndWorker {};
@@ -18,7 +18,6 @@ struct EndWorker {};
 void display_work(freeink::FreeInkDisplay& display) {
     // The work itself never calls the display idle service.
     salamander::a4::DisplayLock lock;
-    starts_at_paint = touch_starts;
     display.paint(ms);
     salamander::a4::schedule_idle();
 }
@@ -61,8 +60,7 @@ void freeink::FreeInkDisplay::deepSleep() {
 }
 
 void salamander::a4::start_touch() {
-    assert(held && "touch upload started outside the panel lock");
-    ++touch_starts;
+    assert(false && "display lock started touch without a paint");
 }
 void salamander::a4::join_touch() {
     assert(!held && "touch joined under the panel lock");
@@ -75,11 +73,7 @@ void nb_restart();
 int main() {
     freeink::FreeInkDisplay display;
     assert(salamander::a4::begin_display(display));
-    // Boot arms touch after the display is up, so the next frame must start
-    // the upload before its panel work, which the upload overlaps.
-    const auto armed_at = touch_starts;
     display_work(display);
-    assert(starts_at_paint > armed_at && "a frame never started the touch upload");
     // Run the real task entry over fake RTOS waits while the UI is blocked.
     try { worker(nullptr); } catch (EndWorker&) {}
     assert(timed_waits == 2 && display.parks == 1 && !display.powered &&
@@ -90,5 +84,5 @@ int main() {
     assert(touch_joins == 1 && "restart left the touch upload running");
     nb_restart();
     assert(display.sleeps == 1 && "restart sent duplicate sleep");
-    std::puts("PASS Salamander A4 background idle service, touch upload start and restart join");
+    std::puts("PASS Salamander A4 background idle service and restart join");
 }

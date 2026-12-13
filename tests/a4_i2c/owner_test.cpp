@@ -36,6 +36,9 @@ extern bool loader_live;
 extern bool create_fails;
 bool on_loader();
 void yield_to_ui();
+void reading_wake(bool gray);
+void restart_wake(bool paint);
+SemaphoreHandle_t display_mutex;
 #endif
 
 struct FakeBus {};
@@ -162,14 +165,27 @@ void read_touch() {
 bool xPortInIsrContext() { return in_isr; }
 TickType_t xTaskGetTickCount() { return time_us / 1000; }
 // task_fakes.cpp's waits pass this clock.
+unsigned fake_time_us() { return time_us; }
 void wait_ticks(TickType_t ticks) { time_us += 1000 * ticks; }
 
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t* storage) {
+#ifndef NEWT_PREVIEW_A4
+    if (mutex) {
+        assert(!display_mutex);
+        return display_mutex = storage;
+    }
+#endif
     assert(!mutex && "one boot-owned mutex");
     return mutex = storage;
 }
 
 bool xSemaphoreTake(SemaphoreHandle_t handle, TickType_t ticks) {
+#ifndef NEWT_PREVIEW_A4
+    if (handle == display_mutex) {
+        assert(ticks == portMAX_DELAY && !handle->held);
+        return handle->held = true;
+    }
+#endif
     assert(handle == mutex && (ticks == 2 || ticks == portMAX_DELAY) && "ownership wait budget changed");
     if (handle->held) {
         time_us += 1000 * ticks;
@@ -372,7 +388,7 @@ extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
 
 extern "C" int preview_a4_begin() {
     const auto result = np_a4_panel_begin();
-    // The preview has no panel lock to start the upload, so load at once.
+    // The preview bypasses native paints, so load at once.
     start_touch();
     return result;
 }
@@ -936,6 +952,20 @@ int main() {
     assert(resets == 4 && !damaged);
     read_touch();
     loader_scenarios();
+    isolated([] { restart_wake(false); });
+    isolated([] {
+        yield_at_write = 100;
+        restart_wake(true);
+        assert(firmware_writes == Upload);
+    });
+    for (bool gray : {false, true}) {
+        isolated([gray] {
+            yield_at_write = 100;
+            reading_wake(gray);
+            assert(firmware_writes == Upload && "expected one touch upload");
+        });
+    }
+    std::puts("PASS A4 Reading loan, RTC, B/W and gray paint, buttons and restart");
     clients_test();
     assert(light_on);
     prepare_peripherals_for_sleep();

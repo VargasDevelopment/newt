@@ -28,6 +28,8 @@ esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
 // Sleep preparation's pin holds and RTC routing, in order.
 std::string sleep_steps;
 void pinMode(int pin, int mode) {
+    if ((pin == 5 || pin == 7) && mode == INPUT_PULLUP) return;
+    if (pin == 8 && mode == INPUT_PULLDOWN) return;
     assert(((pin == 3 || pin == 12) && mode == OUTPUT) || ((pin == 1 || pin == 2) && mode == INPUT));
 }
 void digitalWrite(int pin, int value) {
