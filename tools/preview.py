@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from host_common import ROOT, export_preview
+from host_common import A4_FRAME_GEOMETRIES, FRAME_GEOMETRIES, ROOT, export_preview
 from rust_preview import build, cli
 from preview_driver import LIBRARIES
 
@@ -45,13 +45,15 @@ def main() -> None:
                         help="render a firmware screen driven by an invented installer message")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts",
                         help="directory for PBM and lossless PNG files")
+    parser.add_argument("--a4", action="store_true", help="the EEGO A4 build, whose frames are 552 x 768")
     args = parser.parse_args()
-    binary = cli(build())
+    binary = cli(build(a4=args.a4), a4=args.a4)
     name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
     export_preview(binary, name, args.screen, args.telemetry, args.actions, args.output,
                    args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,
                    other_firmware=args.other_firmware, date=args.date, installer_setup=args.installer_setup,
-                   library=args.library_fixture)
+                   library=args.library_fixture,
+                   geometries=A4_FRAME_GEOMETRIES if args.a4 else FRAME_GEOMETRIES)
 
 
 if __name__ == "__main__":

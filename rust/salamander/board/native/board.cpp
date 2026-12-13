@@ -200,7 +200,7 @@ int32_t nb_input_begin(void *input) {
     if (!input) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
     static_cast<salamander::a4::Buttons*>(input)->begin();
-    // A failed touch init leaves the queue unpublished and buttons usable.
+    // Failed init leaves no queue, a failed later upload a silent one. Buttons work.
     np_a4_panel_begin();
 #else
     static_cast<InputManager*>(input)->begin();

@@ -31,8 +31,18 @@ struct TouchPoint {
     uint16_t x, y;
 };
 
-// Boot task only, before starting the input producer.
+// Boot task only, before starting the input producer. Arms touch; the
+// firmware upload waits for start_touch.
 esp_err_t begin_touch();
+// UI task. Starts the ~1.2 s upload of armed touch on the other core. Every
+// other I2C client waits for it through the bus lease. Later calls do nothing.
+void start_touch();
+// UI task, before bus teardown or restart. Disarms touch that never started
+// loading, or waits for a running upload to finish.
+void join_touch();
+// UI task. Starts any armed upload and waits for it to end.
+void finish_touch();
+// Invalid until the upload is verified.
 Contact poll_touch(TouchPoint& point);
 
 }  // namespace salamander::a4

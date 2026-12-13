@@ -20,6 +20,8 @@ COMPILER = str(ROOT / '.toolchain/llvm/bin/clang++') if sys.platform == 'linux' 
 SANITIZERS = ["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
 THREAD_FLAGS = ['-pthread'] if sys.platform == 'linux' else []
 FRAME_GEOMETRIES = {(528, 792), (792, 528)}
+# Only A4 previews ask for the A4 panel's frames.
+A4_FRAME_GEOMETRIES = {(552, 768), (768, 552)}
 
 
 def crypto_flags() -> list[str]:
@@ -287,12 +289,13 @@ def native_cache_root(probe: Path):
         yield directory
 
 
-def png_from_pbm(pbm: bytes) -> bytes:
+def png_from_pbm(pbm: bytes, geometries: set[tuple[int, int]] = FRAME_GEOMETRIES) -> bytes:
     """Preserve every PBM pixel; PNG 1 means white, PBM 1 means black."""
     magic, geometry, pixels = pbm.split(b"\n", 2)
     width, height = map(int, geometry.split())
-    if magic != b"P4" or (width, height) not in FRAME_GEOMETRIES or len(pixels) != width * height // 8:
-        raise ValueError("Expected canonical Newt 528 x 792 or 792 x 528 packed frame")
+    if magic != b"P4" or (width, height) not in geometries or len(pixels) != width * height // 8:
+        short, long = min(geometries)
+        raise ValueError(f"Expected canonical Newt {short} x {long} or {long} x {short} packed frame")
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (struct.pack(">I", len(data)) + kind + data
@@ -314,7 +317,8 @@ def export_preview(binary: Path, name: str, screen: str, telemetry: str = "unkno
                    other_firmware: str | None = None, update: str | None = None,
                    app_package: str | None = None, date: str | None = None,
                    installer_setup: str | None = None,
-                   library: str | None = None) -> tuple[Path, Path]:
+                   library: str | None = None,
+                   geometries: set[tuple[int, int]] = FRAME_GEOMETRIES) -> tuple[Path, Path]:
     destination = directory or ROOT / "artifacts"
     destination.mkdir(parents=True, exist_ok=True)
     command = [str(binary), "--screen", screen, "--telemetry", telemetry]
@@ -342,7 +346,7 @@ def export_preview(binary: Path, name: str, screen: str, telemetry: str = "unkno
     if other_firmware is not None:
         command.extend(["--other-firmware", other_firmware])
     result = subprocess.run(command, check=True, capture_output=True)
-    png = png_from_pbm(result.stdout)
+    png = png_from_pbm(result.stdout, geometries)
     pbm_path, png_path = destination / f"{name}.pbm", destination / f"{name}.png"
     pbm_path.write_bytes(result.stdout)
     png_path.write_bytes(png)

@@ -25,6 +25,16 @@ void suspend_panel_task(TaskHandle_t task);
 // Committed sleep only. All clients are retired or suspended.
 void end_for_sleep();
 
+// Reserve the bus for one peripheral's long multi-transaction sequence.
+// Calls for other peripherals wait for end_lease instead of interleaving
+// with it or timing out against it. Lease on the task that makes those
+// calls, so none is already waiting for the mutex when the lease begins.
+void lease(Peripheral peripheral);
+void end_lease();
+// Waits out another peripheral's lease. Every transfer does; a client also
+// does before switching its own supply, which would glitch a transfer.
+void await_lease(Peripheral peripheral);
+
 struct WriteStep {
     const uint8_t* bytes;
     size_t count;

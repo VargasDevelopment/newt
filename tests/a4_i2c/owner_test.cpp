@@ -19,6 +19,10 @@
 #include <freertos/task.h>
 #include "BoardConfig.h"
 #include <esp_mac.h>
+#ifndef NEWT_PREVIEW_A4
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace salamander::a4_i2c;
 using namespace salamander::a4;
@@ -26,6 +30,13 @@ extern bool light_on;
 extern bool touch_released;
 extern bool latch_high, latch_output, latch_held;
 extern std::string sleep_steps;
+#ifndef NEWT_PREVIEW_A4
+// task_fakes.cpp's touch loader.
+extern bool loader_live;
+extern bool create_fails;
+bool on_loader();
+void yield_to_ui();
+#endif
 
 struct FakeBus {};
 struct FakeDevice { uint8_t address; };
@@ -66,6 +77,13 @@ esp_err_t next_result = ESP_OK;
 esp_err_t frontlight_probe_result = ESP_OK;
 esp_err_t reset_result = ESP_OK;
 void (*during_operation)();
+#ifndef NEWT_PREVIEW_A4
+// The loader gives the UI a turn inside this touch write, holding the bus.
+unsigned yield_at_write = ~0u;
+// The light's supply when this upload began, or -1 before its first write.
+int upload_light = -1;
+#endif
+
 
 #ifdef NEWT_PREVIEW_A4
 extern "C" int preview_conf_is(const char* key, const char* value);
@@ -143,6 +161,8 @@ void read_touch() {
 
 bool xPortInIsrContext() { return in_isr; }
 TickType_t xTaskGetTickCount() { return time_us / 1000; }
+// task_fakes.cpp's waits pass this clock.
+void wait_ticks(TickType_t ticks) { time_us += 1000 * ticks; }
 
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t* storage) {
     assert(!mutex && "one boot-owned mutex");
@@ -223,6 +243,13 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
     } else if (device->address == 0x40) {
         assert(count == 2 || count == 5);
         ++firmware_writes;
+#ifndef NEWT_PREVIEW_A4
+        if (on_loader()) {
+            if (upload_light < 0) upload_light = light_on;
+            assert(upload_light == light_on && "the frontlight switched power under the touch upload");
+            if (firmware_writes == yield_at_write) during_operation = yield_to_ui;
+        }
+#endif
         touch_asleep = count == 2 && bytes[0] == 0xe0 && bytes[1] == 0x88;
     } else if (device->address == 0x51) {
         const uint8_t reg = bytes[0];
@@ -343,7 +370,12 @@ extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d\n", high);
 
 extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
 
-extern "C" int preview_a4_begin() { return np_a4_panel_begin(); }
+extern "C" int preview_a4_begin() {
+    const auto result = np_a4_panel_begin();
+    // The preview has no panel lock to start the upload, so load at once.
+    start_touch();
+    return result;
+}
 
 extern "C" void preview_a4_sample(unsigned count, unsigned raw_x, unsigned raw_y) {
     if (count == 2) {
@@ -377,25 +409,115 @@ void board_frame_test() {
     assert(nb_check_frame(&x3) == NB_FRAME && "accepted X3 geometry on A4");
 }
 
+constexpr unsigned Upload = freeink::EEGO_A4_GSL_FIRMWARE_LEN + 22;
+
+// Each scenario needs touch from Off, so it runs in a child process.
+template <typename Scenario>
+void isolated(Scenario scenario) {
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        clients = true;
+        scenario();
+        std::fflush(nullptr);
+        _exit(0);
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0 && "touch loader scenario failed");
+}
+
+// Begin arms touch only: no loader, reset release or bus traffic yet.
+void arm() {
+    const auto before = transfers;
+    upload_light = -1;
+    assert(np_a4_panel_begin() == ESP_OK && np_a4_panel_ready() && !np_a4_panel_pending());
+    assert(transfers == before && !touch_released && !loader_live && "begin loaded touch on the boot task");
+}
+
+void loader_scenarios() {
+    // A failed upload holds touch in reset, never polls it and frees the bus.
+    isolated([] {
+        bad_firmware_checks = 2;
+        arm();
+        start_touch();
+        join_touch();
+        assert(!loader_live && !touch_released && "touch left out of reset");
+        assert(firmware_writes == Upload + 4);
+        const auto after_failure = transfers;
+        TouchPoint unavailable{1, 1};
+        assert(poll_touch(unavailable) == Contact::Invalid && transfers == after_failure &&
+               unavailable.x == 0 && unavailable.y == 0 && "unverified touch used bus");
+        ClockTime clock{};
+        assert(read_clock(clock) == ESP_OK);
+    });
+    // Network boots finish the upload before the radio starts.
+    isolated([] {
+        arm();
+        finish_touch();
+        TouchPoint point{};
+        assert(!loader_live && poll_touch(point) == Contact::Lift && np_a4_panel_ready());
+    });
+    // Without a loader task, the caller uploads.
+    isolated([] {
+        create_fails = true;
+        arm();
+        start_touch();
+        TouchPoint point{};
+        assert(!loader_live && poll_touch(point) == Contact::Lift && "failed task creation left touch dead");
+    });
+    // A light change mid-upload waits to switch the LM3630A's supply.
+    isolated([] {
+        bool present = false;
+        assert(probe_frontlight(present) == ESP_OK && present && !light_on);
+        arm();
+        start_touch();
+        yield_at_write = 100;
+        vTaskDelay(1);
+        assert(loader_live && firmware_writes == 100);
+        assert(set_frontlight(true, 50, 50) == ESP_OK && light_on && !loader_live &&
+               "a light change failed against the touch upload");
+    });
+    // Sleep waits for a loader that has not run yet...
+    isolated([] {
+        arm();
+        start_touch();
+        prepare_peripherals_for_sleep();
+        assert(!loader_live && "sleep left the touch loader running");
+        assert(firmware_writes == Upload + 1 && "sleep wrote touch before its upload ended");
+    });
+    // ...and disarms touch that never started loading.
+    isolated([] {
+        arm();
+        prepare_peripherals_for_sleep();
+        start_touch();
+        assert(!loader_live && firmware_writes == 1 && "sleep left the touch loader running");
+    });
+}
+
 void clients_test() {
     clients = true;
-    bad_firmware_checks = 2;
-    assert(np_a4_panel_begin() == ESP_ERR_INVALID_RESPONSE && !np_a4_panel_ready() && !np_a4_panel_pending());
-    assert(!touch_released && "touch left out of reset");
-    const auto after_failure = transfers;
-    TouchPoint unavailable{1, 1};
-    assert(poll_touch(unavailable) == Contact::Invalid && transfers == after_failure &&
-           unavailable.x == 0 && unavailable.y == 0 && "unverified touch used bus");
-    const auto failed_upload = firmware_writes;
-    assert(failed_upload == freeink::EEGO_A4_GSL_FIRMWARE_LEN + 26);
     bad_firmware_checks = 1;
-    assert(np_a4_panel_begin() == ESP_OK && np_a4_panel_ready() && touch_released);
-    const auto uploaded = firmware_writes;
-    assert(uploaded - failed_upload == freeink::EEGO_A4_GSL_FIRMWARE_LEN + 26);
-    assert(np_a4_panel_begin() == ESP_ERR_INVALID_STATE && firmware_writes == uploaded);
+    const auto before_begin = transfers;
+    arm();
+    assert(np_a4_panel_begin() == ESP_ERR_INVALID_STATE);
+    // The first refresh starts the upload on the other core and returns.
+    start_touch();
+    start_touch();
+    TouchPoint unavailable{1, 1};
+    assert(poll_touch(unavailable) == Contact::Invalid && transfers == before_begin &&
+           unavailable.x == 0 && unavailable.y == 0 && "unverified touch used bus");
+    // A clock read before the loader's first turn, given turns again while the
+    // loader holds the bus mid-upload, waits for the whole upload instead of
+    // failing on the short lock budget.
+    yield_at_write = 100;
+    ClockTime clock{};
+    assert(read_clock(clock) == ESP_OK && "a client failed against the touch upload");
+    assert(!loader_live && firmware_writes == Upload + 4 && "a client passed the touch upload barrier");
+    assert(touch_released);
     np_a4_panel_publish(7, 0);
 
-    ClockTime clock{};
     assert(clock_registers[ClockClkoutReg] == 0x80);
     assert(begin_clock() == ESP_OK && clock_registers[ClockClkoutReg] == 0x00 && "CLKOUT stayed enabled");
     assert(read_clock(clock) == ESP_OK && clock.year == 2024 && clock.month == 2 && clock.day == 29);
@@ -813,6 +935,7 @@ int main() {
            && "failed read leaked partial bytes");
     assert(resets == 4 && !damaged);
     read_touch();
+    loader_scenarios();
     clients_test();
     assert(light_on);
     prepare_peripherals_for_sleep();

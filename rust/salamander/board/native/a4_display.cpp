@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <FreeInkDisplay.h>
+#include "a4_peripherals.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -31,7 +32,13 @@ void idle_loop(void*) {
 
 }  // namespace
 
-DisplayLock::DisplayLock() { xSemaphoreTake(lock, portMAX_DELAY); }
+// Panel work never uses I2C, so the first frame after touch is armed is the
+// stretch the firmware upload overlaps. Every frame takes this lock, so touch
+// cannot stay armed past the first one.
+DisplayLock::DisplayLock() {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    start_touch();
+}
 DisplayLock::~DisplayLock() { xSemaphoreGive(lock); }
 
 bool begin_display(freeink::FreeInkDisplay& display) {
@@ -53,6 +60,9 @@ void service_idle() {
 }
 
 bool sleep_display() {
+    // Before the lock, so shutdown never starts the upload. A restart
+    // mid-transfer could leave a slave holding SDA for the next boot.
+    join_touch();
     if (!lock) return true;
     DisplayLock guard;
     if (!panel) return true;

@@ -35,6 +35,8 @@ SemaphoreHandle_t mutex;
 std::atomic<i2c_master_bus_handle_t> ready_bus;
 i2c_master_dev_handle_t devices[DeviceCount];
 bool needs_reset;
+// The leased peripheral's index plus one, or 0.
+std::atomic<uint8_t> lessee;
 TickType_t reset_failed_at;
 
 esp_err_t reset(i2c_master_bus_handle_t bus) {
@@ -49,6 +51,9 @@ esp_err_t transact(Peripheral peripheral, Transfer transfer) {
     const auto index = static_cast<size_t>(peripheral);
     if (index >= DeviceCount) return ESP_ERR_INVALID_ARG;
     if (xPortInIsrContext()) return ESP_ERR_INVALID_STATE;
+    // Wait out another peripheral's lease before reading the bus, which a
+    // long wait must not leave stale.
+    await_lease(peripheral);
     const auto bus = ready_bus.load(std::memory_order_acquire);
     if (!bus) return ESP_ERR_INVALID_STATE;
     if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;
@@ -132,6 +137,17 @@ void suspend_panel_task(TaskHandle_t task) {
     xSemaphoreTake(mutex, portMAX_DELAY);
     vTaskSuspend(task);
     xSemaphoreGive(mutex);
+}
+
+void lease(Peripheral peripheral) { lessee.store(static_cast<uint8_t>(peripheral) + 1, std::memory_order_release); }
+void end_lease() { lessee.store(0, std::memory_order_release); }
+
+void await_lease(Peripheral peripheral) {
+    const auto self = static_cast<uint8_t>(peripheral) + 1;
+    for (auto owner = lessee.load(std::memory_order_acquire); owner && owner != self;
+         owner = lessee.load(std::memory_order_acquire)) {
+        vTaskDelay(1);
+    }
 }
 
 esp_err_t probe(Peripheral peripheral) {

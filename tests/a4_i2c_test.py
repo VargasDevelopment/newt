@@ -19,9 +19,19 @@ PORT = ROOT / "rust/salamander/board/native/a4_i2c.cpp"
 CLIENTS = tuple(PORT.with_name(f"a4_{name}.cpp") for name in ("touch", "clock", "frontlight", "panel"))
 GSL_INCLUDE = ROOT / "vendor/freeink-sdk/libs/hardware/InputManager/src"
 C3 = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
+# The upload ends before a Wi-Fi session raises its fence and before an image
+# is confirmed. These callers are SDK-bound, so the host checks their text.
+BARRIERS = (
+    (ROOT / "rust/firmware/native/wifi.cpp",
+     "  if (raised) salamander::a4::finish_touch();\n#endif\n  newt::firmware::fenceFlashForWifi(raised != 0);"),
+    (ROOT / "rust/salamander/board/native/image.cpp",
+     "    salamander::a4::finish_touch();\n#endif\n    return esp_ota_mark_app_valid_cancel_rollback();"),
+)
 CONTROLS = (
     ("serialize", "    if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;",
      "    xSemaphoreTake(mutex, LockTicks);", "two transactions overlapped"),
+    ("lease-wait", "owner && owner != self;", "owner && owner != self && false;",
+     "a light change failed against the touch upload"),
     ("suspend-bus", "    xSemaphoreTake(mutex, portMAX_DELAY);", "",
      "panel suspended without bus exclusion"),
     ("sleep-teardown", "ready_bus.exchange(nullptr, std::memory_order_acq_rel)",
@@ -37,13 +47,26 @@ CONTROLS = (
 )
 
 
+def unbarriered(overrides=None):
+    """Callers that no longer finish the touch upload first."""
+    return [path.name for path, barrier in BARRIERS
+            if (overrides or {}).get(path, path.read_text()).count(barrier) != 1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
     args = parser.parse_args()
     environment = compiler_environment(ROOT)
+    assert unbarriered() == [], unbarriered()
+    if args.negative_controls:
+        for path, barrier in BARRIERS:
+            dropped = path.read_text().replace(barrier, barrier.replace("salamander::a4::finish_touch();", ""))
+            assert unbarriered({path: dropped}) == [path.name], path.name
+        print("PASS unbarriered Wi-Fi and image confirmation negative controls", flush=True)
+    print("PASS Wi-Fi sessions and image confirmation finish the touch upload first", flush=True)
     compiler = [host_common.COMPILER, "--no-default-config", "-std=c++17",
-                "-Wall", "-Wextra", "-Werror", "-pedantic", *host_common.SANITIZERS]
+                "-Wall", "-Wextra", "-Werror", "-pedantic", *host_common.SANITIZERS, *host_common.THREAD_FLAGS]
 
     with host_common.fixture_build_root("a4-i2c") as scratch:
         # The shipped build enumerates its native objects. An accidental
@@ -67,7 +90,7 @@ def main():
                             "-I", GSL_INCLUDE,
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/BoardConfig/include",
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/FrontlightManager/src", source, *clients, FIXTURE / "owner_test.cpp",
-                            FIXTURE / "panel_fakes.cpp", "-o", program],
+                            FIXTURE / "panel_fakes.cpp", FIXTURE / "task_fakes.cpp", "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
                                   capture_output=True, text=True)
@@ -92,6 +115,7 @@ def main():
                 ("sleep-light", "a4_startup.h", "digitalWrite(profile.i2cFrontlight.enable, LOW);",
                  "digitalWrite(profile.i2cFrontlight.enable, HIGH);", "sleep left the light on"),
                 ("sleep-touch", "a4_startup.h", "{0xe0, 0x88}", "{0xe0, 0x00}", "sleep left touch awake"),
+                ("sleep-join", "a4_startup.h", "    join_touch();\n", "", "sleep left the touch loader running"),
                 ("wake-route", "a4_startup.h", "    route_power_wake();\n", "",
                  "sleep routed the wake pad out of order"),
                 ("gpio6-polarity", "a4_startup.h", "board.sd.powerActiveHigh = false;",
@@ -108,8 +132,25 @@ def main():
                 assert result.returncode != 0 and witness in result.stderr, result.stderr
                 print(f"PASS {name} negative control", flush=True)
             for index, name, before, after, witness in (
-                (0, "reset-unverified", "    if (!ready) digitalWrite(ResetPin, LOW);", "", "touch left out of reset"),
-                (0, "poll-unverified", "    if (!ready) return Contact::Invalid;", "", "unverified touch used bus"),
+                (0, "reset-unverified", "    if (result != ESP_OK) digitalWrite(ResetPin, LOW);", "",
+                 "touch left out of reset"),
+                (0, "poll-unverified", "    if (state.load(std::memory_order_acquire) != Load::Ready) return Contact::Invalid;",
+                 "", "unverified touch used bus"),
+                (0, "begin-loads", "    if (result == ESP_OK) state.store(Load::Armed);",
+                 "    if (result == ESP_OK) { state.store(Load::Armed); start_touch(); }",
+                 "begin loaded touch on the boot task"),
+                (0, "single-start", "    if (!state.compare_exchange_strong(armed, Load::Loading)) return;",
+                 "    (void)armed;\n    if (state.exchange(Load::Loading) == Load::Off) return;", "two touch loaders"),
+                (0, "other-core", "xPortGetCoreID() == 0 ? 1 : 0", "xPortGetCoreID()", "loader shares the UI core"),
+                (0, "fallback", "LoaderStackBytes, nullptr, 1, nullptr, other_core) != pdPASS) {\n        load();",
+                 "LoaderStackBytes, nullptr, 1, nullptr, other_core) != pdPASS) {\n", "failed task creation left touch dead"),
+                (0, "self-delete", "    load();\n    vTaskDelete(nullptr);", "    load();",
+                 "loader returned without deleting itself"),
+                (0, "lease-start", "    a4_i2c::lease(Touch);\n", "",
+                 "a light change failed against the touch upload"),
+                (0, "end-lease", "    a4_i2c::end_lease();\n", "", "waited for a task that cannot run"),
+                (0, "join-armed", "    if (state.compare_exchange_strong(armed, Load::Off)) return;\n", "    (void)armed;\n",
+                 "sleep left the touch loader running"),
                 (0, "sample", "!= ESP_OK) return Contact::ReadError;", "!= ESP_OK) return Contact::Lift;", "phantom panel event"),
                 (0, "multitouch", "frame[0] < 5 ? frame[0] : 5", "frame[0] < 5 ? frame[0] : 4", "glass must win"),
                 (0, "two-fingers", "if (glass) return Contact::Invalid;", "if (glass) break;", "expected a panel event"),
@@ -139,6 +180,8 @@ def main():
                  "float(level) * float(share) / 100.0f + 0 * CodesPerE", "warmth dimmed the light"),
                 (2, "floor", "scaled < MinimumCode ? MinimumCode : scaled", "scaled < MinimumCode ? scaled : scaled",
                  "1% stayed dark"),
+                (2, "light-lease", "    a4_i2c::await_lease(Frontlight);\n", "",
+                 "the frontlight switched power under the touch upload"),
                 (2, "absent-write", "    if (!available) return ESP_ERR_NOT_FOUND;\n", "",
                  "absent light was written"),
                 (2, "unknown-control", "control_known = result == ESP_OK;", "control_known = true;",
