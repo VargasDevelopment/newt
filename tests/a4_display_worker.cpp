@@ -74,8 +74,10 @@ void nb_restart();
 int main() {
     freeink::FreeInkDisplay display;
     assert(salamander::a4::begin_display(display));
-    assert(touch_starts == 1 && "panel work never started the touch upload");
+    // Boot arms touch after the display is up, so the next frame must start it.
+    const auto armed_at = touch_starts;
     display_work(display);
+    assert(touch_starts > armed_at && "a frame never started the touch upload");
     // Run the real task entry over fake RTOS waits while the UI is blocked.
     try { worker(nullptr); } catch (EndWorker&) {}
     assert(timed_waits == 2 && display.parks == 1 && !display.powered &&

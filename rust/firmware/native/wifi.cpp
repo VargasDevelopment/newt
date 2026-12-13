@@ -35,8 +35,7 @@ extern "C" BaseType_t xTimerPendFunctionCallFromISR(PendedFunction_t, void*, uin
 // Every Wi-Fi session raises the fence before esp_wifi_init.
 extern "C" void newt_wifi_fence(std::uint8_t raised) {
 #if FREEINK_DEVICE_EEGO_A4
-  // The touch upload ends first, so its transient task never shares the
-  // heap or the I2C bus with the radio.
+  // The touch upload ends first, so Wi-Fi bring-up never runs beside it.
   if (raised) salamander::a4::finish_touch();
 #endif
   newt::firmware::fenceFlashForWifi(raised != 0);

@@ -221,7 +221,7 @@ public:
     if negative_controls(__file__):
         for source, old, message in (
             (worker, "        service_idle();", "blocking work left the booster on"),
-            (worker, "    start_touch();\n", "panel work never started the touch upload"),
+            (worker, "    start_touch();\n", "a frame never started the touch upload"),
             (worker, "    join_touch();\n", "restart left the touch upload running"),
             (restart, "    salamander::a4::sleep_display();", "restart skipped display sleep"),
         ):
