@@ -688,6 +688,10 @@ def exact_reopen_repairs_home_estimate(binary):
                 return f'{label}: valid estimate triggered metadata writes: {writes}'
             if not usable and (len(writes) != 1 or '.ntpe.' not in writes[0]):
                 return f'{label}: exact reopen should write only one estimate: {writes}'
+            if _cold_home_frame(binary, world) != numeric:
+                return f'{label}: Home projection after exact reopen differs from live progress'
+            # Verify the underlying Meta estimate directly without home.nhp masking it.
+            (card / 'Cache/home.nhp').unlink(missing_ok=True)
             if _cold_home_frame(binary, world) != (before if usable else numeric):
                 return f'{label}: cold Home still lacks numeric progress after exact reopen'
 
@@ -1500,8 +1504,8 @@ CASES = [
          'if { power_press.finish(); queued_wake } {')]),
     (exact_reopen_repairs_home_estimate, [
         ('reader_book_exit.rs',
-         '                    if !self.facts.barrier_owed() =>',
-         '                    if false && !self.facts.barrier_owed() =>')]),
+         '                    if !self.facts.barrier_owed() {',
+         '                    if false && !self.facts.barrier_owed() {')]),
     (power_press_yields_home_cache_save, [
         ('reader_image_home.rs',
          '        Ok(fd) if wake_requested() => {',

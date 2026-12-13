@@ -59,6 +59,23 @@ impl ExitMetadata {
         self.estimated = true;
     }
 
+    #[inline(never)]
+    pub(crate) fn keep_projection(
+        &mut self, digest: &[u8; 32], locator: Locator, sequence: u32, label: Option<&[u8]>,
+    ) {
+        self.digest = *digest;
+        self.locator = locator;
+        self.peers = PeerLocators::default();
+        self.sequence = sequence;
+        self.estimate = Estimate::default();
+        self.estimated = false;
+        self.identified = false;
+        self.projected = false;
+        copy(&mut self.labels[0], label);
+        copy(&mut self.labels[1], None);
+        copy(&mut self.labels[2], None);
+    }
+
     /// A stored capture always has a step left: capture sets `identified`, and
     /// publication keeps it only while a step remains.
     pub(crate) fn matches_saved(&self, active: bool, digest: &[u8; 32], locator: Locator, sequence: u32) -> bool {

@@ -90,7 +90,7 @@ impl Projection {
     // Replace before changing Meta: even a cut between the two publications
     // must not leave a stale same-place projection ahead of the new records.
     pub(super) fn prepare_exit_cache(&mut self, ready: bool, native: &mut impl Native, filename: &str,
-        capture: &ExitMetadata, stop: &dyn Fn() -> bool,
+        capture: &ExitMetadata, stop: &dyn Fn() -> bool, invalidate_on_refusal: bool,
     ) -> bool {
         self.clear_save_key();
         let at = capture.locator;
@@ -103,8 +103,12 @@ impl Projection {
             let value = Value { title, chapter, percent: i32::from(capture.percent) };
             if write_cache(native, &key, &value, stop) { return true; }
         }
-        // A refused projection must still allow a fresh Meta fallback.
-        !stop() && crate::reader_metadata::invalidate_home_cache(native)
+        // A refused projection must still allow a fresh Meta fallback when Meta will change.
+        if invalidate_on_refusal {
+            !stop() && crate::reader_metadata::invalidate_home_cache(native)
+        } else {
+            !stop()
+        }
     }
 
     pub(super) fn keep_place(&mut self) {
@@ -253,12 +257,19 @@ fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>, wake_requ
         Err(Error::Missing) => Mode::Create,
         Err(_) => return false,
     };
+    let active = if matches!(mode, Mode::Update(_)) { cache::active_slot_index(&pair) } else { None };
     let (target, next_gen) = cache::next_slot(&pair);
     let (s0, s1) = pair.split_at_mut(cache::SLOT_BYTES);
-    let slot = if target == 0 { s0 } else { s1 };
+    let (slot, other) = if target == 0 { (s0, s1) } else { (s1, s0) };
     if wake_requested() || !cache::encode_slot(key, value, sdk, next_gen, slot) {
         if let Mode::Update(fd) | Mode::Repair(fd) = mode { let _ = native.close(fd); }
         return false;
+    }
+    if let Mode::Update(fd) = mode
+        && active == Some(1 - target)
+        && cache::same_projection(other, slot)
+    {
+        return native.close(fd).is_ok();
     }
     // Finish write, sync and close together once a mutation starts.
     match mode {

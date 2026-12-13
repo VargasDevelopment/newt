@@ -216,7 +216,8 @@ impl Runtime {
             return;
         };
         let ready = self.cache_ready() && self.saves.checkpoint_saved();
-        let before = (capture.estimated, capture.identified);
+        let meta_owed = capture.estimated || capture.identified;
+        let before = (capture.projected, capture.estimated, capture.identified);
         let keep = home.with_storage_io(|home, io| {
             // A failed open can leave the card's three open files taken.
             if let Some(session) = self.session.as_mut()
@@ -227,11 +228,12 @@ impl Runtime {
             if stop() { return true; }
             // Retrying a slow Meta step must not write another Home sector.
             if !capture.projected {
-                if !self.projection.prepare_exit_cache(ready, &mut io.port(), filename, &capture, &stop) {
+                if !self.projection.prepare_exit_cache(ready, &mut io.port(), filename, &capture, &stop, meta_owed) {
                     return stop();
                 }
                 capture.projected = true;
             }
+            if !meta_owed { return false; }
             with_ownerless_pages(io, filename, cancel, |pages| {
                 capture.publish_steps(
                     &mut pages.0.access(),
@@ -249,7 +251,7 @@ impl Runtime {
                 )
             }).unwrap_or_else(&stop)
         }).unwrap_or_else(|_| stop());
-        if !keep || (capture.estimated, capture.identified) != before {
+        if !keep || (capture.projected, capture.estimated, capture.identified) != before {
             self.exit_metadata_idle_timeouts = 0;
         }
         if keep {

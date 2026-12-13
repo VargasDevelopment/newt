@@ -340,7 +340,8 @@ impl Runtime {
         self.exit_metadata_idle_timeouts = 0;
     }
     pub(super) fn exit_metadata_bits(&self) -> u8 {
-        self.exit_metadata.as_ref().map_or(0, |c| u8::from(c.estimated) | (u8::from(c.identified) << 1))
+        self.exit_metadata.as_ref().map_or(0, |c|
+            u8::from(c.estimated) | (u8::from(c.identified) << 1) | (u8::from(!c.projected) << 2))
     }
 
     /// Boot identity is resume evidence only; open still verifies the source.
