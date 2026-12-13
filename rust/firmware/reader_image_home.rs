@@ -7,6 +7,7 @@ use newt_core::{home_projection_cache::{self as cache, Key, Value}, progress::Lo
 use newt_device_ui::HomeData;
 use newt_native_storage::{Error, Kind, Native, Open};
 use crate::home_startup::CardPort;
+use crate::reader_exit_metadata::ExitMetadata;
 use crate::reader_metadata::HOME_CACHE_PATH as CACHE_PATH;
 
 pub(super) struct Projection {
@@ -73,9 +74,7 @@ impl Projection {
     pub(super) fn save_cache(&mut self, home: &mut Home<'_>, selection: &SelectionAuthority,
         at: Locator, present: bool, wake_requested: &dyn Fn() -> bool,
     ) {
-        if wake_requested() || !selection.active() || selection.selection_blocked()
-            || selection.flags() & flag::TITLE_DEFERRED != 0
-            || self.save_key != Some((selection.book_id(), at, present)) { return; }
+        if wake_requested() || self.save_key != Some((selection.book_id(), at, present)) { return; }
         let Some(filename) = newt_core::library_name::name_bytes(&selection.identity().filename) else { return; };
         let key = Key::new(*selection.digest(), filename, at.spine, at.character, present);
         let value = Value {
@@ -86,6 +85,25 @@ impl Projection {
         if home.with_storage_io(|_, io| write_cache(&mut io.port(), &key, &value, wake_requested)).unwrap_or(false) {
             self.save_key = None;
         }
+    }
+
+    // Replace before changing Meta: even a cut between the two publications
+    // must not leave a stale same-place projection ahead of the new records.
+    pub(super) fn prepare_exit_cache(&mut self, ready: bool, native: &mut impl Native, filename: &str,
+        capture: &ExitMetadata, stop: &dyn Fn() -> bool,
+    ) -> bool {
+        self.clear_save_key();
+        let at = capture.locator;
+        let chapter = capture.section_at(at).label;
+        if ready && capture.percent <= 100
+            && !chapter.is_empty() && chapter.len() < newt_reader_navigation::TITLE_BYTES
+            && let Some(title) = self.title_to_publish()
+        {
+            let key = Key::new(capture.digest, filename.as_bytes(), at.spine, at.character, true);
+            let value = Value { title, chapter, percent: i32::from(capture.percent) };
+            return write_cache(native, &key, &value, stop);
+        }
+        !stop() && crate::reader_metadata::invalidate_home_cache(native)
     }
 
     pub(super) fn keep_place(&mut self) {
@@ -209,7 +227,6 @@ fn load_cache(native: &mut impl Native, key: &Key, title: &mut [u8; 256], data: 
 fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>, wake_requested: &dyn Fn() -> bool) -> bool {
     enum Mode { Update(i32), Repair(i32), Create }
     let sdk = &newt_phased_reader::semantic_metadata::SDK;
-    let _ = native.mkdir("/newt-sd/Newt/Cache");
     if wake_requested() { return false; }
     let mut pair = [0u8; cache::FILE_BYTES];
     let mode = match native.open(CACHE_PATH, Open::ReadWrite) {
@@ -261,6 +278,9 @@ fn write_cache(native: &mut impl Native, key: &Key, value: &Value<'_>, wake_requ
             native.close(fd).is_ok() && ok
         }
         Mode::Create => {
+            if wake_requested() { return false; }
+            let _ = native.mkdir("/newt-sd/Newt/Cache");
+            if wake_requested() { return false; }
             let Ok(fd) = native.open(CACHE_PATH, Open::CreateExclusiveWriteOnly) else { return false; };
             let ok = write_all(native, fd, &pair) && native.sync(fd).is_ok();
             native.close(fd).is_ok() && ok
@@ -273,10 +293,17 @@ impl Runtime {
         self.projection.resolve(home, &self.selection, self.session.as_deref_mut());
     }
 
+    pub(super) fn cache_ready(&self) -> bool {
+        self.progress_ready && self.recovery.is_none() && !self.saves.unconfirmed()
+            && self.selection.active()
+            && self.selection.flags() & (flag::TITLE_DEFERRED | flag::CARD_MISSING | flag::SAMPLE_CHOSEN
+                | flag::COMMIT_OWED) == 0
+            && self.selection.selection_verified(&mut || self.session.as_ref().is_none_or(|session|
+                session.verification.state() == crate::reader_verification::Verification::Verified))
+    }
+
     pub(super) fn save_home_cache(&mut self, home: &mut Home<'_>, wake_requested: &dyn Fn() -> bool) {
-        // Warm Home wakes can carry a restored page-save notice even though
-        // self.saved is the durable SD locator; save_key already binds to it.
-        if !self.progress_ready || self.recovery.is_some() { return; }
+        if !self.cache_ready() || home.facts.barrier_owed() { return; }
         self.projection.save_cache(home, &self.selection, self.saved.locator,
             self.selection.saved_progress_present(), wake_requested);
     }

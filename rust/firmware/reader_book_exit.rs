@@ -91,15 +91,15 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             && let Some(saved) = self.checkpoint.acknowledged_for(&opened_digest)
         {
             match (owner.saved_place_fallback, capture) {
-                (None, Some(metadata::ExitCapture::Now(slot))) =>
-                    metadata::capture_exit(slot, reader, &opened_digest, saved.locator, saved.sequence, &peers),
+                (None, Some(metadata::ExitCapture::Now(slot, mount))) =>
+                    metadata::capture_exit(slot, mount, reader, &opened_digest, saved.locator, saved.sequence, &peers),
                 (None, Some(metadata::ExitCapture::Peers(kept))) => *kept = Some(peers),
                 // Sleep keeps optional metadata off the path to its picture.
-                (Some(newt_reader_ui::SavedPlaceFallback::Exact), Some(metadata::ExitCapture::Now(_)))
+                (Some(newt_reader_ui::SavedPlaceFallback::Exact), Some(metadata::ExitCapture::Now(..)))
                     if !self.facts.barrier_owed() =>
                 {
                     metadata::repair_estimate(resources.pages, reader, &opened_digest, saved.locator,
-                        &|| request.cancelled());
+                        &|| request.cancelled(), || crate::reader_metadata::invalidate_home_cache(&mut io.port()));
                 }
                 _ => {}
             }

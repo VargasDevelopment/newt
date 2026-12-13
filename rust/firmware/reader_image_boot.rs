@@ -259,7 +259,10 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
         IdentityLoad::Missing => false,
         IdentityLoad::Degraded => { degraded = true; false }
     };
-    if !identified && present { home.set_generic_chapter(at.spine); }
+    if !identified && present {
+        home.set_generic_chapter(at.spine);
+        degraded = true;
+    }
     let mut needs_percent = present;
     for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {
         let had_title = title[0] != 0;

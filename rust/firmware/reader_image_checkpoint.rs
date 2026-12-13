@@ -197,7 +197,7 @@ impl Runtime {
     pub(crate) fn publish_exit_metadata(&mut self, home: &mut Home<'_>, cancel: &dyn Authority) {
         let Some(mut capture) = self.exit_metadata.take() else { return; };
         if !capture.matches_saved(self.selection.active(), self.selection.digest(), self.saved.locator,
-            self.saved.sequence)
+            self.saved.sequence) || capture.mount != home.bus.board.sd_mount_generation()
         {
             self.exit_metadata_idle_timeouts = 0;
             return;
@@ -210,15 +210,13 @@ impl Runtime {
             self.exit_metadata = Some(capture);
             return;
         }
-        let Ok(filename) = CStr::from_bytes_until_nul(&self.selection.identity().filename)
-            .ok().and_then(|name| name.to_str().ok()).ok_or(()) else {
+        let Some(filename) = newt_core::library_name::name_bytes(&self.selection.identity().filename)
+            .and_then(|name| core::str::from_utf8(name).ok()) else {
             self.exit_metadata_idle_timeouts = 0;
             return;
         };
+        let ready = self.cache_ready() && self.saves.checkpoint_saved();
         let before = (capture.estimated, capture.identified);
-        // No card re-read: the in-memory guard above is the authority. A card
-        // swapped on Home can at worst receive these optional records, which
-        // Home already checks against its own saved place before showing.
         let keep = home.with_storage_io(|home, io| {
             // A failed open can leave the card's three open files taken.
             if let Some(session) = self.session.as_mut()
@@ -227,9 +225,12 @@ impl Runtime {
                 return stop();
             }
             if stop() { return true; }
-            self.projection.clear_save_key();
-            if !crate::reader_metadata::invalidate_home_cache(&mut io.port()) {
-                return stop();
+            // Retrying a slow Meta step must not write another Home sector.
+            if !capture.projected {
+                if !self.projection.prepare_exit_cache(ready, &mut io.port(), filename, &capture, &stop) {
+                    return stop();
+                }
+                capture.projected = true;
             }
             with_ownerless_pages(io, filename, cancel, |pages| {
                 capture.publish_steps(

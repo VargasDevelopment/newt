@@ -145,8 +145,8 @@ def too_soon(tries, gap):
 
 
 def cold_home(binary, world):
-    """Home drawn from the card's records: no resume record, picture or RTC words."""
-    for record in ('State/newt-resume.nrs', 'Cache/resume.pic'):
+    """Force a Meta lookup so the projection cannot mask missing or stale records."""
+    for record in ('State/newt-resume.nrs', 'Cache/resume.pic', 'Cache/home.nhp'):
         (world / 'card/Newt' / record).unlink(missing_ok=True)
     cold_boot(world, QUIET)
     frames, log = rust_preview.run(binary, world, (), 'power-on')
