@@ -42,8 +42,6 @@ void start_touch();
 void join_touch();
 // UI task. Starts any armed upload and waits for it to end.
 void finish_touch();
-// False once the upload failed and left touch in reset.
-bool touch_usable();
 // Invalid until the upload is verified.
 Contact poll_touch(TouchPoint& point);
 

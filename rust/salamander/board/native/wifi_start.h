@@ -20,15 +20,7 @@ static_assert(BoardConfig::XTEINK_X3_UC8279.wifiMaxTxPower == kWifiMaxTxPower);
 static_assert(kWifiMaxTxPower == 0 || (kWifiMaxTxPower >= 8 && kWifiMaxTxPower <= 84),
               "esp_wifi_set_max_tx_power takes 0.25 dBm steps in [8, 84]");
 
-#if FREEINK_DEVICE_EEGO_A4
-namespace a4 { void finish_touch(); }
-#endif
-
 inline esp_err_t start_wifi() {
-#if FREEINK_DEVICE_EEGO_A4
-    // The touch firmware upload ends before the radio starts.
-    a4::finish_touch();
-#endif
     const esp_err_t started = esp_wifi_start();
     // 0 keeps the radio default and compiles to the bare start.
     if constexpr (kWifiMaxTxPower != 0) {

@@ -31,6 +31,9 @@ void end_for_sleep();
 // calls, so none is already waiting for the mutex when the lease begins.
 void lease(Peripheral peripheral);
 void end_lease();
+// Waits out another peripheral's lease. Every transfer does; a client also
+// does before switching its own supply, which would glitch a transfer.
+void await_lease(Peripheral peripheral);
 
 struct WriteStep {
     const uint8_t* bytes;

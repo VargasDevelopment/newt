@@ -155,8 +155,6 @@ void finish_touch() {
     join_touch();
 }
 
-bool touch_usable() { return state.load() != Load::Failed; }
-
 Contact poll_touch(TouchPoint& point) {
     point = {};
     if (state.load(std::memory_order_acquire) != Load::Ready) return Contact::Invalid;

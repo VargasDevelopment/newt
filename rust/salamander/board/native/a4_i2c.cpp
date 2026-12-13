@@ -53,10 +53,7 @@ esp_err_t transact(Peripheral peripheral, Transfer transfer) {
     if (xPortInIsrContext()) return ESP_ERR_INVALID_STATE;
     // Wait out another peripheral's lease before reading the bus, which a
     // long wait must not leave stale.
-    for (auto owner = lessee.load(std::memory_order_acquire); owner && owner != index + 1;
-         owner = lessee.load(std::memory_order_acquire)) {
-        vTaskDelay(1);
-    }
+    await_lease(peripheral);
     const auto bus = ready_bus.load(std::memory_order_acquire);
     if (!bus) return ESP_ERR_INVALID_STATE;
     if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;
@@ -144,6 +141,14 @@ void suspend_panel_task(TaskHandle_t task) {
 
 void lease(Peripheral peripheral) { lessee.store(static_cast<uint8_t>(peripheral) + 1, std::memory_order_release); }
 void end_lease() { lessee.store(0, std::memory_order_release); }
+
+void await_lease(Peripheral peripheral) {
+    const auto self = static_cast<uint8_t>(peripheral) + 1;
+    for (auto owner = lessee.load(std::memory_order_acquire); owner && owner != self;
+         owner = lessee.load(std::memory_order_acquire)) {
+        vTaskDelay(1);
+    }
+}
 
 esp_err_t probe(Peripheral peripheral) {
     return transact(peripheral, [](i2c_master_bus_handle_t bus, i2c_master_dev_handle_t, uint8_t address) {

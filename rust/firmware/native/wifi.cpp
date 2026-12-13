@@ -21,6 +21,9 @@
 #include <atomic>
 #include "../../salamander/board/native/wifi_start.h"
 #include "../../salamander/nvs_guard/nvs_guard.h"
+#if FREEINK_DEVICE_EEGO_A4
+#include "../../salamander/board/native/a4_peripherals.h"
+#endif
 
 #if !FREEINK_DEVICE_EEGO_A4
 // Same pinned no-timer-task link boundary as frozen update_wifi.h. A real
@@ -29,7 +32,13 @@ extern "C" BaseType_t xTimerPendFunctionCallFromISR(PendedFunction_t, void*, uin
   return pdFAIL;
 }
 #endif
+// Every Wi-Fi session raises the fence before esp_wifi_init.
 extern "C" void newt_wifi_fence(std::uint8_t raised) {
+#if FREEINK_DEVICE_EEGO_A4
+  // The touch upload ends first, so its transient task never shares the
+  // heap or the I2C bus with the radio.
+  if (raised) salamander::a4::finish_touch();
+#endif
   newt::firmware::fenceFlashForWifi(raised != 0);
 }
 #if !FREEINK_DEVICE_EEGO_A4

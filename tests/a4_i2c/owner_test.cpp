@@ -80,6 +80,8 @@ void (*during_operation)();
 #ifndef NEWT_PREVIEW_A4
 // The loader gives the UI a turn inside this touch write, holding the bus.
 unsigned yield_at_write = ~0u;
+// The light's supply when this upload began, or -1 before its first write.
+int upload_light = -1;
 #endif
 
 
@@ -242,7 +244,11 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
         assert(count == 2 || count == 5);
         ++firmware_writes;
 #ifndef NEWT_PREVIEW_A4
-        if (on_loader() && firmware_writes == yield_at_write) during_operation = yield_to_ui;
+        if (on_loader()) {
+            if (upload_light < 0) upload_light = light_on;
+            assert(upload_light == light_on && "the frontlight switched power under the touch upload");
+            if (firmware_writes == yield_at_write) during_operation = yield_to_ui;
+        }
 #endif
         touch_asleep = count == 2 && bytes[0] == 0xe0 && bytes[1] == 0x88;
     } else if (device->address == 0x51) {
@@ -425,6 +431,7 @@ void isolated(Scenario scenario) {
 // Begin arms touch only: no loader, reset release or bus traffic yet.
 void arm() {
     const auto before = transfers;
+    upload_light = -1;
     assert(np_a4_panel_begin() == ESP_OK && np_a4_panel_ready() && !np_a4_panel_pending());
     assert(transfers == before && !touch_released && !loader_live && "begin loaded touch on the boot task");
 }
@@ -438,7 +445,6 @@ void loader_scenarios() {
         join_touch();
         assert(!loader_live && !touch_released && "touch left out of reset");
         assert(firmware_writes == Upload + 4);
-        assert(!np_a4_panel_ready() && "failed touch kept touch presentation");
         const auto after_failure = transfers;
         TouchPoint unavailable{1, 1};
         assert(poll_touch(unavailable) == Contact::Invalid && transfers == after_failure &&
@@ -460,6 +466,18 @@ void loader_scenarios() {
         start_touch();
         TouchPoint point{};
         assert(!loader_live && poll_touch(point) == Contact::Lift && "failed task creation left touch dead");
+    });
+    // A light change mid-upload waits to switch the LM3630A's supply.
+    isolated([] {
+        bool present = false;
+        assert(probe_frontlight(present) == ESP_OK && present && !light_on);
+        arm();
+        start_touch();
+        yield_at_write = 100;
+        vTaskDelay(1);
+        assert(loader_live && firmware_writes == 100);
+        assert(set_frontlight(true, 50, 50) == ESP_OK && light_on && !loader_live &&
+               "a light change failed against the touch upload");
     });
     // Sleep waits for a loader that has not run yet...
     isolated([] {
