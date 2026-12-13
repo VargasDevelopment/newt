@@ -20,9 +20,12 @@ CLIENTS = tuple(PORT.with_name(f"a4_{name}.cpp") for name in ("touch", "clock", 
 GSL_INCLUDE = ROOT / "vendor/freeink-sdk/libs/hardware/InputManager/src"
 C3 = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
 CONTROLS = (
-    ("serialize", "    if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;",
-     "    xSemaphoreTake(mutex, LockTicks);", "two transactions overlapped"),
-    ("suspend-bus", "    xSemaphoreTake(mutex, portMAX_DELAY);", "",
+    ("serialize", "        if (!locked) return ESP_ERR_TIMEOUT;\n", "", "two transactions overlapped"),
+    ("lease-wait", "        if (owner && owner != self) {", "        if (owner && owner != self && false) {",
+     "a client failed against the touch upload"),
+    ("lease-recheck", "        if (lessee.load(std::memory_order_relaxed) != owner) {", "        if (false) {",
+     "a client failed against the touch upload"),
+    ("suspend-bus", "    xSemaphoreTake(mutex, portMAX_DELAY);\n    vTaskSuspend(task);", "    vTaskSuspend(task);",
      "panel suspended without bus exclusion"),
     ("sleep-teardown", "ready_bus.exchange(nullptr, std::memory_order_acq_rel)",
      "ready_bus.load(std::memory_order_acquire)", "sleep kept the bus published"),
@@ -43,7 +46,7 @@ def main():
     args = parser.parse_args()
     environment = compiler_environment(ROOT)
     compiler = [host_common.COMPILER, "--no-default-config", "-std=c++17",
-                "-Wall", "-Wextra", "-Werror", "-pedantic", *host_common.SANITIZERS]
+                "-Wall", "-Wextra", "-Werror", "-pedantic", *host_common.SANITIZERS, *host_common.THREAD_FLAGS]
 
     with host_common.fixture_build_root("a4-i2c") as scratch:
         # The shipped build enumerates its native objects. An accidental
@@ -92,6 +95,7 @@ def main():
                 ("sleep-light", "a4_startup.h", "digitalWrite(profile.i2cFrontlight.enable, LOW);",
                  "digitalWrite(profile.i2cFrontlight.enable, HIGH);", "sleep left the light on"),
                 ("sleep-touch", "a4_startup.h", "{0xe0, 0x88}", "{0xe0, 0x00}", "sleep left touch awake"),
+                ("sleep-join", "a4_startup.h", "    join_touch();\n", "", "sleep left the touch loader running"),
                 ("wake-route", "a4_startup.h", "    route_power_wake();\n", "",
                  "sleep routed the wake pad out of order"),
                 ("gpio6-polarity", "a4_startup.h", "board.sd.powerActiveHigh = false;",
@@ -108,8 +112,23 @@ def main():
                 assert result.returncode != 0 and witness in result.stderr, result.stderr
                 print(f"PASS {name} negative control", flush=True)
             for index, name, before, after, witness in (
-                (0, "reset-unverified", "    if (!ready) digitalWrite(ResetPin, LOW);", "", "touch left out of reset"),
-                (0, "poll-unverified", "    if (!ready) return Contact::Invalid;", "", "unverified touch used bus"),
+                (0, "reset-unverified", "    if (result != ESP_OK) digitalWrite(ResetPin, LOW);", "",
+                 "touch left out of reset"),
+                (0, "poll-unverified", "    if (state.load(std::memory_order_acquire) != Load::Ready) return Contact::Invalid;",
+                 "", "unverified touch used bus"),
+                (0, "begin-loads", "    if (result == ESP_OK) state.store(Load::Armed);",
+                 "    if (result == ESP_OK) { state.store(Load::Armed); start_touch(); }",
+                 "begin loaded touch on the boot task"),
+                (0, "single-start", "    if (!state.compare_exchange_strong(armed, Load::Loading)) return;",
+                 "    (void)armed;\n    if (state.exchange(Load::Loading) == Load::Off) return;", "two touch loaders"),
+                (0, "other-core", "xPortGetCoreID() == 0 ? 1 : 0", "xPortGetCoreID()", "loader shares the UI core"),
+                (0, "fallback", "LoaderStackBytes, nullptr, 1, nullptr, other_core) != pdPASS) {\n        load();",
+                 "LoaderStackBytes, nullptr, 1, nullptr, other_core) != pdPASS) {\n", "failed task creation left touch dead"),
+                (0, "self-delete", "    load();\n    vTaskDelete(nullptr);", "    load();",
+                 "loader returned without deleting itself"),
+                (0, "end-lease", "    a4_i2c::end_lease();\n", "", "waited for a task that cannot run"),
+                (0, "join-armed", "    if (state.compare_exchange_strong(armed, Load::Off)) return;\n", "    (void)armed;\n",
+                 "sleep left the touch loader running"),
                 (0, "sample", "!= ESP_OK) return Contact::ReadError;", "!= ESP_OK) return Contact::Lift;", "phantom panel event"),
                 (0, "multitouch", "frame[0] < 5 ? frame[0] : 5", "frame[0] < 5 ? frame[0] : 4", "glass must win"),
                 (0, "two-fingers", "if (glass) return Contact::Invalid;", "if (glass) break;", "expected a panel event"),

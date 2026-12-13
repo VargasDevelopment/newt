@@ -39,6 +39,8 @@ inline void begin_board_bus() {
 
 inline void prepare_peripherals_for_sleep() {
     constexpr auto& profile = BoardConfig::EEGO_A4;
+    // A later upload would release touch reset and use the torn-down bus.
+    join_touch();
     set_frontlight(false, 0, 0);
     constexpr uint8_t sleep[] = {0xe0, 0x88};
     a4_i2c::write(a4_i2c::Peripheral::Touch, sleep, sizeof(sleep));

@@ -35,6 +35,9 @@ SemaphoreHandle_t mutex;
 std::atomic<i2c_master_bus_handle_t> ready_bus;
 i2c_master_dev_handle_t devices[DeviceCount];
 bool needs_reset;
+// The leased peripheral's index plus one, or 0. Changes only under the
+// mutex, so a check made while holding it is exact.
+std::atomic<uint8_t> lessee;
 TickType_t reset_failed_at;
 
 esp_err_t reset(i2c_master_bus_handle_t bus) {
@@ -44,6 +47,12 @@ esp_err_t reset(i2c_master_bus_handle_t bus) {
     return result;
 }
 
+void set_lessee(uint8_t mark) {
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    lessee.store(mark, std::memory_order_relaxed);
+    xSemaphoreGive(mutex);
+}
+
 template <typename Transfer>
 esp_err_t transact(Peripheral peripheral, Transfer transfer) {
     const auto index = static_cast<size_t>(peripheral);
@@ -51,7 +60,22 @@ esp_err_t transact(Peripheral peripheral, Transfer transfer) {
     if (xPortInIsrContext()) return ESP_ERR_INVALID_STATE;
     const auto bus = ready_bus.load(std::memory_order_acquire);
     if (!bus) return ESP_ERR_INVALID_STATE;
-    if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;
+    const auto self = static_cast<uint8_t>(index + 1);
+    for (;;) {
+        const auto owner = lessee.load(std::memory_order_relaxed);
+        if (owner && owner != self) {
+            vTaskDelay(1);
+            continue;
+        }
+        const bool locked = xSemaphoreTake(mutex, LockTicks) == pdTRUE;
+        // A lease that began after the check above wins; wait it out.
+        if (lessee.load(std::memory_order_relaxed) != owner) {
+            if (locked) xSemaphoreGive(mutex);
+            continue;
+        }
+        if (!locked) return ESP_ERR_TIMEOUT;
+        break;
+    }
 
     esp_err_t result = ESP_OK;
     if (needs_reset) {
@@ -133,6 +157,9 @@ void suspend_panel_task(TaskHandle_t task) {
     vTaskSuspend(task);
     xSemaphoreGive(mutex);
 }
+
+void lease(Peripheral peripheral) { set_lessee(static_cast<uint8_t>(peripheral) + 1); }
+void end_lease() { set_lessee(0); }
 
 esp_err_t probe(Peripheral peripheral) {
     return transact(peripheral, [](i2c_master_bus_handle_t bus, i2c_master_dev_handle_t, uint8_t address) {

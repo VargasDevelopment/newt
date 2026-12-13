@@ -2,6 +2,7 @@
 #include "a4_peripherals.h"
 
 #include <Arduino.h>
+#include <atomic>
 #include <driver/gpio.h>
 
 #include "BoardConfig.h"
@@ -14,7 +15,10 @@ constexpr auto Touch = a4_i2c::Peripheral::Touch;
 constexpr auto& Board = BoardConfig::EEGO_A4;
 constexpr auto ResetPin = Board.touch.reset;
 static_assert(ResetPin >= 0);
-bool ready;
+constexpr uint32_t LoaderStackBytes = 4096;
+
+enum class Load : uint8_t { Off, Armed, Loading, Ready, Failed };
+std::atomic<Load> state{Load::Off};
 // Maximum digitizer coordinates from the pinned SDK's GSL calibration.
 constexpr unsigned RawXMax = 920;
 constexpr unsigned RawYMax = 680;
@@ -80,8 +84,15 @@ esp_err_t verify() {
 }
 
 esp_err_t load_firmware() {
-    auto result = a4_i2c::probe(Touch);
+    auto result = gpio_hold_dis(static_cast<gpio_num_t>(ResetPin));
     if (result != ESP_OK) return result;
+    pinMode(ResetPin, OUTPUT);
+    digitalWrite(ResetPin, LOW);
+    delay(20);
+    digitalWrite(ResetPin, HIGH);
+    delay(50);
+
+    if ((result = a4_i2c::probe(Touch)) != ESP_OK) return result;
 
     // Pinned FreeInk InputManager's GSLX680 reset/upload/start sequence.
     if ((result = run(Reset)) != ESP_OK || (result = run(Clear)) != ESP_OK ||
@@ -96,30 +107,50 @@ esp_err_t load_firmware() {
     return verify();
 }
 
+// Until Ready, poll_touch stays off the bus and sleep joins first, so every
+// Touch call during the lease is this upload's.
+void load() {
+    a4_i2c::lease(Touch);
+    const auto result = load_firmware();
+    if (result != ESP_OK) digitalWrite(ResetPin, LOW);
+    a4_i2c::end_lease();
+    state.store(result == ESP_OK ? Load::Ready : Load::Failed, std::memory_order_release);
+}
+
+void loader(void*) {
+    load();
+    vTaskDelete(nullptr);
+}
+
 }  // namespace
 
 esp_err_t begin_touch() {
-    if (ready) return ESP_ERR_INVALID_STATE;
-    auto result = a4_i2c::begin();
-    if (result != ESP_OK) return result;
-
-    result = gpio_hold_dis(static_cast<gpio_num_t>(ResetPin));
-    if (result != ESP_OK) return result;
-    pinMode(ResetPin, OUTPUT);
-    digitalWrite(ResetPin, LOW);
-    delay(20);
-    digitalWrite(ResetPin, HIGH);
-    delay(50);
-
-    result = load_firmware();
-    ready = result == ESP_OK;
-    if (!ready) digitalWrite(ResetPin, LOW);
+    if (state.load() != Load::Off) return ESP_ERR_INVALID_STATE;
+    const auto result = a4_i2c::begin();
+    if (result == ESP_OK) state.store(Load::Armed);
     return result;
+}
+
+void start_touch() {
+    auto armed = Load::Armed;
+    if (!state.compare_exchange_strong(armed, Load::Loading)) return;
+    // The UI and the input producer share one core. A transient task on the
+    // other core keeps the upload off both; without one, load here as before.
+    const BaseType_t other_core = xPortGetCoreID() == 0 ? 1 : 0;
+    if (xTaskCreatePinnedToCore(loader, "newt_gsl", LoaderStackBytes, nullptr, 1, nullptr, other_core) != pdPASS) {
+        load();
+    }
+}
+
+void join_touch() {
+    auto armed = Load::Armed;
+    if (state.compare_exchange_strong(armed, Load::Off)) return;
+    while (state.load() == Load::Loading) vTaskDelay(1);
 }
 
 Contact poll_touch(TouchPoint& point) {
     point = {};
-    if (!ready) return Contact::Invalid;
+    if (state.load(std::memory_order_acquire) != Load::Ready) return Contact::Invalid;
     uint8_t frame[24];
     if (a4_i2c::read_register(Touch, 0x80, frame, sizeof(frame)) != ESP_OK) return Contact::ReadError;
     const unsigned count = frame[0] < 5 ? frame[0] : 5;

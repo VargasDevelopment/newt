@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <FreeInkDisplay.h>
+#include "a4_peripherals.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -31,7 +32,13 @@ void idle_loop(void*) {
 
 }  // namespace
 
-DisplayLock::DisplayLock() { xSemaphoreTake(lock, portMAX_DELAY); }
+// Panel work never uses I2C, so the first refresh after touch is armed is
+// the stretch the firmware upload overlaps. Every refresh path takes this
+// lock, so touch cannot stay armed past the first one.
+DisplayLock::DisplayLock() {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    start_touch();
+}
 DisplayLock::~DisplayLock() { xSemaphoreGive(lock); }
 
 bool begin_display(freeink::FreeInkDisplay& display) {
