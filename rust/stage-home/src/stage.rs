@@ -289,7 +289,32 @@ pub fn render_stage_home_focused(
     let Some(frame) = frame else {
         return;
     };
-    let mut c = StageCanvas::new(plane, frame, backdrop);
+    draw(StageCanvas::new(plane, frame, backdrop), state, info, data, cover, focus);
+}
+/// Paints Home's Msb plane into portrait `msb` and its Lsb plane into
+/// `native_lsb` in native panel order, in one pass. The planes match
+/// `render_home` for each plane, with the Lsb plane through
+/// `to_native_selectors`.
+pub fn render_home_direct(
+    state: &AppState,
+    info: &HeaderInfo,
+    data: &HomeData<'_>,
+    msb: &mut Frame,
+    native_lsb: &mut Frame,
+    style: &HomeStyle<'_>,
+    cover: Option<&PreparedHomeCover<'_>>,
+) {
+    let backdrop = style.backdrop.unwrap_or(APPROVED_BACKDROP);
+    draw(StageCanvas::paired(msb, native_lsb, backdrop), state, info, data, cover, style.focus);
+}
+fn draw(
+    mut c: StageCanvas<'_>,
+    state: &AppState,
+    info: &HeaderInfo,
+    data: &HomeData<'_>,
+    cover: Option<&PreparedHomeCover<'_>>,
+    focus: HomeFocusStyle,
+) {
     header(&mut c, info, data);
     let no_card = data.flags & NO_CARD != 0;
     let no_book = !no_card && data.book_title.is_none();

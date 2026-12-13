@@ -150,6 +150,13 @@ fn landscape(logical: &Frame, native: &mut [u8], orientation: Orientation, ink: 
     true
 }
 
+/// The bit that portrait pixel (x, y) occupies in the native frame, as both
+/// portrait conversions place it. Packed like a portrait bit: byte at / 8,
+/// mask 0x80 >> (at % 8).
+pub const fn portrait_native_bit(x: usize, y: usize) -> usize {
+    (WIDTH - 1 - x) * NATIVE_WIDTH + y
+}
+
 /// Rotate gray selector bits without changing their polarity.
 pub fn to_native_selectors(logical: &Frame, native: &mut Frame, orientation: Orientation) {
     if landscape(logical, native, orientation, |byte| byte) {

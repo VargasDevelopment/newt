@@ -119,6 +119,15 @@ fn assert_native_conversion(logical: &Frame, pattern: &str) {
     }
 }
 
+// Painters that draw straight into the native frame use this mapping.
+#[test]
+fn portrait_native_bit_inverts_the_portrait_reference() {
+    for target in 0..FRAME_BYTES * 8 {
+        let (x, y) = (WIDTH - 1 - target / NATIVE_WIDTH, target % NATIVE_WIDTH);
+        assert_eq!(frame::portrait_native_bit(x, y), target, "pixel ({x}, {y})");
+    }
+}
+
 #[test]
 fn native_conversion_matches_reference_for_single_bits() {
     for (x, y) in [(0, 0), (WIDTH - 1, 0), (0, HEIGHT - 1), (WIDTH - 1, HEIGHT - 1)] {

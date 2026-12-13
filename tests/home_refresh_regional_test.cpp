@@ -912,7 +912,8 @@ void salamanderStageFocusBridge() {
     }
 
     // Leaving Home to a binary screen must restore the full 792x528 PTL window,
-    // select the balanced GC rows on Direct exit and sync OLD to the destination.
+    // select the balanced GC rows on Direct exit and leave OLD equal to the
+    // destination after one DTM1 upload. DRF does not rewrite DTM1.
     std::vector<std::uint8_t> dest(frameBytes), invDest(frameBytes);
     for (unsigned i = 0; i < frameBytes; ++i) {
       dest[i] = static_cast<std::uint8_t>(i * 19 + (direct ? 5 : 11));
@@ -943,9 +944,11 @@ void salamanderStageFocusBridge() {
     }
     std::memcpy(display.getFrameBuffer(), dest.data(), frameBytes);
     bus.clear();
-    display.displayBuffer(direct ? FreeInkDisplay::FULL_REFRESH : FreeInkDisplay::FAST_REFRESH);
+    // Salamander always asks UC8279d to power off after a binary refresh.
+    display.displayBuffer(direct ? FreeInkDisplay::FULL_REFRESH : FreeInkDisplay::FAST_REFRESH, true);
     unsigned destDrfs = 0;
-    bool oldReady = !direct, destNewStaged = false, finalOldSynced = false;
+    bool oldReady = !direct, destNewStaged = false, oldIsDest = false;
+    unsigned oldUploads = 0;
     for (const auto& write : bus.writes) {
       if (write.command == 0x91) partialMode = true;
       else if (write.command == 0x92) { require(partialMode, "exit PTOUT matches PTIN"); partialMode = false; }
@@ -954,12 +957,11 @@ void salamanderStageFocusBridge() {
       else if (write.command == 0x02) powered = false;
       else if (write.command == 0x10) {
         require(partialMode && activeWindow == fullWindow, "exit DTM1 runs in full 792x528 PTL");
+        oldIsDest = matchesFlipped(write.bytes, dest);
+        ++oldUploads;
         if (destDrfs == 0) {
-          require(direct && matchesFlipped(write.bytes, dest),
-                  "Direct exit stages matching OLD and NEW before GC");
+          require(direct && oldIsDest, "Direct exit stages matching OLD and NEW before GC");
           oldReady = true;
-        } else {
-          finalOldSynced = matchesFlipped(write.bytes, dest);
         }
       } else if (write.command == 0x13) {
         require(partialMode && activeWindow == fullWindow && matchesFlipped(write.bytes, dest),
@@ -971,11 +973,42 @@ void salamanderStageFocusBridge() {
                 "exit activates powered full-panel refresh with a staged binary baseline");
         ++destDrfs;
         destNewStaged = false;
-        finalOldSynced = false;
       }
     }
-    require(destDrfs == 1 && finalOldSynced && !partialMode,
-            "leaving Home completes destination refresh, syncs OLD to destination, and exits partial mode");
+    require(oldUploads == 1, "leaving Home uploads the destination OLD plane exactly once");
+    require(destDrfs == 1 && oldIsDest && !partialMode && !powered,
+            "leaving Home completes destination refresh, leaves OLD at destination, exits partial mode and powers off");
+
+    // From a cold begin in each mode, every binary refresh uploads DTM1 exactly
+    // once: before its DRF while OLD is unknown, after it once OLD is known,
+    // whatever a pending resync, the boot GC budget or the power request.
+    unsigned seed = 3;
+    for (const auto mode : {FreeInkDisplay::FULL_REFRESH, FreeInkDisplay::HALF_REFRESH, FreeInkDisplay::FAST_REFRESH}) {
+      display.begin();
+      bool oldKnown = false;
+      for (const bool resync : {false, true}) {
+        for (const bool turnOff : {true, false}) {
+          std::vector<std::uint8_t> next(frameBytes);
+          for (unsigned i = 0; i < frameBytes; ++i) next[i] = static_cast<std::uint8_t>(i * 7 + seed);
+          seed += 2;
+          std::memcpy(display.getFrameBuffer(), next.data(), frameBytes);
+          if (resync) display.requestResync();
+          bus.clear();
+          display.displayBuffer(mode, turnOff);
+          unsigned drfs = 0, syncs = 0;
+          for (const auto& write : bus.writes) {
+            if (write.command == 0x12) ++drfs;
+            else if (write.command == 0x10) {
+              require(drfs == (oldKnown ? 1u : 0u) && matchesFlipped(write.bytes, next),
+                      "a binary refresh syncs OLD to its frame, after the DRF once OLD is known");
+              ++syncs;
+            }
+          }
+          require(drfs == 1 && syncs == 1, "a binary refresh uploads OLD exactly once");
+          oldKnown = true;
+        }
+      }
+    }
   }
   display.releaseBuffers();
   std::puts("PASS: Salamander Home focus moves stage both bars in one PTL with the unchanged-pixel WW waveform");

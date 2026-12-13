@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4194960,
+      "flash_bytes": 4195312,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "a7150d0e3159d6c14621fdfc90d9be7b75a206e2",
-      "before": 4194256,
-      "after": 4194960,
-      "reason": "NEWT-391 Slice P2a eliminates SD stat storms (.ntsm 51->2, .tmp 66->2), adds #235 map-first segmented probes, and adds #191 chunked .nlc cover reads with Books shelf cover caching. Clean X3 builds measured 4,193,936 B at a7150d0e and 4,194,960 B with P2a (+1,024 B over base, +704 B over the 4,194,256 B ceiling; 2,821,488 B spare under the 7,016,448 B usable flash limit). Static RAM (124,064 B), RTC (300 B), lent Wi-Fi memory (22,528 B), stack ceilings and heap floors are unchanged.",
-      "reviewer": "4/7 cross-family structural and adversarial reviews (Codex gpt-6.3-astra xhigh + Claude Opus 5.5 high) unanimous APPROVE with clean X3 and A4 measurements."
+      "source_revision": "c36faeb48eb661ff3d703ab447c302535391446b",
+      "before": 4194960,
+      "after": 4195312,
+      "reason": "NEWT-391 Slice P3a eliminates the UC8279d duplicate DTM1 SPI upload (-28 ms on Home->BW exits) and composes Home grayscale Msb+Lsb planes in one pass (-110 to -115 ms on grayscale Home paints, 0/27 pixel diffs). Clean X3 builds measured 4,194,960 B at c36faeb4 and 4,195,312 B with P3a (+352 B over base, +1,056 B cumulative over T0; 2,821,136 B spare under the 7,016,448 B usable flash limit). Static RAM (124,064 B), RTC (300 B), lent Wi-Fi memory (22,528 B), stack ceilings and heap floors are unchanged.",
+      "reviewer": "7/7 cross-family structural and adversarial reviews (Codex gpt-6.3-astra high) clean with bit-identical raster verification and clean X3 measurements."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",
