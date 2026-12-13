@@ -77,27 +77,20 @@ fn read(s: &mut impl CacheStorage, key: &Key, offset: u32, out: &mut [u8]) -> Re
     (s.read_at(&key[..122], offset, out) == out.len() as i32)
         .then_some(()).ok_or(Unreadable)
 }
-fn binding(
-    s: &mut impl CacheStorage,
-    d: &Digest,
-    k: &Key,
-    h: &mut Header,
-    b: &mut [u8; 32],
-    policy: u32,
-) -> Result<(), RecordReadError> {
-    read(s, k, 0, &mut b[..16])?;
-    if &b[..8] != b"NTSM0001" || get32(&b[8..]) != policy {
-        return Err(MissingOrInvalid);
+fn parse_binding(raw: &[u8; 72], d: &Digest, policy: u32) -> Option<Header> {
+    if &raw[..8] != b"NTSM0001"
+        || u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) != policy
+        || &raw[16..48] != d
+        || &raw[48..68] != &SDK
+        || raw[70] != 0
+        || raw[71] != 0
+    {
+        return None;
     }
-    h.spines = get32(&b[12..]);
-    read(s, k, 16, b)?;
-    if b != d { return Err(MissingOrInvalid); }
-    read(s, k, 48, &mut b[..20])?;
-    if b[..20] != SDK { return Err(MissingOrInvalid); }
-    read(s, k, 68, &mut b[..4])?;
-    if b[2] != 0 || b[3] != 0 { return Err(MissingOrInvalid); }
-    h.title_length = u32::from(b[0]) | (u32::from(b[1]) << 8);
-    Ok(())
+    Some(Header {
+        spines: u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]),
+        title_length: u32::from(raw[68]) | (u32::from(raw[69]) << 8),
+    })
 }
 #[inline(never)]
 fn begin(
@@ -107,7 +100,6 @@ fn begin(
     t: &mut Title,
     k: &mut Key,
     h: &mut Header,
-    b: &mut [u8; 32],
     preserve: bool,
     policy: u32,
 ) -> Result<(), RecordReadError> {
@@ -116,7 +108,10 @@ fn begin(
     if bytes < HEADER_BYTES || bytes > HEADER_BYTES + 4 * MAX_SPINE_ITEMS as u32 {
         return Err(MissingOrInvalid);
     }
-    binding(s, d, k, h, b, policy)?;
+    let mut raw = [0u8; HEADER_BYTES as usize];
+    read(s, k, 0, &mut raw)?;
+    let prefix = raw.first_chunk::<72>().ok_or(MissingOrInvalid)?;
+    *h = parse_binding(prefix, d, policy).ok_or(MissingOrInvalid)?;
     if h.spines > MAX_SPINE_ITEMS as u32
         || (h.spines != 0 && canonical != 0 && h.spines != canonical)
         || bytes != HEADER_BYTES + 4 * h.spines
@@ -125,12 +120,11 @@ fn begin(
         return Err(MissingOrInvalid);
     }
     if preserve {
-        for offset in (0..256).step_by(32) {
-            read(s, k, 72 + offset as u32, b)?;
-            if b[..] != t[offset..offset + 32] { return Err(MissingOrInvalid); }
+        if raw[72..] != t[..] {
+            return Err(MissingOrInvalid);
         }
     } else {
-        read(s, k, 72, t)?;
+        t.copy_from_slice(&raw[72..]);
     }
     (valid_title(&t[..h.title_length as usize])
         && t[h.title_length as usize..].iter().all(|v| *v == 0))
@@ -149,16 +143,21 @@ fn count(
     }
     Ok(get32(&b[(spine % 8) as usize * 4..]))
 }
-fn finish(s: &mut impl CacheStorage, d: &Digest, k: &Key, h: &Header, b: &mut [u8; 32], policy: u32) -> Result<(), RecordReadError> {
-    let mut checked = Header::default();
-    if binding(s, d, k, &mut checked, b, policy).is_err()
-        || checked.spines != h.spines
-        || checked.title_length != h.title_length
-    {
+#[inline(never)]
+fn finish(s: &mut impl CacheStorage, d: &Digest, k: &Key, h: &Header, policy: u32) -> Result<(), RecordReadError> {
+    if h.spines == 0 {
+        return Ok(());
+    }
+    let mut prefix = [0u8; 72];
+    read(s, k, 0, &mut prefix)?;
+    let Some(checked) = parse_binding(&prefix, d, policy) else {
         // A binding that changed during inspection is no longer a checked record.
         return Err(Unreadable);
+    };
+    if checked.spines != h.spines || checked.title_length != h.title_length {
+        return Err(Unreadable);
     }
-    read(s, k, 0, &mut [])
+    Ok(())
 }
 impl ReaderSemanticMetadata {
     /// `title` models a readable nullable C string, including its NUL. Rust
@@ -235,6 +234,8 @@ impl ReaderSemanticMetadata {
         }
         good
     }
+    /// Callers reading zero-spine records must run inside a checked cache read
+    /// scope (`begin_cache_read`/`finish_cache_read`) for post-read identity verification.
     pub fn load(
         s: &mut impl CacheStorage,
         d: &Digest,
@@ -246,7 +247,7 @@ impl ReaderSemanticMetadata {
         let mut key = [0; 123];
         let mut h = Header::default();
         let mut b = [0; 32];
-        let mut good = begin(s, d, canonical, t, &mut key, &mut h, &mut b, false, POLICY_VERSION).is_ok();
+        let mut good = begin(s, d, canonical, t, &mut key, &mut h, false, POLICY_VERSION).is_ok();
         if good && h.spines != 0 {
             good = index.bind(d, POLICY_VERSION, h.spines);
         }
@@ -259,12 +260,14 @@ impl ReaderSemanticMetadata {
         }
         good = good
             && (h.spines == 0 || index.complete(d, POLICY_VERSION))
-            && finish(s, d, &key, &h, &mut b, POLICY_VERSION).is_ok();
+            && finish(s, d, &key, &h, POLICY_VERSION).is_ok();
         if !good {
             invalidate(t, index);
         }
         good
     }
+    /// Callers reading zero-spine records must run inside a checked cache read
+    /// scope (`begin_cache_read`/`finish_cache_read`) for post-read identity verification.
     #[inline(never)]
     pub fn load_projection(
         s: &mut impl CacheStorage,
@@ -336,7 +339,7 @@ impl ReaderSemanticMetadata {
         let mut key = [0; 123];
         let mut h = Header::default();
         let mut b = [0; 32];
-        begin(s, d, canonical, t, &mut key, &mut h, &mut b, preserve, policy)?;
+        begin(s, d, canonical, t, &mut key, &mut h, preserve, policy)?;
         if h.spines != 0 && selected >= h.spines {
             return Err(MissingOrInvalid);
         }
@@ -351,6 +354,6 @@ impl ReaderSemanticMetadata {
             }
             p.total += u64::from(chars);
         }
-        finish(s, d, &key, &h, &mut b, policy)
+        finish(s, d, &key, &h, policy)
     }
 }

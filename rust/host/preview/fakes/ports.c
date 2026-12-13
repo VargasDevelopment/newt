@@ -843,6 +843,49 @@ static int card_files;
 /* Only a close of a counted descriptor frees a slot, so a double close or a
  * close of -1 cannot let a fourth file in. */
 static unsigned char card_counted[256];
+static unsigned char card_synced[256];
+static int tamper_used;
+static void tamper_synced_tmp(const char *path) {
+    if (tamper_used) return;
+    const char *replace = preview_conf("card.tamper.replace");
+    const char *flip = preview_conf("card.tamper.flip");
+    const char *pattern = (replace && *replace) ? replace : (flip && *flip) ? flip : NULL;
+    if (!pattern || !strstr(path, pattern) || !strstr(path, ".tmp")) return;
+    const char *host = fixture_path(path);
+    struct stat before;
+    if (stat(host, &before) != 0 || before.st_size <= 0) return;
+    tamper_used = 1;
+    if (replace && *replace) {
+        /* Unlink and recreate a brand-new inode at the same .tmp path while the
+         * open fd still points to the old valid inode (so CRC read-back passes
+         * and only the final pre-rename path/identity stat() can catch it). */
+        char *buf = malloc((size_t)before.st_size);
+        if (!buf) return;
+        memset(buf, 0xA5, (size_t)before.st_size);
+        unlink(host);
+        FILE *f = fopen(host, "wb");
+        if (f) {
+            fwrite(buf, 1, (size_t)before.st_size, f);
+            fclose(f);
+        }
+        free(buf);
+        trace_card("tampered-replace", path);
+    } else {
+        /* Flip one byte in-place keeping the same inode, size, and mtime (so
+         * path stat() alone cannot see it and only CRC read-back catches it). */
+        FILE *f = fopen(host, "r+b");
+        if (f) {
+            int b = fgetc(f);
+            if (b != EOF) {
+                fseek(f, 0, SEEK_SET);
+                fputc(b ^ 1, f);
+            }
+            fclose(f);
+            utimensat(AT_FDCWD, host, (struct timespec[2]){before.st_atim, before.st_mtim}, 0);
+            trace_card("tampered-flip", path);
+        }
+    }
+}
 int preview_io_admit(void) {
     ++work[CARD_OPEN];
     return card_files < CARD_FILES;
@@ -861,7 +904,7 @@ void preview_io_open(int32_t fd, const char *path) {
     const char *drop = preview_conf("cover.heap.drop.on");
     if (fd >= 0 && drop && *drop && strstr(path, drop)) cover_heap_dropped = 1;
     cover_usb_work = 1;
-    if (fd >= 0 && fd < 256) { card_counted[fd] = 1; ++card_files; }
+    if (fd >= 0 && fd < 256) { card_counted[fd] = 1; card_synced[fd] = 0; ++card_files; }
     if (fd >= 0 && fd < 256) snprintf(descriptors[fd], sizeof descriptors[fd], "%s", path);
     trace_card("open", path);
     change_file(path);
@@ -1027,8 +1070,13 @@ int preview_io_rename_exists(const char *to) {
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
     if (strcmp(operation, "card-read") == 0) ++work[CARD_READ];
-    else if (strcmp(operation, "card-write") == 0) ++work[CARD_WRITE];
-    else if (strcmp(operation, "card-sync") == 0) ++work[CARD_SYNC];
+    else if (strcmp(operation, "card-write") == 0) {
+        ++work[CARD_WRITE];
+        if (fd >= 0 && fd < 256) card_synced[fd] = 0;
+    } else if (strcmp(operation, "card-sync") == 0) {
+        ++work[CARD_SYNC];
+        if (fd >= 0 && fd < 256) card_synced[fd] = 1;
+    }
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && open_fault(descriptors[fd])) return 1;
     if (strcmp(operation, "card-read") == 0 && fd >= 0 && fd < 256 && bad_inode(fd)) {
         trace_card("read-bad", descriptors[fd]);
@@ -1066,6 +1114,7 @@ int preview_io_fault(const char *operation, int32_t fd) {
             trace_card("unlinked", descriptors[fd]);
         }
         if (preview_conf_long("card.edit.after_press", 0) > 0) edit_file(descriptors[fd]);
+        if (card_synced[fd]) tamper_synced_tmp(descriptors[fd]);
         const int had_stall = card_slow_used;
         card_back(operation, fd, descriptors[fd]);
         if (!had_stall && card_slow_used && preview_conf_is("card.slow.eio", "1")) {
@@ -1099,7 +1148,7 @@ int preview_io_fault(const char *operation, int32_t fd) {
  * store.refuse then reports the close failed, as a FAT close whose flush fails does. */
 int preview_io_close(int32_t fd) {
     if (card_back_fd == fd) card_back_fd = -1;
-    if (fd >= 0 && fd < 256 && card_counted[fd]) { card_counted[fd] = 0; --card_files; }
+    if (fd >= 0 && fd < 256 && card_counted[fd]) { card_counted[fd] = 0; card_synced[fd] = 0; --card_files; }
     const char *pressed = preview_conf("card.back.close");
     if (pressed && *pressed && card_slow_used && !card_back_used && fd >= 0 && fd < 256
         && strstr(descriptors[fd], pressed) && task_started && !task_suspended) {

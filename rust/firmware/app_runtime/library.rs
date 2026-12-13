@@ -34,6 +34,7 @@ impl Application<'_> {
         self.library.add_books_focused = false;
         self.library.add_books_page = None;
         newt_library_current_ui::invalidate_frame(&mut self.library);
+        self.shelf_covers.invalidate();
         if home.bus.board.ensure_sd_mounted().is_err() {
             self.catalog = None;
             self.library.no_card = true;
@@ -101,6 +102,7 @@ impl Application<'_> {
         let mut bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
         bar.modality = self.displayed.modality.current();
         let painted = if let Some(page) = self.library.add_books_page {
+            self.shelf_covers.invalidate();
             if let Some(touch) = self.displayed.touch.get() {
                 newt_library_current_ui::render_add_books_to(page, logical, &bar, touch.stage(newt_core::frame::SCREEN));
             } else {
@@ -108,6 +110,7 @@ impl Application<'_> {
             }
             LibraryPaint { includes_cover: false, view: 0, any_making: false }
         } else if self.library.loading || self.library.no_card || self.catalog.is_none() {
+            self.shelf_covers.invalidate();
             let full = if let Some(touch) = self.displayed.touch.get().filter(|_| !self.library.loading) {
                 let targets = touch.stage(newt_core::frame::SCREEN);
                 let epoch = targets.generation();
@@ -120,7 +123,11 @@ impl Application<'_> {
             }
             LibraryPaint { includes_cover: true, view: 0, any_making: false }
         } else {
-            let Self { app, library, tiny, pause, visit, installed, prompt, quick_start, catalog, displayed, .. } = self;
+            let mount_gen = home.bus.board.sd_mount_generation();
+            if self.shelf_covers.check_fresh(mount_gen, shelf_state.cover_generation) {
+                newt_library_current_ui::invalidate_frame(&mut self.library);
+            }
+            let Self { app, library, shelf_covers, tiny, pause, visit, installed, prompt, quick_start, catalog, displayed, .. } = self;
             let mut runtime = AppRuntime { rest: RestApp { app, library, tiny, pause, visit, definition: installed.running(), prompt }, quick_start };
             let Some(painted) = home.with_storage_io(|_, io| {
                 let mut files = LibraryFiles::new(io);
@@ -137,8 +144,18 @@ impl Application<'_> {
                             view
                         })
                     });
+                let snapshot = newt_library_current_ui::ShelfCoverSnapshot {
+                    view: shelf_state.view,
+                    cover_generation: shelf_state.cover_generation,
+                    settled_slots: shelf_state.settled_slots,
+                    active: shelf_state.active,
+                    all_stopped: shelf_state.all_stopped,
+                    paused_retryable: shelf_state.paused_retryable,
+                };
+                let cached_slots = shelf_covers.slots_for(view, mount_gen, &snapshot);
+                let had_cached = cached_slots.is_some();
                 let mut native = io.port();
-                let mut covers = PreparedCovers::for_library(&mut native, shelf_state, view);
+                let mut covers = PreparedCovers::for_library(&mut native, shelf_state, view, cached_slots);
                 let includes_cover = if let Some(touch) = displayed.touch.get() {
                     let targets = touch.stage_shelf();
                     let epoch = targets.generation();
@@ -147,7 +164,15 @@ impl Application<'_> {
                 } else {
                     runtime.paint_library(&bar, catalog.as_deref_mut(), &mut files, Some(logical), Some(&mut covers))?
                 };
-                Some(LibraryPaint { includes_cover, view, any_making: covers.any_making() })
+                let painted_slots = *covers.painted_slots();
+                let any_making = covers.any_making();
+                drop(covers);
+                if includes_cover {
+                    shelf_covers.record(view, mount_gen, &snapshot, &painted_slots);
+                } else if !had_cached {
+                    shelf_covers.clear_slots();
+                }
+                Some(LibraryPaint { includes_cover, view, any_making })
             })? else { return Ok(None); };
             painted
         };

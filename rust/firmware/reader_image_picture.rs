@@ -103,7 +103,10 @@ impl Runtime {
         let binding = self.picture_binding_image()?;
         let session = self.session.as_deref_mut()?;
         let known = session.known_language();
+        let prefer_map = binding.anchor.character >= newt_phased_reader::SEGMENT_HINT_CHARS
+            || session.known_segmented();
         let mut found = None;
+        let mut found_map = false;
         let hit = home.with_storage_io(|home, io| {
             let route = session.route.lend(&super::boot::NoCancel, super::millis);
             let mut native = home.card.port(io);
@@ -112,12 +115,20 @@ impl Runtime {
                 else { return false; };
             let mut pages = ReaderPages(storage);
             let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
-            let mut probe = |language| newt_phased_reader::cached_for_language(
-                binding.settings, &binding.book, binding.anchor.spine, &mut hash, language, &mut |name| {
-                    if !pages.present(name, true) { return false; }
-                    present.copy_from_slice(name);
+            let mut probe = |language| {
+                let matched = newt_phased_reader::cached_for_language_ordered(
+                    binding.settings, &binding.book, binding.anchor.spine, &mut hash, language, prefer_map, &mut |name| {
+                        if !pages.present(name, true) { return false; }
+                        present.copy_from_slice(name);
+                        true
+                    });
+                if let Some(is_map) = matched {
+                    found_map = is_map;
                     true
-                });
+                } else {
+                    false
+                }
+            };
             found = if let Some(language) = known {
                 probe(language).then_some(language)
             } else {
@@ -127,6 +138,7 @@ impl Runtime {
         }).unwrap_or(false);
         if let Some(language) = found {
             session.note_language(language);
+            session.note_segmented(found_map);
         }
         hit.then_some(present)
     }

@@ -25,6 +25,7 @@ pub struct OperationPhased<'op, 'sel, 'plan, 'bank, B: ParserBackend + ?Sized, L
     pub breaker: &'op mut dyn LineBreak,
     staged: Option<(u32, u64, bool, bool)>,
     verify_limit: u64,
+    opening_presence: Option<&'op [u8; 69]>,
 }
 /// Compressed chapter bytes a cache-only turn may verify before Loading shows:
 /// 32 blocks, about 0.3 s at the X3's measured 1 KiB-step SD rate (#106), so a
@@ -103,7 +104,12 @@ impl<B: ParserBackend + ?Sized, L: BuildLoan, C: ReadScope + CachePresence>
         spine: u32,
         r: &mut OperationPhased<'_, '_, '_, '_, B, L>,
     ) -> bool {
-        self.stored_with_presence(digest, spine, r, None)
+        let present = r.opening_presence;
+        let hit = self.stored_with_presence(digest, spine, r, present);
+        if hit {
+            r.opening_presence = None;
+        }
+        hit
     }
     // Cache production ends before import stages the selected index entry.
     #[inline(never)]
@@ -152,8 +158,15 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             return false;
         }
         let opening = !r.reader.has_page();
+        if let Some(found) = present {
+            if session_adapter::cached_for_reader(
+                r.reader, self.settings, digest, spine, self.hash, &mut |name| found == name,
+            ) {
+                return true;
+            }
+        }
         session_adapter::cached_for_reader(r.reader, self.settings, digest, spine, self.hash, &mut |name| {
-            present.is_some_and(|present| present == name) || self.store.present(name, opening)
+            self.store.present(name, opening)
         })
     }
 
@@ -202,88 +215,73 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             if guard != Status::Ok {
                 return CapturedPage::failed(guard);
             }
-            if let Ok((mut base, mut generation)) =
+            if let Ok((base, generation)) =
                 session_adapter::identity(self.settings, digest, request.spine, self.hash, language)
             {
-                let certified = cache_show::segment_of(r.reader, request.spine, request.target);
-                if !request.anchor {
-                    if let Some(segment) = certified {
-                        let mut name = cache_show::expanded(&base);
-                        if newt_core::cache_names::segment::segment_name(
+                let certified = if request.anchor {
+                    None
+                } else {
+                    cache_show::segment_of(r.reader, request.spine, request.target)
+                };
+                let prefer_map = request.anchor
+                    && cache_show::prefer_segmented_map(r.reader, request);
+                let probes = if request.anchor || certified.is_some() { 2u8 } else { 1u8 };
+                for step in 0..probes {
+                    let probe_certified = step == 0 && certified.is_some();
+                    let probe_map = request.anchor && (step == 0) == prefer_map;
+                    let mut name = cache_show::expanded(&base);
+                    let mut located = None;
+                    let ready = if let Some(segment) = certified.filter(|_| probe_certified) {
+                        newt_core::cache_names::segment::segment_name(
                             segment,
                             &mut name,
                             &mut |b, d| self.hash.hash(b, d),
-                        ) {
-                            admission::open_route(trace, ReaderOpenRoute::CacheProbe);
-                            let publication = ActionScope::new(trace, ActionStage::CacheQuery);
-                            let hit = self.read_entry(source, &name[..69], generation, request, None, r) == Status::Ok;
-                            if hit {
-                                return CapturedPage { result: ShowResult { status: Status::Ok, hit: true }, publication };
-                            }
-                            drop(publication);
-                            cache_show::restore_identity(
-                                self.settings,
-                                digest,
-                                request.spine,
-                                self.hash,
-                                &mut base,
-                                &mut generation,
-                                language,
-                            );
-                        }
-                    }
-                }
-                admission::open_route(trace, ReaderOpenRoute::CacheProbe);
-                let publication = ActionScope::new(trace, ActionStage::CacheQuery);
-                let mut status = self.read_entry(source, &base, generation, request, None, r);
-                if status == Status::Ok {
-                    return CapturedPage { result: ShowResult { status, hit: true }, publication };
-                }
-                drop(publication);
-                admission::open_route(trace, ReaderOpenRoute::CacheMiss);
-                if status != Status::Ok && request.anchor {
-                    admission::open_route(trace, ReaderOpenRoute::CacheProbe);
-                    let publication = ActionScope::new(trace, ActionStage::CacheQuery);
-                    let mut name = cache_show::expanded(&base);
-                    if newt_core::cache_names::segment::map_name(&mut name, &mut |b, d| {
-                        self.hash.hash(b, d)
-                    }) && self.store.present(&name[..69], !r.reader.has_page)
-                    {
-                        if let Some(located) =
-                            self.locate(source, &name[..69], generation, request.target, r)
-                        {
-                            let identified = cache_show::restore_identity(
-                                self.settings,
-                                digest,
-                                request.spine,
-                                self.hash,
-                                &mut base,
-                                &mut generation,
-                                language,
-                            );
-                            name = cache_show::expanded(&base);
-                            if identified
-                                && newt_core::cache_names::segment::segment_name(
-                                    located.segment,
+                        )
+                    } else {
+                        true
+                    };
+                    if ready {
+                        admission::open_route(trace, ReaderOpenRoute::CacheProbe);
+                        let publication = ActionScope::new(trace, ActionStage::CacheQuery);
+                        let mut read_ready = true;
+                        if probe_map {
+                            read_ready = false;
+                            if newt_core::cache_names::segment::map_name(&mut name, &mut |b, d| {
+                                self.hash.hash(b, d)
+                            }) && self.store.present(&name[..69], !r.reader.has_page)
+                                && let Some(loc) =
+                                    self.locate(source, &name[..69], generation, request.target, r)
+                            {
+                                name = cache_show::expanded(&base);
+                                located = Some(loc);
+                                read_ready = newt_core::cache_names::segment::segment_name(
+                                    loc.segment,
                                     &mut name,
                                     &mut |b, d| self.hash.hash(b, d),
-                                )
-                            {
-                                status = self.read_entry(
-                                    source,
-                                    &name[..69],
-                                    generation,
-                                    request,
-                                    Some(located),
-                                    r,
                                 );
                             }
                         }
+                        if read_ready {
+                            let status = self.read_entry(
+                                source,
+                                &name[..69],
+                                generation,
+                                request,
+                                located,
+                                r,
+                            );
+                            if status == Status::Ok {
+                                return CapturedPage {
+                                    result: ShowResult { status, hit: true },
+                                    publication,
+                                };
+                            }
+                        }
+                        drop(publication);
                     }
-                    if status == Status::Ok {
-                        return CapturedPage { result: ShowResult { status, hit: true }, publication };
+                    if !probe_map && !probe_certified {
+                        admission::open_route(trace, ReaderOpenRoute::CacheMiss);
                     }
-                    drop(publication);
                 }
             } else {
                 admission::open_route(trace, ReaderOpenRoute::CacheMiss);
@@ -333,6 +331,7 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             write_through.as_ref(),
         )
     }
+    #[inline(never)]
     fn read_entry<B: ParserBackend + ?Sized, L: BuildLoan>(
         &mut self,
         source: &mut dyn BookSource,

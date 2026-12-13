@@ -20,7 +20,12 @@ impl<'op, 'sel, 'plan, 'bank, B: ParserBackend + ?Sized, L: BuildLoan>
             breaker,
             staged: None,
             verify_limit: u64::MAX,
+            opening_presence: None,
         }
+    }
+    /// Reuse a same-action/same-mount cache presence probe on the next `stored`.
+    pub fn set_opening_presence(&mut self, presence: Option<&'op [u8; 69]>) {
+        self.opening_presence = presence;
     }
     /// A staged chapter whose compressed range exceeds `bytes` fails as
     /// Unsupported before it is verified, so a probe can defer it.

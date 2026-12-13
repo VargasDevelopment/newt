@@ -199,8 +199,8 @@ fn producer_rollback_stat_failure_is_reported() {
         }
         observe_backup_move(line);
     });
-    // Stat 13 is rollback's check of the canonical name, right after the backup move.
-    card.faults.push(model::Fault::new(model::Op::Stat, 13, 1, model::Effect::Errno("EIO"), 0));
+    // Stat 12 is rollback's check of the canonical name, right after the backup move.
+    card.faults.push(model::Fault::new(model::Op::Stat, 12, 1, model::Effect::Errno("EIO"), 0));
     let policy = ProducerPolicy::new(&CancelAfterBackup);
     let canonical = producer_replace(&mut card, &policy);
     assert!(ROLLBACK_STAT_FAILED.get(), "the fault must hit rollback's canonical stat");

@@ -472,6 +472,9 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
         drawer.close(home);
     }
     ui.settle_press(reader);
+    if ui.app.screen != Screen::Library {
+        ui.shelf_covers.invalidate();
+    }
     let result = match ui.app.screen {
         Screen::Home => {
             let view = reader.home_view(home);

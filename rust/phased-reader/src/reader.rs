@@ -1676,7 +1676,11 @@ pub use cache_build::{BuildResult, CacheBuild};
 
 #[path = "session_adapter.rs"]
 mod session_adapter;
-pub use session_adapter::{cached, cached_for_language, CachePresence, OperationCache, OperationReader, PresenceStore, producer};
+pub use cache_show::SEGMENT_HINT_CHARS;
+pub use session_adapter::{
+    cached, cached_for_language, cached_for_language_ordered, CachePresence, OperationCache,
+    OperationReader, PresenceStore, producer,
+};
 
 #[cfg(test)]
 pub use session_adapter::presence_cases::{actual_reader_cases, actual_sha_cases};

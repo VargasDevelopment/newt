@@ -117,7 +117,7 @@ impl Runtime {
     #[inline(never)]
     pub(super) fn publish_title_image(&mut self, home: &mut Home<'_>, queue: &UiQueue<'_>, quiet: bool) {
         use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
-        use newt_phased_reader::semantic_metadata::ReaderSemanticMetadata;
+        use newt_phased_reader::semantic_metadata::{READ_ATTEMPTS, ReaderSemanticMetadata};
         if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return; }
         let Self { selection, session, projection, .. } = self;
         let Some(title) = projection.title_to_publish() else { return; };
@@ -136,7 +136,12 @@ impl Runtime {
                 let Ok(storage) = ChapterCacheStorage::lend(pages, &mut native, &read_route) else { return Some(false); };
                 let mut pages = ReaderPages(storage);
                 if pages.0.access().pinned_page().is_some() { return None; }
-                let inspected = ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title);
+                let inspected = if pages.0.access().begin_cache_read(false, READ_ATTEMPTS) {
+                    let inspected = ReaderSemanticMetadata::inspect_title_record(&mut pages, &digest, title);
+                    if pages.0.access().finish_cache_read() { inspected } else { Err(Unreadable) }
+                } else {
+                    Err(Unreadable)
+                };
                 if lookup.cancelled() {
                     // A stopped lookup's result can't authorize a save, and close()
                     // could adopt a legacy record, so it only releases.

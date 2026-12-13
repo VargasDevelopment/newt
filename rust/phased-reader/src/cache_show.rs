@@ -1,11 +1,9 @@
 //! MIT. Shared chapter page cache query and capture helpers.
 use super::*;
-use crate::imported_revision::{Digest};
 use newt_core::{
     cache_names::segment::{self, ChapterSegment, SegmentAnchor},
     chapter_layout::types::Page,
     page_cache::{CacheStorage, PageCacheReader, PageMemory, ReaderMemory},
-    preferences::ViewSettings,
     admission::{ActionScope, Yield},
     reader_action_profile::CacheMissReason,
 };
@@ -77,6 +75,33 @@ pub(super) fn expanded(base: &[u8; 69]) -> [u8; 128] {
     name[..69].copy_from_slice(base);
     name
 }
+/// Anchor targets past this character offset or chapters whose XHTML exceeds
+/// this uncompressed size probe the segment `.map` before the whole-chapter
+/// base `.fibp` (#235), always falling back cleanly to base `.fibp` on a miss.
+pub const SEGMENT_HINT_CHARS: u32 = 65_536;
+const SEGMENT_HINT_BYTES: u32 = 196_608;
+
+pub(super) fn prefer_segmented_map(
+    reader: &PhasedReader<'_, '_>,
+    request: CacheRequest,
+) -> bool {
+    if (reader.has_page
+        && reader.info.spine == request.spine
+        && ChapterSegment::count(reader.info.page_count) > 0)
+        || request.target >= SEGMENT_HINT_CHARS
+    {
+        return true;
+    }
+    let selection = if request.staged {
+        Some(reader.staged_selection())
+    } else if reader.info.spine == request.spine {
+        Some(reader.selection())
+    } else {
+        None
+    };
+    selection.is_some_and(|s| s.entry.uncompressed_size >= SEGMENT_HINT_BYTES)
+}
+
 pub(super) fn segment_of(
     reader: &PhasedReader<'_, '_>,
     spine: u32,
@@ -174,26 +199,4 @@ pub(crate) fn query_open_page<'page>(
         },
         replay,
     ))
-}
-
-pub(super) fn restore_identity(
-    settings: ViewSettings,
-    digest: &Digest,
-    spine: u32,
-    hash: &mut dyn crate::hash_provider::CacheHash,
-    name: &mut [u8; 69],
-    generation: &mut u32,
-    language: BookLanguage,
-) -> bool {
-    match session_adapter::identity(settings, digest, spine, hash, language) {
-        Ok((n, g)) => {
-            *name = n;
-            *generation = g;
-            true
-        }
-        Err(_) => {
-            name[0] = 0;
-            false
-        }
-    }
 }

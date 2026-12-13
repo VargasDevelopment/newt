@@ -51,7 +51,7 @@ pub struct PhysicalOwner<'op, 'bank, 'cache, B: ParserBackend + ?Sized, L, C> {
     pub cache: PhasedChapterCache<'cache, C>,
     pub open: PhysicalOpen,
     pub cache_only: bool,
-    /// Presence from this open's mounted Home probe. Only pending open consumes it.
+    /// Presence from this open's mounted Home probe. Consumed by pending open or PageRequest::Open.
     pub opening_presence: Option<&'op [u8; 69]>,
 }
 impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence>
@@ -87,6 +87,9 @@ impl<B: ParserBackend + ?Sized, L: ReaderPanelLoan, C: ReadScope + CachePresence
             let mut op =
                 OperationPhased::new(reader, self.storage, self.panel, self.backend, self.breaker);
             let capture = {
+                if request == PageRequest::Open {
+                    op.set_opening_presence(self.opening_presence.take());
+                }
                 let mut session = Session {
                     revision,
                     reader: &mut op,

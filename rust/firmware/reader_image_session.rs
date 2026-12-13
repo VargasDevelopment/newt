@@ -12,6 +12,7 @@ use super::ReaderBacking;
 
 const VERIFIED_REUSED: u8 = 0x80;
 const RELEASE_FAILED: u8 = 0x40;
+const KNOWN_SEGMENTED: u8 = 0x20;
 const VERIFIED_LANG_MASK: u8 = 0x0f;
 const _: () = assert!(BookLanguage::ALL.len() < VERIFIED_LANG_MASK as usize);
 
@@ -53,7 +54,8 @@ pub(super) struct Session {
     /// mandatory cryptographic chapter verification whenever `VERIFIED_REUSED` is set.
     verified_tag: u32,
     /// Packs `VERIFIED_REUSED` (bit 7), `RELEASE_FAILED` (bit 6, replacing the
-    /// standalone bool), and `Option<BookLanguage>` (low 4 bits).
+    /// standalone bool), `KNOWN_SEGMENTED` (bit 5, map-first probe hint), and
+    /// `Option<BookLanguage>` (low 4 bits).
     meta: u8,
 }
 impl Session {
@@ -71,7 +73,10 @@ impl Session {
     ) {
         if mount & 1 != 0 && hints.valid() {
             let tag = verified_source_tag(mount, key, digest, hints);
-            if self.verified_tag != tag {
+            // Only clear language/segmented hints when switching from a prior
+            // verified source identity; initial tag assignment preserves hints
+            // recorded during the current open's picture probe.
+            if self.verified_tag != 0 && self.verified_tag != tag {
                 self.meta &= RELEASE_FAILED;
             }
             self.verified_tag = tag;
@@ -124,6 +129,18 @@ impl Session {
             BookLanguage::Korean => 4,
         };
         self.meta = (self.meta & !VERIFIED_LANG_MASK) | code;
+    }
+
+    pub(super) fn known_segmented(&self) -> bool {
+        self.meta & KNOWN_SEGMENTED != 0
+    }
+
+    pub(super) fn note_segmented(&mut self, segmented: bool) {
+        if segmented {
+            self.meta |= KNOWN_SEGMENTED;
+        } else {
+            self.meta &= !KNOWN_SEGMENTED;
+        }
     }
 
     pub(super) fn prepared_change<N: Native>(&mut self,

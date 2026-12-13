@@ -346,7 +346,7 @@ def home_sleep_seed(binary, directory):
 def home_wake_uses_cache_and_bounds_meta_reads(binary):
     """Cold power-on and USB deep-sleep wakes into Home hit the 1,024-byte in-place
     A/B home.nhp with zero Meta/ walks and paint the exact same frame as a cache-miss
-    lookup (within 24 Meta/ stats). Covers unread books even with a stale (0, 0) .ntci."""
+    lookup (within 12 Meta/ stats). Covers unread books even with a stale (0, 0) .ntci."""
     with tempfile.TemporaryDirectory(prefix='newt-home-cache-') as scratch:
         root = Path(scratch)
         seed = root / 'seed'
@@ -389,8 +389,8 @@ def home_wake_uses_cache_and_bounds_meta_reads(binary):
             if not delete_progress:
                 miss_trace = (miss_dir / 'card-trace.txt').read_text().splitlines()
                 meta_stats = sum(l.startswith('stat /newt-sd/Newt/Cache/Meta/') for l in miss_trace)
-                if meta_stats > 24:
-                    return f'cache-miss Home lookup ran {meta_stats} Meta/ stats (expected <= 24)'
+                if meta_stats > 12:
+                    return f'cache-miss Home lookup ran {meta_stats} Meta/ stats (expected <= 12)'
                 warm_dir, warm_miss = root / 'hit-warm', root / 'miss-warm'
                 shutil.copytree(base, warm_dir)
                 shutil.copytree(base, warm_miss)

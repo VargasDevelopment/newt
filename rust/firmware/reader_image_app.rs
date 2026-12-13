@@ -214,7 +214,9 @@ impl Reader for Runtime {
     }
 
     fn library_cover_state(&self) -> crate::reader_image::cover_idle::ShelfCoverState {
-        self.idle.library_state()
+        let mut state = self.idle.library_state();
+        state.cover_generation = self.cover_generation;
+        state
     }
 
     fn note_library_paint(&mut self, view: u32, any_making: bool, now: u32) {

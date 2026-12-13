@@ -31,7 +31,7 @@ def wrote_temporary(directory):
     return any(row.startswith('open ') and row.endswith('.tmp') for row in trace(directory))
 
 
-def title_record(binary, offset=72, *, baseline=None):
+def title_record(binary, offset=328, *, skip=0, baseline=None):
     with tempfile.TemporaryDirectory(prefix='newt-title-record-') as tmp:
         directory = Path(tmp)
         seed(baseline or binary, directory, 'healthy', 0)
@@ -45,11 +45,14 @@ def title_record(binary, offset=72, *, baseline=None):
         complete = payload + struct.pack('<II4s', zlib.crc32(payload), len(payload), b'NTCC')
         record.write_bytes(complete)
 
-        log = run(binary, directory, (BACK,), {
+        faults = {
             'card.trace': record.name, 'card.slow': record.name,
             'card.slow.offset': str(offset), 'card.slow.press': '1',
             'card.slow.ms': '0', 'card.slow.eio': '1',
-        })
+        }
+        if skip:
+            faults['card.slow.skip'] = str(skip)
+        log = run(binary, directory, (BACK,), faults)
         assert screen_of(log) == READER, log
         assert any(row.startswith('read-eio ') for row in trace(directory)), trace(directory)
         if live.read_bytes() != complete or wrote_temporary(directory):
@@ -382,9 +385,9 @@ RECEIPT_CONTROLS = (
 
 def main():
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    for offset in (0, 16, 72, 328):
-        if problem := title_record(binary, offset):
-            raise SystemExit(f'FAIL offset {offset}: {problem}')
+    for offset, skip in ((336, 0), (0, 0), (0, 1), (328, 0), (0, 2)):
+        if problem := title_record(binary, offset, skip=skip):
+            raise SystemExit(f'FAIL offset {offset} skip {skip}: {problem}')
     for pattern in ('*.ntpe', '*.source-hints'):
         if problem := neighbouring_record(binary, pattern):
             raise SystemExit(f'FAIL: {problem}')
