@@ -138,8 +138,8 @@ def main():
                     'self.state.used == 0 && self.cancellation.checkpoint() && self.base.invalidate_index(digest) }')
         finish = (cache, 'self.file.settle(timely && fresh)', 'timely && fresh')
         control([], lambda b: look_ahead_stall(b, skips=(0,)), LOOK_AHEAD_CLOSED,
-                dependencies=[producer, (cache, 'if !self.envelope_route(&mut route, true) {\n            return false;',
-                                         'if !self.envelope_route(&mut route, true) {\n            return self.invalid_payload();'),
+                dependencies=[producer, (cache, '        if !self.envelope_route(&mut route) {\n            return false;\n        }\n        let mut manifest',
+                                         '        if !self.envelope_route(&mut route) {\n            return self.invalid_payload();\n        }\n        let mut manifest'),
                               finish])
         control([], look_ahead_finish_stall, LOOK_AHEAD_CLOSED, dependencies=[producer, finish])
         control([], lambda b: look_ahead_large_index(b, blocks=(61,)), LARGE_INDEX,
