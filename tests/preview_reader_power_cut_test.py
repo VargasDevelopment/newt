@@ -74,7 +74,7 @@ HOME_METADATA_IGNORES_INPUT = (
 # Home trusted a title record kept for another place in the same chapter.
 STALE_TITLE = (
     'reader_metadata/identity.rs',
-    ' || get32(record, 16) != at.character',
+    ' && get32(record, 16) == at.character',
     '',
 )
 # Sleep captured Home's metadata but never wrote it.
@@ -145,8 +145,8 @@ def too_soon(tries, gap):
 
 
 def cold_home(binary, world):
-    """Home drawn from the card's records: no resume record, picture or RTC words."""
-    for record in ('State/newt-resume.nrs', 'Cache/resume.pic'):
+    """Force a Meta lookup so the projection cannot mask missing or stale records."""
+    for record in ('State/newt-resume.nrs', 'Cache/resume.pic', 'Cache/home.nhp'):
         (world / 'card/Newt' / record).unlink(missing_ok=True)
     cold_boot(world, QUIET)
     frames, log = rust_preview.run(binary, world, (), 'power-on')

@@ -148,6 +148,18 @@ fn active_slot(pair: &[u8; FILE_BYTES]) -> Option<(usize, u32)> {
     }
 }
 
+/// Active slot index in an A/B pair when exactly one slot is the current valid authority.
+pub fn active_slot_index(pair: &[u8; FILE_BYTES]) -> Option<usize> {
+    active_slot(pair).map(|(index, _)| index)
+}
+
+/// True when two encoded slots carry the exact same key, title, chapter and progress.
+pub fn same_projection(a: &[u8], b: &[u8]) -> bool {
+    a.len() == SLOT_BYTES
+        && b.len() == SLOT_BYTES
+        && a[SDK_AT..CRC_AT] == b[SDK_AT..CRC_AT]
+}
+
 /// Inactive target slot index and next monotonic non-zero generation for an in-place update.
 pub fn next_slot(pair: &[u8; FILE_BYTES]) -> (usize, u32) {
     let (s0, s1) = pair.split_at(SLOT_BYTES);
@@ -389,5 +401,28 @@ mod tests {
         assert!(!encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));
         assert!(encode_slot(&Key { present: false, ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: -1 }, &TEST_SDK, 1, &mut slot));
         assert!(!encode_slot(&Key { digest: [0; 32], ..key }, &Value { title: b"Book", chapter: b"Ch 1", percent: 10 }, &TEST_SDK, 1, &mut slot));
+    }
+
+    #[test]
+    fn active_slot_index_and_same_projection_detect_unchanged_and_changed_slots() {
+        let mut pair = [0u8; FILE_BYTES];
+        assert_eq!(active_slot_index(&pair), None);
+        let key = sample_key();
+        let val = Value { title: b"The Small Lantern", chapter: b"Chapter Two", percent: 37 };
+        assert!(put_slot(&mut pair, 0, &key, &val, 1));
+        assert_eq!(active_slot_index(&pair), Some(0));
+
+        let mut same_next = [0u8; SLOT_BYTES];
+        assert!(encode_slot(&key, &val, &TEST_SDK, 2, &mut same_next));
+        assert!(same_projection(&pair[..SLOT_BYTES], &same_next));
+
+        let mut diff_pct = [0u8; SLOT_BYTES];
+        assert!(encode_slot(&key, &Value { percent: 38, ..val }, &TEST_SDK, 2, &mut diff_pct));
+        assert!(!same_projection(&pair[..SLOT_BYTES], &diff_pct));
+
+        // Equal non-zero generations must never be treated as an active matching authority.
+        let mut equal_gen = pair;
+        assert!(put_slot(&mut equal_gen, 1, &key, &val, 1));
+        assert_eq!(active_slot_index(&equal_gen), None);
     }
 }

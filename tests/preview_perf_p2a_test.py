@@ -266,7 +266,7 @@ def segmented_chapter_map_first_and_fallback(binary):
         opened_pages = [
             r.split(' ', 1)[1].rsplit('/', 1)[-1]
             for r in rows_w[idx_open:]
-            if r.startswith('card-open /newt-sd/Newt/Cache/Pages/')
+            if r.startswith('card-open /newt-sd/Newt/Cache/Pages/') and r.endswith('.fibp')
         ]
         if map_file.name not in opened_pages:
             return f'segmented wake/reopen did not open segment .map ({map_file.name}); opened={opened_pages}'

@@ -12,7 +12,10 @@ pub(crate) struct ExitMetadata {
     pub(crate) estimate: Estimate,
     pub(crate) identified: bool,
     pub(crate) estimated: bool,
-    labels: [[u8; TITLE_BYTES + 1]; 3],
+    pub(crate) mount: u16,
+    pub(crate) percent: u8,
+    pub(crate) projected: bool,
+    labels: [[u8; TITLE_BYTES]; 3],
 }
 const _: () = assert!(TITLE_BYTES == 96);
 const _: () = {
@@ -25,7 +28,7 @@ impl ExitMetadata {
     pub(crate) fn new() -> Self {
         Self { digest: [0; 32], locator: Locator::default(), peers: PeerLocators::default(),
             sequence: 0, estimate: Estimate::default(), identified: false, estimated: false,
-            labels: [[0; TITLE_BYTES + 1]; 3] }
+            mount: 0, percent: u8::MAX, projected: false, labels: [[0; TITLE_BYTES]; 3] }
     }
 
     #[inline(never)]
@@ -39,6 +42,7 @@ impl ExitMetadata {
         self.sequence = sequence;
         self.estimate = Estimate::default();
         self.estimated = false;
+        self.projected = false;
         copy(&mut self.labels[0], label);
         for slot in 0..self.peers.slots.len() {
             if self.peers.present & (1 << slot) != 0 {
@@ -106,12 +110,11 @@ impl ExitMetadata {
     }
 }
 
-fn copy(to: &mut [u8; TITLE_BYTES + 1], label: Option<&[u8]>) {
+fn copy(to: &mut [u8; TITLE_BYTES], label: Option<&[u8]>) {
     to.fill(0);
     if let Some(label) = label {
         let bytes = label.iter().position(|&byte| byte == 0).unwrap_or(label.len()).min(TITLE_BYTES);
-        // Keep96 bytes plus NUL: an oversized label remains oversized for the
-        // record's strict <96-byte check instead of becoming a shorter alias.
+        // A full buffer stays oversized for the strict <96-byte record check.
         to[..bytes].copy_from_slice(&label[..bytes]);
     }
 }

@@ -414,6 +414,7 @@ def home_from_pre_picture_metadata(binary):
             path.write_bytes(content + struct.pack('<II4s', binascii.crc32(content), len(content), b'NTCC'))
 
         def home():
+            (card / 'Cache/home.nhp').unlink(missing_ok=True)
             preview_driver.fresh(d)
             (d / 'retained.bin').unlink(missing_ok=True)
             return rust_preview.run(binary, d, ())[0][-1]
@@ -551,33 +552,25 @@ def home_cache_v1_policy_and_invalidation(binary):
         if v2_turned[-1] == v1_frame or v2_turned[-1] != v2_turned_ref[-1]:
             return 'page turn from v1-cached book served stale policy-1 home.nhp'
 
-        # 4) A warm Home wake with an explicit page-save warning and a generic
-        # chapter still writes home.nhp and hits.
-        for extra in meta.glob('*.ntci'):
+        # Neither a missing chapter nor an unconfirmed save may seed a new pair.
+        identities = {path: path.read_bytes() for path in meta.glob('*.ntci')}
+        assert identities
+        for extra in identities:
             extra.unlink()
-        cache_file.unlink(missing_ok=True)
         preview_driver.fresh(d)
-        (d / 'retained.bin').unlink(missing_ok=True)
-        generic_ref = rust_preview.run(binary, d, (), boot_kind='power-on')[0][-1]
-        preview_driver.fresh(d)
-        (d / 'retained.bin').unlink(missing_ok=True)
         rust_preview.run(binary, d, (POWER,), boot_kind='power-on')
-        cache_file.unlink(missing_ok=True)
+        if cache_file.exists():
+            return 'Home persisted a fallback chapter'
+        for path, raw in identities.items():
+            path.write_bytes(raw)
         rtc = d / 'retained.bin'
         rtc.write_bytes(reseal_sleep(rtc.read_bytes(), recovery=4))
         preview_driver.fresh(d)
         _, log = rust_preview.run(binary, d, (POWER,), boot_kind='deep-sleep')
         if 'Newt sleep request: resume=0, record=valid, progress-ready=1, storage-warning=1' not in log:
             return 'ordinary Home wake lost the retained page-save warning'
-        if not cache_file.is_file() or cache_file.stat().st_size != 1024:
-            return 'generic chapter on warm Home wake did not write home.nhp'
-        preview_driver.fresh(d)
-        (d / 'retained.bin').unlink(missing_ok=True)
-        preview_driver.write_conf(d, {'card.trace': '/newt-sd/Newt'})
-        hit_generic, _ = rust_preview.run(binary, d, (), boot_kind='power-on')
-        if hit_generic[-1] != generic_ref or '/newt-sd/Newt/Cache/Meta/' in (d / 'card-trace.txt').read_text():
-            return 'generic chapter home.nhp did not hit cleanly with zero Meta/ touches'
-
+        if cache_file.exists():
+            return 'Home persisted an unconfirmed projection'
 
 
 def _chapter_boundary_seed(binary, directory):
@@ -621,6 +614,8 @@ def _chapter_boundary_seed(binary, directory):
     rust_preview.run(binary, probe, (BACK, *(RIGHT,) * turns_to_s1, BACK), boot_kind='power-on')
     preview_driver.fresh(probe)
     (probe / 'retained.bin').unlink(missing_ok=True)
+    # Reference frames must come from Meta even when the exit wrote a projection.
+    (probe / 'card/Newt/Cache/home.nhp').unlink(missing_ok=True)
     expected_home = rust_preview.run(binary, probe, (), boot_kind='power-on')[0][-1]
 
     no_ntci = directory.parent / 'probe-no-ntci'
@@ -693,6 +688,10 @@ def exact_reopen_repairs_home_estimate(binary):
                 return f'{label}: valid estimate triggered metadata writes: {writes}'
             if not usable and (len(writes) != 1 or '.ntpe.' not in writes[0]):
                 return f'{label}: exact reopen should write only one estimate: {writes}'
+            if _cold_home_frame(binary, world) != numeric:
+                return f'{label}: Home projection after exact reopen differs from live progress'
+            # Verify the underlying Meta estimate directly without home.nhp masking it.
+            (card / 'Cache/home.nhp').unlink(missing_ok=True)
             if _cold_home_frame(binary, world) != (before if usable else numeric):
                 return f'{label}: cold Home still lacks numeric progress after exact reopen'
 
@@ -858,8 +857,9 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
         ntpe, = (imm_sleep / 'card/Newt/Cache/Meta').glob('*.ntpe')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'Back + immediate Power left stale spine {u32(ntpe.read_bytes(), 12)} in .ntpe'
-        if (imm_sleep / 'card/Newt/Cache/home.nhp').exists():
-            return 'Back + immediate Power left stale spine-0 home.nhp'
+        cache = imm_sleep / 'card/Newt/Cache/home.nhp'
+        if not cache.exists() or cache.read_bytes() == (seed / 'card/Newt/Cache/home.nhp').read_bytes():
+            return 'Back + immediate Power failed to replace spine-0 home.nhp'
         woke = _cold_home_frame(binary, imm_sleep, keep_resume=True)
         if woke == unavailable_home or woke != expected_home:
             return 'cold Home wake after Back + immediate Power lost chapter progress'
@@ -1084,7 +1084,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         shutil.copytree(seed, slow_pause)
         preview_driver.write_conf(slow_pause, {
             'script.next-press-ms': '1500',
-            'card.trace': '/newt-sd/Newt/Cache/Meta',
+            'card.trace': '/newt-sd/Newt/Cache', 'card.trace.calls': '1',
             'card.slow': '.ntpe', 'card.slow.operation': 'card-read',
             'card.slow.ms': '120', 'card.slow.every': '1',
         })
@@ -1095,6 +1095,8 @@ def exit_metadata_idle_interruption_and_refusal(binary):
                 return 'sustained >100 ms .ntpe stall spun Home idle (unsettled)'
             raise
         trace_lines = (slow_pause / 'card-trace.txt').read_text().splitlines()
+        if sum(line.startswith('card-write ') and line.endswith('/home.nhp') for line in trace_lines) != 1:
+            return 'slow Meta retries must publish exactly one Home sector'
         ntpe_opens = sum(line.startswith('open ') and line.endswith('.ntpe') for line in trace_lines)
         if ntpe_opens > 5:
             return f'sustained >100 ms .ntpe stall spun Home idle ({ntpe_opens} opens)'
@@ -1158,7 +1160,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         # whose durable checkpoint is spine 1 (seq N) while .ntpe is still
         # spine 0 and home.nhp is intact. Open spine 1, turn right then left
         # back to the exact same locator, and exit via Back (writes seq N+1).
-        # Every Home idle publish stalls on home.nhp's unlink, so the capture
+        # Every Home idle publish stalls on home.nhp's open, so the capture
         # is still pending when Read starts. Flipping the seq N+1 slot leaves
         # the card at the same (spine 1, char 0) locator with seq N. A
         # cancelled reopen reloads self.saved to seq N before Home sleep;
@@ -1193,7 +1195,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt', 'card.trace.time': '1',
             'card.after_refresh': str(seq_home_refresh),
-            'card.slow': 'home.nhp', 'card.slow.operation': 'card-unlink',
+            'card.slow': 'home.nhp', 'card.slow.operation': 'card-open',
             'card.slow.press': '4', 'card.slow.ms': '120', 'card.slow.every': '1',
             'card.after_press': '4',
             'card.edit': f'/newt-sd/Newt/State/{nb_file.name}',
@@ -1502,8 +1504,8 @@ CASES = [
          'if { power_press.finish(); queued_wake } {')]),
     (exact_reopen_repairs_home_estimate, [
         ('reader_book_exit.rs',
-         '                    if !self.facts.barrier_owed() =>',
-         '                    if false && !self.facts.barrier_owed() =>')]),
+         '                    if !self.facts.barrier_owed() {',
+         '                    if false && !self.facts.barrier_owed() {')]),
     (power_press_yields_home_cache_save, [
         ('reader_image_home.rs',
          '        Ok(fd) if wake_requested() => {',
@@ -1587,17 +1589,12 @@ CASES = [
          '    for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {',
          '    for policy in [PRE_PICTURE_POLICY_VERSION, POLICY_VERSION] {')]),
     (home_cache_v1_policy_and_invalidation, [
-        ('reader_metadata.rs',
-         'pub fn invalidate_home_cache<N: Native>(native: &mut N) -> bool {\n'
-         '    matches!(native.unlink(HOME_CACHE_PATH), Ok(()) | Err(newt_native_storage::Error::Missing))\n'
-         '}',
-         'pub fn invalidate_home_cache<N: Native>(_native: &mut N) -> bool { true }'),
         ('reader_image_boot.rs',
-         '    title[0] != 0 && !needs_percent && !degraded',
-         '    title[0] != 0 && !needs_percent && !degraded && identified'),
+         '        home.set_generic_chapter(at.spine);\n        degraded = true;',
+         '        home.set_generic_chapter(at.spine);'),
         ('reader_image_home.rs',
-         '        if !self.progress_ready || self.recovery.is_some() { return; }',
-         '        if !self.progress_ready || self.saves.page_unconfirmed() || self.recovery.is_some() { return; }')]),
+         'self.progress_ready && self.recovery.is_none() && !self.saves.unconfirmed()',
+         'self.progress_ready && self.recovery.is_none()')]),
     (cold_power_on_at_old_boundary, [
         # Boot asks a durable reopen for its exact page.
         ('reader_image_boot.rs',

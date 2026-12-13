@@ -122,7 +122,8 @@ def cold_resume_skips_home_records(binary):
         return f'cold boot did not open at the durable position ({diag})'
     first_book = next(i for i, line in enumerate(trace) if line.startswith('open /newt-sd/Newt/Books/'))
     # The host fake has file reads, so Virtual X3 measures the separate FAT block count.
-    reads = sum(line.startswith('read /newt-sd/Newt/Cache/Meta/') for line in trace[:first_book])
+    reads = sum(line.startswith(('read /newt-sd/Newt/Cache/Meta/', 'read /newt-sd/Newt/Cache/home.nhp'))
+                for line in trace[:first_book])
     if reads != 0:
         return f'confirmed cold resume reads {reads} Home metadata chunks before opening the book'
 
@@ -133,6 +134,7 @@ def deferred_home_records_on_fallback(binary):
         seed = root / 'seed'
         seed.mkdir()
         projection_seed(binary, seed)
+        (seed / 'card/Newt/Cache/home.nhp').unlink(missing_ok=True)
         expected = {}
         for records in ('valid', 'missing', 'corrupt'):
             for route in ('home', 'failed-open', 'back-home', 'sleep', 'back-then-power', 'power-during-open'):
@@ -263,6 +265,7 @@ def card_returns_after_home_lookup(binary):
         seed = Path(scratch) / 'seed'
         seed.mkdir()
         projection_seed(binary, seed)
+        (seed / 'card/Newt/Cache/home.nhp').unlink(missing_ok=True)
         for name, keys in (('Home', (RIGHT, LEFT)), ('sleep', (RIGHT, LEFT, POWER))):
             kept, pulled = Path(scratch) / f'kept-{name}', Path(scratch) / f'pulled-{name}'
             shutil.copytree(seed, kept)
@@ -338,7 +341,8 @@ def home_sleep_seed(binary, directory):
     rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, BACK, POWER))
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
-    # First Home wake resolves from Meta/ (single cold publisher); sleeping from Home writes home.nhp.
+    # Exercise Home's own cold publisher independently of the Reading exit.
+    (directory / 'card/Newt/Cache/home.nhp').unlink(missing_ok=True)
     rust_preview.run(binary, directory, (POWER,), boot_kind='power-on')
     preview_driver.fresh(directory)
 
@@ -619,8 +623,10 @@ def home_cache_refuses_stale_or_corrupt_records(binary):
         preview_driver.fresh(book_sleep)
         if saved_char(book_sleep) == before_char:
             return 'fixture did not advance durable progress'
-        if (book_sleep / 'card/Newt/Cache/home.nhp').exists():
-            return 'read-on-book-sleep: exit metadata publish did not invalidate old home.nhp'
+        cache = book_sleep / 'card/Newt/Cache/home.nhp'
+        if not cache.exists() or cache.read_bytes() == raw:
+            return 'read-on-book-sleep: exit did not replace the old Home projection'
+        cache.unlink()
         (book_sleep / 'retained.bin').unlink(missing_ok=True)
         (book_sleep / 'card/Newt/State/newt-resume.nrs').unlink(missing_ok=True)
         book_sleep_nocache = root / 'book-sleep-nocache'

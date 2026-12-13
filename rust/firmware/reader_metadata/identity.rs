@@ -2,7 +2,7 @@
 //! firmware/chapter_identity_record.h: one checked three-slot snapshot.
 use super::IdentityStorage;
 use newt_core::{cache_names::identity::{self, Key}, progress::Locator,
-    progress_store::PeerLocators, utf8, wire::{get32, put32}};
+    progress_store::PeerLocators, wire::{get32, put32}};
 use newt_reader_navigation::{Section, TITLE_BYTES};
 
 pub const BYTES: usize = 60 + TITLE_BYTES;
@@ -34,7 +34,7 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
         let mut chosen = false;
         let mut generation = 0;
         for slot in 0..3 {
-            if self.read_record(digest, slot) && valid(self.cold(), digest, at)
+            if self.read_record(digest, slot) && at_place(self.cold(), at) && valid(self.cold(), digest)
                 && get32(self.cold(), 56) >= generation {
                 chosen = true;
                 generation = get32(self.cold(), 56);
@@ -69,39 +69,31 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     fn record(&self, slot: usize) -> &[u8] {
         &self.scratch[KEY_BYTES + slot * BYTES..KEY_BYTES + (slot + 1) * BYTES]
     }
-    fn find_snapshot(&self, digest: &[u8; 32], at: Locator) -> Option<usize> {
+    #[inline(never)]
+    fn find_snapshot(&self, at: Locator) -> Option<usize> {
         let mut chosen = None;
         let mut generation = 0;
         for slot in 0..3 {
-            if self.scratch[SNAPSHOT_STATE + slot] != 0 && valid(self.record(slot), digest, at)
-                && get32(self.record(slot), 56) >= generation {
-                chosen = Some(slot); generation = get32(self.record(slot), 56);
+            let record = self.record(slot);
+            if self.scratch[SNAPSHOT_STATE + slot] != 0 && at_place(record, at)
+                && get32(record, 56) >= generation {
+                chosen = Some(slot);
+                generation = get32(record, 56);
             }
         }
         chosen
     }
-    fn newest_generation(&self, digest: &[u8; 32]) -> u32 {
-        let mut generation = 0;
-        for slot in 0..3 {
-            let record = self.record(slot);
-            let at = Locator { spine: get32(record, 12), character: get32(record, 16) };
-            if self.scratch[SNAPSHOT_STATE + slot] != 0 && valid(record, digest, at) {
-                generation = generation.max(get32(record, 56));
-            }
-        }
-        generation
-    }
-    fn take_snapshot(&mut self, digest: &[u8; 32], stop: &dyn Fn() -> bool) -> bool {
-        for slot in 0..3 {
-            if stop() { return false; }
-            self.key(digest, slot);
-            let (key, rest) = self.scratch.split_at_mut(KEY_BYTES);
-            let mut uncertain = false;
-            let found = self.store.inspect_identity(key, &mut rest[slot * BYTES..(slot + 1) * BYTES], &mut uncertain);
-            self.scratch[SNAPSHOT_STATE + slot] = u8::from(found);
-            if uncertain { self.scratch[FAILED] = 1; }
-            if self.scratch[FAILED] != 0 { return false; }
-        }
+    #[inline(never)]
+    fn inspect_slot(&mut self, digest: &[u8; 32], slot: usize, newest: &mut u32) -> bool {
+        self.key(digest, slot);
+        let (key, rest) = self.scratch.split_at_mut(KEY_BYTES);
+        let record = &mut rest[slot * BYTES..(slot + 1) * BYTES];
+        let mut uncertain = false;
+        let found = self.store.inspect_identity(key, record, &mut uncertain);
+        if uncertain { return false; }
+        let usable = found && valid(record, digest);
+        if usable { *newest = (*newest).max(get32(record, 56)); }
+        self.scratch[SNAPSHOT_STATE + slot] = u8::from(usable);
         true
     }
     pub fn prepare_checkpoint<'label>(&mut self, digest: &[u8; 32], at: Locator, section: Section<'_>,
@@ -109,10 +101,13 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     ) -> bool {
         if self.scratch.len() < CHECKPOINT_SCRATCH_BYTES { return false; }
         self.scratch[FAILED] = 0;
-        if !self.take_snapshot(digest, stop) { return false; }
-        let newest = self.newest_generation(digest);
-        if self.scratch[FAILED] != 0 || newest == u32::MAX { return false; }
-        put32(self.scratch, NEXT_GENERATION, newest + 1);
+        let mut newest = 0;
+        self.scratch[SNAPSHOT_STATE + 2] = 0;
+        for slot in 0..2 {
+            if stop() || !self.inspect_slot(digest, slot, &mut newest) { return false; }
+        }
+        let Some(next) = newest.checked_add(1) else { return false; };
+        put32(self.scratch, NEXT_GENERATION, next);
         for slot in 0..2 {
             if peers.present & (1 << slot) != 0 {
                 if stop() { return false; }
@@ -121,45 +116,44 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
             }
         }
         if stop() { return false; }
-        if let Some(latest) = self.find_snapshot(digest, at) {
-            let label = cstr(section.label);
-            if label.is_empty() || cstr(&self.record(latest)[60..]) == label {
-                if latest == 2 { return true; }
-                self.copy_record(latest, 2);
-                return self.write_snapshot(digest, 2);
+        // Home searches all three slots. The freshly bound peer already
+        // describes this place unless the live label supersedes it; only
+        // inspect fallback slot 2 when the peers do not already cover it.
+        let label = cstr(section.label);
+        for check_fallback in [false, true] {
+            if check_fallback {
+                if !self.inspect_slot(digest, 2, &mut newest) { return false; }
+                let Some(next) = newest.checked_add(1) else { return false; };
+                put32(self.scratch, NEXT_GENERATION, next);
             }
+            if let Some(latest) = self.find_snapshot(at)
+                && (label.is_empty() || cstr(&self.record(latest)[60..]) == label)
+            { return true; }
         }
+        if stop() { return false; }
         self.save_slot(digest, 2, at, section)
-    }
-    fn copy_record(&mut self, from: usize, to: usize) {
-        self.scratch.copy_within(KEY_BYTES + from * BYTES..KEY_BYTES + (from + 1) * BYTES,
-            KEY_BYTES + to * BYTES);
     }
     fn bind_peer<'label>(&mut self, digest: &[u8; 32], slot: usize, at: Locator,
         section_at: &mut dyn FnMut(Locator) -> Section<'label>, stop: &dyn Fn() -> bool,
-    ) -> bool {
-        let bound_generation = if self.scratch[SNAPSHOT_STATE + slot] != 0 && valid(self.record(slot), digest, at) {
-            get32(self.record(slot), 56)
-        } else { 0 };
-        if let Some(source) = self.find_snapshot(digest, at) {
-            if get32(self.record(source), 56) == bound_generation { return true; }
-            self.copy_record(source, slot);
-            if stop() || !self.write_snapshot(digest, slot) { return false; }
+    ) {
+        if let Some(source) = self.find_snapshot(at) {
+            if self.scratch[SNAPSHOT_STATE + slot] != 0 && self.record(slot) == self.record(source) { return; }
+            if stop() { return; }
+            self.scratch.copy_within(KEY_BYTES + source * BYTES..KEY_BYTES + (source + 1) * BYTES,
+                KEY_BYTES + slot * BYTES);
+            self.write_snapshot(digest, slot);
         } else {
             let section = section_at(at);
-            if !cstr(section.label).is_empty() && (stop() || !self.save_slot(digest, slot, at, section)) { return false; }
+            if !stop() { self.save_slot(digest, slot, at, section); }
         }
-        true
     }
     fn save_slot(&mut self, digest: &[u8; 32], slot: usize, at: Locator, section: Section<'_>) -> bool {
         let generation = get32(self.scratch, NEXT_GENERATION);
         let label = cstr(section.label);
         if slot >= 3 || label.is_empty() || label.len() >= TITLE_BYTES { return false; }
-        if self.scratch[SNAPSHOT_STATE + slot] != 0 && valid(self.record(slot), digest, at)
-            && get32(self.record(slot), 56) == generation && cstr(&self.record(slot)[60..]) == label { return true; }
         let record = &mut self.scratch[KEY_BYTES + slot * BYTES..KEY_BYTES + (slot + 1) * BYTES];
         record.fill(0);
-        if !newt_reader_navigation::copy_label(Some(section.label), &mut record[60..]) { return false; }
+        record[60..60 + label.len()].copy_from_slice(label);
         record[..8].copy_from_slice(b"NTCI0002");
         put32(record, 8, POLICY); put32(record, 12, at.spine); put32(record, 16, at.character);
         put32(record, 20, label.len() as u32); put32(record, 56, generation);
@@ -178,15 +172,15 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     }
 }
 fn cstr(bytes: &[u8]) -> &[u8] { &bytes[..bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len())] }
-fn valid(record: &[u8], digest: &[u8; 32], at: Locator) -> bool {
+fn at_place(record: &[u8], at: Locator) -> bool {
+    get32(record, 12) == at.spine && get32(record, 16) == at.character
+}
+fn valid(record: &[u8], digest: &[u8; 32]) -> bool {
     let length = get32(record, 20) as usize;
     if &record[..8] != b"NTCI0002" || get32(record, 8) != POLICY || get32(record, 56) == 0
-        || get32(record, 12) != at.spine || get32(record, 16) != at.character || &record[24..56] != digest
-        || length == 0 || length >= TITLE_BYTES || record[60 + length] != 0 { return false; }
-    if record[60 + length + 1..].iter().any(|&byte| byte != 0) { return false; }
-    let (mut offset, mut scalar) = (0, 0);
-    while offset < length {
-        if !utf8::next(Some(&record[60..60 + length]), &mut offset, &mut scalar) || scalar == 0 { return false; }
-    }
-    true
+        || &record[24..56] != digest
+        || length == 0 || length >= TITLE_BYTES { return false; }
+    let label = &record[60..60 + length];
+    !label.contains(&0) && core::str::from_utf8(label).is_ok()
+        && record[60 + length..].iter().all(|&byte| byte == 0)
 }

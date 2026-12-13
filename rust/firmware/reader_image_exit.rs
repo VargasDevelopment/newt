@@ -76,6 +76,7 @@ impl Runtime {
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
         let budget = SleepHousekeeping::new(wake_requested);
+        let mount = home.bus.board.sd_mount_generation();
         let mut peers = None;
         if let ExitOutcome::Complete { picture: true } =
             self.finish_paused_exit_image(home, millis(), true, events.action, false, Keep::Peers(&mut peers))
@@ -87,7 +88,7 @@ impl Runtime {
             // only at the exact saved place, and their estimate only in the
             // same chapter.
             if let Some(peers) = peers && !budget.cancelled() {
-                self.capture_exit_metadata(&peers);
+                self.capture_exit_metadata(&peers, mount);
                 self.publish_exit_metadata(home, &budget);
             }
         }
@@ -109,13 +110,13 @@ impl Runtime {
     }
 
     /// Sleep's capture at the saved place, from the reader it still holds.
-    fn capture_exit_metadata(&mut self, peers: &PeerLocators) {
+    fn capture_exit_metadata(&mut self, peers: &PeerLocators, mount: u16) {
         let digest = *self.selection.digest();
         let Some(saved) = self.checkpoint.acknowledged_for(&digest) else { return; };
         let Self { memory, exit_metadata, .. } = self;
         if let Some(memory) = memory.external_mut() {
-            memory.lend(|memory| reader_book::metadata::capture_exit(exit_metadata,
-                &memory.runtime.reader, &digest, saved.locator, saved.sequence, peers));
+            memory.lend(|memory| reader_book::metadata::capture_exit(exit_metadata, mount,
+                &memory.runtime.reader, &digest, saved.locator, saved.sequence, Some(peers)));
         }
     }
 
@@ -178,7 +179,7 @@ impl Runtime {
             cadence, exit_metadata, settings, selection, .. } = self;
         let metadata = match keep {
             Keep::Nothing => None,
-            Keep::Capture => Some(ExitCapture::Now(exit_metadata)),
+            Keep::Capture => Some(ExitCapture::Now(exit_metadata, home.bus.board.sd_mount_generation())),
             Keep::Peers(peers) => Some(ExitCapture::Peers(peers)),
         };
         let result = match (memory.external_mut(), source.as_mut()) {

@@ -9,7 +9,7 @@
   "large_files": {},
   "resources": {
     "regional-dev-usb": {
-      "flash_bytes": 4195312,
+      "flash_bytes": 4196064,
       "ram_bytes": 124096,
       "wifi_lent_bytes": 22528,
       "stack_bytes": {
@@ -28,11 +28,11 @@
   },
   "records": {
     "flash_bytes": {
-      "source_revision": "c36faeb48eb661ff3d703ab447c302535391446b",
-      "before": 4194960,
-      "after": 4195312,
-      "reason": "NEWT-391 Slice P3a eliminates the UC8279d duplicate DTM1 SPI upload (-28 ms on Home->BW exits) and composes Home grayscale Msb+Lsb planes in one pass (-110 to -115 ms on grayscale Home paints, 0/27 pixel diffs). Clean X3 builds measured 4,194,960 B at c36faeb4 and 4,195,312 B with P3a (+352 B over base, +1,056 B cumulative over T0; 2,821,136 B spare under the 7,016,448 B usable flash limit). Static RAM (124,064 B), RTC (300 B), lent Wi-Fi memory (22,528 B), stack ceilings and heap floors are unchanged.",
-      "reviewer": "7/7 cross-family structural and adversarial reviews (Codex gpt-6.3-astra high) clean with bit-identical raster verification and clean X3 measurements."
+      "source_revision": "b9ebddc5d04f8ab4ce75156a5e5fed653e888858",
+      "before": 4195312,
+      "after": 4196064,
+      "reason": "NEWT-391 P4 reuses the verified page for Home on exit and sleep (including unchanged book-switch exits via SavedPlaceFallback::Exact with active-slot write skipping), guards publication against card changes and wake requests, and skips duplicate chapter records. Clean X3 builds measured 4,195,312 B at b9ebddc5 and 4,196,064 B with P4 (+752 B over base, +1,808 B cumulative over T0; 2,820,384 B spare under 7,016,448 B usable flash limit). Static RAM (124,064 B), RTC (300 B), lent Wi-Fi memory (22,528 B), selected stack frames and heap floors are unchanged.",
+      "reviewer": "3/7 cross-family adversarial reviews (Claude Opus 5.5 high + Gemini 4 Neon high) plus Lead post-CI fix verification on b9ebddc5."
     },
     "ram_bytes": {
       "source_revision": "af09edbda9d8a7aed153ba1abe0723e5edf19513",

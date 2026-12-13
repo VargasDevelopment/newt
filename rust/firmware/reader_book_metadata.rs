@@ -10,12 +10,17 @@ use newt_reader_navigation::{Estimate, Section};
 
 /// Metadata may borrow the live reader only after parser ownership returns.
 pub(crate) trait MetadataReader {
-    fn section_at(&self, at: Locator) -> Section<'_>;
+    fn chapter_at(&self, at: Locator) -> Section<'_>;
     fn progress_estimate(&self) -> Estimate;
     fn overall_estimated(&self) -> bool;
 }
 impl MetadataReader for PhasedReader<'_, '_> {
-    fn section_at(&self, at: Locator) -> Section<'_> { self.section_at(at) }
+    fn chapter_at(&self, at: Locator) -> Section<'_> {
+        let mut section = self.section_at(at);
+        // A generated section number is a display fallback, not a saved identity.
+        if section.generic { section.label = b""; }
+        section
+    }
     fn progress_estimate(&self) -> Estimate { self.progress_estimate() }
     fn overall_estimated(&self) -> bool { self.info().overall_estimated }
 }
@@ -33,8 +38,8 @@ pub(crate) fn publish<S: IdentityStorage>(
     let eligible = !title_deferred && source_verified;
     if eligible && !producing {
         let _ = reader_metadata::save_checkpoint(
-            pages, digest, saved.locator, reader.section_at(saved.locator), peers,
-            |at| reader.section_at(at), stop,
+            pages, digest, saved.locator, reader.chapter_at(saved.locator), peers,
+            |at| reader.chapter_at(at), stop,
         );
     }
     if stop() { return true; }
@@ -61,7 +66,7 @@ pub(crate) fn publish<S: IdentityStorage>(
 /// What an exit keeps for Home's metadata.
 pub(crate) enum ExitCapture<'a> {
     /// The capture itself, taken while the exit still lends the reader.
-    Now(&'a mut Option<Fixed<ExitMetadata>>),
+    Now(&'a mut Option<Fixed<ExitMetadata>>, u16),
     /// Only the peer places the save collected. Sleep takes the capture after
     /// its picture, so the capture cannot cost the picture its heap or time.
     Peers(&'a mut Option<PeerLocators>),
@@ -76,7 +81,7 @@ fn estimate_at(reader: &dyn MetadataReader, saved: Locator) -> Option<Estimate> 
 /// Repair Home's estimate record without publishing a new place.
 #[inline(never)]
 pub(crate) fn repair_estimate<S: IdentityStorage>(pages: &mut S, reader: &dyn MetadataReader,
-    digest: &Digest, saved: Locator, stop: &dyn Fn() -> bool,
+    digest: &Digest, saved: Locator, stop: &dyn Fn() -> bool, invalidate: impl FnOnce() -> bool,
 ) {
     use newt_core::{book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION},
         durable::RecordReadError::MissingOrInvalid};
@@ -85,7 +90,7 @@ pub(crate) fn repair_estimate<S: IdentityStorage>(pages: &mut S, reader: &dyn Me
     if [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION].into_iter().all(|policy| {
         matches!(reader_metadata::estimate::load_for_home(
             pages, digest, saved.spine, saved.character, policy), Err(MissingOrInvalid))
-    }) {
+    }) && !stop() && invalidate() {
         let _ = reader_metadata::estimate::save(pages, digest, estimate, stop);
     }
     pages.close_checkpoint_storage();
@@ -93,15 +98,27 @@ pub(crate) fn repair_estimate<S: IdentityStorage>(pages: &mut S, reader: &dyn Me
 
 /// Take Home's optional capture at the saved place from the live reader. Its
 /// heap is taken only after the place and destination are saved, so on a
-/// tight heap it cannot cost either.
-pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, reader: &dyn MetadataReader,
-    digest: &Digest, saved: Locator, sequence: u32, peers: &PeerLocators,
+/// tight heap it cannot cost either. Pass `None` for `peers` to refresh only
+/// `home.nhp` on an unchanged exit back to Home.
+pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, mount: u16, reader: &PhasedReader<'_, '_>,
+    digest: &Digest, saved: Locator, sequence: u32, peers: Option<&PeerLocators>,
 ) {
     if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
     let Some(capture) = slot.as_deref_mut() else { return; };
-    capture.keep_identity(digest, saved, sequence, Some(reader.section_at(saved).label), peers,
-        |at| reader.section_at(at));
-    if let Some(estimate) = estimate_at(reader, saved) {
-        capture.keep_estimate(estimate);
+    let empty = PeerLocators::default();
+    capture.keep_identity(digest, saved, sequence, Some(reader.chapter_at(saved).label),
+        peers.unwrap_or(&empty), |at| reader.chapter_at(at));
+    capture.mount = mount;
+    // Home uses the saved character, before the reader's last-page 100% override.
+    let page = reader.info();
+    capture.percent = if page.overall_known && page.spine == saved.spine && page.char_start == saved.character {
+        page.overall_percent
+    } else { u8::MAX };
+    if peers.is_some() {
+        if let Some(estimate) = estimate_at(reader, saved) {
+            capture.keep_estimate(estimate);
+        }
+    } else {
+        capture.identified = false;
     }
 }
