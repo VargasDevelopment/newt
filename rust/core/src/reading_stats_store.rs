@@ -88,41 +88,45 @@ pub fn stats_month_namespace(month: u16) -> Namespace {
     Namespace(n)
 }
 
-pub(crate) struct Slots<const N: usize> {
-    bytes: [[u8; N]; 2],
+// The two-slot protocol runs once behind `dyn`; each record kind adds only a
+// thin wrapper that owns its fixed-size buffers. This keeps one copy in flash.
+struct Slots<'a> {
+    bytes: [&'a mut [u8]; 2],
     present: bool,
     newest: i8,
 }
-impl<const N: usize> Default for Slots<N> {
-    fn default() -> Self {
+impl<'a> Slots<'a> {
+    fn new<const N: usize>(buffers: &'a mut [[u8; N]; 2]) -> Self {
+        let [a, b] = buffers;
         Self {
-            bytes: [[0; N]; 2],
+            bytes: [a, b],
             present: false,
             newest: -1,
         }
     }
 }
-fn read<B: StatsBackend, const N: usize>(
-    store: &mut B,
+fn read(
+    store: &mut dyn StatsBackend,
     magic: u32,
-    valid: &impl Fn(&[u8]) -> bool,
-    slots: &mut Slots<N>,
+    valid: &dyn Fn(&[u8]) -> bool,
+    slots: &mut Slots<'_>,
 ) -> StatsLoad {
     let mut unsupported = false;
     let mut good = [false; 2];
     for (i, key) in SLOT_KEYS.iter().enumerate() {
-        match store.read_blob(key, &mut slots.bytes[i]) {
+        let bytes = &mut *slots.bytes[i];
+        match store.read_blob(key, bytes) {
             BlobRead::Failed => return StatsLoad::Unavailable,
             BlobRead::Missing => continue,
             BlobRead::Present(observed) => {
                 slots.present = true;
-                let kind = if observed == N {
-                    classify_stats_record(&slots.bytes[i], magic)
+                let kind = if observed == bytes.len() {
+                    classify_stats_record(bytes, magic)
                 } else {
                     StatsDecode::Unsupported
                 };
                 unsupported |= kind == StatsDecode::Unsupported;
-                good[i] = kind == StatsDecode::Valid && valid(&slots.bytes[i]);
+                good[i] = kind == StatsDecode::Valid && valid(bytes);
             }
         }
     }
@@ -137,7 +141,7 @@ fn read<B: StatsBackend, const N: usize>(
         -1
     };
     if good[0] && good[1] {
-        let delta = get32(&slots.bytes[0], 8).wrapping_sub(get32(&slots.bytes[1], 8));
+        let delta = get32(slots.bytes[0], 8).wrapping_sub(get32(slots.bytes[1], 8));
         slots.newest = if delta == 0x8000_0000 || (delta == 0 && slots.bytes[0] != slots.bytes[1]) {
             -2
         } else if delta < 0x8000_0000 {
@@ -152,54 +156,67 @@ fn read<B: StatsBackend, const N: usize>(
         StatsLoad::Corrupt
     }
 }
-pub(crate) fn load<B: StatsBackend, const N: usize>(
-    store: &mut B,
+/// Returns the load result and, when loaded, the newest slot index.
+#[inline(never)]
+fn load_slots(
+    store: &mut dyn StatsBackend,
+    name: &str,
+    magic: u32,
+    valid: &dyn Fn(&[u8]) -> bool,
+    mut slots: Slots<'_>,
+) -> (StatsLoad, usize) {
+    match store.begin(name, true) {
+        StorageOpen::Damaged => return (StatsLoad::Corrupt, 0),
+        StorageOpen::Missing => {
+            let missing = if store.reading_state_unavailable() {
+                StatsLoad::Unavailable
+            } else {
+                StatsLoad::Absent
+            };
+            return (missing, 0);
+        }
+        StorageOpen::Opened => {}
+        _ => return (StatsLoad::Unavailable, 0),
+    }
+    let result = read(store, magic, valid, &mut slots);
+    store.end();
+    (result, slots.newest.max(0) as usize)
+}
+pub(crate) fn load<const N: usize>(
+    store: &mut dyn StatsBackend,
     name: &str,
     magic: u32,
     valid: impl Fn(&[u8]) -> bool,
     out: impl FnOnce(&[u8]),
 ) -> StatsLoad {
-    match store.begin(name, true) {
-        StorageOpen::Damaged => return StatsLoad::Corrupt,
-        StorageOpen::Missing => {
-            return if store.reading_state_unavailable() {
-                StatsLoad::Unavailable
-            } else {
-                StatsLoad::Absent
-            };
-        }
-        StorageOpen::Opened => {}
-        _ => return StatsLoad::Unavailable,
-    }
-    let mut slots = Slots::<N>::default();
-    let result = read(store, magic, &valid, &mut slots);
-    store.end();
+    let mut buffers = [[0; N]; 2];
+    let (result, newest) = load_slots(store, name, magic, &valid, Slots::new(&mut buffers));
     if result == StatsLoad::Loaded {
-        out(&slots.bytes[slots.newest as usize]);
+        out(&buffers[newest]);
     }
     result
 }
-pub(crate) fn stamp<const N: usize>(bytes: &mut [u8; N], generation: u32) {
+pub(crate) fn stamp(bytes: &mut [u8], generation: u32) {
+    let n = bytes.len();
     put32(bytes, 8, generation);
-    let checksum = fnv1a(&bytes[..N - 4]);
-    put32(bytes, N - 4, checksum);
+    let checksum = fnv1a(&bytes[..n - 4]);
+    put32(bytes, n - 4, checksum);
 }
 #[inline(never)]
-pub(crate) fn save<B: StatsBackend, const N: usize>(
-    _effects: &StatsEffects,
-    store: &mut B,
+fn save_slots(
+    store: &mut dyn StatsBackend,
     name: &str,
     magic: u32,
-    valid: impl Fn(&[u8]) -> bool,
-    mut encoded: [u8; N],
+    valid: &dyn Fn(&[u8]) -> bool,
+    encoded: &mut [u8],
+    mut slots: Slots<'_>,
 ) -> StatsSave {
     match store.begin(name, false) {
         StorageOpen::Damaged => return StatsSave::Corrupt,
         StorageOpen::Opened => {}
         _ => return StatsSave::Unavailable,
     }
-    let mut slots = Slots::<N>::default();
-    let found = read(store, magic, &valid, &mut slots);
+    let found = read(store, magic, valid, &mut slots);
     if found == StatsLoad::Unavailable
         || found == StatsLoad::Unsupported
         || slots.newest == -2
@@ -215,16 +232,27 @@ pub(crate) fn save<B: StatsBackend, const N: usize>(
     let generation = if slots.newest < 0 {
         1
     } else {
-        get32(&slots.bytes[slots.newest as usize], 8).wrapping_add(1)
+        get32(slots.bytes[slots.newest as usize], 8).wrapping_add(1)
     };
-    stamp(&mut encoded, generation);
+    stamp(encoded, generation);
     let target = usize::from(slots.newest == 0);
-    let committed = commit_bytes(store, SLOT_KEYS[target], &encoded, &mut slots.bytes[target]);
+    let committed = commit_bytes(store, SLOT_KEYS[target], encoded, slots.bytes[target]);
     store.end();
     match committed {
         Commit::Saved => StatsSave::Saved,
         Commit::Unconfirmed => StatsSave::Unconfirmed,
     }
+}
+pub(crate) fn save<const N: usize>(
+    _effects: &StatsEffects,
+    store: &mut dyn StatsBackend,
+    name: &str,
+    magic: u32,
+    valid: impl Fn(&[u8]) -> bool,
+    mut encoded: [u8; N],
+) -> StatsSave {
+    let mut buffers = [[0; N]; 2];
+    save_slots(store, name, magic, &valid, &mut encoded, Slots::new(&mut buffers))
 }
 pub fn valid_ledger(bytes: &[u8]) -> bool {
     decode_ledger(bytes, &mut StatsState::default())
@@ -277,7 +305,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
         }
     }
     pub fn load_ledger(&mut self, out: &mut StatsState) -> StatsLoad {
-        load::<_, LEDGER_BYTES>(
+        load::<LEDGER_BYTES>(
             self.store,
             LEDGER_NAMESPACE,
             LEDGER_MAGIC,
@@ -288,7 +316,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
         )
     }
     pub fn load_month(&mut self, month: u16, out: &mut StatsMonth) -> StatsLoad {
-        load::<_, MONTH_BYTES>(
+        load::<MONTH_BYTES>(
             self.store,
             stats_month_namespace(month).as_str(),
             MONTH_MAGIC,
@@ -297,7 +325,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
         )
     }
     pub fn load_book(&mut self, digest: &StatsDigest, out: &mut BookFacts) -> StatsLoad {
-        load::<_, BOOK_BYTES>(
+        load::<BOOK_BYTES>(
             self.store,
             stats_book_namespace(digest).as_str(),
             BOOK_MAGIC,
@@ -311,7 +339,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
         digest: &mut StatsDigest,
         out: &mut BookFacts,
     ) -> StatsLoad {
-        load::<_, BOOK_BYTES>(
+        load::<BOOK_BYTES>(
             self.store,
             name,
             BOOK_MAGIC,
@@ -343,7 +371,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
     }
     /// Keep the validated imported copy for the existing graph decoders.
     pub fn load_cross_ink_copy(&mut self, out: &mut ci::CrossInkGlobalCopy) -> StatsLoad {
-        load::<_, { ci::GLOBAL_RECORD_BYTES }>(
+        load::<{ ci::GLOBAL_RECORD_BYTES }>(
             self.store,
             CROSS_INK_NAMESPACE,
             ci::GLOBAL_MAGIC,
@@ -352,7 +380,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
         )
     }
     pub fn load_streak(&mut self, out: &mut StatsStreak) -> StatsLoad {
-        load::<_, STREAK_BYTES>(
+        load::<STREAK_BYTES>(
             self.store,
             STREAK_NAMESPACE,
             STREAK_MAGIC,

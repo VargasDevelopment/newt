@@ -117,7 +117,7 @@ struct Run<'a, B, F, H> {
 impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
     #[inline(never)]
     fn import_global(&mut self, found: &mut bool) -> ImportResult {
-        let loaded = load::<_, { ci::GLOBAL_RECORD_BYTES }>(
+        let loaded = load::<{ ci::GLOBAL_RECORD_BYTES }>(
             self.store,
             CROSS_INK_NAMESPACE,
             ci::GLOBAL_MAGIC,
@@ -167,7 +167,7 @@ impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
                     && source.name.get(name.len()) == Some(&0)
             })
         };
-        let loaded = load::<_, { ci::SOURCE_RECORD_BYTES }>(
+        let loaded = load::<{ ci::SOURCE_RECORD_BYTES }>(
             self.store,
             ns.as_str(),
             ci::SOURCE_MAGIC,
@@ -403,7 +403,7 @@ pub fn import_cross_ink<B: StatsBackend, F: Files, H: HashFactory>(
         sha256,
         report: &mut report,
     };
-    let marker = load::<_, { ci::IMPORT_RECORD_BYTES }>(
+    let marker = load::<{ ci::IMPORT_RECORD_BYTES }>(
         run.store,
         IMPORT_NAMESPACE,
         ci::IMPORT_MAGIC,

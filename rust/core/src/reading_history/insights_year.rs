@@ -16,7 +16,7 @@ use crate::{
 };
 
 impl BaselinePlan {
-    pub(super) fn lock_full(
+    pub(in crate::reading_history) fn lock_full(
         scope: InsightScope,
         today: Option<CivilDate>,
         oldest_month: u16,
@@ -212,7 +212,7 @@ impl InsightsReducer {
         }
     }
 
-    pub fn finish(&mut self) -> InsightSelection {
+    pub fn finish(&mut self, lead_topics: u8) -> InsightSelection {
         if !self.base.accounting_ok() {
             return InsightSelection::default();
         }
@@ -221,6 +221,6 @@ impl InsightsReducer {
         let mut list = CandList::new(&mut buf);
         rules::evaluate_month(&mut self.base, &mut list);
         rules::evaluate_year(self, &mut list);
-        list.select()
+        list.select(lead_topics)
     }
 }

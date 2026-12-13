@@ -8,11 +8,8 @@
 
 use super::{
     AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts,
-    insights::{CoverageProof, InsightSelection, MonthInsights},
-    query::{
-        detect_ledger_rollback, first_positive_day_in_month, last_positive_day_in_month,
-        load_verified_month_dyn,
-    },
+    insights::{BaselinePlan, CoverageProof, InsightSelection, TOPIC_ANY},
+    stream::{MonthStream, legacy_proof},
 };
 use crate::{
     reading_stats::{
@@ -167,18 +164,6 @@ pub fn query_history_activity(
 }
 
 #[inline(never)]
-fn first_pos_in_month(
-    loaded: bool, month: u16, oldest: u16, interval_verified: bool,
-    block: &StatsMonth, first_day: u16, len: usize,
-) -> usize {
-    if loaded && month == oldest && !interval_verified {
-        first_positive_day_in_month(block).map_or(len, |d| usize::from(d.day() - first_day))
-    } else {
-        0
-    }
-}
-
-#[inline(never)]
 fn query_history_activity_dyn(
     focal_month: u16,
     today: Option<CivilDate>,
@@ -193,7 +178,6 @@ fn query_history_activity_dyn(
     out.focal_month = focal_month;
     out.clock_trusted = today.is_some();
     out.focal_in_progress = today.is_some_and(|t| t.month_key() == focal_month);
-    out.future_activity_seen = detect_ledger_rollback(ledger, today, cross);
     let vis_start = focal_month.saturating_sub((ACTIVITY_MAX_MONTHS - 1) as u16).max(FIRST_MONTH);
     let warmup_month = (vis_start > FIRST_MONTH
         && ledger.oldest_month() != MONTH_NONE
@@ -201,122 +185,56 @@ fn query_history_activity_dyn(
         && vis_start - 1 <= ledger.newest_month())
     .then_some(vis_start - 1);
 
-    let first_visited = warmup_month.unwrap_or(vis_start);
-    let all_ledger_months_in_stream = ledger.oldest_month() != MONTH_NONE
-        && ledger.oldest_month() >= first_visited
-        && ledger.newest_month() <= focal_month;
-    let proof = proof_override.unwrap_or(CoverageProof::LegacyLedger {
-        lifetime_seconds: ledger.total_seconds(),
-        reconciled_prior,
-        all_ledger_months_in_stream,
-    });
-    let interval_verified = matches!(proof, CoverageProof::IntervalVerified);
-
-    let mut reducer = MonthInsights::new(focal_month, today, proof, ledger);
-    reducer.note_future_activity(out.future_activity_seen);
-
+    let (legacy, all_ledger_months_in_stream) =
+        legacy_proof(ledger, warmup_month.unwrap_or(vis_start), focal_month, reconciled_prior);
+    let proof = proof_override.unwrap_or(legacy);
+    let plan = BaselinePlan::lock_month(focal_month, today);
+    let mut stream = MonthStream::new(ledger, today, cross, proof, plan);
     let mut window = RollingWindow::new(RollingSpan::Days7);
     let mut block = StatsMonth::default();
-    let mut bucket_sum = 0u64;
 
-    // 1. Optional warm-up: up to 6 preceding trusted calendar days before vis_start.
-    if let Some(wm) = warmup_month {
-        let status = load_verified_month_dyn(ledger, wm, load, &mut block);
-        if let Some(first) = CivilDate::first_of_month(wm) {
-            let len = days_in_month(wm);
-            let loaded = status == ArchiveStatus::Loaded;
-            if !loaded { out.ledger_fault_seen = true; }
-            let first_pos = first_pos_in_month(
-                loaded, wm, ledger.oldest_month(), interval_verified, &block, first.day(), len,
-            );
-            let _ = reducer.begin_month(wm, first.day(), len, true, false, loaded, first_pos > 0, &block.bucket_seconds);
-            if loaded {
-                for &b in &block.bucket_seconds {
-                    bucket_sum = bucket_sum.saturating_add(u64::from(b));
-                }
-                let warm_from = len.saturating_sub(6);
-                for day_idx in warm_from..len {
-                    let day = first.day() + day_idx as u16;
-                    if today.is_some_and(|t| day >= t.day()) {
-                        if today.is_some_and(|t| day > t.day()) && block.day_seconds[day_idx] != 0 {
-                            out.future_activity_seen = true;
-                        }
-                        break;
-                    }
-                    let sec = block.day_seconds[day_idx];
-                    if day_idx < first_pos || sec == u16::MAX { window.push(None); }
-                    else { window.push(Some(sec)); }
-                }
-            } else {
-                window.reset();
-            }
+    // 1. Optional warm-up: the warm-up month's last 6 days seed the window; it is never plotted.
+    if let Some(wm) = warmup_month
+        && let Some(m) = stream.visit(wm, false, load, &mut block)
+    {
+        let len = days_in_month(wm);
+        for day_idx in len.saturating_sub(6)..len {
+            let sec = block.day_seconds[day_idx];
+            window.push((m.trusted.contains(&day_idx) && sec != u16::MAX).then_some(sec));
         }
     }
 
     // 2. Five (or fewer near 2026-01) visible calendar months ending at focal_month.
     let mut prev_plotted = false;
     for month in vis_start..=focal_month {
-        let Some(first) = CivilDate::first_of_month(month) else { break; };
-        let len = days_in_month(month);
         let m_slot = usize::from(out.month_count);
         if m_slot >= ACTIVITY_MAX_MONTHS { break; }
-        let pre_start_month = ledger.oldest_month() == MONTH_NONE || month < ledger.oldest_month();
-        let in_ledger = !pre_start_month && month <= ledger.newest_month();
-        let status = if in_ledger {
-            load_verified_month_dyn(ledger, month, load, &mut block)
-        } else {
-            block = StatsMonth::default();
-            ArchiveStatus::Absent
-        };
-        let loaded = status == ArchiveStatus::Loaded;
-        if in_ledger && !loaded { out.ledger_fault_seen = true; }
-        if !pre_start_month && today.is_none_or(|t| first <= t) {
-            out.coverage.record(month, status);
-        }
-        if loaded {
-            for &b in &block.bucket_seconds {
-                bucket_sum = bucket_sum.saturating_add(u64::from(b));
-            }
-        }
-        let first_pos = first_pos_in_month(
-            loaded, month, ledger.oldest_month(), interval_verified, &block, first.day(), len,
-        );
-        let feed_days = reducer.begin_month(
-            month, first.day(), len, in_ledger, pre_start_month, loaded, first_pos > 0, &block.bucket_seconds,
-        );
-        // With no trusted clock, stop after the last observed activity in the newest month.
-        let untrusted_end = if today.is_none() && loaded && month == ledger.newest_month() {
-            last_positive_day_in_month(&block).map_or(0, |d| usize::from(d.day() - first.day()) + 1)
-        } else { len };
-
+        let Some(m) = stream.visit(month, true, load, &mut block) else { break; };
+        let len = days_in_month(month);
         let start_idx = out.day_count;
         let mut missing_days = 0u8;
         for day_idx in 0..len {
             let idx = usize::from(out.day_count);
             if idx >= ACTIVITY_MAX_DAYS { break; }
             out.day_count += 1;
-            let day = first.day() + day_idx as u16;
-            if today.is_some_and(|t| day > t.day()) {
-                if loaded && block.day_seconds[day_idx] != 0 { out.future_activity_seen = true; }
-                out.kinds[idx] = ActivityDayKind::Future;
-                prev_plotted = false;
-                continue;
-            }
-            if pre_start_month || (loaded && day_idx < first_pos) {
-                window.push(None);
-                out.kinds[idx] = ActivityDayKind::PreStart;
-                prev_plotted = false;
-                continue;
-            }
-            if !loaded || day_idx >= untrusted_end {
-                window.push(None);
-                out.kinds[idx] = ActivityDayKind::Missing;
-                missing_days = missing_days.saturating_add(1);
+            let gap = if day_idx >= m.elapsed {
+                Some(ActivityDayKind::Future)
+            } else if m.pre_start || day_idx < m.trusted.start {
+                Some(ActivityDayKind::PreStart)
+            } else if day_idx >= m.trusted.end {
+                Some(ActivityDayKind::Missing)
+            } else {
+                None
+            };
+            if let Some(kind) = gap {
+                // Future days lie outside the window; every other gap breaks it.
+                if kind != ActivityDayKind::Future { window.push(None); }
+                if kind == ActivityDayKind::Missing { missing_days = missing_days.saturating_add(1); }
+                out.kinds[idx] = kind;
                 prev_plotted = false;
                 continue;
             }
             let sec = block.day_seconds[day_idx];
-            if feed_days { reducer.record_day(day, sec); }
             out.raw_seconds[idx] = sec;
             out.max_raw_seconds = out.max_raw_seconds.max(u32::from(sec));
             if sec > 0 { out.has_any_raw = true; }
@@ -326,7 +244,7 @@ fn query_history_activity_dyn(
                 if sec >= STREAK_SECONDS { out.focal_qual_days = out.focal_qual_days.saturating_add(1); }
                 if sec == u16::MAX { out.focal_capped = true; }
             }
-            if today.is_some_and(|t| day == t.day()) {
+            if today.is_some_and(|t| m.first_day + day_idx as u16 == t.day()) {
                 window.push(None);
                 out.kinds[idx] = ActivityDayKind::TodayProvisional;
                 prev_plotted = false;
@@ -347,21 +265,25 @@ fn query_history_activity_dyn(
                 prev_plotted = false;
             }
         }
-        if feed_days { reducer.end_month(first.day(), len, &block.bucket_seconds); }
         out.months[m_slot] = ActivityMonthSpan {
             month,
             start_idx,
             day_count: len as u8,
-            status,
-            pre_start: pre_start_month,
+            status: m.status,
+            pre_start: m.pre_start,
             missing_days,
         };
         out.month_count += 1;
     }
 
-    out.inconsistent_totals = bucket_sum > u64::from(ledger.total_seconds());
+    out.coverage = stream.coverage;
+    out.future_activity_seen = stream.future_activity_seen;
+    let end = stream.finish(all_ledger_months_in_stream, TOPIC_ANY);
+    out.inconsistent_totals = end.inconsistent_totals;
+    out.ledger_fault_seen = end.ledger_fault;
+    out.accounting = end.accounting;
+    out.insights = end.insights;
     if out.future_activity_seen || out.inconsistent_totals {
-        reducer.note_future_activity(true);
         // Conflicting records or clock rollback invalidate derived rolling averages.
         out.plotted_means = 0;
         out.adjacent_mean_pairs = 0;
@@ -372,18 +294,4 @@ fn query_history_activity_dyn(
             }
         }
     }
-    let mismatch = reducer.ledger_mismatch();
-    out.accounting = if out.future_activity_seen
-        || out.inconsistent_totals
-        || out.ledger_fault_seen
-        || out.coverage.has_errors()
-        || mismatch
-    {
-        AccountingCheck::Disproved
-    } else if all_ledger_months_in_stream && reducer.accounting_ok() {
-        AccountingCheck::Verified
-    } else {
-        AccountingCheck::Unknown
-    };
-    out.insights = reducer.finish();
 }

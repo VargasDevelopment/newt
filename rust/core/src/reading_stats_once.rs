@@ -29,7 +29,7 @@ pub fn count_once<B: NamespaceBackend>(
     let mut completed = false;
     let mut failed = false;
     let listed = stats.store().for_each_namespace("ci", &mut |store, name| {
-        let loaded = load::<_, { ci::SOURCE_RECORD_BYTES }>(
+        let loaded = load::<{ ci::SOURCE_RECORD_BYTES }>(
             store,
             name,
             ci::SOURCE_MAGIC,

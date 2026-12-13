@@ -70,7 +70,7 @@ pub trait Backend {
     fn readback_durable(&self) -> bool;
 }
 
-pub fn commit_bytes<B: Backend>(
+pub fn commit_bytes<B: Backend + ?Sized>(
     store: &mut B,
     key: &str,
     bytes: &[u8],

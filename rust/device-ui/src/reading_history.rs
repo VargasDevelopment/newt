@@ -4,6 +4,8 @@
 
 mod activity;
 mod calendar;
+mod compare;
+mod habits;
 mod nav;
 pub use activity::INSIGHTS_CREDIT;
 pub use nav::{history_buttons, history_contract};
@@ -20,8 +22,8 @@ use crate::{
 use nav::{CONTENT_TOP, NAV_RULE_Y, TOUCH, draw_all_time_periods_row, draw_lower_nav, draw_upper_tabs};
 use newt_core::{
     reading_history::{
-        ArchiveStatus, CivilDate, DayEvidence, HistoryActivity, HistoryCalendar, HistoryDays,
-        HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit, system_history_days,
+        ArchiveStatus, CivilDate, DayEvidence, HistoryActivity, HistoryCalendar, HistoryCompare,
+        HistoryDays, HistoryHabits, HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit, system_history_days,
     },
     reading_stats::{DAY_UNSET, MONTH_NONE},
     stats_clock::stats_date,
@@ -41,6 +43,8 @@ pub enum HistoryContent {
     AllTime(HistorySummary),
     Calendar(HistoryCalendar),
     Activity(HistoryActivity),
+    Habits(HistoryHabits),
+    Compare(HistoryCompare),
     Undated,
     Days(HistoryDays),
     TimeOfDay(HistoryPeriods),
@@ -138,13 +142,13 @@ pub fn render_history_to(
         }
         HistoryContent::Calendar(data) => calendar::draw(&mut page, visit, data),
         HistoryContent::Activity(data) => activity::draw(page.canvas(), data),
-        HistoryContent::Undated => {
-            if visit.view == HistoryView::Activity {
-                activity::draw_undated(page.canvas());
-            } else {
-                foot_line(page.canvas(), CONTENT_TOP + 24, b"No dated Newt reading is available.");
-            }
-        }
+        HistoryContent::Habits(data) => habits::draw(page.canvas(), data),
+        HistoryContent::Compare(data) => compare::draw(page.canvas(), data),
+        HistoryContent::Undated => match visit.view {
+            HistoryView::Activity => activity::draw_undated(page.canvas(), b"7-day average"),
+            HistoryView::Habits => activity::draw_undated(page.canvas(), b"Time of day"),
+            _ => foot_line(page.canvas(), CONTENT_TOP + 24, b"No dated Newt reading is available."),
+        },
         HistoryContent::Days(days) => render_days(page.canvas(), days),
         HistoryContent::TimeOfDay(periods) => render_periods(page.canvas(), periods),
         HistoryContent::None => {

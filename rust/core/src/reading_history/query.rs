@@ -429,3 +429,16 @@ pub fn query_history_periods(
         && native_split == u64::from(ledger.total_seconds());
     out
 }
+
+/// Index of the first trusted day: the oldest legacy month starts at its first activity.
+#[inline(never)]
+pub(super) fn first_pos_in_month(
+    loaded: bool, month: u16, oldest: u16, interval_verified: bool,
+    block: &StatsMonth, first_day: u16, len: usize,
+) -> usize {
+    if loaded && month == oldest && !interval_verified {
+        first_positive_day_in_month(block).map_or(len, |d| usize::from(d.day() - first_day))
+    } else {
+        0
+    }
+}

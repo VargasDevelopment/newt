@@ -210,6 +210,40 @@ def insights_activity(firmware):
         assert not any("sm202604.nrs" in line for line in lines), "active month opened an archive on Activity"
 
 
+def insights_habits_compare(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        before = nvs_snapshot(world)
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
+        insights_tab = (402, 180)
+        # Activity and Habits split the center [130,422) at 276; Compare splits [24,528) at 276.
+        # Pixels 272-275 and 277-280 flank the divider and are inert; 271 and 281 are live.
+        # Under the A4 board touch fit, panel_tap(279, 706) lands on x=280 and (280, 706) on x=281.
+        habits, compare = (271, 706), (280, 706)
+        gap_left, gap_right = (272, 706), (279, 706)
+        earlier, later, credit = (70, 706), (480, 706), (276, 652)
+        steps = [
+            *STATS, insights_tab, habits,
+            gap_left, gap_right, credit, earlier, later,
+            compare, gap_left, gap_right, earlier, compare, later, (4, 430),
+        ]
+        frames, _ = taps_only(firmware, world, steps)
+        assert None not in frames
+        (_, _, activity, habits_apr, i1, i2, i3, habits_mar, habits_apr2,
+         compare_page, i4, i5, habits_back, compare_again, activity_back) = frames
+        assert habits_apr != activity, "Habits did not open from Activity"
+        assert [i1, i2, i3] == [habits_apr] * 3, "inert tap changed Habits"
+        assert habits_mar != habits_apr and habits_apr2 == habits_apr, "Habits Earlier/Later paging failed"
+        assert compare_page not in (habits_apr, activity), "Compare did not open from Habits"
+        assert [i4, i5] == [compare_page] * 2, "inert tap changed Compare"
+        assert habits_back == habits_apr and compare_again == compare_page and activity_back == activity, \
+            "Compare lower row failed"
+        lines = (world / "card-trace.txt").read_text().splitlines()
+        assert not [line for line in lines if line.startswith(MUTATIONS)], "Insights wrote to SD or NVS"
+        assert nvs_snapshot(world) == before, "Insights changed NVS"
+        assert not any("sm202604.nrs" in line for line in lines), "active month opened an archive on Habits"
+
+
 MUTATIONS = ("card-write ", "card-truncate ", "card-sync ", "card-mkdir ", "card-unlink ", "card-rename ", "nvs-")
 
 
@@ -302,8 +336,8 @@ def controls():
                           "if newt_core::reading_history::HistoryTap::from_index(index) == Some(newt_core::reading_history::HistoryTap::Tab(newt_core::reading_history::HistoryTab::Insights)) { return false; }\n            return ui.visit.with_history(|h| h.select_tap(index, days));"),
          "insights", "Insights tab did not open Activity"),
         ("insights SD write", ("home_startup/statistics.rs",
-                               "activity.future_activity_seen |= prior_future;",
-                               'activity.future_activity_seen |= prior_future;\n'
+                               "let future = &mut activity.future_activity_seen;",
+                               'let future = &mut activity.future_activity_seen;\n'
                                '                if store.begin("newt_stats_sk", false) == newt_core::durable::StorageOpen::Opened {\n'
                                '                    let _ = newt_core::durable::commit_bytes(store, "slot0", b"x", &mut [0u8; 1]);\n'
                                '                    store.end();\n'
@@ -321,6 +355,18 @@ def controls():
                                 '        }\n'
                                 '        let mut view = ReadingHistoryView::default();'),
          "insights", "Insights wrote to SD or NVS"),
+        ("compare tab", ("app_runtime/touch_selection.rs",
+                         "return ui.visit.with_history(|h| h.select_tap(index, days));",
+                         "if newt_core::reading_history::HistoryTap::from_index(index) == Some(newt_core::reading_history::HistoryTap::View(newt_core::reading_history::HistoryView::Compare)) { return false; }\n            return ui.visit.with_history(|h| h.select_tap(index, days));"),
+         "habits", "Compare did not open from Habits"),
+        ("habits SD write", ("home_startup/statistics.rs",
+                             "settle_insights(visit, prior_future, habits.accounting, future, &mut habits.insights);",
+                             'settle_insights(visit, prior_future, habits.accounting, future, &mut habits.insights);\n'
+                             '                    if store.begin("newt_stats_sk", false) == newt_core::durable::StorageOpen::Opened {\n'
+                             '                        let _ = newt_core::durable::commit_bytes(store, "slot0", b"x", &mut [0u8; 1]);\n'
+                             '                        store.end();\n'
+                             '                    }'),
+         "habits", "Insights wrote to SD or NVS"),
         ("calendar toggle", ("home_startup/statistics.rs",
                              "calendar.future_activity_seen |= prior_future;",
                              "calendar.future_activity_seen |= prior_future; calendar.partial = true;"),
@@ -357,8 +403,8 @@ def controls():
                           "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, cross_ref, import_status, total);"),
          "system", "expected two January opens, got 3"),
         ("absent archive becomes zero", ("home_startup/statistics.rs",
-                          "let load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));",
-                          "let load = |month, out: &mut _| match stats.load_month(month, out) {\n"
+                          "let mut load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));",
+                          "let mut load = |month, out: &mut _| match stats.load_month(month, out) {\n"
                           "        StatsLoad::Absent => { *out = newt_core::reading_stats::empty_stats_month(month); ArchiveStatus::Loaded }\n"
                           "        other => ArchiveStatus::from(other),\n"
                           "    };"),
@@ -389,6 +435,8 @@ def controls():
                 calendar_views(broken)
             elif journey == "insights":
                 insights_activity(broken)
+            elif journey == "habits":
+                insights_habits_compare(broken)
             else:
                 check(broken, journey == "book")
         except AssertionError as error:
@@ -409,6 +457,8 @@ if __name__ == "__main__":
     print("PASS A4 calendar navigation, bounded archive reads and no writes", flush=True)
     insights_activity(firmware)
     print("PASS A4 Insights Activity navigation, credit, paging and zero writes", flush=True)
+    insights_habits_compare(firmware)
+    print("PASS A4 Insights Habits and Compare navigation, paging and zero writes", flush=True)
     for orientation in preview.QUICK_START:
         check(firmware, True, orientation)
         print(f"PASS book Statistics in {orientation}", flush=True)

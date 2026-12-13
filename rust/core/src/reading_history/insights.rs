@@ -35,6 +35,8 @@ pub const TOPIC_CLOCK: u8 = 1 << 2;
 pub const TOPIC_FREQUENCY: u8 = 1 << 3;
 pub const TOPIC_DURATION: u8 = 1 << 4;
 pub const TOPIC_DAY_RECORD: u8 = 1 << 5;
+/// Lead filter accepting every topic.
+pub const TOPIC_ANY: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InsightScope {
@@ -320,7 +322,7 @@ impl BaselinePlan {
     }
 
     #[inline(never)]
-    fn lock_month(focal_month: u16, today: Option<CivilDate>) -> Self {
+    pub(super) fn lock_month(focal_month: u16, today: Option<CivilDate>) -> Self {
         let mut plan = Self::empty(InsightScope::Month { focal_month });
         let Some(today) = today else { return plan; };
         let today_month = today.month_key();
@@ -382,11 +384,7 @@ pub struct MonthInsights {
 
 impl MonthInsights {
     #[inline(never)]
-    pub fn new(focal_month: u16, today: Option<CivilDate>, proof: CoverageProof, ledger: &StatsLedger) -> Self {
-        Self::with_plan(BaselinePlan::lock_month(focal_month, today), today, proof, ledger)
-    }
-
-    fn with_plan(plan: BaselinePlan, today: Option<CivilDate>, proof: CoverageProof, ledger: &StatsLedger) -> Self {
+    pub(super) fn with_plan(plan: BaselinePlan, today: Option<CivilDate>, proof: CoverageProof, ledger: &StatsLedger) -> Self {
         let expected_ledger_months = if ledger.oldest_month() != MONTH_NONE
             && ledger.newest_month() >= ledger.oldest_month()
         {
@@ -570,14 +568,15 @@ impl MonthInsights {
         if let Some(r) = self.plan.p_range && self.p.covered_days != r.len() { self.p.incomplete = true; }
     }
 
+    /// Select the lead only from `lead_topics` so each view's statement stays on its chart.
     #[inline(never)]
-    pub fn finish(&mut self) -> InsightSelection {
+    pub fn finish(&mut self, lead_topics: u8) -> InsightSelection {
         if !self.accounting_ok() { return InsightSelection::default(); }
         self.close_expected_days();
         let mut buf = [InsightCandidate::EMPTY; 9];
         let mut list = CandList::new(&mut buf);
         rules::evaluate_month(self, &mut list);
-        list.select()
+        list.select(lead_topics)
     }
 }
 
@@ -638,17 +637,18 @@ impl<'a> CandList<'a> {
     }
 
     #[inline(never)]
-    pub(super) fn select(&self) -> InsightSelection {
-        select_from(&self.items[..self.len])
+    pub(super) fn select(&self, lead_topics: u8) -> InsightSelection {
+        select_from(&self.items[..self.len], lead_topics)
     }
 }
 
 #[inline(never)]
-fn best_idx(slice: &[InsightCandidate], exclude_topics: u8, min_score: u8) -> Option<usize> {
+fn best_idx(slice: &[InsightCandidate], include_topics: u8, exclude_topics: u8, min_score: u8) -> Option<usize> {
     let mut best: Option<(usize, &InsightCandidate)> = None;
     for (i, c) in slice.iter().enumerate() {
         let (ct, _) = c.code.meta();
         if c.score >= min_score
+            && (ct & include_topics) != 0
             && (ct & exclude_topics) == 0
             && best.is_none_or(|(_, cur)| candidate_before(c, cur))
         {
@@ -659,11 +659,11 @@ fn best_idx(slice: &[InsightCandidate], exclude_topics: u8, min_score: u8) -> Op
 }
 
 #[inline(never)]
-fn select_from(slice: &[InsightCandidate]) -> InsightSelection {
-    let Some(li) = best_idx(slice, 0, 0) else { return InsightSelection::default(); };
+fn select_from(slice: &[InsightCandidate], lead_filter: u8) -> InsightSelection {
+    let Some(li) = best_idx(slice, lead_filter, 0, 0) else { return InsightSelection::default(); };
     let lead = slice[li];
     let (lead_topics, _) = lead.code.meta();
-    let support = best_idx(slice, lead_topics, 55).map(|i| slice[i]);
+    let support = best_idx(slice, TOPIC_ANY, lead_topics, 55).map(|i| slice[i]);
     InsightSelection { lead: Some(lead), support }
 }
 
