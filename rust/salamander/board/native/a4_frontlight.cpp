@@ -119,7 +119,7 @@ FrontlightCapability frontlight_capability() {
 
 esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
     if (brightness > 100 || warmth > 100) return ESP_ERR_INVALID_ARG;
-    // The enable pin powers the chip on the shared bus.
+    // The enable pin powers a chip on the shared bus, so wait out any lease.
     a4_i2c::await_lease(Frontlight);
     if (!enabled || brightness == 0) {
         if (available) power_off();
