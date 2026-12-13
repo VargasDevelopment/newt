@@ -12,8 +12,8 @@ fn cstr(t: Option<&[u8]>) -> &[u8] {
 }
 /// Frost tone at a screen pixel, white where the raster has none. The same
 /// mapping serves both the raster and glyph background blending.
-fn base_tone(x: i32, y: i32) -> u32 {
-    let Some((x, y)) = SHELL.frost_source(x, y) else {
+fn base_tone(layout: &ShellLayout, x: i32, y: i32) -> u32 {
+    let Some((x, y)) = layout.frost_source(x, y) else {
         return 3;
     };
     let tile = y / 8 * (data::BASE_WIDTH / 8) + x / 8;
@@ -37,12 +37,20 @@ fn pixel(frame: &mut Frame, plane: HomePlane, x: i32, y: i32, tone: u32) {
         frame[at / 8] &= !bit;
     }
 }
-fn base_rows(frame: &mut Frame, plane: HomePlane, first: i32, end: i32, left: usize, right: usize) {
-    if !SHELL.frost_is_identity {
+fn base_rows(
+    layout: &ShellLayout,
+    frame: &mut Frame,
+    plane: HomePlane,
+    first: i32,
+    end: i32,
+    left: usize,
+    right: usize,
+) {
+    if !layout.frost_is_identity {
         // Preserve frozen source pixels; pad the paper with white.
         for y in first..end {
             for x in left * 8..right * 8 {
-                pixel(frame, plane, x as i32, y, base_tone(x as i32, y));
+                pixel(frame, plane, x as i32, y, base_tone(layout, x as i32, y));
             }
         }
         return;
@@ -63,7 +71,16 @@ fn base_rows(frame: &mut Frame, plane: HomePlane, first: i32, end: i32, left: us
         }
     }
 }
-fn stamp(frame: &mut Frame, plane: HomePlane, s: Stamp, ox: i32, oy: i32, left: i32, right: i32) {
+fn stamp(
+    frame: &mut Frame,
+    plane: HomePlane,
+    s: Stamp,
+    ox: i32,
+    oy: i32,
+    left: i32,
+    right: i32,
+    background: Option<&ShellLayout>,
+) {
     atlas::tones(s, |position, value| {
         if value == 255 {
             return;
@@ -73,7 +90,8 @@ fn stamp(frame: &mut Frame, plane: HomePlane, s: Stamp, ox: i32, oy: i32, left: 
         if x < left || y < 0 || x >= right || y >= HEIGHT as i32 {
             return;
         }
-        let gray = base_tone(x, y) * 85 * value / 255;
+        let bg = background.map_or(3, |layout| base_tone(layout, x, y));
+        let gray = bg * 85 * value / 255;
         pixel(frame, plane, x, y, 3.min((gray + 42) / 85));
     });
 }
@@ -93,6 +111,7 @@ fn home_text(
     max_width: i32,
     anchor: u8,
     clip_x: (i32, i32),
+    background: Option<&ShellLayout>,
 ) {
     // Exact HomeCanvas fit buffer, distinct from UiCanvas's 256-byte text buffer.
     let mut text = [0u8; 128];
@@ -136,7 +155,7 @@ fn home_text(
         .iter()
         .find(|l| l.face == face as u8 && l.anchor == anchor && l.text == text)
     {
-        stamp(frame, plane, l.stamp, x, baseline, left, right);
+        stamp(frame, plane, l.stamp, x, baseline, left, right, background);
         return;
     }
     let width = fixed_width(text, face);
@@ -163,6 +182,7 @@ fn home_text(
             baseline,
             left,
             right,
+            background,
         );
         pen += i32::from(atlas::glyph(face, cp, 0).advance);
         previous = cp;
@@ -204,31 +224,49 @@ pub fn format_system_status(
     out[at] = b'%';
     &out[..at + 1]
 }
-pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Option<&mut Frame>) {
-    let Some(frame) = frame else {
-        return;
+fn draw_wordmark(layout: &ShellLayout, frame: &mut Frame, plane: HomePlane) {
+    // The wordmark is part of the frost raster, so it moves with it.
+    for y in layout.frost_top + 12..layout.frost_top + 40 {
+        for x in layout.frost_left + 28..layout.frost_left + 122 {
+            pixel(frame, plane, x, y, base_tone(layout, x, y));
+        }
+    }
+}
+fn draw_header(layout: &ShellLayout, bar: &SystemBar, plane: HomePlane, frame: &mut Frame) {
+    // On non-identity panels (such as A4's inset rounded glass), the X3 frost
+    // raster's top edge floats inside the glass and thresholds to a jagged
+    // stippled strip in 1-bit monochrome. Paint clean white paper with only the
+    // canonical wordmark, clock and status, while keeping X3 byte-identical.
+    let background = if !layout.frost_is_identity && plane == HomePlane::Monochrome {
+        let end = layout.bar_bottom.clamp(0, HEIGHT as i32) as usize * (WIDTH / 8);
+        frame[..end].fill(0);
+        draw_wordmark(layout, frame, plane);
+        None
+    } else {
+        base_rows(layout, frame, plane, 0, layout.bar_bottom, 0, WIDTH / 8);
+        Some(layout)
     };
-    base_rows(frame, plane, 0, SHELL.bar_bottom, 0, WIDTH / 8);
     let clock = CStr::from_bytes_until_nul(&bar.clock).unwrap_or(c"--:--");
     let mut formatted = [0; CLOCK_TEXT_BYTES];
     let clock = format_clock_text(Some(clock), bar.format, &mut formatted);
     home_text(
         frame,
         plane,
-        SHELL.clock_x,
-        SHELL.bar_baseline,
+        layout.clock_x,
+        layout.bar_baseline,
         clock.map(CStr::to_bytes),
         Face::R24,
         112,
         1,
         (0, WIDTH as i32),
+        background,
     );
     let mut value = [0; 48];
     home_text(
         frame,
         plane,
-        SHELL.status_right,
-        SHELL.bar_baseline,
+        layout.status_right,
+        layout.bar_baseline,
         Some(format_system_status(
             &mut value,
             bar.radio_on,
@@ -239,24 +277,24 @@ pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Opti
         180,
         2,
         (0, WIDTH as i32),
+        background,
     );
+}
+pub fn draw_frosted_system_header(bar: &SystemBar, plane: HomePlane, frame: Option<&mut Frame>) {
+    if let Some(frame) = frame {
+        draw_header(&SHELL, bar, plane, frame);
+    }
 }
 pub fn draw_frosted_system_base(bar: &SystemBar, plane: HomePlane, frame: Option<&mut Frame>) {
     let Some(frame) = frame else {
         return;
     };
-    base_rows(frame, plane, SHELL.bar_bottom, HEIGHT as i32, 0, WIDTH / 8);
+    base_rows(&SHELL, frame, plane, SHELL.bar_bottom, HEIGHT as i32, 0, WIDTH / 8);
     draw_frosted_system_header(bar, plane, Some(frame));
 }
 pub fn draw_canonical_wordmark(frame: Option<&mut Frame>, plane: HomePlane) {
-    let Some(frame) = frame else {
-        return;
-    };
-    // The wordmark is part of the frost raster, so it moves with it.
-    for y in SHELL.frost_top + 12..SHELL.frost_top + 40 {
-        for x in SHELL.frost_left + 28..SHELL.frost_left + 122 {
-            pixel(frame, plane, x, y, base_tone(x, y));
-        }
+    if let Some(frame) = frame {
+        draw_wordmark(&SHELL, frame, plane);
     }
 }
 pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>, plane: HomePlane) {
@@ -276,12 +314,12 @@ fn draw_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>, plane: Hom
             continue;
         };
         let (left, right) = pill.bytes;
-        base_rows(frame, plane, top, bottom, left, right);
+        base_rows(&SHELL, frame, plane, top, bottom, left, right);
         // Keep the setup prompt's full action in the standard button cell.
         let face = if label == b"Choose" { Face::R24 } else { Face::R28 };
         // Frost and glyphs share the same cell, including at a safe inset.
         let clip_x = ((left * 8) as i32, (right * 8) as i32);
-        home_text(frame, plane, pill.centre, bottom - 13, Some(label), face, 94, 1, clip_x);
+        home_text(frame, plane, pill.centre, bottom - 13, Some(label), face, 94, 1, clip_x, Some(&SHELL));
     }
 }
 pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
@@ -394,6 +432,62 @@ mod tests {
         assert!(render(no_footer, hybrid, title, true) == touch_back);
         let narrow = Screen { safe: Insets { left: 168, right: 168, ..Insets::ZERO }, ..no_footer };
         assert!(render(narrow, A4_CAPS, title, true) == render(narrow, A4_CAPS, None, true));
+        assert_non_identity_monochrome_header_omits_frost_strip_and_keeps_wordmark();
+    }
+
+    fn assert_non_identity_monochrome_header_omits_frost_strip_and_keeps_wordmark() {
+        let bar = SystemBar::new(Some(c"09:41"), crate::ClockFormat::TwentyFourHour, true, 84);
+        let inset = Screen {
+            safe: Insets { top: 24, right: 24, bottom: 8, left: 24 },
+            footer: FooterPolicy::None,
+            ..SCREEN
+        };
+        let layout = ShellLayout::new(inset, A4_CAPS);
+        assert!(!layout.frost_is_identity);
+        let mut frame = [0xff; crate::FRAME_BYTES];
+        draw_header(&layout, &bar, HomePlane::Monochrome, &mut frame);
+        let ink = |frame: &Frame, x: i32, y: i32| {
+            frame[(y as usize * WIDTH + x as usize) / 8] & (0x80 >> (x as usize % 8)) != 0
+        };
+        // No top stipple strip anywhere above the wordmark (y = 0..frost_top + 12).
+        for y in 0..layout.frost_top + 12 {
+            for x in 0..WIDTH as i32 {
+                assert!(!ink(&frame, x, y), "unexpected header ink at ({x}, {y})");
+            }
+        }
+        // Canonical wordmark, centred clock and right-aligned status all draw cleanly.
+        assert!((layout.frost_top + 12..layout.frost_top + 40).any(|y| {
+            (layout.frost_left + 28..layout.frost_left + 122).any(|x| ink(&frame, x, y))
+        }));
+        assert!((layout.frost_top + 12..layout.bar_bottom).any(|y| {
+            (layout.clock_x - 40..layout.clock_x + 40).any(|x| ink(&frame, x, y))
+        }));
+        assert!((layout.frost_top + 12..layout.bar_bottom).any(|y| {
+            (layout.status_right - 140..layout.status_right).any(|x| ink(&frame, x, y))
+        }));
+
+        // Identity layout (X3) preserves the original frosted header byte for byte
+        // (base_rows + clock + status blended over the frost raster).
+        if SHELL.frost_is_identity {
+            let mut x3 = [0; crate::FRAME_BYTES];
+            draw_frosted_system_header(&bar, HomePlane::Monochrome, Some(&mut x3));
+            let mut reference = [0; crate::FRAME_BYTES];
+            base_rows(&SHELL, &mut reference, HomePlane::Monochrome, 0, SHELL.bar_bottom, 0, WIDTH / 8);
+            let mut formatted = [0; CLOCK_TEXT_BYTES];
+            let clock = format_clock_text(Some(c"09:41"), bar.format, &mut formatted);
+            home_text(&mut reference, HomePlane::Monochrome, SHELL.clock_x, SHELL.bar_baseline,
+                clock.map(CStr::to_bytes), Face::R24, 112, 1, (0, WIDTH as i32), Some(&SHELL));
+            let mut status = [0; 48];
+            home_text(&mut reference, HomePlane::Monochrome, SHELL.status_right, SHELL.bar_baseline,
+                Some(format_system_status(&mut status, bar.radio_on, bar.battery_known, bar.battery_percent)),
+                Face::R21, 180, 2, (0, WIDTH as i32), Some(&SHELL));
+            assert_eq!(x3, reference);
+            // Confirm frost top edge, wordmark, clock and status are all present.
+            assert!((0..10).any(|y| (0..WIDTH as i32).any(|x| ink(&x3, x, y))));
+            assert!((12..40).any(|y| (28..122).any(|x| ink(&x3, x, y))));
+            assert!((12..SHELL.bar_bottom).any(|y| (SHELL.clock_x - 40..SHELL.clock_x + 40).any(|x| ink(&x3, x, y))));
+            assert!((12..SHELL.bar_bottom).any(|y| (SHELL.status_right - 140..SHELL.status_right).any(|x| ink(&x3, x, y))));
+        }
     }
 
 }

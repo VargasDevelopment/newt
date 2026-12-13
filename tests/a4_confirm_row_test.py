@@ -62,7 +62,7 @@ def setup_summary(firmware):
         resumed, _ = taps_only(firmware, world, (INERT,))
         assert screen(world) == "7" and resumed[0] == books, "a cold boot after the summary did not resume at Books"
         # Resumed, Books leads to You're all set; Go to Home finishes, and stays finished.
-        taps_only(firmware, world, ((120, 384), (160, 414), INERT))
+        taps_only(firmware, world, ((120, 406), (160, 348), INERT))
         assert screen(world) == "0", "the resumed Quick start did not finish at Home"
         preview_driver.fresh(world)
         rust_preview.run(firmware, world, [])

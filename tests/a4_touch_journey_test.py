@@ -168,6 +168,61 @@ def card_app_layout(firmware):
     assert ink(app, 74, 170, 350, 200) > 0, "card app missing body title"
 
 
+def native_ink(panel, left, top, right, bottom):
+    # panel.bin / before-touch-*.bin are native 768x552 (0=black); portrait (x, y) -> native (y, 551 - x).
+    assert len(panel) == 552 * 768 // 8
+    return sum(not (panel[(551 - x) * 96 + y // 8] & (0x80 >> (y % 8)))
+               for y in range(top, bottom) for x in range(left, right))
+
+
+def a4_header_and_quick_start(firmware):
+    settings, _ = frame_after(firmware, [10], ((440, 658), (4, 430)))
+    # No X3 frost stipple strip at the top of A4 monochrome system headers (y 24..36).
+    assert ink(settings, 24, 24, 528, 36) == 0, "A4 header still draws top frost stipple"
+    # Canonical wordmark remains crisp in y 36..64, x 40..134.
+    assert ink(settings, 40, 36, 134, 64) > 0, "A4 header is missing canonical wordmark"
+    # Walk the entire Quick Start journey via pure touch (no physical keys).
+    with host_common.native_fixture_root() as world:
+        taps = (
+            panel_tap(200, 619),   # Welcome: Start
+            panel_tap(200, 282),   # Reading: Portrait card
+            panel_tap(200, 258),   # Time zone: open list overlay
+            panel_tap(200, 232),   # Time zone list: pick UTC (advances to Wi-Fi)
+            panel_tap(200, 344),   # Wi-Fi: Skip
+            panel_tap(200, 406),   # Books: Next
+            panel_tap(200, 348),   # Done: Go to Home
+        )
+        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in taps))
+        rust_preview.run(firmware, world, list(range(10, 10 + len(taps))))
+        shots = [(world / f"before-touch-{i}.bin").read_bytes() for i in range(1, len(taps) + 1)]
+        welcome, reading, timezone, zone_list, wifi, books, done = shots
+        assert len({welcome, reading, timezone, zone_list, wifi, books, done}) == 7, \
+            "Quick start touch journey did not visit every distinct step"
+        for name, frame in (("welcome", welcome), ("reading", reading), ("timezone", timezone),
+                            ("zone_list", zone_list), ("wifi", wifi), ("books", books), ("done", done)):
+            assert native_ink(frame, 24, 24, 528, 36) == 0, f"Quick start {name} drew top frost stipple"
+            assert native_ink(frame, 40, 36, 134, 64) > 0, f"Quick start {name} is missing canonical wordmark"
+            if name != "zone_list":
+                # Zero legacy peeking card borders in the outer left/right gutters.
+                assert native_ink(frame, 0, 152, 36, 760) == 0 and native_ink(frame, 516, 152, 552, 760) == 0, \
+                    f"Quick start {name} drew legacy peeking card chrome in outer gutters"
+        # Every titled step renders Back and its title clear of Back; numbered steps render their
+        # counter below the title band with a blank vertical separation band.
+        for name, frame in (("reading", reading), ("timezone", timezone),
+                            ("wifi", wifi), ("books", books), ("done", done)):
+            assert native_ink(frame, 24, 88, 128, 152) > 0, f"Quick start {name} missing Back"
+            assert native_ink(frame, 136, 93, 516, 133) > 0, f"Quick start {name} missing rendered title"
+        for name, frame in (("reading", reading), ("timezone", timezone), ("wifi", wifi), ("books", books)):
+            assert native_ink(frame, 136, 135, 516, 152) == 0, \
+                f"Quick start {name} title collided vertically with counter band"
+            assert native_ink(frame, 36, 152, 160, 174) > 0, \
+                f"Quick start {name} missing step counter below title band"
+        # In pure touch modality, Reading's Portrait card has a 1px border (no 4px button focus border).
+        assert native_ink(reading, 37, 226, 39, 338) == 0, "Quick start Reading showed button focus border in touch mode"
+        receipt = (world / "receipt.txt").read_text()
+        assert re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE), receipt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
@@ -183,6 +238,7 @@ def main():
     saved_state(firmware)
     pause_layout(firmware)
     card_app_layout(firmware)
+    a4_header_and_quick_start(firmware)
     print("PASS A4 modality, one repaint per change, and preserved state")
     if args.negative_controls:
         controls = [
