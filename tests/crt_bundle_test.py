@@ -4,6 +4,7 @@ bundle layout, every root's subject and key whole and sorted by subject, and
 any other list or a damaged certificate is refused."""
 import importlib.util
 from pathlib import Path
+import ssl
 import struct
 import sys
 
@@ -35,6 +36,14 @@ def main():
     read = entries(crt_bundle.bundle(pem))
     assert len(read) == len(certificates), "every root is kept"
     assert [name for name, _ in read] == sorted(name for name, _ in read), "sorted by subject for the binary search"
+    root = crt_bundle.gts_root_r4(pem)
+    assert root in certificates and crt_bundle.subject_and_key(root) in read
+    assert b"GTS Root R4" in crt_bundle.subject_and_key(root)[0]
+    try:
+        crt_bundle.gts_root_r4(pem.replace(ssl.DER_cert_to_PEM_cert(root), ""))
+        raise AssertionError("missing trusted parent accepted")
+    except ValueError:
+        pass
     for name, key in read:
         assert crt_bundle.element(name, 0) == (0x30, 2 if name[1] < 0x80 else 2 + (name[1] & 0x7f), len(name)), \
             "a subject is one whole DER Name"

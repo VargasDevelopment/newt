@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include <a4_sweep_gate.h>
+#include <Arduino.h>
 #include <arch/sys_arch.h>
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_timer.h>
+#include <mbedtls/platform.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -14,11 +16,17 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <pthread.h>
 #include <thread>
 
 extern "C" {
+void* nh_http_init(const char*, std::uint32_t);
+bool nh_http_open(void*);
+std::int64_t nh_http_headers(void*);
+void nh_http_close(void*);
+void nh_http_cleanup(void*);
 void* nh_timer_create(esp_timer_cb_t callback, void* deadline);
 bool nh_timer_start(void* timer, std::uint64_t interval);
 void nh_timer_stop(void* timer);
@@ -391,16 +399,98 @@ void test_production_timer_wiring() {
 }  // namespace
 
 // Minimal SDK fakes for compiling production rust/firmware/native/update_https.cpp.
-esp_err_t esp_crt_bundle_attach(void*) { return ESP_OK; }
-esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t*) { return nullptr; }
-esp_err_t esp_http_client_open(esp_http_client_handle_t, int) { return ESP_OK; }
+struct esp_http_client {
+    esp_err_t (*attach)(void*);
+    esp_err_t error;
+    bool closed;
+};
+static esp_http_client client;
+static mbedtls_x509_crt root;
+static bool allocated, initialized, parsed, fail_alloc, fail_parse;
+
+void* mbedtls_calloc(std::size_t count, std::size_t size) {
+    assert(!allocated && count == 1 && size == sizeof(root));
+    if (fail_alloc) return nullptr;
+    allocated = true;
+    return &root;
+}
+void mbedtls_x509_crt_init(mbedtls_x509_crt* cert) {
+    assert(allocated && cert == &root);
+    initialized = true;
+}
+void mbedtls_x509_crt_free(mbedtls_x509_crt* cert) {
+    assert(initialized && cert == &root);
+    initialized = parsed = false;
+}
+void mbedtls_free(void* cert) {
+    assert(allocated && !initialized && cert == &root);
+    allocated = false;
+}
+int mbedtls_x509_crt_parse_der_nocopy(mbedtls_x509_crt* cert, const unsigned char* der, std::size_t size) {
+    assert(initialized && cert == &root && size > 0 && der[0] == 0x30);
+    if (fail_parse) return -1;
+    parsed = true;
+    return 0;
+}
+esp_err_t esp_crt_bundle_attach(void* context) {
+    auto* config = static_cast<mbedtls_ssl_config*>(context);
+    config->bundle = true;
+    config->root = nullptr;  // IDF installs a dummy trust chain.
+    return ESP_OK;
+}
+void mbedtls_ssl_conf_ca_chain(mbedtls_ssl_config* config, mbedtls_x509_crt* cert, void*) {
+    config->root = cert;
+}
+esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t* config) {
+    client = {config->crt_bundle_attach, ESP_OK, false};
+    return &client;
+}
+esp_err_t esp_http_client_open(esp_http_client_handle_t http, int) {
+    mbedtls_ssl_config config;
+    assert(http->attach(&config) == ESP_OK && config.bundle);
+    assert(parsed && config.root == &root && "trusted R4 parent missing");
+    return http->error;
+}
+esp_err_t esp_http_client_get_and_clear_last_tls_error(esp_http_client_handle_t http, int* code, int* flags) {
+    assert(!http->closed);
+    *code = -9984;
+    *flags = 8;
+    return 42;
+}
 esp_err_t esp_http_client_set_user_data(esp_http_client_handle_t, void*) { return ESP_OK; }
-std::int64_t esp_http_client_fetch_headers(esp_http_client_handle_t) { return 0; }
+std::int64_t esp_http_client_fetch_headers(esp_http_client_handle_t http) { return http->error; }
 int esp_http_client_get_status_code(esp_http_client_handle_t) { return 200; }
 int esp_http_client_read(esp_http_client_handle_t, char*, int) { return 0; }
 bool esp_http_client_is_complete_data_received(esp_http_client_handle_t) { return true; }
-esp_err_t esp_http_client_close(esp_http_client_handle_t) { return ESP_OK; }
-esp_err_t esp_http_client_cleanup(esp_http_client_handle_t) { return ESP_OK; }
+esp_err_t esp_http_client_close(esp_http_client_handle_t http) { http->closed = true; return ESP_OK; }
+esp_err_t esp_http_client_cleanup(esp_http_client_handle_t http) {
+    assert(http->closed && (fail_alloc || allocated));
+    return ESP_OK;
+}
+
+static void test_https_client() {
+    enum Failure { None, Allocation, Parse, Open, Headers };
+    for (auto failure : {None, Allocation, Parse, Open, Headers}) {
+        Serial.line[0] = 0;
+        auto* http = nh_http_init("https://example.com/private", 10000);
+        fail_alloc = failure == Allocation;
+        fail_parse = failure == Parse;
+        client.error = failure == Open ? 17 : ESP_OK;
+        assert(nh_http_open(http) == (failure == None || failure == Headers));
+        if (failure == Headers) {
+            client.error = -1;
+            assert(nh_http_headers(http) == -1);
+            assert(std::strstr(Serial.line, "headers err=-1"));
+        }
+        if (failure == Open) {
+            assert(std::strstr(Serial.line, "open err=17 tls=42 code=-9984 flags=8") && "TLS error codes missing");
+        }
+        assert(!std::strstr(Serial.line, "private"));
+        nh_http_close(http);
+        nh_http_cleanup(http);
+        assert(!allocated);
+    }
+}
 int lwip_shutdown(int, int) { return 0; }
 void sys_thread_sem_deinit(void) {}
 
@@ -481,6 +571,7 @@ BaseType_t xTaskNotifyWait(std::uint32_t, std::uint32_t, std::uint32_t* value, T
 }
 
 int main() {
+    test_https_client();
     test_in_flight_drain();
     test_stale_generation_after_rearm();
     test_concurrent_rearm_stress();

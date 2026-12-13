@@ -19,6 +19,13 @@ pub struct State {
 impl State {
     pub fn new(nvs: Sdk552) -> Self { Self { nvs, card: FirmwareCard, facts: StateFacts::new() } }
 
+    #[cfg(feature = "a4")]
+    pub fn restore_light(&mut self, board: &mut Board<'_>) -> newt_core::frontlight::Runtime {
+        let mut light = newt_core::frontlight::Runtime::new();
+        light.restore(&mut crate::nvs::NvsBlobBackend::new(&mut self.nvs), board);
+        light
+    }
+
     pub fn restore_clock<'sdk, C>(&mut self, board: &mut Board<'sdk>, clock: &mut newt_device_ui::home_clock::HomeClockSource<C>) -> bool {
         use newt_core::reading_stats_store::StatsBackend;
         with_state_parts(board, &mut self.nvs, &mut self.card, &mut self.facts,

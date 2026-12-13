@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host concurrency witnesses for A4's HTTPS deadline sweep gate and native timer bridge."""
+"""Host tests for A4's HTTPS trust, cleanup, diagnostics and deadline sweep gate."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -9,6 +9,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import crt_bundle  # noqa: E402
 import host_common  # noqa: E402
 from host_objects import compiler_environment  # noqa: E402
 
@@ -29,6 +30,12 @@ HEADER_CONTROLS = (
 )
 
 BRIDGE_CONTROLS = (
+    ("cross-signed-root", "config.crt_bundle_attach=attachRoots;",
+     "config.crt_bundle_attach=esp_crt_bundle_attach; (void)attachRoots;",
+     "trusted R4 parent missing"),
+    ("root-release", "    mbedtls_free(s_root);", "", "!allocated"),
+    ("tls-diagnostic", 'checkResult("open", esp_http_client_open(http, 0), http)',
+     'checkResult("open", esp_http_client_open(http, 0))', "TLS error codes missing"),
     ("stop-drain",
      "extern \"C\" void nh_timer_stop(void* timer) {\n  esp_timer_stop(static_cast<esp_timer_handle_t>(timer));\n  s_sweep_gate.cancel_and_drain();\n}",
      "extern \"C\" void nh_timer_stop(void* timer) {\n  esp_timer_stop(static_cast<esp_timer_handle_t>(timer));\n}",
@@ -50,7 +57,9 @@ def main():
 
     with host_common.fixture_build_root("a4-sweep-gate") as scratch:
         crt_stub = scratch / "crt.bin"
-        crt_stub.write_bytes(b"crt")
+        pem = crt_bundle.pinned_pem()
+        crt_stub.write_bytes(crt_bundle.bundle(pem))
+        Path(f"{crt_stub}.r4").write_bytes(crt_bundle.gts_root_r4(pem))
 
         def run(name, header_dir, bridge_source):
             program = scratch / name
