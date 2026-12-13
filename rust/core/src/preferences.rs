@@ -437,6 +437,11 @@ pub struct Geometry {
     pub height: u16,
     pub margin: u16,
     pub content_bottom: u16,
+    /// Page text may ink down to here. Layout reserves only 0.2 em below a
+    /// baseline, so at every reading size a full page's last-line descenders
+    /// (and cedillas or ogoneks) reach up to 3 px under `content_bottom`.
+    /// Three white rows still separate them from the slim bar.
+    pub ink_bottom: u16,
     pub bar_y: u16,
     pub footer_y: u16,
 }
@@ -452,6 +457,7 @@ pub fn geometry(settings: ViewSettings) -> Geometry {
         height,
         margin: 16,
         content_bottom: height - 48,
+        ink_bottom: height - 45,
         bar_y: height - 42,
         footer_y: height - 33,
     }

@@ -99,8 +99,10 @@ def picture(binary, directory, keys=(POWER,)):
     preview_driver.fresh(directory)
     rust_preview.run(binary, directory, keys)
     data = (directory / PICTURE).read_bytes()
-    # Save-status chrome below the content area can differ after a failure.
-    content_bytes = (528 - 48) * 792 // 8
+    # Compare the page through its ink box (last-line descenders included); the
+    # save-status chrome below it can differ after a failure.
+    width, height = (528, 792) if data[80] == 0 else (792, 528)
+    content_bytes = (height - 45) * width // 8
     return data[360], data[512:512 + content_bytes]
 
 

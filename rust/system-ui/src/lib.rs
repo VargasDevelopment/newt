@@ -379,6 +379,7 @@ pub fn render_list_overlay_to(
             height: newt_core::frame::HEIGHT as u16,
             margin: 0,
             content_bottom: 0,
+            ink_bottom: 0,
             bar_y: 0,
             footer_y: 0,
         },

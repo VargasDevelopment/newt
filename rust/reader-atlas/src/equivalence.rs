@@ -12,6 +12,11 @@ fn frozen(style: u8, slot: usize) -> u64 {
     u64::from_le_bytes(FROZEN[at..at + 8].try_into().unwrap())
 }
 
+/// The frozen hashes predate the ink box, so they pin the clip at the layout box.
+pub(super) fn layout_clip(geometry: Geometry) -> Geometry {
+    Geometry { ink_top: geometry.margin, ink_bottom: geometry.content_bottom, ..geometry }
+}
+
 pub(super) fn digest(hash: &mut u64, value: u64) {
     *hash = (*hash ^ value).wrapping_mul(0x100000001b3);
 }
@@ -19,7 +24,7 @@ pub(super) fn digest(hash: &mut u64, value: u64) {
 #[test]
 fn all_sizes_match_frozen_atlas() {
     let mut atlas = ReaderAtlas::default();
-    let geometry = Geometry::reader(false);
+    let geometry = layout_clip(Geometry::reader(false));
     let blank = std::vec![0u8; (geometry.width * geometry.height / 8) as usize];
     let mut frame = blank.clone();
     let codepoints: std::vec::Vec<_> = (32..=126)
@@ -73,12 +78,12 @@ fn all_sizes_match_frozen_atlas() {
                 // even when one column or row crosses the corresponding clip.
                 if size == g.px {
                     for landscape in [false, true] {
-                        let mut geometry = Geometry::reader(landscape);
+                        let mut geometry = layout_clip(Geometry::reader(landscape));
                         // An inset of 2 lets glyphs that overhang their advance
                         // reach the relaxed clip. The product margin also
                         // exercises cells that overflow and keep the strict clip.
                         for margin in [geometry.margin, 2] {
-                            geometry.margin = margin;
+                            geometry = layout_clip(Geometry { margin, ..geometry });
                             for dx in -4..=1 {
                                 for clip in [margin, margin - margin / 2] {
                                     let x = clip + dx;

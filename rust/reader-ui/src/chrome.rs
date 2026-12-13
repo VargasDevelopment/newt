@@ -187,7 +187,9 @@ pub fn render_reader_chrome(
         i32::from(g.footer_y),
     );
     let mut c = UiCanvas::new(Some(frame), w, h);
-    c.rect(0, bottom, w, h - bottom, false);
+    // The page owns every row above `ink_bottom`, including last-line descenders.
+    let ink_bottom = i32::from(g.ink_bottom);
+    c.rect(0, ink_bottom, w, h - ink_bottom, false);
     c.clip(m, m, w - 2 * m, h - 2 * m);
     if !ready {
         let after = c.fixed_complete_paragraph(
@@ -290,7 +292,7 @@ pub fn render_chapter_failure(
         i32::from(g.content_bottom),
     );
     let mut c = UiCanvas::new(Some(frame), w, h);
-    c.rect(0, 0, w, bottom, false);
+    c.rect(0, 0, w, i32::from(g.ink_bottom), false);
     c.clip(m, m, w - 2 * m, h - 2 * m);
     let mut after = c.fixed_complete_paragraph(
         m,
