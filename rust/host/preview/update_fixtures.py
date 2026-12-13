@@ -5,7 +5,8 @@ The preview runs the real firmware over C fakes (fakes/). This writes what
 those fakes read, under one NEWT_PREVIEW_DIR: the card's update offers, the
 two app slots and otadata, the GitHub responses, and fixture.conf. The
 firmware's own policy decides every page from them; nothing here names a
-page. Images are small, valid ESP32-C3 app images, so the firmware's own
+page. Images are small, valid app images for the selected target's chip
+(ESP32-C3 on the X3, ESP32-S3 on the A4), so the firmware's own
 classification, digest and integrity checks pass or fail for real.
 
 `write(directory, update=..., other_firmware=..., run=...)`: `run(keys)`
@@ -92,17 +93,25 @@ def otadata(*records):
     return bytes(data)
 
 
-OTHERS = {'crossink': image('CrossInk', '1.2.0'), 'crosspoint': image('crosspoint-reader', '2.0.0'),
-          'stock': image('x3-reader', 'V6.5.5'), 'missing': None, 'failing': image('CrossInk', '1.2.0', intact=False),
-          'unsaved': image('CrossInk', '1.2.0'), 'unconfirmed': image('CrossInk', '1.2.0')}
+def others(a4=False):
+    """The image each --other-firmware choice leaves in app1."""
+    return {'crossink': image('CrossInk', '1.2.0', a4=a4), 'crosspoint': image('crosspoint-reader', '2.0.0', a4=a4),
+            'stock': image('x3-reader', 'V6.5.5', a4=a4), 'missing': None,
+            'failing': image('CrossInk', '1.2.0', intact=False, a4=a4),
+            'unsaved': image('CrossInk', '1.2.0', a4=a4), 'unconfirmed': image('CrossInk', '1.2.0', a4=a4)}
+
+
+OTHERS = tuple(others())
 # What else each other-firmware choice changes: a reader save that cannot be
 # confirmed, or an otadata read that fails after the slot checks pass.
 OTHER_CONF = {'unsaved': {'store.drop': 'card-sync:/newt-sd/Newt/State/nb'}, 'unconfirmed': {'slot.fail': 'otadata-read'}}
 
-CARD_FILES = {'crosspoint-2.0.0-x3.bin': image('crosspoint-reader', '2.0.0'),
-              'reader-6.5.bin': image('x3-reader', 'V6.5.5'), 'notes.bin': b'not firmware\n' * 64}
-MORE_FILES = {'crosspoint-2.0.0-x3.bin': CARD_FILES['crosspoint-2.0.0-x3.bin'], 'newt-old.bin': newt_image(OLDER),
-              'reader-6.5.bin': CARD_FILES['reader-6.5.bin'], 'zz-extra.bin': image('x3-reader', 'V7.0.0')}
+
+def card_files(a4=False):
+    return {'crosspoint-2.0.0-x3.bin': image('crosspoint-reader', '2.0.0', a4=a4),
+            'reader-6.5.bin': image('x3-reader', 'V6.5.5', a4=a4), 'notes.bin': b'not firmware\n' * 64}
+
+
 CATALOG_ORIGIN = 'https://readnewt.com'
 RELEASE_SOURCE = 'https://github.com/VargasDevelopment/newt/releases'
 
@@ -125,9 +134,11 @@ def release(version, channel='stable', target='xteink-x3'):
     }
 
 
-def update_world(name, target='xteink-x3'):
+def update_world(name, a4=False):
     """(card offer version | None, card firmware files, app1 image or 'other',
-    conf, http responses, needs a saved network) for one --update name."""
+    conf, http responses, needs a saved network) for one --update name. Every
+    image is built for the selected target's chip."""
+    target = 'eego-a4' if a4 else 'xteink-x3'
     world = dict(offer=NEWER, files={}, app1='other', conf={}, http={}, saved=False, status={})
     offers = {'newer': NEWER, 'same': RUNNING, 'older': OLDER}
     if name in offers:
@@ -138,15 +149,18 @@ def update_world(name, target='xteink-x3'):
             world['app1'] = None
     elif name in ('firmware-lower', 'firmware-higher'):
         version = '0.4.0' if name == 'firmware-lower' else '1.2.0'
-        world.update(offer=None, files={'other.bin': image('CrossInk', version)})
+        world.update(offer=None, files={'other.bin': image('CrossInk', version, a4=a4)})
     elif name in ('firmware', 'firmware-other-slot', 'firmware-empty-slot'):
-        world['files'] = CARD_FILES
-        world['app1'] = {'firmware': newt_image(RUNNING), 'firmware-other-slot': 'other',
+        world['files'] = card_files(a4)
+        world['app1'] = {'firmware': newt_image(RUNNING, a4=a4), 'firmware-other-slot': 'other',
                          'firmware-empty-slot': None}[name]
     elif name == 'firmware-more':
-        world['files'] = MORE_FILES
+        files = card_files(a4)
+        world['files'] = {'crosspoint-2.0.0-x3.bin': files['crosspoint-2.0.0-x3.bin'],
+                          'newt-old.bin': newt_image(OLDER, a4=a4), 'reader-6.5.bin': files['reader-6.5.bin'],
+                          'zz-extra.bin': image('x3-reader', 'V7.0.0', a4=a4)}
     elif name == 'firmware-unconfirmed':
-        world.update(offer=None, files={'crosspoint-2.0.0-x3.bin': CARD_FILES['crosspoint-2.0.0-x3.bin']},
+        world.update(offer=None, files={'crosspoint-2.0.0-x3.bin': card_files(a4)['crosspoint-2.0.0-x3.bin']},
                      conf={'slot.fail': 'otadata-read'})
     elif name == 'other-slot':
         pass
@@ -212,7 +226,7 @@ def write(directory, update=None, other_firmware='crossink', run=None, a4=False)
     """Fill `directory` (NEWT_PREVIEW_DIR) for one preview world. Without an
     `update`, the card offers nothing and Wi-Fi hears the default networks."""
     directory = Path(directory)
-    world = update_world(update, 'eego-a4' if a4 else 'xteink-x3') if update else dict(offer=None, files={}, app1='other', conf={},
+    world = update_world(update, a4) if update else dict(offer=None, files={}, app1='other', conf={},
                                                      http={}, saved=False, status={})
     if other_firmware not in OTHERS:
         raise ValueError(f'unknown other firmware: {other_firmware}')
@@ -223,7 +237,7 @@ def write(directory, update=None, other_firmware='crossink', run=None, a4=False)
     partitions = directory / 'partitions'
     partitions.mkdir(parents=True, exist_ok=True)
     (partitions / 'app0.bin').write_bytes(newt_image(world.get('running', RUNNING), a4=a4))
-    app1 = OTHERS[other_firmware] if world['app1'] == 'other' else world['app1']
+    app1 = others(a4)[other_firmware] if world['app1'] == 'other' else world['app1']
     if app1:
         (partitions / 'app1.bin').write_bytes(app1)
     (partitions / 'otadata.bin').write_bytes(world.get('otadata') or otadata((1, STATE_VALID)))

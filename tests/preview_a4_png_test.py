@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from host_common import png_from_pbm
 import preview_driver
 import rust_preview
+from preview_driver import update_fixtures
 
 
 def decoded(png):
@@ -38,11 +39,28 @@ def export(*arguments):
         return (Path(directory) / "preview.pbm").read_bytes(), (Path(directory) / "preview.png").read_bytes()
 
 
+# The update worlds that hold firmware images.
+IMAGE_WORLDS = ("newer", "firmware-lower", "firmware-higher", "firmware", "firmware-other-slot", "firmware-more",
+                "firmware-unconfirmed", "official-return", "check-ready", "test-builds")
+
+
+def chips(a4):
+    """The chip ID in every app image a world for that target can hold."""
+    images = list(update_fixtures.others(a4).values())
+    for name in IMAGE_WORLDS:
+        world = update_fixtures.update_world(name, a4)
+        images += [*world["files"].values(), world["app1"], *world["http"].values()]
+    return {struct.unpack_from("<H", image, 12)[0] for image in images
+            if isinstance(image, bytes) and image.startswith(b"\xe9")}
+
+
 # Settings, then Update and its GitHub check.
 CHECK = ["--screen", "device", "--actions", "next,next,next,next,next,next,activate,activate", "--update"]
 
 
 def main():
+    # ESP32-C3 images fail the A4's own chip check, so A4 installs would fail.
+    assert chips(a4=False) == {5} and chips(a4=True) == {9}, "an A4 world held another chip's image"
     pbm, png = export("--clock", "01:23")
     # Only the A4's own clock chip fixture can carry the invented time to Home.
     assert export("--clock", "14:59")[0] != pbm, "the A4 preview ignored its clock fixture"
