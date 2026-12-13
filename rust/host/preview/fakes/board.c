@@ -110,6 +110,9 @@ void nb_return_build(void *d) {
 int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     if (!d || lent) return NB_NULL;
     if (mode > 2 || off > 1) return NB_MODE;
+#ifdef NEWT_PREVIEW_A4
+    preview_trace_panel(mode == 2 ? "binary-fast" : mode == 1 ? "binary-half" : "binary-full");
+#endif
     if (preview_conf_long("cover.usb.pause_ms", 0))
         preview_advance((uint32_t)preview_conf_long("cover.paint_ms", 400));
     memcpy(shown, pixels, sizeof shown);
@@ -126,19 +129,21 @@ int32_t nb_panel_sleep(void *d) {
     preview_trace_panel("sleep");
     return preview_conf_is("panel.sleep", "io") ? NB_IO : NB_OK;
 }
-/* This host panel is binary-only by default, so grayscale takes its real
- * fallback. Tests can set gray.direct.fail=copy-lsb|copy-msb|display to inject
- * an unconfirmed Direct transaction and exercise caller B/W recovery. */
+/* Binary-only by default. gray.direct.fail=copy-lsb|copy-msb|display injects
+ * an unconfirmed transaction to exercise caller B/W recovery. */
+static int direct_panel(void) {
+    return preview_conf("gray.direct.fail") || preview_conf_is("gray.direct", "1");
+}
 int32_t nb_gray_encoding(void *display, uint32_t mode, uint32_t *out) {
     if (!display || !out || mode > 2) return NB_NULL;
-    *out = (mode == 2 && preview_conf("gray.direct.fail")) ? 2u : 0u;
+    *out = (mode == 2 && direct_panel()) ? 2u : 0u;
     return NB_OK;
 }
 int32_t nb_gray_base(void *display, uint32_t mode, uint32_t binary, uint32_t refresh, uint32_t off, uint32_t *accepted) {
     if (!display || !accepted) return NB_NULL;
     if (mode > 2 || binary > 1 || refresh > 2 || off > 1) return NB_MODE;
     preview_trace_panel("gray-base");
-    *accepted = (mode == 2 && preview_conf("gray.direct.fail") && !gray_failed) ? 1u : 0u;
+    *accepted = (mode == 2 && direct_panel() && !gray_failed) ? 1u : 0u;
     return NB_OK;
 }
 int32_t nb_gray_copy(void *display, uint32_t plane, const uint8_t *bytes, size_t length) {
@@ -170,6 +175,10 @@ int32_t nb_gray_display(void *display, uint32_t off) {
         gray_failed = 1;
         return NB_IO;
     }
+    /* Home sends MSB last. Keep that plane for the binary preview. */
+    memcpy(shown, pixels, sizeof shown);
+    refreshed = 1;
+    preview_settle_reset();
     return NB_OK;
 }
 int32_t nb_gray_binary_focus(void *display, uint32_t mask, uint32_t off, uint32_t *accepted) {

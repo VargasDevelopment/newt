@@ -88,7 +88,10 @@ def settings_labels(pbm):
 
 
 def open_drawer(pbm, bottom=236):
-    return all(pixel(pbm, 24, y) for y in range(30, bottom - 4)) and pixel(pbm, 50, bottom - 2)
+    width = int(pbm.split(b"\n", 2)[1].split()[0])
+    inset = 40 if width == 768 else 24
+    return all(pixel(pbm, x, y) for x in (inset, width - inset - 1) for y in range(30, bottom - 4)) \
+        and pixel(pbm, inset + 26, bottom - 2)
 
 
 def saved(world):
@@ -207,22 +210,45 @@ def sleep(firmware, world):
     assert open_drawer(reopened), "wake lost the frontlight controls"
 
 
+def home_refresh(firmware, world):
+    start(firmware, world)
+    warmth = (LIFT, (*panel_tap(221, 184)[:2], 0), (*panel_tap(258, 184)[:2], 0), LIFT)
+    trace = {"gray.direct": 1, "card.trace": "panel", "card.trace.panel": 1}
+    _, log = play(firmware, world, GRABBER, TOGGLE, *DRAG, LIFT, *warmth, CROSS, **trace)
+    counts = frames(log)
+    assert [counts[i] for i in range(1, 12)] == [1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1], counts
+    assert saved(world) == ((1, 80, 50), 3)
+    assert (world / "panel.bin").read_bytes() == (world / "before-touch-1.bin").read_bytes(), \
+        "closing the drawer did not restore Home"
+    panel = world / "card-trace.txt"
+
+    def modes():
+        return [op for line in panel.read_text().splitlines()
+                if (op := line.split()[0]).startswith(("binary-", "gray-"))]
+
+    home = ["gray-base", "gray-copy-lsb", "gray-copy-msb", "gray-display"]
+    assert modes() == home + ["binary-fast"] * 4 + home, "Home drawer must use one fast refresh per paint"
+    # A failed save, retry and repeated taps cross the normal nine-paint cleanup limit.
+    panel.unlink()
+    play(firmware, world, GRABBER, TOGGLE, RETRY, *([TOGGLE] * 8), CROSS,
+         **trace, **{"store.refuse": "nvs-set:newt_light$", "store.refuse.once": 1})
+    assert modes() == home + ["binary-fast"] * 11 + home, "Home drawer cleared during retry or repeated taps"
+
+
 def gray_home(firmware, world):
     start(firmware, world, on=DEFAULT_ON)
     # Capture both actual firmware planes before the fake refuses the display
     # and the production owner recovers through its ordinary binary path.
     faults = {"gray.direct.fail": "display", "a4.gray.capture": 1}
-    for actions, rect in (((), (252, 4, 48, 16)), ((GRABBER,), (0, 0, 552, 236))):
-        play(firmware, world, *actions, **faults)
-        binary = (world / "panel.bin").read_bytes()
-        x, y, width, height = rect
-        for name in ("gray-lsb.bin", "gray-msb.bin"):
-            gray = (world / name).read_bytes()
-            for column in range(x, x + width):
-                row = (551 - column) * (768 // 8)
-                for line in range(y, y + height):
-                    index, mask = row + line // 8, 0x80 >> line % 8
-                    assert not ((binary[index] ^ gray[index]) & mask), "gray Home inverted the frontlight"
+    play(firmware, world, **faults)
+    binary = (world / "panel.bin").read_bytes()
+    for name in ("gray-lsb.bin", "gray-msb.bin"):
+        gray = (world / name).read_bytes()
+        for column in range(252, 300):
+            row = (551 - column) * (768 // 8)
+            for line in range(4, 20):
+                index, mask = row + line // 8, 0x80 >> line % 8
+                assert not ((binary[index] ^ gray[index]) & mask), "gray Home inverted the frontlight"
 
 
 def resume_picture(firmware, world):
@@ -234,6 +260,31 @@ def resume_picture(firmware, world):
     assert SHOWN in log, "the cached picture was not displayed"
     assert "Reader picture miss" not in log and frames(log)[1] == 1, "the resume picture caused a second refresh"
     assert "Reader picture save: result=1" in log, "leaving Reading rewrote the matching picture"
+
+
+def landscape(firmware, output):
+    for orientation in ("landscape-ccw", "landscape-cw"):
+        def tap(x, y):
+            return panel_tap(551 - y, x) if orientation == "landscape-ccw" else panel_tap(y, 767 - x)
+
+        with host_common.native_fixture_root() as world:
+            start(firmware, world, on=DEFAULT_ON, orientation=orientation)
+            opened = (*OPEN_BOOK, NEXT, NEXT, tap(384, 11))
+            frame, _ = play(firmware, world, *opened)
+            assert frame.startswith(b"P4\n768 552\n") and open_drawer(frame), orientation
+            if output:
+                (output / f"reading-{orientation}.pbm").write_bytes(frame)
+            # Each packed row must have 40 white pixels at both ends.
+            pixels = frame.split(b"\n", 2)[2]
+            for y in range(24, 236):
+                row = pixels[y * 96:(y + 1) * 96]
+                assert not any(row[:5] + row[-5:]), orientation
+            # Both rail ends, the switch, Try again and the cross use the same rotated fit.
+            actions = (*opened, tap(224, 56), tap(644, 258), tap(224, 56),
+                       tap(616, 120), tap(116, 184), tap(692, 56))
+            play(firmware, world, *actions, **{"store.refuse": "nvs-set:newt_light$", "store.refuse.once": 1})
+            assert saved(world) == ((1, 100, 0), 5), orientation
+            assert (world / "panel.bin").read_bytes() == (world / "before-touch-5.bin").read_bytes(), orientation
 
 
 def render(firmware, output):
@@ -252,12 +303,6 @@ def render(firmware, output):
         start(firmware, world, on=DEFAULT_ON)
         portrait, _ = play(firmware, world, *OPEN_BOOK, NEXT, NEXT, GRABBER, keep=output / "reading-portrait.pbm")
         assert portrait.startswith(b"P4\n552 768\n") and open_drawer(portrait)
-    with host_common.native_fixture_root() as world:
-        start(firmware, world, on=DEFAULT_ON, orientation="landscape-ccw")
-        # In landscape CCW, logical (384,11) is portrait (540,384).
-        landscape, _ = play(firmware, world, *OPEN_BOOK, NEXT, NEXT, panel_tap(540, 384),
-                            keep=output / "reading-landscape.pbm")
-        assert landscape.startswith(b"P4\n768 552\n") and open_drawer(landscape)
     with host_common.native_fixture_root() as world:
         retry(firmware, world, output)
 
@@ -305,11 +350,14 @@ def controls(cases):
          "drawer.compose_home(logical, HomePlane::Monochrome);", "gray Home inverted the frontlight"),
         ("resume picture pixels", 11, "ui.displayed.compose_reading_frontlight(logical, orientation);",
          "let _ = orientation;", "the resume picture caused a second refresh"),
+        ("fast Home drawer", 12, 'Refresh::Fast, "home-frontlight"', 'Refresh::Full, "home-frontlight"',
+         "Home drawer must use one fast refresh"),
     )
     for name, case, old, new, expected in mutations:
         file = {
             8: "app_runtime/run_loop.rs", 9: "app_runtime/run_loop.rs",
             10: "app_runtime/display.rs", 11: "reader_image_picture.rs",
+            12: "app_runtime/display.rs",
         }.get(case, DRAWER)
         try:
             firmware = rust_preview.control([(file, old, new)], optimize=False, a4=True)
@@ -466,6 +514,7 @@ def main():
         ("Sleep and wake", sleep),
         ("gray Home polarity", gray_home),
         ("resume picture", resume_picture),
+        ("fast Home paints and one restore", home_refresh),
     )
     for name, check in cases:
         with host_common.native_fixture_root() as world:
@@ -473,6 +522,8 @@ def main():
         print(f"PASS Virtual A4 Frontlight {name}", flush=True)
     if args.renders:
         render(firmware, args.renders)
+    landscape(firmware, args.renders)
+    print("PASS Virtual A4 landscape drawer clearance and touch targets", flush=True)
     if negative_controls(__file__):
         controls(cases)
 

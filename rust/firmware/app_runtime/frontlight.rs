@@ -7,7 +7,7 @@ use crate::{app_image::{Application, Events, Home}, nvs::NvsBlobBackend};
 use newt_core::{
     app::{self, Action, DevicePage, Screen, SettingsRow},
     durable::Commit,
-    frame::{Frame, HEIGHT, WIDTH},
+    frame::{Frame, SCREEN},
     frontlight::{Capability, Frontlight, Runtime},
     hit_target::Point,
     preferences::Orientation,
@@ -15,7 +15,8 @@ use newt_core::{
 use newt_input_policy::{touch::{PanelEvent, TouchThresholds}, touch_dispatch::PanelAction};
 use newt_ui_canvas::HomePlane;
 
-const TOP: i32 = 24;
+// In landscape either edge can have the A4's 40 px home-button corners.
+const LANDSCAPE_INSET: i32 = 40;
 const SWIPE_BAND: i16 = 64;
 const PULL_DISTANCE: i32 = 44;
 const ROW: i32 = 64;
@@ -37,31 +38,38 @@ impl Rect {
     }
 }
 
-struct Layout { width: i32, height: i32, dual: bool }
+struct Layout { width: i32, height: i32, top: i32, inset: i32, dual: bool }
 
 impl Layout {
     fn new(orientation: Orientation, dual: bool) -> Self {
-        let (width, height) = if orientation.is_landscape() { (HEIGHT, WIDTH) } else { (WIDTH, HEIGHT) };
-        Self { width: width as i32, height: height as i32, dual }
+        let screen = orientation.screen(SCREEN);
+        Self {
+            width: i32::from(screen.width), height: i32::from(screen.height),
+            top: i32::from(screen.safe.top),
+            inset: if orientation.is_landscape() { LANDSCAPE_INSET } else { i32::from(screen.safe.left) },
+            dual,
+        }
     }
 
-    fn right(&self) -> i32 { self.width - if self.width > self.height { 8 } else { 24 } }
-    fn status_top(&self) -> i32 { TOP + ROW * (2 + i32::from(self.dual)) }
+    fn left(&self) -> i32 { self.inset + 24 }
+    fn right(&self) -> i32 { self.width - self.left() }
+    fn status_top(&self) -> i32 { self.top + ROW * (2 + i32::from(self.dual)) }
     fn sheet(&self, retry: bool) -> Rect {
-        Rect::new(24, TOP, self.right() - 24, self.status_top() - TOP + FOOT + STATUS * i32::from(retry))
+        Rect::new(self.inset, self.top, self.width - 2 * self.inset, self.status_top() - self.top + FOOT + STATUS * i32::from(retry))
     }
     fn grabber(&self) -> Rect { Rect::new(self.width / 2 - 80, 0, 160, 48) }
-    fn toggle(&self) -> Rect { Rect::new(40, TOP, 222, ROW) }
-    fn close(&self) -> Rect { Rect::new(self.right() - 76, 0, 76, TOP + ROW) }
+    fn toggle(&self) -> Rect { Rect::new(self.left() - 8, self.top, 222, ROW) }
+    fn close(&self) -> Rect { Rect::new(self.right() - 52, 0, 76, self.top + ROW) }
     fn rail(&self, level: Level) -> Rect {
-        let y = TOP + ROW * match level { Level::Brightness => 1, Level::Warmth => 2 };
-        Rect::new(100, y, self.right() - 212, ROW)
+        let y = self.top + ROW * match level { Level::Brightness => 1, Level::Warmth => 2 };
+        let x = self.left() + 52;
+        Rect::new(x, y, self.right() - 88 - x, ROW)
     }
     fn slider(&self, level: Level) -> Rect {
         let rail = self.rail(level);
         Rect::new(rail.x - 12, rail.y, rail.w + 24, rail.h)
     }
-    fn retry(&self) -> Rect { Rect::new(self.right() - 152, self.status_top() + 10, 136, ROW) }
+    fn retry(&self) -> Rect { Rect::new(self.right() - 128, self.status_top() + 10, 136, ROW) }
 }
 
 enum Contact {

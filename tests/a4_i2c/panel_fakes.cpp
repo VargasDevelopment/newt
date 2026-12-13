@@ -11,6 +11,20 @@ bool light_on;
 extern "C" void preview_a4_light_pin(int high);
 #endif
 bool touch_released;
+// At reset the pad may still be held, but the digital output starts disabled and low.
+bool latch_high, latch_output, latch_held;
+esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level) {
+    assert(pin == 4);
+    latch_high = level == HIGH;
+    return ESP_OK;
+}
+esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
+    assert(pin == 4 && mode == GPIO_MODE_OUTPUT);
+    assert((latch_held || latch_high) && "cold boot drove the battery latch low");
+    latch_output = true;
+    return ESP_OK;
+}
+
 // Sleep preparation's pin holds and RTC routing, in order.
 std::string sleep_steps;
 void pinMode(int pin, int mode) {
@@ -26,10 +40,14 @@ void digitalWrite(int pin, int value) {
 }
 void delay(unsigned long) {}
 esp_err_t gpio_hold_dis(gpio_num_t pin) {
-    assert(pin == 3);
+    if (pin == 4) {
+        assert((!latch_held || (latch_high && latch_output)) && "wake released the battery latch too early");
+        latch_held = false;
+    } else assert(pin == 3);
     return ESP_OK;
 }
 esp_err_t gpio_hold_en(gpio_num_t pin) {
+    if (pin == 4) latch_held = true;
     sleep_steps += "hold " + std::to_string(pin) + "; ";
     return ESP_OK;
 }

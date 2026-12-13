@@ -200,6 +200,12 @@ void gray_ledger() {
     assert(restored.size() == 1 && restored[0].old == restored[0].next &&
            restored[0].bank[1].net == 0 && restored[0].bank[4].net == 0 &&
            restored[0].bank[3].net == 24 && "gray-to-B/W is a full bipolar refresh");
+    // Home drawer toggle and both slider releases after the opening pass.
+    for (unsigned i = 0; i < 3; ++i) {
+        f.frame[i] ^= 0xff;
+        const auto change = f.bw(RefreshMode::Fast);
+        assert(change.size() == 1 && change[0].bank[4].net == 36 && "drawer change needs one DU pass");
+    }
     init_contract(f.bus, 0x3a);
 }
 
