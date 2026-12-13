@@ -92,7 +92,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         {
             match (owner.saved_place_fallback, capture) {
                 (None, Some(metadata::ExitCapture::Now(slot, mount))) =>
-                    metadata::capture_exit(slot, mount, reader, &opened_digest, saved.locator, saved.sequence, &peers),
+                    metadata::capture_exit(slot, mount, reader, &opened_digest, saved.locator, saved.sequence, Some(&peers)),
                 (None, Some(metadata::ExitCapture::Peers(kept))) => *kept = Some(peers),
                 // Sleep keeps optional metadata off the path to its picture.
                 (Some(newt_reader_ui::SavedPlaceFallback::Exact), Some(metadata::ExitCapture::Now(slot, mount))) => {
@@ -100,7 +100,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                         metadata::repair_estimate(resources.pages, reader, &opened_digest, saved.locator,
                             &|| request.cancelled(), || crate::reader_metadata::invalidate_home_cache(&mut card.port(io)));
                     }
-                    metadata::capture_home_projection(slot, mount, reader, &opened_digest, saved.locator, saved.sequence);
+                    metadata::capture_exit(slot, mount, reader, &opened_digest, saved.locator, saved.sequence, None);
                 }
                 _ => {}
             }

@@ -116,7 +116,7 @@ impl Runtime {
         let Self { memory, exit_metadata, .. } = self;
         if let Some(memory) = memory.external_mut() {
             memory.lend(|memory| reader_book::metadata::capture_exit(exit_metadata, mount,
-                &memory.runtime.reader, &digest, saved.locator, saved.sequence, peers));
+                &memory.runtime.reader, &digest, saved.locator, saved.sequence, Some(peers)));
         }
     }
 

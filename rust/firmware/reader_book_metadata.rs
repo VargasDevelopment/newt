@@ -96,37 +96,29 @@ pub(crate) fn repair_estimate<S: IdentityStorage>(pages: &mut S, reader: &dyn Me
     pages.close_checkpoint_storage();
 }
 
-fn fill_home_fields(capture: &mut ExitMetadata, mount: u16, reader: &PhasedReader<'_, '_>, saved: Locator) {
+/// Take Home's optional capture at the saved place from the live reader. Its
+/// heap is taken only after the place and destination are saved, so on a
+/// tight heap it cannot cost either. Pass `None` for `peers` to refresh only
+/// `home.nhp` on an unchanged exit back to Home.
+pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, mount: u16, reader: &PhasedReader<'_, '_>,
+    digest: &Digest, saved: Locator, sequence: u32, peers: Option<&PeerLocators>,
+) {
+    if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
+    let Some(capture) = slot.as_deref_mut() else { return; };
+    let empty = PeerLocators::default();
+    capture.keep_identity(digest, saved, sequence, Some(reader.chapter_at(saved).label),
+        peers.unwrap_or(&empty), |at| reader.chapter_at(at));
     capture.mount = mount;
     // Home uses the saved character, before the reader's last-page 100% override.
     let page = reader.info();
     capture.percent = if page.overall_known && page.spine == saved.spine && page.char_start == saved.character {
         page.overall_percent
     } else { u8::MAX };
-}
-
-/// Take Home's optional capture at the saved place from the live reader. Its
-/// heap is taken only after the place and destination are saved, so on a
-/// tight heap it cannot cost either.
-pub(crate) fn capture_exit(slot: &mut Option<Fixed<ExitMetadata>>, mount: u16, reader: &PhasedReader<'_, '_>,
-    digest: &Digest, saved: Locator, sequence: u32, peers: &PeerLocators,
-) {
-    if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
-    let Some(capture) = slot.as_deref_mut() else { return; };
-    capture.keep_identity(digest, saved, sequence, Some(reader.chapter_at(saved).label), peers,
-        |at| reader.chapter_at(at));
-    fill_home_fields(capture, mount, reader, saved);
-    if let Some(estimate) = estimate_at(reader, saved) {
-        capture.keep_estimate(estimate);
+    if peers.is_some() {
+        if let Some(estimate) = estimate_at(reader, saved) {
+            capture.keep_estimate(estimate);
+        }
+    } else {
+        capture.identified = false;
     }
-}
-
-/// Refresh only `home.nhp` on an unchanged exit back to Home (e.g., after switching books).
-pub(crate) fn capture_home_projection(slot: &mut Option<Fixed<ExitMetadata>>, mount: u16,
-    reader: &PhasedReader<'_, '_>, digest: &Digest, saved: Locator, sequence: u32,
-) {
-    if slot.is_none() { *slot = Fixed::try_new_with(ExitMetadata::new); }
-    let Some(capture) = slot.as_deref_mut() else { return; };
-    capture.keep_projection(digest, saved, sequence, Some(reader.chapter_at(saved).label));
-    fill_home_fields(capture, mount, reader, saved);
 }

@@ -69,6 +69,7 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     fn record(&self, slot: usize) -> &[u8] {
         &self.scratch[KEY_BYTES + slot * BYTES..KEY_BYTES + (slot + 1) * BYTES]
     }
+    #[inline(never)]
     fn find_snapshot(&self, at: Locator) -> Option<usize> {
         let mut chosen = None;
         let mut generation = 0;
@@ -82,22 +83,17 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
         }
         chosen
     }
-    fn take_snapshot(&mut self, digest: &[u8; 32], stop: &dyn Fn() -> bool) -> bool {
-        let mut newest = 0;
-        for slot in 0..3 {
-            if stop() { return false; }
-            self.key(digest, slot);
-            let (key, rest) = self.scratch.split_at_mut(KEY_BYTES);
-            let record = &mut rest[slot * BYTES..(slot + 1) * BYTES];
-            let mut uncertain = false;
-            let found = self.store.inspect_identity(key, record, &mut uncertain);
-            if uncertain { return false; }
-            let usable = found && valid(record, digest);
-            if usable { newest = newest.max(get32(record, 56)); }
-            self.scratch[SNAPSHOT_STATE + slot] = u8::from(usable);
-        }
-        let Some(next) = newest.checked_add(1) else { return false; };
-        put32(self.scratch, NEXT_GENERATION, next);
+    #[inline(never)]
+    fn inspect_slot(&mut self, digest: &[u8; 32], slot: usize, newest: &mut u32) -> bool {
+        self.key(digest, slot);
+        let (key, rest) = self.scratch.split_at_mut(KEY_BYTES);
+        let record = &mut rest[slot * BYTES..(slot + 1) * BYTES];
+        let mut uncertain = false;
+        let found = self.store.inspect_identity(key, record, &mut uncertain);
+        if uncertain { return false; }
+        let usable = found && valid(record, digest);
+        if usable { *newest = (*newest).max(get32(record, 56)); }
+        self.scratch[SNAPSHOT_STATE + slot] = u8::from(usable);
         true
     }
     pub fn prepare_checkpoint<'label>(&mut self, digest: &[u8; 32], at: Locator, section: Section<'_>,
@@ -105,7 +101,13 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
     ) -> bool {
         if self.scratch.len() < CHECKPOINT_SCRATCH_BYTES { return false; }
         self.scratch[FAILED] = 0;
-        if !self.take_snapshot(digest, stop) { return false; }
+        let mut newest = 0;
+        self.scratch[SNAPSHOT_STATE + 2] = 0;
+        for slot in 0..2 {
+            if stop() || !self.inspect_slot(digest, slot, &mut newest) { return false; }
+        }
+        let Some(next) = newest.checked_add(1) else { return false; };
+        put32(self.scratch, NEXT_GENERATION, next);
         for slot in 0..2 {
             if peers.present & (1 << slot) != 0 {
                 if stop() { return false; }
@@ -115,11 +117,20 @@ impl<'a, S: IdentityStorage + ?Sized> Record<'a, S> {
         }
         if stop() { return false; }
         // Home searches all three slots. The freshly bound peer already
-        // describes this place unless the live label supersedes it.
+        // describes this place unless the live label supersedes it; only
+        // inspect fallback slot 2 when the peers do not already cover it.
         let label = cstr(section.label);
-        if let Some(latest) = self.find_snapshot(at)
-            && (label.is_empty() || cstr(&self.record(latest)[60..]) == label)
-        { return true; }
+        for check_fallback in [false, true] {
+            if check_fallback {
+                if !self.inspect_slot(digest, 2, &mut newest) { return false; }
+                let Some(next) = newest.checked_add(1) else { return false; };
+                put32(self.scratch, NEXT_GENERATION, next);
+            }
+            if let Some(latest) = self.find_snapshot(at)
+                && (label.is_empty() || cstr(&self.record(latest)[60..]) == label)
+            { return true; }
+        }
+        if stop() { return false; }
         self.save_slot(digest, 2, at, section)
     }
     fn bind_peer<'label>(&mut self, digest: &[u8; 32], slot: usize, at: Locator,

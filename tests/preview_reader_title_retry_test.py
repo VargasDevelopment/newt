@@ -108,6 +108,8 @@ def interrupted_lookup(binary, *, baseline=None, leave=False):
         payload = bytearray(original[:-12])
         payload[72] = ord('X') if payload[72] != ord('X') else ord('Y')
         record.write_bytes(payload + struct.pack('<II4s', zlib.crc32(payload), len(payload), b'NTCC'))
+        # Force Home to load the edited Meta title instead of hitting home.nhp.
+        (directory / 'seed-card/Newt/Cache/home.nhp').unlink(missing_ok=True)
         log = run(baseline or binary, directory, ())
         assert screen_of(log) == HOME and (directory / 'panel.bin').read_bytes() != expected_home, log
 
