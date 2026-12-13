@@ -100,7 +100,7 @@ impl Reader for Runtime {
         true
     }
 
-    fn on_page(&self) -> bool { self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page }
+    fn panel(&self) -> newt_reader_ui::ReaderPanel { self.reader_ui.panel }
 
     fn has_saved_place(&self) -> bool { self.saved.book != 0 }
 

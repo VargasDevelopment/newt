@@ -45,3 +45,49 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
     }
     true
 }
+
+/// What a drawn index means on the page shown, beyond the targets' geometry:
+/// Sleep screen's and Holiday outfits' first rows share a rectangle and an
+/// index. A press keeps the shown frame's touch epoch through its repaint only
+/// while this stays the same (and the repaint draws the same targets). Pages
+/// whose indices count from a scrolled window, or that change in steps (Books
+/// shelves, chapter lists, Quick Start), have no identity and always retire.
+#[cfg(feature = "a4")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Page {
+    /// The navigation state, less focus, counters and notices.
+    Device(DevicePage, app::AppState),
+    /// Statistics' indices are commands on the view shown.
+    Stats(newt_core::reading_history::HistoryView, newt_core::reading_history::HistoryMode),
+    Reader(newt_reader_ui::ReaderPanel),
+    PauseSettings,
+    /// The open drawer owns every press, whatever lies under it.
+    Drawer(super::frontlight::Controls),
+}
+
+#[cfg(feature = "a4")]
+pub(super) fn page(ui: &Application<'_>, reader: &impl Reader) -> Option<Page> {
+    use newt_reader_ui::ReaderPanel;
+    if ui.visit.setup_phase() != crate::computer_setup::Phase::Idle { return None; }
+    if let Some(controls) = ui.displayed.frontlight.as_ref().and_then(|drawer| drawer.controls()) {
+        return Some(Page::Drawer(controls));
+    }
+    Some(match ui.app.screen {
+        Screen::Device => Page::Device(app::device_page(&ui.app), app::AppState {
+            selected: 0, about_presses: 0, unlock_presses: 0, settings_row: app::SettingsRow::default(),
+            list_focus: 0, settings_notice: app::SettingsNotice::default(),
+            // Which About row has focus.
+            about: if ui.app.about == app::AboutView::WhatsNewRow { app::AboutView::Version } else { ui.app.about },
+            ..ui.app
+        }),
+        Screen::Stats => match &ui.visit {
+            crate::rest_app::VisitState::History(history) => Page::Stats(history.view, history.mode),
+            crate::rest_app::VisitState::Setup(_) => return None,
+        },
+        Screen::EpubReading if reader.panel() != ReaderPanel::Chapters => Page::Reader(reader.panel()),
+        Screen::TinyApp if ui.prompt.page().is_none()
+            && ui.installed.running().is_some_and(newt_tiny_app::pause::is_pocket_pause)
+            && ui.pause.state().view == newt_core::pause::View::Settings => Page::PauseSettings,
+        _ => return None,
+    })
+}
