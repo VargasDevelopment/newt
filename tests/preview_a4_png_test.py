@@ -12,6 +12,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from host_common import png_from_pbm
+import preview_driver
+import rust_preview
 
 
 def decoded(png):
@@ -36,10 +38,19 @@ def export(*arguments):
         return (Path(directory) / "preview.pbm").read_bytes(), (Path(directory) / "preview.png").read_bytes()
 
 
+# Settings, then Update and its GitHub check.
+CHECK = ["--screen", "device", "--actions", "next,next,next,next,next,next,activate,activate", "--update"]
+
+
 def main():
     pbm, png = export("--clock", "01:23")
     # Only the A4's own clock chip fixture can carry the invented time to Home.
     assert export("--clock", "14:59")[0] != pbm, "the A4 preview ignored its clock fixture"
+    # An X3 release answers neither A4 check, so both would read as unreachable.
+    firmware = rust_preview.build(a4=True)
+    ready, missing = (preview_driver.preview(firmware, CHECK + [name], a4=True)[0]
+                      for name in ("check-ready", "check-no-release"))
+    assert ready != missing, "the A4 GitHub check met X3 releases"
     header = b"P4\n552 768\n"
     assert pbm.startswith(header), pbm[:16]
     assert decoded(png) == (552, 768, pbm[len(header):]), "the A4 PNG lost PBM pixels"
@@ -49,7 +60,7 @@ def main():
         assert "528 x 792 or 792 x 528" in str(error), error
     else:
         raise AssertionError("an X3 export accepted an A4 frame")
-    print("PASS preview --a4 exports a lossless 552 x 768 PNG over A4 fixtures; X3 exports refuse A4 frames")
+    print("PASS preview --a4 exports a lossless 552 x 768 PNG over A4 fixtures and releases; X3 exports refuse A4 frames")
 
 
 if __name__ == "__main__":

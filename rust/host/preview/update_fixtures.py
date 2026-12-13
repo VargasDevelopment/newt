@@ -125,7 +125,7 @@ def release(version, channel='stable', target='xteink-x3'):
     }
 
 
-def update_world(name):
+def update_world(name, target='xteink-x3'):
     """(card offer version | None, card firmware files, app1 image or 'other',
     conf, http responses, needs a saved network) for one --update name."""
     world = dict(offer=NEWER, files={}, app1='other', conf={}, http={}, saved=False, status={})
@@ -186,17 +186,17 @@ def update_world(name):
                                        'wifi-wrong-password': {'wifi.join': 'wrong-password'},
                                        'wifi-not-found': {'wifi.join': 'not-found'}}[name])
     elif name == 'official-return':
-        world.update(offer=None, saved=True, running='0.5.1-dev.20261125.1', http=release('0.5.0'))
+        world.update(offer=None, saved=True, running='0.5.1-dev.20261125.1', http=release('0.5.0', target=target))
     elif name in ('check-latest', 'check-no-release', 'check-ready', 'check-downloading'):
-        world.update(offer=None, saved=True, http=release(RUNNING if name == 'check-latest' else NEWER))
+        world.update(offer=None, saved=True, http=release(RUNNING if name == 'check-latest' else NEWER, target=target))
         if name == 'check-no-release':
-            world.update(http={}, status={pointer_url(): 404})
+            world.update(http={}, status={pointer_url(target): 404})
         if name == 'check-downloading':
             world['conf'] = {'freeze': 'http.read', 'http.freeze_bytes': '256'}
     elif name in ('test-builds', 'test-builds-unconfirmed'):
         # The latest stable release is the running one; the test pointer is a test build.
         world.update(offer=None, saved=True,
-                     http={**release(RUNNING, 'stable'), **release(TEST_BUILD, 'test')})
+                     http={**release(RUNNING, 'stable', target), **release(TEST_BUILD, 'test', target)})
         if name == 'test-builds-unconfirmed':
             world['conf'] = {'store.drop': 'card-sync:/newt-sd/Newt/State/newt-builds.nrs'}
     else:
@@ -212,7 +212,7 @@ def write(directory, update=None, other_firmware='crossink', run=None, a4=False)
     """Fill `directory` (NEWT_PREVIEW_DIR) for one preview world. Without an
     `update`, the card offers nothing and Wi-Fi hears the default networks."""
     directory = Path(directory)
-    world = update_world(update) if update else dict(offer=None, files={}, app1='other', conf={},
+    world = update_world(update, 'eego-a4' if a4 else 'xteink-x3') if update else dict(offer=None, files={}, app1='other', conf={},
                                                      http={}, saved=False, status={})
     if other_firmware not in OTHERS:
         raise ValueError(f'unknown other firmware: {other_firmware}')
