@@ -79,8 +79,8 @@ def make_synthetic_epub(path: Path) -> None:
         'while the beacon turned.</p>\n'
     )
     # 12 standard single-line paragraphs + entry 13 with 0.8em bottom margin leave 92 px above
-    # content_bottom (744): fits an ascent-only 81 px row (clipping 'ℊ's 30 px descender at
-    # y=743), but requires 105 px with ink_extents so 'ℊ' moves cleanly onto page 2.
+    # content_bottom (744): fits an ascent-only 81 px row (cutting 'ℊ's 30 px descender at the
+    # ink box, y=747), but requires 105 px with ink_extents so 'ℊ' moves cleanly onto page 2.
     filler = ''.join(f'<p class="noindent">Watch log entry number {i}.</p>\n' for i in range(1, 13))
     ch4 = (
         filler
@@ -258,8 +258,8 @@ def check_portrait_descender_bottom(binary: Path, *, check_golden: bool = True) 
     width, height, stride, raw = parse_pbm(pbm1)
     if (width, height) != (528, 792):
         return f'unexpected portrait dimensions {(width, height)}'
-    # Without descender reserve, the 75 px 'g' is admitted onto page 1 at y=658 (baseline 733)
-    # and clips straight across the bottom content boundary rows y=740..744.
+    # Without descender reserve, the 75 px 'ℊ' is admitted onto page 1 at y=652 (baseline 727),
+    # inks rows y=740..744 and is cut straight across at the ink box (y=747).
     clip_edge = sum(row_ink(raw, stride, y, 16, 512) for y in range(740, 744))
     if clip_edge != 0:
         return f'oversized descender clipped at bottom content boundary ({clip_edge} px in y=740..744)'
@@ -414,12 +414,14 @@ def main():
         assert mid_fail is not None and 'overprints previous line' in mid_fail, (
             f'mid-page control did not fail as expected: {mid_fail!r}'
         )
+        # Unreserved ascent pushes the glyph above y=16. The reader paints accents
+        # up to y=8, so the glyph either inks the margin or is cut at y=8.
         top_fail = check_portrait_pagetop(disabled, check_golden=False)
-        assert top_fail is not None and 'clipped at top margin' in top_fail, (
+        assert top_fail is not None and ('bled into top margin' in top_fail or 'clipped at top margin' in top_fail), (
             f'page-top control did not fail as expected: {top_fail!r}'
         )
         sup_fail = check_portrait_sup(disabled, check_golden=False)
-        assert sup_fail is not None and 'clipped at top margin' in sup_fail, (
+        assert sup_fail is not None and ('bled into top margin' in sup_fail or 'clipped at top margin' in sup_fail), (
             f'superscript control did not fail as expected: {sup_fail!r}'
         )
 

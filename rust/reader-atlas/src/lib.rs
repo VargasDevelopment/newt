@@ -113,16 +113,23 @@ fn kern(f: &Face, a: &AddedFace, left: usize, right: usize) -> i32 {
     let key = (left * ASCII + right) as u16;
     f.ascii.binary_search_by_key(&key, |k| k.key).map_or(0, |i| i32::from(f.ascii[i].value16))
 }
+/// `margin` and `content_bottom` bound layout; `ink_top` and `ink_bottom` bound
+/// what `draw` paints. Ink outgrows layout's line box: stacked accents rise up
+/// to 4 px above the ascent and, at reading sizes, descenders hang up to 3 px
+/// under the 0.2 em descent, so the reader paints into the blank top margin and into the white
+/// gap above the slim bar (see `preferences::Geometry::ink_bottom`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Geometry { pub width: i32, pub height: i32, pub margin: i32, pub content_bottom: i32, pub bar_y: i32, pub footer_y: i32 }
+pub struct Geometry { pub width: i32, pub height: i32, pub margin: i32, pub content_bottom: i32, pub ink_top: i32, pub ink_bottom: i32, pub bar_y: i32, pub footer_y: i32 }
 impl Geometry {
     pub const fn reader(landscape: bool) -> Self {
         let (portrait_width, portrait_height) = (frame::WIDTH as i32, frame::HEIGHT as i32);
         let (width,height) = if landscape { (portrait_height,portrait_width) } else { (portrait_width,portrait_height) };
-        Self { width, height, margin: 16, content_bottom: height-48, bar_y: height-42, footer_y: height-33 }
+        Self { width, height, margin: 16, content_bottom: height-48, ink_top: 8, ink_bottom: height-45, bar_y: height-42, footer_y: height-33 }
     }
+    /// Checks exactly the box `draw` clips to, so no glyph can write outside the frame.
     pub fn valid(self) -> bool {
-        frame::is_frame_size(self.width as usize, self.height as usize) && self.margin >= 0 && self.margin < self.width/2 && self.margin < self.height && self.content_bottom >= self.margin && self.content_bottom <= self.height
+        frame::is_frame_size(self.width as usize, self.height as usize) && self.margin >= 0 && self.margin < self.width/2
+            && self.ink_top >= 0 && self.ink_top <= self.ink_bottom && self.ink_bottom <= self.height
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,8 +260,8 @@ impl ReaderAtlas {
         };
         let clip_left = i64::from(geometry.margin - overhang);
         let clip_right = i64::from(geometry.width - geometry.margin + overhang);
-        let clip_top = i64::from(geometry.margin);
-        let clip_bottom = i64::from(geometry.content_bottom);
+        let clip_top = i64::from(geometry.ink_top);
+        let clip_bottom = i64::from(geometry.ink_bottom);
         let frame_stride = geometry.width as usize / 8;
         if size == g.px && left + i64::from(inset_x) >= clip_left && left + i64::from(right) <= clip_right
             && top + i64::from(inset_y) >= clip_top && top + i64::from(bottom) <= clip_bottom

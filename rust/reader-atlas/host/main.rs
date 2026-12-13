@@ -24,7 +24,8 @@ fn run() -> Result<(),String> {
         let cp=u32::try_from(v[0]).map_err(|_|"cp")?; let right=u32::try_from(v[1]).map_err(|_|"right")?;
         let px=u16::try_from(v[2]).map_err(|_|"px")?; let style=u8::try_from(v[3]).map_err(|_|"style")?;
         let cv = |i:usize| i32::try_from(v[i]).map_err(|_|"coordinate".to_owned());
-        let g=Geometry { width:cv(4)?,height:cv(5)?,margin:cv(6)?,content_bottom:cv(7)?,bar_y:0,footer_y:0 };
+        // The frozen A1 request carries only the layout box; paint clips to it.
+        let g=Geometry { width:cv(4)?,height:cv(5)?,margin:cv(6)?,content_bottom:cv(7)?,ink_top:cv(6)?,ink_bottom:cv(7)?,bar_y:0,footer_y:0 };
         let x=cv(8)?; let baseline=cv(9)?;
         let len=usize::try_from(v[10]).map_err(|_|"length")?;
         let fill=u8::try_from(v[11]).map_err(|_|"fill")?;

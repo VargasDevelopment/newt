@@ -88,7 +88,7 @@ fn native_sizes_draw_their_own_bitmaps() {
                     bits[bit/8] & (0x80>>(bit%8)) != 0
                 };
                 // (left edge, top edge) of the shape: aligned, unaligned, then clipped at the left and top margins.
-                for (left,top) in [(96,300),(99,300),(geometry.margin-w/2-3,geometry.margin-h/2)] {
+                for (left,top) in [(96,300),(99,300),(geometry.margin-w/2-3,geometry.ink_top-h/2)] {
                     let (pen,baseline)=(left-i32::from(g.left)-inset_x,top+i32::from(g.top)-inset_y);
                     let overhang=if pen >= geometry.margin && pen+cell(ReadingFont::Lexend,f,a,index,size,style) <= geometry.width-geometry.margin { geometry.margin/2 } else { 0 };
                     let (clip_left,clip_right)=(geometry.margin-overhang,geometry.width-geometry.margin+overhang);
@@ -97,7 +97,7 @@ fn native_sizes_draw_their_own_bitmaps() {
                     for y in (top-2).max(0)..top+h+2 {
                         for x in (left-8).max(0)..(left+w+8).min(geometry.width) {
                             let expected=(left..left+w).contains(&x) && (top..top+h).contains(&y)
-                                && (clip_left..clip_right).contains(&x) && (geometry.margin..geometry.content_bottom).contains(&y)
+                                && (clip_left..clip_right).contains(&x) && (geometry.ink_top..geometry.ink_bottom).contains(&y)
                                 && inked(x-left,y-top);
                             let bit=y as usize*width+x as usize;
                             assert_eq!(frame[bit/8] & (0x80>>(bit%8)) != 0, expected,
@@ -176,7 +176,7 @@ fn ink_extents_matches_draw_for_every_atlas_glyph() {
             }
         }
     }
-    // Concrete pixel check: placing Ǚ at margin + above and ℊ at content_bottom - below loses 0 ink bits.
+    // Concrete pixel check: placing Ǚ at ink_top + above and ℊ at ink_bottom - below loses 0 ink bits.
     let geom = Geometry::reader(false);
     let mut center = std::vec![0u8; 52272];
     let mut edge = std::vec![0u8; 52272];
@@ -186,7 +186,7 @@ fn ink_extents_matches_draw_for_every_atlas_glyph() {
         center.fill(0);
         edge.fill(0);
         f.draw(&mut center, geom, 100, 400, cp, 75, 0).unwrap();
-        let baseline = if at_top { geom.margin + i32::from(above) } else { geom.content_bottom - i32::from(below) };
+        let baseline = if at_top { geom.ink_top + i32::from(above) } else { geom.ink_bottom - i32::from(below) };
         f.draw(&mut edge, geom, 100, baseline, cp, 75, 0).unwrap();
         assert!(bits(&center) > 0);
         assert_eq!(bits(&edge), bits(&center), "U+{cp:04X} clipped at edge baseline {baseline}");
@@ -224,4 +224,66 @@ fn case_tables_cover_every_atlas_bicameral_pair() {
     assert!(checked_lower >= 500, "expected >= 500 lower atlas pairs, got {checked_lower}");
     assert_eq!(case::to_lower('İ' as u32), 'i' as u32);
     assert_eq!(case::to_upper('ß' as u32), 'ß' as u32);
+}
+/// Two math symbols hang past the 3 px ink allowance: ℊ by up to 4 px and ⇶
+/// by 1 px at 34 px. Mid-page that ink already reaches into the next line's box;
+/// on a page's last line the ink box clips it.
+const DEEPER_THAN_THE_INK_BOX: [u32; 2] = [0x210a, 0x21f6];
+/// Layout puts a page's first baseline at `margin + ascent` and its tightest
+/// last baseline at `content_bottom - (line_height - ascent)`. Every glyph,
+/// in every face, size and orientation, must keep all its ink inside the ink
+/// box from either line, measured from what `draw` actually inks.
+#[test]
+fn every_glyph_keeps_its_ink_on_the_first_and_last_line() {
+    use newt_core::preferences::TextSize;
+    let free = Geometry { ink_top: 0, ink_bottom: Geometry::reader(false).height, ..Geometry::reader(false) };
+    let stride = free.width as usize / 8;
+    let mut frame = std::vec![0u8; stride * free.height as usize];
+    let (pen, baseline) = (200, 300);
+    let codepoints = (32u32..127).chain(kReaderExtraCodepoints.iter().chain(&kReaderAddedCodepoints).map(|&c| u32::from(c)));
+    let (mut checked, mut deeper) = (0, std::collections::BTreeSet::new());
+    for font in ReadingFont::ALL {
+        let mut atlas = ReaderAtlas::new(font);
+        for px in TextSize::ALL.map(TextSize::px) {
+            let (line, ascent) = (i32::from(atlas.line_height(px)), i32::from(atlas.ascent(px)));
+            for cp in codepoints.clone() {
+                for style in 0u8..4 {
+                    // Ink rows within a window well beyond any reading-size glyph.
+                    let (rows, bytes) = ((baseline - 3 * i32::from(px)) as usize..(baseline + 2 * i32::from(px)) as usize, 16..40);
+                    atlas.draw(&mut frame, free, pen, baseline, cp, px, style).unwrap();
+                    let inked: std::vec::Vec<i32> = rows.clone().filter(|&y| frame[y * stride..][bytes.clone()].iter().any(|&b| b != 0)).map(|y| y as i32).collect();
+                    for y in rows { frame[y * stride..][bytes.clone()].fill(0); }
+                    let (Some(&top), Some(&bottom)) = (inked.first(), inked.last()) else { continue };
+                    for landscape in [false, true] {
+                        let g = Geometry::reader(landscape);
+                        assert!(baseline - top <= ascent + g.margin - g.ink_top,
+                            "{font:?} {px} px style {style} U+{cp:04X} rises {} px above a {ascent} px ascent", baseline - top);
+                        let fits = bottom + 1 - baseline <= line - ascent + g.ink_bottom - g.content_bottom;
+                        if !fits && DEEPER_THAN_THE_INK_BOX.contains(&cp) { deeper.insert(cp); continue; }
+                        assert!(fits, "{font:?} {px} px style {style} U+{cp:04X} hangs {} px below its baseline", bottom + 1 - baseline);
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(frame.iter().all(|&b| b == 0), "a glyph inked outside its measured window");
+    assert!(checked > 2 * 5 * 4 * 2000);
+    assert_eq!(deeper.into_iter().collect::<std::vec::Vec<_>>(), DEEPER_THAN_THE_INK_BOX, "stale exemption");
+}
+/// The page paints with this geometry and the chrome erases with the core
+/// one; they must agree, and the ink box must hold the layout box and leave
+/// white rows above the bar.
+#[test]
+fn page_and_chrome_share_one_geometry_with_a_gap_above_the_bar() {
+    use newt_core::preferences::{Orientation, ViewSettings, geometry};
+    for orientation in Orientation::ALL {
+        let chrome = geometry(ViewSettings { orientation, ..ViewSettings::default() });
+        let page = Geometry::reader(orientation.is_landscape());
+        assert!(page.valid());
+        assert_eq!([page.width, page.height, page.margin, page.content_bottom, page.ink_bottom, page.bar_y, page.footer_y],
+            [chrome.width, chrome.height, chrome.margin, chrome.content_bottom, chrome.ink_bottom, chrome.bar_y, chrome.footer_y].map(i32::from));
+        assert!(page.ink_top <= page.margin && page.content_bottom <= page.ink_bottom, "{orientation:?}");
+        assert!(page.bar_y - page.ink_bottom >= 3, "{orientation:?}");
+    }
 }
