@@ -65,7 +65,7 @@ fn transient_paint_and_overflow_cannot_publish_partial_targets() {
     assert_eq!(home_key(&mut touch, true, transient), None);
 
     let targets = touch.stage(SCREEN);
-    for _ in 0..16 { assert!(targets.push(ACTIVATE)); }
+    for _ in 0..TARGETS { assert!(targets.push(ACTIVATE)); }
     assert!(!targets.push(ACTIVATE));
     touch.completed(Orientation::Portrait);
     let overflow = touch.capture_frame().generation;
@@ -101,6 +101,32 @@ fn focus_only_repaint_retains_rectangles_and_retires_queued_samples() {
     let after = touch.capture_frame().generation;
     assert!(tap(&mut touch, after, ROW_POINT).is_some());
     assert_eq!(home_key(&mut touch, false, after), Some(PanelAction::Home));
+}
+
+#[test]
+fn held_repaint_keeps_its_targets_live_until_the_page_changes() {
+    let mut touch = TouchDispatch::default();
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    let key = Some(ResolvedTap { action: Action::Activate, index: Some(2) });
+    // A typed key repaints the same targets: a tap made during that refresh
+    // and one queued behind it both still land.
+    touch.hold();
+    assert_eq!(touch.capture_frame().generation, shown);
+    assert_eq!(tap(&mut touch, shown, ROW_POINT), key);
+    touch.completed(Orientation::Portrait);
+    assert_eq!(tap(&mut touch, shown, ROW_POINT), key);
+    // A key that changes the page retires them.
+    touch.hold();
+    touch.suspend();
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    assert_eq!(tap(&mut touch, shown, ROW_POINT), None);
+    // Only a published page can be held.
+    touch.invalidate();
+    touch.hold();
+    assert!(!touch.turning());
 }
 
 #[test]
@@ -342,5 +368,23 @@ fn overlay_or_rotation_retires_turns_and_swipes() {
         for x in [Some(150), Some(40), None] {
             assert_eq!(touch.resolve(page_event(shown, x)), None);
         }
+    }
+}
+
+#[test]
+fn shelf_swipes_turn_and_menu_swipes_stay_inert() {
+    for (shelf, from, to, expected) in [
+        (true, 150, 40, Some(Action::Next)),
+        (true, 40, 150, Some(Action::Previous)),
+        (false, 150, 40, None),
+        (false, 40, 150, None),
+    ] {
+        let mut touch = TouchDispatch::default();
+        if shelf { assert!(touch.stage_shelf().push(ACTIVATE)); } else { stage(&mut touch); }
+        touch.completed(Orientation::Portrait);
+        let shown = touch.capture_frame().generation;
+        let swiped = [Some(from), Some(to), None].into_iter()
+            .fold(None, |turned, x| turned.or(touch.resolve(page_event(shown, x))));
+        assert_eq!(swiped, expected.map(|action| PanelAction::Tap(ResolvedTap { action, index: None })));
     }
 }

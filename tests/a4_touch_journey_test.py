@@ -142,10 +142,11 @@ def saved_state(firmware):
 
 
 def modal_boundary(firmware):
-    # Beside the time zone modal, over Settings' Update row: the tap only
-    # dismisses the modal and never reaches the page under it.
+    # Right of the time zone modal, over Settings' Update row: the tap only
+    # dismisses the modal and never reaches the page under it. The row's rect is
+    # smaller than the modal's outside one there, so a leaked row would win.
     settings, _ = frame_after(firmware, [10], ((440, 658), (500, 120)))
-    dismissed, _ = frame_after(firmware, [10, 11, 12], ((440, 658), (160, 182), (38, 457), (500, 120)))
+    dismissed, _ = frame_after(firmware, [10, 11, 12], ((440, 658), (160, 182), (505, 446), (500, 120)))
     assert dismissed == settings, "a tap beside the modal reached the Settings page under it"
 
 

@@ -61,7 +61,10 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
                 Err(_) => leave(ui, view, Some(logical), sdk, events, "Newt"),
             };
             last_press = ui.bus.board.millis();
-            ui.suspend_touch(events.control);
+            // A key that keeps the keyboard's layout repaints the same targets,
+            // so taps queued behind it stay live rather than expiring unseen.
+            let keyboard = update::keyboard_layout(view);
+            if keyboard.is_some() { ui.hold_touch(events.control); } else { ui.suspend_touch(events.control); }
             let navigable = matches!(view.page, update::UpdatePage::List | update::UpdatePage::Networks | update::UpdatePage::Password);
             // A Back tap can return from a page with no cursor to a list that has one.
             let modality_changed = INPUT_CAPS.touch_first() && source.is_some_and(|source| {
@@ -69,6 +72,10 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             });
             let mut intent = update::dispatch_update(view, action, side, &Wipe);
             if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }
+            if keyboard.is_some() && (update::keyboard_layout(view) != keyboard
+                || !matches!(intent, UpdateIntent::None | UpdateIntent::Repaint)) {
+                ui.suspend_touch(events.control);
+            }
             let result = match intent {
                 UpdateIntent::None => {
                     ui.resume_touch(events.control);

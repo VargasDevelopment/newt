@@ -4,7 +4,10 @@ use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, RuntimeMod
 use crate::{ResolvedTap, resolve, touch::{Direction, PanelEvent, TouchFrame, TouchOutcome,
     TouchThresholds, TouchTracker}};
 
-pub type Targets = HitTargets<16>;
+/// Room for the densest page: the Wi-Fi password keyboard's 41 keys and Back.
+/// A page with more targets publishes none, so pages assert they fit.
+pub const TARGETS: usize = 42;
+pub type Targets = HitTargets<TARGETS>;
 
 /// Only admitted input can change presentation. A failed panel boot pins focus.
 #[derive(Default)]
@@ -105,6 +108,7 @@ pub struct TouchDispatch {
     tracker: TouchTracker,
 }
 
+/// `Turning` holds the published targets through a repaint (see `hold`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase { Invalid, Published, Suspended, Staged, Turning }
 
@@ -196,9 +200,18 @@ impl TouchDispatch {
     }
 
     pub fn suspend_for(&mut self, action: Action) {
-        if self.phase == Phase::Published && self.surface == Surface::Page
-            && matches!(action, Action::Next | Action::Previous)
-        {
+        if self.surface == Surface::Page && matches!(action, Action::Next | Action::Previous) {
+            self.hold();
+        } else {
+            self.suspend();
+        }
+    }
+
+    /// Keep the published targets through a repaint that draws the same ones
+    /// (a page turn, a typed key), so contacts aimed at them stay live. A later
+    /// `suspend` or `stage` still retires them.
+    pub fn hold(&mut self) {
+        if self.phase == Phase::Published {
             self.phase = Phase::Turning;
         } else {
             self.suspend();
@@ -274,9 +287,10 @@ impl TouchDispatch {
                     TouchOutcome::Tap(point) => {
                         return resolve(point, &self.targets, sample.generation, 0).map(PanelAction::Tap);
                     }
-                    TouchOutcome::Swipe(Direction::Left) if self.surface == Surface::Page => Action::Next,
+                    // Pages turn, and so do Books' shelves; menus keep swipes inert.
+                    TouchOutcome::Swipe(Direction::Left) if self.surface != Surface::Other => Action::Next,
                     TouchOutcome::Swipe(Direction::Right) | TouchOutcome::LeftEdgeBack
-                        if self.surface == Surface::Page => Action::Previous,
+                        if self.surface != Surface::Other => Action::Previous,
                     _ => return None,
                 };
                 Some(PanelAction::Tap(ResolvedTap { action, index: None }))

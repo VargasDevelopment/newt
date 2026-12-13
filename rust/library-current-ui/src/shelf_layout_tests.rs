@@ -188,7 +188,7 @@ fn direct_selection_translates_visible_slots_and_skips_focus_paint() {
     assert!(paint_with_targets(Some(&mut catalog), &mut NoFiles, &mut state, Some(&mut frame), &bar, None, &mut targets, 1));
     let frame_before = frame;
     assert!(targets.as_slice()[BACK].index.is_some_and(|slot| state.select_slot(count, slot)));
-    assert_eq!(dispatch(&mut state, count, Action::Activate), LibraryIntent::AddBooks);
+    assert_eq!(dispatch(&mut state, count, Action::Activate, bar.modality), LibraryIntent::AddBooks);
     assert_eq!(frame, frame_before);
     assert!(!state.focus_pending);
 
@@ -197,15 +197,109 @@ fn direct_selection_translates_visible_slots_and_skips_focus_paint() {
     assert!(paint_with_targets(Some(&mut catalog), &mut NoFiles, &mut state, Some(&mut frame), &bar, None, &mut targets, 2));
     assert_eq!(targets.as_slice().len(), 2 + BACK);
     assert!(!state.select_slot(count, 2));
-    assert_eq!(dispatch(&mut state, count, Action::Next), LibraryIntent::Repaint);
+    assert_eq!(dispatch(&mut state, count, Action::Next, bar.modality), LibraryIntent::Repaint);
     assert!(paint_with_targets(Some(&mut catalog), &mut NoFiles, &mut state, Some(&mut frame), &bar, None, &mut targets, 3));
     assert_eq!(targets.generation(), 3);
     let frame_before = frame;
     assert!(targets.as_slice()[BACK].index.is_some_and(|slot| state.select_slot(count, slot)));
-    assert_eq!(dispatch(&mut state, count, Action::Activate), LibraryIntent::Open);
+    assert_eq!(dispatch(&mut state, count, Action::Activate, bar.modality), LibraryIntent::Open);
     assert_eq!(state.selected, 3);
     assert_eq!(frame, frame_before);
 
     state.no_card = true;
     assert!(!state.select_slot(count, 0));
+}
+
+#[test]
+fn touch_pages_whole_shelves_without_wrapping() {
+    use crate::{Action, Catalog, Frame, LibraryIntent, LibraryStatus, LibraryUiState, SystemBar,
+        dispatch, render_with_targets};
+    use crate::{PAGER_BOTTOM, PAGER_TARGET, PAGER_TOP};
+    use newt_core::{frame::{InteractionModality, LayoutRect, RuntimeModality}, hit_target::HitTargets};
+
+    let mut catalog = Catalog::default();
+    for name in [b"a.epub\0", b"b.epub\0", b"c.epub\0", b"d.epub\0", b"e.epub\0", b"f.epub\0", b"g.epub\0"] {
+        catalog.add(name, 1024, None, false);
+    }
+    assert_eq!(catalog.finish(), LibraryStatus::Ok);
+    let count = catalog.size();
+    let bar = SystemBar { modality: RuntimeModality::new(InteractionModality::TouchDirect), ..SystemBar::default() };
+    let mut frame: Frame = [0; FRAME_BYTES];
+    let mut targets = HitTargets::<16>::new(SCREEN);
+    // Add Books takes the first slot: shelves of Add + 3 books, then 4 books.
+    let mut state = LibraryUiState { add_books_available: true, add_books_focused: true, ..LibraryUiState::default() };
+    let pager = |action| {
+        let x = if action == Action::Next { PAGE_CLIP.x + PAGE_CLIP.width - PAGER_TARGET } else { PAGE_CLIP.x };
+        LayoutRect { left: x as u16, top: PAGER_TOP as u16, right: (x + PAGER_TARGET) as u16, bottom: PAGER_BOTTOM as u16 }
+    };
+    let mut shown = |state: &LibraryUiState<'_>, generation| {
+        render_with_targets(Some(&mut catalog), &mut NoFiles, state, Some(&mut frame), &bar, None, &mut targets, generation);
+        assert!(!targets.overflowed());
+        let mut sides = [false; 2];
+        for target in targets.as_slice().iter().filter(|t| t.index.is_none() && t.action != Action::Back) {
+            assert_eq!(target.rect, pager(target.action));
+            sides[usize::from(target.action == Action::Next)] = true;
+        }
+        sides
+    };
+    // X3's modality cannot be touch: its shelf never draws the pager, and its
+    // Previous and Next move the cursor instead.
+    if !INPUT_CAPS.touch_first() {
+        assert_eq!(shown(&state, 1), [false, false]);
+        return;
+    }
+    let turn = |state: &mut LibraryUiState<'_>, action| dispatch(state, count, action, bar.modality);
+
+    assert_eq!(shown(&state, 1), [false, true]);
+    assert_eq!(turn(&mut state, Action::Previous), LibraryIntent::None);
+    assert_eq!(turn(&mut state, Action::Next), LibraryIntent::Repaint);
+    assert_eq!((state.selected, state.add_books_focused), (3, false));
+    assert_eq!(shown(&state, 2), [true, false]);
+    assert_eq!(turn(&mut state, Action::Next), LibraryIntent::None);
+    assert_eq!(state.selected, 3);
+    // A tapped cover on this shelf still opens that book.
+    assert!(state.select_slot(count, 1));
+    assert_eq!(turn(&mut state, Action::Activate), LibraryIntent::Open);
+    assert_eq!(state.selected, 4);
+    assert_eq!(turn(&mut state, Action::Previous), LibraryIntent::Repaint);
+    assert_eq!(turn(&mut state, Action::Previous), LibraryIntent::None);
+    // Add books focus left by a turn, a cancelled tile tap, or a button press
+    // before a switch to touch is unseen, so it must not pause the shelf.
+    let buttons = RuntimeModality::default();
+    assert!(state.add_books_focused && !state.add_books_holds(bar.modality) && state.add_books_holds(buttons));
+    state.selected = 5;
+    assert!(state.select_slot(count, 0));
+    assert_eq!((state.selected, state.add_books_focused), (0, true));
+    assert!(!state.add_books_holds(bar.modality));
+    state.add_books_page = Some(crate::AddBooksPage::Ready);
+    assert!(state.add_books_holds(bar.modality));
+
+    for blocked in [LibraryUiState { loading: true, ..LibraryUiState::default() },
+                    LibraryUiState { no_card: true, ..LibraryUiState::default() }] {
+        let mut blocked = blocked;
+        assert_eq!(turn(&mut blocked, Action::Next), LibraryIntent::None);
+    }
+}
+
+#[test]
+fn touch_pager_sits_between_the_rule_and_the_page_bottom() {
+    use crate::{PAGER_BOTTOM, PAGER_TARGET, PAGER_TOP};
+    assert!(PAGER_TOP > SHELF.rule_top && PAGER_BOTTOM + 6 + 22 <= SHELF.text_bottom);
+    assert!(PAGER_BOTTOM <= i32::from(SCREEN.footer_top()));
+    assert!(2 * PAGER_TARGET < PAGE_CLIP.width && PAGER_BOTTOM - PAGER_TOP >= 48);
+}
+
+#[test]
+fn pager_targets_stop_short_of_any_page_counter() {
+    use crate::{PAGER_TARGET, pager_target};
+    for width in 0..=PAGE_CLIP.width {
+        let counter = (PAGE_CLIP.x + (PAGE_CLIP.width - width) / 2, width);
+        let [previous, next] = [false, true].map(|forward| pager_target(forward, counter));
+        assert!(previous.x == PAGE_CLIP.x && previous.x + previous.width <= counter.0);
+        assert!(next.x >= counter.0 + counter.1 && next.x + next.width == PAGE_CLIP.x + PAGE_CLIP.width);
+        assert!(previous.width <= PAGER_TARGET && next.width <= PAGER_TARGET);
+    }
+    // A short counter leaves each side its full reach.
+    let short = (PAGE_CLIP.x + PAGE_CLIP.width / 2 - 50, 100);
+    assert_eq!([false, true].map(|forward| pager_target(forward, short).width), [PAGER_TARGET; 2]);
 }

@@ -5,8 +5,8 @@
 pub(super) enum Kind { Text, Space, Shift, Mode, Delete, Submit }
 #[derive(Clone, Copy)]
 pub(super) struct Key { pub kind: Kind, pub byte: u8, pub width: i32 }
-pub(super) fn rows(symbols: bool) -> u8 { if symbols { 4 } else { 5 } }
-pub(super) fn columns(symbols: bool, shifted: bool, row: u8) -> u8 {
+pub(super) const fn rows(symbols: bool) -> u8 { if symbols { 4 } else { 5 } }
+pub(super) const fn columns(symbols: bool, shifted: bool, row: u8) -> u8 {
     if symbols {
         match row { 0 => 10, 1 => if shifted { 6 } else { 9 }, 2 => 8, 3 => 4, _ => 0 }
     } else {
@@ -57,4 +57,26 @@ pub(super) fn key(symbols: bool, shifted: bool, row: u8, column: u8) -> Option<K
         }
     };
     Some(Key { kind: Kind::Text, byte: bytes[at], width: 2 })
+}
+
+/// The most keys any layout draws (the letters: 10 + 10 + 9 + 9 + 3). A touch
+/// page holds a target for each, so its target list must have room for them all.
+pub const MOST_KEYS: usize = {
+    let mut most = 0;
+    let mut layout = 0;
+    while layout < 4 {
+        let (symbols, shifted) = (layout & 1 != 0, layout & 2 != 0);
+        let (mut keys, mut row) = (0, 0);
+        while row < rows(symbols) { keys += columns(symbols, shifted, row) as usize; row += 1; }
+        if keys > most { most = keys; }
+        layout += 1;
+    }
+    most
+};
+/// A key's touch target index: its row and column, one per key on every layout.
+pub(super) const fn target(row: u8, column: u8) -> u8 { row << 4 | column }
+/// The key a touch target names on the layout it was drawn for.
+pub(super) fn targeted(symbols: bool, shifted: bool, index: u8) -> Option<(u8, u8)> {
+    let (row, column) = (index >> 4, index & 15);
+    key(symbols, shifted, row, column).map(|_| (row, column))
 }

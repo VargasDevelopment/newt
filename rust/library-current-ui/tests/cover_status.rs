@@ -254,7 +254,7 @@ fn focus_and_full_paints_match_across_pages_and_cover_failures() {
         for action in [Action::Next, Action::Previous] {
             for _ in 1..names.len() + usize::from(add_books_available) {
                 let old_span = state.shelf_span();
-                assert_eq!(dispatch(&mut state, names.len(), action), LibraryIntent::Repaint);
+                assert_eq!(dispatch(&mut state, names.len(), action, bar.modality), LibraryIntent::Repaint);
                 let full = paint_with_targets(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame),
                     &bar, Some(&mut covers), &mut targets, 1);
                 assert_eq!(full, old_span != state.shelf_span());
@@ -282,21 +282,21 @@ fn unreadable_list_and_no_card_return_recompose_before_focus() {
     bar.modality = RuntimeModality::from_touch_ready(true);
     assert!(paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None));
     bar.modality = RuntimeModality::from_touch_ready(false);
-    assert_eq!(dispatch(&mut state, 2, Action::Next), LibraryIntent::Repaint);
+    assert_eq!(dispatch(&mut state, 2, Action::Next, RuntimeModality::default()), LibraryIntent::Repaint);
     assert_eq!(paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None),
                INPUT_CAPS.has_touch());
     render(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected), &bar, None);
     assert!(frame == expected);
-    assert_eq!(dispatch(&mut state, 2, Action::Previous), LibraryIntent::Repaint);
+    assert_eq!(dispatch(&mut state, 2, Action::Previous, RuntimeModality::default()), LibraryIntent::Repaint);
     assert!(!paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None));
     render(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected), &bar, None);
     assert!(frame == expected);
 
     state.no_card = true;
     assert!(paint_without_files(&mut state, Some(&mut frame), &bar));
-    assert_eq!(dispatch(&mut state, 0, Action::Back), LibraryIntent::Home);
+    assert_eq!(dispatch(&mut state, 0, Action::Back, RuntimeModality::default()), LibraryIntent::Home);
     state.no_card = false;
-    assert_eq!(dispatch(&mut state, 2, Action::Next), LibraryIntent::Repaint);
+    assert_eq!(dispatch(&mut state, 2, Action::Next, RuntimeModality::default()), LibraryIntent::Repaint);
     assert!(paint(Some(&mut catalog), &mut NoopFiles, &mut state, Some(&mut frame), &bar, None));
     render(Some(&mut catalog), &mut NoopFiles, &state, Some(&mut expected), &bar, None);
     assert!(frame == expected);

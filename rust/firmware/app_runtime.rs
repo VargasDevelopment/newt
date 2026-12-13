@@ -73,6 +73,8 @@ pub struct Press {
     pub catalog_count: usize,
     pub random: u32,
     pub wifi_saved: bool,
+    /// How the screen shows: touch's shelf has no cursor, so it pages.
+    pub modality: newt_core::frame::RuntimeModality,
 }
 
 impl AppRuntime<'_, '_> {
@@ -174,12 +176,12 @@ impl AppRuntime<'_, '_> {
             return Dispatch { changed: false, work: Work::ReaderAction(press.action) };
         }
         if self.rest.app.screen == Screen::Library {
-            return self.rest.dispatch_library(press.action, press.catalog_count);
+            return self.rest.dispatch_library(press.action, press.catalog_count, press.modality);
         }
         let changed = device_lifecycle::dispatch(home, self.rest.app, press.action, platform);
         self.rest.dispatch(
             &mut nvs::NvsBlobBackend::new(&mut home.nvs),
-            press.action, press.vertical, press.catalog_count, press.random, changed,
+            press.action, press.vertical, press.random, changed,
         )
     }
 }

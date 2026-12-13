@@ -2,19 +2,14 @@ use newt_system_ui::*;
 #[test]
 fn x3_system_page_geometry_matches_reviewed_frames() {
     assert_eq!((WIDTH, HEIGHT), (528, 792));
-    assert_eq!(SYSTEM_CARD, Card { x: 28, y: 64, width: 472, height: 654 });
-    assert_eq!(SYSTEM_CONTENT_LEFT, 50);
-    assert_eq!(SYSTEM_CONTENT_WIDTH, 428);
-    assert_eq!(SYSTEM_TITLE_TOP, 84);
-    assert_eq!(SYSTEM_BODY_TOP, 146);
+    assert_eq!(PAGE_CLIP, Card { x: 0, y: 64, width: 528, height: 684 });
+    assert_eq!((PAGE_LEFT, PAGE_WIDTH, PAGE_TITLE_TOP, PAGE_BODY_TOP, PAGE_BOTTOM), (26, 476, 69, 126, 724));
     let bar = SystemBar::default();
-    let buttons = SystemButtons::back_only(b"Back");
-    let mut legacy = [0; FRAME_BYTES];
-    let mut checked = [0; FRAME_BYTES];
-    SystemPage::new(Some(&mut legacy), &bar, buttons, Some(b"Settings"));
-    let contract = ButtonContract::from_buttons(buttons, ActionSet::SYSTEM_SLEEP);
-    SystemPage::with_contract(Some(&mut checked), &bar, contract, Some(b"Settings"));
-    assert!(legacy == checked);
+    let mut frame = [0xff; FRAME_BYTES];
+    SystemPage::primary(Some(&mut frame), &bar, SystemButtons::back_only(b"Back"), Some(b"Settings"), ());
+    // White paper under the header, from edge to edge: no card, no frost behind it.
+    let row = |y: i32| &frame[y as usize * (WIDTH / 8)..(y as usize + 1) * (WIDTH / 8)];
+    assert!((PAGE_BODY_TOP..PAGE_BOTTOM).all(|y| row(y).iter().all(|&byte| byte == 0)));
 }
 
 #[test]

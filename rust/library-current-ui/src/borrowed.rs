@@ -13,6 +13,6 @@ pub fn alpha15_library_ui_borrowed(
     covers: Option<&mut dyn LibraryCoverSource>,
     action: Action,
 ) -> (LibraryIntent, bool) {
-    let intent = dispatch(state, catalog.as_deref().map_or(0, Catalog::size), action);
+    let intent = dispatch(state, catalog.as_deref().map_or(0, Catalog::size), action, bar.modality);
     (intent, paint(catalog, files, state, frame, bar, covers))
 }
