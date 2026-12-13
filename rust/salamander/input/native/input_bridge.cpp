@@ -18,6 +18,7 @@ using PressEvent = uint8_t;
 #endif
 #if FREEINK_DEVICE_EEGO_A4
 #include "a4_buttons.h"
+#include "../../board/native/a4_wake_trace.h"
 #include <driver/rtc_io.h>
 using salamander::a4::Buttons;
 namespace {
@@ -43,6 +44,7 @@ void Buttons::update() {
         changed_at = now;
     } else if (now - changed_at >= 10) {
         edges = sample & ~stable;
+        salamander::a4::wake_trace::buttons(stable, sample);
         stable = sample;
     }
 }

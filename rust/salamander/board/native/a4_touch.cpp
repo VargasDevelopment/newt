@@ -6,12 +6,14 @@
 #include <driver/gpio.h>
 
 #include "BoardConfig.h"
+#include "a4_wake_trace.h"
 #include "gsl/EegoA4GslFirmware.h"
 
 namespace salamander::a4 {
 namespace {
 
 constexpr auto Touch = a4_i2c::Peripheral::Touch;
+using wake_trace::Event;
 constexpr auto& Board = BoardConfig::EEGO_A4;
 constexpr auto ResetPin = Board.touch.reset;
 static_assert(ResetPin >= 0);
@@ -110,10 +112,12 @@ esp_err_t load_firmware() {
 // Runs under start_touch's lease. Until Ready, poll_touch stays off the bus
 // and teardown joins first, so every Touch call meanwhile is this upload's.
 void load() {
+    wake_trace::gsl_load_begin();
     const auto result = load_firmware();
     if (result != ESP_OK) digitalWrite(ResetPin, LOW);
     a4_i2c::end_lease();
     state.store(result == ESP_OK ? Load::Ready : Load::Failed, std::memory_order_release);
+    wake_trace::mark(Event::GslLoadEnd, result == ESP_OK);
 }
 
 void loader(void*) {
@@ -136,6 +140,7 @@ void start_touch() {
     // Lease before the loader exists, so no client meets the bus between
     // this return and the loader's first transfer.
     a4_i2c::lease(Touch);
+    wake_trace::mark(Event::GslStart);
     // The UI and the input producer share one core. A transient task on the
     // other core keeps the upload off both; without one, load here as before.
     const BaseType_t other_core = xPortGetCoreID() == 0 ? 1 : 0;

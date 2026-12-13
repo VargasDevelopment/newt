@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "a4_peripherals.h"
+#include "a4_wake_trace.h"
 #include "board.h"
 
 #include <cstring>
@@ -134,7 +135,11 @@ bool write_clock_snapshot(uint8_t first, const uint8_t* bytes, size_t count) {
 extern "C" int32_t nb_clock_read(uint8_t *out, size_t len) {
     if (!out) return NB_NULL;
     if (len != 16) return NB_LENGTH;
-    return salamander::a4::read_clock_snapshot(out) == ESP_OK ? NB_OK : NB_IO;
+    namespace wake_trace = salamander::a4::wake_trace;
+    wake_trace::mark(wake_trace::Event::ClockBegin);
+    const bool read = salamander::a4::read_clock_snapshot(out) == ESP_OK;
+    wake_trace::mark(wake_trace::Event::ClockEnd, read);
+    return read ? NB_OK : NB_IO;
 }
 
 extern "C" int32_t nb_clock_snapshot(uint8_t *out, size_t len) {

@@ -4,7 +4,7 @@
 use super::{Runtime, picture_native::PictureIo, picture_slot::Slot};
 use crate::{app_image::{Application, Events, Home, PressState}, app_runtime::display,
     home_startup::CardPort, reader_action::{ActionStage, Trace}, reader_pages::ReaderPages};
-use newt_c3_board::{Error as BoardError, Refresh};
+use newt_c3_board::{Error as BoardError, Refresh, wake_role};
 use newt_core::{app::Screen, frame::{self, Frame}, resume_picture::{Binding, Footer,
     FooterView, Load, Record, Save, FILE_BYTES}, zip_container::Status};
 use newt_native_storage::chapter_cache::ChapterCacheStorage;
@@ -76,6 +76,7 @@ impl Runtime {
             home.bus.board.frame()?.try_into().map_err(|_| BoardError::Length)?, orientation);
         {
             let _action = trace.scope(ActionStage::BlockingDisplay);
+            wake_role!(Picture);
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
             #[cfg(feature = "dev-usb")]
             let panels = Some(&mut *ui.panels);

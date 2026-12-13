@@ -9,6 +9,7 @@
 #include <freertos/task.h>
 
 #include "BoardConfig.h"
+#include "a4_wake_trace.h"
 
 namespace salamander::a4_i2c {
 namespace {
@@ -144,9 +145,15 @@ void end_lease() { lessee.store(0, std::memory_order_release); }
 
 void await_lease(Peripheral peripheral) {
     const auto self = static_cast<uint8_t>(peripheral) + 1;
+    uint16_t waited = 0;  // Read only by the wake trace.
     for (auto owner = lessee.load(std::memory_order_acquire); owner && owner != self;
          owner = lessee.load(std::memory_order_acquire)) {
         vTaskDelay(1);
+        if (waited != UINT16_MAX) ++waited;
+    }
+    if (waited && peripheral == Peripheral::Clock) {
+        namespace trace = a4::wake_trace;
+        trace::mark(trace::Event::ClockLeaseWait, waited);
     }
 }
 

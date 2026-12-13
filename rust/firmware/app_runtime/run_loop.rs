@@ -13,7 +13,7 @@ use crate::{
     start_failure::{RETAINED, stop},
 };
 use core::{convert::Infallible, fmt::Write};
-use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError};
+use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError, wake_mark};
 use newt_core::{app::{self, Action, Screen}, frame::{INPUT_CAPS, InteractionModality}, update_confirm};
 use newt_input_policy::{self as input, Consumption, native::QueueItem, touch_dispatch::{HomeReturn, PanelAction}};
 use newt_native_input_owner::{InputStart, StartFailure, TaskNotRunning};
@@ -98,10 +98,12 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
     home.begin_clock();
     ui.begin_press(reader);
     if return_to_books {
+        wake_mark!(Destination, 2);
         ui.app.screen = Screen::Library;
         events.action.begin();
         reader.work(home, ui, Work::EnterLibrary, logical, events);
     } else if restored {
+        wake_mark!(Destination, 1);
         events.action.begin();
         reader.open_boot(home, ui, logical, events);
     }
@@ -113,6 +115,8 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
         {
             reader.preferences_result(!home.preferences.unavailable(), home.preferences.settings());
         }
+        // Only now is it known whether this wake shows Home or Quick Start.
+        wake_mark!(Destination, if ui.app.screen == Screen::QuickStart { 3 } else { 0 });
     }
     let mut initial = true;
     let mut refuse = computer_setup::Refuse::default();
@@ -320,6 +324,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     changed = true;
                 }
             }
+            // The frontlight drawer answers some actions itself; those count too.
+            wake_mark!(ActionAccepted, button.map_or(0x100, u16::from));
             #[cfg(feature = "a4")]
             if let DrawerInput::Repaint = ui.frontlight_action(home, action) {
                 ui.frontlight_paint_needed();
@@ -401,6 +407,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         let touching_drawer = ui.displayed.frontlight.as_ref().is_some_and(Drawer::touching);
         #[cfg(not(feature = "a4"))]
         let touching_drawer = false;
+        wake_mark!(ActionSettled, u16::from(changed || moved));
         if changed || moved {
             ui.read_info(home, events.action)?;
             if !continues_reopen(ui, reader) {

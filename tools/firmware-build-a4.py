@@ -3,6 +3,7 @@
 
 Defaults to the offline A4 build; pass --wifi-update for the opt-in ESP32-S3
 Wi-Fi/TLS/Update build lane (0 B Wi-Fi memory lending, standard S3 SDK ownership).
+--wake-trace adds the bench-only wake-to-read trace in a separate lane.
 """
 import argparse
 import configparser
@@ -128,6 +129,8 @@ def configuration(core, profile, build_id, date, *, crt_bundle=None):
         if crt_bundle is None:
             raise ValueError('Wi-Fi/Update A4 build requires the pinned TLS certificate bundle')
         extra_flags.append(rf'-DNEWT_CRT_BUNDLE_PATH=\"{crt_bundle}\"')
+    if profile.wake_trace:
+        extra_flags.append('-DNEWT_A4_WAKE_TRACE=1')
     env['build_flags'] = '\n'.join(extra_flags)
     config['env:newt_a4'] = env
     return config
@@ -137,8 +140,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wifi-update', action='store_true',
                         help='build the opt-in ESP32-S3 Wi-Fi/TLS/Update image (0 B Wi-Fi memory lending)')
+    parser.add_argument('--wake-trace', action='store_true',
+                        help='add the bench-only wake-to-read trace (never a shipping image)')
     args = parser.parse_args()
     profile = A4_WIFI_UPDATE if args.wifi_update else A4_OFFLINE
+    if args.wake_trace:
+        profile = profile.with_wake_trace()
 
     os.chdir(ROOT)
     store_value = os.environ.get('A4_COMPILER_STORE')
@@ -198,7 +205,8 @@ def main():
     bin_dir = store / 'gcc/xtensa-esp-elf/bin'
     verify(directory, bin_dir / 'xtensa-esp32s3-elf-nm',
            source['firmware_version'], '' if source['dirty'] else build_id, PartitionTable,
-           ROOT / 'rust/firmware/a4_partitions.csv', wifi_update=profile.wifi_update)
+           ROOT / 'rust/firmware/a4_partitions.csv', wifi_update=profile.wifi_update,
+           wake_trace=profile.wake_trace)
     firmware_bytes = (directory / 'firmware.bin').read_bytes()
     memory = elf_memory_usage(directory / 'firmware.elf', bin_dir / 'xtensa-esp32s3-elf-size')
     receipt = {**source, 'variant': profile.variant, 'image': IMAGE, 'features': list(profile.features),

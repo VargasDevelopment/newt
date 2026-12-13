@@ -7,7 +7,7 @@ use crate::{
     reader_image::cover_idle::{ShelfCoverState, shelf_view},
     rest_app::RestApp,
 };
-use newt_c3_board::{Error, MonotonicClock};
+use newt_c3_board::{Error, MonotonicClock, wake_role};
 use newt_core::{app::Screen, frame::Frame};
 use newt_input_policy::UiControl;
 use newt_library_current::{Catalog, LibraryStatus, scan::{self, FirmwareProgress, PaceNative, Report}};
@@ -210,6 +210,8 @@ impl<R: Reader> PaceNative for ScanPace<'_, '_, '_, '_, R> {
         self.ui.app.screen = Screen::Library;
         self.ui.library.loading = true;
         self.ui.press = crate::app_image::PressState::Idle;
+        // A wake trace's Books target is the finished shelf, never this card.
+        wake_role!(Working(newt_reader_ui::SlowWork::Loading));
         match self.ui.paint_library(self.home, self.logical, false, super::display::Composition::scoped(self.trace), ShelfCoverState::default(), self.control) {
             Ok(Some(painted)) => self.reader.note_library_paint(painted.view, painted.any_making, self.clock.millis()),
             Ok(None) => {}

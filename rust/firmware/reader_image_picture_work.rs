@@ -3,6 +3,7 @@
 use crate::{app_image::{Application, Events, Home, PressState}, app_runtime::display,
     home_startup::{ReaderScope, FirmwareCard}, reader_action::Trace, sdk::Sdk552,
     serial_console::SerialConsole};
+use newt_c3_board::wake_role;
 use newt_core::frame::Frame;
 use newt_reader_ui::{SlowWork, ViewSettings};
 
@@ -27,9 +28,12 @@ pub(super) fn answer_slow(scope: &mut ReaderScope<'_, '_, '_, '_, SerialConsole,
     let panels = Some(&mut *ui.panels);
     #[cfg(not(feature = "dev-usb"))]
     let panels = None;
-    let cleanup = match display::working_panel(scope.bus.panel, &mut ui.displayed, work,
-        &bar, settings, logical, panels, started, control, trace) {
-        Ok(cleanup) => cleanup, Err(_) => crate::app_power::stop(),
+    let cleanup = {
+        wake_role!(Working(work));
+        match display::working_panel(scope.bus.panel, &mut ui.displayed, work,
+            &bar, settings, logical, panels, started, control, trace) {
+            Ok(cleanup) => cleanup, Err(_) => crate::app_power::stop(),
+        }
     };
     ui.press = if cleanup { PressState::AnsweredCleanup } else { PressState::AnsweredFast };
     let now = scope.bus.panel.millis();

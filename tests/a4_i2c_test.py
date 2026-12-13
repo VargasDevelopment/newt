@@ -131,7 +131,7 @@ def main():
             for name, before, after, witness in (
                 ("loan-start", loan, start + loan, "build storage started touch"),
                 ("bw-start", start + "    panel.displayBuffer", "    panel.displayBuffer", "B/W paint missed touch start"),
-                ("gray-start", start + "#endif", "#endif", "gray paint missed touch start"),
+                ("gray-start", start + "    return paint.done", "    return paint.done", "gray paint missed touch start"),
             ):
                 assert wake.count(before) == 1, name
                 compile_wake(wake.replace(before, after))

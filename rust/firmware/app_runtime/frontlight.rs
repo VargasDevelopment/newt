@@ -262,6 +262,8 @@ impl Application<'_> {
                         Input::Pass => {}
                         Input::Consume => continue,
                         Input::Repaint => {
+                            // A drawer gesture never reaches the run loop's dispatch.
+                            newt_c3_board::wake_mark!(ActionAccepted, 0x100);
                             // Give the underlying tracker this lift as well. The
                             // next contact must start against the new frame.
                             touch.resolve(event);

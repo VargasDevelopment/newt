@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Frozen DEV action owner: one boot heap allocation, lexical observer loans.
 #![forbid(unsafe_code)]
-use newt_c3_board::MonotonicClock;
+use newt_c3_board::{MonotonicClock, wake_mark};
 pub use newt_core::reader_action_profile::ActionStage;
 #[cfg(feature = "dev-usb")]
 use newt_core::{reader_action_profile::{ReaderActionProfile, CacheMissReason, trace_reader_action},
@@ -200,6 +200,7 @@ impl<'a> Trace<'a> {
         { let _ = (self, event); false }
     }
     pub fn route(self, route: u32) {
+        wake_mark!(OpenRoute, route.trailing_zeros() as u16);
         #[cfg(feature = "dev-usb")]
         if let Some(owner) = self.profile() {
             match route {
@@ -214,6 +215,7 @@ impl<'a> Trace<'a> {
         let _ = route;
     }
     pub fn cache_miss(self, value: u8) {
+        wake_mark!(CacheMiss, value.into());
         #[cfg(feature = "dev-usb")]
         if let Some(owner) = self.profile() {
             let reason = match value {
