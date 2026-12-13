@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Capture epochs and targets for the last completed interactive paint.
-use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, RuntimeModality, SCREEN, Screen}, hit_target::HitTargets, preferences::Orientation};
-use crate::{ResolvedTap, resolve, touch::{PanelEvent, TouchFrame, TouchOutcome,
+use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, RuntimeModality, SCREEN, Screen}, hit_target::{HitTargets, Point}, preferences::Orientation};
+use crate::{ResolvedTap, resolve, touch::{Direction, PanelEvent, TouchFrame, TouchOutcome,
     TouchThresholds, TouchTracker}};
 
 pub type Targets = HitTargets<16>;
@@ -47,15 +47,15 @@ impl ModalityTracker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelAction {
     Tap(ResolvedTap),
-    /// A Home-key hold. The runtime returns Home through `HomeReturn`.
+    /// A Home-key press. The runtime returns Home through `HomeReturn`.
     Home,
 }
 
-/// Back presses one Home-key hold may send, the first included. The deepest
-/// chain today is three; the margin covers a page added later.
+/// Back presses one Home-key press may send, the first included. This covers all
+/// Quick Start steps, the zone picker and the return through Settings.
 const HOME_BACKS: u8 = 8;
 
-/// A Home-key hold returns Home through ordinary Back presses, so each screen
+/// A Home-key press returns Home through ordinary Back presses, so each screen
 /// keeps its own exit (overlays close, reading progress saves) and may refuse.
 /// Power stays Sleep only.
 #[derive(Default)]
@@ -99,13 +99,17 @@ pub struct TouchDispatch {
     targets: Targets,
     generation: u32,
     phase: Phase,
-    shelf: bool,
+    surface: Surface,
+    pending: Option<PanelAction>,
     orientation: Orientation,
     tracker: TouchTracker,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase { Invalid, Published, Suspended, Staged }
+enum Phase { Invalid, Published, Suspended, Staged, Turning }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface { Other, Shelf, Page }
 
 impl Default for TouchDispatch {
     fn default() -> Self {
@@ -113,7 +117,8 @@ impl Default for TouchDispatch {
             targets: Targets::new(SCREEN),
             generation: 0,
             phase: Phase::Invalid,
-            shelf: false,
+            surface: Surface::Other,
+            pending: None,
             orientation: Orientation::Portrait,
             tracker: TouchTracker::new(TouchThresholds::default()),
         }
@@ -134,7 +139,8 @@ impl TouchDispatch {
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.phase = Phase::Invalid;
-        self.shelf = false;
+        self.surface = Surface::Other;
+        self.pending = None;
     }
 
     pub fn stage(&mut self, screen: Screen) -> &mut Targets {
@@ -148,7 +154,7 @@ impl TouchDispatch {
     /// An empty list forces a full paint. Keep the published list's generation
     /// distinct from the blocking contact epoch until completed() retags it.
     pub fn stage_shelf(&mut self) -> &mut Targets {
-        let retain = self.shelf && self.orientation == Orientation::Portrait
+        let retain = self.surface == Surface::Shelf && self.orientation == Orientation::Portrait
             && matches!(self.phase, Phase::Published | Phase::Suspended);
         if retain {
             self.generation = self.generation.wrapping_add(1);
@@ -156,25 +162,52 @@ impl TouchDispatch {
         } else {
             self.stage(SCREEN);
         }
-        self.shelf = true;
+        self.surface = Surface::Shelf;
         &mut self.targets
+    }
+
+    /// Only an uninterrupted page turn can reuse the previous page's zones.
+    /// Opening a book, closing an overlay and rotating all stage fresh targets.
+    pub fn stage_page(&mut self, screen: Screen, orientation: Orientation) -> Option<&mut Targets> {
+        if self.phase == Phase::Turning && self.orientation == orientation && self.targets.screen() == screen {
+            return None;
+        }
+        self.stage(screen);
+        self.surface = Surface::Page;
+        Some(&mut self.targets)
     }
 
     /// A second epoch change rejects contacts captured while a refresh blocked.
     /// Transient paints publish no targets.
     pub fn completed(&mut self, orientation: Orientation) {
+        if self.phase == Phase::Turning && self.orientation == orientation {
+            self.phase = Phase::Published;
+            return;
+        }
         let staged = self.phase == Phase::Staged;
-        let shelf = self.shelf;
+        let surface = self.surface;
         self.invalidate();
         self.orientation = orientation;
         if staged && !self.targets.overflowed() && !self.targets.as_slice().is_empty() {
             self.targets.retag(self.generation);
             self.phase = Phase::Published;
-            self.shelf = shelf;
+            self.surface = surface;
+        }
+    }
+
+    pub fn suspend_for(&mut self, action: Action) {
+        if self.phase == Phase::Published && self.surface == Surface::Page
+            && matches!(action, Action::Next | Action::Previous)
+        {
+            self.phase = Phase::Turning;
+        } else {
+            self.suspend();
         }
     }
 
     pub fn suspend(&mut self) {
+        self.pending = None;
+        if self.phase == Phase::Turning { self.invalidate(); }
         if self.phase == Phase::Published {
             self.generation = self.generation.wrapping_add(1);
             self.phase = Phase::Suspended;
@@ -183,10 +216,37 @@ impl TouchDispatch {
 
     /// A no-op action or paint may keep the last completed frame.
     pub fn resume(&mut self) {
-        if self.phase == Phase::Suspended {
+        if self.phase == Phase::Turning {
+            self.phase = Phase::Published;
+        } else if self.phase == Phase::Suspended {
             self.phase = Phase::Staged;
             self.completed(self.orientation);
         }
+    }
+
+    pub fn turning(&self) -> bool { self.phase == Phase::Turning }
+
+    /// Drain the producer's existing queue at the end of the blocking refresh.
+    /// Coalesce turns, give Home priority and never replay a menu tap.
+    pub fn collect_turn(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>,
+        page_start: impl Fn(Point) -> bool,
+    ) {
+        if !self.turning() { return; }
+        while let Some(event) = receive() {
+            match self.gesture(event, &page_start) {
+                Some(PanelAction::Home) => self.pending = Some(PanelAction::Home),
+                Some(action @ PanelAction::Tap(ResolvedTap { action: Action::Next | Action::Previous, .. })) => {
+                    self.pending.get_or_insert(action);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn has_pending(&self) -> bool { self.pending.is_some() }
+
+    pub fn take_pending(&mut self) -> Option<PanelAction> {
+        if self.phase == Phase::Published { self.pending.take() } else { None }
     }
 
     pub fn take(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>) -> Option<PanelAction> {
@@ -198,23 +258,31 @@ impl TouchDispatch {
     }
 
     pub fn resolve(&mut self, event: PanelEvent) -> Option<PanelAction> {
+        self.gesture(event, |_| true)
+    }
+
+    fn gesture(&mut self, event: PanelEvent, page_start: impl Fn(Point) -> bool) -> Option<PanelAction> {
+        let interactive = matches!(self.phase, Phase::Published | Phase::Turning);
         match event {
             PanelEvent::Cancel => {
                 self.tracker = TouchTracker::new(TouchThresholds::default());
                 None
             }
             PanelEvent::Touch(sample) => {
-                // Consume lifts even in invalid frames, but never start a contact there.
-                let active = if self.phase == Phase::Published { self.generation } else { sample.generation.wrapping_add(1) };
-                let TouchOutcome::Tap(point) = self.tracker.sample(sample, active) else {
-                    return None;
+                let active = if interactive { self.generation } else { sample.generation.wrapping_add(1) };
+                let action = match self.tracker.sample_if(sample, active, page_start) {
+                    TouchOutcome::Tap(point) => {
+                        return resolve(point, &self.targets, sample.generation, 0).map(PanelAction::Tap);
+                    }
+                    TouchOutcome::Swipe(Direction::Left) if self.surface == Surface::Page => Action::Next,
+                    TouchOutcome::Swipe(Direction::Right) | TouchOutcome::LeftEdgeBack
+                        if self.surface == Surface::Page => Action::Previous,
+                    _ => return None,
                 };
-                // Painted rectangles are exact: Back stops at the card edge,
-                // and Books captions outside cover rectangles are inert.
-                resolve(point, &self.targets, sample.generation, 0).map(PanelAction::Tap)
+                Some(PanelAction::Tap(ResolvedTap { action, index: None }))
             }
-            PanelEvent::HomeKey { hold, generation } if self.phase == Phase::Published && generation == self.generation =>
-                Some(if hold { PanelAction::Home } else { PanelAction::Tap(ResolvedTap { action: Action::Back, index: None }) }),
+            PanelEvent::HomeKey { generation, .. } if generation == self.generation
+                && (interactive || self.phase == Phase::Suspended) => Some(PanelAction::Home),
             PanelEvent::HomeKey { .. } => None,
         }
     }

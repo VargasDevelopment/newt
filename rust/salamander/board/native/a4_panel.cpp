@@ -4,9 +4,12 @@
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <algorithm>
+#include <cstdlib>
 
 namespace {
 using salamander::a4::Contact;
+using salamander::a4::TouchPoint;
 
 using Kind = A4PanelKind;
 using Event = A4PanelEvent;
@@ -22,6 +25,9 @@ bool same_frame(Frame a, Frame b) {
 constexpr uint32_t SampleMs = 8;
 constexpr uint32_t HomeHoldMs = 700;
 constexpr size_t Capacity = 16;
+// Room to finish this swipe (peak, endpoint, lift), two more contacts
+// (down, peak, endpoint, lift each) and Home while the display blocks.
+constexpr size_t MotionLimit = Capacity - (3 + 2 * 4 + 1);
 StaticQueue_t queue_storage;
 alignas(Event) uint8_t events[Capacity * sizeof(Event)];
 QueueHandle_t queue;
@@ -30,10 +36,12 @@ Frame frame;
 
 Frame captured{};
 Contact previous = Contact::Invalid;
-salamander::a4::TouchPoint last_point{};
+TouchPoint start_point{}, last_point{}, farthest{};
+bool coalescing;
 uint32_t last_poll;
 uint32_t down_at;
 bool held;
+bool missed_read;
 bool polled;
 
 Frame capture() {
@@ -43,7 +51,7 @@ Frame capture() {
     return result;
 }
 
-void send(Kind kind, uint32_t now, salamander::a4::TouchPoint point = {}) {
+void send(Kind kind, uint32_t now, TouchPoint point = {}) {
     Event event{now, captured.generation, point.x, point.y, captured.orientation, kind};
     if (xQueueSend(queue, &event, 0) == pdPASS) return;
 
@@ -53,6 +61,28 @@ void send(Kind kind, uint32_t now, salamander::a4::TouchPoint point = {}) {
     event.kind = Kind::Cancel;
     xQueueSend(queue, &event, 0);
     previous = Contact::Invalid;
+}
+
+bool different(TouchPoint a, TouchPoint b) {
+    return a.x != b.x || a.y != b.y;
+}
+
+int travel(TouchPoint point) {
+    return std::max(std::abs(point.x - start_point.x), std::abs(point.y - start_point.y));
+}
+
+// Keep both the excursion (no false tap on return) and endpoint.
+void motion(TouchPoint point, uint32_t now, bool lift) {
+    if (!coalescing && !different(point, last_point)) return;
+    if (!lift && uxQueueMessagesWaiting(queue) >= MotionLimit) {
+        if (!coalescing || travel(point) > travel(farthest)) farthest = point;
+        coalescing = true;
+    } else {
+        if (coalescing && different(farthest, point)) send(Kind::Down, now, farthest);
+        if (previous != Contact::Invalid) send(Kind::Down, now, point);
+        coalescing = false;
+    }
+    last_point = point;
 }
 
 }  // namespace
@@ -89,40 +119,47 @@ extern "C" void np_a4_panel_poll(uint32_t now) {
     last_poll = now;
 
     const auto before = capture();
-    salamander::a4::TouchPoint point{};
+    TouchPoint point{};
     const auto current = salamander::a4::poll_touch(point);
     const auto after = capture();
     const bool contact_active = previous == Contact::Panel || previous == Contact::HomeKey;
-    const bool switched_contact = contact_active && current != previous && current != Contact::Lift;
-    if (current == Contact::Invalid || !same_frame(before, after) || switched_contact ||
-        (contact_active && !same_frame(captured, before))) {
-        if (previous == Contact::Panel) send(Kind::Cancel, now);
-        previous = Contact::Invalid;
+    const bool stable = same_frame(before, after) && (!contact_active || same_frame(captured, before));
+    // One missed bus slot need not split a contact. Corrupt reports, lost
+    // continuity and a second miss still require a clean lift.
+    if (stable && current == Contact::ReadError && !missed_read) {
+        missed_read = true;
         return;
     }
-    if (current == Contact::Lift && (previous == Contact::Invalid || previous == Contact::Lift)) {
-        captured = before;
+    missed_read = false;
+    // A pull can start or end beyond the glass. Only a zero count is a lift.
+    if (stable && current == Contact::Filtered) return;
+    if (!stable || current == Contact::Invalid || current == Contact::ReadError ||
+        (contact_active && current != previous && current != Contact::Lift)) {
+        if (previous == Contact::Panel) send(Kind::Cancel, now);
+        previous = current == Contact::Lift ? Contact::Lift : Contact::Invalid;
+        return;
+    }
+    if (!contact_active && current == Contact::Lift) {
         previous = Contact::Lift;
         return;
     }
-    if (previous == Contact::Invalid || (previous == Contact::Lift && !same_frame(captured, before))) {
-        previous = Contact::Invalid;
-        return;
-    }
+    if (previous == Contact::Invalid) return;
     if (previous == Contact::Lift) {
+        captured = before;
         down_at = now;
         held = false;
     }
 
     const auto last = previous;
     previous = current;
-    if (current == Contact::Panel) {
-        if (last != Contact::Panel || point.x != last_point.x || point.y != last_point.y) {
-            last_point = point;
-            send(Kind::Down, now, point);
-        }
-    } else if (last == Contact::Panel) {
-        send(Kind::Up, now);
+    if (last == Contact::Panel) {
+        const bool lift = current == Contact::Lift;
+        motion(lift ? last_point : point, now, lift);
+        if (lift && previous != Contact::Invalid) send(Kind::Up, now);
+    } else if (current == Contact::Panel) {
+        start_point = last_point = point;
+        coalescing = false;
+        send(Kind::Down, now, point);
     } else if (current == Contact::HomeKey && !held && now - down_at >= HomeHoldMs) {
         held = true;
         send(Kind::HomeHold, now);

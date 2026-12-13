@@ -345,6 +345,11 @@ extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
 extern "C" int preview_a4_begin() { return np_a4_panel_begin(); }
 
 extern "C" void preview_a4_sample(unsigned count, unsigned raw_x, unsigned raw_y) {
+    if (count == 2) {
+        // The preview's cancellation marker means two real fingers.
+        touch_frame = {2, 0, 0, 0, 100, 0, 100, 0, 200, 0, 200, 0};
+        return;
+    }
     touch_frame = {uint8_t(count), 0, 0, 0, uint8_t(raw_y), uint8_t(raw_y >> 8),
                    uint8_t(raw_x), uint8_t(raw_x >> 8)};
 }
@@ -355,7 +360,7 @@ void expect(A4PanelKind kind, uint32_t generation = 7) {
     A4PanelEvent event{};
     assert(np_a4_panel_receive(&event) && "expected a panel event");
     assert(event.kind == kind && event.generation == generation && "wrong panel event");
-    if (kind == A4PanelKind::Down) assert(event.x == 767 && event.y == 551);
+    if (kind == A4PanelKind::Down) assert(event.x == 754 && event.y == 548);
 }
 
 void empty() {
@@ -512,6 +517,21 @@ void clients_test() {
     assert(set_frontlight(true, 60, 40) == ESP_OK && light_on);
     assert(set_frontlight(false, 60, 40) == ESP_OK && !light_on);
 
+    // A raw centre report maps to native (371,260), portrait (291,371).
+    touch_frame = {1, 0, 0, 0, 0x54, 0xa1, 0xcc, 0x31};
+    assert(poll_touch(point) == Contact::Panel && point.x == 371 && point.y == 260 && "wrong board fit");
+    touch_frame = {2, 0, 0, 0, 120, 0, 51, 0, 0x20, 0x70, 0xa0, 0xb3};
+    assert(poll_touch(point) == Contact::HomeKey && "missed masked key after phantom");
+    touch_frame[0] = 1;
+    assert(poll_touch(point) == Contact::Panel && point.x == 712 && point.y == 447 && "lost bottom edge");
+    touch_frame = {255, 0, 0, 0, 0x20, 0, 0xa0, 3, 0, 0, 0, 0, 8, 0, 0x98, 3,
+                   1, 0, 63, 0, 0x54, 1, 0xcc, 1};
+    assert(poll_touch(point) == Contact::Panel && point.x == 371 && point.y == 260 && "glass must win");
+    touch_frame = {1};
+    assert(poll_touch(point) == Contact::Filtered && "padding was a tap");
+    touch_frame = {1, 0, 0, 0, 1, 0, 0x98, 3};
+    assert(poll_touch(point) == Contact::Filtered && "past the glass");
+    touch_frame = {0, 0, 0, 0, 0, 0, 1};
     np_a4_panel_poll(0);  // establish a clean lift
     touch_frame[0] = 1;
     during_operation = [] { np_a4_panel_poll(8); empty(); };
@@ -522,7 +542,7 @@ void clients_test() {
     assert(probe_frontlight(present) == ESP_OK && present);
     during_operation = [] { np_a4_panel_poll(24); empty(); };
     assert(set_frontlight(true, 100, 40) == ESP_OK);
-    // Failed polls fence an in-progress contact until a valid lift.
+    // Sustained bus contention requires a clean lift.
     touch_frame[0] = 0;
     np_a4_panel_poll(32);
     touch_frame[0] = 1;
@@ -538,35 +558,36 @@ void clients_test() {
     touch_frame[0] = 1;
     np_a4_panel_poll(56);
     expect(A4PanelKind::Down);
-    touch_frame[0] = 2;
+    touch_frame[0] = 2;  // second record is empty
     np_a4_panel_poll(64);
-    expect(A4PanelKind::Cancel);
+    empty();
     touch_frame[0] = 1;
     np_a4_panel_poll(72);
     empty();
     touch_frame[0] = 0;
     np_a4_panel_poll(80);
-    empty();
+    expect(A4PanelKind::Up);
 
     touch_frame[0] = 1;
     np_a4_panel_poll(88);
     expect(A4PanelKind::Down);
     during_operation = [] { np_a4_panel_poll(96); };
     assert(read_clock(clock) == ESP_OK);
-    expect(A4PanelKind::Cancel);
+    empty();
     touch_frame[0] = 0;
     np_a4_panel_poll(104);
+    expect(A4PanelKind::Up);
     touch_frame[0] = 1;
     np_a4_panel_poll(112);
     expect(A4PanelKind::Down);
     next_result = ESP_ERR_TIMEOUT;
     reset_result = ESP_ERR_TIMEOUT;
     np_a4_panel_poll(120);
-    expect(A4PanelKind::Cancel);
+    empty();
     const auto before_cooldown = transfers;
     np_a4_panel_poll(128);
     assert(transfers == before_cooldown);
-    empty();
+    expect(A4PanelKind::Cancel);
     reset_result = ESP_OK;
     time_us += 250000;
     touch_frame[0] = 0;
@@ -597,16 +618,17 @@ void clients_test() {
     np_a4_panel_poll(1628);
     empty();
 
-    touch_frame = {1};
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    // Edges alone can still overflow the bounded queue.
     for (unsigned i = 0; i < 18; ++i) {
-        touch_frame[4] = i * 8;
+        touch_frame[0] = 1 - i % 2;
         np_a4_panel_poll(1636 + 8 * i);
     }
     expect(A4PanelKind::Cancel, 8);
     touch_frame[0] = 0;
     np_a4_panel_poll(1800);
     empty();
-    touch_frame = {1};
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
     np_a4_panel_poll(1808);
     assert(!np_a4_panel_receive(nullptr));
     expect(A4PanelKind::Down, 8);
@@ -623,24 +645,96 @@ void clients_test() {
     np_a4_panel_poll(2536);
     touch_frame[0] = 0;
     np_a4_panel_poll(2544);
-    empty();
+    expect(A4PanelKind::HomeTap, 9);
 
-    touch_frame = {1};
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
     during_operation = [] { np_a4_panel_publish(10, 1); };
     np_a4_panel_poll(2552);
     touch_frame[0] = 0;
     np_a4_panel_poll(2560);
     empty();
 
+    np_a4_panel_publish(11, 1);
     touch_frame = {1, 0, 0, 0, 0xad, 0x02, 0x9e, 0x03};
     np_a4_panel_poll(2568);
+    empty();
+    touch_frame[6] = 0x97;
+    np_a4_panel_poll(2576);
     A4PanelEvent edge{};
     assert(np_a4_panel_receive(&edge) && edge.kind == A4PanelKind::Down && edge.x == 0 && edge.y == 0);
-    for (unsigned i = 1; i <= 20; ++i) np_a4_panel_poll(2568 + i * 8);
+    for (unsigned i = 1; i <= 18; ++i) np_a4_panel_poll(2576 + i * 8);
+    touch_frame = {1};
+    np_a4_panel_poll(2728);
     empty();
     touch_frame[0] = 0;
     np_a4_panel_poll(2736);
-    expect(A4PanelKind::Up, 10);
+    expect(A4PanelKind::Up, 11);
+
+    touch_frame = {1, 0, 0, 0, 0, 0, 1, 0, 200, 0, 200, 0};
+    np_a4_panel_poll(2744);
+    expect(A4PanelKind::Down, 11);
+    touch_frame[0] = 2;
+    np_a4_panel_poll(2752);
+    expect(A4PanelKind::Cancel, 11);
+    touch_frame = {1, 0, 0, 0, 200, 0, 200, 0};
+    np_a4_panel_poll(2760);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2768);
+    empty();
+
+    // A blocked consumer still gets the earlier tap, swipe excursion,
+    // return to the starting point, lift and Home, in order.
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(2776);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2784);
+    touch_frame[0] = 1;
+    for (unsigned i = 0; i <= 20; ++i) {
+        touch_frame[4] = i * 10;
+        np_a4_panel_poll(2792 + i * 8);
+    }
+    touch_frame[4] = 0;
+    np_a4_panel_poll(2960);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2968);
+    touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3};
+    np_a4_panel_poll(2976);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(2984);
+    expect(A4PanelKind::Down, 11);
+    expect(A4PanelKind::Up, 11);
+    expect(A4PanelKind::Down, 11);
+    bool swiped = false;
+    uint16_t end = 0;
+    while (np_a4_panel_receive(&edge) && edge.kind == A4PanelKind::Down) {
+        swiped |= edge.y < 400;
+        end = edge.y;
+    }
+    assert(swiped && end == 548 && edge.kind == A4PanelKind::Up && "lost swipe under load");
+    expect(A4PanelKind::HomeTap, 11);
+    empty();
+
+    // Even three rolling contacts leave room for the Home override.
+    unsigned now = 2984;
+    for (int finger = 0; finger < 3; ++finger) {
+        touch_frame = {1, 0, 0, 0, 0, 0, 1};
+        for (int i = 0; i < 20; ++i) {
+            touch_frame[4] = i < 19 ? i * 10 : 0;
+            np_a4_panel_poll(now += 8);
+        }
+        touch_frame[0] = 0;
+        np_a4_panel_poll(now += 8);
+    }
+    touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3};
+    np_a4_panel_poll(now += 8);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(now += 8);
+    unsigned lifts = 0;
+    while (np_a4_panel_receive(&edge) && edge.kind != A4PanelKind::HomeTap) {
+        if (edge.kind == A4PanelKind::Up) ++lifts;
+    }
+    assert(lifts == 3 && edge.kind == A4PanelKind::HomeTap && "burst displaced Home");
+    empty();
 }
 
 }  // namespace

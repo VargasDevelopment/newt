@@ -19,11 +19,36 @@ impl Runtime {
         None
     }
 
+    #[cfg(feature = "a4")]
+    fn stage_reader_targets(&self, shown: &mut display::DisplayReceipt) {
+        let Some(touch) = shown.touch.get() else { return; };
+        let screen = newt_reader_ui::reader_screen(self.settings);
+        let ready = self.opened();
+        if ready && self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page
+            && !shown.frontlight.as_ref().is_some_and(|drawer| drawer.is_open())
+        {
+            if let Some(targets) = touch.stage_page(screen, self.settings.orientation) {
+                newt_reader_ui::page_tap_targets(targets);
+            }
+            return;
+        }
+        let targets = touch.stage(screen);
+        if self.reader_ui.panel != newt_reader_ui::ReaderPanel::Chapters
+            || self.with_touch_chapters(|menu| {
+                newt_reader_ui::reader_hit_targets(&self.reader_ui, ready, Some(&menu), targets);
+            }).is_none()
+        {
+            newt_reader_ui::reader_hit_targets(&self.reader_ui, ready, None, targets);
+        }
+    }
+
     pub(super) fn paint_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
         self.reader_ui.modality = ui.modality();
-        ui.displayed.invalidate_touch(events.control);
+        if !ui.displayed.touch.get().is_some_and(|touch| touch.turning()) {
+            ui.displayed.invalidate_touch(events.control);
+        }
         let composed = core::mem::take(&mut ui.displayed.composed);
         if ui.app.screen == Screen::Sleeping { return self.paint_sleep_image(home, ui, logical, events); }
         if !matches!(ui.app.screen, Screen::EpubReading | Screen::Reading) { return Ok(false); }
@@ -62,17 +87,8 @@ impl Runtime {
         let full = force || !ui.displayed.valid || ui.displayed.grayscale
             || ui.displayed.orientation() != orientation
             || self.reading_refresh.needs_full(u32::from(self.settings.refresh_pages));
-        if let Some(touch) = ui.displayed.touch.get() {
-            let targets = touch.stage(newt_reader_ui::reader_screen(self.settings));
-            let ready = self.opened();
-            if self.reader_ui.panel != newt_reader_ui::ReaderPanel::Chapters
-                || self.with_touch_chapters(|menu| {
-                    newt_reader_ui::reader_hit_targets(&self.reader_ui, ready, Some(&menu), targets);
-                }).is_none()
-            {
-                newt_reader_ui::reader_hit_targets(&self.reader_ui, ready, None, targets);
-            }
-        }
+        #[cfg(feature = "a4")]
+        self.stage_reader_targets(&mut ui.displayed);
         ui.displayed.publish_touch(events.control);
         let native = home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?;
         #[cfg(feature = "a4")]
@@ -89,6 +105,8 @@ impl Runtime {
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
             panel_binary(home, ui, if full && !inverse { Refresh::Full } else { Refresh::Fast }, "reader")?;
         }
+        #[cfg(feature = "a4")]
+        ui.collect_page_turn(events);
         ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, events.control);
         self.reader_ui.note_page_painted(self.opened(), millis());
         if ui.press == PressState::Accepted {

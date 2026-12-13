@@ -24,7 +24,7 @@ FrontlightCapability frontlight_capability();
 // light accepts only that. Warmth mixes the warm and cool banks.
 esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth);
 
-enum class Contact : uint8_t { Invalid, Lift, Panel, HomeKey };
+enum class Contact : uint8_t { Invalid, ReadError, Filtered, Lift, Panel, HomeKey };
 
 // Panel-native landscape coordinates, before Newt's orientation transform.
 struct TouchPoint {

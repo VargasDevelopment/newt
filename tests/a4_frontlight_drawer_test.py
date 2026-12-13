@@ -118,7 +118,7 @@ def opening(firmware, world):
     assert not open_drawer(play(firmware, world, GRABBER, CROSS)[0]), "cross left the drawer open"
     assert not open_drawer(play(firmware, world, GRABBER, *SWIPE_UP)[0]), "upward swipe left the drawer open"
     home_key = (0x03a0, 0x1020, 16)
-    assert not open_drawer(play(firmware, world, GRABBER, home_key)[0]), "Back left the drawer open"
+    assert not open_drawer(play(firmware, world, GRABBER, home_key)[0]), "Home left the drawer open"
 
 
 def drag(firmware, world):
@@ -270,7 +270,7 @@ def controls(cases):
     mutations = (
         ("grabber tap", 0, "(tap && layout.grabber().contains(start))", "false",
          "grabber tap did not open"),
-        ("top-edge swipe", 0, "(swipe && dy > 0)", "false",
+        ("top-edge swipe", 0, "(dy >= PULL_DISTANCE && dy > dx.abs())", "false",
          "top-edge swipe did not open"),
         ("contact ownership", 0, "self.contact = Some(Contact::Screen);", "",
          "a screen contact became a grabber tap"),
@@ -325,11 +325,134 @@ def controls(cases):
         print(f"PASS Frontlight negative control {name}", flush=True)
 
 
+HOME_TAP = (0x03a0, 0x0020, 16)
+PAGE_NEXT = panel_tap(420, 400)
+MENU = panel_tap(276, 400)
+
+
+def at_home(world):
+    receipt = (world / "receipt.txt").read_text()
+    assert "screen=0" in receipt.split() and "reader_open=0" in receipt.split(), receipt
+
+
+def page_numbers(log):
+    return re.findall(r"Reader page: spine=0 page=(\d+)", log)
+
+
+def home_returns(firmware):
+    for path in [
+        OPEN_BOOK[:1], (SETTINGS,), (SETTINGS, panel_tap(110, 180)),
+        (SETTINGS, panel_tap(100, 268)), (SETTINGS, panel_tap(130, 550)),
+        (SETTINGS, panel_tap(120, 600), 1),  # Quick Start opened from Settings
+        (SETTINGS, panel_tap(100, 360), 1),  # Pocket Pause
+        (panel_tap(276, 660), panel_tap(276, 508)),  # Stats, Time of day
+    ]:
+        with host_common.native_fixture_root() as world:
+            start(firmware, world)
+            play(firmware, world, *path, HOME_TAP)
+            assert (world / f"before-touch-{len(path)+1}.bin").read_bytes() != (world / "panel.bin").read_bytes(), path
+            at_home(world)
+
+    for overlay in [(), (MENU,), (MENU, panel_tap(250, 350)), (MENU, panel_tap(250, 403)), (GRABBER,)]:
+        with host_common.native_fixture_root() as world:
+            start(firmware, world)
+            frame, _ = play(firmware, world, *OPEN_BOOK, PAGE_NEXT, *overlay, HOME_TAP)
+            at_home(world)
+            assert not open_drawer(frame)
+            (world / "retained.bin").unlink(missing_ok=True)
+            _, log = play(firmware, world, panel_tap(276, 485))
+            assert page_numbers(log) == ["1"], f"Home lost reading position from {overlay}"
+
+
+def reading_refresh(firmware):
+    # Home, Books and opening use five refreshes. Inject into the first turn.
+    for during, pages in [
+        ((PAGE_NEXT,), ["0", "1", "2"]),
+        ((PAGE_NEXT, PAGE_NEXT), ["0", "1", "2"]),
+        ((panel_tap(95, 400),), ["0", "1", "0"]),
+        ((PAGE_NEXT, HOME_TAP), ["0", "1"]),
+        ((MENU,), ["0", "1"]),
+        ((panel_tap(330, 40),), ["0", "1"]),  # grabber above the Next zone
+    ]:
+        with host_common.native_fixture_root() as world:
+            start(firmware, world)
+            _, log = play(firmware, world, *OPEN_BOOK, PAGE_NEXT, *during,
+                          **{"refresh.touch": 6, "touch.queue": 4})
+            assert 3 not in frames(log), "contact missed the blocking refresh"
+            assert page_numbers(log) == pages, (during, page_numbers(log))
+            if HOME_TAP in during:
+                at_home(world)
+
+    for x in (276, 330):
+        with host_common.native_fixture_root() as world:
+            start(firmware, world)
+            down = (*panel_tap(x, 40)[:2], 0)
+            frame, log = play(firmware, world, *OPEN_BOOK, PAGE_NEXT, down, LIFT, **{"refresh.touch": 6})
+            assert 3 not in frames(log) and page_numbers(log) == ["0", "1"], "grabber lift turned the page"
+            unchanged = (world / "panel.bin").read_bytes() == (world / "before-touch-5.bin").read_bytes()
+            assert unchanged or open_drawer(frame), "grabber opened Menu"
+
+    with host_common.native_fixture_root() as world:
+        start(firmware, world)
+        menu, _ = play(firmware, world, *OPEN_BOOK, MENU)
+    with host_common.native_fixture_root() as world:
+        start(firmware, world)
+        actual, log = play(firmware, world, *OPEN_BOOK, MENU, panel_tap(250, 403), **{"refresh.touch": 6})
+        assert 3 not in frames(log), "contact missed the menu refresh"
+        assert actual == menu, "tap during menu opening activated a row"
+
+
+def reading_swipes(firmware):
+    for orientation, left, right in [
+        ("portrait", (100, 320), (450, 320)),
+        ("landscape-ccw", (220, 100), (220, 640)),
+        ("landscape-cw", (320, 667), (320, 127)),
+    ]:
+        with host_common.native_fixture_root() as world:
+            start(firmware, world, orientation=orientation)
+            a, b = [(*panel_tap(*p)[:2], 0) for p in (left, right)]
+            _, log = play(firmware, world, *OPEN_BOOK, b, a, LIFT, a, b, LIFT)
+            assert page_numbers(log) == ["0", "1", "0"], (orientation, page_numbers(log))
+
+
+def header(firmware):
+    with host_common.native_fixture_root() as world:
+        start(firmware, world)
+        assert open_drawer(play(firmware, world, panel_tap(201, 46))[0])
+        for x, y, dx, dy, opens in [(72, 63, 0, 44, True), (72, 64, 0, 100, False),
+                                     (72, 48, 0, 43, False), (72, 48, 70, 50, False)]:
+            pull = [(*panel_tap(*p)[:2], 0) for p in [(x, y), (x + dx, y + dy)]]
+            assert open_drawer(play(firmware, world, LIFT, *pull, LIFT)[0]) == opens, (x, y, dx, dy)
+        _, log = play(firmware, world, *OPEN_BOOK, panel_tap(420, 44))
+        assert page_numbers(log) == ["0", "1"], "header swallowed a reading tap"
+    for path in [(panel_tap(276, 658),), (panel_tap(276, 658), panel_tap(276, 508)),
+                 (SETTINGS, panel_tap(110, 268)), (SETTINGS, panel_tap(110, 550))]:
+        with host_common.native_fixture_root() as world:
+            start(firmware, world)
+            assert open_drawer(play(firmware, world, *path, GRABBER)[0]), path
+    with host_common.native_fixture_root() as world:
+        start(firmware, world)
+        assert not open_drawer(play(firmware, world, SETTINGS, panel_tap(110, 172), GRABBER)[0])
+
+
+def book_target(firmware):
+    for y in (180, 380, 426, 505):
+        with host_common.native_fixture_root() as world:
+            start(firmware, world)
+            frame, _ = play(firmware, world)
+            assert pixel(frame, 276, 463) and pixel(frame, 276, 508), "missing prompt outline"
+            play(firmware, world, panel_tap(276, y))
+            assert "screen=4" in (world / "receipt.txt").read_text().split(), y
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--renders", type=Path)
     args = parser.parse_args()
     firmware = rust_preview.build(a4=True)
+    for check in (home_returns, reading_refresh, reading_swipes, header, book_target):
+        check(firmware)
+        print(f"PASS Virtual A4 {check.__name__}", flush=True)
     cases = (
         ("grabber, swipe, cross and Back", opening),
         ("live drag, cancel, release and cold boot", drag),

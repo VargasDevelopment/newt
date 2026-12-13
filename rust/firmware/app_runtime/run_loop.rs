@@ -195,7 +195,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             #[cfg(feature = "dev-usb")]
             let mut cancellation = false;
             let (action, physical, button, index) = if INPUT_CAPS.touch.is_some() && home_return.take() {
-                // A Home-key hold's Backs go ahead of anything queued after it.
+                // The Home key's Backs go ahead of anything queued after it.
                 reader.note_input(home.bus.board.millis());
                 ui.begin_press(reader);
                 (Action::Back, true, None, None)
@@ -278,7 +278,17 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
-                    home_return.start();
+                    #[cfg(feature = "a4")]
+                    if ui.displayed.frontlight.as_mut().is_some_and(|drawer| drawer.close(home)) {
+                        ui.frontlight_paint_needed();
+                        changed = true;
+                        if ui.app.screen == Screen::Home { break; }
+                    }
+                    if ui.app.screen != Screen::Home && ui.visit.setup_phase() == Phase::Idle
+                        && (ui.app.screen != Screen::QuickStart || ui.quick_start.from_settings)
+                    {
+                        home_return.start();
+                    }
                     continue;
                 };
                 reader.note_input(home.bus.board.millis());
@@ -290,7 +300,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             #[cfg(not(feature = "dev-usb"))]
             let _ = button;
             if INPUT_CAPS.touch.is_some() {
-                ui.displayed.suspend_touch(events.control);
+                #[cfg(feature = "a4")]
+                ui.displayed.suspend_for(action, events.control);
                 if let Some(index) = index {
                     let tap = input::ResolvedTap { action, index: Some(index) };
                     if input::touch_dispatch::action_with_selection(tap, |index| super::touch_selection::select(ui, reader, index)).is_none() {
@@ -299,7 +310,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     }
                 }
                 // Physical queue presses have a button code. Panel taps and the
-                // Backs from a Home-key hold use the same touch modality.
+                // Backs from the Home key use the same touch modality.
                 if physical && ui.displayed.modality.observe(
                     if button.is_some() { InteractionModality::ButtonNavigation } else { InteractionModality::TouchDirect },
                     action, ui.app.screen == Screen::EpubReading && reader.on_page(),
@@ -352,8 +363,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             reader.publish_accepted_open(home, ui, logical, events);
             if zone_move { moved |= dispatched.changed; } else { changed |= dispatched.changed; }
             if INPUT_CAPS.touch.is_some() {
-                // Quick Start (and its computer setup) steps back one page per Back, so a hold sends it one.
-                let leavable = !matches!(ui.app.screen, Screen::Home | Screen::QuickStart);
+                let leavable = ui.app.screen != Screen::Home && ui.app.screen != Screen::Sleeping;
                 home_return.settle(dispatched.changed || work_changed, leavable);
             }
             changed |= work_changed || ui.press_answered();
@@ -424,6 +434,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             }
         });
         // Home was just painted: drop the stale presses before any idle card work.
+        #[cfg(feature = "a4")]
+        if ui.displayed.touch.get().is_some_and(|touch| touch.has_pending()) { continue; }
         if ui.home_unseen { continue; }
         if touching_drawer || ui.visit.setup_holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);

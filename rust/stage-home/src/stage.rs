@@ -1,7 +1,7 @@
 use crate::{
     canvas::{Anchor::*, Paper::*, StageCanvas},
     layout::{
-        BOOK_TOP, LAYOUT, READ_HINT_HEIGHT, StageLayout, StageRail, READ_HINT_TOP, SECTION_COUNT,
+        BOOK_TOP, LAYOUT, PILL_HEIGHT, PILL_TOP, READ_HINT_HEIGHT, StageLayout, StageRail, READ_HINT_TOP, SECTION_COUNT,
         TITLE_LINE_HEIGHT, TITLE_LINES, TITLE_Y,
     },
     span::{Span, wrap},
@@ -111,6 +111,10 @@ fn book(c: &mut StageCanvas<'_>, d: &HomeData<'_>, w: &HomeText, no_card: bool, 
     let tail = match book_prompt(&INPUT_CAPS, focus == HomeFocusStyle::None, d.ready_to_begin()) {
         BookPrompt::AfterReadKey(tail) => tail,
         BookPrompt::Line(line) => {
+            if INPUT_CAPS.touch_first() && focus == HomeFocusStyle::None {
+                let width = ceil(line, R24) + 48;
+                c.frame(centre - width / 2, y + PILL_TOP, width, PILL_HEIGHT, PILL_HEIGHT / 2, 2, 0);
+            }
             text(c, centre, y + 68, line, R24, title_width, Middle);
             return;
         }

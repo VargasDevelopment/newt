@@ -194,18 +194,12 @@ impl<'sdk> ModeUi<'sdk> {
         Ok(None)
     }
 
-    /// The next accepted tap. These boots leave by restarting, so a Home-key
-    /// hold is a single Back.
-    pub(crate) fn take_tap(&mut self, events: &mut Events<'_, '_>) -> Option<input::ResolvedTap> {
-        use input::touch_dispatch::PanelAction;
+    pub(crate) fn take_panel(&mut self, events: &mut Events<'_, '_>) -> Option<input::touch_dispatch::PanelAction> {
         let touch = self.displayed.touch.get()?;
         let action = touch.take(|| events.queue.try_receive_panel())?;
         #[cfg(feature = "dev-usb")]
         self.bridge.physical_input();
-        Some(match action {
-            PanelAction::Tap(tap) => tap,
-            PanelAction::Home => input::ResolvedTap { action: Action::Back, index: None },
-        })
+        Some(action)
     }
 
     #[cfg(feature = "dev-usb")]

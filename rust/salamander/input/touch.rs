@@ -63,7 +63,7 @@ pub enum PanelEvent {
     Touch(TouchSample),
     /// The transport lost contact continuity or dropped samples.
     Cancel,
-    /// The capacitive Home key: a tap is Back, a hold returns Home.
+    /// The capacitive Home key: a tap or hold returns Home.
     HomeKey { hold: bool, generation: u32 },
 }
 
@@ -91,7 +91,7 @@ pub struct TouchThresholds {
 
 impl Default for TouchThresholds {
     fn default() -> Self {
-        Self { tap_slop: 12, swipe_distance: 56, left_edge_width: 24, long_press_ms: 650 }
+        Self { tap_slop: 32, swipe_distance: 64, left_edge_width: 24, long_press_ms: 650 }
     }
 }
 
@@ -122,6 +122,13 @@ impl TouchTracker {
     /// generation at a screen transition or refresh boundary. Resolve any
     /// returned tap against the sample generation, even if dispatch is deferred.
     pub fn sample(&mut self, sample: TouchSample, active_generation: u32) -> TouchOutcome {
+        self.sample_if(sample, active_generation, |_| true)
+    }
+
+    // Decide ownership on Down, even when the lift comes after a refresh.
+    pub(super) fn sample_if(&mut self, sample: TouchSample, active_generation: u32,
+        accept_start: impl FnOnce(Point) -> bool,
+    ) -> TouchOutcome {
         let next = if sample.point.is_some() { State::UntilLift } else { State::Idle };
         let state = core::mem::replace(&mut self.state, next);
         let state = match state {
@@ -133,6 +140,7 @@ impl TouchTracker {
         }
         match (state, sample.point) {
             (State::Idle, Some(point)) => {
+                if !accept_start(point) { return TouchOutcome::None; }
                 self.state = State::Tracking(Contact {
                     start: point,
                     started_at_ms: sample.at_ms,

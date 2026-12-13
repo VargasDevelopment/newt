@@ -19,6 +19,22 @@ bool ready;
 constexpr unsigned RawXMax = 920;
 constexpr unsigned RawYMax = 680;
 
+// FreeInk gslCalibrate first produces portrait pixels. Trim the rotated
+// axes with the board fit before scaling them to the native raster.
+uint16_t axis(unsigned value, unsigned low, unsigned high, unsigned extent) {
+    if (value <= low) return 0;
+    if (value >= high) return extent - 1;
+    return (value - low) * (extent - 1) / (high - low);
+}
+
+TouchPoint calibrate(unsigned x, unsigned y) {
+    const auto screen_x = (y > RawYMax ? RawYMax : y) * (Board.displayHeight - 1) / RawYMax;
+    const auto screen_y = (RawXMax - x) * (Board.displayWidth - 1) / RawXMax;
+    const auto& fit = Board.touch;
+    return {axis(screen_y, fit.rawMinX, fit.rawMaxX, Board.displayWidth),
+            axis(Board.displayHeight - 1 - screen_x, fit.rawMinY, fit.rawMaxY, Board.displayHeight)};
+}
+
 struct Step {
     uint8_t reg;
     uint8_t value;
@@ -105,20 +121,34 @@ Contact poll_touch(TouchPoint& point) {
     point = {};
     if (!ready) return Contact::Invalid;
     uint8_t frame[24];
-    if (a4_i2c::read_register(Touch, 0x80, frame, sizeof(frame)) != ESP_OK) return Contact::Invalid;
-    if (frame[0] == 0) return Contact::Lift;
-    if (frame[0] != 1) return Contact::Invalid;
+    if (a4_i2c::read_register(Touch, 0x80, frame, sizeof(frame)) != ESP_OK) return Contact::ReadError;
+    const unsigned count = frame[0] < 5 ? frame[0] : 5;
+    if (!count) return Contact::Lift;
 
-    const uint16_t y_word = uint16_t(frame[5]) << 8 | frame[4];
-    const uint16_t x_word = uint16_t(frame[7]) << 8 | frame[6];
-    if (x_word == 0x03a0 && y_word == 0x1020) return Contact::HomeKey;
-    const uint16_t x = x_word & 0xfff;
-    const uint16_t y = y_word & 0xfff;
-    const auto clamped_x = x > RawXMax ? RawXMax : x;
-    const auto clamped_y = y > RawYMax ? RawYMax : y;
-    point.x = (RawXMax - clamped_x) * (Board.displayWidth - 1) / RawXMax;
-    point.y = (Board.displayHeight - 1) - clamped_y * unsigned(Board.displayHeight - 1) / RawYMax;
-    return Contact::Panel;
+    // The top nibble is not a coordinate. The key may follow its low-X
+    // phantom, so classify the whole report before choosing a glass point.
+    const auto coordinate = [](const uint8_t* data) {
+        return unsigned(data[0]) | (unsigned(data[1] & 0x0f) << 8);
+    };
+    bool key = false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto* record = frame + 4 + 4 * i;
+        if (coordinate(record + 2) == 0x03a0 && coordinate(record) == 0x0020) key = true;
+    }
+    bool glass = false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto* record = frame + 4 + 4 * i;
+        const auto x = coordinate(record + 2);
+        const auto y = coordinate(record);
+        if (x >= RawXMax || (!x && !y) || (key && x < 64)) continue;
+        // The records have no stable finger IDs. A change of primary
+        // finger must not look like a swipe.
+        if (glass) return Contact::Invalid;
+        glass = true;
+        point = calibrate(x, y);
+    }
+    if (glass) return Contact::Panel;
+    return key ? Contact::HomeKey : Contact::Filtered;
 }
 
 }  // namespace salamander::a4
