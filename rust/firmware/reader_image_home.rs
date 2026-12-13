@@ -101,8 +101,9 @@ impl Projection {
         {
             let key = Key::new(capture.digest, filename.as_bytes(), at.spine, at.character, true);
             let value = Value { title, chapter, percent: i32::from(capture.percent) };
-            return write_cache(native, &key, &value, stop);
+            if write_cache(native, &key, &value, stop) { return true; }
         }
+        // A refused projection must still allow a fresh Meta fallback.
         !stop() && crate::reader_metadata::invalidate_home_cache(native)
     }
 

@@ -76,6 +76,7 @@ impl Runtime {
         self.leave_for_exit_image(now);
         self.finish_verification_image(home, ui, logical, events, false);
         let budget = SleepHousekeeping::new(wake_requested);
+        let mount = home.bus.board.sd_mount_generation();
         let mut peers = None;
         if let ExitOutcome::Complete { picture: true } =
             self.finish_paused_exit_image(home, millis(), true, events.action, false, Keep::Peers(&mut peers))
@@ -87,7 +88,7 @@ impl Runtime {
             // only at the exact saved place, and their estimate only in the
             // same chapter.
             if let Some(peers) = peers && !budget.cancelled() {
-                self.capture_exit_metadata(&peers, home.bus.board.sd_mount_generation());
+                self.capture_exit_metadata(&peers, mount);
                 self.publish_exit_metadata(home, &budget);
             }
         }

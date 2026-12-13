@@ -1080,7 +1080,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         shutil.copytree(seed, slow_pause)
         preview_driver.write_conf(slow_pause, {
             'script.next-press-ms': '1500',
-            'card.trace': '/newt-sd/Newt/Cache/Meta',
+            'card.trace': '/newt-sd/Newt/Cache', 'card.trace.calls': '1',
             'card.slow': '.ntpe', 'card.slow.operation': 'card-read',
             'card.slow.ms': '120', 'card.slow.every': '1',
         })
@@ -1091,6 +1091,8 @@ def exit_metadata_idle_interruption_and_refusal(binary):
                 return 'sustained >100 ms .ntpe stall spun Home idle (unsettled)'
             raise
         trace_lines = (slow_pause / 'card-trace.txt').read_text().splitlines()
+        if sum(line.startswith('card-write ') and line.endswith('/home.nhp') for line in trace_lines) != 1:
+            return 'slow Meta retries must publish exactly one Home sector'
         ntpe_opens = sum(line.startswith('open ') and line.endswith('.ntpe') for line in trace_lines)
         if ntpe_opens > 5:
             return f'sustained >100 ms .ntpe stall spun Home idle ({ntpe_opens} opens)'

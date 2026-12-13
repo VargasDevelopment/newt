@@ -112,13 +112,16 @@ def peer_writes(binary, world):
 
 def neighbor(binary, world):
     turns, expected, _, _ = _chapter_boundary_seed(binary, world)
-    _, _, rows = cold(binary, world, (BACK, *(RIGHT,) * turns, POWER))
-    writes = [line for line in rows if line.startswith('card-write ') and '/Cache/Meta/' in line]
-    assert sum('.ntci.' in line for line in writes) == 2, writes
-    assert sum('.ntpe.' in line for line in writes) == 2, writes
-    (world / RESUME).unlink()
-    frame, _, rows = cold(binary, world)
-    assert frame == expected and not any('/Cache/Meta/' in row for row in rows)
+    for refuse in (False, True):
+        card = shutil.copytree(world, world.with_name(f'neighbor-{refuse}'))
+        faults = {'store.refuse': 'card-write:/newt-sd/Newt/Cache/home.nhp'} if refuse else {}
+        _, _, rows = cold(binary, card, (BACK, *(RIGHT,) * turns, POWER), **faults)
+        writes = [line for line in rows if line.startswith('card-write ') and '/Cache/Meta/' in line]
+        assert sum('.ntci.' in line for line in writes) == 2, writes
+        assert sum('.ntpe.' in line for line in writes) == 2, writes
+        (card / RESUME).unlink()
+        frame, _, rows = cold(binary, card)
+        assert frame == expected and any('/Cache/Meta/' in row for row in rows) == refuse
 
 
 def refused(binary, world):
@@ -144,7 +147,7 @@ def main():
         peer_writes(binary, shutil.copytree(root / 'x3', root / 'peers'))
         neighbor(binary, root / 'neighbor')
         refused(binary, shutil.copytree(root / 'x3', root / 'refused'))
-        print('PASS changed peer only, replacement card and failed checkpoint')
+        print('PASS same and neighboring chapters, replacement card, refused projection and failed checkpoint')
         if negative_controls(__file__):
             broken = rust_preview.control([NO_DURABLE_RESTORE], optimize=False)
             try:
@@ -153,8 +156,8 @@ def main():
                 assert str(error) == 'durable page', error
             else:
                 raise AssertionError('lost durable restore went undetected')
-            stale = ('reader_image_exit.rs', 'self.capture_exit_metadata(&peers, home.bus.board.sd_mount_generation());',
-                     'self.capture_exit_metadata(&peers, home.bus.board.sd_mount_generation().wrapping_sub(2));')
+            stale = ('reader_image_exit.rs', 'self.capture_exit_metadata(&peers, mount);',
+                     'self.capture_exit_metadata(&peers, mount.wrapping_sub(2));')
             unchecked = ('reader_image_checkpoint.rs', ' || capture.mount != home.bus.board.sd_mount_generation()', '')
             for bypass in (False, True):
                 firmware = rust_preview.control([stale, unchecked] if bypass else [stale], optimize=False)
