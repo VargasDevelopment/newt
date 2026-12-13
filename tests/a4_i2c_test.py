@@ -85,6 +85,8 @@ def main():
                 assert result.returncode != 0 and witness in result.stderr, result.stderr
                 print(f"PASS {name} negative control", flush=True)
             for name, header, before, after, witness in (
+                ("latch", "a4_startup.h", "    gpio_set_direction(latch, GPIO_MODE_OUTPUT);\n    gpio_hold_dis(latch);",
+                 "    gpio_hold_dis(latch);\n    gpio_set_direction(latch, GPIO_MODE_OUTPUT);", "wake released the battery latch too early"),
                 ("board-bus", "a4_startup.h", "if (begun != ESP_OK) return;",
                  "a4_i2c::begin();", "started a client before bus"),
                 ("sleep-light", "a4_startup.h", "digitalWrite(profile.i2cFrontlight.enable, LOW);",

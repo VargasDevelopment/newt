@@ -8,6 +8,15 @@
 
 namespace salamander::a4 {
 
+// A short Power tap may already be over. Keep the sleep hold on the
+// battery latch until the reset GPIO is ready to drive it high itself.
+inline void assert_power_latch() {
+    constexpr auto latch = static_cast<gpio_num_t>(BoardConfig::EEGO_A4.power.latch0);
+    gpio_set_level(latch, HIGH);
+    gpio_set_direction(latch, GPIO_MODE_OUTPUT);
+    gpio_hold_dis(latch);
+}
+
 // GPIO6 enables the panel/ADC on one revision and powers SD on the other.
 inline void select_gpio6(esp_err_t gauge) {
     auto& board = BoardConfig::ACTIVE;

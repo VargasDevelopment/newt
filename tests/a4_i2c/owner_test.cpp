@@ -24,6 +24,7 @@ using namespace salamander::a4_i2c;
 using namespace salamander::a4;
 extern bool light_on;
 extern bool touch_released;
+extern bool latch_high, latch_output, latch_held;
 extern std::string sleep_steps;
 
 struct FakeBus {};
@@ -740,6 +741,8 @@ void clients_test() {
 }  // namespace
 
 int main() {
+    assert_power_latch();
+    assert(latch_high && latch_output && "cold boot missed the battery latch");
     const uint8_t brightness[] = {0x03, 0x88};
     uint8_t clock[7]{};
     assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE);
@@ -816,6 +819,10 @@ int main() {
     assert(!light_on && "sleep left the light on");
     assert(touch_asleep && "sleep left touch awake");
     assert(sleep_steps == "hold 3; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
+    assert(latch_held && latch_high && latch_output);
+    latch_output = latch_high = false;
+    assert_power_latch();
+    assert(!latch_held && latch_high && latch_output && "wake failed to take over the battery latch");
     assert(opened == 0 && registered == 0 && "sleep kept I2C devices open");
     uint8_t after_sleep[9]{};
     assert(read_register(Peripheral::Clock, ClockControl1Reg, after_sleep, sizeof(after_sleep)) == ESP_ERR_INVALID_STATE

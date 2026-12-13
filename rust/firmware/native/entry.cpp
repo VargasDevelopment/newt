@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <FreeInkDisplay.h>
 #if FREEINK_DEVICE_EEGO_A4
+#include "../../salamander/board/native/a4_startup.h"
 #include "../../salamander/input/native/a4_buttons.h"
 #else
 #include <InputManager.h>
@@ -27,7 +28,7 @@ extern "C" void nb_allow_reading_crash_output() {
 extern "C" void nb_withhold_console() { newt::firmware::withholdConsole(); }
 void setup() {
 #if FREEINK_DEVICE_EEGO_A4
-    BoardConfig::holdPowerRails();
+    salamander::a4::assert_power_latch();
 #endif
     newt_rust_app_run(&display, &input);
 }

@@ -237,8 +237,8 @@ fn working_common(board: &mut impl BinaryPanel, shown: &mut DisplayReceipt, work
 /// The actual completed paint result, borrowed by no later operation.
 pub struct HomePaintUpdate { pub grayscale: bool, pub full: bool, pub overlay: bool }
 
-/// Focus returns before a clock/cover read. A rejected focus falls through to
-/// exactly one full composition, whose planes share the actual prepared views.
+/// The A4 drawer and focus-only paints reuse the displayed clock and cover.
+/// A rejected focus falls through to one full composition with shared views.
 pub fn home(
     runtime: &AppRuntime<'_, '_>, home: &mut Home<'_>, policy: &mut HomeRefresh,
     budget: &mut UiRefresh, shown: &mut DisplayReceipt, info: &HeaderInfo,
@@ -257,6 +257,21 @@ pub fn home(
         newt_stage_home::stage_home_hit_targets(&data, touch.stage(frame::SCREEN));
     }
     shown.publish_touch(control);
+    // Leave Home cleanup for dismissal. The A4 driver still balances the
+    // first monochrome pass after grayscale and limits consecutive fast passes.
+    #[cfg(feature = "a4")]
+    if let Some(drawer) = shown.frontlight.as_ref().filter(|drawer| drawer.is_open()) {
+        let data = HomeData { clock: home.clock.shown(marker), ..data };
+        let board = &mut home.bus.board;
+        runtime.paint_home(info, &data, HomePlane::Monochrome, Some(logical), style, cover.held().as_ref());
+        drawer.compose(logical, Orientation::Portrait);
+        native(board, logical, false)?;
+        binary_panel(board, panels, Refresh::Fast, "home-frontlight")?;
+        policy.remember(runtime.rest.app, info, &data);
+        budget.painted(false);
+        shown.completed(board, Orientation::Portrait, false, false, started, control);
+        return Ok(Some(HomePaintUpdate { grayscale: false, full: true, overlay: false }));
+    }
     let cleanup = force || budget.needs_full();
     let focus = !cleanup && policy.focus_only(runtime.rest.app, info, &data, home.clock.shown(marker));
     let quiet = style.focus != HomeFocusStyle::Approved;
@@ -278,7 +293,7 @@ pub fn home(
     let data = HomeData { clock: home.clock.shown(marker), ..data };
     let board = &mut home.bus.board;
     // Cold wakes and scheduled clears already require a full bipolar panel clear;
-    // Direct paints 4-level Stage Home in one pass instead of Overlay's three
+    // X3 Direct paints 4-level Stage Home in one pass instead of Overlay's three
     // (BwGc + pre-condition + AA nudge). Warm returns try Overlay where supported.
     let overlay = if quiet && shown.valid && !cleanup && (!shown.grayscale || shown.overlay) {
         overlay(runtime, board, info, &data, logical, style, cover, identity,
