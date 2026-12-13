@@ -4,15 +4,15 @@
 use newt_core::{preferences::Orientation, quick_start::{Facts, Notice, ORDER, State, Step},
     settings_contract::{TIME_ZONE, WIFI}, time_zone::{TIME_ZONE_LABELS, time_zone_label}};
 use newt_system_ui::{
-    ActionSet, ButtonContract, ListOverlay, SYSTEM_BODY_TOP, SYSTEM_CARD,
-    SYSTEM_CONTENT_LEFT as LEFT, SYSTEM_CONTENT_WIDTH as WIDTH, SYSTEM_ROW_PITCH,
-    SYSTEM_TITLE_TOP, SystemBar, SystemButtons, SystemPage, clamped_list_buttons,
-    draw_frosted_system_header, draw_system_footer, list_overlay_buttons, list_overlay_contract,
+    ActionSet, ButtonContract, Card, ListOverlay, ListRow, PAGE_BODY_TOP, PAGE_BOTTOM,
+    PAGE_LEFT as LEFT, PAGE_TITLE_TOP, PAGE_TITLE_WIDTH, PAGE_WIDTH as WIDTH, PageList, RowEnd,
+    SystemBar, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header,
+    draw_system_footer, list_overlay_buttons, list_overlay_contract,
 };
 use newt_ui_canvas::{Frame, HomePlane, UiCanvas, paragraph_rows, text_width};
 
 pub const SAVE_NOTE: &[u8] = b"Could not confirm the save. After a restart it may change.";
-const BOTTOM: i32 = SYSTEM_CARD.y + SYSTEM_CARD.height - 18;
+const BOTTOM: i32 = PAGE_BOTTOM;
 const BRAND_WIDTH: i32 = 304;
 const BRAND_HEIGHT: i32 = 416;
 const OPTION_HEIGHT: i32 = 116;
@@ -55,17 +55,17 @@ fn parts<'a>(out: &'a mut [u8], values: &[&[u8]]) -> &'a [u8] {
     }
     out
 }
-fn label<'a>(row: Row, facts: &Facts, scratch: &'a mut [u8; 48]) -> &'a [u8] {
+fn row_content(row: Row, facts: &Facts) -> (&'static [u8], RowEnd<'static>) {
     match row {
-        Row::Start => b"Start",
-        Row::SkipAll => b"Skip quick start",
-        Row::Card(orientation) => orientation.label().as_bytes(),
-        Row::Zone => parts(scratch, &[TIME_ZONE.name.as_bytes(), b": ", time_zone_label(facts.zone).as_bytes()]),
-        Row::SetUpWifi => b"Set up Wi-Fi",
-        Row::ChangeWifi => b"Change Wi-Fi",
-        Row::Next => b"Next",
-        Row::Skip => b"Skip",
-        Row::Home => b"Go to Home",
+        Row::Start => (b"Start", RowEnd::None),
+        Row::SkipAll => (b"Skip quick start", RowEnd::None),
+        Row::Card(orientation) => (orientation.label().as_bytes(), RowEnd::None),
+        Row::Zone => (TIME_ZONE.name.as_bytes(), RowEnd::Value(time_zone_label(facts.zone).as_bytes())),
+        Row::SetUpWifi => (b"Set up Wi-Fi", RowEnd::Opens),
+        Row::ChangeWifi => (b"Change Wi-Fi", RowEnd::Opens),
+        Row::Next => (b"Next", RowEnd::None),
+        Row::Skip => (b"Skip", RowEnd::None),
+        Row::Home => (b"Go to Home", RowEnd::None),
     }
 }
 fn action(row: Row) -> &'static [u8] {
@@ -78,14 +78,24 @@ fn action(row: Row) -> &'static [u8] {
         Row::Home => b"Done",
     }
 }
-fn counter(c: &mut UiCanvas<'_>, step: Step) {
+fn counter(c: &mut UiCanvas<'_>, step: Step) -> i32 {
     let index = ORDER.iter().position(|&candidate| candidate == step).unwrap_or(0);
-    if index == 0 || index + 1 >= ORDER.len() { return; }
+    if index == 0 || index + 1 >= ORDER.len() {
+        return PAGE_BODY_TOP;
+    }
     let mut text = [0; 24];
     text[..11].copy_from_slice(b"Step 1 of 4");
     text[5] = b'0' + index as u8;
-    c.text(LEFT + WIDTH - text_width(Some(&text), 17, false), SYSTEM_TITLE_TOP + 12,
-        Some(&text), 17, false, 0, true);
+    if PAGE_TITLE_WIDTH < WIDTH {
+        // Touch-first pages place Back in the title band and centre the title,
+        // so draw the step counter cleanly below the title band.
+        c.text(LEFT, PAGE_BODY_TOP, Some(&text), 17, false, WIDTH, true);
+        PAGE_BODY_TOP + 28
+    } else {
+        c.text(LEFT + WIDTH - text_width(Some(&text), 17, false), PAGE_TITLE_TOP + 12,
+            Some(&text), 17, false, 0, true);
+        PAGE_BODY_TOP
+    }
 }
 /// A small page, with a bar on the side where the front buttons sit.
 fn page_preview(c: &mut UiCanvas<'_>, center_x: i32, center_y: i32, orientation: Orientation) {
@@ -122,44 +132,46 @@ fn option(c: &mut UiCanvas<'_>, top: i32, orientation: Orientation, focused: boo
     c.paragraph(LEFT + OPTION_TEXT, top + 56, Some(orientation.pages_line().as_bytes()), 21,
         WIDTH - OPTION_TEXT - 16, top + OPTION_HEIGHT - 4);
 }
-fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, state: &State, facts: &Facts, show_focus: bool) -> i32 {
+fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, state: &State, facts: &Facts,
+    body_top: i32, show_focus: bool,
+) -> i32 {
     let c = page.canvas();
     match state.step {
         Step::Welcome => {
             // Reuse Sleep's existing asset and brand-only paint, not its scene.
-            newt_device_ui::draw_brand_stamp(c, (newt_core::frame::WIDTH as i32 - BRAND_WIDTH) / 2, SYSTEM_TITLE_TOP, false);
-            paragraph(c, SYSTEM_TITLE_TOP + BRAND_HEIGHT + 12,
+            newt_device_ui::draw_brand_stamp(c, (newt_core::frame::WIDTH as i32 - BRAND_WIDTH) / 2, PAGE_TITLE_TOP, false);
+            paragraph(c, PAGE_TITLE_TOP + BRAND_HEIGHT + 12,
                 if state.notice != Notice::None { SAVE_NOTE }
                 else if show_focus && state.focus == 1 { b"You can run it any time from Settings, Quick start." }
                 else { b"Let's set up your Newt for reading. Every step can be skipped." }) + 16
         }
         Step::Reading => {
-            let next = paragraph(c, SYSTEM_BODY_TOP, b"Books rotate; Home stays in portrait.") + 16;
+            let next = paragraph(c, body_top, b"Books rotate; Home stays in portrait.") + 14;
             let mut top = next;
             for orientation in Orientation::ALL {
                 option(page.canvas(), top, orientation, show_focus && state.focus == orientation as u8);
-                page.record_target(newt_system_ui::Card { x: LEFT, y: top, width: WIDTH, height: OPTION_HEIGHT },
+                page.record_target(Card { x: LEFT, y: top, width: WIDTH, height: OPTION_HEIGHT },
                     newt_core::app::Action::Activate, Some(orientation as u8));
                 top += OPTION_HEIGHT + OPTION_GAP;
             }
-            top + 4
+            top + 2
         }
-        Step::TimeZone => paragraph(c, SYSTEM_BODY_TOP,
+        Step::TimeZone => paragraph(c, body_top,
             b"Newt shows the time in this zone.") + 20,
-        Step::Wifi if !facts.wifi_saved => paragraph(c, SYSTEM_BODY_TOP,
+        Step::Wifi if !facts.wifi_saved => paragraph(c, body_top,
             b"Newt sets the clock when it checks for updates. Reading never needs Wi-Fi.") + 20,
-        Step::Wifi => paragraph(c, SYSTEM_BODY_TOP,
+        Step::Wifi => paragraph(c, body_top,
             if facts.clock_set { b"Wi-Fi is saved, and the clock is set." }
             else { b"Wi-Fi is saved. Newt sets the clock when it checks for updates." }) + 20,
         Step::Books => {
-            let next = paragraph(c, SYSTEM_BODY_TOP,
+            let next = paragraph(c, body_top,
                 b"Copy EPUB books anywhere on the card from a computer.") + 14;
             let next = paragraph(c, next,
                 b"Or send them from a phone or computer: Books, then Add books.") + 14;
             paragraph(c, next, b"Open them from Books on Home.") + 20
         }
         Step::Done => {
-            let mut next = paragraph(c, SYSTEM_BODY_TOP,
+            let mut next = paragraph(c, body_top,
                 b"Home is next. To run this quick start again, open Settings, Quick start.") + 14;
             if !facts.wifi_saved {
                 next = paragraph(c, next, b"Newt sets the clock when it checks for updates.") + 14;
@@ -233,19 +245,26 @@ fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut
     let rows = rows(state.step, facts);
     let focus = if usize::from(state.focus) < rows.len() { usize::from(state.focus) } else { 0 };
     let row = rows[focus];
-    let mut page = SystemPage::collect(frame, bar, step_buttons(state, facts), title(state.step), targets);
-    counter(page.canvas(), state.step);
+    let mut page = SystemPage::primary(frame, bar, step_buttons(state, facts), title(state.step), targets);
+    let body_top = counter(page.canvas(), state.step);
     let show_focus = bar.modality.shows_navigation_focus();
-    let mut top = step_text(&mut page, state, facts, show_focus);
-    let mut label_scratch = [0; 48];
-    let mut note_scratch = [0; 128];
+    let top = step_text(&mut page, state, facts, body_top, show_focus);
     let first = if state.step == Step::Reading { CARDS } else { 0 };
-    for (index, &row) in rows.iter().enumerate().skip(first) {
-        page.selectable_row(top, (index - first) as u32, Some(label(row, facts, &mut label_scratch)), index == focus, index as u8);
+    let list_rows = &rows[first..];
+    let list = PageList::new(top, list_rows.len() as u32, focus.checked_sub(first).map(|i| i as u32));
+    for (offset, &item) in list_rows.iter().enumerate() {
+        let (label, end) = row_content(item, facts);
+        let list_row = ListRow {
+            label,
+            end,
+            target: (first + offset) as u8,
+            rule: state.step != Step::Reading,
+        };
+        page.list_row(list, offset as u32, list_row);
     }
-    top += (rows.len() - first) as i32 * SYSTEM_ROW_PITCH + 20;
+    let mut note_scratch = [0; 128];
     if let Some(text) = note(state, facts, row, show_focus, &mut note_scratch) {
-        page.canvas().paragraph(LEFT, top, Some(text), 21, WIDTH, BOTTOM);
+        page.canvas().paragraph(LEFT, list.note_top(list_rows.len() as u32), Some(text), 21, WIDTH, BOTTOM);
     }
 }
 /// The existing logical frame and distinct native scratch are short loans.
@@ -369,5 +388,108 @@ mod tests {
         );
         bad_alias.buttons.confirm = None;
         assert!(bad_alias.check().is_err());
+        assert_quick_start_primary_layout_avoids_title_counter_overlap_and_collects_targets();
+    }
+
+    fn assert_quick_start_primary_layout_avoids_title_counter_overlap_and_collects_targets() {
+        use newt_core::{
+            app::Action,
+            frame::{INPUT_CAPS, SCREEN, WIDTH as FRAME_WIDTH},
+            hit_target::HitTargets,
+        };
+        use newt_system_ui::PAGE_CLIP;
+
+        let facts = Facts::default();
+        let bar = SystemBar::default();
+        let ink = |frame: &Frame, x: i32, y: i32| {
+            frame[(y as usize * FRAME_WIDTH + x as usize) / 8] & (0x80 >> (x as usize % 8)) != 0
+        };
+        let touch_back = PAGE_TITLE_WIDTH < WIDTH && INPUT_CAPS.touch_first();
+        for from_settings in [false, true] {
+            for &step in &ORDER {
+                let state = State { step, focus: 0, from_settings, ..State::default() };
+                let mut frame = [0; newt_core::frame::FRAME_BYTES];
+                let mut targets = HitTargets::<16>::new(SCREEN);
+                render_to(&state, &facts, &bar, Some(&mut frame), None, &mut targets);
+                assert!(!targets.overflowed(), "{step:?} overflowed HitTargets");
+                let expected_rows = rows(step, &facts).len();
+                let expected_back = usize::from(touch_back && (step != ORDER[0] || from_settings));
+                assert_eq!(targets.as_slice().len(), expected_rows + expected_back, "{step:?} target count");
+                if expected_back == 1 {
+                    assert_eq!(targets.as_slice()[0].action, Action::Back);
+                }
+                for (i, target) in targets.as_slice()[expected_back..].iter().enumerate() {
+                    assert_eq!((target.action, target.index), (Action::Activate, Some(i as u8)), "{step:?} row {i}");
+                    let height = i32::from(target.rect.bottom) - i32::from(target.rect.top);
+                    if step == Step::Reading && i < CARDS {
+                        assert_eq!(height, OPTION_HEIGHT, "{step:?} card {i} was clipped");
+                    } else {
+                        assert!(height >= 44, "{step:?} row {i} height {height} was clipped below finger pitch");
+                    }
+                    assert!(i32::from(target.rect.bottom) <= PAGE_BOTTOM, "{step:?} row {i} ran past PAGE_BOTTOM");
+                }
+                // No legacy peeking card borders in the outer left/right gutters under the header.
+                for y in PAGE_CLIP.y..PAGE_CLIP.y + PAGE_CLIP.height {
+                    for x in (0..LEFT).chain(LEFT + WIDTH..FRAME_WIDTH as i32) {
+                        if touch_back && y < PAGE_BODY_TOP && x >= PAGE_CLIP.x && x < LEFT {
+                            continue;
+                        }
+                        assert!(!ink(&frame, x, y), "{step:?} unexpected gutter ink at ({x}, {y})");
+                    }
+                }
+                // Verify every titled step renders its title and every numbered step separates title and counter.
+                if let Some(title_bytes) = title(step) {
+                    let title_left = LEFT + WIDTH - PAGE_TITLE_WIDTH;
+                    let title_w = text_width(Some(title_bytes), 32, true);
+                    let title_right = if PAGE_TITLE_WIDTH < WIDTH { LEFT + WIDTH } else { LEFT + title_w };
+                    assert!((PAGE_TITLE_TOP..PAGE_TITLE_TOP + 40).any(|y| {
+                        (title_left..title_right).any(|x| ink(&frame, x, y))
+                    }), "{step:?} missing rendered title");
+                    let index = ORDER.iter().position(|&c| c == step).unwrap_or(0);
+                    if index > 0 && index + 1 < ORDER.len() {
+                        let counter_w = text_width(Some(b"Step 1 of 4"), 17, false);
+                        if PAGE_TITLE_WIDTH < WIDTH {
+                            // Touch layout places the counter at PAGE_BODY_TOP, below the title band,
+                            // separated from the title (descenders end by PAGE_TITLE_TOP + 40) by blank rows.
+                            assert!((PAGE_BODY_TOP..PAGE_BODY_TOP + 22).any(|y| {
+                                (LEFT..LEFT + counter_w + 8).any(|x| ink(&frame, x, y))
+                            }), "{step:?} missing counter below title band");
+                            assert!((PAGE_TITLE_TOP + 42..PAGE_BODY_TOP).all(|y| {
+                                (title_left..LEFT + WIDTH).all(|x| !ink(&frame, x, y))
+                            }), "{step:?} title collided vertically with counter band");
+                        } else {
+                            let counter_left = LEFT + WIDTH - counter_w;
+                            assert!(LEFT + title_w + 16 < counter_left,
+                                "{step:?} title ({title_w}) collides with counter ({counter_w}) in width {WIDTH}");
+                            assert!((PAGE_TITLE_TOP + 12..PAGE_TITLE_TOP + 34).any(|y| {
+                                (counter_left..LEFT + WIDTH).any(|x| ink(&frame, x, y))
+                            }), "{step:?} missing rendered counter at right edge");
+                            assert!((PAGE_TITLE_TOP..PAGE_BODY_TOP).all(|y| {
+                                (LEFT + title_w + 4..counter_left - 4).all(|x| !ink(&frame, x, y))
+                            }), "{step:?} ink found in gap between title and counter");
+                        }
+                    }
+                }
+            }
+        }
+        // Verify the two-line SAVE_NOTE fits completely below Reading's Skip row without clipping.
+        let notice_state = State { step: Step::Reading, notice: Notice::SaveFailed, ..State::default() };
+        let mut with_notice = [0; newt_core::frame::FRAME_BYTES];
+        let mut without_notice = [0; newt_core::frame::FRAME_BYTES];
+        let mut reading_targets = HitTargets::<16>::new(SCREEN);
+        render_to(&notice_state, &facts, &bar, Some(&mut with_notice), None, &mut reading_targets);
+        render_to(&State { step: Step::Reading, ..State::default() }, &facts, &bar, Some(&mut without_notice), None, &mut ());
+        let skip_bottom = i32::from(reading_targets.as_slice().last().unwrap().rect.bottom);
+        let note_rows = paragraph_rows(Some(SAVE_NOTE), 21, WIDTH);
+        assert!(note_rows >= 2, "expected multi-line SAVE_NOTE");
+        let note_top = skip_bottom + 10;
+        assert!(note_top + note_rows * 30 <= PAGE_BOTTOM, "Reading SAVE_NOTE overflows PAGE_BOTTOM");
+        // Both lines of SAVE_NOTE must ink below Skip and above PAGE_BOTTOM.
+        for line in 0..note_rows {
+            let y0 = note_top + line * 30;
+            let y1 = (y0 + 26).min(PAGE_BOTTOM);
+            assert!((y0..y1).any(|y| (LEFT..LEFT + WIDTH).any(|x| ink(&with_notice, x, y) && !ink(&without_notice, x, y))),
+                "Reading SAVE_NOTE line {line} did not render in {y0}..{y1}");
+        }
     }
 }
