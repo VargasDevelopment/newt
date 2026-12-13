@@ -97,6 +97,6 @@ void restart_wake(bool paint) {
     assert(nb_input_begin(&buttons) == NB_OK);
     if (paint) assert(nb_update(&panel, 0, 0) == NB_OK && loader_live);
     nb_restart();
-    start_touch();
+    if (!paint) start_touch();  // Shutdown must have disarmed the pending upload.
     assert(restarted && panel.asleep && !loader_live);
 }
