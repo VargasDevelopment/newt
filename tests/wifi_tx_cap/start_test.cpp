@@ -26,25 +26,27 @@ esp_err_t run(esp_err_t start, esp_err_t cap) {
 esp_err_t esp_wifi_start() { calls += "start "; return start_result; }
 esp_err_t esp_wifi_stop() { calls += "stop "; return ESP_OK; }
 #if FREEINK_DEVICE_EEGO_A4
-// The X3 build leaves this undefined, so any X3 reference fails the link.
+// The X3 build leaves these undefined, so any X3 reference fails the link.
 esp_err_t esp_wifi_set_max_tx_power(int8_t power) {
     calls += "cap:" + std::to_string(power) + " ";
     return cap_result;
 }
+void salamander::a4::finish_touch() { calls += "touch "; }
 #endif
 
 int main() {
 #if FREEINK_DEVICE_EEGO_A4
     // Stock A4 V1.0.3 holds the radio at 15 dBm, 60 quarter-dBm steps.
     const esp_err_t started = run(ESP_OK, ESP_OK);
-    expect(calls.rfind("start ", 0) == 0, "Wi-Fi capped before it started");
-    expect(started == ESP_OK && calls == "start cap:60 ", "A4 radio started uncapped");
+    expect(calls.rfind("touch ", 0) == 0, "Wi-Fi started beside the touch upload");
+    expect(calls.rfind("touch start ", 0) == 0, "Wi-Fi capped before it started");
+    expect(started == ESP_OK && calls == "touch start cap:60 ", "A4 radio started uncapped");
     const esp_err_t refused = run(ESP_OK, ESP_ERR_INVALID_ARG);
     expect(refused == ESP_ERR_INVALID_ARG, "refused cap reported as a started radio");
-    expect(calls == "start cap:60 stop ", "refused cap left the radio running");
-    expect(run(ESP_ERR_WIFI_NOT_INIT, ESP_OK) == ESP_ERR_WIFI_NOT_INIT && calls == "start ",
+    expect(calls == "touch start cap:60 stop ", "refused cap left the radio running");
+    expect(run(ESP_ERR_WIFI_NOT_INIT, ESP_OK) == ESP_ERR_WIFI_NOT_INIT && calls == "touch start ",
            "failed start was capped or stopped");
-    std::puts("PASS A4 starts Wi-Fi capped at 15 dBm and stops it when the cap is refused");
+    std::puts("PASS A4 finishes the touch upload, starts Wi-Fi capped at 15 dBm and stops it when the cap is refused");
 #else
     expect(run(ESP_OK, ESP_OK) == ESP_OK && calls == "start ", "X3 start changed");
     expect(run(ESP_ERR_WIFI_NOT_INIT, ESP_OK) == ESP_ERR_WIFI_NOT_INIT && calls == "start ", "X3 start failure changed");

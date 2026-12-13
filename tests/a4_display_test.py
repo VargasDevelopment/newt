@@ -191,6 +191,7 @@ SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t*);
 void xSemaphoreTake(SemaphoreHandle_t, TickType_t);
 void xSemaphoreGive(SemaphoreHandle_t);
 """)
+    (root / "esp_err.h").write_text("#pragma once\nusing esp_err_t = int;\n")
     (root / "FreeInkDisplay.h").write_text("""#pragma once
 namespace freeink {
 class FreeInkDisplay {
@@ -220,6 +221,8 @@ public:
     if negative_controls(__file__):
         for source, old, message in (
             (worker, "        service_idle();", "blocking work left the booster on"),
+            (worker, "    start_touch();\n", "panel work never started the touch upload"),
+            (worker, "    join_touch();\n", "restart left the touch upload running"),
             (restart, "    salamander::a4::sleep_display();", "restart skipped display sleep"),
         ):
             original = source.read_text()

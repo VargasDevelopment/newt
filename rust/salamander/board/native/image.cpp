@@ -4,6 +4,9 @@
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <mbedtls/sha256.h>
+#if FREEINK_DEVICE_EEGO_A4
+#include "a4_peripherals.h"
+#endif
 extern "C" {
 const char* nb_running_image_version() {
     return esp_app_get_description()->version;
@@ -18,6 +21,11 @@ int32_t nb_running_image_state(uint32_t* out) {
     return result;
 }
 int32_t nb_mark_running_image_valid() {
+#if FREEINK_DEVICE_EEGO_A4
+    // A fault in a touch upload still running after this could no longer
+    // roll the image back.
+    salamander::a4::finish_touch();
+#endif
     return esp_ota_mark_app_valid_cancel_rollback();
 }
 const void* nb_image_app_partition(uint32_t slot) {

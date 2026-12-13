@@ -30,9 +30,20 @@ impl ModalityTracker {
 
     pub fn current(&self) -> RuntimeModality { self.current }
 
+    /// The touch firmware upload ends after the first paint has chosen touch
+    /// presentation. If it failed, focus shows from the next input on.
+    #[cfg(any(feature = "a4", test))]
+    fn lost(&mut self, ready: bool) -> bool {
+        let lost = !ready && self.touch_ready.first() == Some(&true);
+        if lost { self.start(false); }
+        lost
+    }
+
     /// Report a visual change so the dispatcher can coalesce it with its ordinary paint.
     #[inline(always)]
     pub fn observe(&mut self, source: InteractionModality, action: Action, reading_page: bool) -> bool {
+        #[cfg(feature = "a4")]
+        if self.lost(crate::a4_panel::ready()) { return true; }
         if self.touch_ready.first() != Some(&true) || action == Action::Sleep
             || reading_page && matches!(action, Action::Previous | Action::Next)
             || source == InteractionModality::ButtonNavigation

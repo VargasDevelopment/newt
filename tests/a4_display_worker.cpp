@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "a4_display.h"
+#include "a4_peripherals.h"
 
 #include <FreeInkDisplay.h>
 #include <freertos/semphr.h>
@@ -9,7 +10,7 @@
 #include <cstdio>
 
 namespace {
-unsigned ms, notices, timed_waits;
+unsigned ms, notices, timed_waits, touch_starts, touch_joins;
 bool held, restarted;
 void (*worker)(void*);
 struct EndWorker {};
@@ -58,12 +59,22 @@ void freeink::FreeInkDisplay::deepSleep() {
     ++sleeps;
 }
 
+void salamander::a4::start_touch() {
+    assert(held && "touch upload started outside the panel lock");
+    ++touch_starts;
+}
+void salamander::a4::join_touch() {
+    assert(!held && "touch joined under the panel lock");
+    ++touch_joins;
+}
+
 void esp_restart() { restarted = true; }
 void nb_restart();
 
 int main() {
     freeink::FreeInkDisplay display;
     assert(salamander::a4::begin_display(display));
+    assert(touch_starts == 1 && "panel work never started the touch upload");
     display_work(display);
     // Run the real task entry over fake RTOS waits while the UI is blocked.
     try { worker(nullptr); } catch (EndWorker&) {}
@@ -72,7 +83,8 @@ int main() {
     display_work(display);
     nb_restart();
     assert(restarted && display.sleeps == 1 && !display.powered && "restart skipped display sleep");
+    assert(touch_joins == 1 && "restart left the touch upload running");
     nb_restart();
     assert(display.sleeps == 1 && "restart sent duplicate sleep");
-    std::puts("PASS Salamander A4 background idle service and restart");
+    std::puts("PASS Salamander A4 background idle service, touch upload start and restart join");
 }

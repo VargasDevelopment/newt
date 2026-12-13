@@ -222,7 +222,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     # Controls in later processes relink with this exact command and root.
     (work / LINK.name).write_text(json.dumps({'command': list(map(str, build.command)), 'environment': {
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')
-    cli(firmware, None if a4 else BINARY)
+    cli(firmware, None if a4 else BINARY, a4=a4)
     return firmware
 
 
@@ -232,7 +232,8 @@ def build_a4_panel(build):
     fixture = ROOT / 'tests/a4_i2c'
     gsl = ROOT / 'vendor/freeink-sdk/libs/hardware/InputManager/src'
     for source in (*(native / f'a4_{name}.cpp' for name in ('i2c', 'touch', 'panel', 'frontlight', 'clock')),
-                   fixture / 'owner_test.cpp', fixture / 'panel_fakes.cpp'):
+                   fixture / 'owner_test.cpp', fixture / 'panel_fakes.cpp',
+                   fixture / 'task_fakes.cpp'):
         obj = build.out / (source.stem + '.o')
         build.run([build.clang, '--no-default-config', '-std=c++17', '-O1',
                    '-DFREEINK_DEVICE_EEGO_A4=1', '-DNEWT_PREVIEW_A4=1',
@@ -245,13 +246,14 @@ def build_a4_panel(build):
     build.objects.append('-lm')
 
 
-def cli(firmware: Path, path: Path | None = None) -> Path:
+def cli(firmware: Path, path: Path | None = None, *, a4=False) -> Path:
     """The newt-preview command (tools/preview_driver.py) over `firmware`;
     beside it unless `path` is given."""
     path = path or firmware.parent / 'newt-preview'
     path.unlink(missing_ok=True)
+    target = ' --a4' if a4 else ''
     path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B "{ROOT / "tools/preview_driver.py"}" '
-                    f'--firmware "{firmware}" "$@"\n')
+                    f'--firmware "{firmware}"{target} "$@"\n')
     path.chmod(0o755)
     return path
 

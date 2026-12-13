@@ -20,12 +20,11 @@ CLIENTS = tuple(PORT.with_name(f"a4_{name}.cpp") for name in ("touch", "clock", 
 GSL_INCLUDE = ROOT / "vendor/freeink-sdk/libs/hardware/InputManager/src"
 C3 = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
 CONTROLS = (
-    ("serialize", "        if (!locked) return ESP_ERR_TIMEOUT;\n", "", "two transactions overlapped"),
-    ("lease-wait", "        if (owner && owner != self) {", "        if (owner && owner != self && false) {",
-     "a client failed against the touch upload"),
-    ("lease-recheck", "        if (lessee.load(std::memory_order_relaxed) != owner) {", "        if (false) {",
-     "a client failed against the touch upload"),
-    ("suspend-bus", "    xSemaphoreTake(mutex, portMAX_DELAY);\n    vTaskSuspend(task);", "    vTaskSuspend(task);",
+    ("serialize", "    if (xSemaphoreTake(mutex, LockTicks) != pdTRUE) return ESP_ERR_TIMEOUT;",
+     "    xSemaphoreTake(mutex, LockTicks);", "two transactions overlapped"),
+    ("lease-wait", "owner && owner != index + 1;", "owner && owner != index + 1 && false;",
+     "a client passed the touch upload barrier"),
+    ("suspend-bus", "    xSemaphoreTake(mutex, portMAX_DELAY);", "",
      "panel suspended without bus exclusion"),
     ("sleep-teardown", "ready_bus.exchange(nullptr, std::memory_order_acq_rel)",
      "ready_bus.load(std::memory_order_acquire)", "sleep kept the bus published"),
@@ -70,7 +69,7 @@ def main():
                             "-I", GSL_INCLUDE,
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/BoardConfig/include",
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/FrontlightManager/src", source, *clients, FIXTURE / "owner_test.cpp",
-                            FIXTURE / "panel_fakes.cpp", "-o", program],
+                            FIXTURE / "panel_fakes.cpp", FIXTURE / "task_fakes.cpp", "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
                                   capture_output=True, text=True)
@@ -126,6 +125,7 @@ def main():
                  "LoaderStackBytes, nullptr, 1, nullptr, other_core) != pdPASS) {\n", "failed task creation left touch dead"),
                 (0, "self-delete", "    load();\n    vTaskDelete(nullptr);", "    load();",
                  "loader returned without deleting itself"),
+                (0, "lease-start", "    a4_i2c::lease(Touch);\n", "", "a client passed the touch upload barrier"),
                 (0, "end-lease", "    a4_i2c::end_lease();\n", "", "waited for a task that cannot run"),
                 (0, "join-armed", "    if (state.compare_exchange_strong(armed, Load::Off)) return;\n", "    (void)armed;\n",
                  "sleep left the touch loader running"),
@@ -176,6 +176,8 @@ def main():
                 (3, "stale-contact", "(!contact_active || same_frame(captured, before))", "true", "phantom panel event"),
                 (3, "bezel", "if (stable && current == Contact::Filtered) return;",
                  "if (current == Contact::Filtered) { previous = Contact::Invalid; return; }", "A4PanelKind::Down"),
+                (3, "failed-ready", "queue != nullptr && salamander::a4::touch_usable()", "queue != nullptr",
+                 "failed touch kept touch presentation"),
                 (3, "overflow", "    xQueueReset(queue);", "", "wrong panel event"),
                 (3, "excursion", "if (coalescing && different(farthest, point)) send(Kind::Down, now, farthest);",
                  "", "lost swipe under load"),

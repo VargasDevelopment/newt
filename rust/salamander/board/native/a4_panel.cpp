@@ -96,7 +96,8 @@ extern "C" esp_err_t np_a4_panel_begin() {
     return queue ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-extern "C" uint8_t np_a4_panel_ready() { return queue != nullptr; }
+// A failed upload ends after the first paint chose touch presentation.
+extern "C" uint8_t np_a4_panel_ready() { return queue != nullptr && salamander::a4::touch_usable(); }
 
 extern "C" void np_a4_panel_publish(uint32_t generation, uint8_t orientation) {
     portENTER_CRITICAL(&frame_lock);

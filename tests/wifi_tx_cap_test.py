@@ -49,6 +49,7 @@ CONTROLS = (
     ("capped-early", "a4", "    const esp_err_t started = esp_wifi_start();\n",
      "    esp_wifi_set_max_tx_power(kWifiMaxTxPower);\n    const esp_err_t started = esp_wifi_start();\n",
      "Wi-Fi capped before it started"),
+    ("touch-overlap", "a4", "    a4::finish_touch();\n", "", "Wi-Fi started beside the touch upload"),
     ("x3-cap", "x3", "if constexpr (kWifiMaxTxPower != 0) {", "{", "esp_wifi_set_max_tx_power"),
 )
 BOARDS = {"a4": "-DFREEINK_DEVICE_EEGO_A4=1", "x3": "-DFREEINK_DEVICE_X3=1"}

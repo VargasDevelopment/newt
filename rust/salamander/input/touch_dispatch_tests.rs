@@ -281,6 +281,16 @@ fn modality_changes_only_for_admitted_navigation() {
     assert!(!tracker.observe(TouchDirect, Action::Activate, false));
 }
 
+#[test]
+fn touch_lost_after_the_first_paint_shows_focus() {
+    let mut tracker = ModalityTracker::default();
+    tracker.start(true);
+    assert!(!tracker.lost(true));
+    assert_eq!(tracker.lost(false), INPUT_CAPS.touch_first());
+    assert!(tracker.current().shows_navigation_focus());
+    assert!(!tracker.lost(false));
+}
+
 fn reading_page() -> TouchDispatch {
     let mut touch = TouchDispatch::default();
     let targets = touch.stage_page(SCREEN, Orientation::Portrait).unwrap();

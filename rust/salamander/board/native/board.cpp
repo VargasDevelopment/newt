@@ -299,8 +299,6 @@ int32_t nb_try_sleep(void) {
 }
 void nb_restart(void) {
 #if FREEINK_DEVICE_EEGO_A4
-    // A reset mid-transfer can leave a slave holding SDA for the next boot.
-    salamander::a4::join_touch();
     salamander::a4::sleep_display();
 #endif
     esp_restart();

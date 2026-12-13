@@ -107,10 +107,9 @@ esp_err_t load_firmware() {
     return verify();
 }
 
-// Until Ready, poll_touch stays off the bus and sleep joins first, so every
-// Touch call during the lease is this upload's.
+// Runs under start_touch's lease. Until Ready, poll_touch stays off the bus
+// and teardown joins first, so every Touch call meanwhile is this upload's.
 void load() {
-    a4_i2c::lease(Touch);
     const auto result = load_firmware();
     if (result != ESP_OK) digitalWrite(ResetPin, LOW);
     a4_i2c::end_lease();
@@ -134,6 +133,9 @@ esp_err_t begin_touch() {
 void start_touch() {
     auto armed = Load::Armed;
     if (!state.compare_exchange_strong(armed, Load::Loading)) return;
+    // Lease before the loader exists, so no client meets the bus between
+    // this return and the loader's first transfer.
+    a4_i2c::lease(Touch);
     // The UI and the input producer share one core. A transient task on the
     // other core keeps the upload off both; without one, load here as before.
     const BaseType_t other_core = xPortGetCoreID() == 0 ? 1 : 0;
@@ -147,6 +149,13 @@ void join_touch() {
     if (state.compare_exchange_strong(armed, Load::Off)) return;
     while (state.load() == Load::Loading) vTaskDelay(1);
 }
+
+void finish_touch() {
+    start_touch();
+    join_touch();
+}
+
+bool touch_usable() { return state.load() != Load::Failed; }
 
 Contact poll_touch(TouchPoint& point) {
     point = {};
