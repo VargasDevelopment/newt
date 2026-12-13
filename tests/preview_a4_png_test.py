@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """tools/preview.py --a4 writes the A4 frame as a lossless 552 x 768 PNG from A4 fixtures; X3 exports
 still refuse it."""
+import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -56,6 +58,19 @@ def chips(a4):
 
 # Settings, then Update and its GitHub check.
 CHECK = ["--screen", "device", "--actions", "next,next,next,next,next,next,activate,activate", "--update"]
+# OnlineCheck::diagnostic_code for Ready and NoRelease.
+READY, NO_RELEASE = 3, 8
+
+
+def online_result(firmware, update):
+    """The firmware's own GitHub check result in an A4 preview of `update`."""
+    with tempfile.TemporaryDirectory() as kept:
+        os.environ["NEWT_PREVIEW_KEEP"] = kept
+        try:
+            preview_driver.preview(firmware, CHECK + [update], a4=True)
+        finally:
+            del os.environ["NEWT_PREVIEW_KEEP"]
+        return int(re.search(r"Newt update online: result (\d+)", (Path(kept) / "serial.log").read_text())[1])
 
 
 def main():
@@ -64,11 +79,10 @@ def main():
     pbm, png = export("--clock", "01:23")
     # Only the A4's own clock chip fixture can carry the invented time to Home.
     assert export("--clock", "14:59")[0] != pbm, "the A4 preview ignored its clock fixture"
-    # An X3 release answers neither A4 check, so both would read as unreachable.
+    # An X3 release answers no A4 check, which then reads as unreachable.
     firmware = rust_preview.build(a4=True)
-    ready, missing = (preview_driver.preview(firmware, CHECK + [name], a4=True)[0]
-                      for name in ("check-ready", "check-no-release"))
-    assert ready != missing, "the A4 GitHub check met X3 releases"
+    assert [online_result(firmware, name) for name in ("check-ready", "check-no-release")] == [READY, NO_RELEASE], \
+        "the A4 GitHub check met X3 releases"
     header = b"P4\n552 768\n"
     assert pbm.startswith(header), pbm[:16]
     assert decoded(png) == (552, 768, pbm[len(header):]), "the A4 PNG lost PBM pixels"
