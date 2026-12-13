@@ -135,8 +135,9 @@ two, which run only on `main` for the owner after the `gate` job passed. On a
 push, `release-tag` gets `contents: write` to push one release tag
 (`tools/release_tag.py`, which accepts either workflow's gate). On a push or a
 manual run, `nightly` gets `contents: write` to push one nightly tag and
-publish its pre-release
-([RELEASING.md](RELEASING.md#nightly-test-builds)). Actions are
+publish its pre-release. The job also uses the existing readnewt.com deploy
+hook in one step after successful publication and verifies the live test
+pointers ([RELEASING.md](RELEASING.md#nightly-test-builds)). Actions are
 first-party `actions/*` only, pinned to full SHAs in
 `.github/ci-tool-linux-lock.json`. uv comes from the wheel
 `docs/toolchain-linux-lock.json` pins (checked against its SHA-256), not from
@@ -153,7 +154,7 @@ than in the tool lock, whose hash keys the toolchain caches;
 `tests/public_ci_test.py` checks every pin there.
 
 **readnewt.com.** `.github/workflows/readnewt.yml` starts that site's rebuild
-after each published release and waits for the live site to offer it
+after each stable release and waits for the live site to offer it
 ([RELEASING.md](RELEASING.md#install-page)). Its job has no permissions and uses
 no action. It runs only in the public repository, and only one step holds its
 secret.
@@ -459,9 +460,10 @@ in its environment: no checkout keeps credentials, and git first drops every
 helper the runner's own config may hold, then gets the token from
 `gh auth git-credential`, so no stored helper can save it or answer instead. With that token, code in the step could push any
 branch or tag here; the tool pushes exactly one new tag and never moves, forces
-or deletes one. There is no other new secret, artifact
-upload, release, deployment or setting change; the nightly pre-release is the
-one release CI publishes. The public pinned SDK requires
+or deletes one. The nightly pre-release is the one release CI publishes.
+The nightly job uses its verified PlatformIO tree and prepares the locked S3
+toolchain separately. Both the X3 and A4 builds must pass for publication.
+Only the step that requests a site rebuild gets `READNEWT_DEPLOY_HOOK`. The public pinned SDK requires
 no extra token. A newer push or nightly run cancels an older push or nightly
 run's gate job. It never cancels a release merge's push run: a first small job
 (`tools/gate_tier.py --release-push`) puts that run's gate job in a group of its

@@ -4,6 +4,7 @@ read-only but for the tag job and the nightly job; its host shards, which
 together run exactly the tier's plan; the docs lane, which stands in for them
 only on a docs pull request; and the hosted toolchain cache, never trusted over
 its check."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -74,7 +75,7 @@ class PublicWorkflow(unittest.TestCase):
         self.assertEqual(list(self.workflow['jobs']),
                          ['classify', 'check', 'a4-build', 'docs', 'gate', 'release-tag', 'nightly'])
         tokens = ('Tag the release if this run checked it', "Stamp main's tip with the nightly version",
-                  'Push the nightly tag and publish its pre-release')
+                  'Push the nightly tag and publish its pre-release', "Start the site's build")
         advisory = ('a4-build',)
         for name, job in self.workflow['jobs'].items():
             self.assertEqual(job['runs-on'], 'ubuntu-24.04', name)
@@ -465,24 +466,38 @@ class PublicWorkflow(unittest.TestCase):
         steps = {step['name']: step for step in job['steps']}
         names = [step['name'] for step in job['steps']]
         stamp = names.index("Stamp main's tip with the nightly version")
-        for name in names[:stamp]:
+        for name in names[:stamp - 1]:
             self.assertEqual(steps[name], self.step(name), name)
+        advisory = {step['name']: step for step in jobs['a4-build']['steps']}
+        self.assertEqual(names[stamp - 1], 'Reject unavailable A4 runtime or changed source before acquisition')
+        self.assertEqual(steps[names[stamp - 1]], advisory[names[stamp - 1]])
         shared = set(self.check['env']) - {'EXPECTED_COMMIT', 'PART'}
-        self.assertEqual(set(job['env']), shared | {'EXPECTED_COMMIT'})
+        self.assertEqual(set(job['env']), shared | {'EXPECTED_COMMIT', 'NIGHTLY_TARGETS'})
+        self.assertEqual(job['env']['NIGHTLY_TARGETS'], 'xteink-x3,eego-a4')
         self.assertEqual({key: job['env'][key] for key in shared}, {key: self.check['env'][key] for key in shared})
         self.assertEqual(job['env']['EXPECTED_COMMIT'], '${{ github.sha }}')
         self.assertFalse(any(step.get('uses', '').startswith('actions/cache/save@') for step in job['steps']))
         self.assertEqual(names[stamp:], ["Stamp main's tip with the nightly version",
+                                         'Restore the raw locked A4 and PlatformIO archives',
+                                         'Prepare the locked EEGO A4 ESP32-S3 toolchain',
                                          'Compare unstamped and stamped firmware image sizes',
-                                         'Push the nightly tag and publish its pre-release'])
+                                         'Push the nightly tag and publish its pre-release',
+                                         "Start the site's build",
+                                         'Verify the live test pointers against the published manifests'])
+        raw, prepare, sizes = job['steps'][stamp + 1:stamp + 4]
+        self.assertEqual(raw, {**advisory[raw['name']], 'if': "steps.stamp.outputs.version != ''"})
+        self.assertEqual(prepare['run'], 'python3 -B tools/ci_a4_toolchain.py --prepare --expected-commit "$EXPECTED_COMMIT"')
+        self.assertEqual(sizes['env'], {'A4_COMPILER_STORE': '${{ github.workspace }}/' + ci_a4_toolchain.STORE_DIR})
         # Only a manual run forces a nightly with no image change.
         run = steps["Stamp main's tip with the nightly version"]['run']
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then force=(--force); fi', run)
-        self.assertIn('python3 -B tools/nightly.py stamp --repository "$GITHUB_REPOSITORY" "${force[@]}" >> '
+        self.assertIn('python3 -B tools/nightly.py stamp --repository "$GITHUB_REPOSITORY" --targets "$NIGHTLY_TARGETS" "${force[@]}" >> '
                       '"$GITHUB_OUTPUT"', run)
-        # The one firmware build exactly as the gate's native part makes it, then the checked publish.
+        # Each build uses the gate's command for that target.
         compare = steps['Compare unstamped and stamped firmware image sizes']['run']
-        build = [line for line in compare.splitlines() if line.startswith('python3 ')]
+        build = [line for line in compare.splitlines() if line.startswith('python3 -B tools/firmware-build.py ')]
+        self.assertEqual([line for line in compare.splitlines() if 'firmware-build-a4.py' in line],
+                         ['.toolchain/platformio/penv/bin/python -B tools/firmware-build-a4.py --wifi-update'] * 2)
         python = Path(sys.executable)
         self.assertEqual([command for _, command in ci_gate.commands(ROOT, python, 'push', 'native')],
                          [[str(python), flag, str(ROOT / script), *rest] for _, flag, script, *rest in map(str.split, build)])
@@ -490,14 +505,25 @@ class PublicWorkflow(unittest.TestCase):
         self.assertEqual(steps["Stamp main's tip with the nightly version"]['env']['GH_TOKEN'], '${{ github.token }}')
         publish = steps['Push the nightly tag and publish its pre-release']
         self.assertEqual(publish['env'], {'GH_TOKEN': '${{ github.token }}'})
-        self.assertEqual(publish['run'].splitlines()[-1], 'python3 -B tools/release_publish.py --prerelease --publish')
+        self.assertEqual(publish['id'], 'publish')
+        self.assertEqual(publish['run'].splitlines()[-1],
+                         'python3 -B tools/release_publish.py --prerelease --targets "$NIGHTLY_TARGETS" --publish')
         self.assertNotIn('git push', publish['run'])
-        for name in names[stamp + 1:]:
+        for name in names[stamp + 1:-2]:
             self.assertEqual(steps[name]['if'], "steps.stamp.outputs.version != ''", name)
+        hook, verify = job['steps'][-2:]
+        for step in (hook, verify):
+            self.assertEqual(step['if'], "steps.publish.outputs.version != ''")
+        self.assertEqual(json.dumps(self.workflow).count('secrets.'), 1)
+        self.assertEqual(hook, {**workflow('readnewt.yml')['jobs']['rebuild']['steps'][-2], 'if': hook['if']})
+        self.assertEqual(verify['env'], {'VERSION': '${{ steps.publish.outputs.version }}',
+                                         'X3_SHA': '${{ steps.publish.outputs.xteink-x3 }}',
+                                         'A4_SHA': '${{ steps.publish.outputs.eego-a4 }}'})
 
     def test_nightly_compare_detects_a_variable_length_version_copy(self):
         build = next(step['run'] for step in self.workflow['jobs']['nightly']['steps']
                      if step['name'] == 'Compare unstamped and stamped firmware image sizes')
+        build = build.replace('.toolchain/platformio/penv/bin/python -B', 'python3 -B')
         # The native job builds real images. Here exercise its comparison
         # with two descriptors and, in the control, one extra unpadded label.
         fake_build = '''
@@ -509,22 +535,27 @@ git() {
     esac
 }
 python3() {
-    local version=0.2.0
+    local version=0.2.0 image
+    case "$2" in
+        tools/firmware-build.py) image=.pio/regional-dev-usb/build/newt_x3/firmware.bin ;;
+        tools/firmware-build-a4.py) image=.build/a4-wifi-update/build/newt_a4/firmware.bin ;;
+        *) exit 2 ;;
+    esac
     if [[ "$revision" == stamped ]]; then version=10.10.11-dev.2611222359; fi
     mkdir -p "$(dirname "$image")"
     printf '%-32s%-24s' "$version" "$version" > "$image"
-    if [[ "$EXTRA_COPY" == yes ]]; then printf 'Version: %s' "$version" >> "$image"; fi
+    if [[ "$EXTRA_COPY" == "$2" ]]; then printf 'Version: %s' "$version" >> "$image"; fi
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
-            for extra_copy, status in [('no', 0), ('yes', 1)]:
+            for extra_copy, status in [('no', 0), ('tools/firmware-build.py', 1), ('tools/firmware-build-a4.py', 1)]:
                 with self.subTest(extra_copy=extra_copy):
                     result = subprocess.run(['bash', '-c', fake_build + build], cwd=directory,
                                             env={**os.environ, 'EXPECTED_COMMIT': 'main',
                                                  'EXTRA_COPY': extra_copy},
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertIn('Firmware size before stamp:', result.stdout)
+                    self.assertIn('before stamp:', result.stdout)
 
     def test_only_fixed_fields_hold_the_firmware_version(self):
         # The nightly's size compare catches a variable-length version copy only after merge; this
@@ -737,15 +768,77 @@ class ReadnewtWorkflow(unittest.TestCase):
         start = next(step for step in self.job['steps'] if step['name'] == "Start the site's build")
         self.assertEqual(start['env'], {'HOOK': '${{ secrets.READNEWT_DEPLOY_HOOK }}'})
 
-    def test_a_failed_rebuild_fails_the_job(self):
+    def run_site(self, script, responses, **env):
+        """Run the workflow's actual polling scripts against HTTP status and body fixtures."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for url, (status, body) in responses.items():
+                path = root / url.removeprefix('https://')
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text(body)
+                Path(str(path) + '.status').write_text(str(status))
+            fake = """
+sleep() { :; }
+curl() {
+    local url="${!#}" output status options="$*"
+    local path="${url#https://}"
+    while [[ "$1" != --output ]]; do shift; done
+    output=$2
+    status=$(cat "$path.status") || return 1
+    if [[ "$options" == *--write-out* ]]; then echo "$status"; fi
+    if [[ "$options" == *--fail* && "$status" -ge 400 ]]; then return 22; fi
+    if [[ "$options" == *'--max-filesize 512'* && $(wc -c < "$path") -gt 512 ]]; then return 63; fi
+    cp "$path" "$output"
+}
+"""
+            return subprocess.run(['bash', '-c', fake + script], cwd=root, capture_output=True, text=True,
+                                  env={**os.environ, 'RUNNER_TEMP': directory,
+                                       'GITHUB_REPOSITORY': 'VargasDevelopment/newt', **env})
+
+    def test_stable_requires_the_installer_and_any_named_x3_pointer(self):
         for each in (self.job, *self.job['steps']):
             self.assertNotIn('continue-on-error', each)
-        last = self.job['steps'][-1]['run']
-        # A fake site: the job passes only on the released version.
-        for served, passes in (('1.2.3', True), ('1.2.2', False), ('1.2.30', False)):
-            script = f"curl() {{ echo 'version={served}'; }}; sleep() {{ :; }}\n" + last
-            result = subprocess.run(['bash', '-c', script], env={**os.environ, 'VERSION': '1.2.3'}, capture_output=True)
-            self.assertEqual(result.returncode == 0, passes, served)
+        self.assertNotIn('api.github.com', json.dumps(self.workflow))
+        self.assertIn('https://github.com/$GITHUB_REPOSITORY/releases/latest', self.job['steps'][0]['run'])
+        verify = self.job['steps'][-1]
+        for name in ('newt-xteink-x3.bin', 'newt-xteink-x3.manifest'):
+            self.assertIn(name, verify['env']['NAMED_X3'])
+        base = 'github.com/VargasDevelopment/newt/releases/download/v1.2.3/newt-xteink-x3'
+        version = 'version=1.2.3\n'
+        pointer = 'target=xteink-x3\n' + version
+        for image, manifest, named, install, live, passes in (
+                (404, 404, False, version, '', True), (404, 404, True, version, '', False),
+                (200, 200, True, version, pointer, True), (200, 200, False, version, pointer, True),
+                (200, 200, True, 'version=1.2.30\n', pointer, False),
+                (200, 200, True, version, 'target=eego-a4\n' + version, False),
+                (200, 200, True, version, 'version=1.2.2\n', False),
+                (200, 404, False, version, '', False), (404, 200, False, version, pointer, False),
+                (503, 503, False, version, '', False)):
+            with self.subTest(image=image, manifest=manifest, named=named, install=install, live=live):
+                result = self.run_site(verify['run'], {
+                    base + '.bin': (image, ''), base + '.manifest': (manifest, pointer if manifest == 200 else 'x' * 640),
+                    'readnewt.com/install/firmware/newt.manifest': (200, install),
+                    'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, live),
+                }, VERSION='1.2.3', NAMED_X3=str(named).lower())
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_nightly_checks_exact_live_manifests_allowing_only_a4_not_found(self):
+        verify = workflow('public-ci.yml')['jobs']['nightly']['steps'][-1]['run']
+        version = '1.2.4-dev.2612100000'
+        x3, a4 = (f'target={target}\nversion={version}\n' for target in ('xteink-x3', 'eego-a4'))
+        missing = (404, 'x' * 640)
+        for primary, secondary, passes in (((200, x3), (200, a4), True), ((200, x3), (404, ''), True),
+                                            ((200, x3), missing, True),
+                                            (missing, (200, a4), False), ((200, x3), (500, ''), False),
+                                            ((200, x3), (200, a4 + 'x' * 512), False),
+                                            ((200, a4), (200, a4), False), ((200, x3), (200, x3), False),
+                                            ((200, x3), (200, a4.replace(version, '1.2.3')), False)):
+            with self.subTest(primary=primary, secondary=secondary):
+                result = self.run_site(verify, {
+                    'readnewt.com/updates/1/xteink-x3/test.manifest': primary,
+                    'readnewt.com/updates/1/eego-a4/test.manifest': secondary,
+                }, VERSION=version, X3_SHA=hashlib.sha256(x3.encode()).hexdigest(), A4_SHA=hashlib.sha256(a4.encode()).hexdigest())
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
 
 
 if __name__ == '__main__':

@@ -6,7 +6,6 @@ Wi-Fi/TLS/Update build lane (0 B Wi-Fi memory lending, standard S3 SDK ownership
 """
 import argparse
 import configparser
-from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -18,7 +17,7 @@ import sys
 
 from a4_image import elf_memory_usage, verify
 import ci_a4_toolchain
-from daily_firmware import (A4_FEATURES, A4_LANE, A4_VARIANT, CRT_BUNDLE_SHA256,
+from daily_firmware import (A4_OFFLINE, A4_WIFI_UPDATE, CRT_BUNDLE_SHA256,
                             IMAGE, require_configuration)
 from device_profiles import A4
 from native_output import owned_directory, owned_file, write_text
@@ -32,40 +31,6 @@ WIFI_NATIVE_SOURCES = (
     'rust/firmware/native/wifi.cpp',
     'rust/firmware/native/update_https.cpp',
     'rust/salamander/add-books/native/network.cpp',
-)
-
-
-@dataclass(frozen=True)
-class A4Profile:
-    variant: str
-    lane: str
-    features: tuple[str, ...]
-    wifi_update: bool
-
-    @property
-    def build_directory(self) -> str:
-        return f'{self.lane}/build/newt_a4'
-
-    @property
-    def identity_receipt(self) -> str:
-        return f'{self.build_directory}/firmware-identity-{self.variant}.json'
-
-    @property
-    def archive(self) -> str:
-        return f'{self.lane}/target/{TARGET}/release/libnewt_app_image.a'
-
-
-OFFLINE_PROFILE = A4Profile(
-    variant=A4_VARIANT,
-    lane=A4_LANE,
-    features=A4_FEATURES,
-    wifi_update=False,
-)
-WIFI_UPDATE_PROFILE = A4Profile(
-    variant='a4-wifi-update',
-    lane='.build/a4-wifi-update',
-    features=('a4', 'wifi-update', 'embedded-sample'),
-    wifi_update=True,
 )
 
 
@@ -173,7 +138,7 @@ def main():
     parser.add_argument('--wifi-update', action='store_true',
                         help='build the opt-in ESP32-S3 Wi-Fi/TLS/Update image (0 B Wi-Fi memory lending)')
     args = parser.parse_args()
-    profile = WIFI_UPDATE_PROFILE if args.wifi_update else OFFLINE_PROFILE
+    profile = A4_WIFI_UPDATE if args.wifi_update else A4_OFFLINE
 
     os.chdir(ROOT)
     store_value = os.environ.get('A4_COMPILER_STORE')
@@ -201,7 +166,7 @@ def main():
            'PLATFORMIO_SETTING_CHECK_PLATFORMIO_INTERVAL': '0', 'SCONSFLAGS': '--no-site-dir',
            'CARGO_HOME': str(out / 'cargo-home'), 'CARGO_TARGET_DIR': str(out / 'target'),
            'RUSTC': str(store / 'rust/bin/rustc'), 'CARGO_BUILD_JOBS': '2',
-           'NEWT_A4_ARCHIVE': str(ROOT / profile.archive),
+           'NEWT_A4_ARCHIVE': str(out / 'target' / TARGET / 'release/libnewt_app_image.a'),
            'RUSTFLAGS': f'-Dwarnings --remap-path-prefix={ROOT}=.'}
     def run(*command):
         subprocess.run(command, env=env, check=True)

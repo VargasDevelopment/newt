@@ -34,10 +34,9 @@ import legacy_release_compat
 from release_publish import DRAFT, HOP_REPOSITORY, NOTICES, SOURCE_REPOSITORY, UPDATE_SOURCE, plan, publish, update_repository
 from release_assets import TargetInput, TargetRelease
 from release_notes import STANDARD_NOTE, WHATS_NEW, whats_new
-from daily_firmware import A4_FEATURES, A4_VARIANT
+from daily_firmware import A4_FEATURES, A4_VARIANT, A4_WIFI_UPDATE, BUILD_DIRECTORY, IDENTITY_RECEIPT
 from device_profiles import A4, X3
 from rust_app_archive import verify_toolchain
-from update_manifest import parse_manifest
 from bench_candidate import sha
 from update_publish_test import BUILD, REVISION, VERSION, app, identity, newt_image, receipt, resealed
 from x3_slots import NEWT_MARK
@@ -222,7 +221,7 @@ MANIFEST = update_publish.newt_manifest(IMAGE, receipt(IMAGE))
 
 def qualification(directory, kind, image=IMAGE, profile=X3, **changes):
     path = Path(directory) / f'{kind}-{profile.id}.json'
-    manifest = update_publish.newt_manifest(image, build_receipt(image, profile), profile)
+    manifest = update_publish.newt_manifest(image, build_receipt(image, profile), profile, a4_build=A4_WIFI_UPDATE)
     result = ({'boot': 'VALID', 'home': True} if kind == 'bench' else
               {'home_matches': True, 'saved_page_matches': True})
     record = {'target': profile.id, 'version': VERSION, 'build': BUILD, 'from_version': '0.2.0-alpha.0',
@@ -232,7 +231,8 @@ def qualification(directory, kind, image=IMAGE, profile=X3, **changes):
 
 
 def build_receipt(image, profile, **changes):
-    fields = {} if profile == X3 else {'target': profile.id, 'variant': A4_VARIANT, 'features': list(A4_FEATURES)}
+    fields = {} if profile == X3 else {'target': profile.id, 'variant': 'a4-wifi-update',
+                                       'features': ['a4', 'wifi-update', 'embedded-sample']}
     return receipt(image, **{**fields, **changes})
 
 
@@ -246,6 +246,13 @@ def pair(image=IMAGE, repository=HOP_REPOSITORY):
 
 A4_IMAGE = resealed(app('Newt', VERSION, A4.mark + identity(VERSION, BUILD) + BUILD.encode() + b'\0'), 12, A4.chip_id)
 X3_NAMES = tuple(pair())
+
+
+def nightly_inputs():
+    x3 = newt_image(NIGHTLY)
+    a4 = resealed(app('Newt', NIGHTLY, A4.mark + identity(NIGHTLY, BUILD) + BUILD.encode() + b'\0'), 12, A4.chip_id)
+    return {X3.id: TargetInput(x3, receipt(x3, firmware_version=NIGHTLY)),
+            A4.id: TargetInput(a4, build_receipt(a4, A4, firmware_version=NIGHTLY))}
 
 
 def public_source():
@@ -915,33 +922,25 @@ class ReleasePublishTests(unittest.TestCase):
         return ['--image', f'{identifier}={firmware}', '--receipt', f'{identifier}={receipt_path}',
                 '--bench-receipt', f'{identifier}={build.bench}', '--simulator-receipt', f'{identifier}={build.simulator}']
 
-    def test_dual_target_release_and_scoped_notes(self):
+    def test_stable_refuses_even_qualified_a4_alongside_x3_and_scopes_notes(self):
         git, github = FakeGit(), FakeGitHub()
         git.files[REVISION, WHATS_NEW] = TARGET_HEADER
         github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False,
                    body="## Xteink X3\n\n### What's new\n\n- Reading is faster.\n")
-        out = self.dir / 'dual'
-        arguments = self.cli_candidate(X3, IMAGE) + self.cli_candidate(A4, A4_IMAGE)
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
-            code = release_publish.main(['--targets', f'{X3.id},{A4.id}', *arguments, '--out', str(out), '--publish'],
-                                        git, github)
-        self.assertEqual(code, 0, errors.getvalue())
-        shown = github.latest()
-        self.assertEqual((github.made_latest, shown['tag_name'], shown['prerelease']), (True, TAG, False))
-        self.assertEqual({asset['name'] for asset in shown['assets']}, set(X3_NAMES) | {
-            'newt-eego-a4.bin', 'newt-eego-a4.manifest'})
-        for profile, image in ((X3, IMAGE), (A4, A4_IMAGE)):
-            self.assertEqual((out / f'newt-{profile.id}.bin').read_bytes(), image)
-            manifest = parse_manifest((out / f'newt-{profile.id}.manifest').read_bytes())
-            self.assertEqual((manifest.target, manifest.size, manifest.sha256), (profile.id, len(image), sha(image)))
-        x3_notes, a4_notes = shown['body'].split('## EEGO A4\n')
+        release = plan({X3.id: self.candidate(X3, IMAGE), A4.id: self.candidate(A4, A4_IMAGE)}, git=git, github=github)
+        self.assertEqual(release.refusals, ['EEGO A4 is available only in nightly test builds'])
+        self.assertFalse(release.make_latest)
+        with self.assertRaisesRegex(ValueError, 'refused release'):
+            publish(release, self.dir / 'dual', github)
+        self.assertEqual((github.created, github.patched), ([], []))
+        x3_notes, a4_notes = release.notes.split('## EEGO A4\n')
         self.assertIn('X3 control changes.', x3_notes)
         self.assertNotIn('A4 frontlight changes.', x3_notes)
         self.assertNotIn('Reading is faster.', x3_notes)
         self.assertIn('A4 frontlight changes.', a4_notes)
         self.assertNotIn('X3 control changes.', a4_notes)
         self.assertIn('Reading is faster.', a4_notes)
-        self.assertEqual(shown['body'].count('### This build\n'), 2)
+        self.assertEqual(release.notes.count('### This build\n'), 2)
 
     def test_firmware_generator_and_release_notes_agree(self):
         rustc = verify_toolchain(ROOT) / 'rustc'
@@ -962,33 +961,78 @@ class ReleasePublishTests(unittest.TestCase):
                     updates.append((date, notes))
                 self.assertEqual(updates, whats_new(header, profile.id))
 
-    def test_a4_only_stable_preserves_x3_latest(self):
+    def test_stable_refuses_a4_alone_and_reserves_legacy_names(self):
         github = FakeGitHub()
-        previous = github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False)
-        out = self.dir / 'a4'
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
-            code = release_publish.main(['--targets', A4.id, *self.cli_candidate(A4, A4_IMAGE),
-                                         '--out', str(out), '--publish'], FakeGit(), github)
-        self.assertEqual(code, 0, errors.getvalue())
-        shown = github.release_for(TAG)
-        self.assertEqual((github.made_latest, shown['draft'], shown['prerelease']), (False, False, False))
-        self.assertEqual(github.latest()['id'], previous)
-        self.assertEqual({asset['name'] for asset in shown['assets']}, {
-            'newt-eego-a4.bin', 'newt-eego-a4.manifest', 'NOTICES.txt'})
-        self.assertIn('Xteink X3: not in this release. The latest for Xteink X3 is 0.2.0-alpha.0.', shown['body'])
-
-    def test_a4_only_detects_latest_changing(self):
-        github = FakeGitHub()
-        github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False)
         release = plan({A4.id: self.candidate(A4, A4_IMAGE)}, git=FakeGit(), github=github)
-        patch = github.publish
+        self.assertEqual(release.refusals, ['EEGO A4 is available only in nightly test builds'])
+        self.assertFalse(release.make_latest)
+        self.assertEqual(set(release.files()), {'newt-eego-a4.bin', 'newt-eego-a4.manifest', 'NOTICES.txt'})
+        with self.assertRaisesRegex(ValueError, 'refused release'):
+            publish(release, self.dir / 'stable', github)
+        self.assertEqual((github.created, github.patched), ([], []))
 
-        def publish_and_change_latest(release_id, latest):
-            patch(release_id, latest=True)
+    def test_dual_nightly_uses_wifi_build_and_signals_only_verified_publication(self):
+        inputs = nightly_inputs()
+        for target, directory, path in ((X3.id, BUILD_DIRECTORY, IDENTITY_RECEIPT),
+                                        (A4.id, '.build/a4-wifi-update/build/newt_a4',
+                                         '.build/a4-wifi-update/build/newt_a4/firmware-identity-a4-wifi-update.json')):
+            (self.dir / directory).mkdir(parents=True)
+            (self.dir / directory / 'firmware.bin').write_bytes(inputs[target].image)
+            (self.dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.dir / path).write_text(release_publish.json.dumps(inputs[target].receipt))
+        outputs = self.dir / 'outputs'
+        outputs.touch()
+        args = ['--prerelease', '--targets', 'xteink-x3,eego-a4']
+        with mock.patch.object(release_publish, 'ROOT', self.dir), mock.patch.dict(os.environ, GITHUB_OUTPUT=str(outputs)), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            for case in ('dry', 'stale', 'unflagged', 'ok'):
+                out = self.dir / case
+                github = FakeGitHub(case if case == 'unflagged' else 'ok')
+                git = stamped_git(tip='changed') if case == 'stale' else stamped_git()
+                command = [*args, '--out', str(out)] + ([] if case == 'dry' else ['--publish'])
+                code = release_publish.main(command, git, github)
+                self.assertEqual(code, int(case == 'unflagged'), errors.getvalue())
+                if case != 'ok':
+                    self.assertEqual(outputs.read_text(), '', case)
+        shown = github.release_for('v' + NIGHTLY)
+        self.assertEqual((github.made_latest, shown['draft'], shown['prerelease']), (False, False, True))
+        self.assertIn('EEGO A4 is available for development testing only. It is not officially supported.', shown['body'])
+        self.assertEqual({a['name'] for a in shown['assets']}, set(X3_NAMES) | {'newt-eego-a4.bin', 'newt-eego-a4.manifest'})
+        expected = {'version': NIGHTLY}
+        for target, candidate in inputs.items():
+            self.assertEqual((out / f'newt-{target}.bin').read_bytes(), candidate.image)
+            wire = (out / f'newt-{target}.manifest').read_bytes()
+            self.assertLessEqual(len(wire), 512)
+            self.assertEqual(wire, (f'format=newt-update-2\nkind=newt\ntarget={target}\nversion={NIGHTLY}\n'
+                                    f'build={BUILD}\nsize={len(candidate.image)}\nsha256={sha(candidate.image)}\n').encode())
+            expected[target] = sha(wire)
+        self.assertEqual(dict(line.split('=') for line in outputs.read_text().splitlines()), expected)
+        self.assertEqual((out / 'newt.bin').read_bytes(), inputs[X3.id].image)
+        self.assertEqual((out / 'newt.manifest').read_bytes(),
+                         update_publish.newt_manifest(inputs[X3.id].image, inputs[X3.id].receipt))
 
-        with mock.patch.object(github, 'publish', side_effect=publish_and_change_latest), \
-                self.assertRaisesRegex(ValueError, '/releases/latest does not show the expected'):
-            publish(release, self.dir / 'latest-changed', github)
+    def test_nightly_refuses_wrong_a4_build_or_target(self):
+        inputs = nightly_inputs()
+        a4 = inputs[A4.id]
+        for changes, message in (({'target': X3.id}, 'target receipt'), ({'features': list(A4_FEATURES)}, 'target receipt'),
+                                 ({'variant': A4_VARIANT}, 'a4-wifi-update'), ({'dirty': True}, 'dirty')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                candidate = replace(a4, receipt={**a4.receipt, **changes})
+                plan({**inputs, A4.id: candidate}, prerelease=True, git=stamped_git(), github=FakeGitHub())
+        image = a4.image.ljust(4_718_593, b'\0')
+        with self.assertRaisesRegex(ValueError, 'App exceeds usable slot'):
+            TargetRelease.checked(A4.id, TargetInput(image, {**a4.receipt, 'binary_sha256': sha(image)}))
+
+    def test_missing_a4_draft_asset_prevents_tag_and_publication(self):
+        for name in ('newt-eego-a4.bin', 'newt-eego-a4.manifest'):
+            def drop_asset(github):
+                assets = github.releases[100]['assets']
+                assets[:] = [a for a in assets if a['name'] != name]
+            git, github = stamped_git(), FakeGitHub(meanwhile=drop_asset)
+            release = plan(nightly_inputs(), prerelease=True, git=git, github=github)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'its assets are'):
+                publish(release, self.dir / name, github, git)
+            self.assertEqual((git.pushed, github.patched), ([], []))
 
     def test_refuses_missing_or_wrong_target_qualification(self):
         github = FakeGitHub()
@@ -1103,9 +1147,7 @@ class ReleasePublishTests(unittest.TestCase):
                 self.assertEqual(github.patched, [])
 
     def test_nightly_requires_x3(self):
-        image = resealed(app('Newt', NIGHTLY, A4.mark + identity(NIGHTLY, BUILD) + BUILD.encode() + b'\0'), 12,
-                         A4.chip_id)
-        candidate = TargetInput(image, build_receipt(image, A4, firmware_version=NIGHTLY))
+        candidate = nightly_inputs()[A4.id]
         release = plan({A4.id: candidate}, prerelease=True, git=stamped_git(), github=FakeGitHub())
         self.assertIn('A nightly must carry Xteink X3', release.refusals)
 

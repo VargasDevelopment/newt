@@ -1,5 +1,6 @@
-"""The one shipping image; bench-only feature omissions never publish."""
+"""Reviewed firmware build profiles and their identity receipts."""
 import configparser
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import re
@@ -12,22 +13,45 @@ IMAGE = 'rust-app'
 FEATURES = ('rust-app', 'dev-usb', 'wifi-update', 'embedded-sample')
 BUILD_DIRECTORY = f'.pio/{FIRMWARE_BUILD}/build/newt_x3'
 IDENTITY_RECEIPT = f'artifacts/firmware-identity-{FIRMWARE_BUILD}.json'
-A4_LANE = '.build/a4'
-A4_BUILD_DIRECTORY = f'{A4_LANE}/build/newt_a4'
-A4_VARIANT = 'a4'
-A4_IDENTITY_RECEIPT = f'{A4_BUILD_DIRECTORY}/firmware-identity-{A4_VARIANT}.json'
-A4_FEATURES = ('a4', 'embedded-sample')
 CONFIGURATION = f'.build/{FIRMWARE_BUILD}/platformio.ini'
 SOURCE_CONFIGURATION = 'platformio-rust-app.ini'
 CONFIGURATION_SHA256 = 'b7effe20859aeb33e3df1c5919d2c65006251e798ee7acab96b1f0113de55258'
 CRT_BUNDLE_SHA256 = '2af490c0dbd133a23e122f8eb834bf0f083fbcd9e906f4449f60b7e32f926a56'
 
 
-def default_build(profile):
+@dataclass(frozen=True)
+class A4Profile:
+    variant: str
+    features: tuple[str, ...]
+
+    @property
+    def wifi_update(self):
+        return 'wifi-update' in self.features
+
+    @property
+    def lane(self):
+        return f'.build/{self.variant}'
+
+    @property
+    def build_directory(self):
+        return f'{self.lane}/build/newt_a4'
+
+    @property
+    def identity_receipt(self):
+        return f'{self.build_directory}/firmware-identity-{self.variant}.json'
+
+
+A4_VARIANT = 'a4'
+A4_FEATURES = ('a4', 'embedded-sample')
+A4_OFFLINE = A4Profile(A4_VARIANT, A4_FEATURES)
+A4_WIFI_UPDATE = A4Profile('a4-wifi-update', ('a4', 'wifi-update', 'embedded-sample'))
+
+
+def default_build(profile, *, a4_build=A4_OFFLINE):
     """The shipping image directory and identity receipt for this device."""
     if profile.legacy_release_alias:
         return BUILD_DIRECTORY, IDENTITY_RECEIPT
-    return A4_BUILD_DIRECTORY, A4_IDENTITY_RECEIPT
+    return a4_build.build_directory, a4_build.identity_receipt
 
 
 def require_configuration(root):

@@ -2,7 +2,8 @@ name: readnewt.com
 
 # readnewt.com serves the install page with its own copy of the latest
 # release's newt.bin, newt.manifest and NOTICES.txt, which its build fetches and
-# checks. Each published release starts that build; this job then passes only
+# checks. Each stable release starts that build. Public CI refreshes nightlies
+# directly. This job checks the installer and any X3 stable pointer and passes only
 # when the live site offers the release, so a rebuild that fails after a new
 # release fails here. Until then the site keeps offering the previous release.
 # A manual run rebuilds the site from the latest release; when the site already
@@ -62,13 +63,41 @@ jobs:
           curl --fail --silent --show-error --max-time 30 --request POST --output /dev/null "$HOOK"
       - name: Wait until the live site offers the release
         shell: bash
+        env:
+          NAMED_X3: ${{ contains(github.event.release.assets.*.name, 'newt-xteink-x3.manifest') || contains(github.event.release.assets.*.name, 'newt-xteink-x3.bin') }}
         run: |
           set -euo pipefail
+          # Compare with the release itself. Manual runs have no release event.
+          asset() {
+            # --fail skips error pages of any size. Only a missing asset is optional.
+            local status
+            status=$(curl --fail --silent --location --proto '=https' --max-time 30 --retry 3 \
+              --write-out '%{http_code}' "$@") || [[ "$status" == 404 ]] || return 1
+            echo "$status"
+          }
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/newt-xteink-x3"
+          image=$(asset --head --output /dev/null "$base.bin")
+          manifest=$(asset --max-filesize 512 --output release.manifest "$base.manifest")
+          if [[ "$image/$manifest" != 200/200 ]]; then
+            # Only a legacy-only release can omit the stable pointer.
+            [[ "$NAMED_X3" == false && "$image/$manifest" == 404/404 ]] || {
+              echo "::error::Cannot verify X3 assets for $VERSION ($image/$manifest)"
+              exit 1
+            }
+          fi
+          matches() {
+            curl --fail --silent --show-error --max-time 15 --max-filesize 512 --output live.manifest \
+              "https://readnewt.com/$1" && grep -qxF "version=$VERSION" live.manifest
+          }
+          stable_matches() {
+            [[ "$manifest" == 200 ]] || return 0
+            matches updates/1/xteink-x3/stable.manifest && cmp -s release.manifest live.manifest
+          }
           for _ in {1..40}; do
-            if curl --silent --show-error --max-time 30 https://readnewt.com/install/firmware/newt.manifest | grep -xF "version=$VERSION"; then
+            if matches install/firmware/newt.manifest && stable_matches; then
               exit 0
             fi
             sleep 15
           done
-          echo "::error::readnewt.com does not offer $VERSION; its previous version is still up"
+          echo "::error::readnewt.com installer or stable pointer does not match $VERSION"
           exit 1

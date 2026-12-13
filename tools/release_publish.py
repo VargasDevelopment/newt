@@ -24,7 +24,7 @@ its tag push (nightly.push_tag), and only the release created is then verified,
 by its id; nothing reads list positions or /releases/latest for it.
 
   release_publish.py --targets xteink-x3 --bench-receipt JSON --simulator-receipt JSON
-  release_publish.py --prerelease --publish  (CI's nightly job)
+  release_publish.py --prerelease --targets xteink-x3,eego-a4 --publish  (CI's nightly job)
 """
 from __future__ import annotations
 import argparse
@@ -40,7 +40,8 @@ import subprocess
 import sys
 
 from bench_candidate import json_bytes, require, sha
-from release_assets import LEGACY_ASSETS, TargetRelease, add_input_arguments, latest_versions, release_inputs
+from device_profiles import A4
+from release_assets import TargetRelease, add_input_arguments, latest_versions, release_inputs
 from release_notes import WHATS_NEW, render_notes
 from release_tools import DESTINATION, NIGHTLY, committed_release, git_output, resolve_commit
 import legacy_release_compat
@@ -237,13 +238,13 @@ class Plan:
 
     @property
     def make_latest(self):
-        return self.legacy is not None and not self.prerelease
+        return not self.prerelease and not self.refusals
 
     @property
     def status(self):
-        if self.prerelease:
-            return 'pre-release, never Latest'
-        return 'stable, marked Latest' if self.make_latest else 'stable, leaves Latest unchanged'
+        if self.refusals:
+            return 'refused'
+        return 'pre-release, never Latest' if self.prerelease else 'stable, marked Latest'
 
     def files(self):
         return {**dict(file for target in self.targets for file in target.files()),
@@ -805,6 +806,8 @@ def plan(inputs, prerelease=False, git=None, github=None, root=ROOT, hop=False, 
     if prerelease != night or (hop and night):
         refusals.append("A nightly, and only a nightly, is a pre-release, published here: /releases/latest, which "
                         'devices read, skips pre-releases; Test builds read the newest release')
+    if not night and A4.id in inputs:
+        refusals.append('EEGO A4 is available only in nightly test builds')
     notices = git.show(commit, NOTICES)
     if notices is None:
         refusals.append(f'{commit} has no {NOTICES}')
@@ -827,7 +830,7 @@ def plan(inputs, prerelease=False, git=None, github=None, root=ROOT, hop=False, 
     require(header is not None, f'{commit} has no {WHATS_NEW}')
     notes = render_notes(targets, header, published, previous, night)
     if main:
-        notes = nightly.notes(source, main, git.subject(main), git.version(main)) + '\n' + notes
+        notes = nightly.notes(source, main, git.subject(main), git.version(main), inputs) + '\n' + notes
     # Until its firmware reads it, the source repository is private and its links 404.
     if source != SOURCE_REPOSITORY and re.search(r'VargasDevelopment/newt(?!-releases)', notes):
         refusals.append('The notes link into the private source repository')
@@ -900,14 +903,6 @@ def publish(release, out, github, git=None, root=ROOT):
     mismatch = draft_mismatch(github, draft, release)
     require(not mismatch, draft_refusals(release, mismatch)[0])
     legacy_release_compat.verify(root, raw_draft, release.legacy, github.download)
-    # GitHub's Latest must keep serving the previous X3 when we publish only other targets.
-    expected_latest = draft_id, release.tag
-    if not release.prerelease and not release.make_latest:
-        previous = github.latest()
-        names = {asset['name'] for asset in previous.get('assets', ())}
-        require(previous.get('id') is not None and previous.get('prerelease') is False
-                and set(LEGACY_ASSETS) <= names, '/releases/latest does not have the X3 legacy pair')
-        expected_latest = previous['id'], previous['tag_name']
     # A nightly pushes its tag only after every draft check. A newer main leaves a private draft.
     if release.prerelease and not (git or Git(root)).push_nightly(release.tag, release.source):
         return False
@@ -926,9 +921,8 @@ def publish(release, out, github, git=None, root=ROOT):
             'asset set; never delete it (docs/RELEASING.md)')
     if not release.prerelease:
         latest = github.latest()
-        require((latest.get('id'), latest.get('tag_name')) == expected_latest and
-                (not release.make_latest or (latest.get('prerelease') is False and
-                                             not asset_refusals(github, latest, release.assets()))),
+        require((latest.get('id'), latest.get('tag_name')) == (draft_id, release.tag) and
+                latest.get('prerelease') is False and not asset_refusals(github, latest, release.assets()),
                 f'{release.repository} published {release.tag}, but /releases/latest does not show the expected '
                 'release and assets; never delete it (docs/RELEASING.md)')
     return True
@@ -959,6 +953,12 @@ def main(argv=None, git=None, github=None, public=None):
         if not publish(release, out, github, git):
             print(f'Not published: origin\'s main has moved on from {release.source}; its own run publishes')
             return 0
+        # A stale main is a successful no-op. Only a verified publication can trigger a site rebuild.
+        if release.prerelease and 'GITHUB_OUTPUT' in os.environ:
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                print(f'version={release.version}', file=output)
+                for target in release.targets:
+                    print(f'{target.profile.id}={sha(target.manifest)}', file=output)
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         print(f'Release publish stopped: {error}', file=sys.stderr)
         return 1
