@@ -18,31 +18,26 @@ fn input_pending(events: &Events<'_, '_>, log: &SerialConsole) -> bool {
     { let _ = log; false }
 }
 
-fn reading_stats_page(ui: &Application<'_>) -> bool {
-    ui.app.screen == Screen::Stats
-}
-
 impl Runtime {
     fn stats_quiet_image(&self, home: &Home<'_>, events: &Events<'_, '_>) -> bool {
         millis().wrapping_sub(self.idle.quiet_from) >= SETTLE_MS
             && !input_pending(events, &home.bus.log)
     }
 
-    // Some claims this idle tick, independently of whether a repaint is due.
-    // Nothing may pass through to streak work and then the cover producer.
+    // The first job to claim an idle tick leaves all other work for later.
     #[inline(never)]
     pub(super) fn service_home_reading_stats_image(&mut self, home: &mut Home<'_>,
         ui: &Application<'_>, events: &Events<'_, '_>,
-    ) -> Option<bool> {
-        if !matches!(ui.app.screen, Screen::Home | Screen::Device | Screen::Stats) { return None; }
+    ) -> bool {
+        if !matches!(ui.app.screen, Screen::Home | Screen::Device) { return false; }
         let condition = self.statistics.condition;
         if condition == StatsCondition::Seeded {
-            return self.service_crossink_import_image(home, ui, events)
-                .or_else(|| self.service_sleep_streak_image(home, events));
+            return self.service_crossink_import_image(home, events)
+                || self.service_sleep_streak_image(home, events);
         }
         if !matches!(condition, StatsCondition::Unknown | StatsCondition::Unseeded)
             || self.saves.page_unconfirmed() || !self.stats_quiet_image(home, events) {
-            return None;
+            return false;
         }
         let started = millis();
         let report = self.with_store_io(home, |_this, store, _io, log, _board| {
@@ -68,14 +63,14 @@ impl Runtime {
         #[cfg(not(feature = "dev-usb"))]
         let _ = started;
         self.idle.note_input(millis());
-        Some(reading_stats_page(ui))
+        true
     }
 
     #[inline(never)]
     fn service_crossink_import_image(&mut self, home: &mut Home<'_>,
-        ui: &Application<'_>, events: &Events<'_, '_>,
-    ) -> Option<bool> {
-        if self.saves.import_settled() || !self.stats_quiet_image(home, events) { return None; }
+        events: &Events<'_, '_>,
+    ) -> bool {
+        if self.saves.import_settled() || !self.stats_quiet_image(home, events) { return false; }
         let started = millis();
         let report = self.with_store_io(home, |_this, store, io, log, board| {
             let mut files = newt_native_io::CrossInkFiles::new(io);
@@ -95,15 +90,15 @@ impl Runtime {
             report.sources, report.bound, millis().wrapping_sub(started)));
         #[cfg(not(feature = "dev-usb"))]
         let _ = started;
-        if report.result == ImportResult::Nothing { return None; }
+        if report.result == ImportResult::Nothing { return false; }
         self.idle.note_input(millis());
-        Some(report.result == ImportResult::Done && reading_stats_page(ui))
+        true
     }
 
     #[inline(never)]
-    fn service_sleep_streak_image(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>) -> Option<bool> {
+    fn service_sleep_streak_image(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>) -> bool {
         if self.saves.streak_settled() || !home.clock.sleep_screen().week
-            || !self.stats_quiet_image(home, events) { return None; }
+            || !self.stats_quiet_image(home, events) { return false; }
         let today = crate::stats_clock::read_stats_session_clock(&mut home.bus.board, home.clock.zone(), None);
         let result = self.with_store_io(home, |_this, store, _io, log, _board| {
             let mut cancelled = || input_pending(events, log);
@@ -111,6 +106,6 @@ impl Runtime {
         }).unwrap_or(StatsResult::Unavailable);
         if result != StatsResult::Cancelled { self.saves.set_streak_settled(true); }
         self.idle.note_input(millis());
-        Some(false)
+        true
     }
 }

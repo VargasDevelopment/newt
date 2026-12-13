@@ -26,7 +26,7 @@ use newt_core::{
     sd_resume::SdResumeRecord,
     update_confirm::{self, FirstScreen, Image, ImageState},
 };
-use newt_device_ui::{DeviceInfo, BuildIdentity, reading_history::HistoryContent};
+use newt_device_ui::{DeviceInfo, BuildIdentity};
 use newt_input_policy::{UiControl, native::UiQueue};
 use newt_library_current::Catalog;
 use newt_library_current_ui::LibraryUiState;
@@ -264,7 +264,7 @@ impl<'sdk> Application<'sdk> {
         let random = if self.app.screen == Screen::TinyApp || app::opens_apps(&self.app, action) {
             self.hardware.random_word()?
         } else { 0 }; // Not consumed outside Tiny/Pause; no entropy is promised.
-        let was_home = self.app.screen == Screen::Home;
+        let before = self.app.screen;
         let settings_quick = self.app.settings_row == app::SettingsRow::QuickStart;
         let quick_press = self.runtime().rest.quick_start_press(action, settings_quick);
         let wifi_saved = quick_press
@@ -320,7 +320,10 @@ impl<'sdk> Application<'sdk> {
                 #[cfg(feature = "dev-usb")] facts };
             runtime.dispatch_after_quick(home, press, &mut platform)
         };
-        if was_home && self.app.screen != Screen::Home { self.home_cover.release(); }
+        if before == Screen::Home && self.app.screen != Screen::Home { self.home_cover.release(); }
+        // Books rescans on entry. Release its window before allocating history.
+        if before != Screen::Stats && self.app.screen == Screen::Stats { self.catalog = None; }
+        if before == Screen::Stats && self.app.screen != Screen::Stats { self.home_refresh.invalidate(); }
         Ok(result)
     }
 
@@ -373,15 +376,7 @@ impl<'sdk> Application<'sdk> {
             }
             true
         } else if stats {
-            let mut read_stats = |shown: &mut _, count| {
-                let view = home.read_stats_screen(shown, count, home_refresh);
-                match view.content {
-                    HistoryContent::Calendar(year) if shown.can_toggle() => **home_refresh = HomeRefresh::Year(year),
-                    _ if shown.lookup != newt_core::reading_history::Lookup::Ready => home_refresh.invalidate(),
-                    _ => {}
-                }
-                view
-            };
+            let mut read_stats = |shown: &mut _, count| home.read_stats_screen(shown, count, home_refresh);
             if let Some(touch) = displayed.touch.get() {
                 runtime.paint_system_ready_to(prepared, info, Some(logical), None,
                     Some(&mut read_stats), build, app_unavailable, touch.stage(newt_core::frame::SCREEN))

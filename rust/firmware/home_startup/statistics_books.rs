@@ -32,10 +32,13 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             return true;
         };
         let mut scan = BookScan::new(bytes);
-        let result = self.history_store(|store, io| {
+        let result = self.history_store(|store, io, mount| {
+            let HomeRefresh::Stats(saved) = cache else { return None; };
+            if saved.mount != mount { return None; }
             let mut stats = StatsStore::new(store);
             let mut state = StatsState::default();
-            if stats.load_ledger(&mut state) != StatsLoad::Loaded { return None; }
+            let loaded = stats.load_ledger(&mut state);
+            if loaded != StatsLoad::Loaded && !saved.use_count(loaded, &mut state) { return None; }
             let ledger = state.seeded()?;
             if pending() { return None; }
             let mut copy = CrossInkGlobalCopy::default();
@@ -44,7 +47,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             let cross = (status == ArchiveStatus::Loaded).then(|| cross_ink_history(&copy));
             if snapshot_revision(ledger, cross.as_ref(), status) != visit.snapshot_rev() { return None; }
             scan.prepare(visit, ledger, status == ArchiveStatus::Absent, &mut |m, out| {
-                if pending() { ArchiveStatus::Unavailable } else { stats.load_month(m, out).into() }
+                if pending() { ArchiveStatus::Unavailable } else { saved.months.load(&mut stats, m, out) }
             });
             if queue.pending() || !walk(&mut scan, ledger, &mut stats, io, &mut pending) { return None; }
             Some(scan.finish(ledger))
@@ -53,8 +56,9 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             visit.lookup = Lookup::Interrupted;
             return false;
         }
+        if result.is_none() && let HomeRefresh::Stats(saved) = cache { saved.months.clear_months(); }
         if let Some(result) = result.filter(|r| !matches!(r, BookResult::Summary(b) if b.partial && visit.view == HistoryView::AllTime)) {
-            *cache = HomeRefresh::Books(result);
+            if let HomeRefresh::Stats(saved) = cache { saved.books = Some(result); }
             visit.lookup = Lookup::Ready;
         } else {
             visit.lookup = Lookup::Failed;

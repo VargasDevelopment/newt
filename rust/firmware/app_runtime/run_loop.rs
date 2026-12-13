@@ -315,7 +315,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     if button.is_some() { InteractionModality::ButtonNavigation } else { InteractionModality::TouchDirect },
                     action, ui.app.screen == Screen::EpubReading && reader.on_page(),
                 ) {
-                    ui.home_refresh.invalidate();
+                    ui.home_refresh.invalidate_home();
                     newt_library_current_ui::invalidate_frame(&mut ui.library);
                     changed = true;
                 }

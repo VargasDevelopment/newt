@@ -128,7 +128,7 @@ def calendar_views(firmware):
     with host_common.native_fixture_root() as world:
         seed(firmware, world, "portrait")
         # A closed, fully covered year, then four qualifying days in February.
-        dates = [(2027, month, 1) for month in range(1, 13)] + [(2028, 2, day) for day in range(1, 5)]
+        dates = [(2027, month, day) for month in range(1, 13) for day in (1, 10)] + [(2028, 2, day) for day in range(1, 5)]
         for i, (year, month, day) in enumerate(dates):
             preview.fresh(world)
             (world / "pcf8563.bin").write_bytes(pcf8563(year, month, day, 10, 30))
@@ -142,10 +142,12 @@ def calendar_views(firmware):
         earlier, later = (70, 706), (480, 706)
         month, year, toggle = (276, 706), (276, 706), (450, 232)
         steps = [*STATS, toggle, earlier, toggle, toggle, toggle, later, month, earlier, earlier,
-                 later, later, year, (76, 120), (4, 430)]
+                 later, later, year, (226, 180), (271, 706), (280, 706),  # Activity, Habits, Compare
+                 (412, 180), (196, 706), (76, 120), (4, 430)]  # Monthly, Annual, Back
         frames, _ = taps_only(firmware, world, steps)
         assert None not in frames
-        home, current, inert, full, rings, returned, again, fallback, feb, jan, dec, jan2, feb2, annual, closed = frames
+        home, current, inert, full, rings, returned, again, fallback, feb, jan, dec, jan2, feb2, annual, *tabs, closed = frames
+        assert len(set(tabs)) == 5 and annual not in tabs, "expected five distinct reports"
         assert current == inert == fallback == annual, "incomplete year must stay on the map"
         assert full != current and full == returned, "year paging or map return failed"
         assert rings != full and rings == again, "Year in rings toggle failed"
@@ -154,10 +156,13 @@ def calendar_views(firmware):
         lines = (world / "card-trace.txt").read_text().splitlines()
         assert not [line for line in lines if line.startswith(MUTATIONS)], "Calendar wrote to SD or NVS"
         assert nvs_snapshot(world) == before, "Calendar changed NVS"
-        for month in range(1, 13):
-            # One year read across four paints, plus a December Month read.
-            count = lines.count(f"open /newt-sd/Newt/Stats/sm2027{month:02}.nrs")
-            assert count == 1 + (month == 12), f"unexpected archive reads for month {month}: {count}"
+        # Count failed opens too. Compare needs the two closed years, and
+        # this year's calendar also covers the missing January.
+        opens = [line for line in lines if line.startswith("card-open /newt-sd/Newt/Stats/sm")]
+        expected = [f"card-open /newt-sd/Newt/Stats/sm{y}{m:02}.nrs"
+                    for y in (2026, 2027) for m in range(1, 13)]
+        expected.append("card-open /newt-sd/Newt/Stats/sm202801.nrs")
+        assert sorted(opens) == expected, f"expected one attempt per month: {opens}"
         assert not any("sm202802.nrs" in line for line in lines), "active month opened an archive"
 
 
@@ -283,7 +288,7 @@ def retrospectives(firmware):
         assert not [line for line in lines if line.startswith(MUTATIONS)], "Retrospectives wrote to SD or NVS"
         assert nvs_snapshot(world) == before, "Retrospectives changed NVS"
         assert other_reads() == home_reads, "Retrospectives scanned books"
-        assert lines.count("open /newt-sd/Newt/Stats/sm202601.nrs") == 2, "unexpected January reads"
+        assert lines.count("open /newt-sd/Newt/Stats/sm202601.nrs") == 1, "unexpected January reads"
         assert not any("sm202704.nrs" in line for line in lines), "active month opened an archive"
 
 
@@ -294,14 +299,14 @@ def archive_reads(firmware, world, nvs_before):
     preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1"})
     trace = world / "card-trace.txt"
     trace.unlink(missing_ok=True)
-    # 1) All time -> Time of day (row y [476,540)): exactly 1 January open each; zero SD/NVS writes.
+    # 1) All time -> Time of day (row y [476,540)): one January open in total; zero SD/NVS writes.
     taps_only(firmware, world, [*STATS, (276, 508), (4, 430)])
     lines = trace.read_text().splitlines()
     assert any(line.startswith("card-read ") for line in lines), "native card call tracing was not active"
     writes = [line for line in lines if line.startswith(MUTATIONS)]
     assert not writes, f"Reading history wrote to SD: {writes}"
     opens = lines.count("open /newt-sd/Newt/Stats/sm202601.nrs")
-    assert opens == 2, f"expected two January opens, got {opens}"
+    assert opens == 1, f"expected one January open, got {opens}"
     assert nvs_snapshot(world) == nvs_before, "Reading history mutated NVS"
     # 2) Days + full Earlier/Later paging: zero SD writes and zero NVS mutations.
     trace.unlink(missing_ok=True)
@@ -311,6 +316,103 @@ def archive_reads(firmware, world, nvs_before):
     days_writes = [line for line in days_lines if line.startswith(MUTATIONS)]
     assert not days_writes, f"Reading history Days wrote to SD: {days_writes}"
     assert nvs_snapshot(world) == nvs_before, "Reading history Days mutated NVS"
+
+
+def first_visit(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        ledger = world / "card/Newt/Stats/newt-stats.nrs"
+        ledger.unlink()
+        # Fail the first import read after counting. It must not trigger
+        # another walk of every book when opening Time of day.
+        ledger.with_name("newt-stats-ci.nrs").write_bytes(bytes(4096))
+        # Enter before Home's two-second idle seed can run.
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1",
+                                   "script.next-press-ms": "400", "card.slow": "newt-stats-ci.nrs",
+                                   "card.slow.ms": "0", "card.slow.eio": "1", "card.slow.press": "1"})
+        frames, _ = taps_only(firmware, world, [*STATS, (4, 430), (276, 508), (4, 430)])
+        assert None not in frames and frames[1] == frames[2] != frames[3], "first visit stuck counting"
+        lines = (world / "card-trace.txt").read_text().splitlines()
+        assert "stall /newt-sd/Newt/Stats/newt-stats-ci.nrs" in lines
+        assert lines.count("list /newt-sd/Newt/State") == 1, "repeated first-use count"
+        assert not ledger.exists() and not any(line.startswith(MUTATIONS) for line in lines), "seed wrote"
+
+
+def failed_sync(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        # A refused sleep leaves a reading destination. Fail the Home
+        # destination sync on Back, leaving the volume barrier outstanding.
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "card.trace.panel": "1",
+                                   "script.next-press-ms": "350", "sleep.refuse_wake": "1",
+                                   "store.drop": "card-sync:/newt-sd/Newt/State/newt-resume.nrs",
+                                   "store.drop.press": "5"})
+        keys = [preview.CONFIRM, preview.CONFIRM, preview.POWER, preview.DOWN, preview.BACK, 10, 11, 12]
+        frames, serial = keys_and_taps(firmware, world, keys, [*STATS, (276, 508), (4, 430)])
+        assert "Preview wake arm: refused" in serial
+        trace = (world / "card-trace.txt").read_text()
+        assert "card-sync /newt-sd/Newt/State/newt-resume.nrs" in trace
+        after = trace.rsplit("refresh /newt-sd/ panel", 2)[-2]
+        assert frames[5] != frames[6] == frames[7] and frames[6] is not None, "read through failed sync"
+        assert not any(line.startswith(MUTATIONS) for line in after.splitlines()), "Stats paid a barrier"
+
+
+def remount(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1"})
+        taps_only(firmware, world, [*STATS, (276, 508), (4, 430)])
+        trace = (world / "card-trace.txt").read_text().splitlines()
+        assert trace.count("card-open /newt-sd/Newt/Stats/sm202601.nrs") == 2, "reused after remount"
+
+
+def archive_lifetime(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        # Keep January archived in both the newest and fallback ledgers.
+        preview.fresh(world)
+        (world / "pcf8563.bin").write_bytes(pcf8563(2026, 4, 13, 10, 30))
+        rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.WAIT_MINUTE,
+                                          preview.UP, preview.WAIT_MINUTE, preview.BACK])
+        trace = world / "card-trace.txt"
+        january = world / "card/Newt/Stats/sm202601.nrs"
+        original = january.read_bytes()
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
+
+        def run(steps, expected):
+            trace.unlink(missing_ok=True)
+            frames, _ = taps_only(firmware, world, [*STATS, *steps, (4, 430)])
+            lines = trace.read_text().splitlines()
+            assert None not in frames and not any(line.startswith(MUTATIONS) for line in lines)
+            assert lines.count("card-open /newt-sd/Newt/Stats/sm202601.nrs") == expected, "stale archive"
+            return frames
+
+        run([(76, 120), *STATS], 2)  # Back to Home, then a new visit in the same process.
+        periods_and_back = [(276, 508), (450, 706)]
+        summaries = set()
+        for status in ("loaded", "unsupported", "corrupt", "absent"):
+            if status == "unsupported":
+                preview.grow_records(january)
+            elif status == "corrupt":
+                january.write_bytes(b"x")
+            elif status == "absent":
+                january.unlink()
+            _, first, periods, again = run(periods_and_back, 1)
+            assert first == again != periods, f"cached {status} changed the summary"
+            summaries.add(first)
+        assert len(summaries) == 4, "archive statuses collapsed"
+
+        # Damage the newest copy between paints. The previous valid ledger
+        # has different totals, so even a previously loaded month must reopen.
+        january.write_bytes(original)
+        ledger = january.with_name("newt-stats.nrs").read_bytes()
+        slots = [at for at in range(1536, 3073, 512) if ledger[at:at + 4] == b"NRSK"]
+        newest = max(slots, key=lambda at: int.from_bytes(ledger[at + 28:at + 32], "little"))
+        preview.write_conf(world, {"card.edit": "/newt-sd/Newt/Stats/newt-stats.nrs",
+                                   "card.edit.on": "newt-stats.nrs", "card.edit.after_press": "2",
+                                   "card.edit.offset": str(newest)})
+        _, first, _, again = run(periods_and_back, 2)
+        assert first != again, "ledger revision did not change"
 
 
 def absent_archive_distinct_from_verified_zero(firmware, world):
@@ -402,6 +504,12 @@ def book_context(firmware):
 
 
 def controls():
+    # The preview board cannot swap cards mid-visit. Change the generation
+    # seen on the second view without changing a single ledger byte.
+    swap = ("home_startup/statistics.rs", "let mut stats = StatsStore::new(store);",
+            "let mount = mount + u16::from(visit.view == HistoryView::TimeOfDay);\n"
+            "    let mut stats = StatsStore::new(store);")
+    remount(rust_preview.control([swap], a4=True, optimize=False))
     for name, edit, journey, message in (
         ("book lookup write", ("home_startup/statistics.rs",
                                 "if visit.counting() {",
@@ -507,15 +615,33 @@ def controls():
         ("book Earlier", ("reader_statistics_panel.rs",
                           "ui.stats_earlier = view.as_ref().is_some_and(|v| v.earlier);", "ui.stats_earlier = false;"),
          "book", "Earlier did not reach"),
+        ("mount change", ("home_startup/statistics.rs", "saved.mount != mount", "false"),
+         "remount", "reused after remount"),
+        ("owed sync", ("home_startup/statistics.rs", "if self.facts.barrier_owed()", "if false"),
+         "barrier", "read through failed sync"),
+        ("lost count", ("app_runtime/history_cache.rs",
+                        "if matches!(self.0.as_deref(), Some(Source::Dated(_))) { self.0 = None; }",
+                        "self.0 = None;"), "first", "repeated first-use count"),
+        ("first visit", ("reader_image_work.rs", "return home.count_history(ui.home_refresh, events.queue);",
+                         "return false;"), "first", "first visit stuck counting"),
+        ("revision change", ("home_startup/statistics.rs",
+                             "if !same_rev || !matches!(cache,", "if !matches!(cache,"),
+         "lifetime", "stale archive"),
+        ("cached errors", ("app_runtime/history_cache.rs",
+                           "return Some(*status)", "return Some(ArchiveStatus::Absent)"),
+         "lifetime", "cached unsupported changed the summary"),
+        ("archive reuse", ("app_runtime/history_cache.rs",
+                           "slots[index].read(month, out)", "None::<ArchiveStatus>"),
+         "calendar", "expected one attempt per month"),
         ("Periods scan", ("home_startup/statistics.rs",
                           "let mut graph = query_history_periods(\n                ledger, clock, load, &periods, cross_ref, import_status, total,\n            );",
                           "let _ = query_history_overview(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), cross_ref, import_status, false);\n"
                           "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, cross_ref, import_status, total);"),
-         "system", "expected two January opens, got 3"),
-        ("absent archive becomes zero", ("home_startup/statistics.rs",
-                          "let mut load = |month, out: &mut _| ArchiveStatus::from(stats.load_month(month, out));",
-                          "let mut load = |month, out: &mut _| match stats.load_month(month, out) {\n"
-                          "        StatsLoad::Absent => { *out = newt_core::reading_stats::empty_stats_month(month); ArchiveStatus::Loaded }\n"
+         "system", "expected one January open, got 3"),
+        ("absent archive becomes zero", ("app_runtime/history_cache.rs",
+                          "let status = ArchiveStatus::from(stats.load_month(month, out));",
+                          "let status = match stats.load_month(month, out) {\n"
+                          "        newt_core::reading_stats_store::StatsLoad::Absent => { *out = newt_core::reading_stats::empty_stats_month(month); ArchiveStatus::Loaded }\n"
                           "        other => ArchiveStatus::from(other),\n"
                           "    };"),
          "system", "absent March archive rendered identically to verified zero"),
@@ -539,9 +665,18 @@ def controls():
                           "        let mut view = ReadingHistoryView::default();"),
          "system", "Reading history mutated NVS"),
     ):
-        broken = rust_preview.control([edit], a4=True, optimize=False)
+        edits = [swap, edit] if journey == "remount" else [edit]
+        broken = rust_preview.control(edits, a4=True, optimize=False)
         try:
-            if journey == "books":
+            if journey == "first":
+                first_visit(broken)
+            elif journey == "barrier":
+                failed_sync(broken)
+            elif journey == "remount":
+                remount(broken)
+            elif journey == "lifetime":
+                archive_lifetime(broken)
+            elif journey == "books":
                 book_context(broken)
             elif journey == "retrospectives":
                 retrospectives(broken)
@@ -567,6 +702,10 @@ if __name__ == "__main__":
     firmware = rust_preview.build(a4=True)
     check(firmware, False, "landscape-ccw")
     print("PASS portrait system Reading history and archive reads", flush=True)
+    first_visit(firmware)
+    failed_sync(firmware)
+    archive_lifetime(firmware)
+    print("PASS A4 archive status, visit and revision boundaries", flush=True)
     calendar_views(firmware)
     print("PASS A4 calendar navigation, bounded archive reads and no writes", flush=True)
     insights_activity(firmware)

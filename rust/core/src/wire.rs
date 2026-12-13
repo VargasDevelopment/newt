@@ -13,20 +13,38 @@ pub fn put32(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 pub fn crc32(bytes: &[u8]) -> u32 {
-    crc(bytes, 0xedb8_8320)
+    crc(bytes, &const { crc_table(0xedb8_8320) })
 }
 
 pub fn crc32c(bytes: &[u8]) -> u32 {
-    crc(bytes, 0x82f6_3b78)
+    crc(bytes, &const { crc_table(0x82f6_3b78) })
+}
+
+// Every SD archive verifies several record copies. Process four bits
+// per step to keep each polynomial's table to 64 bytes.
+const fn crc_table(polynomial: u32) -> [u32; 16] {
+    let mut table = [0; 16];
+    let mut i = 0;
+    while i < table.len() {
+        let mut value = i as u32;
+        let mut bits = 4;
+        while bits != 0 {
+            value = (value >> 1) ^ if value & 1 != 0 { polynomial } else { 0 };
+            bits -= 1;
+        }
+        table[i] = value;
+        i += 1;
+    }
+    table
 }
 
 #[inline(never)]
-fn crc(bytes: &[u8], polynomial: u32) -> u32 {
+fn crc(bytes: &[u8], table: &[u32; 16]) -> u32 {
     let mut value = u32::MAX;
     for &byte in bytes {
         value ^= u32::from(byte);
-        for _ in 0..8 {
-            value = (value >> 1) ^ if value & 1 != 0 { polynomial } else { 0 };
+        for _ in 0..2 {
+            value = (value >> 4) ^ table[(value & 15) as usize];
         }
     }
     !value
