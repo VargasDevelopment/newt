@@ -94,6 +94,8 @@ impl Runtime {
     fn open_candidate_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, index: usize,
     ) -> Result<(), &'static [u8]> {
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = crate::reader_heap::Stage::start("books");
         let _action = events.action.scope(crate::reader_action::ActionStage::SourceSelect);
         if self.selection.flags() & flag::TITLE_DEFERRED != 0 { return Err(CANDIDATE_UNREADABLE); }
         let mut name = [0; newt_core::library_name::FILENAME_BYTES];
@@ -138,16 +140,22 @@ impl Runtime {
         let work = if self.receipt_present_image(home, filename) { newt_reader_ui::SlowWork::Opening }
             else { newt_reader_ui::SlowWork::FirstOpen };
         self.acknowledge_and_restart_image(home, ui, logical, work, events.control, events.action);
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        drop(heap);
         super::profile::with_profile(|profile| {
             let selected = self.prepare_image(home, ui, logical, events, filename, None, profile,
                 OpenOrigin::Reader).is_ok_and(|digest| {
                 self.selection.publish_candidate(filename, digest, &mut || {}, &mut || {})
             });
             if selected { ui.catalog = None; self.index_trim_owed = false; }
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let progress = selected.then(|| crate::reader_heap::Stage::start("books_progress"));
             let loaded = selected && self.with_store(home, |this, store| {
                 let loaded = this.load_progress(store, events.action, None);
                 matches!(loaded, Load::Loaded(()) | Load::Empty)
             }).unwrap_or(false);
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            drop(progress);
             self.recovery = None;
             self.reader_ui.panel = ReaderPanel::Page;
             self.reader_ui.selected = 0;
@@ -197,6 +205,8 @@ impl Runtime {
                 }
                 return Err(reason);
             }
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let _heap = crate::reader_heap::Stage::start("commit");
             *self.selection.flags_mut() &= !flag::TITLE_DEFERRED;
             *self.selection.flags_mut() |= flag::COMMIT_OWED | flag::ACCEPTED_OPEN_OWED;
             self.update_home_image(home, events.action);

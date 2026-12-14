@@ -1310,8 +1310,14 @@ int32_t newt_cover_fstat(int32_t fd, struct cover_facts *out) {
 }
 _Bool newt_cover_complete_handle_metadata(void) { return 1; }
 _Bool newt_cover_rename_replaces_destination(void) { return 1; }
-int32_t newt_cover_heap_monitor_start(void) { cover_usb_work = 0; cover_monitor_active = 1; return 0; }
+int32_t newt_cover_heap_monitor_start(void) {
+    if (cover_monitor_active) return -1;
+    cover_usb_work = 0;
+    cover_monitor_active = 1;
+    return 0;
+}
 int32_t newt_cover_heap_monitor_stop(void) {
+    if (!cover_monitor_active) return -1;
     cover_monitor_active = 0;
     /* A busy CDC send buffer after cover work; it drains on later UI passes. */
     if (cover_usb_work) {
@@ -1321,7 +1327,7 @@ int32_t newt_cover_heap_monitor_stop(void) {
     }
     return 0;
 }
-size_t newt_cover_heap_monitor_minimum(void) { return 150000; }
+size_t newt_cover_heap_monitor_minimum(void) { return cover_monitor_active ? 150000 : 120000; }
 size_t newt_cover_heap_monitor_largest(void) { return 110592; }
 uint32_t newt_cover_stack_min_free(void) {
     if (cover_usb_model()) cover_trace("cover-formats.txt");

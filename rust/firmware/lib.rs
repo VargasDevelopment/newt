@@ -27,6 +27,8 @@ pub mod sample_epub;
 pub mod device_lifecycle;
 pub mod app_runtime;
 pub mod reader_book;
+#[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+mod reader_heap;
 pub mod reader_image;
 mod reader_restore_policy;
 pub mod reader_exit_metadata;

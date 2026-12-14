@@ -127,6 +127,8 @@ def firmware_row_validation():
             return data
     runtime = b'Runtime: kind=reader stack-size=16384 stack-min-free=7052 heap-min-free=50468\n'
     admission = b'Reader admission: free=139000 largest=114676 required=128324 block=49171 credit=1200\n'
+    heap = (b'Reader heap: stage=picture_same before=76000 free_heap=75900 largest_free_block=53000 '
+            b'heap_min_free=0 start=-1 stop=-1\n')
     census = b'PC census: o=1 r=2 n=0,4,40,40,48 b=123 ms=88 u=0\n'
     crossink = b'CROSSINK result=done sources=3 bound=2 ms=410\n'
     library = (b'LIBRARY result=ok books=60 outside=12 same=3 full=0 names=1 skipped=0 stopped=0 '
@@ -163,6 +165,7 @@ def firmware_row_validation():
                b'LIBRARY result=ok books=1 outside=1 same=0 full=0 names=0 skipped=0 stopped=0 '
                b'entries=3 dirs=1 cmp=0 list=kept walks=1 runs=0 ms=5 name=/Some Book.epub\n'  # a name
                b'Reader admission: free=1 largest=1 required=1 block=1 credit=1 book=Some Book\n'  # extra text
+               b'Reader heap: stage=private before=1 free_heap=1 largest_free_block=1 heap_min_free=1 start=0 stop=0\n'
                b'HOME_COVER eligible=1 attempted=1 step=8 ready=0 painted=0\n'  # unknown step
                b'HOME_COVER eligible=1 attempted=1 step=7 ready=1 painted=1 name=Some Book\n'  # a name
                b'Reader turn: pages=1 layout_us=2 heap_min=3 largest=4 stack_min=5 book=Some Book\n'  # extra text
@@ -174,7 +177,7 @@ def firmware_row_validation():
                b'PC target: from=8 n!N1 12345 2 9 STATUS ready=1 *00000000\n')  # glued, bad checksum
     peer = Peer()
     assert peer.request('PRESS next') == ['ACCEPTED', 'CONSUMED', 'RENDER_RETURN gen=2']
-    peer.pending = dropped + census + crossink + library + runtime + admission + cover + page_turn + usb_link
+    peer.pending = dropped + census + crossink + library + runtime + admission + heap + cover + page_turn + usb_link
     module.listen(peer.record, 0.3, module.ProtocolTimeout)
     rows = [{key: value for key, value in row.items() if key != 'monotonic'} for row in peer.firmware_rows.rows]
     assert rows == [{'row': 'target', 'from': 8, 'next': 1}, {'row': 'admission', 'r': 1, 's': 3, 'u': 0},
@@ -190,6 +193,8 @@ def firmware_row_validation():
                      'heap_min_free': 50468},
                     {'row': 'reader_admission', 'free': 139000, 'largest': 114676, 'required': 128324,
                      'block': 49171, 'credit': 1200},
+                    {'row': 'reader_heap', 'stage': 'picture_same', 'before': 76000, 'free_heap': 75900,
+                     'largest_free_block': 53000, 'heap_min_free': 0, 'monitor_start': -1, 'monitor_stop': -1},
                     {'row': 'cover', 'work': 'cached', 'result': 0, 'elapsed_ms': 56, 'reads': 15, 'read_bytes': 3412,
                      'writes': 0, 'write_bytes': 0, 'opens': 1, 'path_stats': 1, 'min_free_local': 144112,
                      'min_largest_observed': 114676, 'monitor_start': 0, 'monitor_stop': -1, 'stack_min_free': 7052},

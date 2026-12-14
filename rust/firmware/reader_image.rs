@@ -225,6 +225,8 @@ pub struct Runtime {
     /// An action timed out over a live book: the next operation reloads the
     /// receipt its refused reads invalidated (#228).
     receipt_reload_owed: bool,
+    #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+    first_paint: bool,
     exit_metadata_idle_timeouts: u8,
     exit_metadata: Option<Fixed<crate::reader_exit_metadata::ExitMetadata>>,
     settings: newt_reader_ui::ViewSettings,
@@ -267,6 +269,8 @@ impl Runtime {
             restore_failure: newt_reader_ui::RestoreFailure::None, progress_ready: false, index_trim_owed: false,
             legacy_sweep: newt_native_storage::page_entry_census::LegacySweep::new(),
             closed_exit: ClosedExit::None, receipt_reload_owed: false, accept_open: false,
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            first_paint: false,
             exit_metadata_idle_timeouts: 0,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
             last_progress: core::cell::Cell::new(0), metadata_at: 0,

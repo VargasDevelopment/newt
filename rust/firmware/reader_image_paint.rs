@@ -50,6 +50,8 @@ impl Runtime {
         let composed = core::mem::take(&mut ui.displayed.composed);
         if ui.app.screen == Screen::Sleeping { return self.paint_sleep_image(home, ui, logical, events); }
         if !matches!(ui.app.screen, Screen::EpubReading | Screen::Reading) { return Ok(false); }
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let _steady = core::mem::take(&mut self.first_paint).then(|| crate::reader_heap::Stage::start("steady"));
         let started = display::refresh_start(&mut home.bus.board);
         let composition = display::Composition::new(events.action);
         if self.memory.has_sample() {
