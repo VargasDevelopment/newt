@@ -302,6 +302,74 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(len(remaining), 4, '\n'.join(remaining))
         self.assertNotIn('preview_dynamic_test.py:3 ', '\n'.join(remaining))
 
+    def test_anchor_checker_covers_nested_closures_lambdas_and_rebinds(self):
+        repo = self._anchor_repo('anchor-closures-rebinds')
+        (repo / 'tests/preview_nested_test.py').write_text(
+            'import threading\n'
+            'import rust_preview\n'
+            'def runner(callbacks): return callbacks\n'
+            'def a():\n'
+            '    ctl = rust_preview.control\n'
+            '    def one(): ctl([("session.rs", "STALE_A", "")])\n'
+            '    one()\n'
+            'def b():\n'
+            '    with rust_preview.dependency_control_batch() as build:\n'
+            '        def one(): build([], dependencies=[("core/src/dep.rs", "STALE_B", "")])\n'
+            '        one()\n'
+            'def c(build_control):\n'
+            '    def one(): build_control([("session.rs", "STALE_C", "")])\n'
+            '    one()\n'
+            'def d():\n'
+            '    def one(): rust_preview.control([("session.rs", "STALE_D", "")])\n'
+            '    threading.Thread(target=one).start()\n'
+            'def e():\n'
+            '    runner([(lambda: rust_preview.control([("session.rs", "STALE_E", "")]))])\n'
+            'def chosen(flag):\n'
+            '    edit = ("session.rs", "let a = 1;", "let a = 0;") if flag else ("session.rs", "STALE_CHOSEN", "")\n'
+            '    rust_preview.control([edit])\n'
+            'if __name__ == "__main__":\n'
+            '    a(); b(); c(rust_preview.control); d(); e(); chosen(unknown_flag)\n'
+        )
+        _, failures = check_preview_control_anchors(repo)
+        joined = '\n'.join(failures)
+        for token in ('STALE_A', 'STALE_B', 'STALE_C', 'STALE_D', 'STALE_E', 'STALE_CHOSEN'):
+            self.assertIn(token, joined)
+        self.assertEqual(len(failures), 6, joined)
+
+        # Mutations/rebinds inside for/while/try/with must never silently leave an empty list.
+        (repo / 'tests/preview_nested_test.py').write_text(
+            'import rust_preview\n'
+            'def loop_append():\n'
+            '    controls = []\n'
+            '    for _ in ("a",): controls.append([("session.rs", "STALE_LOOP", "")])\n'
+            '    for edits in controls: rust_preview.control(edits)\n'
+            'def loop_aug():\n'
+            '    edits = []\n'
+            '    for _ in ("a",): edits += [("session.rs", "STALE_AUG", "")]\n'
+            '    rust_preview.control(edits)\n'
+            'def with_rebind():\n'
+            '    edits = []\n'
+            '    with open(__file__): edits = [("session.rs", "STALE_WITH", "")]\n'
+            '    rust_preview.control(edits)\n'
+            'def try_rebind():\n'
+            '    edits = []\n'
+            '    try: edits = [("session.rs", "STALE_TRY", "")]\n'
+            '    except OSError: pass\n'
+            '    rust_preview.control(edits)\n'
+            'def while_rebind(cond):\n'
+            '    edits = []\n'
+            '    while cond: edits = [("session.rs", "STALE_WHILE", "")]\n'
+            '    rust_preview.control(edits)\n'
+        )
+        _, rebind_failures = check_preview_control_anchors(repo)
+        rjoined = '\n'.join(rebind_failures)
+        self.assertEqual(len(rebind_failures), 5, rjoined)
+        self.assertIn('preview_nested_test.py:5 [firmware] unresolved control call', rjoined)
+        self.assertIn('preview_nested_test.py:9 [firmware] unresolved control call', rjoined)
+        self.assertIn("expected 1 match, found 0 for 'STALE_WITH'", rjoined)
+        self.assertIn('preview_nested_test.py:18 [firmware] unresolved control call', rjoined)
+        self.assertIn('preview_nested_test.py:22 [firmware] unresolved control call', rjoined)
+
 
 # Each puts one removed guard back into rust_preview.py; every named test must then fail.
 CONTROLS = (
