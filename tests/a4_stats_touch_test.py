@@ -567,6 +567,13 @@ def historical_titles(firmware):
             return out
 
         live = reports()
+        # A replacement may retain the same route, size and FAT timestamp.
+        hint, = (root / "Cache/Imported").glob("*.SHN")
+        stale = bytearray(hint.read_bytes())
+        stale[63] ^= 1
+        stale[96:100] = zlib.crc32(stale[:96]).to_bytes(4, "little")
+        hint.write_bytes(stale)
+        assert reports() == live, "A stale source hint excluded the correct EPUB"
         (root / "Books/Book.epub").unlink()
         cache = root / "Cache"
         sources = [cache / leaf for leaf in ("Meta", "Index", "home.nhp")]

@@ -78,8 +78,8 @@ impl Visitor for Titles<'_, '_> {
 
     fn book(&mut self, name: &Name, bytes: u32) {
         if bytes == 0 || u64::from(bytes) > admission::EXTERNAL_MAX_BYTES { return; }
-        let mut buf = [0; BOOK_PATH_BYTES];
-        let Some(path) = book_path(name, &mut buf) else { return };
+        let Some(buf) = self.scratch.first_chunk_mut::<BOOK_PATH_BYTES>() else { return };
+        let Some(path) = book_path(name, buf) else { return };
         let mut digest = [0; 32];
         let hinted = verified_name_digest(self.io, name, path, &self.cancel, &mut digest);
         if self.cancel.0.pending() { return; }
