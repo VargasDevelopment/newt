@@ -33,7 +33,7 @@ void *nh_http_init(const char *url, uint32_t timeout) {
 bool nh_http_open(void *opaque) {
     // Exercise download on an empty card after Wi-Fi state has been read.
     static bool swapped;
-    if (!swapped && preview_conf_is("card.swap-on-http", "1")) {
+    if (!swapped && preview_conf_long("card.swap-on-http", 0) == 1) {
         if (rename(preview_path("card"), preview_path("previous-card")) ||
             rename(preview_path("next-card"), preview_path("card"))) abort();
         swapped = true;
