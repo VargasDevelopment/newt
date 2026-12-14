@@ -5,6 +5,7 @@ import argparse
 import shutil
 import sys
 import zipfile
+import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -523,12 +524,128 @@ def book_context(firmware):
         assert frames[-1] == loaded, "Renaming a book lost its title"
         resolved = (world / "frame.pbm").read_bytes()
         moved.unlink()
+        with zipfile.ZipFile(unread, "a") as archive:
+            archive.writestr("padding.bin", bytes(1024))
+        frames, lines = run(firmware, [*route, load, idle])
+        assert "card-open /newt-sd/Newt/Books/A.epub" not in lines[lines.index(directory):], (
+            "A removed book with a cached title triggered an exhaustive search")
+        cached = (world / "frame.pbm").read_bytes()
+        assert ink(resolved, 120, 288, 516, 310) > ink(cached, 120, 288, 516, 310) > 0, (
+            "Expected the live author and the retained title after removal")
+        cache = world / "card/Newt/Cache"
+        cache.rename(world / "saved-cache")
         frames, _ = run(firmware, [*route, load, idle])
         missing = (world / "frame.pbm").read_bytes()
-        assert ink(resolved, 120, 288, 516, 310) > 0 and ink(missing, 120, 288, 516, 310) == 0, (
-            "Expected the recorded book title only while the EPUB was on the card")
+        assert ink(missing, 120, 288, 516, 310) == 0, "Invented a title after cache purge"
         assert resolved[-(768 - 310) * 69:] == missing[-(768 - 310) * 69:], (
             "Missing EPUB changed the recorded days")
+
+
+def historical_titles(firmware):
+    # Give the CC0 lease a dated finish. Keep the day records untouched.
+    from preview_reader_saved_place_test import fnv
+
+    def finish(record):
+        if record[20:24] == b"NWTS":
+            record[48:50] = (1).to_bytes(2, "little")
+            record[104:106] = record[102:104]
+            record[196:200] = fnv(record[20:196]).to_bytes(4, "little")
+
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait")
+        root = world / "card/Newt"
+        preview.reseal_records(root / "Stats/newt-stats.nrs", finish)
+        preview.write_conf(world, {"card.trace": "/", "card.trace.calls": "1", "nvs.trace": "1"})
+        trace = world / "card-trace.txt"
+
+        def reports():
+            out = []
+            for steps in ([], [(356, 706)]):
+                trace.unlink(missing_ok=True)
+                frames, _ = taps_only(firmware, world, [*STATS, (412, 180), *steps, (280, 582), (4, 430)])
+                lines = trace.read_text().splitlines()
+                assert "list /newt-sd/Newt/Stats" in lines and frames[-1] is not None
+                assert not any(line.startswith(MUTATIONS) for line in lines), "Title lookup wrote to storage"
+                out.append(frames[-1])
+            return out
+
+        live = reports()
+        # A replacement may retain the same route, size and FAT timestamp.
+        hint, = (root / "Cache/Imported").glob("*.SHN")
+        stale = bytearray(hint.read_bytes())
+        stale[63] ^= 1
+        stale[96:100] = zlib.crc32(stale[:96]).to_bytes(4, "little")
+        hint.write_bytes(stale)
+        cache = root / "Cache"
+        sources = [cache / leaf for leaf in ("Meta", "Index", "home.nhp")]
+        for path in sources:
+            path.rename(world / path.name)
+        assert reports() == live, "A stale source hint excluded the correct EPUB"
+        (root / "Books/Book.epub").unlink()
+        absent = reports()
+        for path in sources:
+            (world / path.name).rename(path)
+            result = reports()
+            if path.name == "Meta":
+                cached = result
+                assert all(len(set(states)) == 3 for states in zip(live, cached, absent)), (
+                    "Expected live, cached and unknown labels in both reports")
+            assert result == cached, f"Failed to recover the same title from {path.name}"
+            path.rename(world / path.name)
+
+        # A damaged primary must not hide independent evidence.
+        (world / "Meta").rename(cache / "Meta")
+        semantic, = (cache / "Meta").glob("*.NSM")
+        semantic.write_bytes(semantic.read_bytes()[:-1])
+        for path in sources[1:]:
+            (world / path.name).rename(path)
+            assert reports() == cached, f"Torn Meta hid {path.name}"
+            if path.is_dir():
+                record, = path.glob("*.IDX")
+            else:
+                record = path
+            record.write_bytes(record.read_bytes()[:-1])
+            assert reports() == absent, f"Accepted a torn {path.name}"
+            path.rename(world / path.name)
+
+        # A real v0.14.1 record, including its old route, with no EPUB or selection dependency.
+        meta = cache / "Meta"
+        with zipfile.ZipFile(ROOT / "tests/fixtures/v0.14.1-home.zip") as archive:
+            name, = (n for n in archive.namelist() if n.endswith(".ntsm"))
+            legacy = meta / Path(name).name
+            data = bytearray(archive.read(name))
+        legacy.write_bytes(data)
+        assert reports() == cached, "Missing legacy semantic title"
+        backup = legacy.rename(legacy.with_suffix(".ntsm.bak"))
+        assert reports() == cached, "Missing legacy backup title"
+        data[47] ^= 1
+        data[-12:-8] = zlib.crc32(data[:-12]).to_bytes(4, "little")
+        backup.write_bytes(data)
+        assert reports() == absent, "Accepted a foreign digest with a valid CRC"
+
+
+def transferred_title(firmware):
+    with host_common.native_fixture_root() as world:
+        preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
+        root = world / "card/Newt"
+        book = root / "Books/Volume.epub"
+        book.parent.mkdir(parents=True, exist_ok=True)
+        preview.epub(book, "Across the Water", "transfer")
+        with zipfile.ZipFile(book, "a") as archive:
+            for i in range(8):
+                archive.writestr(f"extra{i}.bin", bytes(1024 * 1024))
+        (world / "pcf8563.bin").write_bytes(pcf8563(2026, 4, 11, 10, 30))
+        rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.WAIT_MINUTE,
+                                          preview.DOWN, preview.WAIT_MINUTE, preview.BACK])
+        taps = [*STATS, (412, 180), (356, 706), (280, 582), (4, 430)]
+        reference, _ = taps_only(firmware, world, taps)
+        (root / "Cache").rename(world / "source-cache")
+        moved = book.rename(book.with_name("Renamed.epub"))
+        transferred, _ = taps_only(firmware, world, taps)
+        assert transferred[-1] == reference[-1], "Lost an unhinted EPUB above the shortlist budget"
+        moved.unlink()
+        removed, _ = taps_only(firmware, world, taps)
+        assert removed[-1] != reference[-1], "No live title in transfer reference"
 
 
 def controls():
@@ -539,6 +656,12 @@ def controls():
             "    let mut stats = StatsStore::new(store);")
     remount(rust_preview.control([swap], a4=True, optimize=False))
     for name, edit, journey, message in (
+        ("skip cached titles", ("reader_book_titles.rs", "    titles.cached_titles();",
+                                "    if queue.pending() { titles.cached_titles(); }"),
+         "titles", "Expected live, cached and unknown labels"),
+        ("skip larger transfers", ("reader_book_titles.rs", "    if !titles.complete() {",
+                                   "    if titles.complete() {"),
+         "transferred", "Lost an unhinted EPUB"),
         ("book lookup write", ("home_startup/statistics.rs",
                                 "if visit.counting() {",
                                 'if visit.counting() {\n'
@@ -704,6 +827,10 @@ def controls():
                 remount(broken)
             elif journey == "lifetime":
                 archive_lifetime(broken)
+            elif journey == "titles":
+                historical_titles(broken)
+            elif journey == "transferred":
+                transferred_title(broken)
             elif journey == "books":
                 book_context(broken)
             elif journey == "retrospectives":
@@ -742,6 +869,9 @@ if __name__ == "__main__":
     print("PASS A4 Retrospectives navigation, paging and zero writes", flush=True)
     book_context(firmware)
     print("PASS A4 By book request, cancel, short loan and zero writes", flush=True)
+    historical_titles(firmware)
+    transferred_title(firmware)
+    print("PASS Monthly and By book metadata recovery and transfer", flush=True)
     insights_habits_compare(firmware)
     print("PASS A4 Insights Habits and Compare navigation, paging and zero writes", flush=True)
     for orientation in preview.QUICK_START:

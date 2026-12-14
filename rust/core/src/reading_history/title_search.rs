@@ -16,8 +16,6 @@ impl<'a> TitleSearch<'a> {
         Self { sizes: storage.as_chunks_mut().0, count: 0, bytes: 0 }
     }
 
-    pub fn is_empty(&self) -> bool { self.count == 0 }
-
     pub fn offer(&mut self, bytes: u32) {
         if bytes == 0 || bytes > BUDGET { return; }
         // Big-endian keys sort by size in a byte-aligned frame loan.
@@ -39,13 +37,33 @@ impl<'a> TitleSearch<'a> {
         self.bytes -= u32::from_be_bytes(self.sizes[self.count]);
     }
 
-    // Each reserved size can be claimed once. Equally sized files tie in
-    // traversal order. The caller must also check the opened file's size.
+    // The shortlist is a sorted prefix. Its last size and tie count let us
+    // repeat the split on a later walk without retaining any paths.
+    pub fn priority(&self) -> TitlePriority {
+        let sizes = &self.sizes[..self.count];
+        let largest = sizes.last().copied().unwrap_or_default();
+        let ties = sizes.len() - sizes.partition_point(|s| *s < largest);
+        TitlePriority { largest: u32::from_be_bytes(largest), ties, remaining: self.count }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TitlePriority {
+    largest: u32,
+    ties: usize,
+    remaining: usize,
+}
+
+impl TitlePriority {
+    pub fn is_empty(&self) -> bool { self.remaining == 0 }
+
     pub fn claim(&mut self, bytes: u32) -> bool {
-        let Ok(i) = self.sizes[..self.count].binary_search(&bytes.to_be_bytes()) else { return false };
-        self.sizes.copy_within(i + 1..self.count, i);
-        self.count -= 1;
-        self.bytes -= bytes;
+        if self.is_empty() || bytes == 0 || bytes > self.largest { return false; }
+        if bytes == self.largest {
+            if self.ties == 0 { return false; }
+            self.ties -= 1;
+        }
+        self.remaining -= 1;
         true
     }
 }
@@ -69,6 +87,7 @@ mod tests {
                 for (size, count) in groups {
                     for _ in 0..count { search.offer(size); }
                 }
+                let mut search = search.priority();
                 let mut total = 0;
                 for (size, count) in groups {
                     for _ in 0..count {
@@ -90,6 +109,7 @@ mod tests {
         for _ in 0..513 { search.offer(8192); }
         search.offer(4096);
         search.offer(BUDGET + 1);
+        let mut search = search.priority();
         for _ in 0..511 { assert!(search.claim(8192)); }
         assert!(!search.claim(8192));
         assert!(search.claim(4096));

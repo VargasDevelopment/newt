@@ -7,7 +7,7 @@ use core::{cell::Cell, fmt::Write};
 use newt_core::cache_names::{Digest, identity, namespace::Form, short_name::{ShortKind, ShortName}};
 use newt_core::book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION};
 
-/// One non-cancellable, closed-book read. No fallback state survives this loan.
+/// One closed-book display read. No fallback state survives this loan.
 pub struct HomeMetadata<'a> {
     pub digest: &'a Digest,
     sdk: &'a [u8; 20],

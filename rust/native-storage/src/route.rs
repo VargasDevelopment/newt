@@ -26,11 +26,14 @@ pub struct RouteState {
 impl RouteState {
     pub fn new(root: &str, key: &str) -> Self {
         let mut key_bytes = [0u8; 32];
-        let valid = !root.is_empty()
-            && root.len() <= 160
-            && !root.contains("..")
-            && !root.contains('\0')
-            && parse_hex_digest(key.as_bytes(), &mut key_bytes);
+        let parsed = parse_hex_digest(key.as_bytes(), &mut key_bytes);
+        let mut route = Self::for_digest(root, key_bytes);
+        route.valid &= parsed;
+        route
+    }
+    /// For digest-keyed cache reads independent of a catalog filename.
+    pub fn for_digest(root: &str, key_bytes: [u8; 32]) -> Self {
+        let valid = !root.is_empty() && root.len() <= 160 && !root.contains("..") && !root.contains('\0');
         Self {
             root: Text::from_str(root).unwrap_or(Text::empty()),
             key: key_bytes,

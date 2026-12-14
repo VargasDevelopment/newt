@@ -223,14 +223,18 @@ fn write_all(native: &mut impl Native, fd: i32, mut bytes: &[u8]) -> bool {
     true
 }
 
+pub(super) fn read_pair(native: &mut impl Native, pair: &mut [u8; cache::FILE_BYTES]) -> bool {
+    let Ok(fd) = native.open(CACHE_PATH, Open::SourceReadOnly) else { return false; };
+    let ok = matches!(native.fstat(fd), Ok(info) if info.kind == Kind::Regular && info.size == cache::FILE_BYTES as i64)
+        && read_exact(native, fd, pair);
+    native.close(fd).is_ok() && ok
+}
+
 // Keep the 1,024-byte pair buffer off resolve()'s stack while load_sd_home runs.
 #[inline(never)]
 fn load_cache(native: &mut impl Native, key: &Key, title: &mut [u8; 256], data: &mut HomeData<'_>) -> bool {
-    let Ok(fd) = native.open(CACHE_PATH, Open::SourceReadOnly) else { return false; };
     let mut pair = [0u8; cache::FILE_BYTES];
-    let ok = matches!(native.fstat(fd), Ok(info) if info.kind == Kind::Regular && info.size == cache::FILE_BYTES as i64)
-        && read_exact(native, fd, &mut pair);
-    if native.close(fd).is_err() || !ok { return false; }
+    if !read_pair(native, &mut pair) { return false; }
     let Some(percent) = cache::decode_pair(
         &pair, key, &newt_phased_reader::semantic_metadata::SDK, title, &mut data.chapter_title,
     ) else { return false; };
