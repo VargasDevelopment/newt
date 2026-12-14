@@ -366,10 +366,47 @@ pub(crate) trait LayoutAccess<B: ParserBackend + ?Sized> {
     }
 }
 
+use newt_core::page_cache::CacheStorage;
+
+// PageCacheWriter emits individual runs. The foreground pass can batch them
+// in the commit scratch until the last byte is handed to the file port.
+struct ChapterOutput<'a> {
+    store: &'a mut dyn CacheStorage,
+    scratch: &'a mut [u8; 4096],
+    used: usize,
+}
+
+impl CacheStorage for ChapterOutput<'_> {
+    fn file_size(&mut self, _: &[u8]) -> i64 { -1 }
+    fn read_at(&mut self, _: &[u8], _: u32, _: &mut [u8]) -> i32 { -1 }
+    fn remove(&mut self, name: &[u8]) -> bool { self.store.remove(name) }
+    fn begin_write(&mut self, name: &[u8]) -> bool { self.store.begin_write(name) }
+    fn write(&mut self, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            let n = bytes.len().min(self.scratch.len() - self.used);
+            self.scratch[self.used..self.used + n].copy_from_slice(&bytes[..n]);
+            self.used += n;
+            bytes = &bytes[n..];
+            if self.used == self.scratch.len() {
+                if !self.store.write(self.scratch) { return false; }
+                self.used = 0;
+            }
+        }
+        true
+    }
+    fn end_write(&mut self) -> bool { false }
+    fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool, _: Option<&mut [u8; 4096]>) -> bool {
+        (self.used == 0 || self.store.write(&self.scratch[..self.used]))
+            && self.store.end_write_checked(live, Some(self.scratch))
+    }
+}
+
 struct WriteThrough<'a> {
     name: &'a [u8; 69],
-    tee: PageTee<'a>,
-    scratch: &'a mut [u8; 4096],
+    writer: newt_core::page_cache::PageCacheWriter,
+    store: ChapterOutput<'a>,
+    memory: newt_core::page_cache::WriterMemory<'a>,
+    failed: bool,
 }
 
 impl<'a> WriteThrough<'a> {
@@ -380,19 +417,15 @@ impl<'a> WriteThrough<'a> {
         generation: u32,
     ) -> Option<Self> {
         let (memory, scratch) = crate::phase_storage::write_through_memory(tail)?;
-        let store = access.admit_write_through(name)?;
+        let mut store = ChapterOutput { store: access.admit_write_through(name)?, scratch, used: 0 };
         let mut writer = newt_core::page_cache::PageCacheWriter::new(
             newt_core::page_cache::Profile::Small,
         );
-        if !writer.begin(&mut *store, name, generation, &memory) {
+        if !writer.begin(&mut store, name, generation, &memory) {
             store.remove(name);
             return None;
         }
-        Some(Self {
-            name,
-            tee: PageTee { writer, store, memory, failed: false },
-            scratch,
-        })
+        Some(Self { name, writer, store, memory, failed: false })
     }
 
     fn finish_or_abort(
@@ -410,29 +443,28 @@ impl<'a> WriteThrough<'a> {
                     && *pages > 0
                     && *pages <= newt_core::cache_names::segment::PAGES
                     && !state.malformed
-                    && !self.tee.failed
-                    && !self.tee.writer.failed()
-                    && self.tee.writer.page_count() == *pages
+                    && !self.failed
+                    && !self.writer.failed()
+                    && self.writer.page_count() == *pages
                     && slot_issues & styles::MALFORMED == 0
                     && validate(source.as_book_source(), source_bytes) == Status::Ok
                     && {
                         let mut live = || {
                             validate(source.as_book_source(), source_bytes) == Status::Ok && source.check_receipt_live()
                         };
-                        self.tee.writer.set_total_chars(*chars);
-                        self.tee.writer.finish_checked(
-                            &mut *self.tee.store,
+                        self.writer.set_total_chars(*chars);
+                        self.writer.finish_checked(
+                            &mut self.store,
                             self.name,
-                            &self.tee.memory,
+                            &self.memory,
                             &mut live,
-                            self.scratch,
                         )
                     }
             }
             Err(_) => false,
         };
         if !commit {
-            self.tee.store.remove(self.name);
+            self.store.remove(self.name);
         }
     }
 }
@@ -575,7 +607,7 @@ impl PhasedReader<'_, '_> {
                         io,
                         reuse,
                         self.on_yield,
-                        tx.as_mut().map(|t| &mut t.tee),
+                        tx.as_mut(),
                     );
                     if let Some(tx) = tx {
                         tx.finish_or_abort(&pass, slot.issues, source, self.source_bytes);

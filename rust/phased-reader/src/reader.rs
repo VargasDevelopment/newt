@@ -1005,18 +1005,11 @@ fn select_mode<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     Ok(undeclared)
 }
 
-struct PageTee<'a> {
-    writer: newt_core::page_cache::PageCacheWriter,
-    store: &'a mut dyn newt_core::page_cache::CacheStorage,
-    memory: newt_core::page_cache::WriterMemory<'a>,
-    failed: bool,
-}
-
 // Observation-only adapters: actual sink/watch remain the semantic authority.
 struct ObservedSink<'a, 'b, 'p, 't> {
     sink: &'a mut SelectingSink<'b, 'p>,
     reached: &'a core::cell::Cell<bool>,
-    tee: Option<&'a mut PageTee<'t>>,
+    tee: Option<&'a mut WriteThrough<'t>>,
 }
 impl newt_core::chapter_layout::types::Sink for ObservedSink<'_, '_, '_, '_> {
     fn anchor(&mut self, hash: u32, chars: u32) {
@@ -1028,7 +1021,7 @@ impl newt_core::chapter_layout::types::Sink for ObservedSink<'_, '_, '_, '_> {
     fn page(&mut self, page: newt_core::chapter_layout::types::Page<'_>) -> bool {
         if let Some(tee) = self.tee.as_deref_mut() && !tee.failed {
             if tee.writer.page_count() >= newt_core::cache_names::segment::PAGES
-                || !tee.writer.on_page(&mut *tee.store, &mut tee.memory, &page)
+                || !tee.writer.on_page(&mut tee.store, &mut tee.memory, &page)
             {
                 tee.failed = true;
             }
@@ -1102,7 +1095,7 @@ fn pass_stream<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     r: &mut crate::phase_storage::ParseResources<'_, B>,
     reuse: bool,
     on_yield: newt_core::admission::Yield<'_>,
-    tee: Option<&mut PageTee<'_>>,
+    tee: Option<&mut WriteThrough<'_>>,
 ) -> Result<PassResult, Status> {
     let mut scheduled = ScheduledSource::new(source, on_yield, None);
     let mut chapter = ChapterSource::open(

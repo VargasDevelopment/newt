@@ -205,6 +205,50 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
             return CapturedPage::failed(Status::Unsupported);
         }
         let trace = r.reader.on_yield;
+        if let Some(result) = self.probe_page(source.as_book_source(), digest, request, r) {
+            return result;
+        }
+        if request.cache_only {
+            return CapturedPage::failed(Status::NotFound);
+        }
+        // Preserve a complete single-segment layout even if the reader sleeps
+        // or returns Home before idle prefetch (#168).
+        let _action = ActionScope::new(trace, ActionStage::OrdinaryFallback);
+        admission::open_route(trace, ReaderOpenRoute::OrdinaryPage);
+        r.staged = None;
+        let write_through = if request.build_on_miss {
+            self.write_through_target(r.reader, digest, request.spine)
+        } else {
+            None
+        };
+        let status = r.reader.capture_indexed_with_cache(
+            source, self.store, digest,
+            request.spine,
+            request.target,
+            if request.anchor {
+                Target::Anchor
+            } else {
+                Target::Page
+            },
+            r.storage,
+            r.lender,
+            r.backend,
+            r.breaker,
+            write_through.as_ref(),
+        );
+        CapturedPage { result: ShowResult { status, hit: false }, publication: _action }
+    }
+
+    // Release the segment names and lookup workspace before laying out a miss.
+    #[inline(never)]
+    fn probe_page<'trace, B: ParserBackend + ?Sized, L: BuildLoan>(
+        &mut self,
+        source: &mut dyn BookSource,
+        digest: &Digest,
+        request: CacheRequest,
+        r: &mut OperationPhased<'_, 'trace, '_, '_, B, L>,
+    ) -> Option<CapturedPage<'trace>> {
+        let trace = r.reader.on_yield;
         let ready = r.reader.plan.is_some()
             && (request.staged || request.spine == r.reader.info.spine)
             && session_adapter::reader_settings_match(r.reader, self.settings);
@@ -213,7 +257,7 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         if ready && !too_large && let Some(language) = r.reader.book_language() {
             let guard = r.reader.validate(source);
             if guard != Status::Ok {
-                return CapturedPage::failed(guard);
+                return Some(CapturedPage::failed(guard));
             }
             if let Ok((base, generation)) =
                 session_adapter::identity(self.settings, digest, request.spine, self.hash, language)
@@ -271,10 +315,10 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
                                 r,
                             );
                             if status == Status::Ok {
-                                return CapturedPage {
+                                return Some(CapturedPage {
                                     result: ShowResult { status, hit: true },
                                     publication,
-                                };
+                                });
                             }
                         }
                         drop(publication);
@@ -289,47 +333,7 @@ impl<C: ReadScope + CachePresence> PhasedChapterCache<'_, C> {
         } else {
             admission::open_route(trace, ReaderOpenRoute::CacheMiss);
         }
-        if request.cache_only {
-            return CapturedPage::failed(Status::NotFound);
-        }
-        // Original capture remains the failed/missing-cache fallback. Preserve
-        // single-segment (`<= 128`-page) chapter-crossing layouts directly to
-        // `.fibp` (#168) so sleeping or returning Home right after a chapter
-        // cross does not discard the layout just computed.
-        let _action = ActionScope::new(trace, ActionStage::OrdinaryFallback);
-        admission::open_route(trace, ReaderOpenRoute::OrdinaryPage);
-        r.staged = None;
-        let status = self.capture_fallback(source, digest, request, r);
-        CapturedPage { result: ShowResult { status, hit: false }, publication: _action }
-    }
-    #[inline(never)]
-    fn capture_fallback<B: ParserBackend + ?Sized, L: BuildLoan>(
-        &mut self,
-        source: &mut dyn ReceiptCheck,
-        digest: &Digest,
-        request: CacheRequest,
-        r: &mut OperationPhased<'_, '_, '_, '_, B, L>,
-    ) -> Status {
-        let write_through = if request.build_on_miss {
-            self.write_through_target(r.reader, digest, request.spine)
-        } else {
-            None
-        };
-        r.reader.capture_indexed_with_cache(
-            source, self.store, digest,
-            request.spine,
-            request.target,
-            if request.anchor {
-                Target::Anchor
-            } else {
-                Target::Page
-            },
-            r.storage,
-            r.lender,
-            r.backend,
-            r.breaker,
-            write_through.as_ref(),
-        )
+        None
     }
     #[inline(never)]
     fn read_entry<B: ParserBackend + ?Sized, L: BuildLoan>(

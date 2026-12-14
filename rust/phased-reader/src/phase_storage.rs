@@ -1117,9 +1117,9 @@ mod join_state_tests {
 #[path = "producer_storage.rs"]
 pub mod producer;
 
-/// Carve single-segment (`<= 128`-page) chapter-cache writer scratch AND the
-/// 4 KiB finalization/promotion buffer out of the unused shared-bank tail
-/// during an ordinary layout pass (0 extra RAM/heap/stack).
+/// The unused layout tail holds the single-segment writer's index and anchors.
+/// Its 4 KiB buffer batches page writes, then serves as scratch for finalization
+/// and promotion without another allocation.
 pub(crate) fn write_through_memory(
     tail: &mut [u8],
 ) -> Option<(newt_core::page_cache::WriterMemory<'_>, &mut [u8; 4096])> {

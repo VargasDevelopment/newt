@@ -56,6 +56,12 @@ def bound(label, step, opens, reads, refreshes=1):
     assert 0 < work['refreshes'] <= refreshes, f'{label} unexpected paints: {work}'
 
 
+def uncached_chapter(label, step, opens, reads, writes):
+    bound(label, step, opens, reads, 2)
+    assert step.one('layouts')[0] > 0, f'{label} did not lay out a chapter'
+    assert 0 < step.work['writes'] <= writes, f'{label} write budget: {step.work}'
+
+
 def populate(cache):
     # Put the target records behind the same 350 entries as the FAT32 benchmark.
     for folder, extensions, count in (('Pages', ('FBP',), 100), ('Meta', ('NPE', 'NSM', 'NCI'), 50),
@@ -103,7 +109,7 @@ def cross_and_sleep(binary, world):
     assert steps[2].one('pages')[:2] == (0, 0)
     bound('new book', steps[2], 55, 138, 2)
     assert steps[16].one('pages')[:2] == (1, 0)
-    bound('chapter cross', steps[16], 6, 60, 2)
+    uncached_chapter('chapter cross', steps[16], 6, 60, 24)
     page = steps[17].cached_turn()
     assert page[:2] == (1, 1) and page[3] > 0
     bound('sleep', steps[18], 23, 87)
@@ -166,7 +172,8 @@ def reader_menu(binary, world):
     bound('layout change', steps[len(menu) + len(settings)], 16, 215, 2)
     target = steps[len(keys) - 1]
     assert target.one('pages')[:2] == (3, 0)
-    bound('chapter jump', target, 18, 681, 2)
+    # This step also includes idle prefetch of the next chapter.
+    uncached_chapter('chapter jump', target, 18, 681, 65)
     # S1, S6, S2, S4. Books → Add books → Books → Home, then commit Time format.
     keys = (CONFIRM, LEFT, CONFIRM, BACK, BACK, RIGHT, RIGHT, CONFIRM, DOWN, CONFIRM, BACK)
     steps, _, log = run(binary, world, keys)
@@ -254,6 +261,15 @@ def main():
         stats(binary, history)
         print('PASS: large-book wake, reopen, turns, populated cache, Home and Stats')
         if negative_controls(__file__):
+            direct = rust_preview.control([], optimize=False, dependencies=[(
+                'phased-reader/src/reader_phased.rs',
+                'while !bytes.is_empty() {',
+                'if self.used == 0 { return self.store.write(bytes); } while !bytes.is_empty() {',
+            )])
+            crossing = root / 'direct-cross'
+            crossing.mkdir()
+            expect_failure('chapter cross write budget', cross_and_sleep, direct, crossing)
+            expect_failure('chapter jump write budget', reader_menu, direct, shutil.copytree(seed, root / 'direct-jump'))
             broken = rust_preview.control([NO_DURABLE_RESTORE], optimize=False)
             expect_failure('did not restore', reading, broken, shutil.copytree(seed, root / 'lost'), 'power-on', page)
             eager = rust_preview.control([('reader_verification.rs',
@@ -270,7 +286,7 @@ def main():
             uncached = rust_preview.control([('app_runtime/history_cache.rs',
                 'slots[index].read(month, out)', 'None::<ArchiveStatus>')], optimize=False)
             expect_failure('one archive open', stats, uncached, history)
-            print('PASS controls: lost cold restore, eager hash and repeated archive reads detected')
+            print('PASS controls: unbuffered cross and jump, lost cold restore, eager hash and repeated archive reads detected')
 
 
 if __name__ == '__main__':
