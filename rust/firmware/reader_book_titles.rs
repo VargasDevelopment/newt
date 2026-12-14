@@ -67,7 +67,7 @@ pub(crate) fn resolve_titles(io: &UiIo, queue: &UiQueue<'_>, scratch: &mut [u8],
     // large transfers or rehashing books with unrelated source hints.
     for i in 0..3 {
         if titles.missing(i) {
-            titles.metadata[i] = stats.load_title(&wanted[i], |title, author| {
+            titles.metadata[i] = stats.load_title(&wanted[i], &mut |title, author| {
                 titles.labels[i].set(title, author);
             }) == StatsLoad::Loaded;
         }

@@ -480,7 +480,7 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
     {
         let mut router = bench.router();
         let mut stats = StatsStore::new(&mut router);
-        assert_eq!(stats.load_title(&digest, |_, _| panic!()), StatsLoad::Absent);
+        assert_eq!(stats.load_title(&digest, &mut |_, _| panic!()), StatsLoad::Absent);
         for invalid in [&b"  "[..], b"a\0b", b"\xff"] {
             assert_eq!(stats.save_title(&effects, &digest, invalid, b""), StatsSave::Corrupt);
         }
@@ -499,11 +499,11 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
     {
         let mut router = bench.router();
         let mut stats = StatsStore::new(&mut router);
-        assert_eq!(stats.load_title(&digest, |t, a| {
+        assert_eq!(stats.load_title(&digest, &mut |t, a| {
             assert_eq!(t, &[b'a'; 95]);
             assert_eq!(a, "é".repeat(25).as_bytes());
         }), StatsLoad::Loaded);
-        assert_eq!(stats.load_title(&other, |_, _| panic!()), StatsLoad::Corrupt);
+        assert_eq!(stats.load_title(&other, &mut |_, _| panic!()), StatsLoad::Corrupt);
         assert_eq!(stats.save_title(&effects, &other, b"Other", b""), StatsSave::Corrupt);
     }
     assert_eq!(bench.durable(path), first);
@@ -539,7 +539,7 @@ fn malformed_or_future_titles_cannot_block_v1_book_facts() {
         let mut router = bench.router();
         let mut stats = StatsStore::new(&mut router);
         let expected = if index == 4 { StatsLoad::Unsupported } else { StatsLoad::Corrupt };
-        assert_eq!(stats.load_title(&digest, |_, _| panic!()), expected);
+        assert_eq!(stats.load_title(&digest, &mut |_, _| panic!()), expected);
         let mut restored = BookFacts::default();
         assert!(stats.book_facts(&effects, &digest, &mut restored));
         assert_eq!(restored, facts);

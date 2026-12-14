@@ -56,7 +56,7 @@ fn capture<B: StatsBackend>(
     let mut stats = StatsStore::new(store);
     // A change to OPF metadata changes the full digest. A matching record
     // never needs another parse or write, even across cold boots.
-    if stats.load_title(digest, |_, _| {}) != StatsLoad::Absent || request.cancelled() { return; }
+    if stats.load_title(digest, &mut |_, _| {}) != StatsLoad::Absent || request.cancelled() { return; }
     let mut state = StatsState::default();
     if stats.load_ledger(&mut state) != StatsLoad::Loaded || request.cancelled() { return; }
     if !state.seeded().is_some_and(|l| l.leases(digest)) { return; }

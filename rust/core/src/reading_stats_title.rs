@@ -10,14 +10,26 @@ const TITLE: usize = 80;
 const AUTHOR: usize = 176;
 const END: usize = BYTES - 4;
 
-fn text(bytes: &[u8]) -> Option<&str> {
-    let value = core::str::from_utf8(bytes).ok()?.trim();
-    (!value.chars().any(char::is_control)).then_some(value)
+// Keep a complete UTF-8 prefix. Track its last non-space character so
+// truncation at a word boundary cannot leave trailing whitespace.
+fn text(bytes: &[u8], capacity: usize) -> Option<&[u8]> {
+    let value = core::str::from_utf8(bytes).ok()?;
+    let mut start = 0;
+    let mut end = 0;
+    for (at, c) in value.char_indices() {
+        if c.is_control() { return None; }
+        if c.is_whitespace() { continue; }
+        if end == 0 { start = at; }
+        let next = at + c.len_utf8();
+        if next - start > capacity { break; }
+        end = next;
+    }
+    bytes.get(start..end)
 }
 
 fn field(bytes: &[u8], length: u8) -> Option<&[u8]> {
     let (value, padding) = bytes.split_at_checked(usize::from(length))?;
-    (padding.iter().all(|&b| b == 0) && text(value)?.len() == value.len()).then_some(value)
+    (padding.iter().all(|&b| b == 0) && text(value, bytes.len())?.len() == value.len()).then_some(value)
 }
 
 // The shared slot reader checks size, version, magic and FNV before this.
@@ -31,20 +43,22 @@ fn decode<'a>(bytes: &'a [u8], digest: &StatsDigest) -> Option<(&'a [u8], &'a [u
 }
 
 fn copy(out: &mut [u8], bytes: &[u8]) -> u8 {
-    let Some(value) = text(bytes) else { return 0 };
-    let part = value[..value.floor_char_boundary(out.len())].trim_end().as_bytes();
+    let Some(part) = text(bytes, out.len()) else { return 0 };
     out[..part.len()].copy_from_slice(part);
     part.len() as u8
 }
 
 impl<B: StatsBackend> StatsStore<'_, B> {
-    pub fn load_title(&mut self, digest: &StatsDigest, show: impl FnOnce(&[u8], &[u8])) -> StatsLoad {
+    // Keep the slot buffers out of both the live lookup and the parser frames.
+    #[inline(never)]
+    pub fn load_title(&mut self, digest: &StatsDigest, show: &mut dyn FnMut(&[u8], &[u8])) -> StatsLoad {
         load::<BYTES>(
             self.store, digest_namespace(digest, *b"st").as_str(), MAGIC,
             |bytes| decode(bytes, digest).is_some(),
             |bytes| {
-                let (title, author) = decode(bytes, digest).expect("validated title");
-                show(title, author);
+                if let Some((title, author)) = decode(bytes, digest) {
+                    show(title, author);
+                }
             },
         )
     }
