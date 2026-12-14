@@ -1,13 +1,15 @@
 use crate::{cstr, data};
+// Home labels share the glyph layout and can be 257 pixels wide.
+// Keep the wide fields together so each stamp fits in 12 aligned bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Stamp {
     pub offset: u32,
     pub size: u16,
-    pub x: i16,
-    pub y: i16,
     pub w: u16,
-    pub h: u16,
+    pub x: i8,
+    pub y: i8,
+    pub h: u8,
     pub packed: bool,
 }
 #[repr(C)]
@@ -23,8 +25,8 @@ pub struct Kern {
     pub adjustment: i16,
 }
 const _: () = assert!(
-    core::mem::size_of::<Stamp>() == 16
-        && core::mem::size_of::<Glyph>() == 20
+    core::mem::size_of::<Stamp>() == 12
+        && core::mem::size_of::<Glyph>() == 16
         && core::mem::size_of::<Kern>() == 6
 );
 #[repr(u8)]
