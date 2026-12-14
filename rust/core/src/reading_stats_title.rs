@@ -13,7 +13,13 @@ const END: usize = BYTES - 4;
 // Keep a complete UTF-8 prefix. Track its last non-space character so
 // truncation at a word boundary cannot leave trailing whitespace.
 fn text(bytes: &[u8], capacity: usize) -> Option<&[u8]> {
-    let value = core::str::from_utf8(bytes).ok()?;
+    // The XML capture can end inside a scalar. The wire reader additionally
+    // requires the returned length to match the entire declared field.
+    let value = match core::str::from_utf8(bytes) {
+        Ok(value) => value,
+        Err(e) if e.error_len().is_none() => core::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
     let mut start = 0;
     let mut end = 0;
     for (at, c) in value.char_indices() {
@@ -67,6 +73,7 @@ impl<B: StatsBackend> StatsStore<'_, B> {
         )
     }
 
+    #[inline(never)]
     pub fn save_title(&mut self, _effects: &StatsEffects, digest: &StatsDigest,
         title: &[u8], author: &[u8],
     ) -> StatsSave {

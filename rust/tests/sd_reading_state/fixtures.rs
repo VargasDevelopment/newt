@@ -475,8 +475,9 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
     let mut other = digest;
     other[31] ^= 1;
     let effects = StatsStore::<Router<'_>>::begin_effects(None).unwrap();
-    let title = alloc::format!("  A\n{}界", "a".repeat(93));
-    let author = alloc::format!("A\t{}😀", "é".repeat(24));
+    // A 255-byte OPF capture can cut through the final character too.
+    let title = alloc::format!("  A\n{}{}", "a".repeat(93), "界".repeat(60));
+    let author = alloc::format!("A\t{}{}", "é".repeat(24), "😀".repeat(60));
     {
         let mut router = bench.router();
         let mut stats = StatsStore::new(&mut router);
@@ -485,7 +486,8 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
             assert_eq!(stats.save_title(&effects, &digest, invalid, b""), StatsSave::Corrupt);
         }
         assert_eq!(stats.save_title(&effects, &[0; 32], b"A", b""), StatsSave::Corrupt);
-        assert_eq!(stats.save_title(&effects, &digest, title.as_bytes(), author.as_bytes()), StatsSave::Saved);
+        assert_eq!(stats.save_title(&effects, &digest, &title.as_bytes()[..255],
+            &author.as_bytes()[..255]), StatsSave::Saved);
     }
     bench.model.power();
     bench.facts = StateFacts::new();
@@ -538,7 +540,7 @@ fn malformed_or_future_titles_cannot_block_v1_book_facts() {
     plant(&mut bench.model, "data/newt-sd/Newt/Stats/sb1111111111111.nrs",
         file("sb1111111111111", &[(1, 0, record("slot0", 1, &sb))]));
     for (index, value) in [(4, 2), (44, 2), (45, 97), (46, 53), (47, 1), (79, 1),
-                           (80, 0xff), (80, 0), (80, 9), (81, 1), (227, 1), (228, 1)] {
+                           (80, 0xff), (80, 0xc2), (80, 0), (80, 9), (81, 1), (227, 1), (228, 1)] {
         let mut bytes = [0; 232];
         bytes[..8].copy_from_slice(b"NWTL\x01\0\0\0");
         bytes[12..44].copy_from_slice(&digest);

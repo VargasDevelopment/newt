@@ -48,6 +48,14 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     }
 }
 
+// Release the ledger and its slot buffers before entering the ZIP parser.
+#[inline(never)]
+fn leased<B: StatsBackend>(stats: &mut StatsStore<'_, B>, digest: &Digest) -> bool {
+    let mut state = StatsState::default();
+    stats.load_ledger(&mut state) == StatsLoad::Loaded
+        && state.seeded().is_some_and(|l| l.leases(digest))
+}
+
 #[inline(never)]
 fn capture<B: StatsBackend>(
     store: &mut B, storage: &mut Storage<'_>, parser: &mut Expat,
@@ -61,12 +69,7 @@ fn capture<B: StatsBackend>(
         StatsLoad::Unavailable => return false,
         _ => return true,
     }
-    if request.cancelled() { return false; }
-    {
-        let mut state = StatsState::default();
-        if stats.load_ledger(&mut state) != StatsLoad::Loaded
-            || !state.seeded().is_some_and(|l| l.leases(digest)) { return false; }
-    }
+    if request.cancelled() || !leased(&mut stats, digest) { return false; }
 
     // Keep both the native display and the retained stylesheet intact.
     let mut done = false;
