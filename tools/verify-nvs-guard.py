@@ -16,7 +16,7 @@ from crash_output_guard import (validate_crash_output, CRASH_REFERENCES, CRASH_W
 from crash_console_guard import rust_registers
 from linked_code import native_instructions, ordered_calls, parse_functions, references
 from native_output import owned_file, write_text
-from rust_open_stack import validate_open_frames
+from rust_open_stack import validate_open_frames, validate_paint_frames
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTER_SLEEP = "newt::firmware::enterDeepSleep(newt::firmware::SleepRecord&)"
@@ -467,6 +467,7 @@ def main() -> None:
     reader_stack = validate_reader_stack(functions, symbols, rust_app=args.rust_app)
     if args.rust_app:
         reader_stack["selected_open_frames"] = validate_open_frames(functions)
+        reader_stack["system_paint_frames"] = validate_paint_frames(functions)
     validate_rollback_hook(functions, symbols)
     validate_no_timer_task(functions, symbols)
     receipt = {

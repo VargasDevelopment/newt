@@ -121,11 +121,11 @@ fn statistics_source_runs_once_for_the_shown_view_even_without_frame() {
     use newt_core::reading_history::{HistoryView, HistoryVisit, X3_SYSTEM_DAYS};
     use newt_device_ui::reading_history::ReadingHistoryView;
     let mut calls = 0;
-    let mut source = |visit: &mut HistoryVisit, days: u8| {
+    let mut source = |visit: &mut HistoryVisit, days: u8, data: &mut ReadingHistoryView| {
         calls += 1;
         assert_eq!(days, X3_SYSTEM_DAYS);
         assert_eq!(visit.view, HistoryView::Days);
-        ReadingHistoryView::default()
+        assert!(data.availability == StatsAvailability::Unavailable);
     };
     let mut visit = HistoryVisit::default();
     visit.view = HistoryView::Days;
@@ -182,18 +182,20 @@ fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
         CompareYear, DayEvidence, HistoryActivity, HistoryCompare, HistoryDays, HistoryHabits,
         HistoryPeriods, HistorySummary, HistoryView, HistoryVisit,
     };
-    use newt_device_ui::reading_history::{HistoryContent, INSIGHTS_CREDIT, ReadingHistoryView};
+    use newt_device_ui::reading_history::{HistoryContent, INSIGHTS_CREDIT};
 
-    let render = |view: HistoryView, content: HistoryContent| {
+    let render_avail = |view: HistoryView, availability: StatsAvailability, content: HistoryContent| {
         let mut frame = [0u8; FRAME_BYTES];
         let mut visit = HistoryVisit::default();
         visit.view = view;
-        let mut data = Some(ReadingHistoryView { availability: StatsAvailability::Ready, content });
-        render_stats_to(&mut visit, &SystemBar::default(), Some(&mut frame), &mut |_, _| {
-            data.take().unwrap_or_default()
+        let mut content = content;
+        render_stats_to(&mut visit, &SystemBar::default(), Some(&mut frame), &mut |_, _, data| {
+            data.availability = availability;
+            data.content = core::mem::take(&mut content);
         }, &mut ());
         frame
     };
+    let render = |view, content| render_avail(view, StatsAvailability::Ready, content);
 
     // Unreadable CrossInk import must NOT render like empty-history onboarding.
     let empty_all = render(HistoryView::AllTime, HistoryContent::AllTime(HistorySummary::default()));
@@ -305,23 +307,6 @@ fn reading_history_renders_distinct_frames_for_coverage_and_import_states() {
     assert_ne!(f_act_undated, f_stats_undated);
     // Verbatim credit band y = 640..656 has ink on every Insights state (including Undated,
     // None, and non-Ready availability states) and NEVER on Stats views or Stats error states.
-    let render_avail = |view: HistoryView, availability: StatsAvailability, content: HistoryContent| {
-        let mut frame = [0u8; FRAME_BYTES];
-        let mut visit = HistoryVisit::default();
-        visit.view = view;
-        let mut content = Some(content);
-        newt_device_ui::render_stats_to(
-            &mut visit,
-            &SystemBar::default(),
-            Some(&mut frame),
-            &mut |_, _| ReadingHistoryView {
-                availability,
-                content: content.take().unwrap_or(HistoryContent::None),
-            },
-            &mut (),
-        );
-        frame
-    };
     let credit_ink = |f: &[u8; FRAME_BYTES]| {
         let row = newt_core::frame::WIDTH / 8;
         (640..656usize).any(|y| f[y * row..(y + 1) * row].iter().any(|&b| b != 0))

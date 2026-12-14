@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 spec = importlib.util.spec_from_file_location("native_guard", ROOT / "tools/verify-nvs-guard.py")
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
-from rust_open_stack import OPEN_PROFILE
+from rust_open_stack import OPEN_PROFILE, PAINT_SYSTEM_READY
 
 SYMBOL = "42000100 g     F .flash.text 00000004 getArduinoLoopTaskStackSize()"
 CODE = """42000100 <getArduinoLoopTaskStackSize()>:
@@ -135,6 +135,46 @@ class RustOpenFrames(unittest.TestCase):
         next(iter(functions.values())).insert(1, "42000102: 00010113 bset sp,sp,a2")
         with self.assertRaisesRegex(RuntimeError, "Unresolved.*SP adjustment"):
             guard.validate_open_frames(functions)
+
+
+class RustPaintFrames(unittest.TestCase):
+    # The X3 prologue reserves the frame in three steps. Restores don't
+    # cancel the reservation when measuring peak local stack use.
+    PAINT = f"""420ee394 <{PAINT_SYSTEM_READY}>:
+420ee394: 81010113 addi sp,sp,-2032
+420ee398: 7e112623 sw ra,2028(sp)
+420ee3cc: 80010113 addi sp,sp,-2048
+420ee3d0: 8f010113 addi sp,sp,-1808
+420ef8fe: 7f010113 addi sp,sp,2032
+420ef902: 72010113 addi sp,sp,1824
+420ef93a: 7f010113 addi sp,sp,2032
+"""
+
+    def test_in_place_paint_fits(self):
+        result = guard.validate_paint_frames(guard.parse_functions(self.PAINT))
+        self.assertEqual(result["reserved_bytes"], 5888)
+        self.assertEqual(result["ceiling_bytes"], 5904)
+
+    def test_larger_paint_fails(self):
+        larger = self.PAINT.replace("8f010113 addi sp,sp,-1808", "8d010113 addi sp,sp,-1840")
+        with self.assertRaisesRegex(RuntimeError, "paint_system_ready.*5920.*5904"):
+            guard.validate_paint_frames(guard.parse_functions(larger))
+
+    def test_split_paint_cannot_escape_ceiling(self):
+        split = self.PAINT + f"420f0000 <{PAINT_SYSTEM_READY}_to>:\n420f0000: 1101 addi sp,sp,-32"
+        with self.assertRaisesRegex(RuntimeError, "paint_system_ready.*5920.*5904"):
+            guard.validate_paint_frames(guard.parse_functions(split))
+
+    def test_old_register_sized_reservation_fails_closed(self):
+        old = ["420ee394: 7111 addi sp,sp,-256", "420ee3b0: 429d li t0,7",
+               "420ee3b2: 02aa slli t0,t0,0xa", "420ee3b4: 40510133 sub sp,sp,t0"]
+        with self.assertRaisesRegex(RuntimeError, "Unresolved.*SP adjustment.*paint_system_ready"):
+            guard.validate_paint_frames({PAINT_SYSTEM_READY: old})
+
+    def test_missing_or_unmeasured_paint_fails_closed(self):
+        for functions in ({}, {PAINT_SYSTEM_READY: []}):
+            with self.assertRaisesRegex(RuntimeError, "paint_system_ready"):
+                guard.validate_paint_frames(functions)
 
 
 if __name__ == "__main__":

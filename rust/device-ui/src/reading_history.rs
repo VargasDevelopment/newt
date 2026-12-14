@@ -61,6 +61,9 @@ pub struct ReadingHistoryView {
     pub content: HistoryContent,
 }
 
+/// Fill the renderer's fresh view in place so the largest report only lives once on the stack.
+pub type HistorySource<'a> = dyn FnMut(&mut HistoryVisit, u8, &mut ReadingHistoryView) + 'a;
+
 /// Compact NUL-terminated ASCII/UTF-8 line builder without `core::fmt` overhead.
 struct Line<'a> {
     buf: &'a mut [u8],
@@ -153,10 +156,11 @@ pub fn render_history_to(
     visit: &mut HistoryVisit,
     bar: &SystemBar,
     frame: Option<&mut crate::Frame>,
-    stats: &mut dyn FnMut(&mut HistoryVisit, u8) -> ReadingHistoryView,
+    stats: &mut HistorySource<'_>,
     targets: &mut impl HitTargetSink,
 ) {
-    let data = stats(visit, system_history_days(TOUCH));
+    let mut data = ReadingHistoryView::default();
+    stats(visit, system_history_days(TOUCH), &mut data);
     let mut page = SystemPage::primary(
         frame, bar, history_buttons(visit, data.availability), Some(b"Reading history"), targets,
     );

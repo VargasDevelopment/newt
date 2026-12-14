@@ -8,7 +8,7 @@ use newt_core::{app::Screen,
     preferences::Orientation, quick_start::Facts, reading_history::HistoryVisit,
     time_zone::TimeZone, update_online::TestBuilds};
 use newt_device_ui::{BuildIdentity, DeviceInfo, HolidayOutfits, SleepScreenChoices,
-    reading_history::ReadingHistoryView};
+    reading_history::{HistorySource, ReadingHistoryView}};
 use newt_library_current_ui::{self as library, Catalog, LibraryCoverSource};
 use newt_stage_home::{HeaderInfo, HomeData, HomePlane, HomeStyle, PreparedHomeCover};
 use newt_ui_canvas::Frame;
@@ -139,7 +139,7 @@ impl AppRuntime<'_, '_> {
         wifi_saved: bool,
         frame: Option<&mut Frame>,
         scratch: Option<&mut Frame>,
-        stats: &mut dyn FnMut(&mut HomeRuntime<'sdk, L, N, P>, &mut HistoryVisit, u8) -> ReadingHistoryView,
+        stats: &mut dyn FnMut(&mut HomeRuntime<'sdk, L, N, P>, &mut HistoryVisit, u8, &mut ReadingHistoryView),
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
     ) -> bool {
@@ -147,7 +147,7 @@ impl AppRuntime<'_, '_> {
             return false;
         };
         self.paint_system_ready(prepared, info, frame, scratch,
-            Some(&mut |visit, days| stats(home, visit, days)), build, app_unavailable)
+            Some(&mut |visit, days, view| stats(home, visit, days, view)), build, app_unavailable)
     }
 
     /// Pure composition over prepared scalar inputs; no Home or native read.
@@ -160,7 +160,7 @@ impl AppRuntime<'_, '_> {
         info: &DeviceInfo<'_>,
         frame: Option<&mut Frame>,
         scratch: Option<&mut Frame>,
-        stats: Option<&mut dyn FnMut(&mut HistoryVisit, u8) -> ReadingHistoryView>,
+        stats: Option<&mut HistorySource<'_>>,
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
     ) -> bool {
@@ -173,7 +173,7 @@ impl AppRuntime<'_, '_> {
         info: &DeviceInfo<'_>,
         frame: Option<&mut Frame>,
         scratch: Option<&mut Frame>,
-        stats: Option<&mut dyn FnMut(&mut HistoryVisit, u8) -> ReadingHistoryView>,
+        stats: Option<&mut HistorySource<'_>>,
         build: BuildIdentity<'_>,
         app_unavailable: Option<&[u8]>,
         targets: &mut impl newt_system_ui::HitTargetSink,
