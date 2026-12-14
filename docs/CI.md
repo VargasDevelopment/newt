@@ -48,7 +48,10 @@ gate, it runs both.
 The same selection includes Rust test packets and top-level validation/config
 inputs under `rust/`, plus `rust-health/`. A family owns its adapter and packet;
 named shared inputs select every family that uses them. Unowned inputs select
-all controls. Rust product source changes alone do not select mutation controls.
+all controls. The two A4 repaint tests also run their controls for changes to
+`rust/landing.py`, `rust/salamander/input/touch_dispatch.rs` or files under
+`rust/device-ui/src/reading_history/`. Other Rust product source changes alone
+do not select mutation controls.
 Family owner keys retain their scope (`rust:xml_input`, for example), so repeated
 packet filenames such as `controls.py` cannot replace another family's identity.
 

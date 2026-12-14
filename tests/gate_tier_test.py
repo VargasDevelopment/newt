@@ -16,6 +16,8 @@ import gate_tier
 
 class ControlSelectionTests(unittest.TestCase):
     """The local tier runs the controls of each test whose sources name a changed tests/ file."""
+    A4_REPAINT = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
+
     def test_shared_inputs_select_the_tests_that_use_them(self):
         for changed, user in (('tests/heap_clear_idf/heap_memory_layout.h', 'heap_clear_test.py'),  # by its folder
                               ('tests/heap_clear_model.cpp', 'heap_clear_test.py')):  # by path
@@ -74,6 +76,48 @@ class ControlSelectionTests(unittest.TestCase):
                 unrelated = set(gate_tier.changed_tests(gate_plan.ROOT, ['rust/core/src/time_zone.rs']))
                 self.assertFalse(any('--family=' + family in p.command
                     for p in gate_plan.plan('linux', False, unrelated.__contains__)))
+
+    def test_a4_repaint_control_owners(self):
+        root = gate_plan.ROOT
+        dead, preserved = self.A4_REPAINT
+        both = {dead, preserved}
+        listed = subprocess.check_output(['git', 'ls-files', '--', *gate_tier.TEST_PATHS],
+                                         cwd=root, text=True).splitlines()
+        for path, expected in (
+            (f'tests/{dead}', {dead}),
+            (f'tests/{preserved}', {preserved}),
+            ('tests/a4_touch_dead_period_support.py', both),
+            ('rust/salamander/input/touch_dispatch.rs', both),
+            ('rust/device-ui/src/reading_history/nav.rs', both),
+            ('rust/device-ui/src/reading_history/books.rs', both),
+            ('rust/landing.py', both),
+            ('rust/core/src/reading_history/books.rs', set()),
+        ):
+            with self.subTest(path=path):
+                if expected and path.startswith('rust/'):
+                    self.assertIn(path, listed)
+                owners = gate_tier.changed_tests(root, [path])
+                self.assertEqual(both.intersection(owners), expected)
+                if path == 'rust/landing.py':
+                    self.assertIn('rust:foundation', owners)
+
+    def test_a4_repaint_shards_keep_each_phase_once(self):
+        root = gate_plan.ROOT
+        scripts = self.A4_REPAINT
+        for included in ('all', '', *scripts, ','.join(scripts)):
+            with self.subTest(included=included):
+                phases = [phase for index in range(7)
+                          for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                          if phase.name.split()[0] in scripts]
+                selected = scripts if included == 'all' else included.split(',')
+                expected = [script + (' --negative-controls' if script in selected else '')
+                            for script in scripts]
+                self.assertCountEqual([phase.name for phase in phases], expected)
+                for phase in phases:
+                    self.assertIn(root / '.build/rust-preview/a4', phase.uses)
+                if included == 'all':
+                    quick = gate_plan.quick('linux', False)
+                    self.assertCountEqual([phase for phase in quick if phase.name.split()[0] in scripts], phases)
 
     def test_large_epub_corpus_shards_keep_selected_controls(self):
         script = 'large_epub_corpus_test.py'
@@ -310,7 +354,7 @@ class ControlSelectionTests(unittest.TestCase):
                 self.assertRaisesRegex(AssertionError, 'canonical_semantic'):
             assert_children_owned()
 
-    def test_rust_control_discovery_diffs_test_inputs_without_product_code(self):
+    def test_rust_control_discovery_avoids_broad_product_globs(self):
         calls = []
         def git(command, **kwargs):
             calls.append(command)
