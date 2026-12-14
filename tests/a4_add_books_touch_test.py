@@ -258,8 +258,12 @@ def main():
     with rust_preview.dependency_control_batch(a4=True) as build:
         no_epochs = build([], dependencies=[
             ("salamander/input/touch_dispatch.rs",
-             "let active = if interactive { self.generation } else { sample.generation.wrapping_add(1) };",
-             "let active = sample.generation;"),
+             "                let active = if interactive && (sample.generation == self.generation || preserved) {\n"
+             "                    sample.generation\n"
+             "                } else {\n"
+             "                    sample.generation.wrapping_add(1)\n"
+             "                };",
+             "                let active = sample.generation;"),
             ("salamander/input/touch_dispatch.rs", "resolve(point, &self.targets, sample.generation, 0)",
              "resolve(point, &self.targets, self.targets.generation(), 0)")])
         try:
