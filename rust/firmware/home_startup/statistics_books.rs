@@ -59,7 +59,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             if queue.pending() || !walk(&mut scan, ledger, &mut stats, io, &mut pending) { return None; }
             details.result = scan.finish(ledger);
             let targets = scan.title_digests();
-            crate::reader_image::resolve_titles(io, queue, logical, targets, &mut details.titles);
+            crate::reader_image::resolve_titles(io, queue, logical, &mut stats, targets, &mut details.titles);
             Some(details)
         }).flatten();
         if queue.pending() {

@@ -129,6 +129,9 @@ where
                             mark,
                         },
                     );
+                    if ui.notice == ReaderUiNotice::None && revision.source_verified() && revision.digest() == opened_digest {
+                        checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
+                    }
                     break Some(ReaderUiIntent::Repaint);
                 }
                 BookStep::Sleep(plane) => {
@@ -249,6 +252,9 @@ where
                             now(),
                             StatsOperation::Idle,
                         ) {
+                            if revision.source_verified() && revision.digest() == opened_digest {
+                                checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
+                            }
                             // An attempted seed/fold consumes this quiet turn too.
                             idle_quiet_from = Some(now());
                             continue;

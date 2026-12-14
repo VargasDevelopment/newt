@@ -47,6 +47,9 @@ are always welcome.
 - **Home.** The book you are reading, plus Books, Stats and Settings.
 - **Reading statistics.** Days read and time of day, per book and overall.
   If the card holds CrossInk's reading history, Newt imports it once.
+  Stats keeps titles and authors on the card even after you remove a book
+  or clear the cache. Deleting the `Newt/Stats` folder removes this history
+  and its saved titles and authors.
 - **Sleep screen.** Optional extras, off until you turn them on in
   Settings, Sleep screen.
 - **Clock.** Time zone and 12- or 24-hour time. Newt sets the clock when it

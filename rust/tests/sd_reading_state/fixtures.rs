@@ -466,3 +466,83 @@ fn listing_visits_only_numbered_records_and_stops_on_request() {
     // No Stats folder yet: an empty listing.
     assert!(router.for_each_namespace("sb", &mut |_, _| false));
 }
+
+#[test]
+fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
+    use newt_core::reading_stats_store::{StatsLoad, StatsSave, StatsStore};
+    let mut bench = Bench::new();
+    let digest = [0xab; 32];
+    let mut other = digest;
+    other[31] ^= 1;
+    let effects = StatsStore::<Router<'_>>::begin_effects(None).unwrap();
+    let title = alloc::format!("  {}界", "a".repeat(95));
+    let author = alloc::format!("{}😀", "é".repeat(25));
+    {
+        let mut router = bench.router();
+        let mut stats = StatsStore::new(&mut router);
+        assert_eq!(stats.load_title(&digest, |_, _| panic!()), StatsLoad::Absent);
+        for invalid in [&b"  "[..], b"a\0b", b"\xff"] {
+            assert_eq!(stats.save_title(&effects, &digest, invalid, b""), StatsSave::Corrupt);
+        }
+        assert_eq!(stats.save_title(&effects, &[0; 32], b"A", b""), StatsSave::Corrupt);
+        assert_eq!(stats.save_title(&effects, &digest, title.as_bytes(), author.as_bytes()), StatsSave::Saved);
+    }
+    bench.model.power();
+    bench.facts = StateFacts::new();
+    let path = "data/newt-sd/Newt/Stats/stababababababa.nrs";
+    let first = bench.durable(path).to_vec();
+    let at = copy_offset(1, 0) as usize + HEADER_BYTES;
+    let bytes = &first[at..at + 232];
+    assert_eq!(&bytes[..8], b"NWTL\x01\0\0\0");
+    assert_eq!(&bytes[44..48], &[0, 95, 50, 0]);
+    assert_eq!(&bytes[48..80], &[0; 32]);
+    {
+        let mut router = bench.router();
+        let mut stats = StatsStore::new(&mut router);
+        assert_eq!(stats.load_title(&digest, |t, a| {
+            assert_eq!(t, &[b'a'; 95]);
+            assert_eq!(a, "é".repeat(25).as_bytes());
+        }), StatsLoad::Loaded);
+        assert_eq!(stats.load_title(&other, |_, _| panic!()), StatsLoad::Corrupt);
+        assert_eq!(stats.save_title(&effects, &other, b"Other", b""), StatsSave::Corrupt);
+    }
+    assert_eq!(bench.durable(path), first);
+    assert_eq!(bench.nvs.writes, 0);
+}
+
+#[test]
+fn malformed_or_future_titles_cannot_block_v1_book_facts() {
+    use newt_core::reading_stats::{BookFacts, encode_book_facts};
+    use newt_core::reading_stats_store::{StatsLoad, StatsSave, StatsStore};
+    use newt_core::wire::{fnv1a, put32};
+    let mut bench = Bench::new();
+    let digest = [0x11; 32];
+    let effects = StatsStore::<Router<'_>>::begin_effects(None).unwrap();
+    let facts = BookFacts { first_day: 9500, ..BookFacts::default() };
+    let sb = encode_book_facts(&digest, &facts, 1);
+    assert_eq!(sb.len(), 64);
+    assert_eq!(&sb[..8], b"NWTB\x01\0\0\0");
+    plant(&mut bench.model, "data/newt-sd/Newt/Stats/sb1111111111111.nrs",
+        file("sb1111111111111", &[(1, 0, record("slot0", 1, &sb))]));
+    for (index, value) in [(4, 2), (44, 2), (45, 97), (46, 53), (47, 1), (79, 1),
+                           (80, 0xff), (80, 0), (81, 1), (227, 1), (228, 1)] {
+        let mut bytes = [0; 232];
+        bytes[..8].copy_from_slice(b"NWTL\x01\0\0\0");
+        bytes[12..44].copy_from_slice(&digest);
+        bytes[45] = 1;
+        bytes[80] = b'A';
+        bytes[index] = value;
+        let checksum = fnv1a(&bytes[..228]);
+        put32(&mut bytes, 228, checksum ^ u32::from(index == 228));
+        plant(&mut bench.model, "data/newt-sd/Newt/Stats/st1111111111111.nrs",
+            file("st1111111111111", &[(1, 0, record("slot0", 1, &bytes))]));
+        let mut router = bench.router();
+        let mut stats = StatsStore::new(&mut router);
+        let expected = if index == 4 { StatsLoad::Unsupported } else { StatsLoad::Corrupt };
+        assert_eq!(stats.load_title(&digest, |_, _| panic!()), expected);
+        let mut restored = BookFacts::default();
+        assert!(stats.book_facts(&effects, &digest, &mut restored));
+        assert_eq!(restored, facts);
+        assert_eq!(stats.store_book_facts(&effects, &digest, &facts), StatsSave::Saved);
+    }
+}

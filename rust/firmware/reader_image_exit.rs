@@ -219,7 +219,7 @@ impl Runtime {
                                 super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                     accepted: &mut accepted, metadata,
                                     flags: None, settings }
-                                    .finish(ports, &mut pages, true, digest, zone, now, sleeping,
+                                    .finish(ports, &mut pages, true, raw, digest, zone, now, sleeping,
                                         allow_cancelled, trace, cancel)
                             }).map_err(|_| Error::Io)?
                         };
@@ -249,7 +249,7 @@ impl Runtime {
                             super::drive::RunLoan { memory, ui: reader_ui, checkpoint, statistics, recovery,
                                 accepted: &mut accepted, metadata,
                                 flags: None, settings }
-                                .finish(ports, &mut pages, source_verified, digest, zone, now, sleeping,
+                                .finish(ports, &mut pages, source_verified, revision, digest, zone, now, sleeping,
                                     allow_cancelled, trace, cancel)
                         }).map_err(|_| Error::Io)
                     }).map_err(|_| Error::Io)?

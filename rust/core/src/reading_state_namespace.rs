@@ -34,13 +34,14 @@ pub fn numbered_namespace(name: &str, prefix: [u8; 2], digits: usize, hex: bool)
 }
 
 /// Reading statistics: the ledger, closed months `sm<yyyymm>`, per-book facts
-/// `sb<13 hex>`, per-book days `sd`/`se<13 hex>`, the streak cache and the
+/// `sb<13 hex>`, titles `st`, days `sd`/`se<13 hex>`, the streak cache and the
 /// CrossInk import (`newt_stats_ci`, `newt_import`, `ci<13 hex>`).
 pub fn stats_namespace(name: &str) -> bool {
     name == LEDGER_NAMESPACE
         || name == STREAK_NAMESPACE
         || numbered_namespace(name, *b"sm", 6, false)
         || numbered_namespace(name, *b"sb", 13, true)
+        || numbered_namespace(name, *b"st", 13, true)
         || numbered_namespace(name, *b"sd", 13, true)
         || numbered_namespace(name, *b"se", 13, true)
         || name == CROSS_INK_NAMESPACE
@@ -81,6 +82,7 @@ mod tests {
         }
         for name in [
             "sb0123456789abc",
+            "st0123456789abc",
             "sd0123456789abc",
             "se0123456789abc",
             "newt_stats_sk",

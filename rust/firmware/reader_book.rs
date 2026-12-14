@@ -17,6 +17,8 @@ mod import;
 pub(crate) use panel_statistics::stats_book;
 #[path = "reading_stats_runtime.rs"]
 mod statistics;
+#[path = "reader_stats_title.rs"]
+mod stats_title;
 #[path = "restoration_ack.rs"]
 pub mod restoration_ack;
 use crate::home_startup::{CardPort, preferences::ReaderPreferences};

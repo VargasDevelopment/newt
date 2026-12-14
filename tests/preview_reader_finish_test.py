@@ -302,6 +302,8 @@ def mark_finished_immediately_across_open_paths(binary):
         got = (d / 'frame.pbm').read_bytes()
         if got != wake_undo or 'newt-stats.nrs' not in stats_files(d):
             return 'book open with unseeded stats failed to seed and mark finished'
+        if not list((d / 'card/Newt/Stats').glob('st*.nrs')):
+            return 'manual finish did not retain the book label'
 
 
 def last_page_fast_open_preserves_requested_mark(binary):

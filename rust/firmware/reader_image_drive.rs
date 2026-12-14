@@ -53,6 +53,7 @@ pub(super) struct Ports<'op, 'io, 'scope, 'sdk> {
 impl RunLoan<'_, '_, '_> {
     pub(super) fn finish<'io>(self, scope: Ports<'_, 'io, '_, '_>,
         pages: &mut ReaderPages<'_, OsNative<'io>>, source_verified: bool,
+        source: &mut dyn newt_core::zip_window::source::BookSource,
         digest: [u8; 32], zone: newt_core::time_zone::TimeZone, now: u32, sleeping: bool,
         allow_cancelled: bool, trace: crate::reader_action::Trace<'_>,
         budget: &super::exit::ExitBudget,
@@ -72,6 +73,9 @@ impl RunLoan<'_, '_, '_> {
             &mut book.owner, self.ui, digest, &request, &crate::reader_hash::package_hash,
             self.statistics, now, self.accepted, sleeping, allow_cancelled,
             self.metadata);
+        if result.is_ok() && !allow_cancelled {
+            mounted.retain_title(scope.io, scope.card, &mut resources, source, &digest, &request);
+        }
         *self.recovery = resources.recovery;
         result
     }
