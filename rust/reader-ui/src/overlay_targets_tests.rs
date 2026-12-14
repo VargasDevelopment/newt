@@ -138,7 +138,7 @@ fn a4_overlays_fit_their_capacity_in_every_orientation() {
 #[test]
 fn an_unavailable_panel_goes_back_from_anywhere() {
     let screen = reader_screen(PORTRAIT_X3);
-    let back = [HitTarget { rect: whole(screen), action: Action::Back, index: None }];
+    let back = [HitTarget::new(whole(screen), Action::Back, None)];
     for panel in [ReaderPanel::Statistics, ReaderPanel::Chapters] {
         let ui = ReaderUiState { panel, ..ReaderUiState::default() };
         assert_eq!(targets(&ui, false, screen).as_slice(), back, "{panel:?}");
@@ -222,7 +222,7 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
             assert!(!select_overlay_row(&mut ui, true, Some(&view), info.visible));
             // Unready, Chapters shows its failure page, so only Back remains.
             let unready = chapter_targets(false, Some(&view), screen);
-            assert_eq!(unready.as_slice(), [HitTarget { rect: whole(screen), action: Action::Back, index: None }]);
+            assert_eq!(unready.as_slice(), [HitTarget::new(whole(screen), Action::Back, None)]);
         });
         assert_eq!(chapter_targets(true, None, screen).as_slice().len(), 4);
         // Focus moves from the fourth chapter shown to the fifth.

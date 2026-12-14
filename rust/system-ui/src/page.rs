@@ -244,16 +244,16 @@ mod tests {
         page.list_row(list, 1, ListRow { label: b"Quiet", end: RowEnd::Quiet(b"None"), target: 8, rule: true });
         page.list_row(list, 2, ListRow { label: b"Third", end: RowEnd::Value(b"On"), target: 9, rule: true });
         let clip = layout::PAGE.clip;
-        let row = |index: u32, focus: u8| HitTarget {
-            action: Action::Activate,
-            index: Some(focus),
-            rect: LayoutRect {
+        let row = |index: u32, focus: u8| HitTarget::new(
+            LayoutRect {
                 left: clip.x as u16,
                 top: list.row_top(index) as u16,
                 right: (clip.x + clip.width) as u16,
                 bottom: list.row_top(index + 1) as u16,
             },
-        };
+            Action::Activate,
+            Some(focus),
+        );
         assert_eq!(targets.as_slice(), &[row(0, 7), row(1, 8), row(2, 9)]);
 
         let ink = |x: i32, y: i32| frame[(y as usize * WIDTH + x as usize) / 8] & (0x80 >> (x % 8)) != 0;

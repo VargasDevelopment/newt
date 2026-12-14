@@ -532,7 +532,7 @@ void clients_test() {
     assert(read_clock(clock) == ESP_OK && "a client failed against the touch upload");
     assert(!loader_live && firmware_writes == Upload + 4 && "a client passed the touch upload barrier");
     assert(touch_released);
-    np_a4_panel_publish(7, 0);
+    np_a4_panel_publish(7, 0, 0, 0);
 
     assert(clock_registers[ClockClkoutReg] == 0x80);
     assert(begin_clock() == ESP_OK && clock_registers[ClockClkoutReg] == 0x00 && "CLKOUT stayed enabled");
@@ -751,7 +751,7 @@ void clients_test() {
 
     touch_frame[0] = 1;
     np_a4_panel_poll(916);
-    np_a4_panel_publish(8, 1);
+    np_a4_panel_publish(8, 1, 0, 0);
     np_a4_panel_poll(1620);
     touch_frame[0] = 0;
     np_a4_panel_poll(1628);
@@ -779,7 +779,7 @@ void clients_test() {
     empty();
     touch_frame[0] = 0;
     np_a4_panel_poll(2528);
-    np_a4_panel_publish(9, 1);
+    np_a4_panel_publish(9, 1, 0, 0);
     touch_frame[0] = 1;
     np_a4_panel_poll(2536);
     touch_frame[0] = 0;
@@ -787,13 +787,13 @@ void clients_test() {
     expect(A4PanelKind::HomeTap, 9);
 
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
-    during_operation = [] { np_a4_panel_publish(10, 1); };
+    during_operation = [] { np_a4_panel_publish(10, 1, 0, 0); };
     np_a4_panel_poll(2552);
     touch_frame[0] = 0;
     np_a4_panel_poll(2560);
     empty();
 
-    np_a4_panel_publish(11, 1);
+    np_a4_panel_publish(11, 1, 0, 0);
     touch_frame = {1, 0, 0, 0, 0xad, 0x02, 0x9e, 0x03};
     np_a4_panel_poll(2568);
     empty();
@@ -874,6 +874,23 @@ void clients_test() {
     }
     assert(lifts == 3 && edge.kind == A4PanelKind::HomeTap && "burst displaced Home");
     empty();
+
+    // Panel contacts survive one same-orientation preserved transition (including
+    // a touch-down overlapping publish), not two, rotation or HomeKey.
+    for (auto [g0, g1, o1, twice, want] : {
+             std::tuple{11u, 12u, 1u, false, A4PanelKind::Up},
+             std::tuple{12u, 13u, 1u, true, A4PanelKind::Cancel},
+             std::tuple{14u, 15u, 2u, false, A4PanelKind::Cancel}}) {
+        np_a4_panel_publish(g0, 1, 0, 0);
+        touch_frame = {1, 0, 0, 0, 0, 0, 1}; np_a4_panel_poll(now += 8); expect(A4PanelKind::Down, g0);
+        np_a4_panel_publish(g1, o1, g0, 1); if (twice) np_a4_panel_publish(g1 + 1, o1, g1, 1);
+        touch_frame[0] = 0; np_a4_panel_poll(now += 8); expect(want, g0); empty();
+    }
+    np_a4_panel_publish(16, 1, 0, 0); touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3}; np_a4_panel_poll(now += 8);
+    np_a4_panel_publish(17, 1, 16, 1); touch_frame[0] = 0; np_a4_panel_poll(now += 8); empty();
+    touch_frame = {1, 0, 0, 0, 0, 0, 1}; during_operation = [] { np_a4_panel_publish(18, 1, 17, 1); };
+    np_a4_panel_poll(now += 8); expect(A4PanelKind::Down, 17);
+    touch_frame[0] = 0; np_a4_panel_poll(now += 8); expect(A4PanelKind::Up, 17); empty();
 }
 
 }  // namespace

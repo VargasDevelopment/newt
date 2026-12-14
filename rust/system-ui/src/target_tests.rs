@@ -84,10 +84,10 @@ fn confirm_row_is_a_page_action_only_where_no_footer_labels_it() {
     let (frame, targets, page) = render(touch, layout);
     let top = page.body_top;
     let (left, right) = (page.left as u16, (page.left + page.width) as u16);
-    assert_eq!(targets.as_slice(), &[HitTarget {
-        rect: LayoutRect { left, top: top as u16, right, bottom: top as u16 + 36 },
-        action: Action::Activate, index: None,
-    }]);
+    assert_eq!(targets.as_slice(), &[HitTarget::new(
+        LayoutRect { left, top: top as u16, right, bottom: top as u16 + 36 },
+        Action::Activate, None,
+    )]);
     let width = usize::from(touch.width);
     let inked = |xs: core::ops::Range<usize>, y: usize| xs.into_iter().any(|x| frame[(y * width + x) / 8] & (0x80 >> (x % 8)) != 0);
     let row = usize::from(left)..usize::from(right);

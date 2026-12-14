@@ -17,11 +17,22 @@ using Event = A4PanelEvent;
 namespace wake_trace = salamander::a4::wake_trace;
 struct Frame {
     uint32_t generation;
+    uint32_t preserved_generation;
     uint8_t orientation;
+    uint8_t has_preserved;
 };
 
-bool same_frame(Frame a, Frame b) {
+bool same_epoch(Frame a, Frame b) {
     return a.generation == b.generation && a.orientation == b.orientation;
+}
+
+bool preserves(Frame newer, Frame older) {
+    return newer.has_preserved && newer.orientation == older.orientation &&
+           newer.preserved_generation == older.generation;
+}
+
+bool panel_continues(Frame active, Frame current) {
+    return same_epoch(active, current) || preserves(current, active);
 }
 
 constexpr uint32_t SampleMs = 8;
@@ -100,9 +111,10 @@ extern "C" esp_err_t np_a4_panel_begin() {
 
 extern "C" uint8_t np_a4_panel_ready() { return queue != nullptr; }
 
-extern "C" void np_a4_panel_publish(uint32_t generation, uint8_t orientation) {
+extern "C" void np_a4_panel_publish(uint32_t generation, uint8_t orientation,
+                                    uint32_t preserved_generation, uint8_t has_preserved) {
     portENTER_CRITICAL(&frame_lock);
-    frame = {generation, orientation};
+    frame = {generation, preserved_generation, orientation, has_preserved};
     portEXIT_CRITICAL(&frame_lock);
     wake_trace::mark(wake_trace::Event::TargetPublish, uint16_t(generation));
 }
@@ -126,7 +138,11 @@ extern "C" void np_a4_panel_poll(uint32_t now) {
     const auto current = salamander::a4::poll_touch(point);
     const auto after = capture();
     const bool contact_active = previous == Contact::Panel || previous == Contact::HomeKey;
-    const bool stable = same_frame(before, after) && (!contact_active || same_frame(captured, before));
+    const bool stable = previous == Contact::Panel
+        ? panel_continues(captured, before) && panel_continues(captured, after)
+        : previous == Contact::HomeKey
+            ? same_epoch(before, after) && same_epoch(captured, before)
+            : same_epoch(before, after) || (current == Contact::Panel && preserves(after, before));
     // One missed bus slot need not split a contact. Corrupt reports, lost
     // continuity and a second miss still require a clean lift.
     if (stable && current == Contact::ReadError && !missed_read) {

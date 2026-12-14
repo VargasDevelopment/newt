@@ -6,7 +6,7 @@ use newt_core::{app::{self, AppState}, frame::LayoutRect, hit_target::{HitTarget
 const CARD: LayoutRect = LayoutRect { left: 30, top: 20, right: 160, bottom: 160 };
 const ROW: LayoutRect = LayoutRect { left: 50, top: 40, right: 140, bottom: 76 };
 const ROW_POINT: Point = Point { x: 65, y: 55 };
-const ACTIVATE: HitTarget = HitTarget { rect: ROW, action: Action::Activate, index: Some(2) };
+const ACTIVATE: HitTarget = HitTarget::new(ROW, Action::Activate, Some(2));
 
 fn sample(touch: &mut TouchDispatch, generation: u32, point: Option<Point>) -> Option<ResolvedTap> {
     touch.resolve(PanelEvent::Touch(TouchSample { at_ms: 30, generation, point })).map(|action| match action {
@@ -337,11 +337,11 @@ fn rect_edges_do_not_extend_into_a_card_margin_or_caption() {
     let mut touch = TouchDispatch::default();
     let targets = touch.stage(SCREEN);
     assert!(targets.push(ACTIVATE));
-    assert!(targets.push(HitTarget {
-        rect: LayoutRect { left: 0, right: CARD.left, ..CARD },
-        action: Action::Back,
-        index: None,
-    }));
+    assert!(targets.push(HitTarget::new(
+        LayoutRect { left: 0, right: CARD.left, ..CARD },
+        Action::Back,
+        None,
+    )));
     touch.completed(Orientation::Portrait);
     let epoch = touch.capture_frame().generation;
     assert_eq!(tap(&mut touch, epoch, Point { x: CARD.left as i16 - 1, y: 55 }),
@@ -414,7 +414,7 @@ fn reading_page() -> TouchDispatch {
 }
 
 fn reading_page_zones() -> [HitTarget; 3] {
-    let zone = |left, action| HitTarget { rect: LayoutRect { left, top: 0, right: left + 100, bottom: 200 }, action, index: None };
+    let zone = |left, action| HitTarget::new(LayoutRect { left, top: 0, right: left + 100, bottom: 200 }, action, None);
     [zone(0, Action::Previous), zone(100, Action::Activate), zone(200, Action::Next)]
 }
 
@@ -518,4 +518,228 @@ fn shelf_swipes_turn_and_menu_swipes_stay_inert() {
             .fold(None, |turned, x| turned.or(touch.resolve(page_event(shown, x))));
         assert_eq!(swiped, expected.map(|action| PanelAction::Tap(ResolvedTap { action, index: None })));
     }
+}
+
+#[test]
+fn partial_layout_repaint_preserves_semantically_identical_targets_only() {
+    let back_rect = LayoutRect { left: 24, top: 88, right: 128, bottom: 152 };
+    let tab_stats_rect = LayoutRect { left: 24, top: 156, right: 152, bottom: 208 };
+    let tab_insights_rect = LayoutRect { left: 152, top: 156, right: 300, bottom: 208 };
+    let tab_retro_rect = LayoutRect { left: 300, top: 156, right: 528, bottom: 208 };
+    let body_rect = LayoutRect { left: 36, top: 476, right: 516, bottom: 540 };
+    let scoped_rect = LayoutRect { left: 36, top: 550, right: 516, bottom: 614 };
+
+    let back = HitTarget::new(back_rect, Action::Back, None);
+    let tab_stats = HitTarget::new(tab_stats_rect, Action::Activate, Some(9));
+    let tab_insights = HitTarget::new(tab_insights_rect, Action::Activate, Some(10));
+    let tab_retro = HitTarget::new(tab_retro_rect, Action::Activate, Some(15));
+    let body_a = HitTarget::new(body_rect, Action::Activate, Some(4));
+    let body_b = HitTarget::new(body_rect, Action::Activate, Some(12));
+    let scoped_v1 = HitTarget::new(scoped_rect, Action::Activate, Some(17)).with_scope(1);
+    let scoped_v2 = HitTarget::new(scoped_rect, Action::Activate, Some(17)).with_scope(2);
+
+    let pt = |r: LayoutRect| Point { x: ((r.left + r.right) / 2) as i16, y: ((r.top + r.bottom) / 2) as i16 };
+
+    let mut touch = TouchDispatch::default();
+    let targets = touch.stage(SCREEN);
+    for t in [back, tab_insights, tab_retro, body_a, scoped_v1] { assert!(targets.push(t)); }
+    touch.completed(Orientation::Portrait);
+    let g0 = touch.capture_frame().generation;
+    assert_eq!(touch.capture_frame().preserved_generation, None);
+
+    // Partial-layout repaint: Back & Retrospectives stay identical (even with shifted
+    // slice order), Insights disappears, Stats appears, body changes index, scoped changes scope.
+    held_repaint(&mut touch, &[back, body_b, tab_stats, tab_retro, scoped_v2], Orientation::Portrait);
+    let frame = touch.capture_frame();
+    assert_ne!(frame.generation, g0);
+    assert_eq!(frame.preserved_generation, Some(g0));
+    let g1 = frame.generation;
+    // Both current and preserved generations are accepted by the frontlight drawer gate,
+    // so an open drawer (or top grabber) still owns preserved contacts over unchanged targets.
+    assert!(touch.accepts(g0) && touch.accepts(g1));
+    assert!(!touch.accepts(g0.wrapping_sub(1)));
+
+    // Preserved targets still dispatch under G0.
+    assert_eq!(tap(&mut touch, g0, pt(back_rect)), Some(ResolvedTap { action: Action::Back, index: None }));
+    assert_eq!(tap(&mut touch, g0, pt(tab_retro_rect)), Some(ResolvedTap { action: Action::Activate, index: Some(15) }));
+    // Disappeared, newly appeared, changed-index, and changed-scope targets reject under G0.
+    assert_eq!(tap(&mut touch, g0, pt(tab_insights_rect)), None);
+    assert_eq!(tap(&mut touch, g0, pt(tab_stats_rect)), None);
+    assert_eq!(tap(&mut touch, g0, pt(body_rect)), None);
+    assert_eq!(tap(&mut touch, g0, pt(scoped_rect)), None);
+    // Mismatched Down(G0) + Up(G1) never dispatches.
+    assert_eq!(sample(&mut touch, g0, Some(pt(tab_retro_rect))), None);
+    assert_eq!(sample(&mut touch, g1, None), None);
+    // Post-repaint contacts (G1) dispatch on all new targets.
+    assert_eq!(tap(&mut touch, g1, pt(tab_stats_rect)), Some(ResolvedTap { action: Action::Activate, index: Some(9) }));
+    assert_eq!(tap(&mut touch, g1, pt(body_rect)), Some(ResolvedTap { action: Action::Activate, index: Some(12) }));
+    assert_eq!(tap(&mut touch, g1, pt(scoped_rect)), Some(ResolvedTap { action: Action::Activate, index: Some(17) }));
+
+    // Queued contact during held repaint drains and dispatches on preserved target via take().
+    let mut touch = TouchDispatch::default();
+    let targets = touch.stage(SCREEN);
+    for t in [back, tab_retro, body_a] { assert!(targets.push(t)); }
+    touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    let mut queued = [
+        PanelEvent::Touch(TouchSample { at_ms: 30, generation: shown, point: Some(pt(tab_retro_rect)) }),
+        PanelEvent::Touch(TouchSample { at_ms: 60, generation: shown, point: None }),
+    ].into_iter();
+    touch.hold();
+    assert_eq!(touch.take(|| queued.next()), None);
+    let restaged = touch.stage(SCREEN);
+    for t in [back, tab_stats, tab_retro, body_b] { assert!(restaged.push(t)); }
+    touch.completed(Orientation::Portrait);
+    assert_eq!(touch.take(|| queued.next()),
+        Some(PanelAction::Tap(ResolvedTap { action: Action::Activate, index: Some(15) })));
+
+    // Contact straddling completed(): Down(G0) tracked before repaint, Up(G0) after repaint.
+    let mut touch = TouchDispatch::default();
+    let targets = touch.stage(SCREEN);
+    for t in [back, tab_retro, body_a] { assert!(targets.push(t)); }
+    touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    assert_eq!(sample(&mut touch, shown, Some(pt(tab_retro_rect))), None);
+    held_repaint(&mut touch, &[back, tab_retro, body_b], Orientation::Portrait);
+    assert_eq!(sample(&mut touch, shown, None), Some(ResolvedTap { action: Action::Activate, index: Some(15) }));
+    let mid = touch.capture_frame().generation;
+    assert_eq!(sample(&mut touch, mid, Some(pt(body_rect))), None);
+    held_repaint(&mut touch, &[back, tab_retro, body_a], Orientation::Portrait);
+    assert_eq!(sample(&mut touch, mid, None), None, "straddling lift on changed body must reject");
+}
+
+#[test]
+fn partial_layout_repaint_rejects_moved_resized_and_occluded_targets() {
+    let tab_rect = LayoutRect { left: 300, top: 156, right: 500, bottom: 208 };
+    let tab = HitTarget::new(tab_rect, Action::Activate, Some(15));
+    let tab_pt = Point { x: 400, y: 180 };
+    let inner_rect = LayoutRect { left: 380, top: 160, right: 420, bottom: 200 };
+    let inner = HitTarget::new(inner_rect, Action::Back, None);
+    let outer_rect = LayoutRect { left: 280, top: 140, right: 520, bottom: 220 };
+    let outer = HitTarget::new(outer_rect, Action::Back, None);
+    let other_rect = LayoutRect { left: 24, top: 500, right: 200, bottom: 560 };
+    let other_a = HitTarget::new(other_rect, Action::Activate, Some(1));
+    let other_b = HitTarget::new(other_rect, Action::Activate, Some(2));
+    let moved = HitTarget::new(LayoutRect { left: tab_rect.left + 1, ..tab_rect }, Action::Activate, Some(15));
+    let resized = HitTarget::new(LayoutRect { right: tab_rect.right - 1, ..tab_rect }, Action::Activate, Some(15));
+
+    for (name, before, after) in [
+        ("moved 1px", &[tab, other_a][..], &[moved, other_b][..]),
+        ("resized 1px", &[tab, other_a][..], &[resized, other_b][..]),
+        ("occluded in new", &[tab, other_a][..], &[tab, inner, other_b][..]),
+        ("uncovered from old", &[tab, inner, other_a][..], &[tab, other_b][..]),
+        ("backdrop added behind", &[tab, other_a][..], &[outer, tab, other_b][..]),
+        ("z-order swapped", &[tab, inner, other_a][..], &[inner, tab, other_b][..]),
+        ("duplicate added", &[tab, other_a][..], &[tab, tab, other_b][..]),
+    ] {
+        let mut touch = TouchDispatch::default();
+        let staged = touch.stage(SCREEN);
+        for &t in before { assert!(staged.push(t), "{name} before"); }
+        touch.completed(Orientation::Portrait);
+        let g0 = touch.capture_frame().generation;
+        touch.hold();
+        let restaged = touch.stage(SCREEN);
+        for &t in after { assert!(restaged.push(t), "{name} after"); }
+        touch.completed(Orientation::Portrait);
+        assert_eq!(tap(&mut touch, g0, tab_pt), None, "{name}");
+    }
+}
+
+#[test]
+fn partial_layout_safety_invariants_reject_stale_surface_shelf_orientation_and_old_epochs() {
+    let tab_rect = LayoutRect { left: 300, top: 156, right: 528, bottom: 208 };
+    let tab = HitTarget::new(tab_rect, Action::Activate, Some(15));
+    let tab_pt = Point { x: 400, y: 180 };
+    let body_a = HitTarget::new(LayoutRect { left: 36, top: 476, right: 516, bottom: 540 }, Action::Activate, Some(1));
+    let body_b = HitTarget::new(LayoutRect { left: 36, top: 476, right: 516, bottom: 540 }, Action::Activate, Some(2));
+    let body_c = HitTarget::new(LayoutRect { left: 36, top: 476, right: 516, bottom: 540 }, Action::Activate, Some(3));
+
+    // Two repaints behind (G0 after G0 -> G1 -> G2) is rejected; G1 is preserved.
+    let mut touch = TouchDispatch::default();
+    let s = touch.stage(SCREEN);
+    assert!(s.push(tab) && s.push(body_a));
+    touch.completed(Orientation::Portrait);
+    let g0 = touch.capture_frame().generation;
+    held_repaint(&mut touch, &[tab, body_b], Orientation::Portrait);
+    let g1 = touch.capture_frame().generation;
+    assert_eq!(touch.capture_frame().preserved_generation, Some(g0));
+    // HomeKey never dispatches on a preserved generation.
+    assert_eq!(home_key(&mut touch, false, g0), None);
+    assert_eq!(home_key(&mut touch, true, g0), None);
+    held_repaint(&mut touch, &[tab, body_c], Orientation::Portrait);
+    assert_eq!(touch.capture_frame().preserved_generation, Some(g1));
+    assert!(!touch.accepts(g0) && touch.accepts(g1));
+    assert_eq!(tap(&mut touch, g0, tab_pt), None, "two-repaint-old contact must reject");
+    assert_eq!(tap(&mut touch, g1, tab_pt), Some(ResolvedTap { action: Action::Activate, index: Some(15) }));
+
+    // A same-layout repaint clears an older preserved generation.
+    held_repaint(&mut touch, &[tab, body_c], Orientation::Portrait);
+    assert_eq!(touch.capture_frame().preserved_generation, None);
+    assert!(!touch.accepts(g1));
+    assert_eq!(tap(&mut touch, g1, tab_pt), None);
+
+    // No shared targets -> preserved_generation stays None.
+    held_repaint(&mut touch, &[body_a], Orientation::Portrait);
+    assert_eq!(touch.capture_frame().preserved_generation, None);
+
+    // Books shelf (Surface::Shelf) NEVER partially preserves targets across tile changes.
+    let tile0 = HitTarget::new(LayoutRect { left: 30, top: 180, right: 250, bottom: 420 }, Action::Activate, Some(0));
+    let tile1 = HitTarget::new(LayoutRect { left: 280, top: 180, right: 500, bottom: 420 }, Action::Activate, Some(1));
+    let mut shelf = TouchDispatch::default();
+    let s = shelf.stage_shelf();
+    assert!(s.push(tile0) && s.push(tile1));
+    shelf.completed(Orientation::Portrait);
+    let shelf_g0 = shelf.capture_frame().generation;
+    shelf.hold();
+    let s = shelf.stage_shelf();
+    s.clear(SCREEN, s.generation());
+    assert!(s.push(tile0));
+    shelf.completed(Orientation::Portrait);
+    assert_eq!(shelf.capture_frame().preserved_generation, None);
+    assert_eq!(tap(&mut shelf, shelf_g0, Point { x: 100, y: 260 }), None);
+
+    // Reading page (Surface::Page) NEVER partially preserves targets across zone changes.
+    let mut page = reading_page();
+    let page_g0 = page.capture_frame().generation;
+    page.hold();
+    let s = page.stage_page(SCREEN);
+    assert!(s.push(reading_page_zones()[0]));
+    page.completed(Orientation::Portrait);
+    assert_eq!(page.capture_frame().preserved_generation, None);
+    assert_eq!(tap(&mut page, page_g0, Point { x: 50, y: 100 }), None);
+
+    // Orientation change, screen-size change, suspend(), and invalidate() all clear preservation.
+    let mut touch = TouchDispatch::default();
+    let s = touch.stage(SCREEN);
+    assert!(s.push(tab) && s.push(body_a));
+    touch.completed(Orientation::Portrait);
+    let g = touch.capture_frame().generation;
+    held_repaint(&mut touch, &[tab, body_b], Orientation::LandscapeCw);
+    assert_eq!(touch.capture_frame().preserved_generation, None);
+    assert_eq!(tap(&mut touch, g, tab_pt), None);
+
+    let mut touch = TouchDispatch::default();
+    let s = touch.stage(SCREEN);
+    assert!(s.push(tab) && s.push(body_a));
+    touch.completed(Orientation::Portrait);
+    let g = touch.capture_frame().generation;
+    touch.hold();
+    touch.suspend();
+    let s = touch.stage(SCREEN);
+    assert!(s.push(tab) && s.push(body_b));
+    touch.completed(Orientation::Portrait);
+    assert_eq!(touch.capture_frame().preserved_generation, None);
+    assert_eq!(tap(&mut touch, g, tab_pt), None);
+
+    // Overflowed target list never preserves.
+    let mut touch = TouchDispatch::default();
+    let s = touch.stage(SCREEN);
+    assert!(s.push(tab));
+    touch.completed(Orientation::Portrait);
+    let g = touch.capture_frame().generation;
+    let mut overflow = [body_a; TARGETS + 1];
+    overflow[0] = tab;
+    held_repaint(&mut touch, &overflow, Orientation::Portrait);
+    assert_eq!(touch.capture_frame().preserved_generation, None);
+    assert_eq!(tap(&mut touch, g, tab_pt), None);
 }

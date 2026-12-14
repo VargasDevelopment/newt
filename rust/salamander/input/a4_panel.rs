@@ -26,7 +26,7 @@ unsafe extern "C" {
     fn np_a4_panel_poll(now: u32);
     fn np_a4_panel_pending() -> u8;
     fn np_a4_panel_receive(event: &mut Event) -> u8;
-    fn np_a4_panel_publish(generation: u32, orientation: u8);
+    fn np_a4_panel_publish(generation: u32, orientation: u8, preserved_generation: u32, has_preserved: u8);
 }
 
 /// # Safety
@@ -45,8 +45,12 @@ pub(crate) unsafe fn poll() {
 }
 
 pub(super) fn publish(frame: TouchFrame) {
-    // SAFETY: publication copies two scalar values under the native frame lock.
-    unsafe { np_a4_panel_publish(frame.generation, frame.orientation as u8) };
+    let (preserved, has_preserved) = match frame.preserved_generation {
+        Some(generation) => (generation, 1),
+        None => (0, 0),
+    };
+    // SAFETY: publication copies scalar values under the native frame lock.
+    unsafe { np_a4_panel_publish(frame.generation, frame.orientation as u8, preserved, has_preserved) };
 }
 
 pub(super) fn ready() -> bool {

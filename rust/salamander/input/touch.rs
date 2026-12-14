@@ -56,6 +56,9 @@ pub struct TouchSample {
 pub struct TouchFrame {
     pub generation: u32,
     pub orientation: Orientation,
+    /// Immediately preceding generation whose in-flight panel contact may still
+    /// complete across a partial-layout held repaint.
+    pub preserved_generation: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -209,7 +209,7 @@ pub(super) fn draw<T: HitTargetSink>(
         let right = PAGE_LEFT + PAGE_WIDTH - 22;
         text(page.canvas(), right - width(label, 19, true), target.y + 18, label, 19, true, 100);
         nav::draw_chevron_right(page.canvas(), right + 18, target.y + 28);
-        page.record_target(target, Action::Activate, Some(HistoryTap::ToggleYear.index()));
+        page.record_scoped_target(target, Action::Activate, Some(HistoryTap::ToggleYear.index()), visit.view as u8 + 1);
     }
     let c = page.canvas();
     if visit.rings() {

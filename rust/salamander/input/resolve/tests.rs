@@ -13,11 +13,11 @@ const SCREEN: Screen = Screen {
 };
 
 fn target(left: u16, top: u16, right: u16, bottom: u16, index: u8) -> HitTarget {
-    HitTarget {
-        rect: LayoutRect { left, top, right, bottom },
-        action: Action::Activate,
-        index: Some(index),
-    }
+    HitTarget::new(
+        LayoutRect { left, top, right, bottom },
+        Action::Activate,
+        Some(index),
+    )
 }
 
 #[test]
@@ -52,11 +52,11 @@ fn rejects_invalid_rectangles_and_off_screen_taps() {
     ] {
         assert!(!targets.push(rect));
     }
-    assert!(targets.push(HitTarget {
-        rect: LayoutRect { left: 0, top: 0, right: SCREEN.width, bottom: SCREEN.height },
-        action: Action::Back,
-        index: None,
-    }));
+    assert!(targets.push(HitTarget::new(
+        LayoutRect { left: 0, top: 0, right: SCREEN.width, bottom: SCREEN.height },
+        Action::Back,
+        None,
+    )));
     for (x, y) in [(i16::MIN, 0), (0, -1), (552, 100), (100, 768)] {
         assert_eq!(resolve(Point { x, y }, &targets, 0, u16::MAX), None);
     }

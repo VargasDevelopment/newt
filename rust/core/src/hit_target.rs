@@ -16,6 +16,23 @@ pub struct HitTarget {
     pub action: Action,
     /// An optional focus index to apply with the action.
     pub index: Option<u8>,
+    /// Semantic owner for targets whose meaning depends on the view showing.
+    /// Shared chrome uses `0`; view-scoped controls use a non-zero discriminant
+    /// so a cross-view repaint never treats them as semantically identical.
+    pub scope: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<HitTarget>() == 12);
+
+impl HitTarget {
+    pub const fn new(rect: LayoutRect, action: Action, index: Option<u8>) -> Self {
+        Self { rect, action, index, scope: 0 }
+    }
+
+    pub const fn with_scope(mut self, scope: u8) -> Self {
+        self.scope = scope;
+        self
+    }
 }
 
 pub struct HitTargets<const N: usize = 16> {
@@ -30,12 +47,22 @@ pub struct HitTargets<const N: usize = 16> {
 
 impl<const N: usize> HitTargets<N> {
     pub const fn new(screen: Screen) -> Self {
-        const EMPTY: HitTarget = HitTarget {
-            rect: LayoutRect { left: 0, top: 0, right: 0, bottom: 0 },
-            action: Action::Activate,
-            index: None,
-        };
+        const EMPTY: HitTarget = HitTarget::new(
+            LayoutRect { left: 0, top: 0, right: 0, bottom: 0 },
+            Action::Activate,
+            None,
+        );
         Self { entries: [EMPTY; N], len: 0, screen, generation: 0, overflowed: false, repeating: None }
+    }
+
+    /// Snapshot the active targets in place without a stack-sized copy.
+    pub fn copy_from(&mut self, other: &Self) {
+        self.entries[..other.len].copy_from_slice(&other.entries[..other.len]);
+        self.len = other.len;
+        self.screen = other.screen;
+        self.generation = other.generation;
+        self.overflowed = other.overflowed;
+        self.repeating = None;
     }
 
     /// Start a render, binding its logical geometry and generation together.

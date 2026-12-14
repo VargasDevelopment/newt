@@ -228,13 +228,13 @@ pub fn reader_hit_targets<const N: usize>(
     let screen = targets.screen();
     let whole = LayoutRect { left: 0, top: 0, right: screen.width, bottom: screen.height };
     if !overlay_painted(ui, ready, chapters) {
-        let _ = targets.push(HitTarget { rect: whole, action: Action::Back, index: None });
+        let _ = targets.push(HitTarget::new(whole, Action::Back, None));
         return;
     }
     let card = overlay_in(screen).for_panel(ui.panel);
     // A rejected target is unreachable, never misplaced; overflow latches.
     let mut push = |rect, action, index| {
-        let _ = targets.push(HitTarget { rect, action, index });
+        let _ = targets.push(HitTarget::new(rect, action, index));
     };
     let mut row = |slot: i32, id: u8| push(card.row(slot).rect_in(screen), Action::Activate, Some(id));
     match ui.panel {
@@ -308,7 +308,7 @@ pub fn page_tap_targets<const N: usize>(targets: &mut HitTargets<N>) {
         (first, second, Action::Activate),
         (second, body.right, Action::Next),
     ] {
-        let _ = targets.push(HitTarget { rect: LayoutRect { left, right, ..body }, action, index: None });
+        let _ = targets.push(HitTarget::new(LayoutRect { left, right, ..body }, action, None));
     }
 }
 

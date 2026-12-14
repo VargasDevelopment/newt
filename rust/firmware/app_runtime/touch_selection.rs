@@ -48,17 +48,21 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
 
 /// What a drawn index means on the page shown, beyond the targets' geometry:
 /// Sleep screen's and Holiday outfits' first rows share a rectangle and an
-/// index. A press keeps the shown frame's touch epoch through its repaint only
-/// while this stays the same (and the repaint draws the same targets). Pages
-/// whose indices count from a scrolled window, or that change in steps (Books
-/// shelves, chapter lists, Quick Start), have no identity and always retire.
+/// index. A press holds the shown frame's targets through its repaint only
+/// while this stays the same; an identical repaint keeps the epoch, while a
+/// partial-layout repaint preserves only semantically identical, unoccluded
+/// targets (with view-scoped controls distinguished by `HitTarget::scope`).
+/// Pages whose indices count from a scrolled window, or that change in steps
+/// (Books shelves, chapter lists, Quick Start), have no identity and always retire.
 #[cfg(feature = "a4")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
     /// The navigation state, less focus, counters and notices.
     Device(DevicePage, app::AppState),
-    /// Statistics' indices are commands on the view shown.
-    Stats(newt_core::reading_history::HistoryView, newt_core::reading_history::HistoryMode),
+    /// Reading history's chrome (Back, tabs, view links) is view-independent;
+    /// view-scoped controls carry their view scope in `HitTarget::scope`.
+    /// Counting books turns Back into Cancel, so it has no page identity.
+    Stats(newt_core::reading_history::HistoryMode),
     Reader(newt_reader_ui::ReaderPanel),
     PauseSettings,
     /// The open drawer owns every press, whatever lies under it.
@@ -81,8 +85,8 @@ pub(super) fn page(ui: &Application<'_>, reader: &impl Reader) -> Option<Page> {
             ..ui.app
         }),
         Screen::Stats => match &ui.visit {
-            crate::rest_app::VisitState::History(history) => Page::Stats(history.view, history.mode),
-            crate::rest_app::VisitState::Setup(_) => return None,
+            crate::rest_app::VisitState::History(history) if !history.counting() => Page::Stats(history.mode),
+            _ => return None,
         },
         Screen::EpubReading if reader.panel() != ReaderPanel::Chapters => Page::Reader(reader.panel()),
         Screen::TinyApp if ui.prompt.page().is_none()

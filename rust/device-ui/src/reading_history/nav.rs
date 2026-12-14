@@ -144,14 +144,14 @@ fn draw_a4_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVi
             let rect = Card { x: SAFE_LEFT, y: NAV_RULE_Y, width: STEP_WIDTH, height: NAV_HEIGHT };
             draw_chevron_left(page.canvas(), SAFE_LEFT + 12, mid_y);
             text(page.canvas(), SAFE_LEFT + 28, text_y, b"Earlier", 19, false, STEP_WIDTH - 28);
-            page.record_target(rect, Action::Activate, Some(HistoryTap::Earlier.index()));
+            page.record_scoped_target(rect, Action::Activate, Some(HistoryTap::Earlier.index()), visit.view as u8 + 1);
         }
         if visit.can_step_later() {
             let rect = Card { x: SAFE_RIGHT - STEP_WIDTH, y: NAV_RULE_Y, width: STEP_WIDTH, height: NAV_HEIGHT };
             let lw = width(b"Later", 19, false);
             text(page.canvas(), SAFE_RIGHT - 28 - lw, text_y, b"Later", 19, false, lw);
             draw_chevron_right(page.canvas(), SAFE_RIGHT - 12, mid_y);
-            page.record_target(rect, Action::Activate, Some(HistoryTap::Later.index()));
+            page.record_scoped_target(rect, Action::Activate, Some(HistoryTap::Later.index()), visit.view as u8 + 1);
         }
     }
     let views: &[HistoryView] = match visit.view {
