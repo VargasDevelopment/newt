@@ -387,11 +387,16 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         }
         // A press that left the shown page retires its targets before anything
         // repaints: a tap aimed at the old page must never land on the new one.
+        // An open drawer guards its own changed controls per contact (see Drawer::note_painted).
         #[cfg(feature = "a4")]
-        if ui.displayed.touch_held() && (shown_page.is_none() || super::touch_selection::page(ui, reader) != shown_page
-            || continues_reopen(ui, reader))
         {
-            ui.displayed.suspend_touch(events.control);
+            use super::touch_selection::Page;
+            let page = super::touch_selection::page(ui, reader);
+            let drawer_stayed_open = matches!((shown_page, page), (Some(Page::Drawer(_)), Some(Page::Drawer(_))));
+            let retires = !drawer_stayed_open && (shown_page.is_none() || page != shown_page);
+            if ui.displayed.touch_held() && (retires || continues_reopen(ui, reader)) {
+                ui.displayed.suspend_touch(events.control);
+            }
         }
         if let Some(request) = receive.take()
             && ui.app.screen == Screen::QuickStart && ui.visit.setup_phase() == Phase::Idle
@@ -424,6 +429,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             ui.read_info(home, events.action)?;
             if !continues_reopen(ui, reader) {
                 paint(home, ui, reader, logical, events, false, !changed)?;
+                #[cfg(feature = "a4")]
+                if let (Some(super::touch_selection::Page::Drawer(before)), Some(drawer)) =
+                    (shown_page, &mut ui.displayed.frontlight)
+                {
+                    drawer.note_painted(before, home.bus.board.millis());
+                }
             }
         } else if !touching_drawer && background_ready(ui) && home.bus.board.millis().wrapping_sub(ui.last_battery_read) >= 60_000 {
             let previous = (ui.info.battery_known, ui.info.battery_percent);
@@ -463,6 +474,11 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         let (repaint, delay) = reader.idle(home, ui, logical, events);
         reader.publish_accepted_open(home, ui, logical, events);
         if repaint && !continues_reopen(ui, reader) {
+            // An idle cover or stats repaint keeps an open drawer live.
+            #[cfg(feature = "a4")]
+            if ui.frontlight_allowed() && ui.displayed.frontlight.as_ref().is_some_and(Drawer::is_open) {
+                ui.displayed.hold_touch(events.control);
+            }
             paint(home, ui, reader, logical, events, false, false)?;
         }
         if events.action.running() { finish_action(events, home); }
@@ -489,9 +505,13 @@ fn background_ready(ui: &Application<'_>) -> bool {
 pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, force: bool, status_only: bool,
 ) -> Result<(), Error> {
+    // A screen change can disallow the drawer before page() reflects the close;
+    // retire its hold here so stale drawer taps never leak onto the new screen.
     #[cfg(feature = "a4")]
-    if !ui.frontlight_allowed() && let Some(drawer) = &mut ui.displayed.frontlight {
-        drawer.close(home);
+    if !ui.frontlight_allowed() && let Some(drawer) = &mut ui.displayed.frontlight
+        && drawer.close(home)
+    {
+        ui.displayed.suspend_touch(events.control);
     }
     ui.settle_press(reader);
     if ui.app.screen != Screen::Library {
