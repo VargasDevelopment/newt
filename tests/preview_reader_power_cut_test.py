@@ -180,8 +180,12 @@ def turns_survive_power_loss(binary, *, cold_binary=None):
             for delay, expected in [(1000, saved), (3100, page)]:
                 shutil.rmtree(world / 'card')
                 shutil.copytree(world / 'seed-card', world / 'card')
-                cold_boot(world, {'power-cut.after-paint-ms': str(delay)})
+                trace = world / 'card-trace.txt'
+                trace.unlink(missing_ok=True)
+                cold_boot(world, {'power-cut.after-paint-ms': str(delay),
+                                  'card.trace': '/newt-sd/Newt/Stats/st', 'card.trace.calls': '1'})
                 frames, _ = rust_preview.run(binary, world, keys, 'power-on')
+                assert not trace.exists(), 'the turned page waited for history title I/O'
                 assert (world / 'exit.txt').read_text() == 'power-cut'
                 assert frames[-1] == panel, 'the cut must happen on the turned page'
                 assert not (world / 'retained.bin').exists(), 'the cut kept RTC words'

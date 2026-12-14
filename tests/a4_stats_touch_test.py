@@ -548,6 +548,18 @@ def book_context(firmware):
             "Missing EPUB changed the recorded days")
 
 
+def short_read_title(firmware):
+    # Count a page and settle before the first periodic checkpoint.
+    with host_common.native_fixture_root() as world:
+        preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
+        root = world / "card/Newt"
+        (root / "Books").mkdir(exist_ok=True)
+        shutil.copyfile(preview.SAMPLE, root / "Books/Book.epub")
+        preview.write_conf(world, {"script.next-press-ms": "8000"})
+        rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.DOWN, preview.BACK])
+        assert list((root / "Stats").glob("st*.nrs")), "Short read lost its history title"
+
+
 def historical_titles(firmware):
     # Give the CC0 lease a dated finish. Keep the day records untouched.
     from preview_reader_saved_place_test import fnv
@@ -913,6 +925,7 @@ if __name__ == "__main__":
     print("PASS A4 Retrospectives navigation, paging and zero writes", flush=True)
     book_context(firmware)
     print("PASS A4 By book request, cancel, short loan and zero writes", flush=True)
+    short_read_title(firmware)
     historical_titles(firmware)
     clear_history(firmware)
     transferred_title(firmware)

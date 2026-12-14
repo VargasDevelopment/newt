@@ -123,12 +123,21 @@ pub struct ReadingStatsMarks {
     pub end: ReadingEnd,
 }
 
+/// Capture needs a verified idle save after a counted turn, or two on the
+/// same page. The next quiet pass consumes the request once.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum TitleCapture {
+    Waiting,
+    Settled,
+    Pending,
+    Checked,
+}
+
 pub struct ReadingTracker {
     value: Progress,
     reading: bool,
     /// Per-open only. A later visit can backfill a missing history label.
-    pub title_checked: bool,
-    credited_page: bool,
+    pub title: TitleCapture,
     interval_start: u32,
     dwell: u32,
     marks: ReadingStatsMarks,
@@ -139,8 +148,7 @@ impl ReadingTracker {
         Self {
             value: initial,
             reading: false,
-            title_checked: false,
-            credited_page: false,
+            title: TitleCapture::Waiting,
             interval_start: 0,
             dwell: 0,
             marks: ReadingStatsMarks::default(),
@@ -164,9 +172,12 @@ impl ReadingTracker {
         }
         self.close(now);
         if self.value.locator != page.locator {
-            if direction == ReadingDirection::Forward && self.dwell >= PAGE_DWELL {
+            let credited = direction == ReadingDirection::Forward && self.dwell >= PAGE_DWELL;
+            if credited {
                 self.value.forward_pages = self.value.forward_pages.saturating_add(1);
-                self.credited_page = true;
+            }
+            if self.title != TitleCapture::Checked {
+                self.title = if credited { TitleCapture::Settled } else { TitleCapture::Waiting };
             }
             self.dwell = 0;
         }
@@ -185,6 +196,9 @@ impl ReadingTracker {
     }
 
     pub fn relocate(&mut self, page: ShownPage) {
+        if self.title != TitleCapture::Checked {
+            self.title = TitleCapture::Waiting;
+        }
         self.take(page);
         self.dwell = 0;
     }
@@ -211,12 +225,12 @@ impl ReadingTracker {
         }
     }
 
-    // A menu jump can trigger a position save without crediting a page.
-    // A reader lingering on one page can still qualify before their next turn.
-    pub fn title_due(&self, now: u32) -> bool {
-        !self.title_checked && (self.credited_page || self.value.session_milliseconds >= SESSION
-            || self.open_interval(now) >= SESSION
-            || (self.marks.end == ReadingEnd::Reached && self.value.session_milliseconds != 0))
+    pub fn note_title_checkpoint(&mut self) {
+        self.title = match self.title {
+            TitleCapture::Waiting => TitleCapture::Settled,
+            TitleCapture::Settled => TitleCapture::Pending,
+            other => other,
+        };
     }
 
     pub fn stats_marks(&self) -> &ReadingStatsMarks {
