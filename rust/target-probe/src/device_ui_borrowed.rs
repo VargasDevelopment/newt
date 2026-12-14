@@ -11,7 +11,7 @@ pub fn paint_device(
     build: BuildIdentity<'_>,
     choices: SleepScreenChoices,
     visit: &mut newt_core::reading_history::HistoryVisit,
-    source: &mut dyn FnMut(&mut newt_core::reading_history::HistoryVisit, u8) -> reading_history::ReadingHistoryView,
+    source: &mut reading_history::HistorySource<'_>,
 ) {
     render_device_ui(
         state,

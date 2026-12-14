@@ -701,7 +701,7 @@ def controls():
                                '                }'),
          "insights", "Insights wrote to SD or NVS"),
         ("insights NVS write", ("home_startup/statistics.rs",
-                                "let mut view = ReadingHistoryView::default();",
+                                "if visit.counting() {",
                                 'if visit.view == HistoryView::Activity {\n'
                                 '            use newt_core::durable::{Backend, StorageOpen, commit_bytes};\n'
                                 '            let mut probe = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n'
@@ -710,7 +710,7 @@ def controls():
                                 '                probe.end();\n'
                                 '            }\n'
                                 '        }\n'
-                                '        let mut view = ReadingHistoryView::default();'),
+                                '        if visit.counting() {'),
          "insights", "Insights wrote to SD or NVS"),
         ("compare tab", ("app_runtime/touch_selection.rs",
                          "return ui.visit.with_history(|h| h.select_tap(index, days));",
@@ -749,7 +749,7 @@ def controls():
                           '                }'),
          "calendar", "Calendar wrote to SD or NVS"),
         ("rings NVS write", ("home_startup/statistics.rs",
-                          "let mut view = ReadingHistoryView::default();",
+                          "if visit.counting() {",
                           'if visit.rings() {\n'
                           '            use newt_core::durable::{Backend, StorageOpen, commit_bytes};\n'
                           '            let mut probe = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n'
@@ -758,7 +758,7 @@ def controls():
                           '                probe.end();\n'
                           '            }\n'
                           '        }\n'
-                          '        let mut view = ReadingHistoryView::default();'),
+                          '        if visit.counting() {'),
          "calendar", "Calendar wrote to SD or NVS"),
         ("system tabs", ("app_runtime/touch_selection.rs",
                          "return ui.visit.with_history(|h| h.select_tap(index, days));", "return false;"),
@@ -806,14 +806,14 @@ def controls():
                           "            }"),
          "system", "Reading history Days wrote to SD"),
         ("zero NVS writes", ("home_startup/statistics.rs",
-                          "let mut view = ReadingHistoryView::default();",
+                          "if visit.counting() {",
                           "let mut nvs_b = crate::nvs::NvsBlobBackend::new(&mut self.nvs);\n"
                           "        if newt_core::durable::Backend::begin(&mut nvs_b, \"newt_probe\", false) == newt_core::durable::StorageOpen::Opened {\n"
                           "            let mut rb = [0u8; 1];\n"
                           "            let _ = newt_core::durable::commit_bytes(&mut nvs_b, \"k\", b\"x\", &mut rb);\n"
                           "            newt_core::durable::Backend::end(&mut nvs_b);\n"
                           "        }\n"
-                          "        let mut view = ReadingHistoryView::default();"),
+                          "        if visit.counting() {"),
          "system", "Reading history mutated NVS"),
     ):
         edits = [swap, edit] if journey == "remount" else [edit]

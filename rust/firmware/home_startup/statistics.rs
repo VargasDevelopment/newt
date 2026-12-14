@@ -66,16 +66,16 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
     /// Board pixel/parser loan; the logical application frame is independent.
     pub fn read_stats_screen(
         &mut self, visit: &mut HistoryVisit, count: u8, cache: &mut HomeRefresh,
-    ) -> ReadingHistoryView {
+        view: &mut ReadingHistoryView,
+    ) {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
         });
-        let mut view = ReadingHistoryView::default();
         if visit.counting() {
             view.availability = StatsAvailability::Counting;
-            return view;
+            return;
         }
-        let result = self.history_store(|store, _, mount| read_history(store, clock, visit, count, &mut view, cache, mount))
+        let result = self.history_store(|store, _, mount| read_history(store, clock, visit, count, view, cache, mount))
             .unwrap_or(StatsResult::Unavailable);
         view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
@@ -92,7 +92,6 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             visit.observe_snapshot(0, false, None, None, count);
             view.content = HistoryContent::None;
         }
-        view
     }
 }
 

@@ -473,7 +473,7 @@ pub fn render_stats_to(
     visit: &mut newt_core::reading_history::HistoryVisit,
     bar: &SystemBar,
     frame: Option<&mut Frame>,
-    stats: &mut dyn FnMut(&mut newt_core::reading_history::HistoryVisit, u8) -> reading_history::ReadingHistoryView,
+    stats: &mut reading_history::HistorySource<'_>,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     reading_history::render_history_to(visit, bar, frame, stats, targets);

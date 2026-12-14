@@ -382,7 +382,7 @@ impl<'sdk> Application<'sdk> {
             }
             true
         } else if stats {
-            let mut read_stats = |shown: &mut _, count| home.read_stats_screen(shown, count, home_refresh);
+            let mut read_stats = |shown: &mut _, count, view: &mut _| home.read_stats_screen(shown, count, home_refresh, view);
             if let Some(touch) = displayed.touch.get() {
                 runtime.paint_system_ready_to(prepared, info, Some(logical), None,
                     Some(&mut read_stats), build, app_unavailable, touch.stage(newt_core::frame::SCREEN))
