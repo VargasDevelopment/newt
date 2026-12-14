@@ -81,6 +81,9 @@ enum Contact {
 
 pub(super) enum Input { Pass, Consume, Repaint }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Controls { sliders: bool, retry: bool }
+
 pub(crate) struct Drawer {
     dual: bool,
     saved: Frontlight,
@@ -104,6 +107,12 @@ impl Drawer {
     pub(super) fn open(&mut self) { self.open = true; }
 
     pub(crate) fn is_open(&self) -> bool { self.open }
+
+    /// Where the open drawer's taps land: on live sliders or not, with or
+    /// without its retry row. The rest of the sheet never moves.
+    pub(super) fn controls(&self) -> Option<Controls> {
+        self.open.then_some(Controls { sliders: self.saved.enabled(), retry: self.retry.is_some() })
+    }
 
     pub(super) fn touching(&self) -> bool {
         !matches!(self.contact, None | Some(Contact::Screen))
@@ -249,7 +258,7 @@ impl Application<'_> {
         let allowed = self.frontlight_allowed() && !self.home_unseen;
         let orientation = self.displayed.orientation();
         let touch = self.displayed.touch.get()?;
-        if touch.turning() { return None; }
+        if touch.held() { return None; }
         if let Some(action) = touch.take_pending() { return Some(action); }
         while let Some(event) = events.queue.try_receive_panel() {
             if allowed && let Some(drawer) = &mut self.displayed.frontlight {
@@ -265,8 +274,10 @@ impl Application<'_> {
                             // A drawer gesture never reaches the run loop's dispatch.
                             newt_c3_board::wake_mark!(ActionAccepted, 0x100);
                             // Give the underlying tracker this lift as well. The
-                            // next contact must start against the new frame.
+                            // next contact must start against the new frame,
+                            // which keeps this one's epoch if its page key holds.
                             touch.resolve(event);
+                            touch.hold();
                             self.frontlight_paint_needed();
                             #[cfg(feature = "dev-usb")]
                             self.bridge.physical_input();

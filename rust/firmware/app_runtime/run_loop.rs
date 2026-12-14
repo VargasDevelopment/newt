@@ -195,6 +195,10 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         // last that can hold a press made before it.
         let home_painted = ui.home_unseen;
         let mut home_return = HomeReturn::default();
+        // Each press holds the shown targets until its repaint, so no later tap
+        // dispatches before it. See the release after this drain.
+        #[cfg(feature = "a4")]
+        let shown_page = super::touch_selection::page(ui, reader);
         loop {
             #[cfg(feature = "dev-usb")]
             let mut cancellation = false;
@@ -305,7 +309,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             let _ = button;
             if INPUT_CAPS.touch.is_some() {
                 #[cfg(feature = "a4")]
-                ui.displayed.suspend_for(action, events.control);
+                ui.displayed.hold_touch(events.control);
                 if let Some(index) = index {
                     let tap = input::ResolvedTap { action, index: Some(index) };
                     if input::touch_dispatch::action_with_selection(tap, |index| super::touch_selection::select(ui, reader, index)).is_none() {
@@ -317,7 +321,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 // Backs from the Home key use the same touch modality.
                 if physical && ui.displayed.modality.observe(
                     if button.is_some() { InteractionModality::ButtonNavigation } else { InteractionModality::TouchDirect },
-                    action, ui.app.screen == Screen::EpubReading && reader.on_page(),
+                    action, ui.app.screen == Screen::EpubReading && reader.panel() == newt_reader_ui::ReaderPanel::Page,
                 ) {
                     ui.home_refresh.invalidate_home();
                     newt_library_current_ui::invalidate_frame(&mut ui.library);
@@ -381,6 +385,14 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             if INPUT_CAPS.touch.is_some() && !changed && !moved { ui.displayed.resume_touch(events.control); }
             if left_updated || ui.app.screen == Screen::Sleeping { break; }
         }
+        // A press that left the shown page retires its targets before anything
+        // repaints: a tap aimed at the old page must never land on the new one.
+        #[cfg(feature = "a4")]
+        if ui.displayed.touch_held() && (shown_page.is_none() || super::touch_selection::page(ui, reader) != shown_page
+            || continues_reopen(ui, reader))
+        {
+            ui.displayed.suspend_touch(events.control);
+        }
         if let Some(request) = receive.take()
             && ui.app.screen == Screen::QuickStart && ui.visit.setup_phase() == Phase::Idle
         {
@@ -418,6 +430,9 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             ui.read_info(home, events.action)?;
             let different = previous.0 != ui.info.battery_known || ui.info.battery_known && previous.1 != ui.info.battery_percent;
             if different || matches!(ui.app.screen, Screen::Home | Screen::Device | Screen::Stats) {
+                // A clock or battery repaint keeps a page's targets live as a press does.
+                #[cfg(feature = "a4")]
+                if super::touch_selection::page(ui, reader).is_some() { ui.displayed.hold_touch(events.control); }
                 paint(home, ui, reader, logical, events, false, ui.app.screen == Screen::Home)?;
             }
         }
@@ -498,7 +513,7 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
                 #[cfg(feature = "dev-usb")]
                 reader.completed_paint(ui.app.screen, ui.displayed.generation);
             }
-            return Ok(());
+            Ok(None)
         }
         Screen::Reading => ui.paint_sample(home, logical, force, events.control, events.action).map(|painted| painted.then_some(true)),
         Screen::EpubReading | Screen::Sleeping => reader.paint(home, ui, logical, events, force)
@@ -510,6 +525,9 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
         #[cfg(feature = "dev-usb")]
         reader.completed_paint(ui.app.screen, ui.displayed.generation);
     }
+    // No frame completed, so the held one is still on the panel.
+    #[cfg(feature = "a4")]
+    if ui.displayed.touch_held() { ui.displayed.resume_touch(events.control); }
     Ok(())
 }
 

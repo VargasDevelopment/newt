@@ -24,6 +24,8 @@ pub struct HitTargets<const N: usize = 16> {
     screen: Screen,
     generation: u32,
     overflowed: bool,
+    /// While a `restage` still matches: how many entries the frame it repaints held.
+    repeating: Option<usize>,
 }
 
 impl<const N: usize> HitTargets<N> {
@@ -33,15 +35,34 @@ impl<const N: usize> HitTargets<N> {
             action: Action::Activate,
             index: None,
         };
-        Self { entries: [EMPTY; N], len: 0, screen, generation: 0, overflowed: false }
+        Self { entries: [EMPTY; N], len: 0, screen, generation: 0, overflowed: false, repeating: None }
     }
 
     /// Start a render, binding its logical geometry and generation together.
+    /// Clearing a list already empty for this screen and generation changes
+    /// nothing, so it keeps a restage's comparison.
     pub fn clear(&mut self, screen: Screen, generation: u32) {
+        if self.len == 0 && !self.overflowed && screen == self.screen && generation == self.generation { return; }
         self.len = 0;
         self.screen = screen;
         self.generation = generation;
         self.overflowed = false;
+        self.repeating = None;
+    }
+
+    /// Start a render that keeps the generation and checks, entry by entry,
+    /// whether it records exactly the targets it replaces (see `repeats`).
+    pub fn restage(&mut self, screen: Screen) {
+        self.repeating = (screen == self.screen && !self.overflowed).then_some(self.len);
+        self.len = 0;
+        self.screen = screen;
+        self.overflowed = false;
+    }
+
+    /// Whether this render, since `restage`, recorded the same screen and the
+    /// same targets in the same order, without overflowing.
+    pub fn repeats(&self) -> bool {
+        self.repeating == Some(self.len) && !self.overflowed
     }
 
     /// Bind retained rectangles to a newly published frame.
@@ -63,6 +84,9 @@ impl<const N: usize> HitTargets<N> {
             self.overflowed = true;
             return false;
         };
+        if self.repeating.is_some_and(|kept| self.len >= kept || *entry != target) {
+            self.repeating = None;
+        }
         *entry = target;
         self.len += 1;
         true

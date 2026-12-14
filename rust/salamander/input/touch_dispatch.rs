@@ -108,9 +108,11 @@ pub struct TouchDispatch {
     tracker: TouchTracker,
 }
 
-/// `Turning` holds the published targets through a repaint (see `hold`).
+/// A press holds the published frame (`Held`); its repaint restages the targets
+/// under the same generation (`Restaged`). Contacts made meanwhile stay live
+/// only if that repaint records exactly the targets it replaces.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase { Invalid, Published, Suspended, Staged, Turning }
+enum Phase { Invalid, Published, Suspended, Staged, Held, Restaged }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface { Other, Shelf, Page }
@@ -147,17 +149,35 @@ impl TouchDispatch {
         self.pending = None;
     }
 
+    /// Record the next frame's targets. A held frame keeps its generation
+    /// while `completed` checks whether the repaint drew the same targets.
     pub fn stage(&mut self, screen: Screen) -> &mut Targets {
-        self.invalidate();
-        self.targets.clear(screen, self.generation);
-        self.phase = Phase::Staged;
+        self.stage_on(screen, Surface::Other)
+    }
+
+    // A reading page and its "Book unavailable" stand-in draw the same
+    // rectangles, so a held repaint that changes surface retires at once.
+    fn stage_on(&mut self, screen: Screen, surface: Surface) -> &mut Targets {
+        if self.phase == Phase::Held && self.surface == surface {
+            self.targets.restage(screen);
+            self.phase = Phase::Restaged;
+        } else {
+            self.invalidate();
+            self.targets.clear(screen, self.generation);
+            self.phase = Phase::Staged;
+        }
+        self.surface = surface;
         &mut self.targets
     }
 
     /// A Books focus repaint retains only a previously published target list.
     /// An empty list forces a full paint. Keep the published list's generation
     /// distinct from the blocking contact epoch until completed() retags it.
+    /// A held shelf restages like any page. A shelf turn keeps the tiles but
+    /// changes their books: Books has no page key, so its presses release the
+    /// hold first.
     pub fn stage_shelf(&mut self) -> &mut Targets {
+        if self.phase == Phase::Held { return self.stage_on(SCREEN, Surface::Shelf); }
         let retain = self.surface == Surface::Shelf && self.orientation == Orientation::Portrait
             && matches!(self.phase, Phase::Published | Phase::Suspended);
         if retain {
@@ -170,25 +190,22 @@ impl TouchDispatch {
         &mut self.targets
     }
 
-    /// Only an uninterrupted page turn can reuse the previous page's zones.
-    /// Opening a book, closing an overlay and rotating all stage fresh targets.
-    pub fn stage_page(&mut self, screen: Screen, orientation: Orientation) -> Option<&mut Targets> {
-        if self.phase == Phase::Turning && self.orientation == orientation && self.targets.screen() == screen {
-            return None;
-        }
-        self.stage(screen);
-        self.surface = Surface::Page;
-        Some(&mut self.targets)
+    /// Reading pages swipe and coalesce turns (see `collect_turn`).
+    pub fn stage_page(&mut self, screen: Screen) -> &mut Targets {
+        self.stage_on(screen, Surface::Page)
     }
 
-    /// A second epoch change rejects contacts captured while a refresh blocked.
-    /// Transient paints publish no targets.
+    /// Publish what the completed paint staged. A held repaint that drew
+    /// exactly the same targets in the same orientation keeps its generation,
+    /// so contacts made during its refresh still land. Anything else takes a
+    /// second epoch change, rejecting contacts captured while the refresh
+    /// blocked. Transient paints publish no targets.
     pub fn completed(&mut self, orientation: Orientation) {
-        if self.phase == Phase::Turning && self.orientation == orientation {
+        if self.repainting() && self.orientation == orientation && !self.targets.as_slice().is_empty() {
             self.phase = Phase::Published;
             return;
         }
-        let staged = self.phase == Phase::Staged;
+        let staged = matches!(self.phase, Phase::Staged | Phase::Restaged);
         let surface = self.surface;
         self.invalidate();
         self.orientation = orientation;
@@ -199,48 +216,46 @@ impl TouchDispatch {
         }
     }
 
-    pub fn suspend_for(&mut self, action: Action) {
-        if self.surface == Surface::Page && matches!(action, Action::Next | Action::Previous) {
-            self.hold();
-        } else {
-            self.suspend();
-        }
-    }
-
-    /// Keep the published targets through a repaint that draws the same ones
-    /// (a page turn, a typed key), so contacts aimed at them stay live. A later
-    /// `suspend` or `stage` still retires them.
+    /// Keep the published targets live through the press's repaint. A
+    /// repaint with different targets, `suspend` or `invalidate` retires them.
     pub fn hold(&mut self) {
-        if self.phase == Phase::Published {
-            self.phase = Phase::Turning;
-        } else {
-            self.suspend();
-        }
+        if matches!(self.phase, Phase::Published | Phase::Held) { self.phase = Phase::Held; } else { self.suspend(); }
     }
 
     pub fn suspend(&mut self) {
         self.pending = None;
-        if self.phase == Phase::Turning { self.invalidate(); }
-        if self.phase == Phase::Published {
-            self.generation = self.generation.wrapping_add(1);
-            self.phase = Phase::Suspended;
+        match self.phase {
+            Phase::Published | Phase::Held => {
+                self.generation = self.generation.wrapping_add(1);
+                self.phase = Phase::Suspended;
+            }
+            Phase::Restaged => self.invalidate(),
+            Phase::Invalid | Phase::Suspended | Phase::Staged => {}
         }
     }
 
-    /// A no-op action or paint may keep the last completed frame.
+    /// A no-op action or paint may keep the last completed frame. A repaint
+    /// that staged but never completed leaves the panel unknown, so it retires.
     pub fn resume(&mut self) {
-        if self.phase == Phase::Turning {
-            self.phase = Phase::Published;
-        } else if self.phase == Phase::Suspended {
-            self.phase = Phase::Staged;
-            self.completed(self.orientation);
+        match self.phase {
+            Phase::Held => self.phase = Phase::Published,
+            Phase::Restaged => self.invalidate(),
+            Phase::Suspended => {
+                self.phase = Phase::Staged;
+                self.completed(self.orientation);
+            }
+            Phase::Invalid | Phase::Published | Phase::Staged => {}
         }
     }
 
-    pub fn turning(&self) -> bool { self.phase == Phase::Turning }
+    /// Between a press and the end of its repaint: no further tap dispatches.
+    pub fn held(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Restaged) }
 
-    /// Drain the producer's existing queue at the end of the blocking refresh.
-    /// Coalesce turns, give Home priority and never replay a menu tap.
+    fn repainting(&self) -> bool { self.phase == Phase::Restaged && self.targets.repeats() }
+
+    /// Drain the producer's existing queue at the end of a page turn's
+    /// blocking refresh. Coalesce turns, give Home priority and never replay
+    /// a menu tap.
     pub fn collect_turn(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>,
         page_start: impl Fn(Point) -> bool,
     ) {
@@ -256,13 +271,19 @@ impl TouchDispatch {
         }
     }
 
+    /// A reading page repainting the same page targets.
+    pub fn turning(&self) -> bool { self.surface == Surface::Page && self.repainting() }
+
     pub fn has_pending(&self) -> bool { self.pending.is_some() }
 
     pub fn take_pending(&mut self) -> Option<PanelAction> {
         if self.phase == Phase::Published { self.pending.take() } else { None }
     }
 
+    /// The next action, if the frame is not held: a held frame's contacts
+    /// wait in the queue for its repaint to finish.
     pub fn take(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>) -> Option<PanelAction> {
+        if self.held() { return None; }
         // Rejected contacts still need to consume their lift.
         while let Some(event) = receive() {
             if let Some(action) = self.resolve(event) { return Some(action); }
@@ -275,7 +296,8 @@ impl TouchDispatch {
     }
 
     fn gesture(&mut self, event: PanelEvent, page_start: impl Fn(Point) -> bool) -> Option<PanelAction> {
-        let interactive = matches!(self.phase, Phase::Published | Phase::Turning);
+        // A held frame's targets are being replaced; only a page turn reads them.
+        let interactive = self.phase == Phase::Published || self.turning();
         match event {
             PanelEvent::Cancel => {
                 self.tracker = TouchTracker::new(TouchThresholds::default());

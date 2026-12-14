@@ -103,30 +103,155 @@ fn focus_only_repaint_retains_rectangles_and_retires_queued_samples() {
     assert_eq!(home_key(&mut touch, false, after), Some(PanelAction::Home));
 }
 
+/// A press on a published frame, then its repaint drawing `targets`.
+fn held_repaint(touch: &mut TouchDispatch, targets: &[HitTarget], orientation: Orientation) {
+    touch.hold();
+    let staged = touch.stage(SCREEN);
+    // The overflow case pushes one target too many.
+    for &target in targets { let _ = staged.push(target); }
+    touch.completed(orientation);
+}
+
 #[test]
-fn held_repaint_keeps_its_targets_live_until_the_page_changes() {
+fn same_layout_repaint_keeps_taps_live_through_its_refresh() {
     let mut touch = TouchDispatch::default();
     stage(&mut touch);
     touch.completed(Orientation::Portrait);
     let shown = touch.capture_frame().generation;
     let key = Some(ResolvedTap { action: Action::Activate, index: Some(2) });
-    // A typed key repaints the same targets: a tap made during that refresh
-    // and one queued behind it both still land.
+    // A toggle redraws the same rows: no epoch changes from the press through
+    // the refresh, so taps made or lifted meanwhile still land.
     touch.hold();
+    assert!(touch.held());
+    assert_eq!(touch.capture_frame().generation, shown);
+    assert!(touch.stage(SCREEN).push(ACTIVATE));
+    assert_eq!(touch.capture_frame().generation, shown, "the refresh blocks on the shown epoch");
+    touch.completed(Orientation::Portrait);
+    assert!(!touch.held());
     assert_eq!(touch.capture_frame().generation, shown);
     assert_eq!(tap(&mut touch, shown, ROW_POINT), key);
-    touch.completed(Orientation::Portrait);
-    assert_eq!(tap(&mut touch, shown, ROW_POINT), key);
-    // A key that changes the page retires them.
+    for _ in 0..7 { held_repaint(&mut touch, &[ACTIVATE], Orientation::Portrait); }
+    assert_eq!(tap(&mut touch, shown, ROW_POINT), key, "rapid repeats keep one epoch");
+    // A press that changed nothing keeps the frame without a repaint.
     touch.hold();
-    touch.suspend();
+    touch.resume();
+    assert_eq!(tap(&mut touch, shown, ROW_POINT), key);
+}
+
+#[test]
+fn any_layout_difference_retires_a_held_repaint() {
+    let moved = HitTarget { rect: LayoutRect { top: ROW.top + 1, ..ROW }, ..ACTIVATE };
+    let other = HitTarget { index: Some(3), ..ACTIVATE };
+    let back = HitTarget { action: Action::Back, ..ACTIVATE };
+    let overflow = [ACTIVATE; TARGETS + 1];
+    for (name, targets, orientation) in [
+        ("moved row", &[moved][..], Orientation::Portrait),
+        ("other index", &[other], Orientation::Portrait),
+        ("other action", &[back], Orientation::Portrait),
+        ("extra target", &[ACTIVATE, ACTIVATE], Orientation::Portrait),
+        ("no targets", &[], Orientation::Portrait),
+        ("rotation", &[ACTIVATE], Orientation::LandscapeCw),
+        ("overflow", &overflow, Orientation::Portrait),
+    ] {
+        let mut touch = TouchDispatch::default();
+        assert!(touch.stage(SCREEN).push(ACTIVATE));
+        touch.completed(Orientation::Portrait);
+        let shown = touch.capture_frame().generation;
+        held_repaint(&mut touch, targets, orientation);
+        assert_ne!(touch.capture_frame().generation, shown, "{name}");
+        assert_eq!(tap(&mut touch, shown, ROW_POINT), None, "{name}");
+    }
+    // A shorter list, and an identical list on another screen size.
+    for (staged, screen) in [(&[ACTIVATE][..], SCREEN), (&[ACTIVATE, ACTIVATE], Orientation::LandscapeCw.screen(SCREEN))] {
+        let mut touch = TouchDispatch::default();
+        let targets = touch.stage(SCREEN);
+        assert!(targets.push(ACTIVATE) && targets.push(ACTIVATE));
+        touch.completed(Orientation::Portrait);
+        let shown = touch.capture_frame().generation;
+        touch.hold();
+        let restaged = touch.stage(screen);
+        for &target in staged { assert!(restaged.push(target)); }
+        touch.completed(Orientation::Portrait);
+        assert_eq!(tap(&mut touch, shown, ROW_POINT), None);
+    }
+}
+
+#[test]
+fn a_press_that_leaves_its_page_retires_before_the_repaint() {
+    let mut touch = TouchDispatch::default();
     stage(&mut touch);
     touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    // Holiday outfits draws the same rows Sleep screen did: the run loop
+    // releases the hold before painting, so identical targets still retire.
+    touch.hold();
+    touch.suspend();
+    assert!(!touch.held());
+    let transition = touch.capture_frame().generation;
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    for stale in [shown, transition] { assert_eq!(tap(&mut touch, stale, ROW_POINT), None); }
+    // A repaint that staged but never completed leaves an unknown frame.
+    let mut touch = TouchDispatch::default();
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    touch.hold();
+    stage(&mut touch);
+    touch.resume();
+    assert!(!touch.held());
     assert_eq!(tap(&mut touch, shown, ROW_POINT), None);
-    // Only a published page can be held.
+    let current = touch.capture_frame().generation;
+    assert_eq!(tap(&mut touch, current, ROW_POINT), None);
+    // Only a published frame can be held.
     touch.invalidate();
     touch.hold();
-    assert!(!touch.turning());
+    assert!(!touch.held());
+    // "Book unavailable" draws a reading page's zones, but not as a page.
+    let mut touch = reading_page();
+    let shown = touch.capture_frame().generation;
+    touch.hold();
+    let targets = touch.stage(SCREEN);
+    for target in reading_page_zones() { assert!(targets.push(target)); }
+    touch.completed(Orientation::Portrait);
+    assert_eq!(tap(&mut touch, shown, Point { x: 150, y: 100 }), None);
+}
+
+/// The drawer open over Books holds the shelf: it keeps its epoch only if the
+/// shelf UI, which clears its own list, draws the same tiles again. Shelf turns
+/// never get here: Books has no page key.
+#[test]
+fn a_held_shelf_keeps_its_epoch_only_for_the_same_tiles() {
+    for (tiles, kept) in [(&[ACTIVATE][..], true), (&[ACTIVATE, ACTIVATE], false)] {
+        let mut touch = TouchDispatch::default();
+        assert!(touch.stage_shelf().push(ACTIVATE));
+        touch.completed(Orientation::Portrait);
+        let shown = touch.capture_frame().generation;
+        touch.hold();
+        let targets = touch.stage_shelf();
+        targets.clear(SCREEN, targets.generation());
+        for &tile in tiles { assert!(targets.push(tile)); }
+        touch.completed(Orientation::Portrait);
+        assert_eq!(tap(&mut touch, shown, ROW_POINT).is_some(), kept);
+    }
+}
+
+#[test]
+fn a_held_frame_leaves_its_contacts_queued_until_the_repaint() {
+    let mut touch = TouchDispatch::default();
+    stage(&mut touch);
+    touch.completed(Orientation::Portrait);
+    let shown = touch.capture_frame().generation;
+    let mut queued = [PanelEvent::Touch(TouchSample { at_ms: 30, generation: shown, point: Some(ROW_POINT) }),
+        PanelEvent::Touch(TouchSample { at_ms: 30, generation: shown, point: None })].into_iter().peekable();
+    touch.hold();
+    assert_eq!(touch.take(|| queued.next()), None);
+    assert!(queued.peek().is_some(), "a held frame drained its queue");
+    assert_eq!(tap(&mut touch, shown, ROW_POINT), None, "a held frame resolved a tap");
+    assert!(touch.stage(SCREEN).push(ACTIVATE));
+    touch.completed(Orientation::Portrait);
+    assert_eq!(touch.take(|| queued.next()),
+        Some(PanelAction::Tap(ResolvedTap { action: Action::Activate, index: Some(2) })));
 }
 
 #[test]
@@ -283,15 +408,29 @@ fn modality_changes_only_for_admitted_navigation() {
 
 fn reading_page() -> TouchDispatch {
     let mut touch = TouchDispatch::default();
-    let targets = touch.stage_page(SCREEN, Orientation::Portrait).unwrap();
-    for (n, action) in [Action::Previous, Action::Activate, Action::Next].into_iter().enumerate() {
-        let left = n as u16 * 100;
-        assert!(targets.push(HitTarget {
-            rect: LayoutRect { left, top: 0, right: left + 100, bottom: 200 }, action, index: None,
-        }));
-    }
+    page_targets(&mut touch);
     touch.completed(Orientation::Portrait);
     touch
+}
+
+fn reading_page_zones() -> [HitTarget; 3] {
+    let zone = |left, action| HitTarget { rect: LayoutRect { left, top: 0, right: left + 100, bottom: 200 }, action, index: None };
+    [zone(0, Action::Previous), zone(100, Action::Activate), zone(200, Action::Next)]
+}
+
+fn page_targets(touch: &mut TouchDispatch) {
+    let targets = touch.stage_page(SCREEN);
+    for target in reading_page_zones() { assert!(targets.push(target)); }
+}
+
+/// A turn press, then its repaint staging the same page zones.
+fn turning_page() -> (TouchDispatch, u32) {
+    let mut touch = reading_page();
+    let generation = touch.capture_frame().generation;
+    touch.hold();
+    page_targets(&mut touch);
+    assert!(touch.turning());
+    (touch, generation)
 }
 
 fn page_event(generation: u32, x: Option<i16>) -> PanelEvent {
@@ -307,10 +446,7 @@ fn turns_coalesce_while_refreshing_and_home_wins_in_either_order() {
         (&[150, 214, -1], Some(Action::Previous)),
         (&[150, 86, -1], Some(Action::Next)),
     ] {
-        let mut touch = reading_page();
-        touch.suspend_for(Action::Next);
-        let generation = touch.capture_frame().generation;
-        assert!(touch.stage_page(SCREEN, Orientation::Portrait).is_none());
+        let (mut touch, generation) = turning_page();
         let mut events = xs.iter().map(|&x| page_event(generation, (x >= 0).then_some(x)));
         touch.collect_turn(|| events.next(), |_| true);
         touch.completed(Orientation::Portrait);
@@ -318,9 +454,7 @@ fn turns_coalesce_while_refreshing_and_home_wins_in_either_order() {
         assert_eq!(touch.take_pending(), None);
     }
     for first in [true, false] {
-        let mut touch = reading_page();
-        let generation = touch.capture_frame().generation;
-        touch.suspend_for(Action::Previous);
+        let (mut touch, generation) = turning_page();
         let home = PanelEvent::HomeKey { hold: false, generation };
         let (down, up) = (page_event(generation, Some(50)), page_event(generation, None));
         let mut events = if first { [home, down, up] } else { [down, up, home] }.into_iter();
@@ -333,9 +467,7 @@ fn turns_coalesce_while_refreshing_and_home_wins_in_either_order() {
 
 #[test]
 fn turn_refresh_respects_the_contact_owner_through_lift() {
-    let mut touch = reading_page();
-    let generation = touch.capture_frame().generation;
-    touch.suspend_for(Action::Next);
+    let (mut touch, generation) = turning_page();
     let mut down = Some(page_event(generation, Some(250)));
     touch.collect_turn(|| down.take(), |_| false);
     touch.completed(Orientation::Portrait);
@@ -347,20 +479,19 @@ fn turn_refresh_respects_the_contact_owner_through_lift() {
 #[test]
 fn overlay_or_rotation_retires_turns_and_swipes() {
     for rotation in [true, false] {
-        let mut touch = reading_page();
-        let generation = touch.capture_frame().generation;
-        touch.suspend_for(Action::Next);
+        let (mut touch, generation) = if rotation { turning_page() } else {
+            // Opening the overlay leaves the page, so the run loop releases the hold.
+            let mut touch = reading_page();
+            let generation = touch.capture_frame().generation;
+            touch.hold();
+            touch.suspend();
+            stage(&mut touch);
+            (touch, generation)
+        };
         let mut events = [Some(50), None].map(|x| page_event(generation, x)).into_iter();
         touch.collect_turn(|| events.next(), |_| true);
-        assert!(touch.has_pending());
-        if rotation {
-            let orientation = Orientation::LandscapeCw;
-            assert!(touch.stage_page(orientation.screen(SCREEN), orientation).unwrap().push(ACTIVATE));
-            touch.completed(orientation);
-        } else {
-            stage(&mut touch);
-            touch.completed(Orientation::Portrait);
-        }
+        assert_eq!(touch.has_pending(), rotation, "only a held page repaint collects turns");
+        touch.completed(if rotation { Orientation::LandscapeCw } else { Orientation::Portrait });
         assert_eq!(touch.take_pending(), None);
         assert_eq!(tap(&mut touch, generation, ROW_POINT), None);
         if rotation { continue; }

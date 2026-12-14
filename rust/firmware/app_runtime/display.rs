@@ -78,11 +78,14 @@ impl DisplayReceipt {
         self.publish_touch(control);
     }
 
-    #[cfg(feature = "a4")]
-    pub fn suspend_for(&mut self, action: newt_core::app::Action, control: &UiControl<'_>) {
-        if let Some(touch) = self.touch.get() { touch.suspend_for(action); }
+    /// Keep the shown targets live through the press's repaint (see `TouchDispatch::hold`).
+    pub fn hold_touch(&mut self, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() { touch.hold(); }
         self.publish_touch(control);
     }
+
+    /// Between a press and the end of its repaint (see `TouchDispatch::held`).
+    pub fn touch_held(&mut self) -> bool { self.touch.get().is_some_and(|touch| touch.held()) }
 
     pub fn suspend_touch(&mut self, control: &UiControl<'_>) {
         if let Some(touch) = self.touch.get() { touch.suspend(); }

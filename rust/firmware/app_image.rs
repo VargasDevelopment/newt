@@ -77,7 +77,8 @@ pub trait Reader {
         events: &mut Events<'_, '_>, force: bool) -> Result<bool, Error>;
     fn home_view(&mut self, home: &mut Home<'_>) -> HomeView<'_>;
     fn facts(&self) -> ReaderFacts;
-    fn on_page(&self) -> bool;
+    /// The reading screen's page or overlay panel.
+    fn panel(&self) -> newt_reader_ui::ReaderPanel;
     fn select_touch_row(&mut self, index: u8) -> bool;
     fn has_saved_place(&self) -> bool;
     fn diagnostics(&self, out: &mut Diagnostics);

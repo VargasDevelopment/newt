@@ -27,9 +27,7 @@ impl Runtime {
         if ready && self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page
             && !shown.frontlight.as_ref().is_some_and(|drawer| drawer.is_open())
         {
-            if let Some(targets) = touch.stage_page(screen, self.settings.orientation) {
-                newt_reader_ui::page_tap_targets(targets);
-            }
+            newt_reader_ui::page_tap_targets(touch.stage_page(screen));
             return;
         }
         let targets = touch.stage(screen);
@@ -46,7 +44,7 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>, force: bool,
     ) -> Result<bool, Error> {
         self.reader_ui.modality = ui.modality();
-        if !ui.displayed.touch.get().is_some_and(|touch| touch.turning()) {
+        if !ui.displayed.touch.get().is_some_and(|touch| touch.held()) {
             ui.displayed.invalidate_touch(events.control);
         }
         let composed = core::mem::take(&mut ui.displayed.composed);
