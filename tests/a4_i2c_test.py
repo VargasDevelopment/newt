@@ -239,6 +239,8 @@ def main():
                  "a missed write doubled the light"),
                 (3, "stale-contact", "same_epoch(before, after) && same_epoch(captured, before)",
                  "same_epoch(before, after)", "phantom panel event"),
+                (3, "stale-panel", "? panel_continues(captured, before) && panel_continues(captured, after)",
+                 "? panel_continues(captured, captured)", "wrong panel event"),
                 (3, "bezel", "if (stable && current == Contact::Filtered) return;",
                  "if (current == Contact::Filtered) { previous = Contact::Invalid; return; }", "A4PanelKind::Down"),
                 (3, "overflow", "    xQueueReset(queue);", "", "wrong panel event"),
