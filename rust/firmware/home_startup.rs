@@ -210,6 +210,8 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
     }
 
     pub fn begin_clock(&mut self) {
+        #[cfg(feature = "a4")]
+        self.bus.board.share_boot_clock();
         self.clock
             .begin_reader(&mut self.bus, Some(read_board_clock));
     }

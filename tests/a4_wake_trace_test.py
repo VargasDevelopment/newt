@@ -147,6 +147,12 @@ class WakeTraceTest(unittest.TestCase):
         steps = [step['ms'] for step in summary['steps_ms']]
         self.assertTrue(all(ms >= 0 for ms in steps), steps)
 
+    def test_worker_timestamps_merge_inside_mount(self):
+        ui = parse(self.dumps['cold-page'], self.ids)['ui']
+        self.assertEqual([(r.event, r.at) for r in ui[2:6]], [
+            ('MountBegin', 115_000), ('PanelBegin', 120_000),
+            ('PanelReady', 180_000), ('MountEnd', 240_000)])
+
     def test_cold_page_names_both_drives(self):
         summary = summarize(parse(self.dumps['cold-page'], self.ids))
         self.assertTrue(summary['target']['cold'])

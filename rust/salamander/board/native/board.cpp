@@ -74,6 +74,12 @@ static int32_t mount_sd() {
         sdSpi.end();
         return NB_IO;
     }
+    // Both SPI.begin calls register Arduino bus callbacks. Finish HSPI
+    // setup first, then overlap only SD.begin with the separate panel bus.
+    salamander::a4::start_display();
+    // GPIO6 can switch the card rail. Give it the shared-bus settling
+    // interval even though panel reset no longer delays card traffic.
+    if (board.sd.powerEnable >= 0) delay(10);
 #else
     if (board.board != BoardConfig::Board::XteinkX3 &&
         board.board != BoardConfig::Board::XteinkX3Uc8279) return NB_MODE;
@@ -101,6 +107,10 @@ int32_t nb_frame(void *display, struct nb_frame *out) {
     *out = {}; // Failed calls never publish a stale pointer.
     if (!display) return NB_NULL;
     auto& d = *static_cast<Display*>(display);
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+    if (!lock.owns(display)) return NB_IO;
+#endif
     const struct nb_frame f{d.getFrameBuffer(), d.getBufferSize(),
         d.getDisplayWidth(), d.getDisplayHeight(), d.getDisplayWidthBytes()};
     const auto status = nb_check_frame(&f);
@@ -130,13 +140,17 @@ int32_t nb_lend_build(void *display, struct nb_storage *out) {
     return NB_OK;
 }
 void nb_return_build(void *display) {
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+    if (!lock.owns(display)) return;
+#endif
     if (display) static_cast<Display*>(display)->returnBuildStorage();
 }
 int32_t nb_acquire_panel(void *display, struct nb_probe *out) {
     if (!display || !out) return NB_NULL;
 #if FREEINK_DEVICE_EEGO_A4
     *out = {};
-    if (!salamander::a4::begin_display(*static_cast<Display*>(display))) return NB_IO;
+    return salamander::a4::begin_display(*static_cast<Display*>(display)) ? NB_OK : NB_IO;
 #else
     const bool promoted = freeink::applyXteinkDisplayController();
     const auto& probe = freeink::getXteinkDisplayProbeDiag();
@@ -154,9 +168,9 @@ int32_t nb_acquire_panel(void *display, struct nb_probe *out) {
     } else {
         panel.begin();
     }
-#endif
     struct nb_frame f{};
     return nb_frame(display, &f);
+#endif
 }
 int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     if (!display) return NB_NULL;
@@ -170,6 +184,7 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
     wake_trace::Paint paint{uint16_t(mode)};
+    salamander::a4::discard_boot_clock();
     salamander::a4::start_touch();
     panel.displayBuffer(modes[mode], false);
     salamander::a4::schedule_idle();
@@ -196,13 +211,14 @@ int32_t nb_panel_sleep(void *display) {
 extern "C" void nb_a4_controller_idle() { salamander::a4::service_idle(); }
 extern "C" uint8_t nb_a4_sample_vcom(void* display) {
     salamander::a4::DisplayLock lock;
+    if (!lock.owns(display)) return 0;
     // Sampling begins the controller again, so the next B/W paint is cold.
     wake_trace::mark(wake_trace::Event::VcomSample);
     return static_cast<Display*>(display)->measureA4Vcom();
 }
 extern "C" void nb_a4_set_vcom(void* display, uint8_t value) {
     salamander::a4::DisplayLock lock;
-    static_cast<Display*>(display)->setA4Vcom(value);
+    if (lock.owns(display)) static_cast<Display*>(display)->setA4Vcom(value);
 }
 #endif
 int32_t nb_input_begin(void *input) {

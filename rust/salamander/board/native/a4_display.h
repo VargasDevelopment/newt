@@ -5,17 +5,20 @@ namespace freeink { class FreeInkDisplay; }
 
 namespace salamander::a4 {
 
-// Serializes the UI's controller operations with the idle task. Framebuffer
-// bytes stay with the UI; idle only touches the controller and its power state.
+// Joins initialization and serializes controller operations with idle.
+// After begin, only the UI touches framebuffer bytes.
 class DisplayLock {
 public:
     DisplayLock();
     ~DisplayLock();
+    bool owns(const void* display) const;
     DisplayLock(const DisplayLock&) = delete;
     DisplayLock& operator=(const DisplayLock&) = delete;
 };
 
 bool begin_display(freeink::FreeInkDisplay& display);
+// Start once after HSPI setup, or on the first display lock without a card.
+void start_display();
 void schedule_idle();
 void service_idle();
 bool sleep_display();

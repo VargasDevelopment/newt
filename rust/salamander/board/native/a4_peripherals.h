@@ -10,6 +10,7 @@ struct ClockTime {
     uint8_t month, day, weekday, hour, minute, second;
 };
 
+void discard_boot_clock();
 esp_err_t begin_clock();
 esp_err_t read_clock(ClockTime& out);
 esp_err_t write_clock(const ClockTime& time);

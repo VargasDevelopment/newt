@@ -8,6 +8,13 @@
 namespace salamander::a4 {
 namespace {
 
+// Only the UI reads or writes the RTC. The first snapshot can serve one
+// more pre-paint consumer (Home composition or Reading's Stats day mark).
+enum class BootRead { Done, First, Available };
+BootRead boot_read;
+uint32_t sampled_ms;
+uint8_t calendar[7];
+
 constexpr auto Clock = a4_i2c::Peripheral::Clock;
 constexpr uint8_t Control1Register = 0x00;
 constexpr uint8_t TimeRegister = 0x02;
@@ -38,6 +45,8 @@ bool valid(const ClockTime& time) {
 
 }  // namespace
 
+void discard_boot_clock() { boot_read = BootRead::Done; }
+
 esp_err_t begin_clock() {
     uint8_t control = 0;
     const auto read = a4_i2c::read_register(Clock, Control1Register, &control, 1);
@@ -48,6 +57,7 @@ esp_err_t begin_clock() {
 }
 
 esp_err_t read_clock(ClockTime& out) {
+    discard_boot_clock();
     out = {};
     // Read Control_status_1..Years in one burst so STOP/test state and calendar
     // bytes come from one serialized I2C transaction.
@@ -70,6 +80,7 @@ esp_err_t read_clock(ClockTime& out) {
 }
 
 esp_err_t write_clock(const ClockTime& time) {
+    discard_boot_clock();
     if (!valid(time)) return ESP_ERR_INVALID_ARG;
     // Disable CLKOUT before stopping the divider so bus contention never
     // strands a previously working clock in STOP.
@@ -132,6 +143,11 @@ bool write_clock_snapshot(uint8_t first, const uint8_t* bytes, size_t count) {
 
 }  // namespace salamander::a4
 
+extern "C" void nb_a4_share_boot_clock() {
+    using namespace salamander::a4;
+    boot_read = BootRead::First;
+}
+
 extern "C" int32_t nb_clock_read(uint8_t *out, size_t len) {
     if (!out) return NB_NULL;
     if (len != 16) return NB_LENGTH;
@@ -143,9 +159,28 @@ extern "C" int32_t nb_clock_read(uint8_t *out, size_t len) {
 }
 
 extern "C" int32_t nb_clock_snapshot(uint8_t *out, size_t len) {
-    return nb_clock_read(out, len);
+    using namespace salamander::a4;
+    if (boot_read == BootRead::Done || !out || len != 16) return nb_clock_read(out, len);
+    const bool first = boot_read == BootRead::First;
+    const uint32_t now = nb_millis();
+    // Count from before the burst, including any lease wait. Never reuse
+    // second 59: even a sub-second wait could cross midnight or a zone change.
+    if (!first && now - sampled_ms < 900) {
+        discard_boot_clock();
+        std::memset(out, 0, len);
+        std::memcpy(out, calendar, sizeof(calendar));
+        return NB_OK;
+    }
+    const auto result = nb_clock_read(out, len);
+    if (first && result == NB_OK && out[0] != 0x59) {
+        sampled_ms = now;
+        std::memcpy(calendar, out, sizeof(calendar));
+        boot_read = BootRead::Available;
+    }
+    return result;
 }
 
 extern "C" uint8_t nb_clock_write(uint8_t first, const uint8_t *bytes, size_t count) {
+    salamander::a4::discard_boot_clock();
     return salamander::a4::write_clock_snapshot(first, bytes, count) ? 1 : 0;
 }

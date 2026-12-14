@@ -92,16 +92,19 @@ def main():
         button_start = buttons.index("using salamander::a4::Buttons;")
         wake = "\n".join((
             buttons[button_start:buttons.index("#else", button_start)],
-            board[board.index("int32_t nb_frame("):board.index("uint32_t nb_millis(")],
+            board[board.index("static int32_t mount_sd("):board.index("uint32_t nb_millis(")],
             board[board.index("void nb_restart("):board.index("void nb_delay_ms(")],
             gray,
         ))
         (scratch / "sdkconfig.h").write_text(
             "#define CONFIG_IDF_TARGET_ESP32S3 1\n#define FREEINK_DRIVER_UC8279C 1\n#define FREEINK_CAP_TOUCH 1\n")
 
-        def compile_wake(code):
+        worker = PORT.with_name("a4_display.cpp").read_text()
+
+        def compile_wake(code, display=worker):
+            (scratch / "a4_display.cpp").write_text(display)
             (scratch / "wake.inc").write_text(code)
-            for path in (FIXTURE / "wake_test.cpp", PORT.with_name("a4_display.cpp")):
+            for path in (FIXTURE / "wake_test.cpp", scratch / "a4_display.cpp"):
                 subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1", "-I", scratch,
                                 "-I", FIXTURE / "fakes", "-I", PORT.parent, "-I", inputs,
                                 "-I", ROOT / "vendor/freeink-sdk/libs/display/FreeInkDisplay/include",
@@ -112,23 +115,32 @@ def main():
             program = scratch / name
             subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1",
                             *("-I" + str(path) for path in overrides), "-I", FIXTURE / "fakes", "-I", PORT.parent,
-                            "-I", GSL_INCLUDE,
+                            "-I", FIXTURE, "-I", GSL_INCLUDE,
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/BoardConfig/include",
                             "-I", ROOT / "vendor/freeink-sdk/libs/hardware/FrontlightManager/src", source, *clients, FIXTURE / "owner_test.cpp",
                             FIXTURE / "panel_fakes.cpp", FIXTURE / "task_fakes.cpp",
                             scratch / "wake_test.o", scratch / "a4_display.o", "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
-                                  capture_output=True, text=True)
+                                  capture_output=True, text=True, timeout=15)
 
         compile_wake(wake)
         positive = run(PORT, "owner")
         assert positive.returncode == 0, positive.stderr
         print(positive.stdout.strip(), flush=True)
         if args.negative_controls:
+            gate = "if (lock) xSemaphoreTake(lock, portMAX_DELAY);"
+            assert worker.count(gate) == 1
+            compile_wake(wake, worker.replace(gate, "").replace("if (lock) xSemaphoreGive(lock);", ""))
+            result = run(PORT, "no-barrier")
+            assert result.returncode and "display barrier" in result.stderr, result.stderr
+            print("PASS display barrier negative control", flush=True)
             start = "    salamander::a4::start_touch();\n"
             loan = "    auto* data = d.lendBuildStorage(&bytes);"
             for name, before, after, witness in (
+                ("early-vcom", "    salamander::a4::DisplayLock lock;\n    if (!lock.owns(display)) return 0;",
+                 "", "early VCOM"),
+                ("serial-mount", "    salamander::a4::start_display();", "", "mount missed panel overlap"),
                 ("loan-start", loan, start + loan, "build storage started touch"),
                 ("bw-start", start + "    panel.displayBuffer", "    panel.displayBuffer", "B/W paint missed touch start"),
                 ("gray-start", start + "    return paint.done", "    return paint.done", "gray paint missed touch start"),
@@ -195,6 +207,11 @@ def main():
                 (0, "multitouch", "frame[0] < 5 ? frame[0] : 5", "frame[0] < 5 ? frame[0] : 4", "glass must win"),
                 (0, "two-fingers", "if (glass) return Contact::Invalid;", "if (glass) break;", "expected a panel event"),
                 (0, "calibration", "fit.rawMinY, fit.rawMaxY", "0, Board.displayHeight - 1", "wrong board fit"),
+                (1, "stale", "now - sampled_ms < 900", "now - sampled_ms <= 901", "stale boot clock"),
+                (1, "minute", " && out[0] != 0x59", "", "stale boot clock"),
+                (1, "cache-failure", "first && result == NB_OK", "first", "stale boot clock"),
+                (1, "write-cache", "    salamander::a4::discard_boot_clock();\n    return salamander::a4::write_clock_snapshot",
+                 "    return salamander::a4::write_clock_snapshot", "stale boot clock"),
                 (1, "clkout-disable", "const uint8_t disable_clkout[] = {ClkoutRegister, ClkoutDisabled};\n    return a4_i2c::write(Clock, disable_clkout, sizeof(disable_clkout));",
                  "return ESP_OK;", "CLKOUT stayed enabled"),
                 (1, "control-stop", "if (raw[0] & ControlInvalidMask) return ESP_ERR_INVALID_RESPONSE;",

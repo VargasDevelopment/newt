@@ -12,8 +12,8 @@ namespace salamander::a4::wake_trace {
 // IDs are a wire format shared with tools/a4_wake_trace.py, which reads this
 // list, and with newt_c3_board::wake_trace::Event for the Rust-owned range.
 // The ID picks the ring: 0x20..0x2f the touch loader's, 0x30..0x3f the input
-// producer's, any other the UI task's. One writer per ring: the first task to
-// record claims it, and a record from any other marks the ring foreign.
+// producer's, the rest the UI task's (panel timestamps merge at freeze).
+// The first writer claims each ring. A second writer flags it as foreign.
 #define NEWT_A4_WAKE_EVENTS(X) \
     X(Setup, 0x01)          /* arg: reset reason << 8 | wake cause */ \
     X(BoardBus, 0x02)       /* arg: 1 GPIO6 drives the SD rail */ \

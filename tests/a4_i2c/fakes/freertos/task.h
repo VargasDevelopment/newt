@@ -19,7 +19,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char* name, uint3
 
 using StackType_t = unsigned char;
 struct StaticTask_t {};
-TaskHandle_t xTaskCreateStatic(TaskFunction_t, const char*, unsigned, void*, unsigned,
-                              StackType_t*, StaticTask_t*);
+TaskHandle_t xTaskCreateStaticPinnedToCore(TaskFunction_t, const char*, unsigned, void*, unsigned,
+                              StackType_t*, StaticTask_t*, BaseType_t);
 void xTaskNotifyGive(TaskHandle_t);
 unsigned ulTaskNotifyTake(int, TickType_t);

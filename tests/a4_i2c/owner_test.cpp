@@ -5,6 +5,7 @@
 #include "board.h"
 #ifndef NEWT_PREVIEW_A4
 #include "frame_check.h"
+#include "wake_test.h"
 #endif
 #include "gsl/EegoA4GslFirmware.h"
 
@@ -36,8 +37,6 @@ extern bool loader_live;
 extern bool create_fails;
 bool on_loader();
 void yield_to_ui();
-void reading_wake(bool gray);
-void restart_wake(bool paint);
 SemaphoreHandle_t display_mutex;
 #endif
 
@@ -89,6 +88,7 @@ int upload_light = -1;
 
 
 #ifdef NEWT_PREVIEW_A4
+extern "C" void preview_trace_panel(const char* operation);
 extern "C" int preview_conf_is(const char* key, const char* value);
 extern "C" const char* preview_path(const char* relative);
 
@@ -169,12 +169,6 @@ unsigned fake_time_us() { return time_us; }
 void wait_ticks(TickType_t ticks) { time_us += 1000 * ticks; }
 
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t* storage) {
-#ifndef NEWT_PREVIEW_A4
-    if (mutex) {
-        assert(!display_mutex);
-        return display_mutex = storage;
-    }
-#endif
     assert(!mutex && "one boot-owned mutex");
     return mutex = storage;
 }
@@ -182,6 +176,7 @@ SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t* storage) {
 bool xSemaphoreTake(SemaphoreHandle_t handle, TickType_t ticks) {
 #ifndef NEWT_PREVIEW_A4
     if (handle == display_mutex) {
+        join_display_worker();
         assert(ticks == portMAX_DELAY && !handle->held);
         return handle->held = true;
     }
@@ -340,6 +335,7 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
                ((!clients && *reg == ClockReg && received == 7) ||
                 (*reg == ClockControl1Reg && (received == 1 || received == 9))));
 #ifdef NEWT_PREVIEW_A4
+        if (received == 9 && preview_conf_is("a4.boot.trace", "1")) preview_trace_panel("rtc");
         if (preview_clock_absent) next_result = ESP_ERR_INVALID_RESPONSE;
 #endif
     }
@@ -384,6 +380,7 @@ extern "C" void preview_a4_select() {
 
 extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d\n", high); }
 
+extern "C" void preview_a4_paint() { discard_boot_clock(); }
 extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
 
 extern "C" int preview_a4_begin() {
@@ -969,6 +966,17 @@ int main() {
     assert(resets == 4 && !damaged);
     read_touch();
     loader_scenarios();
+    for (auto test : {ClockCase::Reuse, ClockCase::Minute, ClockCase::Invalid, ClockCase::Expired,
+                      ClockCase::Write, ClockCase::Refused, ClockCase::Sleep, ClockCase::Raw, ClockCase::Update}) {
+        isolated([test] { clock_scenario(test, clock_registers.data()); });
+    }
+    std::puts("PASS A4 one-use boot snapshot, expiry, minute, write, sleep and failure");
+    for (auto test : {PanelCase::NoTask, PanelCase::Sample, PanelCase::NoFrame, PanelCase::NoCard,
+                      PanelCase::Update, PanelCase::Loan, PanelCase::Idle, PanelCase::Sleep, PanelCase::Gray,
+                      PanelCase::Paint}) {
+        isolated([test] { yield_at_write = 100; display_scenario(test); });
+    }
+    std::puts("PASS A4 HSPI overlap, display barriers, Update and failed startup");
     isolated([] { restart_wake(false); });
     isolated([] {
         yield_at_write = 100;

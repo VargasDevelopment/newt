@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <FreeInkDisplay.h>
 #include "a4_peripherals.h"
+#include "frame_check.h"
 #include "a4_wake_trace.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -19,12 +20,30 @@ StaticSemaphore_t lock_storage;
 SemaphoreHandle_t lock;
 freeink::FreeInkDisplay* panel;
 TaskHandle_t idle_task;
+bool pending;
 StaticTask_t idle_task_storage;
 constexpr std::size_t IdleStackBytes = 3072;
 static_assert(sizeof(StackType_t) == 1);
 StackType_t idle_stack[IdleStackBytes / sizeof(StackType_t)];
 
-void idle_loop(void*) {
+void idle_loop(void* argument) {
+    // The initially empty semaphore is the ready barrier. Publish either a
+    // usable panel or failure before letting *any* display client through.
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    auto& display = *static_cast<freeink::FreeInkDisplay*>(argument);
+#if NEWT_A4_WAKE_TRACE
+    display.setBusyWaitHooks(wake_trace::busy_begin, wake_trace::busy_end);
+#endif
+    wake_trace::mark(wake_trace::Event::PanelBegin);
+    display.begin();
+    const struct nb_frame frame{display.getFrameBuffer(), display.getBufferSize(),
+        display.getDisplayWidth(), display.getDisplayHeight(), display.getDisplayWidthBytes()};
+    if (nb_check_frame(&frame) == NB_OK && display.displayCommitted()) {
+        panel = &display;
+        wake_trace::mark(wake_trace::Event::PanelReady);
+    }
+    xSemaphoreGive(lock);
+
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         // A later paint restarts the wait. Add 1 tick so FreeRTOS tick
@@ -43,24 +62,34 @@ void idle_loop(void*) {
 
 }  // namespace
 
-// Parser loans take this lock before Reading samples the RTC. Starting touch
-// here would make that sample wait for the entire I2C upload.
-DisplayLock::DisplayLock() { xSemaphoreTake(lock, portMAX_DELAY); }
-DisplayLock::~DisplayLock() { xSemaphoreGive(lock); }
+// Only the UI can start the worker. It cannot service idle until the
+// notification has been consumed and the first paint has scheduled it.
+void start_display() {
+    if (pending) {
+        pending = false;
+        xTaskNotifyGive(idle_task);
+    }
+}
+
+DisplayLock::DisplayLock() {
+    // Update, failed HSPI setup and early diagnostics skip the mount trigger.
+    start_display();
+    if (lock) xSemaphoreTake(lock, portMAX_DELAY);
+}
+DisplayLock::~DisplayLock() { if (lock) xSemaphoreGive(lock); }
+bool DisplayLock::owns(const void* display) const { return panel && panel == display; }
 
 bool begin_display(freeink::FreeInkDisplay& display) {
-    lock = xSemaphoreCreateMutexStatic(&lock_storage);
-    idle_task = xTaskCreateStatic(idle_loop, "newt_epd_idle", IdleStackBytes,
-                                  nullptr, 2, idle_stack, &idle_task_storage);
-    if (!idle_task) return false;
-    DisplayLock guard;
-#if NEWT_A4_WAKE_TRACE
-    display.setBusyWaitHooks(wake_trace::busy_begin, wake_trace::busy_end);
-#endif
-    wake_trace::mark(wake_trace::Event::PanelBegin);
-    display.begin();
-    wake_trace::mark(wake_trace::Event::PanelReady);
-    panel = &display;
+    lock = xSemaphoreCreateBinaryStatic(&lock_storage);
+    if (!lock) return false;
+    const BaseType_t other_core = xPortGetCoreID() == 0 ? 1 : 0;
+    idle_task = xTaskCreateStaticPinnedToCore(idle_loop, "newt_epd_idle", IdleStackBytes,
+                                              &display, 2, idle_stack, &idle_task_storage, other_core);
+    if (!idle_task) {
+        lock = nullptr;
+        return false;
+    }
+    pending = true;
     return true;
 }
 
@@ -73,6 +102,7 @@ void service_idle() {
 
 bool sleep_display() {
     // A restart mid-transfer could leave a slave holding SDA for the next boot.
+    discard_boot_clock();
     join_touch();
     if (!lock) return true;
     DisplayLock guard;

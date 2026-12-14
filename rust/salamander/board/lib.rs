@@ -152,6 +152,8 @@ unsafe extern "C" {
     fn nb_input_begin(input: *mut c_void) -> i32;
     fn nb_millis() -> u32;
     fn nb_micros() -> u32;
+    #[cfg(feature = "a4")]
+    fn nb_a4_share_boot_clock();
     fn nb_clock_read(out: *mut u8, len: usize) -> i32;
     fn nb_clock_snapshot(out: *mut u8, len: usize) -> i32;
     fn nb_boot(out: *mut Boot) -> i32;
@@ -356,6 +358,12 @@ impl<'a> Board<'a> {
         // SAFETY: exclusive initialized sensor bus; exact private output slice.
         status(unsafe { nb_clock_read(out.as_mut_ptr(), out.len()) })?;
         Ok(out)
+    }
+    /// Share Reading's boot sample with at most one pre-paint clock consumer.
+    #[cfg(feature = "a4")]
+    pub fn share_boot_clock(&mut self) {
+        // SAFETY: the UI has exclusive RTC authority for this boot.
+        unsafe { nb_a4_share_boot_clock() }
     }
     /// The same bounded transaction for Home's clock, as the pinned bool read:
     /// every non-OK status is an incomplete snapshot, keeping the partial bytes

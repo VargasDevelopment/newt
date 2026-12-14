@@ -67,10 +67,10 @@ void boot(uint16_t destination = 1, bool mount_retry = false) {
     begin();
     at(110'000);
     mark(Event::BoardBus, 1);
-    at(120'000);
+    at(120'000, &idle_task);
     mark(Event::PanelBegin);
     unpainted_wait(130'000, 170'000);
-    at(180'000);
+    at(180'000, &idle_task);
     mark(Event::PanelReady);
     if (mount_retry) {
         at(185'000);
@@ -78,7 +78,7 @@ void boot(uint16_t destination = 1, bool mount_retry = false) {
         at(188'000);
         mark(Event::MountEnd, 4);  // NB_IO
     }
-    at(190'000);
+    at(mount_retry ? 190'000 : 115'000);
     mark(Event::MountBegin);
     at(240'000);
     mark(Event::MountEnd);

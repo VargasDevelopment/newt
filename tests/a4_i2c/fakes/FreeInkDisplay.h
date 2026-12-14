@@ -20,12 +20,13 @@ public:
     uint8_t frame[96 * 552]{};
     unsigned paints = 0;
     bool asleep = false;
-    void begin() {}
-    void controllerIdle() {}
-    void deepSleep() { assert(!loader_live); asleep = true; }
-    uint8_t measureA4Vcom() { return 0; }
-    void setA4Vcom(uint8_t) {}
-    uint8_t* getFrameBuffer() { return frame; }
+    bool ready = false, no_frame = false, sampled = false;
+    void begin();
+    void controllerIdle() { assert(ready); }
+    void deepSleep() { assert(ready && !loader_live); asleep = true; }
+    uint8_t measureA4Vcom() { assert(ready && "early VCOM"); sampled = true; return 0; }
+    void setA4Vcom(uint8_t) { assert(ready); }
+    uint8_t* getFrameBuffer() { assert(ready && "early frame"); return no_frame ? nullptr : frame; }
     uint32_t getBufferSize() { return sizeof(frame); }
     uint16_t getDisplayWidth() { return 768; }
     uint16_t getDisplayHeight() { return 552; }
