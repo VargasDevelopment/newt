@@ -135,12 +135,24 @@ def main():
             result = run(PORT, "no-barrier")
             assert result.returncode and "display barrier" in result.stderr, result.stderr
             print("PASS display barrier negative control", flush=True)
+            for name, removed, witness in (
+                ("sleep-cache", "    discard_boot_clock();", "stale boot clock"),
+                ("uncommitted", " && display.displayCommitted()", "failed panel published"),
+            ):
+                assert worker.count(removed) == 1
+                compile_wake(wake, worker.replace(removed, ""))
+                result = run(PORT, name)
+                assert result.returncode and witness in result.stderr, (name, result.stderr)
+                print(f"PASS {name} negative control", flush=True)
             start = "    salamander::a4::start_touch();\n"
+            discard = "    salamander::a4::discard_boot_clock();\n"
             loan = "    auto* data = d.lendBuildStorage(&bytes);"
             for name, before, after, witness in (
                 ("early-vcom", "    salamander::a4::DisplayLock lock;\n    if (!lock.owns(display)) return 0;",
                  "", "early VCOM"),
                 ("serial-mount", "    salamander::a4::start_display();", "", "mount missed panel overlap"),
+                ("bw-cache", discard + start + "    panel.displayBuffer", start + "    panel.displayBuffer", "stale boot clock"),
+                ("gray-cache", discard + start + "    return paint.done", start + "    return paint.done", "stale boot clock"),
                 ("loan-start", loan, start + loan, "build storage started touch"),
                 ("bw-start", start + "    panel.displayBuffer", "    panel.displayBuffer", "B/W paint missed touch start"),
                 ("gray-start", start + "    return paint.done", "    return paint.done", "gray paint missed touch start"),
@@ -164,6 +176,7 @@ def main():
                  "    gpio_hold_dis(latch);\n    gpio_set_direction(latch, GPIO_MODE_OUTPUT);", "wake released the battery latch too early"),
                 ("board-bus", "a4_startup.h", "if (begun != ESP_OK) return;",
                  "a4_i2c::begin();", "started a client before bus"),
+                ("prepare-cache", "a4_startup.h", "    discard_boot_clock();", "", "clock cached"),
                 ("sleep-light", "a4_startup.h", "digitalWrite(profile.i2cFrontlight.enable, LOW);",
                  "digitalWrite(profile.i2cFrontlight.enable, HIGH);", "sleep left the light on"),
                 ("sleep-touch", "a4_startup.h", "{0xe0, 0x88}", "{0xe0, 0x00}", "sleep left touch awake"),
@@ -207,6 +220,7 @@ def main():
                 (0, "multitouch", "frame[0] < 5 ? frame[0] : 5", "frame[0] < 5 ? frame[0] : 4", "glass must win"),
                 (0, "two-fingers", "if (glass) return Contact::Invalid;", "if (glass) break;", "expected a panel event"),
                 (0, "calibration", "fit.rawMinY, fit.rawMaxY", "0, Board.displayHeight - 1", "wrong board fit"),
+                (1, "late-sample", "sampled_ms = now;", "sampled_ms = nb_millis();", "stale boot clock"),
                 (1, "stale", "now - sampled_ms < 900", "now - sampled_ms <= 901", "stale boot clock"),
                 (1, "minute", " && out[0] != 0x59", "", "stale boot clock"),
                 (1, "cache-failure", "first && result == NB_OK", "first", "stale boot clock"),

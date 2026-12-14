@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "board.h"
+
 namespace freeink { class FreeInkDisplay; }
 
 namespace salamander::a4 {
@@ -12,6 +14,7 @@ public:
     DisplayLock();
     ~DisplayLock();
     bool owns(const void* display) const;
+    int32_t frame(void* display, struct nb_frame& out) const;
     DisplayLock(const DisplayLock&) = delete;
     DisplayLock& operator=(const DisplayLock&) = delete;
 };

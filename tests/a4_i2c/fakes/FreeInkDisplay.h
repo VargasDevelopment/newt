@@ -20,12 +20,13 @@ public:
     uint8_t frame[96 * 552]{};
     unsigned paints = 0;
     bool asleep = false;
-    bool ready = false, no_frame = false, sampled = false;
+    bool ready = false, no_frame = false, committed = true, sampled = false;
+    void require_panel() { assert(ready && committed && !no_frame && "failed display used"); }
     void begin();
-    void controllerIdle() { assert(ready); }
+    void controllerIdle() { require_panel(); }
     void deepSleep() { assert(ready && !loader_live); asleep = true; }
     uint8_t measureA4Vcom() { assert(ready && "early VCOM"); sampled = true; return 0; }
-    void setA4Vcom(uint8_t) { assert(ready); }
+    void setA4Vcom(uint8_t) { require_panel(); }
     uint8_t* getFrameBuffer() { assert(ready && "early frame"); return no_frame ? nullptr : frame; }
     uint32_t getBufferSize() { return sizeof(frame); }
     uint16_t getDisplayWidth() { return 768; }
@@ -36,8 +37,8 @@ public:
         *bytes = sizeof(frame);
         return frame;
     }
-    void returnBuildStorage() {}
-    bool displayCommitted() { return true; }
+    void returnBuildStorage() { require_panel(); }
+    bool displayCommitted() { return committed; }
     void displayBuffer(RefreshMode, bool) {
         assert(display_mutex->held);
         if (++paints == 1) {

@@ -82,20 +82,19 @@ unsafe extern "C" {
 }
 
 impl crate::Board<'_> {
-    pub fn calibrate_vcom(&mut self, backend: &mut impl Backend) {
-        if !self.display_ready {
-            return;
-        }
+    pub fn calibrate_vcom(&mut self, backend: &mut impl Backend) -> Result<(), crate::Error> {
+        // Join before touching NVS. A failed panel must never consume a calibration attempt.
+        self.frame()?;
         let display = self.display.as_ptr();
         // The native boundary serializes controller access. Boot calls this
         // before the first paint, since auto-measure alters the panel image.
         let value = calibrate(backend, || {
-            // SAFETY: `self.display_ready` guarantees `display` points to the
-            // initialized board display for the duration of this boot call.
+            // SAFETY: frame() joined the worker and validated the live display.
             unsafe { nb_a4_sample_vcom(display) }
         });
-        // SAFETY: `self.display_ready` guarantees `display` is valid and live.
+        // SAFETY: the same exclusive display lease is still live.
         unsafe { nb_a4_set_vcom(display, value) };
+        Ok(())
     }
 
     pub fn service_display_idle(&mut self) {

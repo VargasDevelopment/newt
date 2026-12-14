@@ -114,10 +114,9 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
 // diagnostic paths. A failed begin has no framebuffer to paint a reason on.
 #[cfg(feature = "a4")]
 fn finish_panel(board: &mut Board<'_>, log: &mut impl core::fmt::Write, mut nvs: Sdk552) -> Sdk552 {
-    if board.frame().is_err() {
+    if board.calibrate_vcom(&mut crate::nvs::NvsBlobBackend::new(&mut nvs)).is_err() {
         stop(log, None, "display buffer unavailable");
     }
-    board.calibrate_vcom(&mut crate::nvs::NvsBlobBackend::new(&mut nvs));
     nvs
 }
 

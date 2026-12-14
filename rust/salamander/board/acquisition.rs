@@ -10,7 +10,7 @@ impl<'a> Board<'a> {
     /// # Safety
     /// The complete ownership and SDK startup contract of acquire_x3 applies.
     /// On A4 the static display lives until reset, even on a failed mount.
-    /// Validate the first frame before calibration and starting input.
+    /// Calibration validates the first frame before input starts.
     /// The SDK input remains unused until the sole PendingInput is consumed;
     /// no input queue/task or other SDK owner may be started independently.
     pub unsafe fn acquire_x3_panel_deferred_input(

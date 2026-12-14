@@ -18,9 +18,16 @@ from a4_clock_update_test import OPEN_UPDATE, write_a4_world
 VCOM_SOURCE = ROOT / "rust/salamander/board/a4_vcom.rs"
 CONTROL_WRAPPER = """
 pub struct Board<'a> {
-    display_ready: bool,
     display: core::ptr::NonNull<core::ffi::c_void>,
     _life: core::marker::PhantomData<&'a mut ()>,
+}
+#[unsafe(no_mangle)]
+extern "C" fn nb_a4_sample_vcom(_: *mut core::ffi::c_void) -> u8 { 0 }
+#[unsafe(no_mangle)]
+extern "C" fn nb_a4_set_vcom(_: *mut core::ffi::c_void, _: u8) {}
+pub struct Error;
+impl Board<'_> {
+    fn frame(&mut self) -> Result<(), Error> { Err(Error) }
 }
 #[path = "a4_vcom.rs"]
 mod vcom;
@@ -52,7 +59,10 @@ pub(super) fn verify_vcom_controls() {
         }
         fn readback_durable(&self) -> bool { true }
     }
+    let mut board = crate::Board { display: core::ptr::NonNull::dangling(), _life: core::marker::PhantomData };
     let mut stored = FakeNvs::default();
+    assert!(board.calibrate_vcom(&mut stored).is_err() && stored.0 == [None; 2],
+            "failed frame consumed calibration");
     assert_eq!(RecordStore::<_, Calibration, 20>::new(&mut stored).save(([0x38, 0x3c, 0x3a], 0)), Commit::Saved);
     let mut cold_boot = FakeNvs(stored.0);
     assert_eq!(calibrate(&mut cold_boot, || panic!("cold boot attempted a fourth AMV")), 0x3a);
@@ -66,6 +76,7 @@ pub(super) fn verify_vcom_controls() {
 }
 """
 CONTROLS = (
+    ("failed-frame", "self.frame()?;", "", "failed frame consumed calibration"),
     ("durable-restore", "Load::Loaded(state) => state,", "Load::Loaded(_) => ([0; 3], 0),",
      "cold boot attempted a fourth AMV"),
     ("failure-cap", "if failures >= MAX_FAILURES {", "if false && failures >= MAX_FAILURES {",

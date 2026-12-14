@@ -2,8 +2,8 @@
 #pragma once
 #include <cstdint>
 
-enum class PanelCase { NoTask, Sample, NoFrame, NoCard, Update, Loan, Idle, Sleep, Gray, Paint };
-enum class ClockCase { Reuse, Minute, Invalid, Expired, Write, Refused, Sleep, Raw, Update };
+enum class PanelCase { NoTask, Sample, NoFrame, Uncommitted, NoCard, Update, Loan, Idle, Sleep, Gray, Paint };
+enum class ClockCase { Reuse, Minute, Invalid, Expired, SlowRead, Paint, GrayPaint, Write, Refused, Sleep, Raw, Update };
 
 void display_scenario(PanelCase scenario);
 void clock_scenario(ClockCase scenario, uint8_t* registers);

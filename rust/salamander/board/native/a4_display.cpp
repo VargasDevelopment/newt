@@ -26,6 +26,14 @@ constexpr std::size_t IdleStackBytes = 3072;
 static_assert(sizeof(StackType_t) == 1);
 StackType_t idle_stack[IdleStackBytes / sizeof(StackType_t)];
 
+int32_t checked_frame(freeink::FreeInkDisplay& display, struct nb_frame& out) {
+    const struct nb_frame frame{display.getFrameBuffer(), display.getBufferSize(),
+        display.getDisplayWidth(), display.getDisplayHeight(), display.getDisplayWidthBytes()};
+    const auto status = nb_check_frame(&frame);
+    if (status == NB_OK) out = frame;
+    return status;
+}
+
 void idle_loop(void* argument) {
     // The initially empty semaphore is the ready barrier. Publish either a
     // usable panel or failure before letting *any* display client through.
@@ -36,9 +44,8 @@ void idle_loop(void* argument) {
 #endif
     wake_trace::mark(wake_trace::Event::PanelBegin);
     display.begin();
-    const struct nb_frame frame{display.getFrameBuffer(), display.getBufferSize(),
-        display.getDisplayWidth(), display.getDisplayHeight(), display.getDisplayWidthBytes()};
-    if (nb_check_frame(&frame) == NB_OK && display.displayCommitted()) {
+    struct nb_frame frame{};
+    if (checked_frame(display, frame) == NB_OK && display.displayCommitted()) {
         panel = &display;
         wake_trace::mark(wake_trace::Event::PanelReady);
     }
@@ -78,6 +85,10 @@ DisplayLock::DisplayLock() {
 }
 DisplayLock::~DisplayLock() { if (lock) xSemaphoreGive(lock); }
 bool DisplayLock::owns(const void* display) const { return panel && panel == display; }
+
+int32_t DisplayLock::frame(void* display, struct nb_frame& out) const {
+    return owns(display) ? checked_frame(*panel, out) : NB_IO;
+}
 
 bool begin_display(freeink::FreeInkDisplay& display) {
     lock = xSemaphoreCreateBinaryStatic(&lock_storage);

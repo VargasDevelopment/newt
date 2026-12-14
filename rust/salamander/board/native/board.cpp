@@ -106,28 +106,31 @@ int32_t nb_frame(void *display, struct nb_frame *out) {
     if (!out) return NB_NULL;
     *out = {}; // Failed calls never publish a stale pointer.
     if (!display) return NB_NULL;
-    auto& d = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
-    if (!lock.owns(display)) return NB_IO;
-#endif
+    return lock.frame(display, *out);
+#else
+    auto& d = *static_cast<Display*>(display);
     const struct nb_frame f{d.getFrameBuffer(), d.getBufferSize(),
         d.getDisplayWidth(), d.getDisplayHeight(), d.getDisplayWidthBytes()};
     const auto status = nb_check_frame(&f);
     if (status == NB_OK) *out = f;
     return status;
+#endif
 }
 int32_t nb_lend_build(void *display, struct nb_storage *out) {
     if (!out) return NB_NULL;
     *out = {};
     if (!display) return NB_NULL;
     struct nb_frame before{};
-    const auto status = nb_frame(display, &before);
-    if (status != NB_OK) return status;
-    auto& d = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    const auto status = lock.frame(display, before);
+#else
+    const auto status = nb_frame(display, &before);
 #endif
+    if (status != NB_OK) return status;
+    auto& d = *static_cast<Display*>(display);
     uint32_t bytes = 0; // Match SDK declaration, not host unsigned-long width.
     auto* data = d.lendBuildStorage(&bytes);
     if (!data) return NB_IO; // SDK failed acquisition; nothing to return.
@@ -176,13 +179,17 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     if (!display) return NB_NULL;
     if (mode > 2 || turn_off > 1) return NB_MODE;
     struct nb_frame f{};
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+    const auto status = lock.frame(display, f);
+#else
     const auto status = nb_frame(display, &f);
+#endif
     if (status != NB_OK) return status;
     const Display::RefreshMode modes[]{Display::FULL_REFRESH,
         Display::HALF_REFRESH, Display::FAST_REFRESH};
     auto& panel = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
-    salamander::a4::DisplayLock lock;
     wake_trace::Paint paint{uint16_t(mode)};
     salamander::a4::discard_boot_clock();
     salamander::a4::start_touch();

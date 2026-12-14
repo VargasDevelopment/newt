@@ -114,6 +114,7 @@ void display_scenario(PanelCase scenario) {
     }
     assert(nb_acquire_panel(&panel, &probe) == NB_OK);
     panel.no_frame = scenario == PanelCase::NoFrame;
+    panel.committed = scenario != PanelCase::Uncommitted;
     mount_fails = scenario == PanelCase::NoCard;
     if (scenario != PanelCase::Update) assert(nb_mount_sd() == (mount_fails ? NB_IO : NB_OK));
     switch (scenario) {
@@ -124,12 +125,24 @@ void display_scenario(PanelCase scenario) {
         finish_touch();
         break;
     case PanelCase::NoFrame:
-        assert(nb_frame(&panel, &frame) == NB_IO && !frame.data);
+    case PanelCase::Uncommitted: {
+        uint32_t result{};
+        assert(nb_frame(&panel, &frame) == NB_IO && !frame.data && "failed panel published");
         assert(nb_lend_build(&panel, &storage) == NB_IO && !storage.data);
         assert(nb_update(&panel, 0, 0) == NB_IO);
         nb_a4_sample_vcom(&panel);
+        nb_a4_set_vcom(&panel, 0x32);
+        nb_return_build(&panel);
+        service_idle();
+        assert(nb_gray_encoding(&panel, 2, &result) == NB_IO);
+        assert(nb_gray_base(&panel, 2, 0, 0, 0, &result) == NB_IO);
+        assert(nb_gray_copy(&panel, 0, nullptr, 0) == NB_IO);
+        assert(nb_gray_display(&panel, 1) == NB_IO);
+        assert(nb_gray_binary_focus(&panel, 1, 0, &result) == NB_IO);
+        assert(nb_gray_cleanup_frame(&panel) == NB_IO);
         assert(!panel.sampled && sleep_display() && !panel.asleep);
         break;
+    }
     case PanelCase::NoCard: assert(nb_frame(&panel, &frame) == NB_OK && "frame missed display barrier"); break;
     case PanelCase::Update:  // Update boot, no card
     case PanelCase::Sample:
@@ -159,6 +172,7 @@ void wait_ticks(TickType_t ticks);
 uint32_t nb_millis() { return fake_time_us() / 1000; }
 
 void clock_scenario(ClockCase scenario, uint8_t* registers) {
+    Display panel;
     if (scenario != ClockCase::Update) nb_a4_share_boot_clock();
     registers[2] = scenario == ClockCase::Minute ? 0x59 : scenario == ClockCase::Invalid ? 0x80 : 0x15;
     uint8_t raw[16]{};
@@ -175,6 +189,16 @@ void clock_scenario(ClockCase scenario, uint8_t* registers) {
     case ClockCase::Update:
     case ClockCase::Invalid: break;
     case ClockCase::Expired: wait_ticks(900); break;
+    case ClockCase::SlowRead: wait_ticks(899); break; // The first burst spent another tick waiting.
+    case ClockCase::Paint:
+    case ClockCase::GrayPaint: {
+        struct nb_probe probe{};
+        assert(nb_acquire_panel(&panel, &probe) == NB_OK && begin_touch() == ESP_OK);
+        if (scenario == ClockCase::Paint) assert(nb_update(&panel, 0, 0) == NB_OK && "display barrier skipped");
+        else assert(nb_gray_display(&panel, 1) == NB_OK);
+        finish_touch();
+        break;
+    }
     case ClockCase::Write: {
         const uint8_t change[]{0x16, 0x58, 0x23, 5, 0x29, 2, 0x24};
         assert(nb_clock_write(0, change, sizeof(change)));

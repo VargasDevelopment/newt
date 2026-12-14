@@ -967,11 +967,25 @@ int main() {
     read_touch();
     loader_scenarios();
     for (auto test : {ClockCase::Reuse, ClockCase::Minute, ClockCase::Invalid, ClockCase::Expired,
+                      ClockCase::SlowRead, ClockCase::Paint, ClockCase::GrayPaint,
                       ClockCase::Write, ClockCase::Refused, ClockCase::Sleep, ClockCase::Raw, ClockCase::Update}) {
-        isolated([test] { clock_scenario(test, clock_registers.data()); });
+        isolated([test] {
+            yield_at_write = 100;
+            if (test == ClockCase::SlowRead) during_operation = [] { wait_ticks(1); };
+            clock_scenario(test, clock_registers.data());
+        });
     }
+    isolated([] {
+        uint8_t snapshot[16]{};
+        clock_registers[2] = 0x15;
+        nb_a4_share_boot_clock();
+        assert(nb_clock_snapshot(snapshot, sizeof(snapshot)) == NB_OK);
+        prepare_peripherals_for_sleep();
+        assert(nb_clock_snapshot(snapshot, sizeof(snapshot)) == NB_IO && "sleep kept the bus published or clock cached");
+    });
     std::puts("PASS A4 one-use boot snapshot, expiry, minute, write, sleep and failure");
-    for (auto test : {PanelCase::NoTask, PanelCase::Sample, PanelCase::NoFrame, PanelCase::NoCard,
+    for (auto test : {PanelCase::NoTask, PanelCase::Sample, PanelCase::NoFrame, PanelCase::Uncommitted,
+                      PanelCase::NoCard,
                       PanelCase::Update, PanelCase::Loan, PanelCase::Idle, PanelCase::Sleep, PanelCase::Gray,
                       PanelCase::Paint}) {
         isolated([test] { yield_at_write = 100; display_scenario(test); });
