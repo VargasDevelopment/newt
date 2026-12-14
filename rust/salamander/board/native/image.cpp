@@ -5,6 +5,8 @@
 #include <esp_partition.h>
 #include <mbedtls/sha256.h>
 #if FREEINK_DEVICE_EEGO_A4
+#include <esp_flash.h>
+#include <esp_flash_partitions.h>
 #include "a4_peripherals.h"
 #endif
 extern "C" {
@@ -42,6 +44,23 @@ int32_t nb_image_partition_bytes(const void* partition, uint32_t* out) {
     *out = static_cast<const esp_partition_t*>(partition)->size;
     return ESP_OK;
 }
+#if FREEINK_DEVICE_EEGO_A4
+// SHA-256 of the whole table the bootloader read, erased tail included.
+int32_t nb_image_table_sha256(uint8_t* out) {
+    if (!out) return ESP_ERR_INVALID_ARG;
+    uint8_t chunk[256];
+    mbedtls_sha256_context context;
+    mbedtls_sha256_init(&context);
+    int32_t result = mbedtls_sha256_starts(&context, 0);
+    for (uint32_t at = 0; result == ESP_OK && at < ESP_PARTITION_TABLE_MAX_LEN; at += sizeof chunk) {
+        result = esp_flash_read(nullptr, chunk, ESP_PARTITION_TABLE_OFFSET + at, sizeof chunk);
+        if (result == ESP_OK) result = mbedtls_sha256_update(&context, chunk, sizeof chunk);
+    }
+    if (result == ESP_OK) result = mbedtls_sha256_finish(&context, out);
+    mbedtls_sha256_free(&context);
+    return result;
+}
+#endif
 int32_t nb_image_partition_read(const void* partition, uint32_t at, uint8_t* out, size_t bytes) {
     if (!partition) return ESP_ERR_INVALID_ARG;
     return esp_partition_read(static_cast<const esp_partition_t*>(partition), at, out, bytes);

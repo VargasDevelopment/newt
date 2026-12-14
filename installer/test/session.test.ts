@@ -98,6 +98,52 @@ describe('factory A4', () => {
     expect(image.length).toBeLessThan(0x500000);
     expect(await release(image)).toBeNull();
   });
+
+  // appImage's fixed parts take 639 bytes; images end on 16-byte boundaries,
+  // so the first whole image past the usable bytes is 16 bytes longer.
+  const newtOf = (bytes: number) => appImage({ ...NEWT, extra: bytes - 639 }, A4);
+  // A factory A4 running stock; the ceilings are the survey's, so these
+  // cases stop at consent and leave the size-blind writes to the cases above.
+  async function factoryA4(newt: Promise<Firmware | null>): Promise<{ device: FakeX3; session: Session<'port'> }> {
+    const device = new FakeX3();
+    device.chip = romChip(A4);
+    device.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
+    device.flash.set(await appImage({ project: 'eegoread_firmware', version: 'V1.1.7' }, A4), 0x10000);
+    return { device, session: new Session<'port'>({ requestPort: async () => 'port', open: async () => device, newt, wait: async () => {} }, true, A4) };
+  }
+  const consentToApp1 = { kind: 'consent', survey: { plan: { target: 1 } } };
+
+  it('offers a Newt release of exactly the usable 4,718,592 bytes', async () => {
+    const image = await newtOf(4_718_592);
+    expect(image.length).toBe(A4.slots.usableBytes);
+    const { session } = await factoryA4(release(image));
+    await session.installNewt();
+    session.next();
+    expect(session.screen).toMatchObject(consentToApp1);
+  });
+
+  it('keeps a Newt image out of the reserve however it arrives', async () => {
+    const image = await newtOf(4_718_592 + 16);
+    expect(image.length).toBeLessThan(A4.slots.bytes);
+    expect(await checkFile(image, A4)).toEqual({ ok: false, problem: 'too-large' });
+    // The survey holds the line for a firmware no file check produced.
+    const identity = classify(image.subarray(0, HEAD_BYTES), A4);
+    const { device, session } = await factoryA4(Promise.resolve({ name: firmwareName(identity), image, identity, target: A4.id }));
+    await session.installNewt();
+    expect(session.screen).toEqual({ kind: 'error', problem: { code: 'bad-file', problem: 'too-large' } });
+    expect(device.writes).toEqual([]);
+  });
+
+  it('offers another firmware that fills the whole slot', async () => {
+    const image = await appImage({ ...CROSSPOINT, extra: A4.slots.bytes - 639 }, A4);
+    expect(image.length).toBe(A4.slots.bytes);
+    const { session } = await factoryA4(Promise.resolve(null));
+    session.chooseOther();
+    session.chosen(await checkFile(image, A4));
+    await session.installChosen();
+    session.next();
+    expect(session.screen).toMatchObject(consentToApp1);
+  });
 });
 
 describe('installing', () => {

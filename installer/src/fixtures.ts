@@ -32,7 +32,9 @@ export async function appImage(spec: AppSpec, profile: TargetProfile = X3): Prom
     mark.set(ascii(spec.newt.version), identityAt);
     mark.set(ascii(spec.newt.build), identityAt + 24);
   }
-  const filler = Uint8Array.from({ length: 255 + (spec.extra ?? 0) }, (_, i) => i & 0xff);
+  // Plain loops: multi-megabyte A4 boundary images would crawl through Array.from and reduce.
+  const filler = new Uint8Array(255 + (spec.extra ?? 0));
+  for (let i = 0; i < filler.length; i++) filler[i] = i & 0xff;
   // Segment lengths are a multiple of 4, as esptool writes them; the zeros keep the checksum.
   const unpadded = descriptor.length + mark.length + filler.length;
   const payload = new Uint8Array(unpadded + (-unpadded & 3));
@@ -49,7 +51,9 @@ export async function appImage(spec: AppSpec, profile: TargetProfile = X3): Prom
   view.setUint32(24, 0x3c000020, true);
   view.setUint32(28, payload.length, true);
   data.set(payload, 32);
-  data[digestAt - 1] = payload.reduce((sum, byte) => sum ^ byte, 0xef);
+  let checksum = 0xef;
+  for (let i = 0; i < payload.length; i++) checksum ^= payload[i]!;
+  data[digestAt - 1] = checksum;
   data.set(fromHex(await sha256Hex(data.subarray(0, digestAt))), digestAt);
   return data;
 }

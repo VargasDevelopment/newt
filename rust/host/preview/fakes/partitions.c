@@ -12,6 +12,8 @@
  *                 erase or write, or reread: a read after this boot wrote
  *                 that part) whose SDK call fails after doing nothing
  *   slot.lose     PART names whose writes report success but never land
+ * partitions/table.bin, when present, is the partition table at 0x8000;
+ * otherwise the table is the profile's own (NEWT_PREVIEW_TABLE_SHA256).
  * freeze point: slot.write (the Installing page, at the first app write). */
 #include "fixture.h"
 #include "../../../firmware/native/firmware_version.h"
@@ -128,3 +130,19 @@ int32_t nb_image_hash_update(void *context, const uint8_t *input, size_t bytes) 
     return mbedtls_sha256_update(context, input, bytes);
 }
 int32_t nb_image_hash_finish(void *context, uint8_t *out) { return mbedtls_sha256_finish(context, out); }
+int32_t nb_image_table_sha256(uint8_t *out) {
+    static const uint8_t own[32] = {NEWT_PREVIEW_TABLE_SHA256};
+    uint8_t table[0xc00];
+    FILE *file = fopen(preview_path("partitions/table.bin"), "rb");
+    if (!file) { memcpy(out, own, sizeof own); return 0; }
+    size_t length = fread(table, 1, sizeof table, file);
+    fclose(file);
+    if (length != sizeof table) return ESP_FAIL;
+    mbedtls_sha256_context context;
+    mbedtls_sha256_init(&context);
+    int32_t result = mbedtls_sha256_starts(&context, 0);
+    if (result == 0) result = mbedtls_sha256_update(&context, table, sizeof table);
+    if (result == 0) result = mbedtls_sha256_finish(&context, out);
+    mbedtls_sha256_free(&context);
+    return result;
+}

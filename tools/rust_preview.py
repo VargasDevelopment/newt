@@ -18,6 +18,7 @@ are used up and the loop is idle.
 """
 import atexit
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -210,7 +211,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
         (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
     build.posix_objects(build.native_io(native_io), PREVIEW / 'fakes/ports.c',
                         extra=[('download', work / 'download.c'), *others], directory=directory,
-                        defines=(*defines, f'-DNEWT_PREVIEW_SLOT_BYTES={(A4 if a4 else X3).slot_bytes}'))
+                        defines=(*defines, *partition_defines(A4 if a4 else X3)))
     if a4:
         build_a4_panel(build)
     features = FEATURES if dev_usb else tuple(f for f in FEATURES if f != 'dev-usb')
@@ -226,6 +227,12 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
         key: env[key] for key in ('RUSTC', 'CARGO_HOME', 'NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE')}}, indent=1) + '\n')
     cli(firmware, None if a4 else BINARY, a4=a4)
     return firmware
+
+
+def partition_defines(profile):
+    """The partition fake's default device: the profile's slots and table."""
+    digest = ','.join(f'{byte:#04x}' for byte in hashlib.sha256(profile.partition_table).digest())
+    return f'-DNEWT_PREVIEW_SLOT_BYTES={profile.slot_bytes}', f'-DNEWT_PREVIEW_TABLE_SHA256={digest}'
 
 
 def build_a4_panel(build):

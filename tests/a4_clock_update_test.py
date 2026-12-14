@@ -6,8 +6,10 @@ register fake (tests/a4_i2c/owner_test.cpp) and host partition/radio/HTTPS
 fakes. Covers PCF8563 CLKOUT disable, calendar read/write, VL/STOP/TEST/BCD
 refusal, UTC/12h/24h/timezone/day-boundary display, A4 Update mode entry,
 wrong-target X3 refusal (card and online format-1/format-2), valid A4 format-2
-download/install, HTTP Date -> PCF8563 write/read-back/recovery, and clean
-cancel/return to Reading.
+download/install, HTTP Date -> PCF8563 write/read-back/recovery, clean
+cancel/return to Reading, and the factory table's install limits: a Newt image
+of exactly the usable bytes installs; one byte or one image block over, or any
+other partition table, is refused before a write.
 
 These are Virtual A4 host facts only; physical RF, TLS, and PCF8563 battery
 retention remain hardware checks.
@@ -24,7 +26,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rust/host/preview")]
 from a4_touch_journey_test import panel_tap
-from device_profiles import A4, X3  # noqa: E402
+from device_profiles import A4, REGISTRY, X3, partition_table  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 import host_common  # noqa: E402
 import preview_driver  # noqa: E402
@@ -59,10 +61,21 @@ CONTROLS = (
      "        let _ = (page, into);\n        Ok(false)"),
 )
 
+# Each breaks one install limit, so only check_install_limits reruns:
+# (name, firmware edits, dependency edits under rust/).
+LIMIT_CONTROLS = (
+    ("table-guard", [("update_install.rs", "        if !self.partitions.table_is_current() { return 0; }\n", "")], []),
+    # Without the Newt cap only the 5 MiB slot limits a card offer.
+    ("usable-cap", [], [("core/src/slot_installer.rs",
+                         "if (newt && manifest.size > USABLE_SLOT_BYTES) || manifest.size > slot_bytes",
+                         "if manifest.size > slot_bytes")]),
+)
 
-def target_image(profile, version, project="Newt"):
-    """Small valid ESP app image carrying `profile`'s chip ID and Newt mark."""
-    data = bytearray(512)
+
+def target_image(profile, version, project="Newt", total=None):
+    """Valid ESP app image carrying `profile`'s chip ID and Newt mark: small,
+    or exactly `total` bytes (whole images end on 16-byte boundaries)."""
+    data = bytearray(512 if total is None else total - 72)
     data[0:4] = struct.pack("<I", 0xabcd5432)
     data[16:16 + len(version)] = version.encode()
     data[48:48 + len(project)] = project.encode()
@@ -399,8 +412,69 @@ def check_update_mode_and_network_clock(binary):
             return "Home installed an update"
 
 
+def foreign_tables():
+    """Tables that are not the factory one. The first three keep its app0,
+    app1 and otadata, so only the whole-table rule refuses them."""
+    factory = next(device["partitions"] for device in REGISTRY["devices"] if device["id"] == A4.id)
+    nvs, otadata, *_, coredump = factory
+
+    def entry(label, kind, subtype, offset, size):
+        return {"type": kind, "subtype": subtype, "offset": offset, "size": size, "label": label, "flags": 0}
+    return {
+        "a third OTA app after a gap": partition_table([*factory, entry("app3", 0, 0x13, 0xa10000, 0x10000)]),
+        "a second otadata": partition_table([*factory, entry("otadata2", 1, 0, 0xa10000, 0x2000)]),
+        "a stray byte past the table's end": A4.partition_table[:-1] + b"\0",
+        "the planned native table": partition_table([nvs, otadata, entry("app0", 0, 0x10, 0x10000, 0x7f0000),
+                                                     entry("app1", 0, 0x11, 0x800000, 0x7f0000), coredump]),
+    }
+
+
+def card_install(binary, payload, manifest, table=None):
+    """Offer `payload` on the card and press Install, with `table` at 0x8000
+    (default: the profile's); None when it installed whole into app1,
+    otherwise why not. A refusal must leave flash as it was."""
+    with tempfile.TemporaryDirectory(prefix="a4-card-limit-") as scratch:
+        world = Path(scratch)
+        write_a4_world(world, binary=binary)
+        if table is not None:
+            (world / "partitions/table.bin").write_bytes(table)
+        (world / "card/Newt/Update/newt.bin").write_bytes(payload)
+        (world / "card/Newt/Update/newt.manifest").write_bytes(manifest)
+        before_ota = (world / "partitions/otadata.bin").read_bytes()
+        _, log = rust_preview.run(binary, world, [*OPEN_UPDATE, CONFIRM])
+        app1 = world / "partitions/app1.bin"
+        if "Newt restarting into the new Newt" in log:
+            installed = app1.read_bytes()[:len(payload)] == payload and rust_preview.other_slot_selected(world)
+            return None if installed else "installed something other than the offer"
+        if app1.exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
+            return "a refused install modified flash"
+        return "refused"
+
+
+def check_install_limits(binary):
+    """The factory A4's usable slot and table, through the real install adapter."""
+    usable = A4.usable_bytes
+    exact = target_image(A4, update_fixtures.NEWER, total=usable)
+    # The factory table as the bootloader reads it, hashed by the firmware.
+    if card_install(binary, exact, target_manifest(A4, update_fixtures.NEWER, exact), A4.partition_table) is not None:
+        return f"A4 did not install a Newt image of exactly its usable {usable} bytes"
+    # The first whole image past the usable bytes, still well inside the 5 MiB slot.
+    over = target_image(A4, update_fixtures.NEWER, total=usable + 16)
+    if card_install(binary, over, target_manifest(A4, update_fixtures.NEWER, over)) != "refused":
+        return f"A4 installed a {usable + 16}-byte Newt image into its reserve"
+    odd = exact + b"\xff"
+    if card_install(binary, odd, target_manifest(A4, update_fixtures.NEWER, odd)) != "refused":
+        return f"A4 installed a {usable + 1}-byte Newt offer"
+    small = target_image(A4, update_fixtures.NEWER)
+    manifest = target_manifest(A4, update_fixtures.NEWER, small)
+    for name, table in foreign_tables().items():
+        if card_install(binary, small, manifest, table) != "refused":
+            return f"A4 installed under {name}"
+
+
 def check(binary):
-    return check_clock_display_and_refusals(binary) or check_update_mode_and_network_clock(binary)
+    return (check_clock_display_and_refusals(binary) or check_update_mode_and_network_clock(binary)
+            or check_install_limits(binary))
 
 
 def main():
@@ -414,7 +488,13 @@ def main():
         control = rust_preview.build([(source, old, new)], a4=True)
         assert check(control) is not None, f"negative control {name} unexpectedly passed"
         print(f"PASS Virtual A4 clock/update negative control: {name}", flush=True)
-    print(f"PASS Virtual A4 PCF8563 clock and Update mode; each of {len(CONTROLS)} controls fails")
+    with rust_preview.dependency_control_batch(a4=True) as build:
+        for name, edits, dependencies in LIMIT_CONTROLS:
+            control = build(edits, dependencies=dependencies)
+            assert check_install_limits(control) is not None, f"negative control {name} unexpectedly passed"
+            print(f"PASS Virtual A4 install limit negative control: {name}", flush=True)
+    controls = len(CONTROLS) + len(LIMIT_CONTROLS)
+    print(f"PASS Virtual A4 PCF8563 clock and Update mode; each of {controls} controls fails")
 
 
 if __name__ == "__main__":

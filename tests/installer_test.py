@@ -84,6 +84,11 @@ CONTROLS = {
         ('src/view.ts', "h('span', { class: 'for' }, `for ${device.name}`)", "h('span', { class: 'for' }, 'for Xteink X3')"),
     'a Newt release consumes the reserved sectors':
         ('src/image.ts', 'data.length > profile.slots.usableBytes', 'data.length > profile.slots.bytes'),
+    'a Newt file chosen as another firmware fills the reserve':
+        ('src/image.ts', 'if (length > imageCeiling(identity, profile))', 'if (length > profile.slots.bytes)'),
+    'the survey lets a Newt image fill the reserve':
+        ('src/session.ts', 'if (firmware.image.length > imageCeiling(firmware.identity, profile))',
+         'if (firmware.image.length > profile.slots.bytes)'),
     'foreign Newt files can be chosen as another firmware':
         ('src/image.ts', "if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };", ''),
     'a selection may take the reserved sequence 0xffffffff':

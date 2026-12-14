@@ -86,6 +86,7 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
       "partitions": [
 {partitions}
       ],
+      "partitionTableSha256": {table_sha256:?},
       "legacyReleaseAlias": {alias}
     }}"#,
         id = quoted(identity.id), name = quoted(identity.name), short_name = quoted(identity.short_name),
@@ -98,6 +99,7 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
         offsets = slots.offsets, bytes = slots.bytes, usable_bytes = slots.usable_bytes,
         otadata = slots.otadata, alias = profile.legacy_release_alias,
         partitions = partitions_json(profile.partition_csv)?,
+        table_sha256 = profile.partition_table_sha256.map(|byte| format!("{byte:02x}")).concat(),
     ))
 }
 

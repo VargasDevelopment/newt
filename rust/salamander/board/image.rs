@@ -18,6 +18,11 @@ unsafe extern "C" {
     fn nb_image_partition_erase(partition: *const c_void, at: u32, bytes: u32) -> i32;
     fn nb_image_partition_write(partition: *const c_void, at: u32, input: *const u8, bytes: usize) -> i32;
 }
+// SAFETY: as above; A4 only, so the X3 image links none of it.
+#[cfg(feature = "a4")]
+unsafe extern "C" {
+    fn nb_image_table_sha256(out: *mut u8) -> i32;
+}
 fn result(code: i32) -> Result<(), Error> {
     if code == 0 { Ok(()) } else { Err(Error::Native(code)) }
 }
@@ -91,6 +96,17 @@ impl<'sdk> ImagePartitions<'_, 'sdk> {
         Self::bytes(*self.app.get(slot).ok_or(Error::Mode)?)
     }
     pub fn ota_bytes(&self) -> Result<u32, Error> { Self::bytes(self.ota) }
+    /// Whether the partition table the bootloader reads is byte for byte this
+    /// build's, the rule the install page also applies. Only then do the
+    /// registry's slots, otadata and usable cap describe the device; any other
+    /// table (hand-made, torn or repartitioned) is one no build was checked on.
+    #[cfg(feature = "a4")]
+    pub fn table_is_current(&self) -> bool {
+        let mut digest = [0; 32];
+        // SAFETY: one live 32-byte output for this synchronous call.
+        result(unsafe { nb_image_table_sha256(digest.as_mut_ptr()) }).is_ok()
+            && digest == salamander_device::CURRENT.partition_table_sha256
+    }
     fn read(partition: *const c_void, at: u32, out: &mut [u8]) -> Result<(), Error> {
         // SAFETY: SDK descriptor and exclusive output cover this synchronous
         // read only; errors may leave an output prefix, just as esp_partition.
