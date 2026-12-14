@@ -126,6 +126,9 @@ pub struct ReadingStatsMarks {
 pub struct ReadingTracker {
     value: Progress,
     reading: bool,
+    /// Per-open only. A later visit can backfill a missing history label.
+    pub title_checked: bool,
+    credited_page: bool,
     interval_start: u32,
     dwell: u32,
     marks: ReadingStatsMarks,
@@ -136,6 +139,8 @@ impl ReadingTracker {
         Self {
             value: initial,
             reading: false,
+            title_checked: false,
+            credited_page: false,
             interval_start: 0,
             dwell: 0,
             marks: ReadingStatsMarks::default(),
@@ -161,6 +166,7 @@ impl ReadingTracker {
         if self.value.locator != page.locator {
             if direction == ReadingDirection::Forward && self.dwell >= PAGE_DWELL {
                 self.value.forward_pages = self.value.forward_pages.saturating_add(1);
+                self.credited_page = true;
             }
             self.dwell = 0;
         }
@@ -203,6 +209,14 @@ impl ReadingTracker {
         } else {
             0
         }
+    }
+
+    // A menu jump can trigger a position save without crediting a page.
+    // A reader lingering on one page can still qualify before their next turn.
+    pub fn title_due(&self, now: u32) -> bool {
+        !self.title_checked && (self.credited_page || self.value.session_milliseconds >= SESSION
+            || self.open_interval(now) >= SESSION
+            || (self.marks.end == ReadingEnd::Reached && self.value.session_milliseconds != 0))
     }
 
     pub fn stats_marks(&self) -> &ReadingStatsMarks {

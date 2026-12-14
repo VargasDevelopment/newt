@@ -21,7 +21,7 @@ STATS = ((276, 658),)
 BOOK = ((112, 660), (390, 250), (280, 400))
 
 
-def seed(firmware, world, orientation):
+def seed(firmware, world, orientation, *, interrupt_label=False):
     preview.first_boots(firmware, world, [preview.QUICK_START[orientation]])
     books = world / "card/Newt/Books"
     books.mkdir(parents=True, exist_ok=True)
@@ -30,9 +30,13 @@ def seed(firmware, world, orientation):
     forward, back = (preview.UP, preview.RIGHT) if orientation == "landscape-cw" else (preview.DOWN, preview.BACK)
     for month in (1, 4):
         preview.fresh(world)
+        if interrupt_label:
+            preview.write_conf(world, {"store.drop": "card-sync:/newt-sd/Newt/Stats/st" if month == 1 else ""})
         (world / "pcf8563.bin").write_bytes(pcf8563(2026, month, 11, 10, 30))
         rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, *[preview.WAIT_MINUTE] * 2,
                                          forward, preview.WAIT_MINUTE, back])
+        if interrupt_label and month == 1:
+            assert not list((world / "card/Newt/Stats").glob("st*.nrs")), "Label sync fault missed its target"
     assert (world / "card/Newt/Stats/sm202601.nrs").exists(), "missing January archive"
 
 
@@ -665,7 +669,7 @@ def transferred_title(firmware):
 
 def clear_history(firmware):
     with host_common.native_fixture_root() as world:
-        seed(firmware, world, "portrait")
+        seed(firmware, world, "portrait", interrupt_label=True)
         root = world / "card/Newt"
         # Removing Stats is the card's history reset. Include misrouted
         # files in the search so an accidental move to State fails here.

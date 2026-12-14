@@ -475,8 +475,8 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
     let mut other = digest;
     other[31] ^= 1;
     let effects = StatsStore::<Router<'_>>::begin_effects(None).unwrap();
-    let title = alloc::format!("  {}界", "a".repeat(95));
-    let author = alloc::format!("{}😀", "é".repeat(25));
+    let title = alloc::format!("  A\n{}界", "a".repeat(93));
+    let author = alloc::format!("A\t{}😀", "é".repeat(24));
     {
         let mut router = bench.router();
         let mut stats = StatsStore::new(&mut router);
@@ -500,14 +500,27 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
         let mut router = bench.router();
         let mut stats = StatsStore::new(&mut router);
         assert_eq!(stats.load_title(&digest, &mut |t, a| {
-            assert_eq!(t, &[b'a'; 95]);
-            assert_eq!(a, "é".repeat(25).as_bytes());
+            assert_eq!(&t[..2], b"A ");
+            assert_eq!(&t[2..], &[b'a'; 93]);
+            assert_eq!(&a[..2], b"A ");
+            assert_eq!(&a[2..], "é".repeat(24).as_bytes());
         }), StatsLoad::Loaded);
         assert_eq!(stats.load_title(&other, &mut |_, _| panic!()), StatsLoad::Corrupt);
         assert_eq!(stats.save_title(&effects, &other, b"Other", b""), StatsSave::Corrupt);
     }
     assert_eq!(bench.durable(path), first);
     assert_eq!(bench.nvs.writes, 0);
+
+    // The model and its identifier are opaque to the title reader.
+    let mut future = bytes.to_vec();
+    future[44] = 1;
+    future[48..80].fill(0x42);
+    let checksum = newt_core::wire::fnv1a(&future[..228]);
+    newt_core::wire::put32(&mut future, 228, checksum);
+    plant(&mut bench.model, path, file("stababababababa", &[(1, 0, record("slot0", 1, &future))]));
+    assert_eq!(StatsStore::new(&mut bench.router()).load_title(&digest, &mut |t, a| {
+        assert_eq!((t.len(), a.len()), (95, 50));
+    }), StatsLoad::Loaded);
 }
 
 #[test]
@@ -525,7 +538,7 @@ fn malformed_or_future_titles_cannot_block_v1_book_facts() {
     plant(&mut bench.model, "data/newt-sd/Newt/Stats/sb1111111111111.nrs",
         file("sb1111111111111", &[(1, 0, record("slot0", 1, &sb))]));
     for (index, value) in [(4, 2), (44, 2), (45, 97), (46, 53), (47, 1), (79, 1),
-                           (80, 0xff), (80, 0), (81, 1), (227, 1), (228, 1)] {
+                           (80, 0xff), (80, 0), (80, 9), (81, 1), (227, 1), (228, 1)] {
         let mut bytes = [0; 232];
         bytes[..8].copy_from_slice(b"NWTL\x01\0\0\0");
         bytes[12..44].copy_from_slice(&digest);

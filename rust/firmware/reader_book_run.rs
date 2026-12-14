@@ -129,8 +129,9 @@ where
                             mark,
                         },
                     );
-                    if ui.notice == ReaderUiNotice::None {
-                        checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
+                    if ui.notice == ReaderUiNotice::None && !owner.tracker.title_checked {
+                        owner.tracker.title_checked = checkpoint.retain_title(
+                            io, card, resources, revision, &opened_digest, request);
                     }
                     break Some(ReaderUiIntent::Repaint);
                 }
@@ -191,10 +192,6 @@ where
                         if let Some((anchor, _)) = reflow {
                             candidate.locator = anchor;
                         }
-                        // Only a newly qualified reading session earns a label probe.
-                        // A turn, accepted open or exit never pays for one.
-                        let retain_title = idle && !accepted_open_owed && candidate.qualified_sessions >
-                            checkpoint.checkpoint.acknowledged_for(&opened_digest).map_or(0, |p| p.qualified_sessions);
                         let commit_reading = reflow.is_none();
                         checkpoint.save_admitted_core(
                             io,
@@ -229,8 +226,11 @@ where
                         PendingRecovery::complete_checkpoint(&mut resources.recovery, checkpoint.checkpoint,
                             candidate, resources.settings, &opened_digest);
                         if checkpoint_verified(checkpoint.checkpoint) {
-                            if retain_title {
-                                checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
+                            // A saved place may defer its first checkpoint until after
+                            // actual reading. Retry interrupted captures at later idle saves.
+                            if idle && owner.tracker.title_due(at) {
+                                owner.tracker.title_checked = checkpoint.retain_title(
+                                    io, card, resources, revision, &opened_digest, request);
                             }
                             accepted_open_owed = false;
                             if checkpoint.checkpoint.notice().is_none() {

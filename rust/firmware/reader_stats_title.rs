@@ -4,7 +4,7 @@
 use super::*;
 use newt_core::{
     reading_stats::StatsState,
-    reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
+    reading_stats_store::{StatsBackend, StatsLoad, StatsSave, StatsStore},
     xml_session::SourcePolicy, zip_window::source::BookSource,
 };
 
@@ -30,9 +30,9 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         &mut self, io: &'io UiIo, card: &mut P,
         resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
         source: &mut impl newt_reader_ui::SourceOperations, digest: &Digest, request: &dyn StatsRequest,
-    ) {
+    ) -> bool {
         if request.cancelled() || self.facts.barrier_owed() || !source.source_verified() || source.digest() != *digest
-            || self.checkpoint.acknowledged_for(digest).is_none() { return; }
+            || self.checkpoint.acknowledged_for(digest).is_none() { return false; }
         let mut access = resources.pages.0.access();
         let mut medium = MountedStateMedium::new(io, Some(&mut access));
         let mut native = card.port(io);
@@ -41,10 +41,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         // The selected descriptor was already verified. An optional read
         // must neither rescan receipt blocks nor invalidate a live receipt.
         let mut read = |raw: &mut dyn BookSource| {
-            capture(&mut store, resources.storage, &mut resources.parser, raw, digest, request);
+            capture(&mut store, resources.storage, &mut resources.parser, raw, digest, request)
         };
-        let session = source.with_producer_source(|s| s.map(|s| s.with_held_source(&mut read)));
-        if session.is_none() { read(source); }
+        source.with_producer_source(|s| s.map(|s| s.with_held_source(&mut read).unwrap_or(false)))
+            .unwrap_or_else(|| read(source))
     }
 }
 
@@ -52,23 +52,35 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
 fn capture<B: StatsBackend>(
     store: &mut B, storage: &mut Storage<'_>, parser: &mut Expat,
     source: &mut dyn BookSource, digest: &Digest, request: &dyn StatsRequest,
-) {
+) -> bool {
     let mut stats = StatsStore::new(store);
     // A change to OPF metadata changes the full digest. A matching record
     // never needs another parse or write, even across cold boots.
-    if stats.load_title(digest, &mut |_, _| {}) != StatsLoad::Absent || request.cancelled() { return; }
-    let mut state = StatsState::default();
-    if stats.load_ledger(&mut state) != StatsLoad::Loaded || request.cancelled() { return; }
-    if !state.seeded().is_some_and(|l| l.leases(digest)) { return; }
+    match stats.load_title(digest, &mut |_, _| {}) {
+        StatsLoad::Absent => {}
+        StatsLoad::Unavailable => return false,
+        _ => return true,
+    }
+    if request.cancelled() { return false; }
+    {
+        let mut state = StatsState::default();
+        if stats.load_ledger(&mut state) != StatsLoad::Loaded
+            || !state.seeded().is_some_and(|l| l.leases(digest)) { return false; }
+    }
 
     // Keep both the native display and the retained stylesheet intact.
+    let mut done = false;
     let _ = storage.with_frame_scratch(|scratch| {
         let mut source = MetadataSource(source, request);
-        newt_phased_reader::phase_storage::book_metadata(&mut source, parser, &Stop(request), scratch,
+        let parsed = newt_phased_reader::phase_storage::book_metadata(&mut source, parser, &Stop(request), scratch,
             |title, author| {
                 if let Some(effects) = StatsStore::<B>::begin_effects(Some(&mut || request.cancelled())) {
-                    let _ = stats.save_title(&effects, digest, title, author);
+                    done = matches!(stats.save_title(&effects, digest, title, author),
+                        StatsSave::Saved | StatsSave::Corrupt | StatsSave::Unsupported);
                 }
-            })
+            });
+        // An unsupported OPF must not cost another parse at every save.
+        if parsed.is_none() && !request.cancelled() { done = true; }
     });
+    done
 }

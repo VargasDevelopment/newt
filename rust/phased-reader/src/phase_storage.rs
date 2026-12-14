@@ -345,6 +345,17 @@ pub fn book_metadata(
     policy: &dyn newt_core::xml_session::SourcePolicy, scratch: &mut [u8],
     show: impl FnOnce(&[u8], &[u8]),
 ) -> Option<()> {
+    let (arena, m) = read_metadata(source, backend, policy, scratch)?;
+    show(arena.c_string(m.title?)?, m.author.and_then(|a| arena.c_string(a)).unwrap_or_default());
+    Some(())
+}
+
+// Release the ZIP and parser frames before a caller can enter SD persistence.
+#[inline(never)]
+fn read_metadata<'a>(
+    source: &mut dyn newt_core::zip_window::source::BookSource, backend: &'a mut impl ParserBackend,
+    policy: &dyn newt_core::xml_session::SourcePolicy, scratch: &'a mut [u8],
+) -> Option<(Arena<'a>, newt_core::package_parsers::Metadata)> {
     use newt_core::{cover::{Member, MetadataStatus, discovery::locate}, package_parsers as package};
     let mut parts = Parts(scratch);
     let r = io(&mut parts, backend).ok()?;
@@ -359,8 +370,7 @@ pub fn book_metadata(
         || locate(xml.source, arena.c_string(path?)?, &mut member) != MetadataStatus::Ok
         || member.entry.uncompressed_size > 256 * 1024 { return None; }
     let m = package::parse_metadata(&mut xml, &member.entry, &mut arena)?;
-    show(arena.c_string(m.title?)?, m.author.and_then(|a| arena.c_string(a)).unwrap_or_default());
-    Some(())
+    Some((arena, m))
 }
 
 pub struct Storage<'a> {
