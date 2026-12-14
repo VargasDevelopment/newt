@@ -96,12 +96,12 @@ impl StageLayout {
 
     /// Home's touch targets: the dock tiles, and the book when it can be read.
     pub fn hit_targets<const N: usize>(&self, read: bool, targets: &mut HitTargets<N>) {
-        let book = read.then(|| HitTarget { rect: self.book(), action: Action::Read, index: None });
-        let tiles = (0..SECTION_COUNT).map(|i| HitTarget {
-            rect: self.tile(i),
-            action: Action::Activate,
-            index: Some(i as u8),
-        });
+        let book = read.then(|| HitTarget::new(self.book(), Action::Read, None));
+        let tiles = (0..SECTION_COUNT).map(|i| HitTarget::new(
+            self.tile(i),
+            Action::Activate,
+            Some(i as u8),
+        ));
         for target in book.into_iter().chain(tiles) {
             // A rejected target is unreachable, never misplaced; overflow latches.
             let _ = targets.push(target);

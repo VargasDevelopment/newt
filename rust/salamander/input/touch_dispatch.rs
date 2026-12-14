@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Capture epochs and targets for the last completed interactive paint.
-use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, RuntimeModality, SCREEN, Screen}, hit_target::{HitTargets, Point}, preferences::Orientation};
+use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, LayoutRect, RuntimeModality, SCREEN, Screen}, hit_target::{HitTargets, Point}, preferences::Orientation};
 use crate::{ResolvedTap, resolve, touch::{Direction, PanelEvent, TouchFrame, TouchOutcome,
     TouchThresholds, TouchTracker}};
 
@@ -100,7 +100,11 @@ impl DeviceTouch {
 
 pub struct TouchDispatch {
     targets: Targets,
+    /// Pre-repaint targets retained across a partial-layout held repaint so
+    /// contacts from `preserved_generation` resolve only on unchanged targets.
+    prior: Targets,
     generation: u32,
+    preserved_generation: Option<u32>,
     phase: Phase,
     surface: Surface,
     pending: Option<PanelAction>,
@@ -109,8 +113,10 @@ pub struct TouchDispatch {
 }
 
 /// A press holds the published frame (`Held`); its repaint restages the targets
-/// under the same generation (`Restaged`). Contacts made meanwhile stay live
-/// only if that repaint records exactly the targets it replaces.
+/// under the same generation (`Restaged`). If the repaint redraws the exact
+/// same target list, the generation stays live. If `Surface::Other` targets
+/// partially change, the generation advances while the prior generation remains
+/// valid solely for taps on semantically identical, unoccluded targets.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase { Invalid, Published, Suspended, Staged, Held, Restaged }
 
@@ -121,7 +127,9 @@ impl Default for TouchDispatch {
     fn default() -> Self {
         Self {
             targets: Targets::new(SCREEN),
+            prior: Targets::new(SCREEN),
             generation: 0,
+            preserved_generation: None,
             phase: Phase::Invalid,
             surface: Surface::Other,
             pending: None,
@@ -132,18 +140,24 @@ impl Default for TouchDispatch {
 }
 
 impl TouchDispatch {
-    #[cfg(feature = "a4")]
+    #[cfg(any(feature = "a4", test))]
     pub fn accepts(&self, generation: u32) -> bool {
-        self.phase == Phase::Published && generation == self.generation
+        self.phase == Phase::Published
+            && (generation == self.generation || self.preserved_generation == Some(generation))
     }
 
     pub fn capture_frame(&self) -> TouchFrame {
-        TouchFrame { generation: self.generation, orientation: self.orientation }
+        TouchFrame {
+            generation: self.generation,
+            orientation: self.orientation,
+            preserved_generation: self.preserved_generation,
+        }
     }
 
     /// Retire the current epoch before a transition or transient paint.
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.preserved_generation = None;
         self.phase = Phase::Invalid;
         self.surface = Surface::Other;
         self.pending = None;
@@ -159,6 +173,10 @@ impl TouchDispatch {
     // rectangles, so a held repaint that changes surface retires at once.
     fn stage_on(&mut self, screen: Screen, surface: Surface) -> &mut Targets {
         if self.phase == Phase::Held && self.surface == surface {
+            if surface == Surface::Other {
+                self.prior.copy_from(&self.targets);
+            }
+            self.preserved_generation = None;
             self.targets.restage(screen);
             self.phase = Phase::Restaged;
         } else {
@@ -182,6 +200,7 @@ impl TouchDispatch {
             && matches!(self.phase, Phase::Published | Phase::Suspended);
         if retain {
             self.generation = self.generation.wrapping_add(1);
+            self.preserved_generation = None;
             self.phase = Phase::Staged;
         } else {
             self.stage(SCREEN);
@@ -197,14 +216,24 @@ impl TouchDispatch {
 
     /// Publish what the completed paint staged. A held repaint that drew
     /// exactly the same targets in the same orientation keeps its generation,
-    /// so contacts made during its refresh still land. Anything else takes a
-    /// second epoch change, rejecting contacts captured while the refresh
-    /// blocked. Transient paints publish no targets.
+    /// so contacts made during its refresh still land. A held `Surface::Other`
+    /// repaint with partial target changes advances the generation while
+    /// preserving the immediately preceding generation solely for taps on
+    /// semantically identical, unoccluded targets. Anything else retires all
+    /// contacts captured before completion. Transient paints publish no targets.
     pub fn completed(&mut self, orientation: Orientation) {
         if self.repainting() && self.orientation == orientation && !self.targets.as_slice().is_empty() {
+            self.preserved_generation = None;
             self.phase = Phase::Published;
             return;
         }
+        let prior_generation = self.generation;
+        let partial = self.phase == Phase::Restaged
+            && self.surface == Surface::Other
+            && self.orientation == orientation
+            && !self.prior.overflowed()
+            && !self.prior.as_slice().is_empty()
+            && self.targets.screen() == self.prior.screen();
         let staged = matches!(self.phase, Phase::Staged | Phase::Restaged);
         let surface = self.surface;
         self.invalidate();
@@ -213,17 +242,22 @@ impl TouchDispatch {
             self.targets.retag(self.generation);
             self.phase = Phase::Published;
             self.surface = surface;
+            if partial && has_shared_target(&self.prior, &self.targets) {
+                self.preserved_generation = Some(prior_generation);
+            }
         }
     }
 
-    /// Keep the published targets live through the press's repaint. A
-    /// repaint with different targets, `suspend` or `invalidate` retires them.
+    /// Keep the published targets live through the press's repaint. `suspend`
+    /// or `invalidate` retires them; a repaint with different targets advances
+    /// the generation and preserves only semantically identical targets.
     pub fn hold(&mut self) {
         if matches!(self.phase, Phase::Published | Phase::Held) { self.phase = Phase::Held; } else { self.suspend(); }
     }
 
     pub fn suspend(&mut self) {
         self.pending = None;
+        self.preserved_generation = None;
         match self.phase {
             Phase::Published | Phase::Held => {
                 self.generation = self.generation.wrapping_add(1);
@@ -304,15 +338,27 @@ impl TouchDispatch {
                 None
             }
             PanelEvent::Touch(sample) => {
-                let active = if interactive { self.generation } else { sample.generation.wrapping_add(1) };
+                let preserved = self.phase == Phase::Published
+                    && self.preserved_generation == Some(sample.generation);
+                let active = if interactive && (sample.generation == self.generation || preserved) {
+                    sample.generation
+                } else {
+                    sample.generation.wrapping_add(1)
+                };
                 let action = match self.tracker.sample_if(sample, active, page_start) {
                     TouchOutcome::Tap(point) => {
-                        return resolve(point, &self.targets, sample.generation, 0).map(PanelAction::Tap);
+                        let tap = if preserved {
+                            resolve_preserved(point, &self.prior, &self.targets, sample.generation)
+                        } else {
+                            resolve(point, &self.targets, sample.generation, 0)
+                        };
+                        return tap.map(PanelAction::Tap);
                     }
                     // Pages turn, and so do Books' shelves; menus keep swipes inert.
-                    TouchOutcome::Swipe(Direction::Left) if self.surface != Surface::Other => Action::Next,
+                    TouchOutcome::Swipe(Direction::Left)
+                        if !preserved && self.surface != Surface::Other => Action::Next,
                     TouchOutcome::Swipe(Direction::Right) | TouchOutcome::LeftEdgeBack
-                        if self.surface != Surface::Other => Action::Previous,
+                        if !preserved && self.surface != Surface::Other => Action::Previous,
                     _ => return None,
                 };
                 Some(PanelAction::Tap(ResolvedTap { action, index: None }))
@@ -332,6 +378,47 @@ pub fn action_with_selection(tap: ResolvedTap, select: impl FnOnce(u8) -> bool) 
         Some(_) => None,
         None => Some(tap.action),
     }
+}
+
+fn rect_contains(rect: LayoutRect, x: u16, y: u16) -> bool {
+    rect.left <= x && x < rect.right && rect.top <= y && y < rect.bottom
+}
+
+fn has_shared_target(prior: &Targets, current: &Targets) -> bool {
+    current.as_slice().iter().any(|target| prior.as_slice().contains(target))
+}
+
+/// Resolve a tap from the immediately preceding held generation only when the
+/// ordered set of targets covering `point` is non-empty and identical (rect,
+/// action, index, scope, and z-order) in both the pre-repaint and new frames.
+fn resolve_preserved(
+    point: Point,
+    prior: &Targets,
+    current: &Targets,
+    expected_generation: u32,
+) -> Option<ResolvedTap> {
+    if prior.generation() != expected_generation || prior.overflowed() || current.overflowed()
+        || prior.screen() != current.screen()
+    {
+        return None;
+    }
+    let (x, y) = (u16::try_from(point.x).ok()?, u16::try_from(point.y).ok()?);
+    let screen = current.screen();
+    if x >= screen.width || y >= screen.height {
+        return None;
+    }
+    let mut old_hits = prior.as_slice().iter().filter(|t| rect_contains(t.rect, x, y));
+    let mut new_hits = current.as_slice().iter().filter(|t| rect_contains(t.rect, x, y));
+    let mut any = false;
+    loop {
+        match (old_hits.next(), new_hits.next()) {
+            (Some(a), Some(b)) if a == b => any = true,
+            (None, None) => break,
+            _ => return None,
+        }
+    }
+    if !any { return None; }
+    resolve(point, current, current.generation(), 0)
 }
 
 #[cfg(test)]

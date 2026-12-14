@@ -23,7 +23,8 @@ uint8_t np_a4_panel_ready();
 // Sole producer. Never call from an ISR.
 void np_a4_panel_poll(uint32_t now);
 // Sole consumer.
-void np_a4_panel_publish(uint32_t generation, uint8_t orientation);
+void np_a4_panel_publish(uint32_t generation, uint8_t orientation,
+                         uint32_t preserved_generation, uint8_t has_preserved);
 uint8_t np_a4_panel_pending();
 uint8_t np_a4_panel_receive(A4PanelEvent* event);
 }

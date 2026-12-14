@@ -50,9 +50,9 @@ fn cover_targets_match_the_drawn_tile_bounds() {
         );
         assert!(left < right && top < bottom);
         assert_eq!((bounds.left, bounds.top, bounds.right, bounds.bottom), (left, top, right, bottom));
-        assert_eq!(targets.as_slice()[slot], HitTarget {
-            rect: bounds, action: crate::Action::Activate, index: Some(slot as u8),
-        });
+        assert_eq!(targets.as_slice()[slot], HitTarget::new(
+            bounds, crate::Action::Activate, Some(slot as u8),
+        ));
     }
 }
 
@@ -92,16 +92,16 @@ fn render_replaces_targets_for_short_pages_and_statuses() {
     let mut targets = HitTargets::<5>::new(SCREEN);
     let expected = [0, 1, 2, 3].map(|slot| {
         let (x, y) = SHELF.origin(usize::from(slot));
-        HitTarget {
-            action: crate::Action::Activate,
-            index: Some(slot),
-            rect: LayoutRect {
+        HitTarget::new(
+            LayoutRect {
                 left: x as u16,
                 top: y as u16,
                 right: (x + crate::COVER_WIDTH) as u16,
                 bottom: (y + crate::COVER_HEIGHT) as u16,
             },
-        }
+            crate::Action::Activate,
+            Some(slot),
+        )
     });
 
     for (generation, selected, add_books_available, count) in [
@@ -113,10 +113,10 @@ fn render_replaces_targets_for_short_pages_and_statuses() {
         );
         assert_eq!(targets.generation(), generation);
         if INPUT_CAPS.has_touch() {
-            assert_eq!(targets.as_slice()[0], HitTarget {
-                action: crate::Action::Back, index: None,
-                rect: LayoutRect { left: 24, top: 88, right: 128, bottom: 152 },
-            });
+            assert_eq!(targets.as_slice()[0], HitTarget::new(
+                LayoutRect { left: 24, top: 88, right: 128, bottom: 152 },
+                crate::Action::Back, None,
+            ));
         }
         assert_eq!(&targets.as_slice()[BACK..], &expected[..count]);
         assert!(!targets.overflowed());

@@ -173,6 +173,10 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         self.targets.record(self.area.clip, rect, action, index);
     }
 
+    pub fn record_scoped_target(&mut self, rect: Card, action: Action, index: Option<u8>, scope: u8) {
+        self.targets.record_scoped(self.area.clip, rect, action, index, scope);
+    }
+
     /// Draw the touch pager in `band` (see `draw_pager`) with targets clipped to the page.
     pub fn pager(&mut self, band: Card, previous: bool, next: bool) {
         draw_pager(&mut self.canvas, self.area.clip, band, previous, next, &mut self.targets);
@@ -229,26 +233,29 @@ fn draw_row(canvas: &mut UiCanvas<'_>, row: Card, label: Option<&[u8]>, focused:
 /// A paint can collect the rectangles it draws or use the zero-sized `()` sink.
 pub trait HitTargetSink {
     const COLLECTS_TARGETS: bool = true;
-    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>);
+    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>) {
+        self.record_scoped(clip, rect, action, index, 0);
+    }
+    fn record_scoped(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>, scope: u8);
 }
 
 impl HitTargetSink for () {
     const COLLECTS_TARGETS: bool = false;
-    fn record(&mut self, _: Card, _: Card, _: Action, _: Option<u8>) {}
+    fn record_scoped(&mut self, _: Card, _: Card, _: Action, _: Option<u8>, _: u8) {}
 }
 
 impl<const N: usize> HitTargetSink for HitTargets<N> {
-    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>) {
+    fn record_scoped(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>, scope: u8) {
         if let Some(rect) = clip.visible_rect(rect, self.screen()) {
-            let _ = self.push(HitTarget { rect, action, index });
+            let _ = self.push(HitTarget { rect, action, index, scope });
         }
     }
 }
 
 impl<T: HitTargetSink + ?Sized> HitTargetSink for &mut T {
     const COLLECTS_TARGETS: bool = T::COLLECTS_TARGETS;
-    fn record(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>) {
-        (**self).record(clip, rect, action, index);
+    fn record_scoped(&mut self, clip: Card, rect: Card, action: Action, index: Option<u8>, scope: u8) {
+        (**self).record_scoped(clip, rect, action, index, scope);
     }
 }
 

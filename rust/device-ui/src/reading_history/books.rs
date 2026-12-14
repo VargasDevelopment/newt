@@ -34,7 +34,7 @@ pub(super) fn request<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &Hi
     if TOUCH {
         page.canvas().rect(ROW.x, ROW.y, ROW.width, 1, true);
         nav::draw_chevron_right(page.canvas(), ROW.x + ROW.width - 9, ROW.y + 32);
-        page.record_target(ROW, Action::Activate, Some(HistoryTap::Books.index()));
+        page.record_scoped_target(ROW, Action::Activate, Some(HistoryTap::Books.index()), visit.view as u8 + 1);
     }
 }
 
