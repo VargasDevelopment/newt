@@ -70,13 +70,20 @@ impl Layout {
         Rect::new(rail.x - 12, rail.y, rail.w + 24, rail.h)
     }
     fn retry(&self) -> Rect { Rect::new(self.right() - 128, self.status_top() + 10, 136, ROW) }
+    /// Covers both `retry()` and the extra height added by `sheet(true)`.
+    fn retry_band(&self) -> Rect {
+        let sheet = self.sheet(true);
+        Rect::new(sheet.x, self.status_top(), sheet.w, sheet.y + sheet.h - self.status_top())
+    }
 }
 
 enum Contact {
     Tap { start: Point, last: Point, at: u32, moved: bool },
     Slider { start: Point, level: Level, draft: Frontlight },
     Dismiss,
-    Screen,
+    /// Contact the drawer takes no part in (below the closed swipe band, or
+    /// started in a changed retry band before the new frame completed).
+    Inert,
 }
 
 pub(super) enum Input { Pass, Consume, Repaint }
@@ -84,12 +91,28 @@ pub(super) enum Input { Pass, Consume, Repaint }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Controls { sliders: bool, retry: bool }
 
+/// Control-availability changes completed by an open-drawer repaint. Contacts
+/// started at or before `until_ms` see only controls that were already live,
+/// while unchanged drawer controls keep the live touch generation.
+#[derive(Clone, Copy)]
+struct Pending {
+    sliders_live: bool,
+    retry_changed: bool,
+    until_ms: u32,
+}
+
+fn after_ms(now: u32, since: u32) -> bool {
+    let delta = now.wrapping_sub(since);
+    delta != 0 && delta < 0x8000_0000
+}
+
 pub(crate) struct Drawer {
     dual: bool,
     saved: Frontlight,
     retry: Option<Frontlight>,
     open: bool,
     contact: Option<Contact>,
+    pending: Option<Pending>,
 }
 
 impl Drawer {
@@ -101,6 +124,7 @@ impl Drawer {
             retry: None,
             open: false,
             contact: None,
+            pending: None,
         })
     }
 
@@ -114,12 +138,28 @@ impl Drawer {
         self.open.then_some(Controls { sliders: self.saved.enabled(), retry: self.retry.is_some() })
     }
 
+    /// Record control-availability changes completed at `now`. Merging into a
+    /// live `Pending` stays exact because `input()` clears it on any sample
+    /// after `until_ms`, so a live `Pending` can only come from a back-to-back
+    /// repaint triggered while the prior frame's contacts were still in flight.
+    pub(super) fn note_painted(&mut self, before: Controls, now: u32) {
+        let Some(after) = self.controls() else { return; };
+        let carried = self.pending.unwrap_or(Pending { sliders_live: true, retry_changed: false, until_ms: now });
+        let next = Pending {
+            sliders_live: carried.sliders_live && before.sliders,
+            retry_changed: carried.retry_changed || before.retry != after.retry,
+            until_ms: now,
+        };
+        self.pending = (next.retry_changed || (after.sliders && !next.sliders_live)).then_some(next);
+    }
+
     pub(super) fn touching(&self) -> bool {
-        !matches!(self.contact, None | Some(Contact::Screen))
+        !matches!(self.contact, None | Some(Contact::Inert))
     }
 
     pub(super) fn close(&mut self, home: &mut Home<'_>) -> bool {
         self.cancel_contact(home);
+        self.pending = None;
         core::mem::replace(&mut self.open, false)
     }
 
@@ -141,14 +181,18 @@ impl Drawer {
             if event == PanelEvent::Cancel { self.cancel_contact(home); }
             return Input::Pass;
         };
+        self.pending = self.pending.filter(|p| !after_ms(sample.at_ms, p.until_ms));
         let fallback = if self.open { Input::Consume } else { Input::Pass };
         if let Some(point) = sample.point {
-            if !self.open && self.contact.is_none() && point.y >= SWIPE_BAND {
-                self.contact = Some(Contact::Screen);
-                return Input::Pass;
+            if self.contact.is_none() && ((!self.open && point.y >= SWIPE_BAND)
+                || (self.open && self.pending.is_some_and(|p| p.retry_changed)
+                    && layout.retry_band().contains(point)))
+            {
+                self.contact = Some(Contact::Inert);
+                return fallback;
             }
             let level = match self.contact {
-                Some(Contact::Dismiss | Contact::Screen) => return fallback,
+                Some(Contact::Dismiss | Contact::Inert) => return fallback,
                 Some(Contact::Slider { start, level, .. }) => {
                     let dx = i32::from(point.x) - i32::from(start.x);
                     let up = i32::from(start.y) - i32::from(point.y);
@@ -159,7 +203,8 @@ impl Drawer {
                     }
                     Some((start, level))
                 }
-                None if self.open && self.saved.enabled() => {
+                None if self.open && self.saved.enabled()
+                    && self.pending.is_none_or(|p| p.sliders_live) => {
                     [Level::Brightness, Level::Warmth].into_iter().find(|&level| {
                         (self.dual || matches!(level, Level::Brightness)) && layout.slider(level).contains(point)
                     }).map(|level| (point, level))
@@ -214,7 +259,7 @@ impl Drawer {
                     return fallback;
                 }
             }
-            Some(Contact::Screen) | None => return fallback,
+            Some(Contact::Inert) | None => return fallback,
         }
         Input::Repaint
     }

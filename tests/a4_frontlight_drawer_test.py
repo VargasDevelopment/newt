@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import host_common
 import preview_driver
 import rust_preview
+from a4_frontlight_dead_tap_support import run_suite as run_dead_tap_suite
 from a4_frontlight_restore_test import WARM_80, light, nwtl
 from a4_touch_journey_test import panel_tap
 from gate_tier import negative_controls
@@ -342,7 +343,7 @@ def controls(cases):
          "grabber tap did not open"),
         ("top-edge swipe", 0, "(dy >= PULL_DISTANCE && dy > dx.abs())", "false",
          "top-edge swipe did not open"),
-        ("contact ownership", 0, "self.contact = Some(Contact::Screen);", "",
+        ("contact ownership", 0, "self.contact = Some(Contact::Inert);", "",
          "a screen contact became a grabber tap"),
         ("live LED", 1, "home.light.preview(draft, sample.at_ms, &mut home.bus.board);", "",
          "drag did not drive the LEDs"),
@@ -556,7 +557,9 @@ def main():
         render(firmware, args.renders)
     landscape(firmware, args.renders)
     print("PASS Virtual A4 landscape drawer clearance and touch targets", flush=True)
-    if negative_controls(__file__):
+    with_controls = negative_controls(__file__)
+    run_dead_tap_suite(firmware, with_controls=with_controls)
+    if with_controls:
         controls(cases)
 
 
