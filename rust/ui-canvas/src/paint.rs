@@ -55,13 +55,16 @@ pub fn draw_text(
     };
     let mut paint = |g: &Glyph, origin: i32| {
         let st = g.stamp;
+        // Widen once per glyph. Xtensa needs two shifts per signed byte.
+        let dx = i32::from(st.x);
+        let dy = i32::from(st.y);
         let mut painted = false;
         if p < s {
             let mut darkness = [[0u32; 24]; 2];
-            let left = scaled(st.x.into());
-            let right = end(i32::from(st.x) + i32::from(st.w));
+            let left = scaled(dx);
+            let right = end(dx + i32::from(st.w));
             assert!(right - left <= 24);
-            let mut row = scaled(st.y.into());
+            let mut row = scaled(dy);
             let flush = |row: &mut i32,
                          cells: &mut [[u32; 24]; 2],
                          plot: &mut dyn FnMut(i32, i32),
@@ -78,8 +81,8 @@ pub fn draw_text(
                 *row += 1;
             };
             atlas::tones(st, |position, tone| {
-                let sx = i32::from(st.x) + (position % u32::from(st.w)) as i32;
-                let sy = i32::from(st.y) + (position / u32::from(st.w)) as i32;
+                let sx = dx + (position % u32::from(st.w)) as i32;
+                let sy = dy + (position / u32::from(st.w)) as i32;
                 let top = scaled(sy);
                 while row < top {
                     flush(&mut row, &mut darkness, &mut plot, &mut painted);
@@ -102,7 +105,7 @@ pub fn draw_text(
                     }
                 }
             });
-            while row <= scaled(i32::from(st.y) + i32::from(st.h) - 1) + 1 {
+            while row <= scaled(dy + i32::from(st.h) - 1) + 1 {
                 flush(&mut row, &mut darkness, &mut plot, &mut painted);
             }
         }
@@ -111,8 +114,8 @@ pub fn draw_text(
                 if tone >= 128 {
                     return;
                 }
-                let sx = i32::from(st.x) + (position % u32::from(st.w)) as i32;
-                let sy = i32::from(st.y) + (position / u32::from(st.w)) as i32;
+                let sx = dx + (position % u32::from(st.w)) as i32;
+                let sy = dy + (position / u32::from(st.w)) as i32;
                 let px = origin + scaled(sx);
                 let py = baseline + scaled(sy);
                 for yy in py..py + 1.max(scaled(sy + 1) - scaled(sy)) {

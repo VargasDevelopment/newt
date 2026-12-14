@@ -81,12 +81,14 @@ fn stamp(
     right: i32,
     background: Option<&ShellLayout>,
 ) {
+    let origin_x = ox + i32::from(s.x);
+    let origin_y = oy + i32::from(s.y);
     atlas::tones(s, |position, value| {
         if value == 255 {
             return;
         }
-        let x = ox + i32::from(s.x) + (position % u32::from(s.w)) as i32;
-        let y = oy + i32::from(s.y) + (position / u32::from(s.w)) as i32;
+        let x = origin_x + (position % u32::from(s.w)) as i32;
+        let y = origin_y + (position / u32::from(s.w)) as i32;
         if x < left || y < 0 || x >= right || y >= HEIGHT as i32 {
             return;
         }

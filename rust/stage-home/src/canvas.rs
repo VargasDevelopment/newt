@@ -220,9 +220,11 @@ impl<'a> StageCanvas<'a> {
             // Signed integer division truncates toward zero.
             let snapped = ((pen + 4) / 8) * 8;
             let stamp = atlas::glyph(face, cp, (((snapped % 64 + 64) % 64) / 8) as u8).stamp;
+            let dx = i32::from(stamp.x);
+            let dy = i32::from(stamp.y);
             atlas::tones(stamp, |pos, coverage| {
-                let px = snapped / 64 + i32::from(stamp.x) + (pos % u32::from(stamp.w)) as i32;
-                let py = baseline + i32::from(stamp.y) + (pos / u32::from(stamp.w)) as i32;
+                let px = snapped / 64 + dx + (pos % u32::from(stamp.w)) as i32;
+                let py = baseline + dy + (pos / u32::from(stamp.w)) as i32;
                 if coverage == 255 || px < left || px >= right || !(0..HEIGHT).contains(&py) {
                     return;
                 }
