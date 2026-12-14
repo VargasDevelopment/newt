@@ -12,10 +12,12 @@ unresolvable control call fails closed with a file:line diagnostic.
 import ast
 
 from preview_control_anchor_source import (
-    ROOT, _BATCH_CTOR, _CMP_OPS, _CONTROL_EXTS, _MISSING, _PARTIAL_CTOR, _RP_ATTRS, _RUST_PREVIEW,
-    _SINK_BATCH, _SINK_BUILD, _SINK_CONTROL, _UNKNOWN, _Choices, _Func, _ModuleRef, _Partial, _Sink,
-    _always_exits, _bind_target, _call_uses_param, _is_build_with_edits, _is_main_guard,
-    _is_pure_value_builder, _make_choices, _mutated_names, _param_names, _verify_batch,
+    ROOT, _BATCH_CTOR, _CMP_OPS, _CONTROL_EXTS, _LIST_DICT_MUTATORS, _MAYBE_SINK, _MISSING,
+    _PARTIAL_CTOR, _RP_ATTRS, _RUST_PREVIEW, _SINK_BATCH, _SINK_BUILD, _SINK_CONTROL, _UNKNOWN,
+    _Choices, _Func, _ModuleRef, _Partial, _Sink, _always_exits, _bind_target, _call_uses_param,
+    _invalidate_name, _in_place_mutated_names, _is_build_with_edits, _is_main_guard,
+    _is_pure_value_builder, _make_choices, _mutated_names, _param_names, _pattern_names,
+    _root_name, _scope_decls, _target_names, _verify_batch,
 )
 
 # Files skipped from scanning: this checker and the harness unit tests
@@ -76,7 +78,14 @@ class _Analyzer:
         self.loading.add(path)
         tree = ast.parse(path.read_text(), filename=str(path))
         env = {}
-        mod = self.modules[path] = {'tree': tree, 'env': env}
+        global_mutated = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                gnames, _ = _scope_decls(node.body)
+                if gnames:
+                    global_mutated.update(gnames & _mutated_names(node.body))
+                global_mutated.update(_in_place_mutated_names(node.body) - _param_names(node))
+        mod = self.modules[path] = {'tree': tree, 'env': env, 'global_mutated': global_mutated}
         for node in tree.body:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 self._apply_import(node, env)
@@ -86,7 +95,10 @@ class _Analyzer:
             for node in tree.body:
                 if isinstance(node, ast.Assign) and (val := self.eval_expr(node.value, env, path)) is not _UNKNOWN:
                     for t in node.targets:
-                        _bind_target(t, val, env)
+                        _bind_target(t, val, env, sink_check=self._has_sink_ref)
+        for name in global_mutated:
+            if name in env:
+                _invalidate_name(env, name, sink_check=self._has_sink_ref)
         self.loading.discard(path)
         return mod
 
@@ -105,7 +117,7 @@ class _Analyzer:
     def _record_defined_func(self, fobj):
         key = (fobj.path, fobj.node.lineno, fobj.node.col_offset)
         bucket = self.defined_funcs.setdefault(key, [])
-        if len(bucket) < 16 and not any(f.closure == fobj.closure for f in bucket):
+        if len(bucket) < 16 and not any(f.closure is fobj.closure for f in bucket):
             bucket.append(fobj)
 
     def _reaches_sink(self, fobj, seen=None):
@@ -125,6 +137,7 @@ class _Analyzer:
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 self._apply_import(n, local_env)
         call_funcs = {id(n.func): n for n in nodes if isinstance(n, ast.Call)}
+        attr_bases = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}
         result, hit_cycle = False, False
         for n in nodes:
             ref = None
@@ -134,6 +147,9 @@ class _Analyzer:
                        else self.modules[base.path]['env'].get(n.attr) if isinstance(base, _ModuleRef) else None)
             elif isinstance(n, ast.Name):
                 ref = local_env.get(n.id)
+                if (ref is _RUST_PREVIEW or isinstance(ref, _ModuleRef)) and id(n) not in attr_bases:
+                    result = True
+                    break
             if ref is not None:
                 hit, cyc = self._val_reaches_sink(ref, call_funcs.get(id(n)), seen, fobj.node)
                 hit_cycle |= cyc
@@ -147,8 +163,22 @@ class _Analyzer:
                 self.sink_cache[key] = result
         return result
 
+    def _has_sink_ref(self, val, seen=None):
+        if val in (_MAYBE_SINK, _RUST_PREVIEW, _BATCH_CTOR) or isinstance(val, (_Sink, _Partial, _ModuleRef)):
+            return True
+        if isinstance(val, _Func):
+            return self._reaches_sink(val)
+        if not isinstance(val, (_Choices, dict, list, tuple)):
+            return False
+        seen = set() if seen is None else seen
+        if id(val) in seen:
+            return False
+        seen.add(id(val))
+        seq = val.options if isinstance(val, _Choices) else val.values() if isinstance(val, dict) else val
+        return any(self._has_sink_ref(x, seen) for x in seq)
+
     def _is_control_carrier(self, val):
-        if isinstance(val, (_Sink, _Partial)):
+        if val is _MAYBE_SINK or isinstance(val, (_Sink, _Partial)):
             return True
         if isinstance(val, _Func):
             return self._reaches_sink(val)
@@ -184,6 +214,8 @@ class _Analyzer:
             return env.get(node.id, _UNKNOWN)
         if isinstance(node, ast.Attribute):
             base = ev(node.value)
+            if base is _MAYBE_SINK:
+                return _MAYBE_SINK
             if base is _RUST_PREVIEW:
                 return _RP_ATTRS.get(node.attr, _UNKNOWN)
             if isinstance(base, _ModuleRef):
@@ -243,9 +275,11 @@ class _Analyzer:
             cond = self.eval_condition(node.test, env, cur_path)
             return ev(node.body if cond else node.orelse) if cond is not None else _make_choices(ev(node.body), ev(node.orelse))
         if isinstance(node, ast.Lambda):
-            fobj = _Func(cur_path, node, dict(env))
+            fobj = _Func(cur_path, node, env)
             self._record_defined_func(fobj)
             return fobj
+        if isinstance(node, ast.NamedExpr):
+            return ev(node.value)
         if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
             return self._eval_comp(node, env, cur_path)
         return self._eval_call_value(node, env, cur_path) if isinstance(node, ast.Call) else _UNKNOWN
@@ -253,6 +287,8 @@ class _Analyzer:
     def _eval_subscript(self, node, env, cur_path):
         if (base := self.eval_expr(node.value, env, cur_path)) is _UNKNOWN:
             return _UNKNOWN
+        if base is _MAYBE_SINK:
+            return _MAYBE_SINK
         if isinstance(node.slice, ast.Slice):
             bounds = tuple(self.eval_expr(x, env, cur_path) if x else None
                            for x in (node.slice.lower, node.slice.upper, node.slice.step))
@@ -260,7 +296,11 @@ class _Analyzer:
         else:
             idx = self.eval_expr(node.slice, env, cur_path)
             if idx is _UNKNOWN:
-                return _Choices(tuple(base.values())) if isinstance(base, dict) and base else _UNKNOWN
+                if isinstance(base, dict) and base:
+                    return _Choices(tuple(base.values()))
+                if isinstance(base, (list, tuple)) and base and any(self._has_sink_ref(x) for x in base):
+                    return _Choices(tuple(base))
+                return _UNKNOWN
         if idx is _UNKNOWN:
             return _UNKNOWN
         try:
@@ -314,6 +354,15 @@ class _Analyzer:
                 a, b = ev(node.args[0]), ev(node.args[1])
                 if type(base) is type(a) is type(b):
                     return base.replace(a, b)
+        if isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) >= 2:
+            base, attr = ev(node.args[0]), ev(node.args[1])
+            if self._has_sink_ref(base):
+                if isinstance(attr, str):
+                    if base is _RUST_PREVIEW:
+                        return _RP_ATTRS.get(attr, _UNKNOWN)
+                    if isinstance(base, _ModuleRef):
+                        return self.modules[base.path]['env'].get(attr, _UNKNOWN)
+                return _MAYBE_SINK
         if isinstance(node.func, ast.Name) and node.func.id in ('tuple', 'list') and len(node.args) == 1:
             if isinstance(val := ev(node.args[0]), (list, tuple)):
                 return tuple(val) if node.func.id == 'tuple' else list(val)
@@ -413,15 +462,17 @@ class _Analyzer:
                 return frame_stack[-1]
         return cur_path, sink_node.lineno
 
-    def inspect_call(self, node, env, cur_path, frame_stack, cur_params):
-        for child in (*node.args, *(kw.value for kw in node.keywords)):
-            self.scan_expr(child, env, cur_path, frame_stack, cur_params)
-        if isinstance(node.func, ast.Call):
-            self.inspect_call(node.func, env, cur_path, frame_stack, cur_params)
-        target = self.eval_expr(node.func, env, cur_path)
-        pos_args, kw_args, unknown_kw = self._expand_call_args(node, env, cur_path)
+    def _dispatch_target(self, target, node, pos_args, kw_args, unknown_kw, env, cur_path, frame_stack, cur_params):
         while isinstance(target, _Partial):
             pos_args, kw_args, target = [*target.args, *pos_args], {**target.kwargs, **kw_args}, target.target
+        if isinstance(target, _Choices):
+            for opt in target.options:
+                self._dispatch_target(opt, node, pos_args, kw_args, unknown_kw, env, cur_path, frame_stack, cur_params)
+            return
+        if target is _MAYBE_SINK:
+            rpath, rline = self._report_location(cur_path, node, frame_stack, cur_params)
+            self._record_unresolved(rpath, rline, 'firmware', 'control callee could not be statically resolved')
+            return
         if isinstance(target, _Sink):
             if target.kind == 'build' and not pos_args and 'edits' not in kw_args and not unknown_kw:
                 return
@@ -432,29 +483,67 @@ class _Analyzer:
             if target.kind != 'build':
                 self._record_sink_arg(rpath, rline, 'dependency', kw_args.get('dependencies', ()))
             return
-        if isinstance(target, _Func) and (
-                self._reaches_sink(target) or any(self._is_control_carrier(v) for v in (*pos_args, *kw_args.values()))):
-            key = ('exec', target.path, target.node.lineno, target.node.col_offset)
-            if key in self.call_stack:
-                return
-            self.visited_funcs.add((target.path, target.node.lineno, target.node.col_offset))
-            fenv = self._bind_func_args(target, pos_args, kw_args)
-            body = [ast.Return(value=target.node.body)] if isinstance(target.node, ast.Lambda) else target.node.body
-            self.call_stack.add(key)
-            try:
-                self.walk_body(body, fenv, target.path, [*frame_stack, (cur_path, node.lineno)], _param_names(target.node))
-            finally:
-                self.call_stack.discard(key)
+        if isinstance(target, _Func):
+            if not isinstance(target.node, ast.Lambda):
+                _, nonlocals_ = _scope_decls(target.node.body)
+                mut = (nonlocals_ & _mutated_names(target.node.body)) | (
+                    _in_place_mutated_names(target.node.body) - _param_names(target.node))
+                for name in mut:
+                    if target.closure is not None and name in target.closure:
+                        _invalidate_name(target.closure, name, sink_check=self._has_sink_ref)
+                    if name in env and name not in cur_params:
+                        _invalidate_name(env, name, sink_check=self._has_sink_ref)
+            if self._reaches_sink(target) or any(self._is_control_carrier(v) for v in (*pos_args, *kw_args.values())):
+                key = ('exec', target.path, target.node.lineno, target.node.col_offset)
+                if key in self.call_stack:
+                    return
+                self.visited_funcs.add((target.path, target.node.lineno, target.node.col_offset))
+                fenv = self._bind_func_args(target, pos_args, kw_args)
+                body = [ast.Return(value=target.node.body)] if isinstance(target.node, ast.Lambda) else target.node.body
+                self.call_stack.add(key)
+                try:
+                    self.walk_body(body, fenv, target.path, [*frame_stack, (cur_path, node.lineno)], _param_names(target.node))
+                finally:
+                    self.call_stack.discard(key)
+
+    def inspect_call(self, node, env, cur_path, frame_stack, cur_params):
+        for child in (*node.args, *(kw.value for kw in node.keywords)):
+            self.scan_expr(child, env, cur_path, frame_stack, cur_params)
+        if isinstance(node.func, ast.Call):
+            self.inspect_call(node.func, env, cur_path, frame_stack, cur_params)
+        elif isinstance(node.func, ast.Attribute):
+            self.scan_expr(node.func.value, env, cur_path, frame_stack, cur_params)
+        target = self.eval_expr(node.func, env, cur_path)
+        pos_args, kw_args, unknown_kw = self._expand_call_args(node, env, cur_path)
+        self._dispatch_target(target, node, pos_args, kw_args, unknown_kw, env, cur_path, frame_stack, cur_params)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _LIST_DICT_MUTATORS:
+            if (root := _root_name(node.func.value)) is not None and root in env:
+                tainted = any(self._has_sink_ref(v) for v in (*pos_args, *kw_args.values()))
+                _invalidate_name(env, root, tainted=tainted, sink_check=self._has_sink_ref)
+        if (mod := self.modules.get(cur_path)) is not None and mod['global_mutated']:
+            for gname in mod['global_mutated']:
+                if gname in env and gname not in cur_params:
+                    _invalidate_name(env, gname, sink_check=self._has_sink_ref)
 
     def scan_expr(self, expr, env, cur_path, frame_stack, cur_params):
         if isinstance(expr, ast.Call):
             self.inspect_call(expr, env, cur_path, frame_stack, cur_params)
             return
         if isinstance(expr, ast.Lambda):
-            self._record_defined_func(_Func(cur_path, expr, dict(env)))
+            self._record_defined_func(_Func(cur_path, expr, env))
+            return
+        if isinstance(expr, ast.NamedExpr):
+            self.scan_expr(expr.value, env, cur_path, frame_stack, cur_params)
+            val = self.eval_expr(expr.value, env, cur_path)
+            _invalidate_name(env, expr.target.id, tainted=self._has_sink_ref(val), sink_check=self._has_sink_ref)
             return
         for child in ast.iter_child_nodes(expr):
             self.scan_expr(child, env, cur_path, frame_stack, cur_params)
+
+    def _invalidate_block_mutations(self, env, names, post_envs):
+        for name in names:
+            tainted = any(self._has_sink_ref(e.get(name, _MISSING)) for e in (env, *post_envs))
+            _invalidate_name(env, name, tainted=tainted, sink_check=self._has_sink_ref)
 
     def _walk_if(self, stmt, env, cur_path, frame_stack, cur_params):
         self.scan_expr(stmt.test, env, cur_path, frame_stack, cur_params)
@@ -485,45 +574,71 @@ class _Analyzer:
                 self.scan_expr(stmt.value, env, cur_path, frame_stack, cur_params)
                 val = self.eval_expr(stmt.value, env, cur_path)
                 for t in stmt.targets:
-                    _bind_target(t, val, env)
+                    _bind_target(t, val, env, sink_check=self._has_sink_ref)
             elif isinstance(stmt, ast.AnnAssign):
                 if stmt.value is not None:
                     self.scan_expr(stmt.value, env, cur_path, frame_stack, cur_params)
-                    _bind_target(stmt.target, self.eval_expr(stmt.value, env, cur_path), env)
+                    _bind_target(stmt.target, self.eval_expr(stmt.value, env, cur_path), env, sink_check=self._has_sink_ref)
             elif isinstance(stmt, ast.AugAssign):
                 self.scan_expr(stmt.value, env, cur_path, frame_stack, cur_params)
+                rhs = self.eval_expr(stmt.value, env, cur_path)
                 if isinstance(stmt.target, ast.Name) and isinstance(stmt.op, ast.Add):
-                    cur, rhs = env.get(stmt.target.id, _UNKNOWN), self.eval_expr(stmt.value, env, cur_path)
-                    env[stmt.target.id] = cur + rhs if _UNKNOWN not in (cur, rhs) and type(cur) is type(rhs) else _UNKNOWN
+                    cur = env.get(stmt.target.id, _UNKNOWN)
+                    if _UNKNOWN not in (cur, rhs) and type(cur) is type(rhs):
+                        nxt = cur + rhs
+                        if isinstance(cur, list):
+                            for key, val in list(env.items()):
+                                if key != stmt.target.id and val is cur:
+                                    env[key] = nxt
+                        env[stmt.target.id] = nxt
+                    else:
+                        _invalidate_name(env, stmt.target.id, tainted=self._has_sink_ref(rhs), sink_check=self._has_sink_ref)
+                else:
+                    names = set()
+                    _target_names(stmt.target, names)
+                    for name in names:
+                        _invalidate_name(env, name, tainted=self._has_sink_ref(rhs), sink_check=self._has_sink_ref)
+            elif isinstance(stmt, ast.Delete):
+                for t in stmt.targets:
+                    self.scan_expr(t, env, cur_path, frame_stack, cur_params)
+                    names = set()
+                    _target_names(t, names)
+                    for name in names:
+                        _invalidate_name(env, name, sink_check=self._has_sink_ref)
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                fobj = _Func(cur_path, stmt, dict(env))
+                fobj = _Func(cur_path, stmt, env)
                 env[stmt.name] = fobj
                 self._record_defined_func(fobj)
             elif isinstance(stmt, ast.ClassDef):
                 for item in stmt.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith('test_'):
-                        fobj = _Func(cur_path, item, dict(env))
+                        fobj = _Func(cur_path, item, env)
                         self.visited_funcs.add((cur_path, item.lineno, item.col_offset))
                         self.walk_body(item.body, self._bind_func_args(fobj, [_UNKNOWN], {}), cur_path,
                                        [*frame_stack, (cur_path, item.lineno)], _param_names(item))
             elif isinstance(stmt, (ast.For, ast.AsyncFor)):
                 self.scan_expr(stmt.iter, env, cur_path, frame_stack, cur_params)
                 iter_val = self.eval_expr(stmt.iter, env, cur_path)
+                post_envs = []
                 for opt in (iter_val.options if isinstance(iter_val, _Choices) else (iter_val,)):
                     items = list(opt.keys()) if isinstance(opt, dict) else (opt if isinstance(opt, (list, tuple)) else (_UNKNOWN,))
                     for item in items:
                         loop_env = dict(env)
-                        _bind_target(stmt.target, item, loop_env)
-                        self.walk_body(stmt.body, loop_env, cur_path, frame_stack, cur_params)
-                self.walk_body(stmt.orelse, env, cur_path, frame_stack, cur_params)
-                for name in _mutated_names((*stmt.body, *stmt.orelse)):
-                    env[name] = _UNKNOWN
+                        _bind_target(stmt.target, item, loop_env, sink_check=self._has_sink_ref)
+                        self.walk_body(stmt.body, loop_env, cur_path, frame_stack, cur_params, mut_env=True)
+                        post_envs.append(loop_env)
+                else_env = dict(env)
+                self.walk_body(stmt.orelse, else_env, cur_path, frame_stack, cur_params, mut_env=True)
+                post_envs.append(else_env)
+                names = _mutated_names((*stmt.body, *stmt.orelse))
+                _target_names(stmt.target, names)
+                self._invalidate_block_mutations(env, names, post_envs)
             elif isinstance(stmt, ast.While):
                 self.scan_expr(stmt.test, env, cur_path, frame_stack, cur_params)
-                self.walk_body(stmt.body, env, cur_path, frame_stack, cur_params)
-                self.walk_body(stmt.orelse, env, cur_path, frame_stack, cur_params)
-                for name in _mutated_names((*stmt.body, *stmt.orelse)):
-                    env[name] = _UNKNOWN
+                body_env, else_env = dict(env), dict(env)
+                self.walk_body(stmt.body, body_env, cur_path, frame_stack, cur_params, mut_env=True)
+                self.walk_body(stmt.orelse, else_env, cur_path, frame_stack, cur_params, mut_env=True)
+                self._invalidate_block_mutations(env, _mutated_names((*stmt.body, *stmt.orelse)), (body_env, else_env))
             elif isinstance(stmt, (ast.With, ast.AsyncWith)):
                 mocked, bindings = False, []
                 for item in stmt.items:
@@ -543,26 +658,60 @@ class _Analyzer:
                     self.mocked_nodes.update(id(n) for n in ast.walk(stmt))
                 else:
                     for target, val in bindings:
-                        _bind_target(target, val, env)
+                        _bind_target(target, val, env, sink_check=self._has_sink_ref)
                     self.walk_body(stmt.body, env, cur_path, frame_stack, cur_params, mut_env=True)
             elif isinstance(stmt, ast.If):
                 self._walk_if(stmt, env, cur_path, frame_stack, cur_params)
             elif isinstance(stmt, ast.Try):
                 blocks = (stmt.body, *(h.body for h in stmt.handlers), stmt.orelse, stmt.finalbody)
+                post_envs = []
                 for block in blocks:
-                    self.walk_body(block, env, cur_path, frame_stack, cur_params)
-                for name in _mutated_names([s for block in blocks for s in block]):
-                    env[name] = _UNKNOWN
+                    benv = dict(env)
+                    self.walk_body(block, benv, cur_path, frame_stack, cur_params, mut_env=True)
+                    post_envs.append(benv)
+                names = _mutated_names([s for block in blocks for s in block])
+                for h in stmt.handlers:
+                    if isinstance(h.name, str):
+                        names.add(h.name)
+                self._invalidate_block_mutations(env, names, post_envs)
+            elif hasattr(ast, 'Match') and isinstance(stmt, ast.Match):
+                self.scan_expr(stmt.subject, env, cur_path, frame_stack, cur_params)
+                post_envs, names = [], set()
+                for case in stmt.cases:
+                    cenv = dict(env)
+                    cnames = set()
+                    _pattern_names(case.pattern, cnames)
+                    for cname in cnames:
+                        _invalidate_name(cenv, cname, sink_check=self._has_sink_ref)
+                    if case.guard is not None:
+                        self.scan_expr(case.guard, cenv, cur_path, frame_stack, cur_params)
+                    self.walk_body(case.body, cenv, cur_path, frame_stack, cur_params, mut_env=True)
+                    post_envs.append(cenv)
+                    names.update(cnames)
+                    names.update(_mutated_names(case.body))
+                self._invalidate_block_mutations(env, names, post_envs)
             elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
                   and isinstance(stmt.value.func, ast.Attribute) and isinstance(stmt.value.func.value, ast.Name)
-                  and stmt.value.func.attr in ('append', 'extend') and len(stmt.value.args) == 1):
-                self.scan_expr(stmt.value, env, cur_path, frame_stack, cur_params)
-                if isinstance(lst := env.get(stmt.value.func.value.id, _UNKNOWN), list):
+                  and stmt.value.func.attr in ('append', 'extend') and len(stmt.value.args) == 1
+                  and not stmt.value.keywords):
+                self.scan_expr(stmt.value.args[0], env, cur_path, frame_stack, cur_params)
+                name = stmt.value.func.value.id
+                if isinstance(lst := env.get(name, _UNKNOWN), list):
                     arg = self.eval_expr(stmt.value.args[0], env, cur_path)
                     added = [arg] if stmt.value.func.attr == 'append' else (list(arg) if isinstance(arg, (list, tuple)) else [_UNKNOWN])
-                    env[stmt.value.func.value.id] = [*lst, *added]
+                    nxt = [*lst, *added]
+                    for key, val in list(env.items()):
+                        if key != name and val is lst:
+                            env[key] = nxt
+                    env[name] = nxt
+                elif name in env:
+                    _invalidate_name(env, name, tainted=self._has_sink_ref(self.eval_expr(stmt.value.args[0], env, cur_path)),
+                                     sink_check=self._has_sink_ref)
             else:
                 self.scan_expr(stmt, env, cur_path, frame_stack, cur_params)
+                for name in _mutated_names((stmt,)):
+                    if name in env:
+                        _invalidate_name(env, name, sink_check=self._has_sink_ref)
 
     def run(self):
         test_files = [p.resolve() for p in sorted(self.tests_dir.glob('*.py')) if p.name not in SKIPPED_TEST_FILES]

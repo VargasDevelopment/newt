@@ -370,6 +370,36 @@ class ControlTests(unittest.TestCase):
         self.assertIn('preview_nested_test.py:18 [firmware] unresolved control call', rjoined)
         self.assertIn('preview_nested_test.py:22 [firmware] unresolved control call', rjoined)
 
+    def test_anchor_checker_closes_callee_rebinds_and_unmodeled_mutations(self):
+        cases = {
+            'loop_ctl': 'import rust_preview\ndef t():\n    c = rust_preview.control\n    for _ in (1,): c = rust_preview.control\n    c([("session.rs", "STALE", "")])\n',
+            'try_ctl': 'import rust_preview\ndef t():\n    c = rust_preview.control\n    try: c = rust_preview.control\n    except OSError: pass\n    c([("session.rs", "STALE", "")])\n',
+            'ifexp_ctl': 'import rust_preview\ndef other(x): pass\ndef t(flag):\n    c = rust_preview.control if flag else other\n    c([("session.rs", "STALE", "")])\n',
+            'dict_ctl': 'import rust_preview\ndef t(k):\n    {"a": rust_preview.control}[k]([("session.rs", "STALE", "")])\n',
+            'mod_loop': 'import rust_preview\ndef t():\n    rp = rust_preview\n    for _ in (1,): rp = rust_preview\n    rp.control([("session.rs", "STALE", "")])\n',
+            'getattr_ctl': 'import rust_preview\ndef t(name):\n    getattr(rust_preview, name)([("session.rs", "STALE", "")])\n',
+            'sub_item': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    e[0] = ("session.rs", "STALE", "")\n    rust_preview.control(e)\n',
+            'sub_slice': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    e[:] = [("session.rs", "STALE", "")]\n    rust_preview.control(e)\n',
+            'dict_sub': 'import rust_preview\ndef t():\n    d = {"e": [("session.rs", "GOOD", "")]}\n    d["e"] = [("session.rs", "STALE", "")]\n    rust_preview.control(d["e"])\n',
+            'alias_sub': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    a = e\n    a[0] = ("session.rs", "STALE", "")\n    rust_preview.control(e)\n',
+            'insert_mut': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    e.insert(0, ("session.rs", "STALE", ""))\n    rust_preview.control(e)\n',
+            'walrus_if': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    if (e := [("session.rs", "STALE", "")]):\n        rust_preview.control(e)\n',
+            'match_mut': 'import rust_preview\ndef t(x):\n    e = [("session.rs", "GOOD", "")]\n    match x:\n        case _: e = [("session.rs", "STALE", "")]\n    rust_preview.control(e)\n',
+            'nonlocal_mut': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    def m():\n        nonlocal e\n        e = [("session.rs", "STALE", "")]\n    m()\n    rust_preview.control(e)\n',
+            'closure_mut': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    def m(): e[0] = ("session.rs", "STALE", "")\n    m()\n    rust_preview.control(e)\n',
+            'global_mut': 'import rust_preview\ne = [("session.rs", "GOOD", "")]\ndef m():\n    global e\n    e = [("session.rs", "STALE", "")]\ndef t():\n    m()\n    rust_preview.control(e)\n',
+            'late_closure': 'import rust_preview\ndef t():\n    e = [("session.rs", "GOOD", "")]\n    def run(): rust_preview.control(e)\n    e = [("session.rs", "STALE", "")]\n    run()\n',
+        }
+        for name, code in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory(prefix='anchor-close-') as scratch:
+                repo = Path(scratch)
+                (repo / 'rust/firmware').mkdir(parents=True)
+                (repo / 'rust/firmware/session.rs').write_text('GOOD\n')
+                (repo / 'tests').mkdir()
+                (repo / 'tests/probe_test.py').write_text(code)
+                _, failures = check_preview_control_anchors(repo)
+                self.assertTrue(failures, f'{name}: stale anchor silently passed')
+
 
 # Each puts one removed guard back into rust_preview.py; every named test must then fail.
 CONTROLS = (

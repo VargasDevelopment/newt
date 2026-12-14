@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import firmware_host_build as host_build
 
-_UNKNOWN, _MISSING, _DYNAMIC_REPL = object(), object(), object()
+_UNKNOWN, _MISSING, _DYNAMIC_REPL, _MAYBE_SINK = object(), object(), object(), object()
 _RUST_PREVIEW, _PARTIAL_CTOR, _BATCH_CTOR = object(), object(), object()
 _CONTROL_EXTS = ('.rs', '.c', '.cpp', '.h', '.hpp', '.toml', '.json', '.bin')
 
@@ -58,15 +58,48 @@ def _make_choices(left, right):
     return opts[0] if len(opts) == 1 else _Choices(tuple(opts))
 
 
-def _bind_target(target, value, env):
+def _root_name(node):
+    while isinstance(node, ast.Subscript):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _contains_obj(container, needle, seen=None):
+    if container is needle:
+        return True
+    if not isinstance(container, (list, tuple, dict, _Choices)):
+        return False
+    seen = set() if seen is None else seen
+    if id(container) in seen:
+        return False
+    seen.add(id(container))
+    items = (container.options if isinstance(container, _Choices)
+             else container.values() if isinstance(container, dict) else container)
+    return any(_contains_obj(item, needle, seen) for item in items)
+
+
+def _invalidate_name(env, name, *, tainted=False, sink_check=None):
+    old = env.get(name, _MISSING)
+    is_sink = lambda v: bool(sink_check and v is not _MISSING and sink_check(v))
+    if isinstance(old, (list, dict)):
+        for key, val in list(env.items()):
+            if key != name and (_contains_obj(val, old) or (isinstance(val, (list, dict)) and _contains_obj(old, val))):
+                env[key] = _MAYBE_SINK if (tainted or is_sink(val)) else _UNKNOWN
+    env[name] = _MAYBE_SINK if (tainted or is_sink(old)) else _UNKNOWN
+
+
+def _bind_target(target, value, env, *, sink_check=None):
     if isinstance(target, ast.Name):
         env[target.id] = value
+    elif isinstance(target, ast.Subscript):
+        if (root := _root_name(target)) is not None:
+            _invalidate_name(env, root, tainted=bool(sink_check and sink_check(value)), sink_check=sink_check)
     elif isinstance(target, (ast.Tuple, ast.List)):
         star = next((i for i, e in enumerate(target.elts) if isinstance(e, ast.Starred)), None)
         if isinstance(value, (tuple, list)):
             if star is None and len(target.elts) == len(value):
                 for item, val in zip(target.elts, value):
-                    _bind_target(item, val, env)
+                    _bind_target(item, val, env, sink_check=sink_check)
                 return
             if star is not None and len(value) >= len(target.elts) - 1:
                 after = len(target.elts) - star - 1
@@ -74,10 +107,11 @@ def _bind_target(target, value, env):
                 pairs = (*zip(target.elts[:star], value[:star]), (target.elts[star].value, mid),
                          *(zip(target.elts[star + 1:], value[-after:]) if after else ()))
                 for item, val in pairs:
-                    _bind_target(item, val, env)
+                    _bind_target(item, val, env, sink_check=sink_check)
                 return
+        fallback = _MAYBE_SINK if (sink_check and sink_check(value)) else _UNKNOWN
         for item in target.elts:
-            _bind_target(item.value if isinstance(item, ast.Starred) else item, _UNKNOWN, env)
+            _bind_target(item.value if isinstance(item, ast.Starred) else item, fallback, env, sink_check=sink_check)
 
 
 def _target_names(target, names):
@@ -86,8 +120,16 @@ def _target_names(target, names):
     elif isinstance(target, (ast.Tuple, ast.List)):
         for elem in target.elts:
             _target_names(elem.value if isinstance(elem, ast.Starred) else elem, names)
-    elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-        names.add(target.value.id)
+    elif isinstance(target, ast.Subscript) and (root := _root_name(target)) is not None:
+        names.add(root)
+
+
+def _pattern_names(pattern, names):
+    for node in ast.walk(pattern):
+        for attr in ('name', 'rest'):
+            val = getattr(node, attr, None)
+            if isinstance(val, str):
+                names.add(val)
 
 
 def _mutated_names(stmts):
@@ -100,7 +142,7 @@ def _mutated_names(stmts):
         if isinstance(node, ast.Assign):
             for t in node.targets:
                 _target_names(t, names)
-        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
             _target_names(node.target, names)
         elif isinstance(node, (ast.For, ast.AsyncFor)):
             _target_names(node.target, names)
@@ -113,9 +155,54 @@ def _mutated_names(stmts):
                 _target_names(t, names)
         elif isinstance(node, ast.ExceptHandler) and isinstance(node.name, str):
             names.add(node.name)
+        elif hasattr(ast, 'Match') and isinstance(node, ast.Match):
+            for case in node.cases:
+                _pattern_names(case.pattern, names)
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and isinstance(node.func.value, ast.Name) and node.func.attr in _LIST_DICT_MUTATORS):
-            names.add(node.func.value.id)
+              and node.func.attr in _LIST_DICT_MUTATORS
+              and (root := _root_name(node.func.value)) is not None):
+            names.add(root)
+        stack.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _scope_decls(stmts):
+    """Return (global_names, nonlocal_names) declared directly in `stmts`."""
+    globals_, nonlocals_, stack = set(), set(), list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Global):
+            globals_.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            nonlocals_.update(node.names)
+        stack.extend(ast.iter_child_nodes(node))
+    return globals_, nonlocals_
+
+
+def _in_place_mutated_names(stmts):
+    """Names mutated in place (subscript/delete/mutator method) without descending into nested defs."""
+    names, stack = set(), list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript) and (root := _root_name(t)) is not None:
+                    names.add(root)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            if isinstance(node.target, ast.Subscript) and (root := _root_name(node.target)) is not None:
+                names.add(root)
+        elif isinstance(node, ast.Delete):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript) and (root := _root_name(t)) is not None:
+                    names.add(root)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in _LIST_DICT_MUTATORS
+              and (root := _root_name(node.func.value)) is not None):
+            names.add(root)
         stack.extend(ast.iter_child_nodes(node))
     return names
 
