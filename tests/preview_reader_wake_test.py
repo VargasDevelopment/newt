@@ -814,12 +814,8 @@ CASES = [
          '                Mode::Update(fd)',
          '                if read_exact(native, fd, &mut pair) { Mode::Update(fd) } else { pair.fill(0); Mode::Repair(fd) }'),
         ('reader_image_boot.rs',
-         '                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {\n'
-         '                        degraded = true;\n'
-         '                        None',
-         '                    if !fresh {\n'
-         '                        degraded = true;\n'
-         '                        None'),
+         '                if matches!(estimate, Err(RecordReadError::Unreadable)) { degraded = true; }',
+         '                if false { degraded = true; }'),
         ('reader_image_boot.rs',
          '    title[0] != 0 && !needs_percent && !degraded',
          '    true')]),
