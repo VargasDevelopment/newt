@@ -338,6 +338,31 @@ fn io<'a, B: ParserBackend + ?Sized>(
 mod retained;
 pub use retained::StorageState;
 
+/// Read only the container and OPF, with the inflater, XML and string arena
+/// sharing the caller's scratch. The callback cannot retain any of the loan.
+pub fn book_metadata(
+    source: &mut dyn newt_core::zip_window::source::BookSource, backend: &mut impl ParserBackend,
+    policy: &dyn newt_core::xml_session::SourcePolicy, scratch: &mut [u8],
+    show: impl FnOnce(&[u8], &[u8]),
+) -> Option<()> {
+    use newt_core::{cover::{Member, MetadataStatus, discovery::locate}, package_parsers as package};
+    let mut parts = Parts(scratch);
+    let r = io(&mut parts, backend).ok()?;
+    let mut arena = Arena::new(parts.0);
+    let mut xml = package::Workflow { source, backend: r.backend, decoder: r.decoder,
+        buffer: r.xml_buffer, filter: r.filter, policy: Some(policy) };
+    let mut member = Member::default();
+    let mut path = None;
+    if locate(xml.source, b"META-INF/container.xml", &mut member) != MetadataStatus::Ok
+        || member.entry.uncompressed_size > 256 * 1024
+        || package::parse_container(&mut xml, &member.entry, &mut arena, &mut path) != Status::Ok
+        || locate(xml.source, arena.c_string(path?)?, &mut member) != MetadataStatus::Ok
+        || member.entry.uncompressed_size > 256 * 1024 { return None; }
+    let m = package::parse_metadata(&mut xml, &member.entry, &mut arena)?;
+    show(arena.c_string(m.title?)?, m.author.and_then(|a| arena.c_string(a)).unwrap_or_default());
+    Some(())
+}
+
 pub struct Storage<'a> {
     shared: &'a mut [u8; BANK_BYTES],
     held: bool,

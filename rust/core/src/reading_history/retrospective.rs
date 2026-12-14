@@ -136,11 +136,38 @@ pub fn query_retrospective_into(
     }
 }
 
+/// A bounded UTF-8 display line. The canvas applies the final pixel limit.
+#[derive(Clone, Copy)]
+pub struct BookLabel([u8; 128]);
+
+impl BookLabel {
+    pub fn text(&self) -> Option<&[u8]> {
+        (self.0[0] != 0).then_some(&self.0)
+    }
+
+    pub fn set(&mut self, title: &[u8], author: &[u8]) {
+        let mut used = 0;
+        for part in [title, if author.is_empty() { b"" } else { " · ".as_bytes() }, author] {
+            let n = part.len().min(self.0.len() - 1 - used);
+            let n = core::str::from_utf8(&part[..n]).err().map_or(n, |e| e.valid_up_to());
+            self.0[used..used + n].copy_from_slice(&part[..n]);
+            used += n;
+            if n != part.len() { break; }
+        }
+        self.0[used] = 0;
+    }
+}
+
+impl Default for BookLabel {
+    fn default() -> Self { Self([0; 128]) }
+}
+
 #[derive(Default)]
 pub struct BookChart {
     pub month: u16,
     pub elapsed: u8,
     pub rows: BookRows,
+    pub titles: [BookLabel; 3],
     pub partial: bool,
     /// Missing library months break the connecting line.
     pub library: [Option<u32>; 6],

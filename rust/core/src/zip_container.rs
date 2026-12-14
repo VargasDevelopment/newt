@@ -344,6 +344,13 @@ pub struct InflateScratch<'a> {
 }
 pub struct Reader<'a, S: BookSource + ?Sized> {
     source: &'a mut S,
+    member: Member<'a>,
+}
+
+// Share the decoder across book sources. Specializing the whole loop for
+// every adapter (including metadata lookup) costs several KiB on X3.
+#[derive(Default)]
+struct Member<'a> {
     entry: Option<&'a Entry>,
     scratch: Option<InflateScratch<'a>>,
     data_offset: u64,
@@ -359,24 +366,29 @@ pub struct Reader<'a, S: BookSource + ?Sized> {
 }
 impl<'a, S: BookSource + ?Sized> Reader<'a, S> {
     pub fn new(source: &'a mut S, scratch: Option<InflateScratch<'a>>) -> Self {
-        Self {
-            source,
-            entry: None,
-            scratch,
-            data_offset: 0,
-            produced: 0,
-            in_pos: 0,
-            in_avail: 0,
-            comp_consumed: 0,
-            window_pos: 0,
-            pending_pos: 0,
-            pending_len: 0,
-            done: false,
-            inflate_ready: false,
-        }
+        Self { source, member: Member { scratch, ..Member::default() } }
     }
     /// Newt: only a member that passed the open-time check can be read.
     pub fn open(&mut self, entry: &'a crate::member_check::Checked) -> Status {
+        self.member.open(&mut self.source, entry)
+    }
+    /// Lend the input only between reads; decoder offsets and state stay owned here.
+    pub fn with_source<R>(&mut self, operation: impl FnOnce(&mut S) -> R) -> R {
+        operation(self.source)
+    }
+    pub fn total_produced(&self) -> u32 {
+        self.member.produced
+    }
+    pub fn entry(&self) -> Option<&Entry> {
+        self.member.entry
+    }
+    pub fn read(&mut self, dst: &mut [u8]) -> i32 {
+        self.member.read(&mut self.source, dst)
+    }
+}
+
+impl<'a> Member<'a> {
+    fn open(&mut self, source: &mut dyn BookSource, entry: &'a crate::member_check::Checked) -> Status {
         let entry: &'a Entry = entry;
         self.entry = Some(entry);
         self.produced = 0;
@@ -397,7 +409,7 @@ impl<'a, S: BookSource + ?Sized> Reader<'a, S> {
         }
         let mut local = [0; 30];
         if !read_fully(
-            self.source,
+            source,
             u64::from(entry.local_header_offset),
             &mut local,
         ) {
@@ -427,17 +439,7 @@ impl<'a, S: BookSource + ?Sized> Reader<'a, S> {
         self.inflate_ready = true;
         Status::Ok
     }
-    /// Lend the input only between reads; decoder offsets and state stay owned here.
-    pub fn with_source<R>(&mut self, operation: impl FnOnce(&mut S) -> R) -> R {
-        operation(self.source)
-    }
-    pub fn total_produced(&self) -> u32 {
-        self.produced
-    }
-    pub fn entry(&self) -> Option<&Entry> {
-        self.entry
-    }
-    pub fn read(&mut self, dst: &mut [u8]) -> i32 {
+    fn read(&mut self, source: &mut dyn BookSource, dst: &mut [u8]) -> i32 {
         let Some(entry) = self.entry else {
             return -1;
         };
@@ -454,7 +456,7 @@ impl<'a, S: BookSource + ?Sized> Reader<'a, S> {
             if want == 0 {
                 return 0;
             }
-            let n = self.source.read_at(
+            let n = source.read_at(
                 self.data_offset + u64::from(self.produced),
                 &mut dst[..want],
             );
@@ -487,7 +489,7 @@ impl<'a, S: BookSource + ?Sized> Reader<'a, S> {
             }
             if self.in_avail == 0 && self.comp_consumed < entry.compressed_size {
                 let want = ((entry.compressed_size - self.comp_consumed) as usize).min(INPUT_SIZE);
-                let n = self.source.read_at(
+                let n = source.read_at(
                     self.data_offset + u64::from(self.comp_consumed),
                     &mut scratch.input[..want],
                 );

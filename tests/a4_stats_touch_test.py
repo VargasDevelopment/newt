@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import shutil
 import sys
+import zipfile
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -501,6 +502,33 @@ def book_context(firmware):
         frames, lines = run(short, [*route, load, load, idle])
         assert directory not in lines and frames[4] == frames[5] and frames[4] not in (loaded, requested), (
             "a short loan must refuse without reading or publishing book results")
+
+        # The unread book sorts first and leaves less than one book of
+        # fallback budget if hashed before the renamed book below.
+        unread = world / "card/Newt/Books/A.epub"
+        preview.epub(unread, "Unread", "unread")
+        with zipfile.ZipFile(unread, "a") as archive:
+            archive.writestr("extra.bin", bytes(8 * 1024 * 1024 - unread.stat().st_size - 512))
+        frames, lines = run(firmware, [*route, load, idle])
+        lookup = lines[lines.index(directory):]
+        assert frames[-1] == loaded and "card-open /newt-sd/Newt/Books/A.epub" not in lookup, (
+            "A hinted lookup hashed an unrelated unread book")
+
+        # Keep the saved days but move the EPUB away from its source hint.
+        book = world / "card/Newt/Books/Book.epub"
+        moved = world / "card/Books/Renamed.epub"
+        moved.parent.mkdir(exist_ok=True)
+        book.rename(moved)
+        frames, _ = run(firmware, [*route, load, idle])
+        assert frames[-1] == loaded, "Renaming a book lost its title"
+        resolved = (world / "frame.pbm").read_bytes()
+        moved.unlink()
+        frames, _ = run(firmware, [*route, load, idle])
+        missing = (world / "frame.pbm").read_bytes()
+        assert ink(resolved, 120, 288, 516, 310) > 0 and ink(missing, 120, 288, 516, 310) == 0, (
+            "Expected the recorded book title only while the EPUB was on the card")
+        assert resolved[-(768 - 310) * 69:] == missing[-(768 - 310) * 69:], (
+            "Missing EPUB changed the recorded days")
 
 
 def controls():

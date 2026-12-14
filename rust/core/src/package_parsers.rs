@@ -398,6 +398,16 @@ pub fn parse_package<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     }
 }
 
+/// The OPF count pass already captures metadata. Display-only callers need
+/// neither a manifest allocation nor a second pass over the package.
+pub fn parse_metadata<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
+    workflow: &mut Workflow<'_, S, B>, entry: &Checked, arena: &mut Arena<'_>,
+) -> Option<Metadata> {
+    let mut counter = Package::new(Mode::Count, arena, b"", &mut [], &mut []);
+    (workflow.pass(entry, &mut counter) == Status::Ok && counter.error == Status::Ok)
+        .then_some(counter.metadata)
+}
+
 /// Allocate counted arrays at the original count/fill boundaries. The second
 /// allocation occurs only after a successful fill, preserving error precedence.
 /// Returned storage is the caller's initialized typed backing, never a byte-size

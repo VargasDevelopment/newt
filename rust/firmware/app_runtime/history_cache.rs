@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Read-through storage for one mounted Reading history snapshot.
 use newt_core::{
-    reading_history::{ArchiveStatus, BookResult},
+    reading_history::{ArchiveStatus, BookLabel, BookResult},
     reading_stats::{StatsLedger, StatsMonth, StatsState},
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
 };
@@ -85,9 +85,14 @@ impl Archives {
     }
 }
 
+pub struct BookDetails {
+    pub result: BookResult,
+    pub titles: [BookLabel; 3],
+}
+
 pub struct HistoryCache {
     pub mount: u16,
-    pub books: Option<BookResult>,
+    pub books: Option<Fixed<BookDetails>>,
     pub months: Archives,
 }
 

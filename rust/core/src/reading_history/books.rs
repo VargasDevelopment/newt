@@ -230,7 +230,7 @@ impl<'a> BookScan<'a> {
     /// Returns whether this digest needs its own dated records. Consume the
     /// lease first and skip its stale standalone copy by full digest.
     #[inline(never)]
-    pub fn facts(&mut self, facts: &BookFacts) -> Option<BookSpan> {
+    pub fn facts(&mut self, digest: &StatsDigest, facts: &BookFacts) -> Option<BookSpan> {
         let first = CivilDate::from_day(facts.first_day);
         let last = CivilDate::from_day(facts.last_day);
         let status = book_finish(facts);
@@ -263,8 +263,9 @@ impl<'a> BookScan<'a> {
                     r.count = r.count.saturating_add(1);
                     r.markers |= 1u32.checked_shl(u32::from(day - self.focal)).unwrap_or(0);
                     self.kinds |= if manual { 2 } else { 1 };
-                    r.latest[1] = r.latest[1].max(r.latest[0].min(day));
-                    r.latest[0] = r.latest[0].max(day);
+                    if self.view != HistoryView::ByBook {
+                        self.rank(Example { last: day, digest: *digest, row: [0; 31] });
+                    }
                 }
             } else {
                 self.placed = false;
@@ -360,12 +361,7 @@ impl<'a> BookScan<'a> {
             }
         }
         if last > 0 {
-            let mut next = Example { row, last: if lease { u16::MAX } else { last }, digest: *digest };
-            for e in &mut self.examples {
-                if next.last > e.last || next.last == e.last && next.digest < e.digest {
-                    core::mem::swap(e, &mut next);
-                }
-            }
+            self.rank(Example { row, last: if lease { u16::MAX } else { last }, digest: *digest });
         }
         if finish >= self.first && finish <= self.end {
             self.cohort &= qualified >= 2;
@@ -381,6 +377,24 @@ impl<'a> BookScan<'a> {
         }
     }
 
+    // Keep the identity with the row or finish date, even for same-day ties.
+    fn rank(&mut self, mut next: Example) {
+        for e in &mut self.examples {
+            if next.last > e.last || next.last == e.last && next.digest < e.digest {
+                core::mem::swap(e, &mut next);
+            }
+        }
+    }
+
+    pub fn title_digests(&self) -> [StatsDigest; 3] {
+        let count = match self.view {
+            HistoryView::ByBook => 3,
+            HistoryView::Annual | HistoryView::Monthly => 2,
+            _ => 0,
+        };
+        core::array::from_fn(|i| if i < count { self.examples[i].digest } else { [0; 32] })
+    }
+
     pub fn unreadable(&mut self) {
         self.placed = false;
         self.exact = false;
@@ -393,6 +407,7 @@ impl<'a> BookScan<'a> {
             return BookResult::Examples(core::array::from_fn(|i| self.examples[i].row), !self.exact);
         }
         let out = &mut self.summary;
+        out.latest = [self.examples[0].last, self.examples[1].last];
         if self.view == HistoryView::AllTime {
             out.partial = !self.placed || out.count == u16::MAX;
             return BookResult::Summary(*out);
