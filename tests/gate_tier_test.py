@@ -17,6 +17,7 @@ import gate_tier
 class ControlSelectionTests(unittest.TestCase):
     """The local tier runs the controls of each test whose sources name a changed tests/ file."""
     A4_REPAINT = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
+    A4_TOUCH_ONLY = ('a4_touch_only_acceptance_test.py', 'a4_touch_only_reader_app_test.py')
 
     def test_shared_inputs_select_the_tests_that_use_them(self):
         for changed, user in (('tests/heap_clear_idf/heap_memory_layout.h', 'heap_clear_test.py'),  # by its folder
@@ -77,41 +78,54 @@ class ControlSelectionTests(unittest.TestCase):
                 self.assertFalse(any('--family=' + family in p.command
                     for p in gate_plan.plan('linux', False, unrelated.__contains__)))
 
-    def test_a4_repaint_control_owners(self):
+    def test_a4_touch_control_owners(self):
         root = gate_plan.ROOT
         dead, preserved = self.A4_REPAINT
-        both = {dead, preserved}
+        acceptance, reader_app = self.A4_TOUCH_ONLY
+        repaint = {dead, preserved}
+        all_touch = repaint | {acceptance, reader_app}
         listed = subprocess.check_output(['git', 'ls-files', '--', *gate_tier.TEST_PATHS],
                                          cwd=root, text=True).splitlines()
         for path, expected in (
             (f'tests/{dead}', {dead}),
             (f'tests/{preserved}', {preserved}),
-            ('tests/a4_touch_dead_period_support.py', both),
-            ('rust/salamander/input/touch_dispatch.rs', both),
-            ('rust/device-ui/src/reading_history/nav.rs', both),
-            ('rust/device-ui/src/reading_history/books.rs', both),
-            ('rust/landing.py', both),
+            ('tests/a4_touch_dead_period_support.py', repaint),
+            ('rust/salamander/input/touch_dispatch.rs', repaint),
+            ('rust/device-ui/src/reading_history/nav.rs', repaint),
+            ('rust/device-ui/src/reading_history/books.rs', repaint),
+            # The reader/app controls import the acceptance journeys and batch runner.
+            (f'tests/{acceptance}', {acceptance, reader_app}),
+            (f'tests/{reader_app}', {reader_app}),
+            ('rust/system-ui/src/pager.rs', {acceptance}),
+            ('rust/system-ui/src/lib.rs', {acceptance}),
+            ('rust/core/src/quick_start_policy.rs', {acceptance}),
+            ('rust/device-ui/src/home_clock.rs', {acceptance}),
+            ('rust/reader-ui/src/overlay.rs', {reader_app}),
+            ('rust/reader-ui/src/dispatch.rs', {reader_app}),
+            ('rust/tiny-app/src/lib.rs', {reader_app}),
+            ('rust/landing.py', all_touch),
             ('rust/core/src/reading_history/books.rs', set()),
         ):
             with self.subTest(path=path):
                 if expected and path.startswith('rust/'):
                     self.assertIn(path, listed)
                 owners = gate_tier.changed_tests(root, [path])
-                self.assertEqual(both.intersection(owners), expected)
+                self.assertEqual(all_touch.intersection(owners), expected)
                 if path == 'rust/landing.py':
                     self.assertIn('rust:foundation', owners)
 
-    def test_a4_repaint_shards_keep_each_phase_once(self):
+    def test_a4_touch_shards_keep_each_selected_phase_once(self):
         root = gate_plan.ROOT
-        scripts = self.A4_REPAINT
-        for included in ('all', '', *scripts, ','.join(scripts)):
+        scripts = self.A4_REPAINT + self.A4_TOUCH_ONLY
+        _, reader_app = self.A4_TOUCH_ONLY
+        for included in ('all', '', *scripts, ','.join(self.A4_REPAINT), ','.join(self.A4_TOUCH_ONLY)):
             with self.subTest(included=included):
                 phases = [phase for index in range(7)
                           for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
                           if phase.name.split()[0] in scripts]
                 selected = scripts if included == 'all' else included.split(',')
                 expected = [script + (' --negative-controls' if script in selected else '')
-                            for script in scripts]
+                            for script in scripts if script != reader_app or script in selected]
                 self.assertCountEqual([phase.name for phase in phases], expected)
                 for phase in phases:
                     self.assertIn(root / '.build/rust-preview/a4', phase.uses)

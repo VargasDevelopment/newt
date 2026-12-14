@@ -76,15 +76,24 @@ PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
 TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.md'))
-# Both suites exercise dispatch and Reading history. Landing pins the Rust
-# test count, including dispatch tests, and keeps its normal Rust owners too.
+# Landing keeps its Rust owners as well as the A4 tests.
 A4_REPAINT_TESTS = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
-A4_REPAINT_INPUTS = ('rust/salamander/input/touch_dispatch.rs', 'rust/device-ui/src/reading_history',
-                     'rust/landing.py')
+A4_ACCEPTANCE = 'a4_touch_only_acceptance_test.py'
+A4_READER_APP = 'a4_touch_only_reader_app_test.py'
+A4_CONTROL_INPUTS = {
+    'rust/landing.py': (*A4_REPAINT_TESTS, A4_ACCEPTANCE, A4_READER_APP),
+    'rust/salamander/input/touch_dispatch.rs': A4_REPAINT_TESTS,
+    'rust/device-ui/src/reading_history': A4_REPAINT_TESTS,
+    'rust/system-ui': (A4_ACCEPTANCE,),
+    'rust/core/src/quick_start_policy.rs': (A4_ACCEPTANCE,),
+    'rust/device-ui/src/home_clock.rs': (A4_ACCEPTANCE,),
+    'rust/reader-ui': (A4_READER_APP,),
+    'rust/tiny-app': (A4_READER_APP,),
+}
 # FULL_POSITIVE_SOURCES selects only moved positives. Test inputs and the A4
 # triggers also select controls. Deleted inputs follow the same ownership rules.
 TEST_PATHS = ('tests', 'rust/tests', ':(glob)rust/*.py', ':(glob)rust/*.json', 'rust-health',
-              'tools/rust-toolchain.py', 'tools/rust_gate_families.py', *EXTRA_TEST_INPUTS, *A4_REPAINT_INPUTS,
+              'tools/rust-toolchain.py', 'tools/rust_gate_families.py', *EXTRA_TEST_INPUTS, *A4_CONTROL_INPUTS,
               *(path for roots in FULL_POSITIVE_SOURCES.values() for path in roots))
 
 
@@ -125,8 +134,9 @@ def changed_tests(root, changed):
     file has no such test: more work, never less proof."""
     root = Path(root)
     selected = {key for name in changed for key in positive_owners(name)}
-    if any(name == source or name.startswith(source + '/') for name in changed for source in A4_REPAINT_INPUTS):
-        selected.update(A4_REPAINT_TESTS)
+    for source, owners in A4_CONTROL_INPUTS.items():
+        if any(name == source or name.startswith(source + '/') for name in changed):
+            selected.update(owners)
     changed = [name for name in changed if not positive_owners(name)
                and (name.startswith(('tests/', 'rust/tests/', 'rust-health/'))
                     or name in SHARED_INPUTS or name in EXTRA_TEST_INPUTS

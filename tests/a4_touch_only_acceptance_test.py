@@ -560,33 +560,27 @@ def negative_controls():
     expect_failure("new transfer page", lambda: inventory(interactive(fielded)), "TransferScreen.Waiting")
     expect_failure("removed Settings row", lambda: inventory(interactive(source) - {"SettingsRow.Apps"}),
                    "no longer exist")
-    controls = (
-        ("time zone pager targets", quick_start, "zone Next did nothing", [
-            ("system-ui/src/pager.rs", "targets.record(clip, side, action, None);", "let _ = (clip, side);")]),
+    dependency_controls((
+        ("time zone pager targets", quick_start, "zone Next did nothing",
+            ("system-ui/src/pager.rs", "targets.record(clip, side, action, None);", "let _ = (clip, side);")),
         # Each list's dispatcher steps as if buttons led, so Next moves an unseen focus.
-        ("time zone paging in Settings", settings, "zone Next did nothing", [
-            ("system-ui/src/lib.rs", "action == Action::Next, modality)", "action == Action::Next, Default::default())")]),
-        ("time zone paging in Quick start", quick_start, "zone Next did nothing", [
+        ("time zone paging in Settings", settings, "zone Next did nothing",
+            ("system-ui/src/lib.rs", "action == Action::Next, modality)", "action == Action::Next, Default::default())")),
+        ("time zone paging in Quick start", quick_start, "zone Next did nothing",
             ("core/src/quick_start_policy.rs", "action == Action::Next, facts.modality)",
-             "action == Action::Next, Default::default())")]),
-        ("Chapters pager targets", books_and_reader, "chapters Next did nothing", [
-            ("reader-ui/src/overlay.rs", "push(rect_in(screen, side.x, side.y, side.x + side.width, side.y + side.height), action, None);",
-             "let _ = (side, action);")]),
+             "action == Action::Next, Default::default())")),
         # Paging works, but a cold boot forgets the zone Quick start saved.
-        ("time zone restore", quick_start, "Quick start's time zone was not kept", [
+        ("time zone restore", quick_start, "Quick start's time zone was not kept",
             ("device-ui/src/home_clock.rs", "self.restore_time_zone(store);",
-             "if false { self.restore_time_zone(store); }")]),
-        ("card app choice pager", card_app, "choice Previous did nothing", [
-            ("tiny-app/src/lib.rs", "page.pager(band, true, true);", "let _ = band;")]),
-        ("card app overflow pager", card_app, "overflow Next did nothing", [
-            ("tiny-app/src/lib.rs", "page.pager(below, true, true);", "let _ = below;")]),
-        ("Chapters paging", books_and_reader, "chapters Next did nothing", [
-            ("reader-ui/src/dispatch.rs", "action == Action::Next, ui.modality)",
-             "action == Action::Next, Default::default())")]),
-    )
+             "if false { self.restore_time_zone(store); }")),
+    ))
+
+
+def dependency_controls(controls):
+    # Touch timing is scripted, so control builds can skip root optimization.
     with rust_preview.dependency_control_batch(a4=True) as build:
-        for name, check, expected, edits in controls:
-            control = build([], dependencies=edits)
+        for name, check, expected, edit in controls:
+            control = build([], optimize=False, dependencies=[edit])
             expect_failure(name, lambda: check(control), expected)
 
 
