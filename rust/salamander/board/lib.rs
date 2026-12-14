@@ -135,6 +135,18 @@ pub enum Refresh {
     Full = 0,
     Half = 1,
     Fast = 2,
+    #[cfg(feature = "a4")]
+    ReadingWake = 3,
+}
+impl Refresh {
+    pub fn is_full(self) -> bool {
+        match self {
+            Self::Full => true,
+            #[cfg(feature = "a4")]
+            Self::ReadingWake => true,
+            Self::Half | Self::Fast => false,
+        }
+    }
 }
 
 unsafe extern "C" {
@@ -189,6 +201,8 @@ impl MonotonicClock {
 pub struct Board<'a> {
     display: NonNull<c_void>,
     display_ready: bool,
+    #[cfg(feature = "a4")]
+    vcom_restored: bool,
     // Odd while the UI owns a mount. Only compared within one action.
     sd_mount: u16,
     _exclusive: PhantomData<(&'a mut (), *mut ())>,
@@ -204,6 +218,8 @@ impl<'a> Board<'a> {
         Ok(Self {
             display: NonNull::new(display).ok_or(Error::Null)?,
             display_ready: false,
+            #[cfg(feature = "a4")]
+            vcom_restored: false,
             sd_mount: 0,
             _exclusive: PhantomData,
         })

@@ -177,6 +177,10 @@ int32_t nb_acquire_panel(void *display, struct nb_probe *out) {
 }
 int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     if (!display) return NB_NULL;
+#if FREEINK_DEVICE_EEGO_A4
+    const bool reading_wake = mode == 3;
+    if (reading_wake) mode = 0;  // Every refusal falls back to full conditioning.
+#endif
     if (mode > 2 || turn_off > 1) return NB_MODE;
     struct nb_frame f{};
 #if FREEINK_DEVICE_EEGO_A4
@@ -193,7 +197,17 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
     wake_trace::Paint paint{uint16_t(mode)};
     salamander::a4::discard_boot_clock();
     salamander::a4::start_touch();
-    panel.displayBuffer(modes[mode], false);
+    auto refresh = modes[mode];
+    if (reading_wake) {
+        const auto pin = BoardConfig::EEGO_A4.batteryChargeStatus;
+        static_assert(BoardConfig::EEGO_A4.batteryChargeStatusActiveHigh);
+        pinMode(pin, INPUT);
+        if (salamander::a4::battery_power_wake(esp_sleep_get_ext1_wakeup_status(),
+                BoardConfig::EEGO_A4.input.power, digitalRead(pin) != LOW, HWCDC::isPlugged() || bool(Serial))) {
+            refresh = Display::READING_WAKE;
+        }
+    }
+    panel.displayBuffer(refresh, false);
     salamander::a4::schedule_idle();
     return paint.done(panel.displayCommitted()) ? NB_OK : NB_IO;
 #else

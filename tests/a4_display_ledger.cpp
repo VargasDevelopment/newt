@@ -3,6 +3,7 @@
 // plane independently of the SDK's LUT declarations.
 #include "driver/Uc8279cA4Driver.h"
 #include "driver/UcVcom.h"
+#include "a4_power.h"
 
 #include <algorithm>
 #include <array>
@@ -178,10 +179,57 @@ void bw_ledger() {
     assert(dark[0].bank[4].net == 8);
 }
 
-void gray_ledger() {
+void bank_file(const std::array<Bytes,5>& bank, const char* name) {
+    auto* file = std::fopen(name, "wb");
+    assert(file);
+    for (const auto& row : bank) assert(std::fwrite(row.data(), row.size(), 1, file) == 1);
+    assert(std::fclose(file) == 0);
+}
+
+void reading_wake() {
+    for (unsigned pins : {0u, 128u, 256u, 257u}) {
+        for (bool charging : {false, true}) for (bool connected : {false, true}) {
+            const bool eligible = salamander::a4::battery_power_wake(pins, 8, charging, connected);
+            assert(eligible == (pins == 256 && !charging && !connected));
+        }
+    }
+    Fixture f;
+    const auto paints = f.bw(RefreshMode::ReadingWake);
+    assert(paints.size() == 1 && "wake DRF count");
+    const auto& wake = paints.front();
+    assert(wake.old == wake.next && wake.bank[3].net == 24 && "wake needs full GC with OLD = NEW");
+    for (size_t byte = 0; byte < wake.next.size(); ++byte)
+        for (unsigned bit = 0; bit < 8; ++bit) assert(wake.pixel(byte, bit) == 0);
+    bank_file(f.bank, "gc.lut");
+    for (unsigned i = 0; i < 5; ++i)
+        assert(f.bw(RefreshMode::Fast).front().bank[4].net == (i < 4 ? 36 : 0));
+
+    for (int mode : {0, 1, 2}) {
+        Fixture cold;
+        if (mode == 0) cold.panel.measureVcom(cold.bus);
+        if (mode == 1) cold.panel.setBackgroundHint(true);
+        if (mode == 2) cold.panel.begin(cold.bus);
+        assert(cold.bw(RefreshMode::ReadingWake).size() == 2 && "ineligible wake");
+    }
+    for (int fault : {4, int(Drf), int(Pof)}) for (bool stuck : {false, true}) {
+        Fixture failed;
+        failed.bus.fail = fault;
+        failed.bus.stuck = stuck;
+        failed.panel.display(failed.bus, failed.frame.data(), nullptr, RefreshMode::ReadingWake, false);
+        if (fault == Pof) { fakeMillis += 500; failed.panel.controllerIdle(failed.bus); }
+        assert(!failed.panel.displayCommitted() && "BUSY fault accepted");
+        const auto n = failed.bus.writes.size();
+        failed.panel.display(failed.bus, failed.frame.data(), nullptr, RefreshMode::Full, false);
+        assert(n == failed.bus.writes.size() && "drive after BUSY fault");
+    }
+}
+
+void gray_ledger(bool dark, bool afterWake) {
     Fixture f;
     f.panel.setVcom(f.bus, 0x3a);
-    f.bw(RefreshMode::Full);
+    f.bw(afterWake ? RefreshMode::ReadingWake : RefreshMode::Full);
+    if (dark) for (auto& byte : f.frame) byte = ~byte;
+    f.panel.setBackgroundHint(dark);
     f.bus.writes.clear();
     f.scanned = 0;
     auto lsb = f.frame;
@@ -191,7 +239,20 @@ void gray_ledger() {
     f.panel.copyGrayscaleMsb(f.bus, f.frame.data());
     f.panel.displayGray(f.bus, f.frame.data(), false, nullptr, true);
     const auto gray = f.paints();
-    assert(gray.size() == 3);
+    assert(gray.size() == 3 && "Home or Sleep DRF count");
+    assert(gray[0].next == Bytes(Stride * RamHeight, 0) && gray[0].next == gray[1].next);
+    assert(gray[0].command + 1 == gray[1].command);
+    std::array<Bytes, 5> half;
+    for (unsigned i = 0; i < half.size(); ++i) {
+        const auto& w = f.bus.writes[gray[0].command - 6 + i];
+        assert(w.command == 0x20 + i);
+        half[i] = w.bytes;
+    }
+    bank_file(half, "half.lut");
+    bank_file(f.bank, "gray.lut");
+    assert(f.bus.writes[gray[2].command + 1].bytes == Bytes(Stride * RamHeight, 255));
+    assert(f.bus.writes[gray[2].command + 2].command == Pof);
+    f.panel.setBackgroundHint(false);
     assert(gray[0].bank[3].net == 12 && gray[1].bank[3].net == 12 && "half-full pre-clear");
     assert(gray[2].old == f.wire(f.frame) && gray[2].next == f.wire(lsb) && "MSB/LSB selector order");
     for (const auto& row : gray[2].bank) assert(row.net == 0 && "Factory B source balance");
@@ -255,8 +316,9 @@ void measurement() {
 
 int main() {
     bw_ledger();
-    gray_ledger();
+    for (bool dark : {false, true}) for (bool afterWake : {false, true}) gray_ledger(dark, afterWake);
     idle_lifecycle();
     measurement();
+    reading_wake();
     std::puts("PASS UC8279C rail, waveform, RAM, idle, sleep and AMV ledger");
 }

@@ -9,6 +9,15 @@ RTC_NOINIT_ATTR uint32_t sdResumeWords[35];
 static_assert(sizeof(sleepWords) == 68 && sizeof(sdResumeWords) == 140);
 }
 
+#if FREEINK_DEVICE_EEGO_A4
+extern "C" uint64_t nb_a4_exchange_sleep_frame(uint64_t value) {
+    static RTC_NOINIT_ATTR uint64_t frame;
+    const auto previous = frame;
+    frame = value;
+    return previous;
+}
+#endif
+
 int32_t nb_retained_words(struct nb_retained_regions *out) {
     if (!out) return NB_NULL;
     *out = {};

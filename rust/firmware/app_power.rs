@@ -12,8 +12,10 @@ pub(crate) struct SleepTail {
     pub(crate) timer_wake: bool,
 }
 
-#[cfg_attr(not(feature = "dev-usb"), repr(transparent))]
+#[cfg_attr(not(any(feature = "dev-usb", feature = "a4")), repr(transparent))]
 pub struct PreparedSleep {
+    #[cfg(feature = "a4")]
+    pub(crate) page_crc: u32,
     pub(crate) record: SleepRecord,
     #[cfg(feature = "dev-usb")]
     pub(crate) request_us: u32,
@@ -45,8 +47,11 @@ pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &Quiesced
     if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return false; }
     let prepared = prepare(home, &|| queued_wake || power_press.requested());
     let mut retained = prepared.record;
-    let _ = home.write_retained_sleep(&retained);
-    let _ = home.bus.board.panel_sleep();
+    let _written = home.write_retained_sleep(&retained);
+    let _retired = home.bus.board.panel_sleep();
+    #[cfg(feature = "a4")]
+    home.bus.board.record_sleep_frame(retained.checksum,
+        if _written.is_ok() && _retired.is_ok() { prepared.page_crc } else { 0 });
     #[cfg(feature = "dev-usb")]
     {
         let pre_rails_us = home.bus.board.micros();

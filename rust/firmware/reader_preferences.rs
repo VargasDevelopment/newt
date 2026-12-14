@@ -64,6 +64,8 @@ pub struct ReaderPreferences {
     orientation_pending: bool,
     unavailable: bool,
     font_state: FontState,
+    #[cfg(feature = "a4")]
+    pub(crate) view_restored: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -97,6 +99,8 @@ impl ReaderPreferences {
                 Some(error)
             }
         };
+        #[cfg(feature = "a4")]
+        { self.view_restored = loaded.is_none(); }
         self.restore_font(native);
         loaded
     }
@@ -104,7 +108,10 @@ impl ReaderPreferences {
     #[inline(never)]
     fn restore_font<N: nvs::Native>(&mut self, native: &mut N) {
         let mut backend = NvsBlobBackend::new(native);
-        match RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).load() {
+        let font = RecordStore::<_, ReadingFontCodec, 20>::new(&mut backend).load();
+        #[cfg(feature = "a4")]
+        { self.view_restored &= matches!(font, Load::Loaded(_) | Load::Empty); }
+        match font {
             Load::Loaded(value) => {
                 self.settings.font = ReadingFont::from_byte(value as u8).unwrap_or_default();
             }

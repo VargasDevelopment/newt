@@ -88,7 +88,7 @@ impl Runtime {
         } else {
             home.bus.board.with_retained(|mut words| words.clear_sd_resume_magic())
         };
-        if let Err(error) = sd { let _ = writeln!(home.bus.log, "Newt SD resume record error: {:?}", error); }
+        if let Err(ref error) = sd { let _ = writeln!(home.bus.log, "Newt SD resume record error: {:?}", error); }
 
         if self.selection.active() || self.selection.selection_blocked() {
             let verified = self.selection.selection_verified(&mut || self.session.as_ref()
@@ -135,6 +135,11 @@ impl Runtime {
         }
         crate::app_power::PreparedSleep {
             record: retained,
+            #[cfg(feature = "a4")]
+            page_crc: match ui.displayed.reading_frame {
+                crate::app_runtime::display::ReadingFrame::Sleep(crc) if opened && book_open && sd.is_ok() => crc,
+                _ => 0,
+            },
             #[cfg(feature = "dev-usb")]
             request_us,
         }
