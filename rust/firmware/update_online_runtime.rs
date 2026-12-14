@@ -8,7 +8,7 @@ use crate::{app_image::Events, app_runtime::run_loop::ImageError,
     update_native::Sdk, update_radio::{self, JoinDuty, WifiJoinReport},
     update_runtime::{FlashFence, UpdateView}, update_state::State, update_ui::{ModeUi, Parts}};
 use newt_c3_board::{Board, Error, MonotonicClock};
-use newt_core::{frame::Frame, network_clock::{self, NetworkTime}, update_card,
+use newt_core::{frame::Frame, network_clock::NetworkTime, update_card,
     update_manifest::{MAX_BYTES, UpdateManifest}, update_mode_request::UpdateModeRequest,
     update_online::{self, Clock, Http, OnlineCheck, OnlineWork, READ_BYTES, TestBuilds, URL_BYTES},
     wifi_network_store::workflow::WifiChoice};
@@ -87,8 +87,7 @@ impl update_mode::Online for Online {
                         .map(newt_device_ui::update::ReturnOffer::Offered).unwrap_or_default()
                 };
             });
-            let floor = network_clock::network_clock_floor(CStr::from_bytes_with_nul(
-                concat!(env!("NEWT_DEV_BUILD_DATE"), "\0").as_bytes()).ok());
+            let floor = crate::app_dev::network_clock_floor();
             let now = ui.bus.board.millis();
             let clock = crate::update_network_clock::set(&mut ui.bus.board, outcome.time, floor, now);
             crate::update_network_clock::trace(&mut ui.bus.log, &clock);

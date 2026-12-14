@@ -18,18 +18,21 @@ const MONTHS: &[u8] = b"JanFebMarAprMayJunJulAugSepOctNovDec";
 pub struct NetworkTime { pub seconds: u32, pub at_ms: u32 }
 const _: () = assert!(core::mem::size_of::<NetworkTime>() == 8);
 
-fn digits(text: &[u8]) -> Option<u32> {
+const fn digits_range(text: &[u8], mut index: usize, end: usize) -> Option<u32> {
     let mut value = 0;
-    for &byte in text {
+    while index < end {
+        let byte = text[index];
         if !byte.is_ascii_digit() { return None; }
-        value = value * 10 + u32::from(byte - b'0');
+        value = value * 10 + (byte - b'0') as u32;
+        index += 1;
     }
     Some(value)
 }
+fn digits(text: &[u8]) -> Option<u32> { digits_range(text, 0, text.len()) }
 fn named(text: &[u8], names: &[u8]) -> Option<usize> { names.chunks_exact(3).position(|name| name == text) }
-fn month_days(year: u32, month: u32) -> u32 {
+const fn month_days(year: u32, month: u32) -> u32 {
     const DAYS: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    u32::from(DAYS[(month - 1) as usize]) + u32::from(month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))
+    DAYS[(month - 1) as usize] as u32 + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) as u32
 }
 
 pub fn parse_http_date(text: Option<&CStr>) -> u32 {
@@ -50,13 +53,22 @@ pub fn parse_http_date(text: Option<&CStr>) -> u32 {
     days * DAY_SECONDS + u32::from(utc.hour) * 3600 + u32::from(utc.minute) * 60 + second
 }
 
-pub fn network_clock_floor(build_date: Option<&CStr>) -> u32 {
-    let Some(build_date) = build_date else { return NETWORK_CLOCK_FLOOR };
-    let text = build_date.to_bytes();
+pub const fn network_clock_floor_bytes(text: &[u8]) -> u32 {
     if text.len() != 10 || text[4] != b'-' || text[7] != b'-' { return NETWORK_CLOCK_FLOOR; }
-    let (Some(year), Some(month), Some(day)) = (digits(&text[..4]), digits(&text[5..7]), digits(&text[8..10])) else { return NETWORK_CLOCK_FLOOR };
-    if !(2026..=2099).contains(&year) || !(1..=12).contains(&month) || day < 1 || day > month_days(year, month) { return NETWORK_CLOCK_FLOOR; }
+    let (Some(year), Some(month), Some(day)) = (digits_range(text, 0, 4), digits_range(text, 5, 7), digits_range(text, 8, 10)) else {
+        return NETWORK_CLOCK_FLOOR;
+    };
+    if year < 2026 || year > 2099 || month < 1 || month > 12 || day < 1 || day > month_days(year, month) {
+        return NETWORK_CLOCK_FLOOR;
+    }
     (days_from_civil(year as u16, month as u8, day as u8) as u32 - 1) * DAY_SECONDS
+}
+
+pub fn network_clock_floor(build_date: Option<&CStr>) -> u32 {
+    match build_date {
+        Some(build_date) => network_clock_floor_bytes(build_date.to_bytes()),
+        None => NETWORK_CLOCK_FLOOR,
+    }
 }
 
 pub fn trusted_network_time(seconds: u32, floor: u32) -> bool {
@@ -86,4 +98,28 @@ pub fn encode_clock_registers(seconds: u32, registers: &mut [u8; 7]) {
     registers[4] = bcd(u32::from(utc.day));
     registers[5] = bcd(u32::from(utc.month));
     registers[6] = bcd(u32::from(utc.year) % 100);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn const_network_clock_floor_matches_cstr_helper() {
+        const DEC_13: u32 = network_clock_floor_bytes(b"2026-12-13");
+        const DEC_14: u32 = network_clock_floor_bytes(b"2026-12-14");
+        const HOST: u32 = network_clock_floor_bytes(b"host");
+        assert_eq!(DEC_14 - DEC_13, DAY_SECONDS);
+        assert_eq!(HOST, NETWORK_CLOCK_FLOOR);
+        assert_eq!(network_clock_floor(None), NETWORK_CLOCK_FLOOR);
+        for text in [
+            c"2026-01-01", c"2026-12-13", c"2026-12-14", c"2028-02-29", c"2099-12-31",
+            c"2025-12-31", c"2026-02-29", c"2026-13-01", c"2026/12/13", c"host", c"",
+        ] {
+            assert_eq!(network_clock_floor(Some(text)), network_clock_floor_bytes(text.to_bytes()), "{text:?}");
+        }
+        assert_eq!(network_clock_floor(Some(c"2026-01-01")), NETWORK_CLOCK_FLOOR - DAY_SECONDS);
+        assert_eq!(network_clock_floor(Some(c"2025-12-31")), NETWORK_CLOCK_FLOOR);
+        assert_eq!(network_clock_floor(Some(c"2026-02-29")), NETWORK_CLOCK_FLOOR);
+    }
 }

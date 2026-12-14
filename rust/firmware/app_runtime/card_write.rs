@@ -40,7 +40,7 @@ pub fn lease(bridge: &mut Bridge, link: &mut newt_core::dev_link::LinkWatch, hom
     });
     let now = home.bus.board.monotonic_clock().millis();
     match (mounted, ended) {
-        (_, Some((end, exit))) => bridge.put_ended(end, exit, crate::app_dev::BUILD_ID, now),
+        (_, Some((end, exit))) => bridge.put_ended(end, exit, crate::app_dev::build_id(), now),
         (Ok(()), None) => bridge.put_refused(session.request, b"ERROR hash"),
         (Err(_), None) => bridge.put_refused(session.request, b"ERROR no-card"),
     }
