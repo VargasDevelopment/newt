@@ -66,7 +66,7 @@ def ntsm_single_read_and_invalidation(binary):
         seeder = seeder_for(binary)
         preview_driver.world(seeder, seed, preview_driver.parse(['--library-fixture', 'healthy']))
         rust_preview.run(seeder, seed, SLEEP_IN_BOOK, 'power-on')
-        ntsm_files = list((seed / 'card/Newt/Cache/Meta').glob('*.ntsm'))
+        ntsm_files = list((seed / 'card/Newt/Cache/Meta').glob('*.NSM'))
         if len(ntsm_files) != 1:
             return f'expected 1 seeded .ntsm, got {len(ntsm_files)}'
         ntsm_name = ntsm_files[0].name
@@ -171,11 +171,11 @@ def tmp_readback_stat_reduction_and_tamper_refusal(binary):
         _, log = rust_preview.run(binary, clean, keys, 'power-on')
         if 'Newt sleep request:' not in log:
             return f'clean .fibp seal did not finish cleanly ({screen_of(log)})'
-        fibps = sorted((clean / 'card/Newt/Cache/Pages').glob('*.fibp'))
+        fibps = sorted((clean / 'card/Newt/Cache/Pages').glob('*.FBP'))
         if len(fibps) != 1:
             return f'expected 1 sealed .fibp, got {len(fibps)}'
         rows = trace_rows(clean)
-        tmp_stats = [r for r in rows if r.startswith('card-stat ') and r.endswith('.tmp')]
+        tmp_stats = [r for r in rows if r.startswith('card-stat ') and r.endswith('.FTM')]
         if not (1 <= len(tmp_stats) <= 2):
             return f'.fibp seal used {len(tmp_stats)} card-stat calls on .tmp (expected 1..2)'
 
@@ -193,7 +193,7 @@ def tmp_readback_stat_reduction_and_tamper_refusal(binary):
                 **conf,
                 'card.trace': '/newt-sd/Newt/Cache/Pages/',
                 'card.trace.calls': '1',
-                conf_key: '.fibp.',
+                conf_key: '.FTM',
             })
             _, log_t = rust_preview.run(binary, tampered, keys, 'power-on')
             if 'Newt sleep request:' not in log_t:
@@ -201,10 +201,10 @@ def tmp_readback_stat_reduction_and_tamper_refusal(binary):
             rows_t = trace_rows(tampered)
             if not any(r.startswith(f'{marker} ') for r in rows_t):
                 return f'tamper-{mode} fault did not trigger on .fibp .tmp'
-            promoted = sorted((tampered / 'card/Newt/Cache/Pages').glob('*.fibp'))
+            promoted = sorted((tampered / 'card/Newt/Cache/Pages').glob('*.FBP'))
             if promoted:
                 return f'tampered .tmp ({mode}) was WRONGLY promoted to {promoted[0].name}!'
-            leftovers = sorted((tampered / 'card/Newt/Cache/Pages').glob('*.tmp'))
+            leftovers = sorted((tampered / 'card/Newt/Cache/Pages').glob('*.FTM'))
             if leftovers:
                 return f'tampered .tmp ({mode}) was not unlinked: {leftovers}'
 
@@ -235,7 +235,7 @@ def segmented_chapter_map_first_and_fallback(binary):
         if screen_of(log_seed) != 0 and 'Newt sleep request:' not in log_seed:
             return f'book-l seed failed: {log_seed[-300:]}'
         pages_dir = seed / 'card/Newt/Cache/Pages'
-        fibps = sorted(pages_dir.glob('*.fibp'))
+        fibps = sorted(pages_dir.glob('*.FBP'))
         if len(fibps) < 2:
             return f'book-l seed did not produce segmented cache files + .map (found {len(fibps)})'
         # Identify the .map file (smallest .fibp file: 28 + 4*N bytes + NTBE manifest).
@@ -266,7 +266,7 @@ def segmented_chapter_map_first_and_fallback(binary):
         opened_pages = [
             r.split(' ', 1)[1].rsplit('/', 1)[-1]
             for r in rows_w[idx_open:]
-            if r.startswith('card-open /newt-sd/Newt/Cache/Pages/') and r.endswith('.fibp')
+            if r.startswith('card-open /newt-sd/Newt/Cache/Pages/') and r.endswith('.FBP')
         ]
         if map_file.name not in opened_pages:
             return f'segmented wake/reopen did not open segment .map ({map_file.name}); opened={opened_pages}'

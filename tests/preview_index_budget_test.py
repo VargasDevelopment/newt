@@ -192,7 +192,7 @@ def seed_styles(binary, directory, count, *, extra_members=0):
 
 
 def page_caches(directory):
-    return {p.name for p in (directory / 'card/Newt/Cache/Pages').glob('*.fibp')}
+    return {p.name for p in (directory / 'card/Newt/Cache/Pages').glob('*.FBP')}
 
 
 def stall_read(keys, skip):

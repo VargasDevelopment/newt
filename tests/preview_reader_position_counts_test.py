@@ -153,7 +153,7 @@ def counts(binary, data, labels):
                 (world / 'position-counts.txt').unlink(missing_ok=True)
                 # A new parse at both settings, including when the other
                 # layout has produced a complete Pages file.
-                for cache in (world / 'card/Newt/Cache/Pages').glob('*.fibp'):
+                for cache in (world / 'card/Newt/Cache/Pages').glob('*.FBP'):
                     cache.unlink()
                 cold_boot(world)
                 rust_preview.run(binary, world, LIBRARY)

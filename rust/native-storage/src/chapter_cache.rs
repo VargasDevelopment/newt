@@ -3,7 +3,7 @@
 //! Pages/ holds block-envelope pages; every other record is footered in Meta/.
 use super::{Authority, IndexRead, FilePort, MissingProbe, Native, Operation, ProducerPolicy, Route, FilePortState, LoanError, CloseOutcome};
 use newt_sdk_heap::Bytes;
-use newt_core::cache_names::namespace::{Kind, PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, cache_folder, envelope_kind, hex};
+use newt_core::cache_names::namespace::{Kind, PAGE_CREDIT_UNIT, PAGE_ENTRY_GRANT, envelope_kind};
 use newt_core::page_cache::CacheStorage;
 use newt_core::page_envelope::{self as envelope, BLOCK_BYTES, MANIFEST_BYTES, MAX_EXTENT, Query};
 
@@ -29,7 +29,7 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
     pub fn lend(
         owner: &'a mut ChapterCacheState, native: &'a mut S, route: &'a Route<'a>,
     ) -> core::result::Result<Self, LoanError> {
-        Ok(Self { file: FilePort::lend(&mut owner.file, native, route, "Pages")?, state: &mut owner.state })
+        Ok(Self { file: FilePort::lend(&mut owner.file, native, route)?, state: &mut owner.state })
     }
     /// A failed source verification revokes this digest's derived index too.
     #[inline(never)]
@@ -102,7 +102,6 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
     pub fn exists(&mut self, name: &[u8]) -> bool {
         let lease = self.file.generation();
         if self.state.read_active
-            && valid_name(name).is_some()
             && self.file.envelope_read()
             && self.same(name)
         {
@@ -122,10 +121,10 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if cancel.cancelled() {
             return MissingProbe::Stopped;
         }
-        let Some(text) = valid_name(name) else {
+        let Some(resolved_name) = resolve_name(name) else {
             return MissingProbe::Denied;
         };
-        if self.state.read_active && self.same(name) {
+        if self.state.read_active && self.same_resolved(resolved_name) {
             self.file.begin_immutable_read();
             let found = self.file_size(name) >= 0
                 && (!self.file.envelope_read() || self.page_hint(true, Some(cancel)));
@@ -144,7 +143,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
                 MissingProbe::Denied
             };
         }
-        let hint = self.file.probe_missing(text, cancel);
+        let hint = self.file.probe_missing(resolved_name.short(), cancel);
         if hint == MissingProbe::Complete {
             *resolved = false;
         }
@@ -231,7 +230,6 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.file.settle(timely && fresh)
     }
     pub fn close(&mut self) {
-        self.adopt_legacy();
         self.reset();
     }
     pub fn release_for_admission(&mut self) -> bool {
@@ -295,8 +293,26 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.file.finish_deferred_path_checks()
     }
 
+    fn name_resolved(&mut self, resolved: ResolvedName) -> bool {
+        if !self.file.name(resolved.short()) {
+            return false;
+        }
+        self.state.active_route = match resolved {
+            ResolvedName::Page { route, .. } => Some(route),
+            ResolvedName::Short(_) => None,
+        };
+        true
+    }
+    fn same_resolved(&self, resolved: ResolvedName) -> bool {
+        match resolved {
+            ResolvedName::Page { route, short } => {
+                self.file.same_name(short) && self.state.active_route == Some(route)
+            }
+            ResolvedName::Short(short) => self.file.same_name(short),
+        }
+    }
     fn same(&self, name: &[u8]) -> bool {
-        core::str::from_utf8(c_str(name)).is_ok_and(|name|self.file.same_name(name))
+        resolve_name(name).is_some_and(|r| self.same_resolved(r))
     }
     /// FilePort::pageName, widened: the final suffix when it names a
     /// block-envelope file (a page or a book index).
@@ -304,13 +320,26 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         let suffix = self.file.suffix().as_bytes();
         envelope_kind(suffix).is_some().then_some(suffix)
     }
-    fn envelope_route(&mut self,out:&mut envelope::Route,canonical:bool)->bool {
-        if self.envelope_name().and_then(newt_core::book_index::FileName::parse).is_some() {
-            // The short filename cannot supply identity. Use the full digest
-            // in the payload header; checked query callers independently bind
-            // their expected digest before trusting any index records.
-            self.file.read(newt_core::book_index::DIGEST_AT,out)
-        } else {envelope::route(self.envelope_name(),out,canonical)}
+    fn envelope_route(&mut self, out: &mut envelope::Route) -> bool {
+        match envelope_kind(self.file.suffix().as_bytes()) {
+            Some(Kind::Index) => {
+                // The short filename cannot supply identity. Use the full digest
+                // in the payload header; checked query callers independently bind
+                // their expected digest before trusting any index records.
+                self.file.read(newt_core::book_index::DIGEST_AT, out)
+            }
+            Some(Kind::Page) => {
+                // Pages carry their full 32-byte route from the logical name into
+                // `active_route` before validation/finalization; never trust the
+                // lossy 40-bit 8.3 filename.
+                let Some(route) = self.state.active_route else {
+                    return false;
+                };
+                *out = route;
+                true
+            }
+            _ => false,
+        }
     }
     fn page_query_size(&mut self, name: &[u8]) -> i64 {
         if self.state.read_active && self.same(name) {
@@ -341,7 +370,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         self.state.payload = 0;
         self.state.crc = 0;
         self.state.read_active = false;
-        self.state.legacy = false;
+        self.state.active_route = None;
         self.file.release()
     }
     fn validate(&mut self) -> bool {
@@ -436,7 +465,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if extent < MANIFEST_BYTES {
             return self.invalid_payload();
         }
-        if !self.envelope_route(&mut route, true) {
+        if !self.envelope_route(&mut route) {
             return false;
         }
         let mut manifest = [0; MANIFEST_BYTES as usize];
@@ -485,7 +514,7 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             (None, Some(buf)) => buf.as_mut(),
             (None, None) => return false,
         };
-        if !self.envelope_route(&mut route, false) {
+        if !self.envelope_route(&mut route) {
             return false;
         }
         let (mut whole, mut directory) = (u32::MAX, u32::MAX);
@@ -597,14 +626,14 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
         if self.file.generation() != lease {
             return false;
         }
-        let Some(text) = valid_name(name) else {
+        let Some(resolved) = resolve_name(name) else {
             return false;
         };
-        if !self.file.name(text, false, cache_folder(Some(name))) {
+        if !self.name_resolved(resolved) {
             return false;
         }
         if self.file.producing() || self.state.foreground_budget() {
-            let page = text.len() == 69 && hex(&text.as_bytes()[..64]) && text.ends_with(".fibp");
+            let page = matches!(resolved, ResolvedName::Page { .. });
             // write() and finalize_page() spend the credit; one census entry
             // per file, temporary included.
             if !page || self.file.write_credit() == 0 || !self.state.take_entry() {
@@ -739,52 +768,6 @@ impl<S: Native> ChapterCacheAccess<'_, '_, S> {
             }
         }
     }
-    /// A pre-#179 record may still sit at its old Pages/ name. Only a
-    /// confirmed miss in Meta/ (canonical and backup) names it there, so a
-    /// damaged Meta/ file stays a miss and an older value never shadows it.
-    fn legacy_name(&mut self, name: &str) -> bool {
-        self.state.legacy =
-            self.envelope_name().is_none() && self.file.absent() && self.file.name(name, false, None);
-        self.state.legacy
-    }
-    /// Copies a validated legacy record into Meta/ when its read ends outside
-    /// any checked scope, through the ordinary transactional writer. The
-    /// legacy name stays for the census; a failed copy is adopted again later.
-    /// end_write never runs this: a writer holds no read or legacy name.
-    fn adopt_legacy(&mut self) {
-        // The largest record is a 1,024-spine semantic table (4,424 bytes).
-        const ADOPT_BYTES: u32 = 8192;
-        const NAME_BYTES: usize = 128;
-        if !self.state.legacy || !self.state.read_active || self.file.checks_deferred() {
-            return;
-        }
-        if self.file.producing() {
-            return;
-        }
-        self.state.legacy = false;
-        let bytes = self.state.payload;
-        if bytes > ADOPT_BYTES {
-            return;
-        }
-        let Some(mut copy) = Bytes::try_new(NAME_BYTES + bytes as usize) else {
-            return;
-        };
-        let (name, record) = copy.as_mut().split_at_mut(NAME_BYTES);
-        name.fill(0);
-        let suffix = self.file.suffix().as_bytes();
-        if suffix.len() >= NAME_BYTES {
-            return;
-        }
-        name[..suffix.len()].copy_from_slice(suffix);
-        if !self.file.read(0, record) {
-            return;
-        }
-        self.reset();
-        if self.begin_write(name) && self.write(record) {
-            let _ = self.end_write();
-        }
-        self.reset();
-    }
 }
 
 impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
@@ -802,7 +785,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
             return -1;
         }
         // Build a bounded candidate without disturbing the active read lease.
-        let Some(text) = valid_name(name) else {
+        let Some(resolved) = resolve_name(name) else {
             return -1;
         };
         // Every cache write in a session goes through this storage, so a name
@@ -824,21 +807,17 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
             // a replacement same-name file. close() is the explicit boundary.
             return -1;
         }
-        let mut lease = self.reset();
+        let lease = self.reset();
         if self.file.generation() != lease {
             return -1;
         }
-        let named = self.file.name(text, false, cache_folder(Some(name)));
+        let named = self.name_resolved(resolved);
         let maximum = if self.envelope_name().is_some() {
             MAX_EXTENT
         } else {
             MAX_BYTES + FOOTER_BYTES
         };
-        let mut opened = named && self.file.open_read(maximum);
-        if named && !opened && self.legacy_name(text) {
-            lease = self.file.generation();
-            opened = self.file.open_read(MAX_BYTES + FOOTER_BYTES);
-        }
+        let opened = named && self.file.open_read(maximum);
         if !opened || !self.validate() {
             // Only this lookup's own open may prove absence; it already released the port.
             let absent = named && !opened && self.file.absent();

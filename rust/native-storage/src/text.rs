@@ -23,23 +23,35 @@ impl<const N: usize> Text<N> {
     }
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8; N] { &mut self.bytes }
 }
+#[inline(never)]
+fn text_as_str(bytes: &[u8]) -> &str {
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    core::str::from_utf8(&bytes[..len]).expect("UTF-8 copied from str")
+}
+
+#[inline(never)]
+fn text_write_str(bytes: &mut [u8], value: &str) -> fmt::Result {
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let end = len.checked_add(value.len()).ok_or(fmt::Error)?;
+    if end >= bytes.len() || value.contains('\0') {
+        return Err(fmt::Error);
+    }
+    bytes[len..end].copy_from_slice(value.as_bytes());
+    bytes[end] = 0;
+    Ok(())
+}
+
 impl<const N: usize> Deref for Text<N> {
     type Target = str;
     fn deref(&self) -> &str {
-        let len = self.bytes.iter().position(|&b| b == 0).unwrap_or(N);
-        core::str::from_utf8(&self.bytes[..len]).expect("UTF-8 copied from str")
+        text_as_str(&self.bytes)
     }
 }
 impl<const N: usize> fmt::Write for Text<N> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
-        let len = self.len();
-        let end = len.checked_add(value.len()).ok_or(fmt::Error)?;
-        if end >= N || value.contains('\0') {
-            return Err(fmt::Error);
-        }
-        self.bytes[len..end].copy_from_slice(value.as_bytes());
-        self.bytes[end] = 0;
-        Ok(())
+        text_write_str(&mut self.bytes, value)
     }
 }
-pub(crate) type Path = Text<256>;
+/// Maximum cache path bytes: root (<= 160) + "/Imported/" (10) + 8.3 leaf (12) + NUL (1) = 183 <= 224.
+pub(crate) const PATH_BYTES: usize = 224;
+pub(crate) type Path = Text<PATH_BYTES>;

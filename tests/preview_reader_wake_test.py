@@ -32,7 +32,7 @@ def play(binary, keys, no_hints=False, **conf):
         boot = 'power-on'
         if no_hints:
             rust_preview.run(binary, directory, SLEEP_IN_BOOK)
-            hints = list(directory.glob('card/Newt/Cache/Imported/*.source-hints'))
+            hints = list(directory.glob('card/Newt/Cache/Imported/*.SHN'))
             assert hints, 'the first open recorded no source hints'
             for path in hints:
                 path.unlink()
@@ -141,7 +141,7 @@ def deferred_home_records_on_fallback(binary):
                 directory = root / f'{records}-{route}'
                 shutil.copytree(seed, directory)
                 meta = directory / 'card/Newt/Cache/Meta'
-                semantic = list(meta.glob('*.ntsm')) + list(meta.glob('*.ntpe'))
+                semantic = list(meta.glob('*.NSM')) + list(meta.glob('*.NPE'))
                 assert semantic
                 for path in semantic:
                     if records == 'missing':
@@ -272,7 +272,7 @@ def card_returns_after_home_lookup(binary):
             shutil.copytree(seed, pulled)
             preview_driver.write_conf(kept, {'open.back': '/Books/'})
             expected, _ = rust_preview.run(binary, kept, keys, boot_kind='deep-sleep')
-            preview_driver.write_conf(pulled, {'open.back': '/Books/', 'card.remove.read': '.ntsm',
+            preview_driver.write_conf(pulled, {'open.back': '/Books/', 'card.remove.read': '.NSM',
                                                'card.return.press': '0', 'card.trace': '/newt-sd'})
             frames, _ = rust_preview.run(binary, pulled, keys, boot_kind='deep-sleep')
             assert 'removed ' in (pulled / 'card-trace.txt').read_text()
@@ -455,7 +455,7 @@ def home_cache_retries_unavailable_progress(binary):
 
         available = cold_home()
         meta = cache.parent / 'Meta'
-        estimates = {path: path.read_bytes() for path in meta.glob('*.ntpe')}
+        estimates = {path: path.read_bytes() for path in meta.glob('*.NPE')}
         assert estimates, 'fixture needs a progress estimate'
         for path in estimates:
             path.unlink()
@@ -578,7 +578,7 @@ def home_cache_refuses_stale_or_corrupt_records(binary):
             return 'ab-eio-no-truncate: read failure mutated or truncated intact 1,024-byte home.nhp'
 
         # Degraded lookup (failed chapter identity or progress estimate read) must NEVER be cached.
-        for label, pattern in (('degraded-identity', '*.ntci'), ('degraded-estimate', '*.ntpe')):
+        for label, pattern in (('degraded-identity', '*.NCI'), ('degraded-estimate', '*.NPE')):
             degraded_dir = root / label
             shutil.copytree(seed, degraded_dir)
             (degraded_dir / 'retained.bin').unlink(missing_ok=True)
@@ -588,8 +588,16 @@ def home_cache_refuses_stale_or_corrupt_records(binary):
             assert bad_inodes, f'fixture missing {pattern}'
             if label == 'degraded-estimate':
                 # Valid policy-1 counts let the lookup finish after a policy-2 read error.
-                (current,) = meta.glob('*-00000002.ntsm')
-                legacy = current.with_name(current.name.replace('-00000002.ntsm', '-00000001.ntsm'))
+                (current,) = meta.glob('*.NSM')
+                alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+                bits = 0
+                for ch in current.name[:8]:
+                    bits = (bits << 5) | alpha.index(ch)
+                b = bytearray(bits.to_bytes(5, 'big'))
+                b[1] ^= 3  # policy 2 -> policy 1 (ShortName::for_semantic)
+                bits1 = int.from_bytes(b, 'big')
+                legacy_stem = ''.join(alpha[(bits1 >> (35 - 5 * i)) & 31] for i in range(8))
+                legacy = current.with_name(f'{legacy_stem}.NSM')
                 record = bytearray(current.read_bytes()[:328])
                 spines = u32(raw, 76) + 1
                 struct.pack_into('<II', record, 8, 1, spines)

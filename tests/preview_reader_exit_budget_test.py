@@ -123,8 +123,8 @@ def stalled_receipt(binary):
         d = Path(td)
         book, saved, page, load, _, record = jump_setup(binary, d)
         keys = load + (RIGHT, RIGHT, CONFIRM)
-        faults = {'card.slow': '.receipt', 'card.slow.every': '1',
-                  'card.slow.press': str(len(keys)), 'card.trace': '.receipt',
+        faults = {'card.slow': '.RCP', 'card.slow.every': '1',
+                  'card.slow.press': str(len(keys)), 'card.trace': '.RCP',
                   # Enter the menu before the turned page's idle checkpoint.
                   'script.next-press-ms': '1500',
                   # Keep a checkpoint from publishing this page once in the menu.
@@ -185,7 +185,7 @@ def retry_verifies(binary, *, new_selection=False):
             shutil.copytree(d / 'card', d / 'seed-card')
             keys = (CONFIRM, CONFIRM) + jump[1:]
         faults = {'telemetry': 'none', 'script.next-press-ms': '1500',
-                  'card.slow': '.receipt' if new_selection else '/Books/', 'card.slow.press': str(len(keys))}
+                  'card.slow': '.RCP' if new_selection else '/Books/', 'card.slow.press': str(len(keys))}
         log = run(binary, d, keys, faults)
         assert max(map(int, ACTION_TOTAL.findall(log)), default=0) >= BUDGET_US, log
         if screen_of(log) != HOME:

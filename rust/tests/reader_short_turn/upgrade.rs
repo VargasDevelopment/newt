@@ -54,7 +54,7 @@ fn card_files(card: &card::Card) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn seed_old_pages(card: &card::Card, files: &BTreeMap<String, Vec<u8>>, version: u32) -> (String, Vec<u8>) {
-    let (path, current) = files.iter().find(|(path, _)| path.ends_with(".fibp")).unwrap();
+    let (path, current) = files.iter().find(|(path, _)| path.ends_with(".FBP")).unwrap();
     assert!(path.contains("/Pages/"));
     let mut old = current.clone();
     let manifest = old.len() - page_envelope::MANIFEST_BYTES as usize;
@@ -64,7 +64,7 @@ fn seed_old_pages(card: &card::Card, files: &BTreeMap<String, Vec<u8>>, version:
     let checksum = page_envelope::crc(u32::MAX, &old[manifest..manifest + 60]) ^ u32::MAX;
     old[manifest + 60..].copy_from_slice(&checksum.to_le_bytes());
     card.seed(path, old.clone());
-    (format!("{path}.bak"), old)
+    (format!("{}.FBK", &path[..path.len() - 4]), old)
 }
 
 fn seed_old_index(card: &card::Card, files: &BTreeMap<String, Vec<u8>>, version: u32) -> (String, Vec<u8>) {

@@ -1,4 +1,7 @@
-use super::{cstr, identity};
+use super::{
+    cstr,
+    short_name::{ShortKind, ShortName},
+};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     #[default]
@@ -9,6 +12,8 @@ pub enum Kind {
     Semantic,
     Progress,
     Identity,
+    Receipt,
+    SourceHints,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Form {
@@ -21,67 +26,107 @@ pub enum Form {
 pub struct PageName {
     pub kind: Kind,
     pub form: Form,
-    pub canonical_bytes: usize,
+    /// True for pre-P2b long-named cache files (retained for upgrade census/sweep).
+    pub legacy: bool,
 }
+fn is_hex(b: u8) -> bool {
+    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+}
+
+#[inline(never)]
 pub fn hex(text: &[u8]) -> bool {
-    text.iter()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    text.iter().all(|&b| is_hex(b))
 }
+
+#[inline(never)]
+fn hex_ci(text: &[u8]) -> bool {
+    text.iter().all(u8::is_ascii_hexdigit)
+}
+
+#[inline(never)]
+fn base32hex_ci(text: &[u8]) -> bool {
+    text.iter().all(|b| b.is_ascii_digit() || matches!(b.to_ascii_lowercase(), b'a'..=b'v'))
+}
+
+#[inline(never)]
+fn eq_ci(a: &[u8], b: &[u8]) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+#[inline(never)]
+fn legacy_kind(tail: &[u8]) -> Kind {
+    match tail.len() {
+        8 if eq_ci(tail, b".receipt") => Kind::Receipt,
+        13 if eq_ci(tail, b".source-hints") => Kind::SourceHints,
+        61 if eq_ci(&tail[..2], b"-c")
+            && matches!(tail[2], b'0'..=b'2')
+            && tail[3] == b'-'
+            && base32hex_ci(&tail[4..56])
+            && matches!(tail[55].to_ascii_lowercase(), b'0' | b'g')
+            && eq_ci(&tail[56..], b".ntci") =>
+        {
+            Kind::Identity
+        }
+        70 if tail[0] == b'-' && hex_ci(&tail[1..65]) => {
+            if eq_ci(&tail[65..], b".fibp") {
+                Kind::Page
+            } else if eq_ci(&tail[65..], b".fibx") {
+                Kind::Index
+            } else {
+                Kind::Unknown
+            }
+        }
+        73 if eq_ci(&tail[..4], b"-pe-")
+            && hex_ci(&tail[4..68])
+            && eq_ci(&tail[68..], b".ntpe") =>
+        {
+            Kind::Progress
+        }
+        123 if eq_ci(&tail[..4], b"-sm-")
+            && hex_ci(&tail[4..68])
+            && tail[68] == b'-'
+            && hex_ci(&tail[69..109])
+            && tail[109] == b'-'
+            && hex_ci(&tail[110..118])
+            && eq_ci(&tail[118..], b".ntsm") =>
+        {
+            Kind::Semantic
+        }
+        _ => Kind::Unknown,
+    }
+}
+
 impl PageName {
+    #[inline(never)]
     pub fn parse(text: Option<&[u8]>) -> Self {
         let Some(text) = text else {
             return Self::default();
         };
         let text = cstr(text);
-        if let Some(name)=crate::book_index::FileName::parse(text) {
-            use crate::book_index::FileKind;
-            return Self {kind:Kind::Index,form:match name.kind() {
-                FileKind::Index=>Form::Canonical,FileKind::Backup=>Form::Backup,_=>Form::Temporary },canonical_bytes:12};
+        if let Some(short) = ShortName::parse(text) {
+            let (kind, form) = short.kind_form();
+            return Self {
+                kind: kind.to_kind(),
+                form,
+                legacy: false,
+            };
         }
-        let mut bytes = text.len();
-        let mut result = Self::default();
-        if text.ends_with(b".bak") {
-            result.form = Form::Backup;
-            bytes -= 4;
-        } else if bytes >= 13
-            && text[bytes - 13] == b'.'
-            && hex(&text[bytes - 12..bytes - 4])
-            && &text[bytes - 4..] == b".tmp"
+        let (stem, form) = if text.len() > 4 && eq_ci(&text[text.len() - 4..], b".bak") {
+            (&text[..text.len() - 4], Form::Backup)
+        } else if text.len() > 13
+            && eq_ci(&text[text.len() - 4..], b".tmp")
+            && text[text.len() - 13] == b'.'
+            && hex_ci(&text[text.len() - 12..text.len() - 4])
         {
-            result.form = Form::Temporary;
-            bytes -= 13;
-        }
-        if bytes < 65 || !hex(&text[..64]) || text[64] != b'-' {
+            (&text[..text.len() - 13], Form::Temporary)
+        } else {
+            (text, Form::Canonical)
+        };
+        if stem.len() <= 64 || !hex_ci(&stem[..64]) {
             return Self::default();
         }
-        let suffix = &text[65..bytes];
-        result.kind = if let Some(kind) = envelope_kind(suffix) {
-            kind
-        } else if suffix.len() == 72
-            && &suffix[..3] == b"pe-"
-            && hex(&suffix[3..67])
-            && &suffix[67..] == b".ntpe"
-        {
-            Kind::Progress
-        } else if suffix.len() == 122
-            && &suffix[..3] == b"sm-"
-            && hex(&suffix[3..67])
-            && suffix[67] == b'-'
-            && hex(&suffix[68..108])
-            && suffix[108] == b'-'
-            && hex(&suffix[109..117])
-            && &suffix[117..] == b".ntsm"
-        {
-            Kind::Semantic
-        } else if identity::matches(suffix) {
-            Kind::Identity
-        } else {
-            Kind::Unknown
-        };
-        if result.kind != Kind::Unknown {
-            result.canonical_bytes = bytes;
-        }
-        result
+        let kind = legacy_kind(&stem[64..]);
+        Self { kind, form, legacy: kind != Kind::Unknown }
     }
 }
 pub fn add(total: &mut u64, bytes: u64) -> bool {
@@ -91,25 +136,20 @@ pub fn add(total: &mut u64, bytes: u64) -> bool {
     *total = next;
     true
 }
-/// Page hex routes and typed 8.3 index names. Legacy `.fibx` is retained
-/// only for classification of bench files and format fixtures.
+/// Typed 8.3 envelope names (`.FBP`/`.IDX` and their backup/temp forms).
 pub fn envelope_kind(suffix: &[u8]) -> Option<Kind> {
-    if crate::book_index::FileName::parse(suffix).is_some() {return Some(Kind::Index);}
-    if suffix.len() != 69 || !hex(&suffix[..64]) {
-        return None;
-    }
-    match &suffix[64..] {
-        b".fibp" => Some(Kind::Page),
-        b".fibx" => Some(Kind::Index),
+    match ShortName::parse(suffix)?.kind() {
+        ShortKind::Page => Some(Kind::Page),
+        ShortKind::Index => Some(Kind::Index),
         _ => None,
     }
 }
 /// None is the writer's default folder (Pages).
 pub fn cache_folder(suffix: Option<&[u8]>) -> Option<&'static str> {
-    match suffix.map(cstr).and_then(envelope_kind) {
-        Some(Kind::Page) => None,
-        Some(_) => Some("Index"),
-        None => Some("Meta"),
+    let short = ShortName::parse(suffix.map(cstr)?)?;
+    match short.kind() {
+        ShortKind::Page => None,
+        kind => Some(kind.folder()),
     }
 }
 pub const PAGE_QUOTA: u64 = 32 * 1024 * 1024;

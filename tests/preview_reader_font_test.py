@@ -207,7 +207,7 @@ def legacy_resume(binary, writer, directory, lexend_only=None):
     # Model firmware that only has Lexend. The Serif picture and page cache
     # are still present and must not supply the open under a different font.
     pages = directory / 'card/Newt/Cache/Pages'
-    serif_pages = set(pages.glob('*.fibp'))
+    serif_pages = set(pages.glob('*.FBP'))
     assert serif_pages, 'fixture did not build the Serif page cache'
     slot_path.unlink()
     preview_driver.fresh(directory)
@@ -216,7 +216,7 @@ def legacy_resume(binary, writer, directory, lexend_only=None):
     assert got.get('reader_open') == got.get('restored') == '1', got
     assert got.get('character') == got.get('actual_character') == str(character), got
     assert SHOWN not in log, 'Lexend open flashed the Serif picture'
-    assert set(pages.glob('*.fibp')) - serif_pages, 'Lexend open reused the Serif page cache'
+    assert set(pages.glob('*.FBP')) - serif_pages, 'Lexend open reused the Serif page cache'
     slot_path.write_bytes(nwtf(SERIF))
     # Force the normal cold open and verify that it draws the same Serif page
     # with no globals, retained state or cached picture to provide the font.

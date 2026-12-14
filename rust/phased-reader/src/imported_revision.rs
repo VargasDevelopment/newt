@@ -5,9 +5,9 @@ use crate::zip_window::source::BookSource;
 
 pub type Digest = [u8; 32];
 pub const BLOCK_BYTES: usize = 4096;
-pub const HEADER_BYTES: usize = 96;
+pub const HEADER_BYTES: usize = 128;
 pub const MAX_BOOK_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_RECEIPT_BYTES: u32 = 96 + (MAX_BOOK_BYTES as u32 / 4096) * 32 + 32;
+pub const MAX_RECEIPT_BYTES: u32 = HEADER_BYTES as u32 + (MAX_BOOK_BYTES as u32 / 4096) * 32 + 32;
 pub const RETAINED_BLOCKS: usize = 11;
 pub const RETAINED_HEADER_BYTES: usize = 64;
 const SDK: [u8; 20] = [
@@ -30,6 +30,10 @@ pub trait RevisionStorage {
         true
     }
     fn load_record(&mut self) -> Result<u32, RecordReadError>;
+    /// Full 32-byte catalog-filename route key bound inside NTRV0002 receipts
+    /// so lossy 8.3 `.RCP` filenames never grant receipt identity. Required
+    /// with no default so wrappers cannot silently collapse to an all-zero key.
+    fn route_key(&self) -> Digest;
     fn begin(&mut self, bytes: u32) -> bool;
     fn read(&mut self, offset: u32, output: &mut [u8]) -> bool;
     fn write(&mut self, offset: u32, input: &[u8]) -> bool;
@@ -76,6 +80,18 @@ pub struct Counters {
 /// Source, storage, hashes and scratch remain caller-owned. Two exclusive hasher
 /// borrows prevent compact whole/block context aliasing. Source callbacks may
 /// revoke their own source/storage, but cannot safely reenter this owner.
+/// Single source of truth for NTRV0002 receipt header binding: verifies magic,
+/// schema, block size, reserved zeros, SDK pin, and full 32-byte route key.
+pub fn header_binds(header: &[u8; HEADER_BYTES], expected_route: &Digest) -> bool {
+    &header[..8] == b"NTRV0002"
+        && get32(&header[8..12]) == 2
+        && get32(&header[12..16]) == BLOCK_BYTES as u32
+        && get32(&header[28..32]) == 0
+        && header[64..84] == SDK
+        && header[84..116] == expected_route[..]
+        && header[116..].iter().all(|&b| b == 0)
+}
+
 pub struct ImportedRevision<'a> {
     core: Core<'a>,
     scratch: &'a mut [u8],
@@ -491,13 +507,14 @@ impl<'a> Core<'a> {
             return self.fail();
         }
         let mut header = [0u8; HEADER_BYTES];
-        header[..8].copy_from_slice(b"NTRV0001");
-        header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        header[..8].copy_from_slice(b"NTRV0002");
+        header[8..12].copy_from_slice(&2u32.to_le_bytes());
         header[12..16].copy_from_slice(&(BLOCK_BYTES as u32).to_le_bytes());
         header[16..24].copy_from_slice(&self.bytes.to_le_bytes());
         header[24..28].copy_from_slice(&self.blocks.to_le_bytes());
         header[32..64].copy_from_slice(&self.digest);
         header[64..84].copy_from_slice(&SDK);
+        header[84..116].copy_from_slice(&self.store.route_key());
         if !self.store.write(0, &header) || !self.guard(0) {
             return self.fail();
         }
@@ -605,13 +622,8 @@ impl<'a> Core<'a> {
             return Err(MissingOrInvalid);
         }
         if !self.store.read(0, &mut header) { return Err(Unreadable); }
-        if &header[..8] != b"NTRV0001"
-            || get32(&header[8..12]) != 1
-            || get32(&header[12..16]) != BLOCK_BYTES as u32
-            || get32(&header[28..32]) != 0
-            || header[64..84] != SDK
-            || header[84..].iter().any(|&b| b != 0)
-        {
+        let expected_route = self.store.route_key();
+        if !header_binds(&header, &expected_route) {
             return Err(MissingOrInvalid);
         }
         self.bytes = get64(&header[16..24]);

@@ -1,7 +1,14 @@
 //! Frozen ReaderRevisionSession::pageCacheStored, cachepolicy:103-172.
 use super::*;
 use crate::producer_probe::ProducerProbe;
-use newt_core::{cache_names::{namespace::{PageCacheNeed, PAGE_SEGMENT_BATCH}, segment::{self, ChapterSegment}}, producer_visit::MissingProbe};
+use newt_core::{cache_names::{namespace::{Form, PageCacheNeed, PageNameSet, PAGE_SEGMENT_BATCH}, segment::{self, ChapterSegment}, short_name::ShortName}, page_envelope, producer_visit::MissingProbe};
+
+fn keep_page(keep: &mut PageNameSet, logical: &[u8]) {
+    let mut route = [0u8; 32];
+    if page_envelope::route(Some(logical), &mut route, true) {
+        keep.add(ShortName::for_page(&route, Form::Canonical).as_bytes());
+    }
+}
 impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
     fn producer_name(&mut self, digest: &Digest, spine: u32,
         name: &mut [u8; 128], generation: &mut u32, language: BookLanguage,
@@ -57,7 +64,7 @@ impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
                 }
                 if let Some(need) = need.as_deref_mut() {
                     need.files = 2;
-                    need.keep.add(&name[..69]);
+                    keep_page(&mut need.keep, &name[..69]);
                 }
                 let mapped = self.store.producer_probe(&name[..69], cancelled);
                 if mapped != MissingProbe::Complete { return mapped; }
@@ -70,7 +77,7 @@ impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
                 if !segment::segment_name(first.segment, &mut name, &mut |b, d| self.hash.hash(b, d)) {
                     return MissingProbe::Denied;
                 }
-                if let Some(need) = need.as_deref_mut() { need.keep.add(&name[..69]); }
+                if let Some(need) = need.as_deref_mut() { keep_page(&mut need.keep, &name[..69]); }
                 return self.store.producer_probe(&name[..69], cancelled);
             }
             return whole;
@@ -95,7 +102,7 @@ impl<C: ProducerProbe + CachePresence> PhasedChapterCache<'_, C> {
                 else { segment::segment_name(current, &mut name, &mut |b, d| self.hash.hash(b, d)) })
             { return MissingProbe::Denied; }
             if let Some(need) = need.as_deref_mut() {
-                need.keep.add(&name[..69]);
+                keep_page(&mut need.keep, &name[..69]);
                 if if map { skipped } else { need.files >= PAGE_SEGMENT_BATCH } {
                     skipped = true;
                     continue;

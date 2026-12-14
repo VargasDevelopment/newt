@@ -145,7 +145,7 @@ def exercise(binary, base, scratch, case, route):
         keys = (BACK,) if route == 'Read' else LIBRARY
         if route == 'Read':
             # A Pages miss verifies the source during the accepted Read open.
-            for entry in (world / 'card/Newt/Cache/Pages').glob('*.fibp'):
+            for entry in (world / 'card/Newt/Cache/Pages').glob('*.FBP'):
                 entry.unlink()
     before = record.read_bytes()
     cold_boot(world)
@@ -316,7 +316,7 @@ def home_title(binary, base):
         world = Path(scratch)
         record = seed(base, world, 'Lantern')
         (world / RESUME).unlink()
-        meta, = (world / 'card/Newt/Cache/Meta').glob('*.ntsm')
+        meta, = (world / 'card/Newt/Cache/Meta').glob('*.NSM')
         expected = meta.read_bytes()[72:328].rstrip(b'\0')
         assert expected
         cold_boot(world)
@@ -418,7 +418,7 @@ def production(binary, base):
         record = seed(base, world, 'Lantern')
         checkpoint = saved_place(record, 0xffffffff, 0)
         link(world / RESUME, checkpoint, anchor=True)
-        for entry in (world / 'card/Newt/Cache/Pages').glob('*.fibp'):
+        for entry in (world / 'card/Newt/Cache/Pages').glob('*.FBP'):
             entry.unlink()
         before = record.read_bytes()
         # The open crosses the first checkpoint deadline before idle work starts.

@@ -20,17 +20,18 @@ def attempts(directory):
     path = directory / 'card-trace.txt'
     if not path.exists():
         return 0
-    return sum(row.startswith('open ') and row.endswith('.tmp') for row in trace(directory))
+    return sum(row.startswith('open ') and row.endswith(('.STM', '.PTM')) for row in trace(directory))
 
 
 def title_retry(binary, operation, *, baseline=None, full=True):
     with tempfile.TemporaryDirectory(prefix='newt-title-retry-') as tmp:
         directory = Path(tmp)
         seed(baseline or binary, directory, 'healthy', 0)
-        record, live = seeded_record(directory, '*.ntsm')
+        record, live = seeded_record(directory, '*.NSM')
         record.unlink()
-        target = f'/newt-sd/{record.relative_to(directory / "seed-card")}.'
-        faults = {'card.trace': record.name, 'store.refuse': f'{operation}:{target}'}
+        temp_record = record.with_suffix('.STM')
+        target = f'/newt-sd/{temp_record.relative_to(directory / "seed-card")}'
+        faults = {'card.trace': record.stem, 'store.refuse': f'{operation}:{target}'}
 
         cases = [((BACK,), READER, 1)]
         if full:
@@ -45,7 +46,7 @@ def title_retry(binary, operation, *, baseline=None, full=True):
             ]
         else:
             # Reach the preview's simulated settle limit quickly if the control spins.
-            faults.update({'card.slow': record.name + '.', 'card.slow.operation': 'card-fstat',
+            faults.update({'card.slow': temp_record.name, 'card.slow.operation': 'card-fstat',
                            'card.slow.every': '1', 'card.slow.ms': '3000'})
         for keys, screen, expected in cases:
             (directory / 'card-trace.txt').unlink(missing_ok=True)
@@ -71,10 +72,10 @@ def unreadable_title(binary):
     with tempfile.TemporaryDirectory(prefix='newt-title-read-retry-') as tmp:
         directory = Path(tmp)
         seed(binary, directory, 'healthy', 0)
-        record, live = seeded_record(directory, '*.ntsm')
+        record, live = seeded_record(directory, '*.NSM')
         target = f'/newt-sd/{record.relative_to(directory / "seed-card")}$'
         log = run(binary, directory, (BACK, RIGHT, BACK), {
-            'card.trace': record.name, 'store.refuse': f'card-read:{target}',
+            'card.trace': record.stem, 'store.refuse': f'card-read:{target}',
         })
         assert screen_of(log) == HOME, log
         assert live.read_bytes() == record.read_bytes() and attempts(directory) == 0, trace(directory)
@@ -84,11 +85,12 @@ def metadata_refusal(binary):
     with tempfile.TemporaryDirectory(prefix='newt-metadata-retry-') as tmp:
         directory = Path(tmp)
         seed(binary, directory, 'healthy', 0)
-        record, _ = seeded_record(directory, '*.ntpe')
+        record, _ = seeded_record(directory, '*.NPE')
         record.unlink()
-        target = f'/newt-sd/{record.relative_to(directory / "seed-card")}.'
+        temp_record = record.with_suffix('.PTM')
+        target = f'/newt-sd/{temp_record.relative_to(directory / "seed-card")}'
         log = run(binary, directory, (BACK, RIGHT, WAIT_MINUTE, BACK), {
-            'card.trace': record.name, 'store.refuse': f'card-write:{target}',
+            'card.trace': record.stem, 'store.refuse': f'card-write:{target}',
         })
         assert screen_of(log) == HOME, log
         assert 1 <= attempts(directory) <= 3, trace(directory)
@@ -98,7 +100,7 @@ def interrupted_lookup(binary, *, baseline=None, leave=False):
     with tempfile.TemporaryDirectory(prefix='newt-title-press-') as tmp:
         directory = Path(tmp)
         seed(baseline or binary, directory, 'healthy', 0)
-        record, live = seeded_record(directory, '*.ntsm')
+        record, live = seeded_record(directory, '*.NSM')
         original = record.read_bytes()
         log = run(baseline or binary, directory, ())
         assert screen_of(log) == HOME, log
@@ -116,7 +118,7 @@ def interrupted_lookup(binary, *, baseline=None, leave=False):
         presses = (BACK,) if leave else (CONFIRM, RIGHT, LEFT)
         stops = 1 if leave or baseline else 2
         faults = {
-            'card.trace': record.name, 'card.trace.time': '1',
+            'card.trace': record.stem, 'card.trace.time': '1',
             'card.back': record.name, 'card.after_press': '1', 'card.back.count': str(stops),
             'card.button': ','.join(map(str, presses)),
             'card.slow': record.name, 'card.slow.every': '1', 'card.slow.ms': '100',
@@ -133,8 +135,8 @@ def interrupted_lookup(binary, *, baseline=None, leave=False):
             return latency, f'press waited {latency} ms behind the title lookup'
         assert screen_of(log) == (HOME if leave else READER), log
         assert len(injected) == stops and len(received) == stops * len(presses), rows
-        reads = [at for at, op, path in rows if op == 'open' and path.endswith('.ntsm')]
-        writes = [at for at, op, path in rows if op == 'open' and path.endswith('.tmp')]
+        reads = [at for at, op, path in rows if op == 'open' and path.endswith('.NSM')]
+        writes = [at for at, op, path in rows if op == 'open' and path.endswith('.STM')]
         assert len(reads) == stops and len(writes) == 1 and writes[0] >= reads[-1], rows
         for retry, last_press in zip(reads, received[len(presses) - 1::len(presses)]):
             assert retry - last_press >= 2000, rows

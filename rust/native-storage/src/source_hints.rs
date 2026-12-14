@@ -3,8 +3,11 @@
 use super::{FilePort, Native, Operation, Route, FilePortState, LoanError, CloseOutcome};
 
 pub use newt_core::reader_source_hints::{Digest, SourceChangeHints, WIRE_BYTES};
-use newt_core::{durable::RecordReadError::{self, MissingOrInvalid, Unreadable},
-    reader_source_hints as policy};
+use newt_core::{
+    cache_names::short_name::ShortKind,
+    durable::RecordReadError::{self, MissingOrInvalid, Unreadable},
+    reader_source_hints as policy,
+};
 
 /// Persistent optional-hint state, with its original one-time name result.
 #[must_use = "explicitly close hints at the enclosing source boundary"]
@@ -14,13 +17,13 @@ pub struct ReaderSourceHintsState {
 }
 impl ReaderSourceHintsState {
     pub fn new<S: Native>(native: &mut S, route: &Route<'_>) -> Self {
-        let (file, named) = FilePortState::new_named(native, route, "Imported", "source-hints", true);
+        let (file, named) = FilePortState::new_imported(native, route, ShortKind::SourceHints);
         Self { file, named }
     }
     pub fn close<S: Native>(
         &mut self, native: &mut S, route: &Route<'_>,
     ) -> core::result::Result<CloseOutcome, LoanError> {
-        self.file.close(native, route, "Imported")
+        self.file.close(native, route)
     }
 }
 /// A hint never authorizes bytes: full-digest verification remains required.
@@ -32,7 +35,7 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
     pub fn lend(
         state: &'a mut ReaderSourceHintsState, native: &'a mut S, route: &'a Route<'a>,
     ) -> core::result::Result<Self, LoanError> {
-        Ok(Self { file: FilePort::lend(&mut state.file, native, route, "Imported")?, named: state.named })
+        Ok(Self { file: FilePort::lend(&mut state.file, native, route)?, named: state.named })
     }
     pub fn inspect(&mut self, expected: &Digest) -> Result<SourceChangeHints, RecordReadError> {
         self.read_record(Some(expected), None)
@@ -53,7 +56,7 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
             return false;
         }
         let mut wire = [0; WIRE_BYTES];
-        if !policy::encode(digest, hints, &mut wire) {
+        if !policy::encode(self.file.route.key_bytes(), digest, hints, &mut wire) {
             return false;
         }
         let mut file = self.file.operation();
@@ -75,7 +78,7 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
     }
     pub fn remove(&mut self) -> bool {
         self.file.operation().release();
-        self.named && self.file.route.remove_record(self.file.native, "Imported", "source-hints", true)
+        self.named && self.file.route.remove_imported(self.file.native, ShortKind::SourceHints)
     }
     fn read_record(
         &mut self,
@@ -100,7 +103,7 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
         }
         read?;
         let mut staged = SourceChangeHints::default();
-        policy::decode_into(Some(&wire), WIRE_BYTES as i64, expected, digest, &mut staged)
+        policy::decode_into(Some(&wire), WIRE_BYTES as i64, self.file.route.key_bytes(), expected, digest, &mut staged)
             .then_some(staged).ok_or(MissingOrInvalid)
     }
 }

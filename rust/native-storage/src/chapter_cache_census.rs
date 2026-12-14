@@ -7,14 +7,30 @@ impl<S: crate::page_entries::PageEntries> ChapterCacheStorage<'_, S> {
         wait: Option<fn()>, need: Option<&newt_core::cache_names::namespace::PageCacheNeed>,
     ) -> crate::page_entry_census::Grant {
         let port = &mut self.file;
-        let pinned = (self.state.read_active && port.state.fd.is_some() && !port.state.writing
-            && port.state.suffix_bytes == 69
-            && port.state.path[..usize::from(port.state.final_bytes)].ends_with(".fibp"))
-            .then(|| port.state.path[..usize::from(port.state.final_bytes)].rsplit('/').next()).flatten();
+        let pinned = self.state.read_active.then(|| port.state.pinned_page()).flatten();
         crate::page_entry_census::entry_census(&mut *port.native, crate::page_entry_census::Request {
             policy: &crate::page_entry_census::PAGES, root: Some(port.route.root()), cancel, clock, wait,
             pinned: pinned.map(str::as_bytes), need,
         })
+    }
+    /// Advance the one-time pre-P2b legacy LFN migration sweep for
+    /// `Cache/Meta/` and `Cache/Imported/`.
+    pub fn legacy_sweep_step(
+        &mut self,
+        state: &mut crate::page_entry_census::LegacySweep,
+        cancel: &dyn Authority,
+        clock: Option<fn() -> u32>,
+        wait: Option<fn()>,
+    ) {
+        let port = &mut self.file;
+        crate::page_entry_census::legacy_sweep_step(
+            &mut *port.native,
+            Some(port.route.root()),
+            state,
+            cancel,
+            clock,
+            wait,
+        );
     }
     /// Admit a single foreground chapter write-through under the same Pages
     /// 128-entry / 32 MiB quota enforced for background producers.

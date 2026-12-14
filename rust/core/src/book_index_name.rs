@@ -1,47 +1,45 @@
 //! One FAT directory entry for every kind of index file. The lossy filename
 //! never grants identity; the envelope and index header bind the full digest.
 use super::Digest;
+use crate::cache_names::{
+    namespace::Form,
+    short_name::{ShortKind, ShortName},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileKind { Index, Temporary, Work, Backup }
-impl FileKind {
-    fn extension(self) -> &'static [u8;3] {
-        match self { Self::Index=>b"IDX",Self::Temporary=>b"TMP",Self::Work=>b"WRK",Self::Backup=>b"BAK" }
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FileName([u8;12]);
+pub struct FileName(ShortName);
 impl FileName {
     pub fn new(digest:&Digest,kind:FileKind)->Self {
-        const ALPHABET:&[u8;32]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        let prefix=digest[..5].iter().fold(0u64,|value,&byte|(value<<8)|u64::from(byte));
-        let mut bytes=[0;12];
-        for (i,byte) in bytes[..8].iter_mut().enumerate() {
-            *byte=ALPHABET[((prefix>>(35-5*i))&31) as usize];
-        }
-        bytes[8]=b'.';bytes[9..].copy_from_slice(kind.extension());
-        Self(bytes)
+        let short = match kind {
+            FileKind::Index => ShortName::for_index(digest, Form::Canonical),
+            FileKind::Backup => ShortName::for_index(digest, Form::Backup),
+            FileKind::Temporary => ShortName::for_index(digest, Form::Temporary),
+            FileKind::Work => ShortName::for_index_work(digest),
+        };
+        Self(short)
     }
     pub fn parse(bytes:&[u8])->Option<Self> {
-        let bytes:[u8;12]=bytes.try_into().ok()?;
-        if bytes[8]!=b'.' || !bytes[..8].iter().all(|b|b.is_ascii_uppercase()||(b'2'..=b'7').contains(b)) {
-            return None;
-        }
-        if !matches!(&bytes[9..],b"IDX"|b"TMP"|b"WRK"|b"BAK") {return None;}
-        Some(Self(bytes))
+        let short=ShortName::parse(bytes)?;
+        if short.kind()!=ShortKind::Index {return None;}
+        Some(Self(short))
     }
     pub fn kind(&self)->FileKind {
-        match &self.0[9..] {b"IDX"=>FileKind::Index,b"TMP"=>FileKind::Temporary,b"WRK"=>FileKind::Work,_=>FileKind::Backup}
+        match &self.0.as_bytes()[9..] {b"IDX"=>FileKind::Index,b"TMP"=>FileKind::Temporary,b"WRK"=>FileKind::Work,_=>FileKind::Backup}
     }
-    pub fn with_kind(mut self,kind:FileKind)->Self {
-        self.0[9..].copy_from_slice(kind.extension());self
+    pub fn with_kind(self,kind:FileKind)->Self {
+        let short = match kind {
+            FileKind::Index => self.0.with_form(Form::Canonical),
+            FileKind::Backup => self.0.with_form(Form::Backup),
+            FileKind::Temporary => self.0.with_form(Form::Temporary),
+            FileKind::Work => self.0.with_index_work(),
+        };
+        Self(short)
     }
-    pub fn as_bytes(&self)->&[u8;12] {&self.0}
-    pub fn as_str(&self)->&str {
-        // Both constructors admit only the ASCII FAT alphabet above, so the
-        // empty fallback is unreachable.
-        core::str::from_utf8(&self.0).unwrap_or_default()
-    }
+    pub fn as_short(self) -> ShortName { self.0 }
+    pub fn as_bytes(&self)->&[u8;12] { self.0.as_bytes() }
+    pub fn as_str(&self)->&str { self.0.as_str() }
 }
 
 #[cfg(test)]

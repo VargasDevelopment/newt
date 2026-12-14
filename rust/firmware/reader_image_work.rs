@@ -377,6 +377,7 @@ impl Runtime {
         ui.library.no_card = !listed && self.selection.card_absent(&mut (), &mut card);
         if ui.library.no_card {
             if let Some(session) = self.session.as_mut() { session.clear_verified(); }
+            self.legacy_sweep.reset();
             self.clear_exit_metadata();
             *self.selection.flags_mut() |= flag::CARD_MISSING;
             if self.selection.active() { *self.selection.flags_mut() |= flag::UNCONFIRMED; }

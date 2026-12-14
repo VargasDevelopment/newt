@@ -3,6 +3,7 @@
 pub mod identity;
 pub mod namespace;
 pub mod segment;
+pub mod short_name;
 /// Same 32-byte package digest shape, using Core's existing digest alias.
 pub use crate::book_semantic_index::Digest;
 /// C-string APIs consume bytes before the first NUL; length APIs do not.

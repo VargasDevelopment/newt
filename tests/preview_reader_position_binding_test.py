@@ -28,7 +28,7 @@ def home_record_opens(trace):
     # Chapter identities and estimates are for Home and Sleep. The reader
     # also uses semantic metadata (.ntsm) during an ordinary open.
     return [index for index, line in enumerate(trace)
-            if line.startswith('open /newt-sd/Newt/Cache/Meta/') and line.endswith(('.ntci', '.ntpe'))]
+            if line.startswith('open /newt-sd/Newt/Cache/Meta/') and line.endswith(('.NCI', '.NPE'))]
 
 
 def assert_no_home_lookup(world):

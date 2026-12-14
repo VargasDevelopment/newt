@@ -33,13 +33,13 @@ SPINE_DIAG_RE = re.compile(r'actual_spine=(\d+)')
 
 
 def drop_pages(world: Path):
-    for path in (world / 'card/Newt/Cache/Pages').glob('*.fibp'):
+    for path in (world / 'card/Newt/Cache/Pages').glob('*.FBP'):
         path.unlink()
 
 
 def fibp_files(world: Path):
     pages = world / 'card/Newt/Cache/Pages'
-    return sorted(pages.glob('*.fibp')) if pages.is_dir() else []
+    return sorted(pages.glob('*.FBP')) if pages.is_dir() else []
 
 
 def make_large_synthetic_world(binary, world: Path, pad_bytes: int = 160_000, orientation: str = 'landscape-ccw'):

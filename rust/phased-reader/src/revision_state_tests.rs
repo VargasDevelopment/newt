@@ -25,33 +25,37 @@ impl BookSource for Source<'_> {
         count as i32
     }
 }
+const RECEIPT_BYTES: usize = crate::imported_revision::HEADER_BYTES + 64;
+
 struct Store<'a> {
     calls: &'a Calls,
     generation: u64,
-    bytes: [u8; 160],
+    route_key: Digest,
+    bytes: [u8; RECEIPT_BYTES],
     sealed: bool,
     fail_after_seal: bool,
 }
 impl<'a> Store<'a> {
     fn new(calls: &'a Calls) -> Self {
-        Self { calls, generation: 7, bytes: [0; 160], sealed: false, fail_after_seal: false }
+        Self { calls, generation: 7, route_key: [0; 32], bytes: [0; RECEIPT_BYTES], sealed: false, fail_after_seal: false }
     }
 }
 impl RevisionStorage for Store<'_> {
-    fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> { tick(&self.calls.io); Ok(160) }
+    fn route_key(&self) -> Digest { self.route_key }
+    fn load_record(&mut self) -> Result<u32, newt_core::durable::RecordReadError> { tick(&self.calls.io); Ok(RECEIPT_BYTES as u32) }
     fn begin(&mut self, bytes: u32) -> bool {
-        tick(&self.calls.io); self.generation += 1; bytes == 160
+        tick(&self.calls.io); self.generation += 1; bytes == RECEIPT_BYTES as u32
     }
     fn read(&mut self, offset: u32, out: &mut [u8]) -> bool {
         tick(&self.calls.io);
         let at = offset as usize;
-        if at > 160 || out.len() > 160 - at { return false; }
+        if at > RECEIPT_BYTES || out.len() > RECEIPT_BYTES - at { return false; }
         out.copy_from_slice(&self.bytes[at..at + out.len()]); true
     }
     fn write(&mut self, offset: u32, input: &[u8]) -> bool {
         tick(&self.calls.io);
         let at = offset as usize;
-        if at > 160 || input.len() > 160 - at { return false; }
+        if at > RECEIPT_BYTES || input.len() > RECEIPT_BYTES - at { return false; }
         self.bytes[at..at + input.len()].copy_from_slice(input); true
     }
     fn seal(&mut self) -> bool { tick(&self.calls.seal); self.sealed = true; true }
@@ -166,7 +170,7 @@ fn admission_is_still_required_before_the_one_promotion() {
         assert_eq!(state.counters().full_hash_runs, 1);
         assert_eq!(state.counters().full_hash_bytes, 17);
         assert_eq!(state.counters().receipt_hash_bytes,
-            if result == Status::Ok { 128 } else { 0 });
+            if result == Status::Ok { (RECEIPT_BYTES - 32) as u64 } else { 0 });
     }
 }
 
@@ -244,4 +248,39 @@ fn wrong_scratch_returns_every_original_loan_without_consuming_state() {
     }) { Ok(revision) => revision, Err(_) => panic!("original scratch accepted") };
     drop(revision);
     assert_eq!(calls.abort.get(), 1);
+}
+
+#[test]
+fn ntrv0002_colliding_route_key_is_refused_on_load() {
+    let calls = Calls::default();
+    let mut source = Source(&calls);
+    let mut store = Store::new(&calls);
+    let route_a = [0x33u8; 32];
+    let mut route_b = route_a;
+    route_b[31] ^= 1; // Identical first 5 bytes (same 8.3 .RCP stem), distinct route key.
+    store.route_key = route_a;
+    let mut hash = Hash(&calls);
+    let mut scratch = [0; 4096];
+    let mut revision = ImportedRevision::full(&mut store, &mut hash, &mut scratch);
+    assert!(revision.begin_import(&mut source));
+    let mut reader = Admission { result: Status::Ok, admitted: 0 };
+    let mut cache = NoCache;
+    assert_eq!(
+        Session { revision: &mut revision, reader: &mut reader, cache: &mut cache }
+            .finish_prepared_open(),
+        Status::Ok
+    );
+    let state = revision.into_state();
+    assert!(state.valid);
+
+    // Same route key loads cleanly.
+    let mut rev_a = ImportedRevision::full(&mut store, &mut hash, &mut scratch);
+    assert!(rev_a.load(&mut source));
+    assert!(rev_a.into_state().valid);
+
+    // Colliding 8.3 stem with different byte 31 MUST refuse load.
+    store.route_key = route_b;
+    let mut rev_b = ImportedRevision::full(&mut store, &mut hash, &mut scratch);
+    assert!(!rev_b.load(&mut source));
+    assert!(!rev_b.into_state().valid);
 }

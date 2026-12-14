@@ -64,7 +64,7 @@ SCAN = '''{
                         let mut name = [0u8; 256];
                         while let Ok(Some(n)) = native.read_dir(&mut dir, &mut name) {
                             if n > name.len() { continue; }
-                            if !name[..n].ends_with(b".receipt") { continue; }
+                            if !name[..n].ends_with(b".RCP") { continue; }
                             if let Ok(reopened) = native.open_dir("/newt-sd/Newt/Cache/Imported") {
                                 let _ = native.close_dir(reopened);
                             }
@@ -184,7 +184,7 @@ def measure(binary, directory, live, previous_book=None):
 
 def receipts(directory):
     imported = directory / 'card' / IMPORTED.strip('/')
-    return {path.name: path.read_bytes() for path in imported.glob('*.receipt')}
+    return {path.name: path.read_bytes() for path in imported.glob('*.RCP')}
 
 
 def cut_import(binary, directory):
@@ -197,7 +197,7 @@ def cut_import(binary, directory):
     reason, _ = rust_preview.boot(binary, directory, (CONFIRM, CONFIRM), 'power-on')
     assert reason == 'power-cut', 'the import did not reach its receipt writes'
     leaf = Path((directory / 'cut-path.txt').read_text()).name
-    assert '.receipt.' in leaf and leaf.endswith('.tmp'), leaf
+    assert len(leaf) == 12 and leaf.endswith('.RTM'), leaf
     assert any((imported / leaf).read_bytes()), 'the cut preceded the first receipt bytes'
     assert receipts(directory) == before, 'the interrupted receipt was published'
     return before

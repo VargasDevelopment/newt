@@ -108,11 +108,11 @@ NO_CALL_LIMIT = [PORT_IGNORES_ROUTE, (
 # exit's 20 s: (case, settings). FAT renames reach the unlink of an old
 # backup, and a refused write reaches the cleanup of the port's temporary.
 STALLS = [
-    ('a .ntpe read', {'card.slow': '.ntpe', 'card.slow.every': '1'}),
+    ('a .ntpe read', {'card.slow': '.NPE', 'card.slow.every': '1'}),
     *((kind, {'card.slow.operation': f'card-{kind}'}) for kind in
       ('mkdir', 'open', 'stat', 'fstat', 'read', 'seek', 'write', 'sync', 'rename')),
-    ('seek before a write', {'card.slow': '.tmp', 'card.slow.operation': 'card-seek'}),
-    ('unlink', {'card.slow.operation': 'card-unlink', 'card.rename.fat': '1'}),
+    ('seek before a write', {'card.slow': '.PTM', 'card.slow.operation': 'card-seek'}),
+    ('unlink', {'card.slow': '.PBK', 'card.slow.operation': 'card-unlink', 'card.rename.fat': '1'}),
     ('refused write', {'card.slow.operation': 'card-write',
                        'store.refuse': 'card-write:/newt-sd/Newt/Cache/Meta/'}),
 ]
@@ -293,7 +293,7 @@ def press_during_exit_metadata(binary):
             world = Path(tmp)
             lantern_world(binary, world)
             if offset is None:
-                press = {'card.back': '.ntci', 'card.button': str(RIGHT), 'card.after_press': str(len(keys))}
+                press = {'card.back': '.NCI', 'card.button': str(RIGHT), 'card.after_press': str(len(keys))}
             else:
                 press = {'script.press-after-paint-ms': str(offset), 'script.next-press-after': str(len(keys))}
             run(binary, world, keys if offset is None else keys + (RIGHT,), {
@@ -335,7 +335,7 @@ def stale_metadata_home(binary):
         for name, keys in [('previous', (BACK, RIGHT, BACK)), ('titled', (BACK, RIGHT, RIGHT, BACK))]:
             run(binary, world, keys, QUIET)
             homes[name] = cold_home(binary, world)
-        for record in (world / 'card/Newt/Cache/Meta').glob('*.ntci'):
+        for record in (world / 'card/Newt/Cache/Meta').glob('*.NCI'):
             record.unlink()
         homes['untitled'] = cold_home(binary, world)
         assert len(set(homes.values())) == 3, 'the reference Homes must differ'
@@ -422,6 +422,19 @@ def stalled_sleep(binary, world, keys, paced, settings):
         row.split(' ', 2) for row in (world / 'card-trace.txt').read_text().splitlines())]
 
 
+META_BACKUP = {'.NCI': '.CBK', '.NPE': '.PBK', '.NSM': '.SBK'}
+META_TEMP = {'.NCI': '.CTM', '.NPE': '.PTM', '.NSM': '.STM'}
+META_TEMP_EXTS = tuple(META_TEMP.values())
+
+
+def meta_backup_path(path: str) -> str:
+    return path[:-4] + META_BACKUP[path[-4:]]
+
+
+def meta_temp_path(path: str) -> str:
+    return path[:-4] + META_TEMP[path[-4:]]
+
+
 def late_metadata_calls(rows):
     """(deadline, the metadata card calls that started after the exit's budget
     as (operation, path), the record a replacement had just issued the move
@@ -437,7 +450,7 @@ def late_metadata_calls(rows):
     # On FAT a replacement renames the record to its backup, then its
     # provisional to the record; a rename row names what it moves.
     renames = [path for at, op, path in rows if at < deadline and op == 'card-rename' and '/Cache/Meta' in path]
-    moved = renames[-1] if renames and renames[-1].endswith(('.ntci', '.ntpe')) else None
+    moved = renames[-1] if renames and renames[-1].endswith(('.NCI', '.NPE')) else None
     # A call starts with its "card-" row; a close has only its "close" row.
     # Every mkdir is the route making Meta/ and its parents.
     return deadline, [(op, path) for at, op, path in rows if at >= deadline
@@ -454,9 +467,9 @@ def beyond_cleanup(started, moved):
     for op, path in started:
         name = path.rsplit('/', 1)[1]
         allowed = (op, path) not in seen and (
-            op == 'close' or (op == 'card-unlink' and name.endswith('.tmp'))
+            op == 'close' or (op == 'card-unlink' and name.endswith(META_TEMP_EXTS))
             or (op == 'card-stat' and path == moved)
-            or (op == 'card-rename' and moved is not None and path == moved + '.bak'
+            or (op == 'card-rename' and moved is not None and path == meta_backup_path(moved)
                 and ('card-stat', moved) in seen))
         seen.add((op, path))
         if not allowed:
@@ -479,17 +492,24 @@ def sleep_metadata_in_budget(binary):
             # A FAT card keeps each replaced record's backup, and the next
             # replacement unlinks it first. Idle saves leave Home's metadata
             # to later, so copies of the seed's records stand in for those.
-            backups = [record.with_name(record.name + '.bak') for record in
-                       (world / 'seed-card/Newt/Cache/Meta').glob('*.nt??')] if case == 'unlink' else []
-            for backup in backups:
-                shutil.copy2(backup.with_suffix(''), backup)
+            meta_seed = world / 'seed-card/Newt/Cache/Meta'
+            backups = [(record, record.with_suffix(META_BACKUP[record.suffix]))
+                       for record in meta_seed.iterdir()
+                       if record.suffix in META_BACKUP] if case == 'unlink' else []
+            for record, backup in backups:
+                shutil.copy2(record, backup)
             rows = stalled_sleep(binary, world, keys, paced, settings)
-            for backup in backups:
+            for _, backup in backups:
                 backup.unlink()
             if rows is None:
                 failures.append(f'a sleep with a stalled metadata {case} did not sleep')
                 continue
-            if left := sorted(path.name for path in (world / 'card/Newt/Cache/Meta').glob('*.tmp')):
+            if case == 'unlink':
+                stalled_paths = [path for _, op, path in rows if op == 'stall']
+                if not stalled_paths or not any(Path(p).suffix in META_BACKUP.values() for p in stalled_paths):
+                    failures.append(f'unlink stall did not hit a backup deletion: {stalled_paths}')
+            if left := sorted(path.name for path in (world / 'card/Newt/Cache/Meta').iterdir()
+                              if path.suffix in META_TEMP_EXTS):
                 failures.append(f'a sleep with a stalled metadata {case} left {left}')
             deadline, started, moved = late_metadata_calls(rows)
             if deadline is None:
@@ -518,8 +538,9 @@ def cancelled_replacement_restored(binary):
         deadline, started, canonical = late_metadata_calls(rows)
         if deadline is None:
             return [f'a sleep with a stalled backup move {started}']
+        expected_tmp = meta_temp_path(canonical) if canonical else None
         provisional = next((path for _, op, path in rows if op == 'card-rename'
-                            and canonical and path.startswith(canonical + '.') and path.endswith('.tmp')), None)
+                            and expected_tmp and path == expected_tmp), None)
         if provisional is None or [path for _, op, path in rows if op == 'stall'] != [canonical]:
             return ['the stall did not hold a backup move']
         record = Path(canonical).relative_to('/newt-sd')
@@ -527,9 +548,9 @@ def cancelled_replacement_restored(binary):
         old, now = world / 'seed-card' / record, world / 'card' / record
         if not now.exists() or now.read_bytes() != old.read_bytes():
             failures.append('a cancelled replacement did not bring the old record back')
-        if now.with_name(now.name + '.bak').exists():
+        if now.with_suffix(META_BACKUP[now.suffix]).exists():
             failures.append('a cancelled replacement left its backup')
-        expected = [('card-stat', canonical), ('card-rename', canonical + '.bak'), ('card-unlink', provisional)]
+        expected = [('card-stat', canonical), ('card-rename', meta_backup_path(canonical)), ('card-unlink', provisional)]
         if started != expected:
             failures.append(f'after a stalled backup move, sleep started '
                             f'{[f"{op} {path[-24:]}" for op, path in started]} after its budget '

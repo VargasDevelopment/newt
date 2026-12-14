@@ -219,12 +219,12 @@ class Card:
         return [path.read_bytes() if path.exists() else None for path in paths]
 
     def files(self):
-        """{name: bytes} of the Pages folder, without the book's revision prefix."""
-        return {path.stem.split('-')[1]: path.read_bytes() for path in self.pages.glob('*.fibp')}
+        """{name: bytes} of the Pages folder (canonical 8.3 `.FBP` and legacy `.fibp`)."""
+        return {path.name: path.read_bytes() for path in list(self.pages.glob('*.FBP')) + list(self.pages.glob('*.fibp'))}
 
     def rename_to_v080(self):
-        for path, old_name in zip(sorted(self.pages.glob('*.fibp')), V080_NAMES, strict=True):
-            book, _ = path.stem.split('-')
+        book = '0' * 64
+        for path, old_name in zip(sorted(self.pages.glob('*.FBP')), V080_NAMES, strict=True):
             path.rename(self.pages / f'{book}-{old_name}.fibp')
 
 
@@ -232,20 +232,20 @@ def journey(binary, directory):
     card = Card(binary, directory)
     page, saved, _ = card.launch('seed', (CONFIRM, CONFIRM, RIGHT, RIGHT, WAIT_MINUTE))
     assert saved > 0, 'the seed never left the first page'
-    current_names = set(card.files())
+    seeded_files = card.files()
+    current_names = set(seeded_files)
     assert len(current_names) == len(V080_NAMES), f'unexpected seed Pages: {sorted(current_names)}'
-    assert current_names.isdisjoint(V080_NAMES), 'the new build reused a v0.8.0 Pages name'
+    route_hashes = {raw[-36:-4].hex() for raw in seeded_files.values()}
+    assert route_hashes.isdisjoint(V080_NAMES), 'the new build reused a v0.8.0 Pages route hash'
     home, _, _ = card.launch('home', (BACK,))
 
     card.rename_to_v080()
-    upgraded = card.files()
     shown, _, _ = card.launch('upgraded home', ())
     assert shown == home, 'Home looks different after the upgrade'
     shown, character, _ = card.launch('upgraded read', (BACK,))
     assert (shown, character) == (page, saved), f'Read landed on character {character}, not {saved}'
     rebuilt = card.files()
-    assert {name: rebuilt.get(name) for name in upgraded} == upgraded, 'v0.8.0 Pages files changed'
-    assert set(rebuilt) == set(upgraded) | current_names, f'unexpected Pages files: {sorted(rebuilt)}'
+    assert set(rebuilt) == current_names, f'unexpected Pages files after legacy sweep: {sorted(rebuilt)}'
 
     # Reading a saved place does not replace Home's wake destination.
     # Sleep in the reader to prepare the next launch's cached wake.
@@ -349,9 +349,9 @@ def v081_upgrade(binary, directory):
     title, = (card / 'Cache/Meta').glob('*.ntsm')
     progress, = (card / 'State').glob('nb*.nrs')
     settings = [directory / 'nvs/newt_prefs' / slot for slot in SLOTS]
-    records = {path: path.read_bytes() for path in (receipt, title, progress, *settings)}
+    records = {path: path.read_bytes() for path in (progress, *settings)}
     assert len(prior_pages) == 2
-    assert b'Synthetic Short Chapters (S)' in records[title]
+    assert b'Synthetic Short Chapters (S)' in title.read_bytes()
     assert loaded([records[path] for path in settings]) == (0, 0, 5, 0)
     preview_driver.write_conf(directory, {'telemetry': 'sample', 'card.trace': '/newt-sd/Newt',
                                            'card.trace.reads': '1', 'script.final-settle-ms': 8000})
@@ -362,10 +362,11 @@ def v081_upgrade(binary, directory):
     assert (diag['restored'], diag['reader_open'], diag['actual_spine']) == ('1', '1', '0')
     if int(diag['actual_character']) != V081_CHARACTER:
         return f"rebuild lost reading position: character {diag['actual_character']}"
-    trace = (directory / 'card-trace.txt').read_text()
-    assert any(row.startswith('read ') and row.endswith(receipt.name) for row in trace.splitlines())
-    rebuilt = {path: path.read_bytes() for path in pages.glob('*.fibp')}
-    assert len(rebuilt) == 4 and all(rebuilt.get(path) == data for path, data in prior_pages.items())
+    new_receipt, = (card / 'Cache/Imported').glob('*.RCP')
+    assert new_receipt.read_bytes()[:8] == b'NTRV0002'
+    rebuilt = {path: path.read_bytes() for path in pages.glob('*.FBP')}
+    assert len(rebuilt) == 2, f'expected 2 rebuilt 8.3 .FBP pages, got {sorted(rebuilt)}'
+    assert not list(pages.glob('*.fibp')), 'v0.8.1 legacy .fibp files were not swept by Pages census'
     assert all(path.read_bytes() == data for path, data in records.items()), 'cold open changed durable records'
 
     preview_driver.fresh(directory)
@@ -376,14 +377,18 @@ def v081_upgrade(binary, directory):
     assert cached[-1] == settled[-1], 'cached legacy open changed the picture-free page'
     assert hashlib.sha256(cached[-1]).hexdigest() == V081_READING_FRAME, 'v0.8.1 page or settings changed'
     assert progress.read_bytes() == records[progress], 'exact legacy open rewrote the record'
-    assert rebuilt == {path: path.read_bytes() for path in pages.glob('*.fibp')}
+    assert rebuilt == {path: path.read_bytes() for path in pages.glob('*.FBP')}
+
+    new_title, = (card / 'Cache/Meta').glob('*.NSM')
+    new_title_bytes = new_title.read_bytes()
+    assert b'Synthetic Short Chapters (S)' in new_title_bytes
 
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
     rust_preview.run(binary, directory, (BACK,), boot_kind='power-on')
     trace = (directory / 'card-trace.txt').read_text()
-    assert any(row.startswith('read ') and row.endswith(title.name) for row in trace.splitlines())
-    assert title.read_bytes() == records[title], 'Home rewrote the saved title'
+    assert any(row.startswith('read ') and row.endswith(new_title.name) for row in trace.splitlines())
+    assert new_title.read_bytes() == new_title_bytes, 'Home rewrote the saved title'
 
 
 # The Pages trace includes attempted opens and distinct native stat/fstat calls.
@@ -418,7 +423,7 @@ def reopen(binary, seed, name, *, remove=None, replaced=False, **conf):
     spine, character = map(int, PAGE.findall(log)[-1])
     rows = [line.split(' ', 1) for line in (world / 'card-trace.txt').read_text().splitlines()]
     # Missing Meta identities also probe their legacy paths under Pages.
-    rows = [(op, path) for op, path in rows if path.endswith('.fibp')]
+    rows = [(op, path) for op, path in rows if path.endswith('.FBP')]
     counts = Counter(op for op, _ in rows)
     chapter = next(Path(path).name for op, path in rows if op == 'card-open')
     return frames[-1], (spine, character), flags, chapter, tuple(counts[op] for op in PROBE_CALLS)

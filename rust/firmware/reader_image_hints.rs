@@ -48,16 +48,23 @@ impl super::Runtime {
 }
 
 // Same receipt probe for the short panel/source scope; no remount or extra load.
+// Verifies the NTRV0002 magic and full 32-byte route key so a colliding 8.3
+// `.RCP` filename cannot misclassify a first open as an existing receipt.
 pub(super) fn receipt_present_on(io: &newt_native_io::UiIo, key: &str) -> bool {
-        let route = newt_native_storage::RouteState::new(crate::reader_book::CACHE_ROOT, key);
-        let route = route.lend(&super::boot::NoCancel, super::millis);
-            let mut native = io.port();
-            let mut state = crate::sd_revision::SdRevisionState::new(&mut native, &route);
-            let found = match crate::sd_revision::SdRevisionStorage::lend(&mut state, &mut native, &route) {
-                Ok(mut storage) => newt_phased_reader::imported_revision::RevisionStorage::load_record(&mut storage).is_ok(),
-                Err(_) => false,
-            };
-            let closed = state.close(&mut native, &route);
-            found && closed.is_ok_and(|outcome| outcome.clean)
-
+    use newt_phased_reader::imported_revision::{HEADER_BYTES, RevisionStorage, header_binds};
+    let route = newt_native_storage::RouteState::new(crate::reader_book::CACHE_ROOT, key);
+    let route = route.lend(&super::boot::NoCancel, super::millis);
+    let mut native = io.port();
+    let mut state = crate::sd_revision::SdRevisionState::new(&mut native, &route);
+    let found = match crate::sd_revision::SdRevisionStorage::lend(&mut state, &mut native, &route) {
+        Ok(mut storage) => {
+            let mut header = [0u8; HEADER_BYTES];
+            storage.load_record().is_ok_and(|bytes| bytes >= HEADER_BYTES as u32 + 64)
+                && storage.read(0, &mut header)
+                && header_binds(&header, route.key_bytes())
+        }
+        Err(_) => false,
+    };
+    let closed = state.close(&mut native, &route);
+    found && closed.is_ok_and(|outcome| outcome.clean)
 }

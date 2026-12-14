@@ -18,6 +18,19 @@ from page_turn_fixtures import _build_epub, _chapter_xhtml  # noqa: E402
 QUEUED = 8
 
 
+def _nsm_policy1(path: Path) -> Path:
+    """Derive the policy-1 8.3 `.NSM` sibling from a policy-2 `.NSM` path."""
+    alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+    bits = 0
+    for ch in path.name[:8]:
+        bits = (bits << 5) | alpha.index(ch)
+    raw = bytearray(bits.to_bytes(5, 'big'))
+    raw[1] ^= 3  # policy 2 -> policy 1 (ShortName::for_semantic)
+    bits1 = int.from_bytes(raw, 'big')
+    stem = ''.join(alpha[(bits1 >> (35 - 5 * i)) & 31] for i in range(8))
+    return path.with_name(f'{stem}.NSM')
+
+
 def counted_resume_seed(binary, directory, chapters):
     options = preview_driver.parse(['--library-fixture', 'healthy', '--telemetry', 'sample'])
     preview_driver.world(binary, directory, options)
@@ -30,7 +43,7 @@ def counted_resume_seed(binary, directory, chapters):
     rust_preview.run(binary, directory, (CONFIRM, CONFIRM, RIGHT, WAIT_MINUTE, POWER))
     preview_driver.fresh(directory)
     # Seed bound complete counts so an eager Home lookup actually walks them.
-    semantic, = (directory / 'card/Newt/Cache/Meta').glob('*-00000002.ntsm')
+    semantic, = (directory / 'card/Newt/Cache/Meta').glob('*.NSM')
     payload = bytearray(semantic.read_bytes()[:328])
     assert payload[:8] == b'NTSM0001'
     struct.pack_into('<I', payload, 12, chapters)
@@ -400,9 +413,9 @@ def home_from_pre_picture_metadata(binary):
         rust_preview.run(binary, d, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK))
         card = d / 'card/Newt'
         meta = card / 'Cache/Meta'
-        (current,) = meta.glob('*-00000002.ntsm')
-        (estimate,) = meta.glob('*.ntpe')
-        legacy = current.with_name(current.name.replace('-00000002.ntsm', '-00000001.ntsm'))
+        (current,) = meta.glob('*.NSM')
+        (estimate,) = meta.glob('*.NPE')
+        legacy = _nsm_policy1(current)
         current_title = bytearray(current.read_bytes()[:328])
         current_estimate = bytearray(estimate.read_bytes()[:-12])
         assert current_title[:12] == b'NTSM0001\x02\0\0\0'
@@ -478,9 +491,9 @@ def home_cache_v1_policy_and_invalidation(binary):
         preview_driver.world(binary, d, preview_driver.parse(['--library-fixture', 'healthy']))
         rust_preview.run(binary, d, (CONFIRM, CONFIRM, RIGHT, RIGHT, BACK))
         meta = d / 'card/Newt/Cache/Meta'
-        (current,) = meta.glob('*-00000002.ntsm')
-        (estimate,) = meta.glob('*.ntpe')
-        legacy = current.with_name(current.name.replace('-00000002.ntsm', '-00000001.ntsm'))
+        (current,) = meta.glob('*.NSM')
+        (estimate,) = meta.glob('*.NPE')
+        legacy = _nsm_policy1(current)
         v1_title = bytearray(current.read_bytes()[:328])
         v1_est = bytearray(estimate.read_bytes()[:-12])
         chapter_chars = u32(v1_est, 16)
@@ -553,7 +566,7 @@ def home_cache_v1_policy_and_invalidation(binary):
             return 'page turn from v1-cached book served stale policy-1 home.nhp'
 
         # Neither a missing chapter nor an unconfirmed save may seed a new pair.
-        identities = {path: path.read_bytes() for path in meta.glob('*.ntci')}
+        identities = {path: path.read_bytes() for path in meta.glob('*.NCI')}
         assert identities
         for extra in identities:
             extra.unlink()
@@ -592,7 +605,7 @@ def _chapter_boundary_seed(binary, directory):
     rust_preview.run(binary, directory, (POWER,), boot_kind='power-on')
     preview_driver.fresh(directory)
     (directory / 'retained.bin').unlink(missing_ok=True)
-    ntpe, = (directory / 'card/Newt/Cache/Meta').glob('*.ntpe')
+    ntpe, = (directory / 'card/Newt/Cache/Meta').glob('*.NPE')
     assert u32(ntpe.read_bytes(), 12) == 0, 'seed must begin with spine-0 progress estimate'
     assert (directory / 'card/Newt/Cache/home.nhp').is_file()
 
@@ -620,14 +633,14 @@ def _chapter_boundary_seed(binary, directory):
 
     no_ntci = directory.parent / 'probe-no-ntci'
     shutil.copytree(probe, no_ntci)
-    for path in (no_ntci / 'card/Newt/Cache/Meta').glob('*.ntci'):
+    for path in (no_ntci / 'card/Newt/Cache/Meta').glob('*.NCI'):
         path.unlink()
     preview_driver.fresh(no_ntci)
     (no_ntci / 'retained.bin').unlink(missing_ok=True)
     generic_chapter_home = rust_preview.run(binary, no_ntci, (), boot_kind='power-on')[0][-1]
     assert generic_chapter_home != expected_home, 'fixture must distinguish chapter title from generic fallback'
 
-    for path in (probe / 'card/Newt/Cache/Meta').glob('*.ntpe'):
+    for path in (probe / 'card/Newt/Cache/Meta').glob('*.NPE'):
         path.unlink()
     preview_driver.fresh(probe)
     (probe / 'retained.bin').unlink(missing_ok=True)
@@ -644,7 +657,7 @@ def exact_reopen_repairs_home_estimate(binary):
         root = Path(scratch)
         turns, numeric, _, unavailable = _chapter_boundary_seed(binary, root / 'seed')
         seed = root / 'seed'
-        original, = (seed / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        original, = (seed / 'card/Newt/Cache/Meta').glob('*.NPE')
         wrong_spine = original.read_bytes()
         assert u32(wrong_spine, 12) == 0
         rust_preview.run(binary, seed, (BACK, *(RIGHT,) * turns, BACK), boot_kind='power-on')
@@ -681,12 +694,12 @@ def exact_reopen_repairs_home_estimate(binary):
             if place.read_bytes() != saved:
                 return f'{label}: exact reopen changed the saved place'
             writes = [line for line in trace if line.startswith('open ')
-                      and line.endswith('.tmp') and ('.ntpe.' in line or '.ntci.' in line)]
+                      and line.endswith(('.PTM', '.CTM'))]
             if 'Reader page: spine=1 ' not in log:
                 return f'{label}: Read did not reopen the saved chapter'
             if usable and (writes or estimate.read_bytes() != record):
                 return f'{label}: valid estimate triggered metadata writes: {writes}'
-            if not usable and (len(writes) != 1 or '.ntpe.' not in writes[0]):
+            if not usable and (len(writes) != 1 or not writes[0].endswith('.PTM')):
                 return f'{label}: exact reopen should write only one estimate: {writes}'
             if _cold_home_frame(binary, world) != numeric:
                 return f'{label}: Home projection after exact reopen differs from live progress'
@@ -698,7 +711,7 @@ def exact_reopen_repairs_home_estimate(binary):
         world = root / 'unverified'
         seed_warm_home_multiblock(binary, world)
         meta = world / 'card/Newt/Cache/Meta'
-        estimate, = meta.glob('*.ntpe')
+        estimate, = meta.glob('*.NPE')
         estimate.unlink()
         place, = (world / 'card/Newt/State').glob('nb*.nrs')
         saved = place.read_bytes()
@@ -854,7 +867,7 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
         if end_intent is None or end_intent[0] <= seed_res_seq \
                 or (end_intent[1], end_intent[2], end_intent[3], end_intent[4]) != (0, 0, 0, 0):
             return f'Back + immediate Power did not persist a valid newer Home tombstone ({end_intent})'
-        ntpe, = (imm_sleep / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (imm_sleep / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'Back + immediate Power left stale spine {u32(ntpe.read_bytes(), 12)} in .ntpe'
         cache = imm_sleep / 'card/Newt/Cache/home.nhp'
@@ -877,7 +890,7 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
             return 'sleep.refuse_wake never reached nb_arm_power_wake'
         if 'Newt sleep request:' in log:
             return 'sleep.refuse_wake still entered prepare_sleep'
-        ntpe, = (refused_wake / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (refused_wake / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'refused wake pin dropped spine-1 .ntpe (spine={u32(ntpe.read_bytes(), 12)})'
         if _cold_home_frame(binary, refused_wake) != expected_home:
@@ -892,12 +905,12 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache/Meta', 'card.trace.time': '1',
             'card.after_press': str(len(keys)),
-            'card.back': '.ntpe', 'card.button': str(RIGHT),
+            'card.back': '.NPE', 'card.button': str(RIGHT),
         })
         rust_preview.run(binary, home_input, keys, boot_kind='power-on')
         trace = (home_input / 'card-trace.txt').read_text()
         assert ' inject ' in trace, trace
-        ntpe, = (home_input / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (home_input / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'Home input during Back idle dropped spine-1 .ntpe (spine={u32(ntpe.read_bytes(), 12)})'
         woke = _cold_home_frame(binary, home_input)
@@ -914,7 +927,7 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
         preview_driver.write_conf(aborted_reopen, {
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache', 'card.trace.time': '1',
-            'card.slow': '.ntpe', 'card.slow.operation': 'card-read',
+            'card.slow': '.NPE', 'card.slow.operation': 'card-read',
             'card.slow.press': str(back_step),
             'card.slow.ms': '120', 'card.slow.every': '1',
             'card.after_press': str(back_step),
@@ -924,11 +937,11 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
         trace = (aborted_reopen / 'card-trace.txt').read_text()
         assert ' stall ' in trace and ' inject ' in trace, trace
         injected_at = next(i for i, l in enumerate(trace.splitlines()) if ' inject ' in l)
-        if any('.ntpe.' in l and l.endswith('.tmp') for l in trace.splitlines()[:injected_at]):
+        if any(l.endswith('.PTM') for l in trace.splitlines()[:injected_at]):
             return 'aborted reopen test wrote .ntpe before reopen cancellation'
         if 'Newt sleep request: resume=0, record=valid' not in log:
             return f'cancelled reopen + Power did not sleep from Home ({log})'
-        ntpe, = (aborted_reopen / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (aborted_reopen / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'aborted reopen + Power dropped spine-1 .ntpe (spine={u32(ntpe.read_bytes(), 12)})'
         if _cold_home_frame(binary, aborted_reopen, keep_resume=True) != expected_home:
@@ -939,7 +952,7 @@ def chapter_boundary_home_sleep_preserves_progress(binary):
         shutil.copytree(seed, direct_sleep)
         preview_driver.write_conf(direct_sleep, {'script.next-press-ms': '1500'})
         rust_preview.run(binary, direct_sleep, (BACK, *(RIGHT,) * turns, POWER), boot_kind='power-on')
-        ntpe, = (direct_sleep / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (direct_sleep / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'direct Reading sleep left stale spine {u32(ntpe.read_bytes(), 12)} in .ntpe'
         if _cold_home_frame(binary, direct_sleep) != expected_home:
@@ -963,12 +976,12 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         preview_driver.write_conf(after_first, {
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache/Meta',
-            'card.slow': '.ntpe', 'card.slow.operation': 'card-write', 'card.slow.ms': '120',
+            'card.slow': '.PTM', 'card.slow.operation': 'card-write', 'card.slow.ms': '120',
         })
         rust_preview.run(binary, after_first, (BACK, *(RIGHT,) * turns, BACK), boot_kind='power-on')
         trace = (after_first / 'card-trace.txt').read_text()
         assert 'stall ' in trace, trace
-        ntpe, = (after_first / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (after_first / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return 'idle cutoff during .ntpe lost spine-1 estimate'
         woke = _cold_home_frame(binary, after_first)
@@ -981,12 +994,12 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         preview_driver.write_conf(after_ntpe, {
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache/Meta',
-            'card.slow': '.ntci', 'card.slow.operation': 'card-read', 'card.slow.ms': '120',
+            'card.slow': '.NCI', 'card.slow.operation': 'card-read', 'card.slow.ms': '120',
         })
         rust_preview.run(binary, after_ntpe, (BACK, *(RIGHT,) * turns, BACK), boot_kind='power-on')
         trace = (after_ntpe / 'card-trace.txt').read_text()
         assert 'stall ' in trace, trace
-        ntpe_tmps = sum(line.startswith('open ') and '.ntpe.' in line and line.endswith('.tmp')
+        ntpe_tmps = sum(line.startswith('open ') and line.endswith('.PTM')
                         for line in trace.splitlines())
         if ntpe_tmps != 1:
             return f'pass 2 rewrote already-saved .ntpe ({ntpe_tmps} tmp writes)'
@@ -1036,7 +1049,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         if barrier_end_intent is None or barrier_end_intent[0] <= barrier_seed_intent[0] \
                 or (barrier_end_intent[1], barrier_end_intent[2], barrier_end_intent[3], barrier_end_intent[4]) != (0, 0, 0, 0):
             return f'owed barrier + Power did not persist valid Home tombstone ({barrier_end_intent})'
-        ntpe, = (barrier_power / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (barrier_power / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'owed recovery barrier dropped spine-1 .ntpe before Power flush (spine={u32(ntpe.read_bytes(), 12)})'
         if _cold_home_frame(binary, barrier_power, keep_resume=True) != expected_home:
@@ -1069,11 +1082,11 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         assert 'Preview wake arm: refused' in recover_log, recover_log
         recover_trace = (barrier_recover / 'card-trace.txt').read_text().splitlines()
         clock_opens = [i for i, l in enumerate(recover_trace) if ' open ' in l and 'newt-clock.nrs' in l]
-        ntpe_tmps = [i for i, l in enumerate(recover_trace) if ' open ' in l and '.ntpe.' in l and l.endswith('.tmp')]
+        ntpe_tmps = [i for i, l in enumerate(recover_trace) if ' open ' in l and l.endswith('.PTM')]
         assert len(clock_opens) >= 2, recover_trace
         if not ntpe_tmps or ntpe_tmps[0] < clock_opens[-1]:
             return f'owed barrier did not defer .ntpe publication until barrier recovery (clock={clock_opens}, ntpe={ntpe_tmps})'
-        ntpe, = (barrier_recover / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (barrier_recover / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return f'owed barrier exhausted idle timeout budget before recovery (spine={u32(ntpe.read_bytes(), 12)})'
         if _cold_home_frame(binary, barrier_recover) != expected_home:
@@ -1085,7 +1098,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         preview_driver.write_conf(slow_pause, {
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache', 'card.trace.calls': '1',
-            'card.slow': '.ntpe', 'card.slow.operation': 'card-read',
+            'card.slow': '.NPE', 'card.slow.operation': 'card-read',
             'card.slow.ms': '120', 'card.slow.every': '1',
         })
         try:
@@ -1097,10 +1110,10 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         trace_lines = (slow_pause / 'card-trace.txt').read_text().splitlines()
         if sum(line.startswith('card-write ') and line.endswith('/home.nhp') for line in trace_lines) != 1:
             return 'slow Meta retries must publish exactly one Home sector'
-        ntpe_opens = sum(line.startswith('open ') and line.endswith('.ntpe') for line in trace_lines)
+        ntpe_opens = sum(line.startswith('open ') and line.endswith('.NPE') for line in trace_lines)
         if ntpe_opens > 5:
             return f'sustained >100 ms .ntpe stall spun Home idle ({ntpe_opens} opens)'
-        ntpe, = (slow_pause / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (slow_pause / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 1:
             return 'prepare_sleep did not flush .ntpe after Home idle paused on slow card'
         if _cold_home_frame(binary, slow_pause) != expected_home:
@@ -1109,17 +1122,22 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         # 3) Non-cancelled SD refusal drops cleanly without retry-looping.
         refused = root / 'idle-sd-refusal'
         shutil.copytree(seed, refused)
+        ntpe_ref, = (refused / 'card/Newt/Cache/Meta').glob('*.NPE')
+        before_ntpe = ntpe_ref.read_bytes()
+        ptm_name = ntpe_ref.with_suffix('.PTM').name
         preview_driver.write_conf(refused, {
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache/Meta',
-            'store.refuse': 'card-write:/newt-sd/Newt/Cache/Meta/pe-',
+            'store.refuse': f'card-write:/newt-sd/Newt/Cache/Meta/{ptm_name}',
         })
         rust_preview.run(binary, refused, (BACK, *(RIGHT,) * turns, BACK), boot_kind='power-on')
         trace_lines = (refused / 'card-trace.txt').read_text().splitlines()
-        tmp_attempts = sum(line.startswith('open ') and '.ntpe.' in line and line.endswith('.tmp')
+        tmp_attempts = sum(line.startswith('open ') and line.endswith('.PTM')
                            for line in trace_lines)
         if tmp_attempts != 1:
             return f'non-cancelled .ntpe refusal attempted {tmp_attempts} writes (expected 1)'
+        if ntpe_ref.read_bytes() != before_ntpe:
+            return 'refused .ntpe write unexpectedly updated canonical .NPE bytes'
 
         # 4) Single-launch stale-reopen: Read interrupts spine-1 .ntpe publish,
         # book reopens in the SAME process and advances to spine 2; spine-1 .ntpe
@@ -1143,16 +1161,16 @@ def exit_metadata_idle_interruption_and_refusal(binary):
             'script.next-press-ms': '1500',
             'card.trace': '/newt-sd/Newt/Cache/Meta', 'card.trace.time': '1',
             'card.after_press': str(back_step),
-            'card.back': '.ntpe', 'card.button': str(BACK),
+            'card.back': '.NPE', 'card.button': str(BACK),
         })
         rust_preview.run(binary, reopen, keys, boot_kind='power-on')
         trace_lines = (reopen / 'card-trace.txt').read_text().splitlines()
         injected_at = next((i for i, l in enumerate(trace_lines) if ' inject ' in l), None)
         assert injected_at is not None, trace_lines
-        ntpe_tmps = [l for l in trace_lines[injected_at:] if ' open ' in l and '.ntpe.' in l and l.endswith('.tmp')]
+        ntpe_tmps = [l for l in trace_lines[injected_at:] if ' open ' in l and l.endswith('.PTM')]
         if len(ntpe_tmps) != 1:
             return f'stale spine-1 capture wrote .ntpe before spine-2 exit ({len(ntpe_tmps)} writes)'
-        ntpe, = (reopen / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (reopen / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 2:
             return f'single-launch reopen after interrupted Back left spine {u32(ntpe.read_bytes(), 12)}'
 
@@ -1168,8 +1186,8 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         # without writing.
         seq_seed = root / 'same-loc-seq-seed'
         shutil.copytree(after_first, seq_seed)
-        seed_ntpe, = (seed / 'card/Newt/Cache/Meta').glob('*.ntpe')
-        dst_ntpe, = (seq_seed / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        seed_ntpe, = (seed / 'card/Newt/Cache/Meta').glob('*.NPE')
+        dst_ntpe, = (seq_seed / 'card/Newt/Cache/Meta').glob('*.NPE')
         shutil.copy2(seed_ntpe, dst_ntpe)
         shutil.copy2(seed / 'card/Newt/Cache/home.nhp', seq_seed / 'card/Newt/Cache/home.nhp')
         preview_driver.fresh(seq_seed)
@@ -1199,7 +1217,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
             'card.slow.press': '4', 'card.slow.ms': '120', 'card.slow.every': '1',
             'card.after_press': '4',
             'card.edit': f'/newt-sd/Newt/State/{nb_file.name}',
-            'card.edit.on': '.receipt',
+            'card.edit.on': '.RCP',
             'card.edit.after_press': '5',
             'card.edit.offset': str(next_seq_slot_offset),
             'card.back': '/Pages/', 'card.button': f'{BACK},{POWER}',
@@ -1209,7 +1227,7 @@ def exit_metadata_idle_interruption_and_refusal(binary):
         assert ' stall ' in trace and ' edit ' in trace and ' inject ' in trace, trace
         if 'Newt sleep request: resume=0, record=valid' not in log:
             return f'same-locator cancelled reopen did not sleep from Home ({log})'
-        ntpe, = (same_loc_reopen / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        ntpe, = (same_loc_reopen / 'card/Newt/Cache/Meta').glob('*.NPE')
         if u32(ntpe.read_bytes(), 12) != 0:
             return f'cancelled reopen attached stale capture to different sequence at same locator (spine={u32(ntpe.read_bytes(), 12)})'
 
@@ -1353,7 +1371,7 @@ def power_press_yields_optional_sleep_metadata(binary):
             shutil.copytree(seed, world)
             metadata = world / 'card/Newt/Cache/Meta'
             records_before = {path.name: path.read_bytes() for path in metadata.iterdir()}
-            wake_conf = conf | {'sleep.wake_on_path': '.ntpe.', 'sleep.wake_on_operation': 'card-write'}
+            wake_conf = conf | {'sleep.wake_on_path': '.PTM', 'sleep.wake_on_operation': 'card-write'}
             if scenario == 'home':
                 wake_conf |= {'refresh.press': str(home_paint), 'card.button': str(POWER)}
             preview_driver.write_conf(world, wake_conf)
@@ -1429,7 +1447,7 @@ def estimate_save_uses_checked_snapshot(binary):
         root = Path(scratch)
         seed = root / 'seed'
         turns, _, _, _ = _chapter_boundary_seed(binary, seed)
-        estimate, = (seed / 'card/Newt/Cache/Meta').glob('*.ntpe')
+        estimate, = (seed / 'card/Newt/Cache/Meta').glob('*.NPE')
         relative = estimate.relative_to(seed / 'card')
         card_path = f'/newt-sd/{relative.as_posix()}'
         keys = (BACK, *(RIGHT,) * turns, POWER)
