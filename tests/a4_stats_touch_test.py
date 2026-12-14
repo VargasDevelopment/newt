@@ -524,8 +524,11 @@ def book_context(firmware):
         assert frames[-1] == loaded, "Renaming a book lost its title"
         resolved = (world / "frame.pbm").read_bytes()
         moved.unlink()
-        unread.unlink()
-        frames, _ = run(firmware, [*route, load, idle])
+        with zipfile.ZipFile(unread, "a") as archive:
+            archive.writestr("padding.bin", bytes(1024))
+        frames, lines = run(firmware, [*route, load, idle])
+        assert "card-open /newt-sd/Newt/Books/A.epub" not in lines[lines.index(directory):], (
+            "A removed book with a cached title triggered an exhaustive search")
         cached = (world / "frame.pbm").read_bytes()
         assert ink(resolved, 120, 288, 516, 310) > ink(cached, 120, 288, 516, 310) > 0, (
             "Expected the live author and the retained title after removal")
@@ -573,12 +576,12 @@ def historical_titles(firmware):
         stale[63] ^= 1
         stale[96:100] = zlib.crc32(stale[:96]).to_bytes(4, "little")
         hint.write_bytes(stale)
-        assert reports() == live, "A stale source hint excluded the correct EPUB"
-        (root / "Books/Book.epub").unlink()
         cache = root / "Cache"
         sources = [cache / leaf for leaf in ("Meta", "Index", "home.nhp")]
         for path in sources:
             path.rename(world / path.name)
+        assert reports() == live, "A stale source hint excluded the correct EPUB"
+        (root / "Books/Book.epub").unlink()
         absent = reports()
         for path in sources:
             (world / path.name).rename(path)
@@ -590,9 +593,23 @@ def historical_titles(firmware):
             assert result == cached, f"Failed to recover the same title from {path.name}"
             path.rename(world / path.name)
 
+        # A damaged primary must not hide independent evidence.
+        (world / "Meta").rename(cache / "Meta")
+        semantic, = (cache / "Meta").glob("*.NSM")
+        semantic.write_bytes(semantic.read_bytes()[:-1])
+        for path in sources[1:]:
+            (world / path.name).rename(path)
+            assert reports() == cached, f"Torn Meta hid {path.name}"
+            if path.is_dir():
+                record, = path.glob("*.IDX")
+            else:
+                record = path
+            record.write_bytes(record.read_bytes()[:-1])
+            assert reports() == absent, f"Accepted a torn {path.name}"
+            path.rename(world / path.name)
+
         # A real v0.14.1 record, including its old route, with no EPUB or selection dependency.
         meta = cache / "Meta"
-        meta.mkdir()
         with zipfile.ZipFile(ROOT / "tests/fixtures/v0.14.1-home.zip") as archive:
             name, = (n for n in archive.namelist() if n.endswith(".ntsm"))
             legacy = meta / Path(name).name
@@ -642,8 +659,8 @@ def controls():
         ("skip cached titles", ("reader_book_titles.rs", "    titles.cached_titles();",
                                 "    if queue.pending() { titles.cached_titles(); }"),
          "titles", "Expected live, cached and unknown labels"),
-        ("skip larger transfers", ("reader_book_titles.rs", "        if !titles.complete() {",
-                                   "        if titles.complete() {"),
+        ("skip larger transfers", ("reader_book_titles.rs", "    if !titles.complete() {",
+                                   "    if titles.complete() {"),
          "transferred", "Lost an unhinted EPUB"),
         ("book lookup write", ("home_startup/statistics.rs",
                                 "if visit.counting() {",

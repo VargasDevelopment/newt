@@ -32,6 +32,7 @@ enum Pass<'a> {
     Hints(TitleSearch<'a>),
     Small(TitlePriority),
     Remaining(TitlePriority),
+    StaleHints,
 }
 
 struct Titles<'a, 'q> {
@@ -42,6 +43,7 @@ struct Titles<'a, 'q> {
     labels: &'a mut [BookLabel; 3],
     metadata: [bool; 3],
     pass: Pass<'a>,
+    other_hints: bool,
 }
 
 #[inline(never)]
@@ -51,24 +53,27 @@ pub(crate) fn resolve_titles(io: &UiIo, queue: &UiQueue<'_>, scratch: &mut [u8],
     let Some((scratch, sizes)) = scratch.split_last_chunk_mut::<TITLE_SEARCH_BYTES>() else { return };
     let mut titles = Titles {
         io, cancel: Cancel(queue), scratch, wanted: &wanted, labels, metadata: [false; 3],
-        pass: Pass::Hints(TitleSearch::new(sizes)),
+        pass: Pass::Hints(TitleSearch::new(sizes)), other_hints: false,
     };
     if titles.done() { return; }
-    let _ = io.with_library_folders(|folders| {
-        visit_books(b"/newt-sd\0", folders, &mut titles);
-        if titles.done() { return; }
-        let Pass::Hints(search) = &titles.pass else { return };
-        let priority = search.priority();
-        if !priority.is_empty() {
-            titles.pass = Pass::Small(priority);
-            visit_books(b"/newt-sd\0", folders, &mut titles);
-        }
-        if !titles.complete() {
-            titles.pass = Pass::Remaining(priority);
-            visit_books(b"/newt-sd\0", folders, &mut titles);
-        }
-    });
+    titles.visit();
+    let Pass::Hints(search) = &titles.pass else { return };
+    let priority = search.priority();
+    if !titles.complete() && !priority.is_empty() {
+        titles.pass = Pass::Small(priority);
+        titles.visit();
+    }
+    // A removed book may have a checked title. Check before paying for
+    // large transfers or rehashing books with unrelated source hints.
     titles.cached_titles();
+    if !titles.complete() {
+        titles.pass = Pass::Remaining(priority);
+        titles.visit();
+    }
+    if !titles.complete() && titles.other_hints {
+        titles.pass = Pass::StaleHints;
+        titles.visit();
+    }
 }
 
 impl Visitor for Titles<'_, '_> {
@@ -89,10 +94,12 @@ impl Visitor for Titles<'_, '_> {
         let inspect = match &mut self.pass {
             Pass::Hints(search) => {
                 if !hinted { search.offer(bytes); }
+                self.other_hints |= hinted && !target;
                 target
             }
             Pass::Small(priority) => !hinted && priority.claim(bytes),
-            Pass::Remaining(priority) => !target && (hinted || !priority.claim(bytes)),
+            Pass::Remaining(priority) => !hinted && !priority.claim(bytes),
+            Pass::StaleHints => hinted && !target,
         };
         if !inspect { return; }
         let mut native = self.io.port();
@@ -120,6 +127,10 @@ impl Visitor for Titles<'_, '_> {
 }
 
 impl Titles<'_, '_> {
+    fn visit(&mut self) {
+        let _ = self.io.with_library_folders(|folders| visit_books(b"/newt-sd\0", folders, self));
+    }
+
     fn complete(&self) -> bool {
         self.cancel.0.pending() || (0..3).all(|i| self.wanted[i] == [0; 32] || self.labels[i].text().is_some())
     }
@@ -148,7 +159,7 @@ impl Titles<'_, '_> {
             && super::projection::read_pair(&mut self.io.port(), pair)
             && let Some((digest, title)) = home_projection_cache::history_title(pair, &SDK)
             && let Some(i) = self.wanted.iter().position(|d| d == digest)
-            && !self.metadata[i] && *digest != [0; 32]
+            && !self.metadata[i]
         {
             self.metadata[i] = publish(&mut self.labels[i], title);
         }
@@ -161,7 +172,8 @@ impl Titles<'_, '_> {
     fn legacy_titles(&mut self) {
         let mut port = self.io.port();
         let Ok(mut dir) = port.open_dir("/newt-sd/Newt/Cache/Meta") else { return };
-        for _ in 0..newt_library_current::ENTRIES {
+        for index in 0..newt_library_current::ENTRIES {
+            if index % 32 == 0 { crate::app_power::delay_ms(1); }
             if !(0..3).any(|i| self.missing(i)) { break; }
             let Some((name, scratch)) = self.scratch.split_first_chunk_mut::<191>() else { break };
             let Ok(Some(n)) = port.read_dir(&mut dir, name) else { break };

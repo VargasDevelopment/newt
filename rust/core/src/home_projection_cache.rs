@@ -230,10 +230,10 @@ pub fn decode_pair(
     let mut expected_key = [0u8; KEY_BYTES];
     write_key(expected, sdk, &mut expected_key);
     if slot[SDK_AT..PERCENT_AT] != expected_key { return None; }
-    let value = decode_value(slot)?;
-    title_out.copy_from_slice(value.title);
-    chapter_out.copy_from_slice(value.chapter);
-    Some(value.percent)
+    let percent = checked_percent(slot)?;
+    title_out.copy_from_slice(&slot[TITLE_AT..CHAPTER_AT]);
+    chapter_out.copy_from_slice(&slot[CHAPTER_AT..PAD_AT]);
+    Some(percent)
 }
 
 /// A title belongs to the exact EPUB revision even after a move. Never use
@@ -242,11 +242,13 @@ pub fn history_title<'a>(pair: &'a [u8; FILE_BYTES], sdk: &[u8; 20]) -> Option<(
     let start = active_slot_index(pair)? * SLOT_BYTES;
     let slot = &pair[start..start + SLOT_BYTES];
     if slot[SDK_AT..DIGEST_AT] != *sdk { return None; }
-    let digest = slot[DIGEST_AT..NAME_CRC_AT].try_into().ok()?;
-    Some((digest, decode_value(slot)?.title))
+    let digest: &[u8; 32] = slot[DIGEST_AT..NAME_CRC_AT].try_into().ok()?;
+    if *digest == [0; 32] { return None; }
+    checked_percent(slot)?;
+    Some((digest, &slot[TITLE_AT..CHAPTER_AT]))
 }
 
-fn decode_value(slot: &[u8]) -> Option<Value<'_>> {
+fn checked_percent(slot: &[u8]) -> Option<i32> {
     if slot[PRESENT_AT] > 1 || slot[RESERVED_AT..TITLE_AT] != [0, 0]
         || slot[PAD_AT..CRC_AT].iter().any(|&byte| byte != 0)
     {
@@ -265,7 +267,7 @@ fn decode_value(slot: &[u8]) -> Option<Value<'_>> {
     {
         return None;
     }
-    Some(Value { title, chapter, percent })
+    Some(percent)
 }
 
 #[cfg(test)]
@@ -328,6 +330,33 @@ mod tests {
         assert!(put_slot(&mut pair, slot, &unread, &unread_val, generation));
         assert_eq!(decode_pair(&pair, &unread, &TEST_SDK, &mut title, &mut chapter), Some(-1));
         assert!(cstr(&chapter).is_empty());
+    }
+
+    #[test]
+    fn history_requires_one_current_valid_slot_and_a_real_digest() {
+        let mut pair = [0; FILE_BYTES];
+        let key = sample_key();
+        let value = Value { title: b"Book", chapter: b"Part", percent: 50 };
+        assert!(put_slot(&mut pair, 0, &key, &value, 1));
+        assert!(history_title(&pair, &[0; 20]).is_none());
+        for at in [DIGEST_AT, PRESENT_AT, PERCENT_AT] {
+            let mut bad = pair;
+            match at {
+                DIGEST_AT => bad[DIGEST_AT..NAME_CRC_AT].fill(0),
+                PRESENT_AT => bad[PRESENT_AT] = 2,
+                _ => bad[PERCENT_AT] = UNKNOWN_PERCENT,
+            }
+            let crc = crc32(&bad[..CRC_AT]);
+            put32(&mut bad, CRC_AT, crc);
+            assert!(history_title(&bad, &TEST_SDK).is_none());
+        }
+        assert!(put_slot(&mut pair, 1, &key, &value, 1));
+        assert!(history_title(&pair, &TEST_SDK).is_none());
+        assert!(put_slot(&mut pair, 1, &key, &value, 2));
+        pair[SLOT_BYTES + TITLE_AT] ^= 1;
+        let (digest, title) = history_title(&pair, &TEST_SDK).unwrap();
+        assert_eq!(*digest, key.digest);
+        assert_eq!(cstr(title), value.title);
     }
 
     #[test]
