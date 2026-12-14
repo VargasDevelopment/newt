@@ -228,7 +228,7 @@ fn about(frame: Option<&mut Frame>, bar: &SystemBar, view: AboutView, build: Bui
     );
     let heading = named_copy!(ABOUT_HEADING, DEVICE_NAME).as_bytes();
     text(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 8, heading, 24, true, PAGE_WIDTH);
-    text(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 50, b"Offline reading. Little apps.", 21, false, PAGE_WIDTH);
+    text(page.canvas(), PAGE_LEFT, PAGE_BODY_TOP + 50, b"Offline reading.", 21, false, PAGE_WIDTH);
     let version = ListRow { label: b"Version", end: RowEnd::Value(build.version), target: 0, rule: true };
     page.list_row(list, 0, version);
     page.list_row(list, 1, ListRow { label: b"What's new", end: RowEnd::Opens, target: 1, rule: false });
