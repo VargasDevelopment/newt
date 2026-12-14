@@ -65,8 +65,10 @@ def reader_heap_stages(binary):
     with tempfile.TemporaryDirectory(prefix='newt-reader-heap-') as scratch:
         world = Path(scratch)
         preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
-        preview_driver.write_conf(world, {'telemetry': 'sample'})
+        preview_driver.write_conf(world, {'telemetry': 'sample', 'usb.ring': '1'})
         _, log = rust_preview.run(binary, world, (CONFIRM, CONFIRM, RIGHT, BACK, BACK))
+        if any(log.count(f'Reader index{suffix}:') != 2 for suffix in ('', ' io', ' source')):
+            return 'heap telemetry crowded out index diagnostics'
         if SAVES.findall(log) != [WRITTEN] or diag_fields(log).get('reader_open') != '1':
             return 'fixture did not write a picture and reopen the book'
 
@@ -91,7 +93,7 @@ def reader_heap_stages(binary):
         return f'unexpected reader heap stages or invalid monitor sample: {stages(log)}'
     # With Pages gone, the saved picture needs its own verification before admission.
     _, wake, _ = picture_play(binary, (), stale=False)
-    if 'picture_header picture_verify picture_load admission' not in ' '.join(stages(wake)):
+    if stages(wake)[:1] != ['resume'] or 'picture_header picture_verify picture_load admission' not in ' '.join(stages(wake)):
         return 'missing picture verification heap intervals'
 
 
@@ -451,6 +453,7 @@ CASES = [
     (reader_heap_stages, [
         ('reader_heap.rs', '(sdk::monitor_minimum(), sdk::monitor_stop())',
          '{ let stop = sdk::monitor_stop(); (sdk::monitor_minimum(), stop) }'),
+        ('reader_heap.rs', 'dev_usb::wait_for_room(dev_usb::TX_RING_BYTES, 5_000);', ''),
     ]),
     (reopen_with_one_fast_path, [
         ('reader_image_picture_work.rs',

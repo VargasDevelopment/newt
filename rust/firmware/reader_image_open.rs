@@ -87,8 +87,11 @@ impl Runtime {
         filename: &CStr, expected: Option<[u8; 32]>, profile: Option<&ReaderWorkProfile>, origin: OpenOrigin,
     ) -> Result<[u8; 32], BookFailure> {
         #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
-        let heap = crate::reader_heap::Stage::start(
-            if expected.is_some() && origin == OpenOrigin::Reader { "home" } else { "select" });
+        let heap = crate::reader_heap::Stage::start(match origin {
+            OpenOrigin::Background => "resume",
+            OpenOrigin::Reader if expected.is_some() => "home",
+            OpenOrigin::Reader => "select",
+        });
         // Frozen handoffCoverToReading: free only this optional backing before
         // source/session allocation; a refused open keeps the cover retry view.
         if self.idle.screen != Screen::EpubReading as u8 { self.idle.resume = None; }

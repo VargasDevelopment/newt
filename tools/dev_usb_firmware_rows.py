@@ -40,7 +40,7 @@ FIRMWARE_ROWS = {
                                    rb'required=(?P<required>%s) block=(?P<block>%s) credit=(?P<credit>%s)'
                                    % ((NUMBER,) * 5)),
     'reader_heap': re.compile(
-        rb'Reader heap: stage=(?P<stage>books|select|home|source_owner|source_file|session|source|receipt|'
+        rb'Reader heap: stage=(?P<stage>books|select|home|resume|source_owner|source_file|session|source|receipt|'
         rb'books_progress|progress|cache|picture_header|picture_verify|picture_load|admission|'
         rb'index_build|index_hit|index_error|verify_reuse|chapter|restore|render|commit|steady|'
         rb'close|picture_save|picture_same|picture_failed|release) '

@@ -39,10 +39,20 @@ impl Drop for Stage {
         let mut bytes = [0; 192];
         let mut row = Row::new(&mut bytes);
         if writeln!(row, "Reader heap: stage={} before={} free_heap={} largest_free_block={} heap_min_free={} start={} stop={}",
-            self.name, self.before, free_bytes(), sdk::monitor_largest(), low, self.start, stop).is_ok()
-            && dev_usb::available_for_write() >= row.length as i32
-        {
-            dev_usb::write_raw(&row.bytes[..row.length]);
+            self.name, self.before, free_bytes(), sdk::monitor_largest(), low, self.start, stop).is_err() {
+            return;
+        }
+        // A few adjacent stages can fill HWCDC's ring before its first drain.
+        // Leave room for the existing nonblocking index and picture rows too.
+        let connected = dev_usb::connected();
+        if connected {
+            if !dev_usb::wait_for_room(row.length, 5_000) { return; }
+        } else if dev_usb::available_for_write() < row.length as i32 {
+            return;
+        }
+        dev_usb::write_raw(&row.bytes[..row.length]);
+        if connected {
+            dev_usb::wait_for_room(dev_usb::TX_RING_BYTES, 5_000);
         }
     }
 }
