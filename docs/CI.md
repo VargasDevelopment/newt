@@ -50,8 +50,25 @@ inputs under `rust/`, plus `rust-health/`. A family owns its adapter and packet;
 named shared inputs select every family that uses them. Unowned inputs select
 all controls. The two A4 repaint tests also run their controls for changes to
 `rust/landing.py`, `rust/salamander/input/touch_dispatch.rs` or files under
-`rust/device-ui/src/reading_history/`. Other Rust product source changes alone
-do not select mutation controls.
+`rust/device-ui/src/reading_history/`.
+
+A4 touch-only acceptance runs all seven journeys together so the inventory
+can check every visit. Its inventory and time zone controls run for changes to
+`rust/system-ui/`, `rust/core/src/quick_start_policy.rs` or
+`rust/device-ui/src/home_clock.rs`. The Chapters and card app controls run in
+a separate phase for changes to `rust/reader-ui/` or `rust/tiny-app/`. Each
+mutation gets its own preview binary. The second phase imports the acceptance
+journeys, so changing the acceptance script selects both sets of controls.
+Changing `rust/landing.py` also selects both. Other Rust product source changes
+alone do not select mutation controls.
+
+To run every A4 touch-only acceptance control by hand, run both commands.
+
+```sh
+python3 tests/a4_touch_only_acceptance_test.py --negative-controls
+python3 tests/a4_touch_only_reader_app_test.py --negative-controls
+```
+
 Family owner keys retain their scope (`rust:xml_input`, for example), so repeated
 packet filenames such as `controls.py` cannot replace another family's identity.
 
