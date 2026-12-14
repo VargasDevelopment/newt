@@ -292,6 +292,13 @@ fn ownerless_pages(io: &UiIo, filename: &str, cancel: &dyn Authority,
     let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
     let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return; };
     let route_state = RouteState::new(crate::reader_book::CACHE_ROOT, key);
+    with_cache_route(io, &route_state, cancel, work);
+}
+
+#[inline(never)]
+pub(super) fn with_cache_route(io: &UiIo, route_state: &RouteState, cancel: &dyn Authority,
+    work: &mut dyn FnMut(&mut ReaderPages<'_, newt_native_io::OsNative<'_>>),
+) {
     // The port checks `cancel` before each card call it makes. After it fires,
     // the port runs only its cleanup and a cancelled replacement's restore
     // (native-storage's CONTRACT.md). Calls made outside the port, such as

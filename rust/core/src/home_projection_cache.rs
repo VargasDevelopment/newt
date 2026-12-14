@@ -229,8 +229,25 @@ pub fn decode_pair(
     let slot = &pair[start..start + SLOT_BYTES];
     let mut expected_key = [0u8; KEY_BYTES];
     write_key(expected, sdk, &mut expected_key);
-    if slot[SDK_AT..PERCENT_AT] != expected_key
-        || slot[RESERVED_AT..TITLE_AT] != [0, 0]
+    if slot[SDK_AT..PERCENT_AT] != expected_key { return None; }
+    let value = decode_value(slot)?;
+    title_out.copy_from_slice(value.title);
+    chapter_out.copy_from_slice(value.chapter);
+    Some(value.percent)
+}
+
+/// A title belongs to the exact EPUB revision even after a move. Never use
+/// this projection for a chapter, position or a Home cache hit.
+pub fn history_title<'a>(pair: &'a [u8; FILE_BYTES], sdk: &[u8; 20]) -> Option<(&'a [u8; 32], &'a [u8])> {
+    let start = active_slot_index(pair)? * SLOT_BYTES;
+    let slot = &pair[start..start + SLOT_BYTES];
+    if slot[SDK_AT..DIGEST_AT] != *sdk { return None; }
+    let digest = slot[DIGEST_AT..NAME_CRC_AT].try_into().ok()?;
+    Some((digest, decode_value(slot)?.title))
+}
+
+fn decode_value(slot: &[u8]) -> Option<Value<'_>> {
+    if slot[PRESENT_AT] > 1 || slot[RESERVED_AT..TITLE_AT] != [0, 0]
         || slot[PAD_AT..CRC_AT].iter().any(|&byte| byte != 0)
     {
         return None;
@@ -244,13 +261,11 @@ pub fn decode_pair(
     let chapter = &slot[CHAPTER_AT..PAD_AT];
     if !valid_cstr(title, true)
         || !valid_cstr(chapter, false)
-        || !consistent(expected.present, percent, chapter[0] != 0)
+        || !consistent(slot[PRESENT_AT] != 0, percent, chapter[0] != 0)
     {
         return None;
     }
-    title_out.copy_from_slice(title);
-    chapter_out.copy_from_slice(chapter);
-    Some(percent)
+    Some(Value { title, chapter, percent })
 }
 
 #[cfg(test)]

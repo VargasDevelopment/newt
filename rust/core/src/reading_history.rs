@@ -7,7 +7,7 @@ mod activity;
 mod books;
 pub use books::*;
 mod title_search;
-pub use title_search::{TITLE_SEARCH_BYTES, TitleSearch};
+pub use title_search::{TITLE_SEARCH_BYTES, TitlePriority, TitleSearch};
 mod calendar;
 mod compare;
 mod coverage;
