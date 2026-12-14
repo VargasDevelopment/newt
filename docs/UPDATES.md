@@ -76,10 +76,10 @@ the tools refuse; use the install page or that firmware's card install.
 
 ## Card install
 
-**Card files** live in `/Newt/Update/` (`rust/core/src/update_card.rs`). Newt
-tries to create this folder after each boot's successful card mount. A folder
-error does not change the mount result. A
-Newt update is `newt.bin` and `newt.manifest`, the same pair for every
+**Card files** live in `/Newt/Update/` (`rust/core/src/update_card.rs`). Create
+the folder if needed when copying files by hand. An online download creates
+both folders before writing. Mounting the card leaves it unchanged. A Newt
+update is `newt.bin` and `newt.manifest`, the same pair for every
 source. The manifest is LF-terminated lines in this exact order, at most 512
 bytes (`rust/core/src/update_manifest.rs`):
 

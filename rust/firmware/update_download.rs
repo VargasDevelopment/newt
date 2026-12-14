@@ -64,9 +64,11 @@ impl CardDownload for Download<'_> {
     fn begin(&mut self) -> bool {
         #[cfg(feature = "dev-usb")]
         { self.failure.tries = self.failure.tries.wrapping_add(1); }
-        if let Err(error) = self.native.mkdir_mode_raw(DIRECTORY, 0o755) {
-            if error != EXISTS_ERRNO { return self.failed(CardStep::MakeFolder, error); }
-        }
+        let mut ensure = |path| match self.native.mkdir_mode_raw(path, 0o755) {
+            Ok(()) | Err(EXISTS_ERRNO) => true,
+            Err(error) => self.failed(CardStep::MakeFolder, error),
+        };
+        if !ensure(c"/newt-sd/Newt") || !ensure(DIRECTORY) { return false; }
         if let Err(error) = self.native.unlink_raw(NEWT_MANIFEST) {
             if error != MISSING_ERRNO { return self.failed(CardStep::RemoveManifest, error); }
         }

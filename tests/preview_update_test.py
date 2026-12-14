@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
@@ -28,6 +29,7 @@ import rust_preview  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 import preview_driver  # noqa: E402
 import update_fixtures  # noqa: E402
+from preview_reader_exit_budget_test import NO_DURABLE_RESTORE  # noqa: E402
 
 BACK, CONFIRM, UP, DOWN = 0, 1, 4, 5
 # A new card shows Quick Start: Start, keep Portrait, skip the time zone; the
@@ -47,7 +49,7 @@ UNLOCK = [*settings_row(3), CONFIRM, CONFIRM, *[CONFIRM] * 5, UP, DOWN, UP, DOWN
 SWITCH_TEST_BUILDS = [*UNLOCK, CONFIRM]
 # Settings' Update row restarts into update mode; Select checks GitHub.
 CHECK = [*settings_row(UPDATE_ROW), CONFIRM, CONFIRM]
-READY, LATEST, NO_RELEASE, WRONG_FILE, WRONG_DEVICE = 3, 4, 8, 9, 14  # newt_core::update_online::OnlineCheck
+READY, LATEST, NO_RELEASE, WRONG_FILE, CARD_FAILED, WRONG_DEVICE = 3, 4, 8, 9, 11, 14  # newt_core::update_online::OnlineCheck
 
 
 def world(directory, binary, update=None, other_firmware='crossink', new_card=False):
@@ -117,6 +119,36 @@ def switch_notice(binary):
 def check_result(log):
     results = [line for line in log.splitlines() if line.startswith('Newt update online: result ')]
     return int(results[-1].split()[4].rstrip(',')) if results else None
+
+
+def blocked_update_folder(binary):
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        world(directory, binary, update='check-ready')
+        folder = directory / 'card/Newt/Update'
+        folder.rmdir()
+        folder.write_bytes(b'keep')
+        _, log = rust_preview.run(binary, directory, CHECK)
+        if check_result(log) != CARD_FAILED or folder.read_bytes() != b'keep':
+            return 'a file blocking Update must survive and fail the download'
+
+
+def download_on_empty_card(binary):
+    # Wi-Fi setup itself creates Newt/State. Switch cards once Check has read it.
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        world(directory, binary, update='check-ready')
+        (directory / 'next-card').mkdir()
+        preview_driver.write_conf(directory, {'card.swap-on-http': 1})
+        _, log = rust_preview.run(binary, directory, CHECK)
+        assert (directory / 'previous-card/Newt/State/newt-net.nrs').is_file()
+        if check_result(log) != READY:
+            return 'download on an empty card failed'
+        folder = directory / 'card/Newt/Update'
+        image = update_fixtures.newt_image(update_fixtures.NEWER)
+        manifest = update_fixtures.manifest(update_fixtures.NEWER, image, tagged=True)
+        if (folder / 'newt.bin').read_bytes() != image or (folder / 'newt.manifest').read_bytes() != manifest:
+            return 'download did not publish the exact release pair'
 
 
 def test_builds(binary):
@@ -293,23 +325,49 @@ def add_books_battery_floor(binary):
             return 'the return boot did not open Books'
 
 
-def add_books_restores_clock(binary):
+def fresh_card(binary):
+    """From an empty card, save a choice, transfer one book and cold-boot its saved page."""
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
-        options = preview_driver.parse(['--screen', 'library', '--library-fixture', 'empty'])
-        preview_driver.world(binary, directory, options)
-        rust_preview.boot(binary, directory, [3, 3, CONFIRM, 3, CONFIRM], 'power-on')
+        (directory / 'card').mkdir()
+        root = directory / 'card/Newt'
+        rust_preview.run(binary, directory, preview_driver.SKIP_QUICK_START)
+        rust_preview.run(binary, directory, [DOWN, DOWN, CONFIRM, DOWN, CONFIRM])
+        (directory / 'retained.bin').unlink(missing_ok=True)
         preview_driver.write_conf(directory, {'add-books.battery': 15})
-        (directory / 'clock.bin').write_bytes(preview_driver.clock_registers(2026, 10, 10, 21, 35))
-        reason, keys = rust_preview.boot(binary, directory, [*options['keys'], CONFIRM, CONFIRM], 'power-on')
+        preview_driver.set_clock(directory, False, (2026, 10, 10, 21, 35))
+        # Home -> empty Books -> Add books -> Start.
+        reason, keys = rust_preview.boot(binary, directory, [CONFIRM] * 3, 'power-on')
         if reason != 'restart' or keys:
             return 'Start did not enter Add books with the saved clock format'
+        (directory / 'fixture.conf').write_text('telemetry=sample\n')
         log = directory / 'serial.log'
         log.unlink()
-        rust_preview.boot(binary, directory, [], 'software')
+        with patch.dict(os.environ, NEWT_PREVIEW_ADD_BOOKS='between'):
+            rust_preview.boot(binary, directory, [], 'software')
         if not any(line.startswith('CLOCK reason=boot ') and 'valid=1' in line and 'format=12h' in line
                    for line in log.read_text().splitlines()):
             return 'Add books did not start the clock with the saved format'
+        if not (root / 'Books/The Small Lantern.epub').is_file() or not (root / 'Incoming').is_dir():
+            return 'Add books did not publish the transfer on the new card'
+
+        rust_preview.run(binary, directory, [CONFIRM])
+        if not (root / 'Covers/The Small Lantern.epub.nlc').is_file():
+            return 'Books did not prepare the cover'
+        reading = [CONFIRM, CONFIRM, preview_driver.WAIT_MINUTE, preview_driver.RIGHT,
+                   preview_driver.WAIT_MINUTE, preview_driver.POWER]
+        _, sleep = rust_preview.run(binary, directory, reading)
+        pages = [line for line in sleep.splitlines() if line.startswith('Reader page:')]
+        if len(pages) < 2 or pages[-1] == pages[0] or 'progress-ready=1, storage-warning=0' not in sleep:
+            return 'Reading did not save the turned page'
+        if not any((root / 'Stats').glob('sd*.nrs')) or not any((root / 'Cache/Pages').glob('*.FBP')):
+            return 'Reading did not save statistics and page cache'
+        (directory / 'retained.bin').unlink(missing_ok=True)
+        _, cold = rust_preview.run(binary, directory, [])
+        if pages[-1] not in cold.splitlines() or 'format=12h' not in cold:
+            return 'cold Reading lost the page or clock choice'
+        if (root / 'Update').exists():
+            return 'setup or Reading created Update'
 
 
 def add_books_panel_off_before_restart(binary):
@@ -604,6 +662,8 @@ def add_books_failed_results_has_no_buttons(binary):
 
 # (case, generated firmware file, exact text, replacement)
 CASES = [
+    (download_on_empty_card, 'update_download.rs',
+     '!ensure(c"/newt-sd/Newt") || !ensure(DIRECTORY)', '!ensure(DIRECTORY)'),
     (add_books_failed_results_has_no_buttons, 'add_books/screens.rs',
      'Self::Finishing(_) | Self::NoNetwork => SystemButtons::none(),',
      'Self::Finishing(_) | Self::NoNetwork => SystemButtons::confirm_only(b"Books"),'),
@@ -635,7 +695,8 @@ CASES = [
      'if network.close().is_err() { restart(panel.home_requested(), &mut panel.ui.bus.board) }', 'let _ = network.close();'),
     (add_books_panel_off_before_restart, 'add_books.rs',
      'let Ok(session) = session else { restart(false, &mut ui.bus.board) };', 'let session = session.unwrap_or(None);'),
-    (add_books_restores_clock, 'add_books.rs',
+    (fresh_card, *NO_DURABLE_RESTORE),
+    (fresh_card, 'add_books.rs',
      'state.restore_clock(&mut ui.bus.board, &mut ui.clock);', 'let _ = state;'),
     (add_books_battery_floor, 'add_books.rs',
      'let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());',
@@ -688,7 +749,7 @@ CASES = [
 def main():
     # The gate passes its one preview build; controls relink from it.
     binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    flows = [*dict.fromkeys(case for case, *_ in CASES), x3_pointer_refusals, other_firmware_labels]
+    flows = [*dict.fromkeys(case for case, *_ in CASES), x3_pointer_refusals, other_firmware_labels, blocked_update_folder]
     for case in flows:
         problem = case(binary)
         assert problem is None, f'{case.__name__}: {problem}'

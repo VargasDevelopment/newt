@@ -21,9 +21,7 @@
 #include <SPI.h>
 #include <SD.h>
 #include "sd_shared_bus.h"
-#include "sd_card_folders.h"
 #include "../../native_io/native/sd_card_paths.h"
-#include <sys/stat.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
@@ -65,8 +63,8 @@ int32_t nb_select_x3(void *display) {
     return NB_OK;
 }
 void nb_release_sd(void) { BoardConfig::releaseSdRail(); }
-// Same pinned SdLibrary::mount setup, then best-effort Update folder creation.
-static int32_t mount_sd(bool prepare) {
+// Reading wake shares this mount. Writers own their directories.
+static int32_t mount_sd() {
     const auto& board = BoardConfig::ACTIVE;
 #if FREEINK_DEVICE_EEGO_A4
     if (board.board != BoardConfig::Board::EegoA4 || board.sd.sclk < 0 ||
@@ -88,20 +86,15 @@ static int32_t mount_sd(bool prepare) {
     auto& sdSpi = SPI;
 #endif
     const uint32_t hz = board.sd.spiHz != 0 ? board.sd.spiHz : 40000000u;
-    const bool mounted = SD.begin(board.sd.cs, sdSpi, hz, newt::firmware::kSdMountPoint, 3, false);
-    if (!prepare) return mounted ? NB_OK : NB_IO;
-    return newt::firmware::prepareSdFolders(mounted,
-        newt::firmware::kSdMountPoint, newt::firmware::kSdUpdateDirectory,
-        [](const char* path) { return ::mkdir(path, 0700); })
-        ? NB_OK : NB_IO;
+    return SD.begin(board.sd.cs, sdSpi, hz, newt::firmware::kSdMountPoint, 3, false) ? NB_OK : NB_IO;
 }
 int32_t nb_mount_sd(void) {
     wake_trace::mark(wake_trace::Event::MountBegin);
-    const auto status = mount_sd(true);
+    const auto status = mount_sd();
     wake_trace::mark(wake_trace::Event::MountEnd, uint16_t(status));
     return status;
 }
-int32_t nb_mount_add_books_sd(void) { return mount_sd(false); }
+int32_t nb_mount_add_books_sd(void) { return mount_sd(); }
 void nb_unmount_add_books_sd(void) { SD.end(); }
 int32_t nb_frame(void *display, struct nb_frame *out) {
     if (!out) return NB_NULL;
