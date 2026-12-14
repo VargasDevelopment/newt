@@ -576,6 +576,58 @@ python3() {
             self.assertEqual(holders(Path(directory), ['rust/device-ui/src/about.rs']),
                              {'rust/device-ui/src/about.rs'})
 
+    def test_only_fixed_opaque_fields_hold_build_metadata(self):
+        # Compile-time env!("NEWT_DEV_BUILD_ID"/"NEWT_DEV_BUILD_DATE") in arbitrary firmware code
+        # lets LLVM fold dates/IDs into value-dependent instructions or mergeable .rodata strings,
+        # breaking unstamped-vs-stamped image size invariance.
+        def holders(root, paths):
+            return {path for path in paths if path.endswith(('.rs', '.c', '.cc', '.cpp', '.h', '.hpp', '.ino'))
+                    and any(name in (root / path).read_text(errors='replace')
+                            for name in ('NEWT_DEV_BUILD_ID', 'NEWT_DEV_BUILD_DATE'))}
+
+        def opaque_metadata_violations(source):
+            violations = []
+            text_static = re.search(r'(?ms)^static\s+BUILD_TEXT:\s*BuildText\s*=\s*BuildText\s*\{.*?^\};', source)
+            meta_static = re.search(r'(?ms)^static\s+BUILD_METADATA:\s*BuildMetadata\s*=\s*\{.*?^\};', source)
+            if not text_static:
+                violations.append('missing static BUILD_TEXT')
+            if not meta_static:
+                violations.append('missing static BUILD_METADATA')
+            outside = source
+            for match in (text_static, meta_static):
+                if match:
+                    outside = outside.replace(match.group(0), '', 1)
+            if re.search(r'\bNEWT_DEV_BUILD_(?:ID|DATE)\b', outside):
+                violations.append('build metadata macro used outside fixed statics')
+            if re.search(r'\bBUILD_TEXT\b', outside):
+                violations.append('direct read of BUILD_TEXT outside BUILD_METADATA')
+            if 'core::hint::black_box(&BUILD_METADATA)' not in outside:
+                violations.append('missing black_box opaque read of BUILD_METADATA')
+            elif re.search(r'\bBUILD_METADATA\b', outside.replace('core::hint::black_box(&BUILD_METADATA)', '')):
+                violations.append('direct read of BUILD_METADATA without black_box')
+            return violations
+
+        fixed = {'rust/firmware/app_dev.rs', 'rust/firmware/native/app_descriptor.h'}
+        tracked = subprocess.run(['git', 'ls-files', '-z', '--', 'rust'], cwd=ROOT, check=True,
+                                 capture_output=True, text=True).stdout.split('\0')
+        self.assertEqual(holders(ROOT, [path for path in tracked if path]), fixed)
+        app_dev = (ROOT / 'rust/firmware/app_dev.rs').read_text()
+        self.assertEqual(opaque_metadata_violations(app_dev), [])
+        with tempfile.TemporaryDirectory() as directory:  # controls: leaks and removed barriers are caught
+            online = Path(directory) / 'rust/firmware/update_online_runtime.rs'
+            online.parent.mkdir(parents=True)
+            online.write_text('let d = concat!(env!("NEWT_DEV_BUILD_DATE"), "\\0");\n')
+            self.assertEqual(holders(Path(directory), ['rust/firmware/update_online_runtime.rs']),
+                             {'rust/firmware/update_online_runtime.rs'})
+            self.assertIn('build metadata macro used outside fixed statics', opaque_metadata_violations(
+                app_dev + '\npub const BUILD_ID: &str = env!("NEWT_DEV_BUILD_ID");\n'))
+            self.assertIn('build metadata macro used outside fixed statics', opaque_metadata_violations(
+                app_dev + '\npub fn leak() -> &\'static str { env!("NEWT_DEV_BUILD_ID") }\n'))
+            self.assertIn('missing black_box opaque read of BUILD_METADATA', opaque_metadata_violations(
+                app_dev.replace('core::hint::black_box(&BUILD_METADATA)', '&BUILD_METADATA')))
+            self.assertIn('direct read of BUILD_TEXT outside BUILD_METADATA', opaque_metadata_violations(
+                app_dev + '\nfn bypass() -> &\'static [u8] { &BUILD_TEXT.id }\n'))
+
     def test_advisory_a4_build_job_is_non_blocking_locked_and_excluded_from_gate(self):
         """Firmware build (eego-a4) runs in parallel with X3 as strictly advisory until A4's first stable release."""
         jobs = self.workflow['jobs']

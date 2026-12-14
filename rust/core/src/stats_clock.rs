@@ -51,12 +51,12 @@ pub fn stats_session_clock(
 }
 
 // The input checks below bound this calculation to positive years/months.
-pub(crate) fn days_from_civil(year: u16, month: u8, day: u8) -> i32 {
-    let year = i32::from(year) - i32::from(month <= 2);
+pub(crate) const fn days_from_civil(year: u16, month: u8, day: u8) -> i32 {
+    let year = year as i32 - (month <= 2) as i32;
     let era = year / 400;
     let yoe = year - era * 400;
-    let adjusted_month = i32::from(month) + if month > 2 { -3 } else { 9 };
-    let doy = (153 * adjusted_month + 2) / 5 + i32::from(day) - 1;
+    let adjusted_month = month as i32 + if month > 2 { -3 } else { 9 };
+    let doy = (153 * adjusted_month + 2) / 5 + day as i32 - 1;
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 

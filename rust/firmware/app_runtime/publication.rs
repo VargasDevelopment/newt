@@ -71,7 +71,7 @@ impl Published<'_, '_> {
         if let Some((rx, ready)) = setup_rx { channel.route_setup(rx, ready); }
         let mut publication = crate::app_dev::Publication { status, frame: facts.frame(self.facts.screen, logical), queue: events.queue,
             panels: self.panels, diagnostics, put };
-        crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::BUILD_ID,
+        crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(),
             update_confirm::image_confirmed(self.facts.first_screen));
         if let Put::Granted(session) = publication.put {
             super::card_write::lease(self.bridge, self.link, home, events, session);

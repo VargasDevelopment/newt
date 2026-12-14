@@ -367,7 +367,7 @@ impl Parts<'_, '_> {
             let mut publication = crate::app_dev::Publication { status, frame, queue: events.queue,
                 panels: self.panels, diagnostics, put: crate::app_dev::Put::Unavailable };
             let mut channel = self.log.dev_channel(board.monotonic_clock(), self.link);
-            crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::BUILD_ID, true);
+            crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(), true);
         }
         #[cfg(not(feature = "dev-usb"))]
         let _ = (board, private, logical, events, &self.hardware);

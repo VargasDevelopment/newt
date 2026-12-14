@@ -55,26 +55,90 @@ pub fn fingerprint(hardware: &mut newt_c3_board::hardware::HardwareReader<'_>) -
     if !crate::reader_hash::package_hash(&identity, &mut digest) { return 0; }
     digest[..8].iter().fold(0, |value, byte| (value << 8) | u64::from(*byte))
 }
-pub const BUILD_ID: &str = env!("NEWT_DEV_BUILD_ID");
-pub const BUILD_DATE: &str = env!("NEWT_DEV_BUILD_DATE");
+const BUILD_ID_BYTES: usize = 24;
+const BUILD_DATE_BYTES: usize = 16;
 
-pub(crate) fn build_identity() -> newt_device_ui::BuildIdentity<'static> {
-    newt_device_ui::BuildIdentity {
-        version: running_image_version().to_bytes(),
-        id: Some(BUILD_ID.as_bytes()),
-        date: Some(BUILD_DATE.as_bytes()),
-    }
+#[repr(C, align(4))]
+struct BuildText {
+    id: [u8; BUILD_ID_BYTES],
+    date: [u8; BUILD_DATE_BYTES],
 }
 
-const fn fixed_text(bytes: &'static [u8]) -> &'static core::ffi::CStr {
-    let parsed = core::ffi::CStr::from_bytes_with_nul(bytes);
-    assert!(parsed.is_ok(), "invalid fixed image identity");
-    match parsed { Ok(text) => text, Err(_) => c"" }
+const fn fixed_cstr<const N: usize>(text: &str) -> [u8; N] {
+    let bytes = text.as_bytes();
+    assert!(bytes.len() < N, "build metadata exceeds fixed capacity");
+    let mut out = [0; N];
+    let mut index = 0;
+    while index < bytes.len() {
+        assert!(bytes[index] != 0, "build metadata contains interior NUL");
+        out[index] = bytes[index];
+        index += 1;
+    }
+    out
+}
+
+static BUILD_TEXT: BuildText = BuildText {
+    id: fixed_cstr(env!("NEWT_DEV_BUILD_ID")),
+    date: fixed_cstr(env!("NEWT_DEV_BUILD_DATE")),
+};
+
+/// Fixed-size build metadata kept behind an opaque read so changing the build
+/// ID or date alters only these static bytes, never instruction selection or
+/// mergeable `.rodata` strings.
+#[repr(C, align(4))]
+struct BuildMetadata {
+    id: &'static str,
+    id_cstr: &'static core::ffi::CStr,
+    date: &'static [u8],
+    clock_floor: u32,
+}
+
+static BUILD_METADATA: BuildMetadata = {
+    let id_len = env!("NEWT_DEV_BUILD_ID").len();
+    let date_len = env!("NEWT_DEV_BUILD_DATE").len();
+    let id_cstr = core::ffi::CStr::from_bytes_with_nul(BUILD_TEXT.id.split_at(id_len + 1).0);
+    assert!(id_cstr.is_ok(), "invalid fixed build ID");
+    let id_cstr = match id_cstr { Ok(text) => text, Err(_) => c"" };
+    let id = core::str::from_utf8(id_cstr.to_bytes());
+    assert!(id.is_ok(), "invalid UTF-8 build ID");
+    let id = match id { Ok(text) => text, Err(_) => "" };
+    BuildMetadata {
+        id,
+        id_cstr,
+        date: BUILD_TEXT.date.split_at(date_len).0,
+        clock_floor: newt_core::network_clock::network_clock_floor_bytes(
+            env!("NEWT_DEV_BUILD_DATE").as_bytes(),
+        ),
+    }
+};
+
+#[inline(never)]
+fn metadata() -> &'static BuildMetadata {
+    core::hint::black_box(&BUILD_METADATA)
+}
+
+pub fn build_id() -> &'static str {
+    metadata().id
+}
+
+pub fn network_clock_floor() -> u32 {
+    metadata().clock_floor
+}
+
+pub(crate) fn build_identity() -> newt_device_ui::BuildIdentity<'static> {
+    let meta = metadata();
+    newt_device_ui::BuildIdentity {
+        version: running_image_version().to_bytes(),
+        id: Some(meta.id.as_bytes()),
+        date: Some(meta.date),
+    }
 }
 
 /// The version comes from the mapped image descriptor. Dirty IDs
 /// are rejected by the existing exact-twelve rule, leaving its build empty.
 pub fn image_identity() -> newt_core::update_card::slot_installer::identity::NewtAppIdentity {
-    const BUILD: &core::ffi::CStr = fixed_text(concat!(env!("NEWT_DEV_BUILD_ID"), "\0").as_bytes());
-    newt_core::update_card::slot_installer::identity::newt_app_identity(running_image_version(), Some(BUILD))
+    newt_core::update_card::slot_installer::identity::newt_app_identity(
+        running_image_version(),
+        Some(metadata().id_cstr),
+    )
 }
