@@ -180,37 +180,36 @@ class ControlTests(unittest.TestCase):
         subprocess.run([sys.executable, '-B', '-c', script], check=True, timeout=30)
         self.assertEqual(list(self.controls.iterdir()), [])
 
-    def test_all_preview_control_anchors_match_once(self):
-        checked, failures = check_preview_control_anchors(ROOT)
-        self.assertGreater(checked, 0, 'expected preview control anchors under tests/')
-        self.assertEqual(failures, [], 'stale preview control anchors:\n' + '\n'.join(failures))
-
-    def test_anchor_checker_catches_drift_and_skips_dynamic(self):
-        repo = self.scratch / 'anchor-repo'
+    def _anchor_repo(self, name):
+        repo = self.scratch / name
         (repo / 'rust/firmware').mkdir(parents=True)
         (repo / 'rust/core/src').mkdir(parents=True)
         (repo / 'tests').mkdir(parents=True)
         (repo / 'rust/firmware/session.rs').write_text('let a = 1;\nlet dup = 2;\nlet dup = 2;\n')
         (repo / 'rust/core/src/dep.rs').write_text('fn keep() -> bool { true }\n')
+        return repo
+
+    def test_all_preview_control_anchors_match_once(self):
+        checked, failures = check_preview_control_anchors(ROOT)
+        self.assertGreater(checked, 500, 'expected all preview control anchors under tests/')
+        self.assertEqual(failures, [], 'stale preview control anchors:\n' + '\n'.join(failures))
+
+    def test_anchor_checker_catches_drift(self):
+        repo = self._anchor_repo('anchor-drift')
         (repo / 'tests/preview_sample_test.py').write_text(
+            'import rust_preview\n'
             'def fn_a(): pass\n'
             'def fn_b(): pass\n'
-            'def opaque(x): return True\n'
             'ROWS = ((fn_a, "session.rs", "let a = 1;", "let a = 0;"),\n'
             '        (fn_b, "other.rs", "unused", "unused"))\n'
-            'def run(dyn_anchor, flag):\n'
+            'def run(flag):\n'
             '    rust_preview.control([("session.rs", "let a = 1;", "let a = 0;")])\n'
             '    rust_preview.control([("session.rs", "let a = 1;", "let a = 0;")] if flag\n'
             '                         else [("session.rs", "let a = 1;", "let a = 2;")])\n'
             '    rust_preview.control([], dependencies=[("core/src/dep.rs", "fn keep() -> bool { true }", "fn keep() -> bool { false }")])\n'
-            '    rust_preview.control([("session.rs", dyn_anchor, "")])\n'
-            '    rust_preview.control([("session.rs", f"{1:04x}", "")])\n'
-            '    rust_preview.control([], dependencies=[("core/src/dep.rs", bytes.fromhex("zz"), b"")])\n'
             '    for fn, src, old, new in ROWS:\n'
             '        if fn is fn_a:\n'
             '            rust_preview.control([(src, old, new)])\n'
-            '        if opaque(fn):\n'
-            '            rust_preview.control([(src, "only_if_opaque", "")])\n'
         )
         checked, failures = check_preview_control_anchors(repo)
         self.assertEqual(checked, 3)
@@ -218,6 +217,7 @@ class ControlTests(unittest.TestCase):
 
         # Missing anchor, duplicate anchor, missing file, stale dependency, and sequential conflict.
         (repo / 'tests/preview_broken_test.py').write_text(
+            'import rust_preview\n'
             'def run():\n'
             '    rust_preview.control([("session.rs", "self.release_failed |= !(pages && receipt);", "")])\n'
             '    rust_preview.control([("session.rs", "let dup = 2;", "")])\n'
@@ -233,6 +233,74 @@ class ControlTests(unittest.TestCase):
         self.assertIn('expected 1 match, found 2', joined)
         self.assertIn('gone.rs: missing target file', joined)
         self.assertIn('missing_dep_anchor', joined)
+
+    def test_anchor_checker_resolves_cross_file_wrappers_partials_and_varargs(self):
+        repo = self._anchor_repo('anchor-wrappers')
+        (repo / 'tests/preview_base_test.py').write_text(
+            'import rust_preview\n'
+            'def control(edits, *, dependencies=()):\n'
+            '    return rust_preview.control(edits, dependencies=dependencies)\n'
+            'def bound_control(binary, *, edits=(), dependencies=(), build_control=rust_preview.control):\n'
+            '    return build_control(edits, dependencies=dependencies)\n'
+            'def check_controls(*controls):\n'
+            '    for edits in controls:\n'
+            '        rust_preview.control(edits)\n'
+            'if __name__ == "__main__":\n'
+            '    bound_control(None, edits=[("session.rs", "let a = 1;", "let a = 0;")])\n'
+            '    bound_control(None, edits=[("session.rs", "stale_bound_default", "")])\n'
+        )
+        (repo / 'tests/preview_caller_test.py').write_text(
+            'from functools import partial\n'
+            'import rust_preview\n'
+            'from preview_base_test import bound_control, check_controls, control\n'
+            'def run_via_partial(binary, check, build_control):\n'
+            '    check(edits=[("session.rs", "stale_partial_anchor", "")])\n'
+            '    build_control([], dependencies=[("core/src/dep.rs", "stale_batch_helper", "")])\n'
+            'def main():\n'
+            '    control([("session.rs", "stale_imported_wrapper", "")])\n'
+            '    check_controls([("session.rs", "let a = 1;", "let a = 0;")],\n'
+            '                   [("session.rs", "stale_vararg_anchor", "")])\n'
+            '    with rust_preview.dependency_control_batch() as build:\n'
+            '        check = partial(bound_control, None, build_control=build)\n'
+            '        run_via_partial(None, check, build)\n'
+            'if __name__ == "__main__":\n'
+            '    main()\n'
+        )
+        checked, failures = check_preview_control_anchors(repo)
+        joined = '\n'.join(failures)
+        self.assertEqual(checked, 7, joined)
+        self.assertEqual(len(failures), 5, joined)
+        self.assertIn('preview_base_test.py:11 [firmware] session.rs: expected 1 match, found 0 for \'stale_bound_default\'', joined)
+        self.assertIn('preview_caller_test.py:8 [firmware] session.rs: expected 1 match, found 0 for \'stale_imported_wrapper\'', joined)
+        self.assertIn('preview_caller_test.py:9 [firmware] session.rs: expected 1 match, found 0 for \'stale_vararg_anchor\'', joined)
+        self.assertIn('preview_caller_test.py:5 [firmware] session.rs: expected 1 match, found 0 for \'stale_partial_anchor\'', joined)
+        self.assertIn('preview_caller_test.py:6 [dependency] core/src/dep.rs: expected 1 match, found 0 for \'stale_batch_helper\'', joined)
+
+    def test_anchor_checker_fails_closed_on_unresolved_controls(self):
+        repo = self._anchor_repo('anchor-fail-closed')
+        (repo / 'tests/preview_dynamic_test.py').write_text(
+            'import rust_preview\n'
+            'def run(dyn_anchor, dyn_kw):\n'
+            '    rust_preview.control([("session.rs", dyn_anchor, "")])\n'
+            '    rust_preview.control([("session.rs", f"{1:04x}", "")])\n'
+            '    rust_preview.control([], dependencies=[("core/src/dep.rs", bytes.fromhex("zz"), b"")])\n'
+            '    rust_preview.control([], **dyn_kw)\n'
+            '    rust_preview.control([("session.rs", "let a = 1;", dyn_anchor),\n'
+            '                          ("session.rs", "let a = 1;", "let b = 1;")])\n'
+        )
+        _, failures = check_preview_control_anchors(repo)
+        joined = '\n'.join(failures)
+        self.assertEqual(len(failures), 5, joined)
+        self.assertIn('preview_dynamic_test.py:3 [firmware] unresolved control call', joined)
+        self.assertIn('preview_dynamic_test.py:4 [firmware] unresolved control call', joined)
+        self.assertIn('preview_dynamic_test.py:5 [dependency] unresolved control call', joined)
+        self.assertIn('preview_dynamic_test.py:6 [firmware] unresolved control call', joined)
+        self.assertIn('preview_dynamic_test.py:7 [firmware] session.rs: cannot verify edit after dynamic replacement', joined)
+
+        # Explicit allowlist entry exempts only the named line; other lines stay fail-closed.
+        _, remaining = check_preview_control_anchors(repo, allowlist=frozenset({('preview_dynamic_test.py', 3)}))
+        self.assertEqual(len(remaining), 4, '\n'.join(remaining))
+        self.assertNotIn('preview_dynamic_test.py:3 ', '\n'.join(remaining))
 
 
 # Each puts one removed guard back into rust_preview.py; every named test must then fail.
