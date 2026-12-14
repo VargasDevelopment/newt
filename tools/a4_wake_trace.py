@@ -3,9 +3,9 @@
 
 Reads a serial capture from a `tools/firmware-build-a4.py --wake-trace` image,
 takes the last complete `wt begin` .. `wt end` dump and prints a JSON summary
-of setup -> mount -> route -> loan -> stats_rtc -> paint_start -> drf1 -> drf2
--> gsl_ready -> first_input. steps_ms lists them in the order they happened:
-the touch upload runs beside the UI. Any overflowed, foreign, out-of-order,
+of setup, panel readiness, card mount, routing, loan, Stats, paint, drive,
+touch readiness and first input. steps_ms orders these by timestamp because
+panel startup and touch upload run beside the UI. Any overflowed, foreign, out-of-order,
 partial or unexplained trace is rejected rather than summarized.
 
 Capture with USB detached: the SDK's and firmware's existing logs then never
@@ -23,7 +23,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'rust/salamander/board/native/a4_wake_trace.h'
 RINGS = ('ui', 'loader', 'input')
-MILESTONES = ('setup', 'mount', 'route', 'loan', 'stats_rtc', 'paint_start',
+MILESTONES = ('setup', 'mount', 'panel_ready', 'route', 'loan', 'stats_rtc', 'paint_start',
               'drf1', 'drf2', 'gsl_ready', 'first_input')
 GRAY_PAINT = 0x10
 POWER_BUTTON = 4  # salamander::a4::Buttons::Power
@@ -318,6 +318,7 @@ def summarize(rings):
     milestones = {
         'setup': setup.at,
         'mount': mount and mount.at,
+        'panel_ready': require(first(wake, 'PanelReady'), 'PanelReady').at,
         'route': destination.at,
         'loan': loan and loan.at,
         'stats_rtc': stats and stats['end_us'],

@@ -14,9 +14,9 @@ extern "C" {
  * for this TU, input bridge AND SDK InputManager.cpp. SDK default-null hook must
  * remain null; no hook installation/mutation, input begin/reconfiguration or
  * ACTIVE mutation after task publication. No callback behavior is erased here.
- * Caller retains native queue/gate/counters until task death. No pointer retained
- * by this bridge. No foreign unwind; no overlapping object/output storage.
- * Every boot: select_x3 -> release_sd -> acquire_panel -> mount_sd -> input_begin.
+ * Caller retains native queue/gate/counters until task death. The A4 worker
+ * borrows the static display until shutdown. No foreign unwind or aliasing.
+ * Reading boot: select_x3 -> release_sd -> acquire_panel -> mount_sd -> input_begin.
  * No source/parser/frame loans across display/power; stop tasks before power. */
 enum { NB_OK = 0, NB_NULL = 1, NB_FRAME = 2, NB_MODE = 3, NB_IO = 4, NB_LENGTH = 5 };
 struct nb_frame { uint8_t *data; size_t len; uint16_t width, height, stride; };
@@ -24,7 +24,9 @@ struct nb_probe { uint8_t ver[3], verdict, valid, timed_out, promoted; };
 struct nb_boot { uint32_t reset, wake, power_on, deep_sleep_reset; };
 int32_t nb_select_x3(void *display);
 void nb_release_sd(void);
-/* Probe and begin together so the reset evidence cannot outlive this call. */
+/* X3 probes and begins synchronously. A4 lends the boot-lifetime display
+ * to the static worker. Mount starts it after HSPI setup, or the first panel
+ * operation starts it. nb_frame joins and validates before calibration. */
 int32_t nb_acquire_panel(void *display, struct nb_probe *out);
 /* Idle bus only. Three VFS slots, no formatting or folder creation. */
 int32_t nb_mount_sd(void);
@@ -58,6 +60,10 @@ int32_t nb_clock_read(uint8_t *out, size_t len);
  * a complete snapshot. On a valid-length NB_IO, output keeps the bytes the
  * failed read initialized and zero after them, for Home's DEV line only. */
 int32_t nb_clock_snapshot(uint8_t *out, size_t len);
+#if FREEINK_DEVICE_EEGO_A4
+/* UI only. Reading may share its next valid snapshot once before paint. */
+void nb_a4_share_boot_clock(void);
+#endif
 uint8_t nb_clock_write(uint8_t first, const uint8_t *bytes, size_t count);
 int32_t nb_boot(struct nb_boot *out);
 /* Same pinned SDK GPIO release wait; caller has excluded input polling. */

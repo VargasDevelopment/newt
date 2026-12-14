@@ -51,22 +51,23 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
     };
     // SAFETY: the native app is excluded and no NVS owner was created yet.
     let nvs = unsafe { Sdk552::from_exclusive_firmware_lease() };
-    #[cfg(feature = "a4")]
-    let nvs = {
-        let mut nvs = nvs;
-        board.calibrate_vcom(&mut crate::nvs::NvsBlobBackend::new(&mut nvs));
-        nvs
-    };
     // SAFETY: sole firmware entry; no other logical frame loan exists.
     let failure = unsafe { newt_c3_board::app_frame::with_logical(|logical| {
         let _request = match update_boot::take(&mut board, boot.software_reset) {
-            Ok(request) => request, Err(_) => stop(&mut log, Some((&mut board, logical)), RETAINED),
+            Ok(request) => request,
+            Err(_) => {
+                #[cfg(feature = "a4")]
+                finish_panel(&mut board, &mut log, nvs);
+                stop(&mut log, Some((&mut board, logical)), RETAINED)
+            }
         };
         // SAFETY: panel acquisition above granted the same sole SDK lease;
         // this starts only the deferred owner, not the input queue or task.
         run_acquired_deferred(board, pending, probe, move |mut board, pending, start, probe| {
             #[cfg(feature = "wifi-update")]
             if !matches!(_request, UpdateModeRequest::None | UpdateModeRequest::BooksAfterAddBooks) {
+                #[cfg(feature = "a4")]
+                let nvs = finish_panel(&mut board, &mut log, nvs);
                 return run_update(board, pending, start, probe, log, nvs, logical, _request,
                     &mut crate::update_online_runtime::Online, action);
             }
@@ -75,7 +76,10 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
             // SAFETY: the reading boot never enters the update SDK scope;
             // this one lend precedes SD or input allocation.
             let lend = crate::wifi_memory::lend();
-            match board.ensure_sd_mounted() {
+            let mount = board.ensure_sd_mounted();
+            #[cfg(feature = "a4")]
+            let nvs = finish_panel(&mut board, &mut log, nvs);
+            match mount {
                 Ok(()) | Err(newt_c3_board::Error::Io) => {}
                 Err(_) => stop(&mut log, Some((&mut board, logical)), "storage unavailable"),
             }
@@ -104,6 +108,16 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
     // that never ran startup returns here; the log moved into that startup.
     let _ = failure;
     crate::start_failure::halt()
+}
+
+// Join the A4 worker before even loading calibration, including on the
+// diagnostic paths. A failed begin has no framebuffer to paint a reason on.
+#[cfg(feature = "a4")]
+fn finish_panel(board: &mut Board<'_>, log: &mut impl core::fmt::Write, mut nvs: Sdk552) -> Sdk552 {
+    if board.calibrate_vcom(&mut crate::nvs::NvsBlobBackend::new(&mut nvs)).is_err() {
+        stop(log, None, "display buffer unavailable");
+    }
+    nvs
 }
 
 /// Frozen fail() reasons for the input start; the others name their step.

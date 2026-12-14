@@ -9,13 +9,14 @@
 #include <initializer_list>
 
 namespace wake_trace = salamander::a4::wake_trace;
+namespace salamander::a4 { void start_display() {} }
 namespace BoardConfig {
 enum class Board { XteinkX3, XteinkX3Uc8279, EegoA4 };
 constexpr struct {
     Board board;
     struct { int cs, sclk, mosi; } display;
-    struct { int cs, sclk, miso, mosi; uint32_t spiHz; } sd;
-} ACTIVE{FREEINK_DEVICE_EEGO_A4 ? Board::EegoA4 : Board::XteinkX3, {1, 2, 3}, {4, 2, 5, 3, 0}};
+    struct { int cs, sclk, miso, mosi; uint32_t spiHz; int powerEnable; } sd;
+} ACTIVE{FREEINK_DEVICE_EEGO_A4 ? Board::EegoA4 : Board::XteinkX3, {1, 2, 3}, {4, 2, 5, 3, 0, -1}};
 void releaseSdRail() {}
 }
 enum { HSPI, OUTPUT, HIGH };

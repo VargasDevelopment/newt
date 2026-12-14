@@ -62,26 +62,26 @@ void unpainted_wait(int64_t from, int64_t to) {
     busy_end();
 }
 
-void boot(uint16_t destination = 1, bool mount_retry = false) {
+void boot(uint16_t destination = 1, int64_t mount_end = 240'000, bool mount_retry = false) {
     at(100'000);
     begin();
     at(110'000);
     mark(Event::BoardBus, 1);
-    at(120'000);
+    at(120'000, &idle_task);
     mark(Event::PanelBegin);
     unpainted_wait(130'000, 170'000);
-    at(180'000);
+    at(180'000, &idle_task);
     mark(Event::PanelReady);
-    if (mount_retry) {
-        at(185'000);
-        mark(Event::MountBegin);
-        at(188'000);
-        mark(Event::MountEnd, 4);  // NB_IO
-    }
-    at(190'000);
+    at(115'000);
     mark(Event::MountBegin);
-    at(240'000);
-    mark(Event::MountEnd);
+    at(mount_end);
+    mark(Event::MountEnd, mount_retry ? 4 : 0);  // NB_IO or NB_OK
+    if (mount_retry) {
+        at(190'000);
+        mark(Event::MountBegin);
+        at(240'000);
+        mark(Event::MountEnd);
+    }
     at(241'000);
     mark(Event::ClockBegin);
     at(242'000);
@@ -182,7 +182,7 @@ void opening() {
 
 // No Opening card: the page paint itself is cold and drives twice.
 void cold_page() {
-    boot();
+    boot(1, 150'000);
     gsl(260'000, 900'000);
     at(300'000);
     first_loan();
@@ -199,7 +199,7 @@ void cold_page() {
 // Home paints gray: its target has no B/W drive. A failed mount is retried
 // first; the action opens a book whose loan and Stats read are not the wake's.
 void home_gray() {
-    boot(0, true);
+    boot(0, 150'000, true);
     paint(GrayPaint, 300'000, {{330'000, 900'000}}, 910'000);
     at(1'500'000, &input_task);
     buttons(0, 1);
@@ -309,6 +309,11 @@ int main(int argc, char** argv) {
         picture(1);
     } else if (!std::strcmp(scenario, "unavailable")) {
         unavailable();
+    } else if (!std::strcmp(scenario, "panel-overflow") || !std::strcmp(scenario, "panel-foreign")) {
+        boot();
+        at(260'000, !std::strcmp(scenario, "panel-overflow") ? &idle_task : &ui_task);
+        mark(Event::PanelBegin);
+        touch_and_act(1'000'000);
     } else if (!std::strcmp(scenario, "overflow")) {
         boot();
         for (int i = 0; i < 300; ++i) mark(Event::TargetPublish, uint16_t(i));

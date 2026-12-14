@@ -77,6 +77,7 @@ impl<'a> Board<'a> {
 
     /// Acquire separate UI and initialized input capabilities after X3 startup.
     /// # Safety
+    /// On A4 the static display worker borrows the SDK display until reset.
     /// Distinct live aligned FreeInkDisplay/InputManager objects remain immovable
     /// for 'a. Sole acquisition of both objects, ACTIVE, singletons, SPI/card rail,
     /// buffers and initialized Wire; no mount users, hooks/reentry or async SDK

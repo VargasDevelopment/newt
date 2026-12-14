@@ -121,7 +121,7 @@ class WakeTraceTest(unittest.TestCase):
         rings = parse(dump, self.ids)
         summary = summarize(rings)
         self.assertEqual(summary['milestones_us'], {
-            'setup': 100_000, 'mount': 240_000, 'route': 250_000, 'loan': 1_950_000,
+            'setup': 100_000, 'mount': 240_000, 'panel_ready': 180_000, 'route': 250_000, 'loan': 1_950_000,
             'stats_rtc': 2_050_000, 'paint_start': 2_100_000, 'drf1': None, 'drf2': 2_600_000,
             'gsl_ready': 900_000, 'first_input': 3_000_000})
         # The anchor probe's miss does not hide the mapped segment's hit.
@@ -146,6 +146,24 @@ class WakeTraceTest(unittest.TestCase):
         self.assertEqual(sum(r.event == 'BusyBegin' for r in ui), 3 + 1 + 1)
         steps = [step['ms'] for step in summary['steps_ms']]
         self.assertTrue(all(ms >= 0 for ms in steps), steps)
+
+    def test_worker_timestamps_merge_inside_mount(self):
+        ui = parse(self.dumps['opening'], self.ids)['ui']
+        self.assertEqual([(r.event, r.at) for r in ui[2:6]], [
+            ('MountBegin', 115_000), ('PanelBegin', 120_000),
+            ('PanelReady', 180_000), ('MountEnd', 240_000)])
+
+    def test_mount_finishes_before_panel(self):
+        rings = parse(self.dumps['cold-page'], self.ids)
+        self.assertEqual(summarize(rings)['steps_ms'][1:3], [
+            {'from': 'mount', 'to': 'panel_ready', 'ms': 30.0},
+            {'from': 'panel_ready', 'to': 'route', 'ms': 70.0}])
+        retry = parse(self.dumps['home-gray'], self.ids)
+        self.assertEqual([(r.event, r.at, r.arg) for r in retry['ui'][2:8]], [
+            ('MountBegin', 115_000, 0), ('PanelBegin', 120_000, 0),
+            ('MountEnd', 150_000, 4), ('PanelReady', 180_000, 0),
+            ('MountBegin', 190_000, 0), ('MountEnd', 240_000, 0)])
+        self.assertEqual(summarize(retry)['steps_ms'][1], {'from': 'panel_ready', 'to': 'mount', 'ms': 60.0})
 
     def test_cold_page_names_both_drives(self):
         summary = summarize(parse(self.dumps['cold-page'], self.ids))
@@ -203,6 +221,8 @@ class WakeTraceTest(unittest.TestCase):
         self.rejects(retag(kept, 'ui', index_of(kept, 'ui', 'PictureCheck', self.ids), event='0042'), 'never checked')
 
     def test_rejects_untrustworthy_traces(self):
+        self.rejects(self.run_driver('panel-overflow'), 'ui ring overflowed')
+        self.rejects(self.run_driver('panel-foreign'), 'second task')
         self.rejects(self.dumps['overflow'], 'ui ring overflowed')
         self.rejects(self.dumps['foreign'], 'second task')
         self.assertEqual(self.dumps['unsettled'], '')

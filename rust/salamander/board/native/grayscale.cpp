@@ -30,6 +30,10 @@ extern "C" {
 int32_t nb_gray_encoding(void* pointer, uint32_t mode, uint32_t* out) {
     if (!pointer || !out) return NB_NULL;
     if (mode > 2) return NB_MODE;
+#if FREEINK_DEVICE_EEGO_A4
+    salamander::a4::DisplayLock lock;
+    if (!lock.owns(pointer)) return NB_IO;
+#endif
     // The UC8279 panels use absolute planes. Their differential overlay
     // modes need separate optical qualification.
     const auto controller = BoardConfig::ACTIVE.displayController;
@@ -56,6 +60,7 @@ int32_t nb_gray_base(void* pointer, uint32_t mode, uint32_t binary, uint32_t ref
         return NB_OK;
     }
     salamander::a4::DisplayLock lock;
+    if (!lock.owns(pointer)) return NB_IO;
 #endif
     const auto fallback = static_cast<Display::RefreshMode>(refresh);
     // A failed controller transaction needs the caller's B/W repaint path.
@@ -70,6 +75,7 @@ int32_t nb_gray_copy(void* pointer, uint32_t plane, const uint8_t* bytes, size_t
     auto& display = *static_cast<Display*>(pointer);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    if (!lock.owns(pointer)) return NB_IO;
 #endif
     if (!bytes) { bytes = display.getFrameBuffer(); length = display.getBufferSize(); }
     if (!bytes || !length || length != display.getBufferSize()) return NB_LENGTH;
@@ -82,8 +88,10 @@ int32_t nb_gray_display(void* pointer, uint32_t off) {
     if (off > 1) return NB_MODE;
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    if (!lock.owns(pointer)) return NB_IO;
     salamander::a4::wake_trace::Paint paint{salamander::a4::wake_trace::GrayPaint};
     // A4 stages absolute planes in memory. Only this call refreshes the panel.
+    salamander::a4::discard_boot_clock();
     salamander::a4::start_touch();
     return paint.done(static_cast<Display*>(pointer)->displayGrayBuffer(off != 0)) ? NB_OK : NB_IO;
 #else
@@ -96,6 +104,7 @@ int32_t nb_gray_binary_focus(void* pointer, uint32_t mask, uint32_t off, uint32_
     auto& display = *static_cast<Display*>(pointer);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    if (!lock.owns(pointer)) return NB_IO;
 #endif
     *accepted = display.displayBinaryGrayRegions<newt_stage_focus_regions, kStageFocusCount, kStageFocusNeutralGaps>(display.getFrameBuffer(), mask, off != 0);
     return NB_OK;
@@ -105,6 +114,7 @@ int32_t nb_gray_cleanup_frame(void* pointer) {
     auto& display = *static_cast<Display*>(pointer);
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::DisplayLock lock;
+    if (!lock.owns(pointer)) return NB_IO;
 #endif
     display.cleanupGrayscaleBuffers(display.getFrameBuffer());
     return display.displayCommitted() ? NB_OK : NB_IO;

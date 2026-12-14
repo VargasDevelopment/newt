@@ -60,6 +60,29 @@ struct Stream {
 Stream<256> ui{"ui"};
 Stream<32> loader{"loader"};
 Stream<32> input{"input"};
+// The display worker owns these two timestamps. Only the UI merges them,
+// after the ready barrier, preserving the existing on-wire ring and order.
+Stream<2> panel{"panel"};
+
+void merge_panel() {
+    panel.seal();
+    if (panel.overflow.load()) ui.overflow.store(true);
+    if (panel.foreign.load()) ui.foreign.store(true);
+    for (size_t i = 0; i < panel.sealed; ++i) {
+        const auto n = ui.count.load();
+        if (n == sizeof(ui.records) / sizeof(Record)) {
+            ui.overflow.store(true);
+            return;
+        }
+        size_t pos = n;
+        while (pos && ui.records[pos - 1].at_us > panel.records[i].at_us) {
+            ui.records[pos] = ui.records[pos - 1];
+            --pos;
+        }
+        ui.records[pos] = panel.records[i];
+        ui.count.store(n + 1);
+    }
+}
 
 // UI-task state. The window closes once an accepted action has a committed
 // paint and any paint role around that paint has ended, so the dump never
@@ -129,6 +152,7 @@ void begin() {
 
 void mark(Event event, uint16_t arg) {
     if (frozen.load(std::memory_order_acquire)) return;
+    if (event == Event::PanelBegin || event == Event::PanelReady) return panel.append(event, arg);
     switch (uint16_t(event) >> 4) {
     case 2: loader.append(event, arg); return;
     case 3: input.append(event, arg); return;
@@ -141,6 +165,7 @@ void mark(Event event, uint16_t arg) {
     if (event == Event::ActionSettled && (arg || !window.acted)) return;
     ui.append(event, arg);
     if (!window.note(event, arg)) return;
+    merge_panel();
     ui.seal();
     loader.seal();
     input.seal();

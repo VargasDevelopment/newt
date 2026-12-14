@@ -16,7 +16,8 @@ struct Profile {
     struct { int latch0; } power;
     struct { uint8_t gaugeAddr; } batteryGauge;
     struct { int powerEnable = 6; } display;
-    struct { int powerEnable = PIN_UNASSIGNED; bool powerActiveHigh = true; } sd;
+    struct { int powerEnable = PIN_UNASSIGNED; bool powerActiveHigh = true;
+             int sclk = 1, miso = 2, mosi = 3, cs = 4; uint32_t spiHz = 0; } sd;
     struct { int up, down, power; } input{5, 7, 8};
     DisplayController displayController = DisplayController::UC8279C;
     Board board = Board::EegoA4;

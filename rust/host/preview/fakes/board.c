@@ -44,6 +44,7 @@ void nb_release_sd(void) {}
 #ifdef NEWT_PREVIEW_A4
 uint8_t nb_a4_sample_vcom(void *display) {
     (void)display;
+    if (preview_conf_is("a4.boot.trace", "1")) preview_trace_panel("sample");
     const uint8_t sample = (uint8_t)preview_conf_long("a4.vcom", 0);
     if (preview_conf("a4.vcom")) {
         FILE *file = fopen(preview_path("vcom.txt"), "a");
@@ -53,12 +54,14 @@ uint8_t nb_a4_sample_vcom(void *display) {
 }
 void nb_a4_set_vcom(void *display, uint8_t value) {
     (void)display;
+    if (preview_conf_is("a4.boot.trace", "1")) preview_trace_panel("vcom");
     if (preview_conf("a4.vcom")) {
         FILE *file = fopen(preview_path("vcom.txt"), "a");
         if (file) { fprintf(file, "apply %u\n", value); fclose(file); }
     }
 }
 void nb_a4_controller_idle(void) {}
+void preview_a4_paint(void);
 #endif
 /* E-ink keeps its picture without power: a boot starts with the last one. */
 int32_t nb_acquire_panel(void *d, struct nb_probe *p) {
@@ -111,6 +114,7 @@ int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     if (!d || lent) return NB_NULL;
     if (mode > 2 || off > 1) return NB_MODE;
 #ifdef NEWT_PREVIEW_A4
+    preview_a4_paint();
     preview_trace_panel(mode == 2 ? "binary-fast" : mode == 1 ? "binary-half" : "binary-full");
 #endif
     if (preview_conf_long("cover.usb.pause_ms", 0))
@@ -170,6 +174,9 @@ int32_t nb_gray_copy(void *display, uint32_t plane, const uint8_t *bytes, size_t
 int32_t nb_gray_display(void *display, uint32_t off) {
     if (!display) return NB_NULL;
     if (off > 1) return NB_MODE;
+#ifdef NEWT_PREVIEW_A4
+    preview_a4_paint();
+#endif
     preview_trace_panel("gray-display");
     if (gray_failed || preview_conf_is("gray.direct.fail", "display")) {
         gray_failed = 1;

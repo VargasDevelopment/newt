@@ -12,6 +12,7 @@
 namespace {
 unsigned ms, notices, timed_waits, touch_joins;
 bool held, restarted;
+freeink::FreeInkDisplay* panel;
 void (*worker)(void*);
 struct EndWorker {};
 
@@ -23,17 +24,18 @@ void display_work(freeink::FreeInkDisplay& display) {
 }
 }
 
-SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t* storage) { return storage; }
+SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t* storage) { held = true; return storage; }
 void xSemaphoreTake(SemaphoreHandle_t, TickType_t) { assert(!held); held = true; }
 void xSemaphoreGive(SemaphoreHandle_t) { assert(held); held = false; }
-TaskHandle_t xTaskCreateStatic(void (*entry)(void*), const char*, unsigned, void*, unsigned,
-                              StackType_t*, StaticTask_t* storage) {
+TaskHandle_t xTaskCreateStaticPinnedToCore(void (*entry)(void*), const char*, unsigned, void* arg, unsigned,
+                              StackType_t*, StaticTask_t* storage, int) {
+    panel = static_cast<freeink::FreeInkDisplay*>(arg);
     worker = entry;
     return storage;
 }
 void xTaskNotifyGive(TaskHandle_t task) { assert(task && held); ++notices; }
 unsigned ulTaskNotifyTake(int, TickType_t ticks) {
-    assert(!held);
+    if (ticks == portMAX_DELAY && !held && !ms && !notices) display_work(*panel);
     if (notices) {
         notices = 0;
         return 1;
@@ -59,6 +61,7 @@ void freeink::FreeInkDisplay::deepSleep() {
     ++sleeps;
 }
 
+void salamander::a4::discard_boot_clock() {}
 void salamander::a4::start_touch() {
     assert(false && "display lock started touch without a paint");
 }
@@ -73,9 +76,9 @@ void nb_restart();
 int main() {
     freeink::FreeInkDisplay display;
     assert(salamander::a4::begin_display(display));
-    display_work(display);
+    salamander::a4::start_display();
     // Run the real task entry over fake RTOS waits while the UI is blocked.
-    try { worker(nullptr); } catch (EndWorker&) {}
+    try { worker(panel); } catch (EndWorker&) {}
     assert(timed_waits == 2 && display.parks == 1 && !display.powered &&
            "blocking work left the booster on");
     display_work(display);

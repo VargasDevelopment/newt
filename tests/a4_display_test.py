@@ -178,8 +178,10 @@ constexpr TickType_t pdMS_TO_TICKS(unsigned ms) { return ms; }
 using StackType_t = unsigned char;
 struct StaticTask_t {};
 using TaskHandle_t = StaticTask_t*;
-TaskHandle_t xTaskCreateStatic(void (*)(void*), const char*, unsigned, void*, unsigned,
-                              StackType_t*, StaticTask_t*);
+using BaseType_t = int;
+inline int xPortGetCoreID() { return 1; }
+TaskHandle_t xTaskCreateStaticPinnedToCore(void (*)(void*), const char*, unsigned, void*, unsigned,
+                              StackType_t*, StaticTask_t*, int);
 void xTaskNotifyGive(TaskHandle_t);
 unsigned ulTaskNotifyTake(int, TickType_t);
 """)
@@ -187,7 +189,7 @@ unsigned ulTaskNotifyTake(int, TickType_t);
 #include "FreeRTOS.h"
 struct StaticSemaphore_t {};
 using SemaphoreHandle_t = StaticSemaphore_t*;
-SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t*);
+SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t*);
 void xSemaphoreTake(SemaphoreHandle_t, TickType_t);
 void xSemaphoreGive(SemaphoreHandle_t);
 """)
@@ -198,6 +200,12 @@ class FreeInkDisplay {
 public:
     unsigned last_paint = 0, parks = 0, sleeps = 0;
     bool powered = false;
+    unsigned char frame;
+    unsigned char* getFrameBuffer() { return &frame; }
+    unsigned getBufferSize() { return 96 * 552; }
+    unsigned short getDisplayWidth() { return 768; }
+    unsigned short getDisplayHeight() { return 552; }
+    unsigned short getDisplayWidthBytes() { return 96; }
     void begin() {}
     void paint(unsigned ms) { last_paint = ms; powered = true; }
     void controllerIdle();
