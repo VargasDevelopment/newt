@@ -26,8 +26,7 @@ int32_t nb_select_x3(void *display);
 void nb_release_sd(void);
 /* Probe and begin together so the reset evidence cannot outlive this call. */
 int32_t nb_acquire_panel(void *display, struct nb_probe *out);
-/* Idle bus only; pinned shared-SPI setup, no formatting, three VFS slots.
- * A successful mount attempts Update folders; their errors don't change status. */
+/* Idle bus only. Three VFS slots, no formatting or folder creation. */
 int32_t nb_mount_sd(void);
 int32_t nb_mount_add_books_sd(void);
 void nb_unmount_add_books_sd(void);

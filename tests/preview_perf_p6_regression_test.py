@@ -3,12 +3,14 @@
 from functools import partial
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 from preview_reader_wake_support import (
     BACK, CONFIRM, LEFT, POWER, RIGHT, SHOWN, WAIT_MINUTE, preview_binary, preview_driver, rust_preview,
 )
 from gate_tier import negative_controls
+import host_common
 from preview_driver import DOWN
 from preview_perf_p2b_test import SHORT_83
 from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
@@ -25,6 +27,29 @@ EPUB = '/newt-sd/Newt/Books/book.epub'
 CACHE = '/newt-sd/Newt/Cache/'
 TRACE = {'card.trace': '/', 'card.trace.calls': '1', 'card.trace.time': '1',
          'card.trace.paint': '1', 'work.trace': '1', 'telemetry': 'sample'}
+
+
+def check_mount():
+    # The preview fakes the board and sd_shared_bus_test.cpp covers only X3 SPI.
+    # Exercise the actual mount entry points on both targets.
+    board = (host_common.ROOT / 'rust/salamander/board/native/board.cpp').read_text()
+    source = board[board.index('static int32_t mount_sd('):board.index('int32_t nb_frame(')]
+    with host_common.fixture_build_root('sd-mount') as scratch:
+        program = scratch / 'mount'
+
+        def mount(code, a4):
+            (scratch / 'mount.inc').write_text(code)
+            subprocess.run([host_common.COMPILER, '--no-default-config', '-std=c++17', '-Wall', '-Werror',
+                            f'-DFREEINK_DEVICE_EEGO_A4={a4}', '-I', scratch,
+                            Path(__file__).with_name('sd_mount.cpp'), '-o', program], check=True)
+            return subprocess.run([program], cwd=scratch, capture_output=True, text=True)
+
+        for a4 in (0, 1):
+            result = mount(source, a4)
+            assert result.returncode == 0, result.stderr
+            if negative_controls(__file__):
+                result = mount(source.replace('return status;', '::mkdir("/newt-sd/Newt", 0700); return status;'), a4)
+                assert result.returncode != 0 and 'mount attempted mkdir' in result.stderr, result.stderr
 
 
 def run(binary, world, keys, *, kind='power-on', config=None, clock=None):
@@ -131,6 +156,8 @@ def reading(binary, world, kind, page, picture=False):
     # R1, R3, R6, R9, S8. Back twice must restore exactly the same page without Opening.
     keys = (BACK, BACK, RIGHT, BACK, POWER)
     steps, calls, log = run(binary, world, keys, kind=kind)
+    assert 'card-mount /newt-sd/' in calls[0]
+    assert not any(row.startswith('card-mkdir ') for row in calls[0]), 'Reading wake attempted mkdir'
     assert steps[0].rows['pages'] == [page], 'did not restore the saved page'
     assert steps[2].one('pages') == page, 'reopen lost the saved page'
     for index, label, opens, reads in ((0, 'wake', 17, 73), (2, 'reopen', 10, 61)):
@@ -241,6 +268,7 @@ def stats(binary, world):
 
 
 def main():
+    check_mount()
     binary = preview_binary()
     cached_frames(binary)
     with tempfile.TemporaryDirectory(prefix='newt-perf-') as scratch:
