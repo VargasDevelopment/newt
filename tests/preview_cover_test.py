@@ -741,7 +741,7 @@ CASES = [
           'let receipt = true;')]]),
     (failed_release, [
         # A failed release is forgotten once its descriptor is gone.
-        [('reader_image_session.rs', 'self.release_failed |= !(pages && receipt);', '')]]),
+        [('reader_image_session.rs', '        if !(pages && receipt) {\n            self.note_release_failed();\n        }\n', '')]]),
     (old_records, [
         # A CJB6 bare record reads as current.
         [('cover_probe.rs', 'match cover::record((payload!=0).then_some(crc^u32::MAX),le32(&header[24..])){',

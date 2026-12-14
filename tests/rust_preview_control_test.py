@@ -24,10 +24,11 @@ parser.add_argument('--tool', type=Path, default=ROOT / 'tools/rust_preview.py')
 parser.add_argument('--single', help='run one test (a negative control)')
 parser.add_argument('--negative-controls', action='store_true')
 args, _ = parser.parse_known_args()
-sys.path.insert(0, str(ROOT / 'tools'))
+sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tests')]
 spec = importlib.util.spec_from_file_location('rust_preview_under_test', args.tool)
 rust_preview = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rust_preview)
+from preview_control_anchors import check_preview_control_anchors
 
 EDIT = [('reader.rs', 'fn timed_out() -> bool { true }', 'fn timed_out() -> bool { false }')]
 # Links an executable that prints this link's own token. With FAKE_MEET set,
@@ -178,6 +179,60 @@ class ControlTests(unittest.TestCase):
                   f'assert tool.control({EDIT!r}, optimize=False).is_file()\n')
         subprocess.run([sys.executable, '-B', '-c', script], check=True, timeout=30)
         self.assertEqual(list(self.controls.iterdir()), [])
+
+    def test_all_preview_control_anchors_match_once(self):
+        checked, failures = check_preview_control_anchors(ROOT)
+        self.assertGreater(checked, 0, 'expected preview control anchors under tests/')
+        self.assertEqual(failures, [], 'stale preview control anchors:\n' + '\n'.join(failures))
+
+    def test_anchor_checker_catches_drift_and_skips_dynamic(self):
+        repo = self.scratch / 'anchor-repo'
+        (repo / 'rust/firmware').mkdir(parents=True)
+        (repo / 'rust/core/src').mkdir(parents=True)
+        (repo / 'tests').mkdir(parents=True)
+        (repo / 'rust/firmware/session.rs').write_text('let a = 1;\nlet dup = 2;\nlet dup = 2;\n')
+        (repo / 'rust/core/src/dep.rs').write_text('fn keep() -> bool { true }\n')
+        (repo / 'tests/preview_sample_test.py').write_text(
+            'def fn_a(): pass\n'
+            'def fn_b(): pass\n'
+            'def opaque(x): return True\n'
+            'ROWS = ((fn_a, "session.rs", "let a = 1;", "let a = 0;"),\n'
+            '        (fn_b, "other.rs", "unused", "unused"))\n'
+            'def run(dyn_anchor, flag):\n'
+            '    rust_preview.control([("session.rs", "let a = 1;", "let a = 0;")])\n'
+            '    rust_preview.control([("session.rs", "let a = 1;", "let a = 0;")] if flag\n'
+            '                         else [("session.rs", "let a = 1;", "let a = 2;")])\n'
+            '    rust_preview.control([], dependencies=[("core/src/dep.rs", "fn keep() -> bool { true }", "fn keep() -> bool { false }")])\n'
+            '    rust_preview.control([("session.rs", dyn_anchor, "")])\n'
+            '    rust_preview.control([("session.rs", f"{1:04x}", "")])\n'
+            '    rust_preview.control([], dependencies=[("core/src/dep.rs", bytes.fromhex("zz"), b"")])\n'
+            '    for fn, src, old, new in ROWS:\n'
+            '        if fn is fn_a:\n'
+            '            rust_preview.control([(src, old, new)])\n'
+            '        if opaque(fn):\n'
+            '            rust_preview.control([(src, "only_if_opaque", "")])\n'
+        )
+        checked, failures = check_preview_control_anchors(repo)
+        self.assertEqual(checked, 3)
+        self.assertEqual(failures, [])
+
+        # Missing anchor, duplicate anchor, missing file, stale dependency, and sequential conflict.
+        (repo / 'tests/preview_broken_test.py').write_text(
+            'def run():\n'
+            '    rust_preview.control([("session.rs", "self.release_failed |= !(pages && receipt);", "")])\n'
+            '    rust_preview.control([("session.rs", "let dup = 2;", "")])\n'
+            '    rust_preview.control([("gone.rs", "anything", "")])\n'
+            '    rust_preview.control([], dependencies=[("core/src/dep.rs", "missing_dep_anchor", "")])\n'
+            '    rust_preview.control([("session.rs", "let a = 1;", "let b = 1;"),\n'
+            '                          ("session.rs", "let a = 1;", "let c = 1;")])\n'
+        )
+        _, failures = check_preview_control_anchors(repo)
+        joined = '\n'.join(failures)
+        self.assertEqual(len(failures), 5, joined)
+        self.assertIn('expected 1 match, found 0', joined)
+        self.assertIn('expected 1 match, found 2', joined)
+        self.assertIn('gone.rs: missing target file', joined)
+        self.assertIn('missing_dep_anchor', joined)
 
 
 # Each puts one removed guard back into rust_preview.py; every named test must then fail.
