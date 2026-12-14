@@ -30,6 +30,8 @@ impl Runtime {
         if ui.press != PressState::Accepted || ui.app.screen != Screen::EpubReading
             || !home.bus.board.display_ready() { return Ok(false); }
         let Some(binding) = self.picture_binding_image() else { return Ok(false); };
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = crate::reader_heap::Stage::start("picture_header");
         let (control, trace) = (&*events.control, events.action);
         let mut record = Record::default();
         let matches = home.with_storage_io(|_, io| {
@@ -40,10 +42,14 @@ impl Runtime {
         if !matches { return Ok(false); }
         // Pages cannot certify picture pixels. A cache miss needs the full
         // digest before layout anyway. Large hashes keep the working card.
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = heap.next("picture_verify");
         if !self.verify_picture_source_image(home, logical, events) || control.cancelled() {
             trace_picture(home, trace, "unverified", false, 0);
             return Ok(false);
         }
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let _picture = heap.next("picture_load");
         let started = display::refresh_start(&mut home.bus.board);
         // The slot overwrites the frame Home uses for partial paints and capture.
         ui.home_refresh.invalidate();
@@ -101,6 +107,8 @@ impl Runtime {
     #[inline(never)]
     pub(super) fn saved_chapter_cached_image<'name>(&mut self, home: &mut Home<'_>, present: &'name mut [u8; 69],
     ) -> Option<&'name [u8; 69]> {
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let _heap = crate::reader_heap::Stage::start("cache");
         let binding = self.picture_binding_image()?;
         let session = self.session.as_deref_mut()?;
         let known = session.known_language();
@@ -162,6 +170,8 @@ impl Runtime {
         if !record.footer.assign(FooterView { spine: section.spine, page: page.page,
             pages: page.page_count, overall_known: page.overall_known,
             overall_percent: page.overall_percent, section_label: Some(section.label) }) { return; }
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = crate::reader_heap::Stage::start("picture_save");
         let started = home.bus.board.millis();
         // A stale picture's binding and footer still match; only its pixels changed.
         let holds = !self.picture.stale() && home.with_storage_io(|_, io| {
@@ -177,6 +187,12 @@ impl Runtime {
                     .write(&mut record, logical)
             }).unwrap_or(Save::Failed)
         } else { Save::Failed };
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        heap.finish_as(match result {
+            Save::Written => "picture_save",
+            Save::Same => "picture_same",
+            Save::Failed => "picture_failed",
+        });
         if result == Save::Written { self.picture.written(); }
         #[cfg(feature = "dev-usb")]
         let _ = crate::app_runtime::trace::row(&home.bus.log, 96, format_args!(

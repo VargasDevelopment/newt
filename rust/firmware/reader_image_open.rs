@@ -86,6 +86,12 @@ impl Runtime {
     pub(super) fn prepare_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut newt_core::frame::Frame, events: &Events<'_, '_>,
         filename: &CStr, expected: Option<[u8; 32]>, profile: Option<&ReaderWorkProfile>, origin: OpenOrigin,
     ) -> Result<[u8; 32], BookFailure> {
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = crate::reader_heap::Stage::start(match origin {
+            OpenOrigin::Background => "resume",
+            OpenOrigin::Reader if expected.is_some() => "home",
+            OpenOrigin::Reader => "select",
+        });
         // Frozen handoffCoverToReading: free only this optional backing before
         // source/session allocation; a refused open keeps the cover retry view.
         if self.idle.screen != Screen::EpubReading as u8 { self.idle.resume = None; }
@@ -107,7 +113,11 @@ impl Runtime {
         let yielded = || duty.yield_now();
         // The library's source owner is lazy; allocation failure cannot publish
         // an invented source or a successful reader admission.
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = heap.next("source_owner");
         if self.source.is_none() { self.source = Fixed::try_new_with(selected::SelectedSource::new); }
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = heap.next("source_file");
         if home.bus.board.ensure_sd_mounted().is_err() {
             if let Some(session) = self.session.as_mut() { session.clear_verified(); }
             self.legacy_sweep.reset();
@@ -151,7 +161,11 @@ impl Runtime {
             if !source.bound() && !source.open_observed(&mut native, path, Some(&cancel), file_observer) {
                 return Err(BookFailure::Source);
             }
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let heap = heap.next("session");
             if context.is_none() { *context = session::Session::try_new(&mut native, key, &cancel, millis); }
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let heap = heap.next("source");
             let Some(context) = context.as_mut() else {
                 super::picture_work::answer_slow(&mut scope, ui, logical, settings, key,
                     events.control, events.action, idle, wake);
@@ -170,6 +184,8 @@ impl Runtime {
             if !matches!(context.prepare_reopen(&mut native, &cancel, millis, reuse_verified), Ok(true)) {
                 return Err(BookFailure::Revision);
             }
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let _receipt = heap.next("receipt");
             let result = {
                 let session::Session { route, receipt, whole, block, scratch, source: state,
                     verification, .. } = context;
@@ -415,6 +431,8 @@ impl Runtime {
             self.checkpoint.acknowledged_for(self.selection.digest()) == Some(*pending.progress())
                 && self.saves.checkpoint_saved());
         if !session_checkpoint && !linked && (attempted_policy.reloads_saved_progress() || !self.progress_ready) {
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let _heap = crate::reader_heap::Stage::start("progress");
             let (ready, loaded) = self.with_store(home, |this, store| {
                 let _load = events.action.scope(crate::reader_action::ActionStage::ProgressLoad);
                 let loaded = this.selection.load_progress(store, &mut this.saved);
@@ -466,6 +484,8 @@ impl Runtime {
                 // the displayed chapter against `.receipt` before cached `.fibp`
                 // pages can be shown (after `.IDX` is confirmed/rebuilt).
                 if self.session.as_ref().is_some_and(|s| s.reused_verified()) {
+                    #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+                    let _heap = crate::reader_heap::Stage::start("verify_reuse");
                     let _ = self.verify_reused_chapter_image(home, logical, events);
                 }
                 if self.session.as_ref().is_some_and(|s| s.verification.state()
@@ -494,6 +514,8 @@ impl Runtime {
                 if let (Some(language), Some(session)) = (language, self.session.as_mut()) {
                     session.note_language(language);
                 }
+                #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+                { self.first_paint = true; }
                 self.clear_exit_metadata();
                 self.restore_failure = newt_reader_ui::RestoreFailure::None;
                 self.accept_open = exit.accept_open;
@@ -530,6 +552,9 @@ impl Runtime {
         let credit = self.session.as_ref().map_or(0, |_| size_of::<session::Session>() + OWNER_ALIGN_ALLOWANCE_BYTES);
         let _ = writeln!(home.bus.log, "Reader admission: free={} largest={} required={} block={} credit={}",
             free, largest, REQUIRED_HEAP_BYTES, LARGEST_ALLOCATION_BYTES, credit);
+        // The SDK monitor borrows heap. Sample the real admission inputs first.
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let _heap = crate::reader_heap::Stage::start("admission");
         let memory = ReaderMemory::try_admitted(free as usize, largest as usize, credit).map_err(|refusal| match refusal {
             Refusal::LargestBlock => Attempt::LargestBlockGuard,
             Refusal::FreeHeap => Attempt::FreeHeapGuard,

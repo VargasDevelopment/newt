@@ -391,7 +391,7 @@ static size_t cover_usb_used;
 static uint32_t cover_usb_drain, cover_input_begin, cover_input_end;
 static int cover_usb_model(void) {
     const char *val = preview_conf("cover.usb.write_result");
-    return preview_conf_long("cover.usb.pause_ms", 0) || (val && *val);
+    return preview_conf_long("cover.usb.pause_ms", 0) || (val && *val) || preview_conf_is("usb.ring", "1");
 }
 static int cover_input_pending(void) {
     return nb_millis() >= cover_input_begin && nb_millis() < cover_input_end;
@@ -403,6 +403,9 @@ static void cover_trace(const char *name) {
 int32_t nsc_available_for_write(void) {
     if (usb_fixture && preview_conf_is("usb.stall", "1")) { preview_advance(1); return 0; }
     if (!cover_usb_model()) return 4096;
+    /* A connected host drains a burst after four 1 ms polls. The fake clock
+     * otherwise stands still during a bounded HWCDC wait. */
+    if (cover_usb_used && preview_conf_is("usb.ring", "1")) preview_advance(1);
     if (nb_millis() < cover_usb_resume) return (int32_t)preview_conf_long("cover.usb.free", 200);
     if (nb_millis() >= cover_usb_drain) cover_usb_used = 0;
     return (int32_t)(256 - cover_usb_used);
@@ -413,6 +416,7 @@ uint8_t nsc_link_present(void) {
     return (uint8_t)(connected || usb_fixture);
 }
 uint8_t nsc_connected(void) {
+    if (preview_conf_is("usb.ring", "1")) return 1;
     static int missed_cdc_sample;
     if (!missed_cdc_sample && first_input.length && first_input.next == first_input.length
         && preview_conf_is("usb.cdc-miss-after-request", "1")) {
@@ -478,7 +482,7 @@ size_t nsc_write(const uint8_t *data, size_t length) {
             if (preview_conf_is("cover.usb.write_result", "short")) length /= 2;
         }
         cover_usb_used = length > 256 - cover_usb_used ? 256 : cover_usb_used + length;
-        cover_usb_drain = nb_millis() + 30;
+        cover_usb_drain = nb_millis() + (preview_conf_is("usb.ring", "1") ? 4 : 30);
     }
     if (usb_fixture && length >= 16 && memcmp(data, "{\"kind\":\"result\"", 16) == 0)
         usb_result_sent = 1;
@@ -1310,8 +1314,14 @@ int32_t newt_cover_fstat(int32_t fd, struct cover_facts *out) {
 }
 _Bool newt_cover_complete_handle_metadata(void) { return 1; }
 _Bool newt_cover_rename_replaces_destination(void) { return 1; }
-int32_t newt_cover_heap_monitor_start(void) { cover_usb_work = 0; cover_monitor_active = 1; return 0; }
+int32_t newt_cover_heap_monitor_start(void) {
+    if (cover_monitor_active) return -1;
+    cover_usb_work = 0;
+    cover_monitor_active = 1;
+    return 0;
+}
 int32_t newt_cover_heap_monitor_stop(void) {
+    if (!cover_monitor_active) return -1;
     cover_monitor_active = 0;
     /* A busy CDC send buffer after cover work; it drains on later UI passes. */
     if (cover_usb_work) {
@@ -1321,7 +1331,7 @@ int32_t newt_cover_heap_monitor_stop(void) {
     }
     return 0;
 }
-size_t newt_cover_heap_monitor_minimum(void) { return 150000; }
+size_t newt_cover_heap_monitor_minimum(void) { return cover_monitor_active ? 150000 : 120000; }
 size_t newt_cover_heap_monitor_largest(void) { return 110592; }
 uint32_t newt_cover_stack_min_free(void) {
     if (cover_usb_model()) cover_trace("cover-formats.txt");

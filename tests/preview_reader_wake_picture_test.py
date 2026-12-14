@@ -15,6 +15,7 @@ from preview_reader_wake_support import (
     rust_preview, u32,
 )
 from gate_tier import negative_controls  # noqa: E402
+from dev_usb_firmware_rows import decode_firmware_row  # noqa: E402
 from preview_reader_reimport_test import mutate_epub_block1, pad_epub
 
 
@@ -57,6 +58,43 @@ def picture_play(binary, keys, boot='deep-sleep', stale=True, **faults):
         preview_driver.write_conf(directory, faults)
         frames, log = rust_preview.run(binary, directory, keys, boot)
         return frames[-1], log, picture.read_bytes()
+
+
+def reader_heap_stages(binary):
+    """The bench can separate first open, picture write and same-boot Home reopen."""
+    with tempfile.TemporaryDirectory(prefix='newt-reader-heap-') as scratch:
+        world = Path(scratch)
+        preview_driver.world(binary, world, preview_driver.parse(['--library-fixture', 'healthy']))
+        preview_driver.write_conf(world, {'telemetry': 'sample', 'usb.ring': '1'})
+        _, log = rust_preview.run(binary, world, (CONFIRM, CONFIRM, RIGHT, BACK, BACK))
+        if any(log.count(f'Reader index{suffix}:') != 2 for suffix in ('', ' io', ' source')):
+            return 'heap telemetry crowded out index diagnostics'
+        if SAVES.findall(log) != [WRITTEN] or diag_fields(log).get('reader_open') != '1':
+            return 'fixture did not write a picture and reopen the book'
+
+    def stages(text):
+        rows = [decode_firmware_row(line.encode()) for line in text.splitlines() if line.startswith('Reader heap:')]
+        for row in rows:
+            if not row or row['row'] != 'reader_heap' or (
+                row['before'], row['free_heap'], row['largest_free_block'], row['heap_min_free'],
+                row['monitor_start'], row['monitor_stop']
+            ) != (172032, 172032, 110592, 150000, 0, 0):
+                return []
+        return [row['stage'] for row in rows]
+
+    source = ['source_owner', 'source_file', 'session', 'source', 'receipt']
+    page = ['chapter', 'restore', 'render']
+    expected = [
+        'books', 'select', *source, 'books_progress', 'progress', 'admission', 'index_build', *page,
+        'commit', 'steady', 'close', 'picture_save', 'release',
+        'home', *source, 'progress', 'cache', 'admission', 'index_hit', 'verify_reuse', *page, 'steady',
+    ]
+    if stages(log) != expected:
+        return f'unexpected reader heap stages or invalid monitor sample: {stages(log)}'
+    # With Pages gone, the saved picture needs its own verification before admission.
+    _, wake, _ = picture_play(binary, (), stale=False)
+    if stages(wake)[:1] != ['resume'] or 'picture_header picture_verify picture_load admission' not in ' '.join(stages(wake)):
+        return 'missing picture verification heap intervals'
 
 
 def stale_picture_repaints_once(binary):
@@ -412,6 +450,11 @@ PUBLISH_BACK_SYNC = ('app_runtime/display.rs',
                      '        let _ = control;')
 # (case, its controls: (generated firmware file, exact text, replacement))
 CASES = [
+    (reader_heap_stages, [
+        ('reader_heap.rs', '(sdk::monitor_minimum(), sdk::monitor_stop())',
+         '{ let stop = sdk::monitor_stop(); (sdk::monitor_minimum(), stop) }'),
+        ('reader_heap.rs', 'dev_usb::wait_for_room(dev_usb::TX_RING_BYTES, 5_000);', ''),
+    ]),
     (reopen_with_one_fast_path, [
         ('reader_image_picture_work.rs',
          'if let Some(name) = self.saved_chapter_cached_image(home, present) { return Some(name); }',

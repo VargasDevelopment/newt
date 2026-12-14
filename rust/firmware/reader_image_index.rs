@@ -24,6 +24,8 @@ impl Runtime {
     pub(super) fn index_image(&mut self, home: &mut Home<'_>, logical: &mut newt_core::frame::Frame,
         events: &Events<'_, '_>, profile: Option<&ReaderWorkProfile>,
     ) -> Result<Indexed, BookFailure> {
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let heap = crate::reader_heap::Stage::start("index_error");
         let digest = self.selection.digest();
         let name = &self.selection.identity().filename;
         let clock = home.bus.board.monotonic_clock();
@@ -54,6 +56,10 @@ impl Runtime {
                     digest, hook: Some(&hook), cancel: &cancel, yielded: &yielded,
                 })
         }).map_err(|_| BookFailure::Source).and_then(|result| result));
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        if let Ok(index) = &result {
+            heap.finish_as(if index.built() { "index_build" } else { "index_hit" });
+        }
         #[cfg(feature = "dev-usb")]
         index_profile.trace(&mut home.bus.log);
         if result.as_ref().is_ok_and(Indexed::source_reopened) {

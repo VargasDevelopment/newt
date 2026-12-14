@@ -39,6 +39,8 @@ where
     let opened_at = now();
     let mut action_at = opened_at;
     let opened = if let Some(indexed) = indexed {
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let _heap = crate::reader_heap::Stage::start("chapter");
         let _action = StatsActionScope::new(request, crate::reader_action::ActionStage::OrdinaryFallback);
         let mut ports = resources.owner();
         ports.opening_presence = request.opening_presence;
@@ -64,6 +66,8 @@ where
         let mut accepted_open_owed = *accepted_open;
         let mut accept_open = false;
         if initialize {
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let _heap = crate::reader_heap::Stage::start("restore");
             let source_verified = revision.source_verified() && revision.digest() == opened_digest;
             accepted_open_owed = checkpoint.restore_open(
                 io, card, resources, reader, owner, ui, &opened_digest, source_verified,
@@ -71,10 +75,14 @@ where
             );
             accept_open = accepted_open_owed && source_verified;
         }
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let render = (initialize && paint_first).then(|| crate::reader_heap::Stage::start("render"));
         let first = if paint_first { Some(checkpoint.paint(
             io, card, &mut resources, &statistics, &opened_digest, request,
             &mut reader, &mut *revision, &mut owner, &mut ui, info, now(),
         )) } else { None };
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        drop(render);
         let mut composed = first;
         let intent = loop {
             let turn = Between {

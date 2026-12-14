@@ -301,11 +301,16 @@ impl Runtime {
                     self.leave_for_exit_image(at);
                     self.acknowledge_exit_verification_image(home, ui, logical, events);
                     self.finish_verification_image(home, ui, logical, events, false);
+                    // Verification can itself reopen a changed source.
+                    #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+                    let close = crate::reader_heap::Stage::start("close");
                     match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit, super::exit::Keep::Capture) {
                         super::exit::ExitOutcome::Refused(
                             crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unavailable,
                         ) => *pending = true,
                         super::exit::ExitOutcome::Complete { picture: true } => {
+                            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+                            drop(close);
                             self.save_picture_image(home, ui, logical, events);
                         }
                         super::exit::ExitOutcome::Complete { picture: false } => {}
@@ -316,6 +321,8 @@ impl Runtime {
                     *pending = true;
                 }
                 self.publish_notice_image(ui);
+                #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+                let _heap = crate::reader_heap::Stage::start("release");
                 let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
                 if let Some(memory) = self.memory.external_mut() {
                     memory.lend(|memory| {
