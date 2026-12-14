@@ -141,8 +141,10 @@ class FamilyDispatchTest(unittest.TestCase):
                 self.assertEqual(changed[name], partition[name])
             self.assertEqual(sum(c.count(marker) for c in changed.values()), 1)
 
-    def test_statistics_modules_stay_split_between_two_campaigns(self):
+    def test_records_and_statistics_stay_split_for_the_phase_cpu_budget(self):
         campaigns = checker.FOUNDATION_CAMPAIGNS
+        self.assertCountEqual(campaigns['records'], ('base', 'catalog'))
+        self.assertCountEqual(campaigns['records-admission'], ('identity', 'admission'))
         self.assertCountEqual(campaigns['statistics'], ('stats', 'sc'))
         self.assertCountEqual(campaigns['statistics-graph'], ('tracker', 'book-graph'))
 

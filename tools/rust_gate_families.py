@@ -6,10 +6,11 @@ FAMILIES = ('foundation', 'zip_window', 'inflate', 'zip_container', 'css', 'xml_
             'jpeg_decoder', 'reader_atlas', 'reader_navigation', 'epub_admission')
 ADAPTER_FAMILIES = FAMILIES[1:]
 READER_ATLAS_CAMPAIGNS = ('1', '2', '3')
+# Group whole modules by measured CPU time to stay within the per-phase budget.
 FOUNDATION_CAMPAIGNS = {
-    'records': ('base', 'identity', 'catalog', 'admission'),
+    'records': ('base', 'catalog'),
+    'records-admission': ('identity', 'admission'),
     'clock-frame': ('clock', 'frame', 'prefix'),
-    # Split statistics so the mutation builds fit the per-phase CPU budget.
     'statistics': ('stats', 'sc'),
     'statistics-graph': ('tracker', 'book-graph'),
     'persistence': ('persistence', 'external', 'service'),
