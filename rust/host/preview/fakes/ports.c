@@ -785,6 +785,13 @@ static void trace_card(const char *operation, const char *path) {
     fprintf(file, "%s %s\n", operation, path);
     fclose(file);
 }
+/* Account for short reads and verification outside the Reader action profile. */
+void preview_io_read_bytes(int32_t fd, size_t bytes) {
+    if (fd < 0 || fd >= 256 || !preview_conf_is("card.trace.bytes", "1")) return;
+    char row[40];
+    snprintf(row, sizeof row, "read-bytes %zu", bytes);
+    trace_card(row, descriptors[fd]);
+}
 void preview_io_list(const char *path) {
     ++work[CARD_LIST];
     trace_card("list", path);

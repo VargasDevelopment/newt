@@ -18,6 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 from code_health import exact_keys, unique_keys  # noqa: E402
+from gate_tier import negative_controls  # noqa: E402
 import page_turn_fixtures  # noqa: E402
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
@@ -580,8 +581,9 @@ def main():
             check_counters(accepted, exact)
             accepted[label]['reads'] += 1
             expect_failure(f'{label} reads: observed', check_counters, accepted, exact)
-        prefetch_control()
-        save_controls(binary)
+        if negative_controls(__file__):
+            prefetch_control()
+            save_controls(binary)
     print('PASS: reader work journeys for S and L in all four settings, plus turns during caching')
 
 
