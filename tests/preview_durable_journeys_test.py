@@ -13,6 +13,7 @@ from preview_reader_wake_support import (
 from gate_tier import negative_controls
 from preview_driver import DOWN
 from preview_perf_p6_regression_test import QUICK_BYTES, bound, epub_bytes, run, seed_history
+from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
 from preview_reader_perf_p1_test import drop_pages, make_large_lantern_world, make_large_synthetic_world
 from preview_reader_reimport_test import diag_of, screen_of, selected_book_id
 from preview_reader_work_full_test import expect_failure
@@ -31,13 +32,18 @@ def chapter_start(binary, world):
     return page
 
 
-def resume(binary, world, page, picture=False):
+def resume(binary, world, page, kind='power-on', picture=False):
     # Include exit so a deferred full hash cannot hide behind the reopen paint.
-    steps, calls, log = run(binary, world, (BACK, BACK, RIGHT, BACK, POWER), kind='deep-sleep')
-    wake, reopen = ((72, 118, 28), (30, 73, 30)) if picture else ((17, 73, 24), (10, 61, 34))
+    steps, calls, log = run(binary, world, (BACK, BACK, RIGHT, BACK, POWER), kind=kind)
+    if picture:
+        wake = (71, 109, 28) if kind == 'power-on' else (72, 118, 28)
+        reopen = (30, 73, 30)
+    else:
+        wake = (16, 64, 24) if kind == 'power-on' else (17, 73, 24)
+        reopen = (10, 61, 34)
     for index, label, (opens, reads, stats) in ((0, 'wake', wake), (2, 'reopen', reopen)):
         step = steps[index]
-        assert step.one('pages') == page, f'{label} lost chapter start'
+        assert step.rows['pages'] == [page], f'{kind} {label} lost chapter start'
         assert step.work['refreshes'] == 1, f'{label} unexpected paints: {step.work}'
         assert 0 < step.work['opens'] <= opens and 0 < step.work['reads'] <= reads, f'{label} I/O: {step.work}'
         count = sum(row.startswith('card-stat ') for row in calls[index])
@@ -51,7 +57,7 @@ def resume(binary, world, page, picture=False):
 
 
 def insights(binary, world):
-    # Re-enter Stats after closing it. Archive validity ends at Back, so allow
+    # Re-enter Stats after closing it. Archive validity ends at Back, so require
     # one load per month on each entry, none while paging Dates, Habits or Compare.
     visit = (CONFIRM, DOWN, CONFIRM, LEFT, RIGHT, BACK, LEFT, RIGHT, RIGHT, BACK)
     steps, calls, log = run(binary, world, (BACK, BACK, RIGHT, *visit, *visit),
@@ -136,10 +142,11 @@ def main():
         seed = root / 'chapter'
         seed.mkdir()
         page = chapter_start(binary, seed)
-        resume(binary, shutil.copytree(seed, root / 'cached'), page)
-        picture = shutil.copytree(seed, root / 'picture')
-        drop_pages(picture)
-        resume(binary, picture, page, True)
+        for kind in ('power-on', 'deep-sleep'):
+            resume(binary, shutil.copytree(seed, root / f'cached-{kind}'), page, kind)
+            picture = shutil.copytree(seed, root / f'picture-{kind}')
+            drop_pages(picture)
+            resume(binary, picture, page, kind, picture=True)
         history = root / 'history'
         history.mkdir()
         seed_history(binary, history)
@@ -148,6 +155,8 @@ def main():
             replacement(binary, binary, grow)
         print('PASS chapter start, repeat Insights visits and both large-book replacements', flush=True)
         if args.negative_controls or negative_controls(__file__):
+            lost = rust_preview.control([NO_DURABLE_RESTORE], optimize=False)
+            expect_failure('power-on wake lost chapter start', resume, lost, shutil.copytree(seed, root / 'lost'), page)
             eager = rust_preview.control([('reader_image_open.rs',
                 'if was_active && !session_checkpoint {', 'if false && was_active && !session_checkpoint {',
             )], optimize=False)
@@ -160,7 +169,7 @@ def main():
                 ('sd_revision.rs', 'self.file.operation().begin_deferred_path_checks();', ''),
                 ('sd_revision.rs', 'self.file.operation().finish_deferred_path_checks()', 'true'),
             ], optimize=False)
-            expect_failure('stats, expected', resume, unbatched, seed, page)
+            expect_failure('stats, expected', resume, unbatched, shutil.copytree(seed, root / 'unbatched'), page)
             uncached = rust_preview.control([('app_runtime/history_cache.rs',
                 'slots[index].read(month, out)', 'None::<ArchiveStatus>')], optimize=False)
             expect_failure('archive reads', insights, uncached, history)
@@ -171,7 +180,8 @@ def main():
             stale = rust_preview.control([('reader_image_open.rs',
                 'if expected.is_some_and(|expected| expected != digest) {', 'if false {')], optimize=False)
             expect_failure('replacement identity', replacement, stale, binary, True)
-            print('PASS controls: extra paint, rehash, repeated stats, archive rescan, stale picture and identity')
+            print('PASS controls: lost cold restore, extra paint, rehash, repeated stats, archive rescan, '
+                  'stale picture and identity')
 
 
 if __name__ == '__main__':
