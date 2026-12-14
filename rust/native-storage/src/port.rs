@@ -9,6 +9,9 @@ pub enum Freshness {
     PathFailed,
 }
 pub use newt_core::producer_visit::MissingProbe;
+#[path = "legacy_meta.rs"]
+mod legacy_meta;
+pub use legacy_meta::HomeMetadata;
 #[path = "port_state.rs"]
 mod state;
 pub use state::{FilePortState, LoanError, CloseOutcome};
@@ -296,6 +299,9 @@ impl<S: Native> Operation<'_, '_, S> {
         true
     }
     pub fn open_read(&mut self, maximum: u32) -> bool {
+        self.open_with_fallback(maximum, None)
+    }
+    fn open_with_fallback(&mut self, maximum: u32, home: Option<&HomeMetadata<'_>>) -> bool {
         self.port.state.absent = false;
         self.port.state.invalid = false;
         if self.port.state.fd.is_some()
@@ -314,8 +320,11 @@ impl<S: Native> Operation<'_, '_, S> {
                 return self.fail();
             }
             names.push(backup);
-            self.port.state.names = Some(names);
             opened = self.io(|s| s.open(&backup, Open::ReadNonblock));
+            if opened == Err(Error::Missing) && let Some(home) = home {
+                opened = self.open_legacy_meta(home, &mut names[0]);
+            }
+            self.port.state.names = Some(names);
             self.port.state.absent = opened == Err(Error::Missing);
         }
         self.port.state.fd = opened.ok();

@@ -90,3 +90,11 @@ The host runner checks admission, index readback against the package parser,
 and pagination through the last page of every spine item in both orientations.
 It uses the suite's existing scratch banks and timeout. Its timings are host
 measurements.
+
+## Home after upgrading from v0.14.1
+
+`v0.14.1-home.zip` contains the selected book, reading position, resume and
+Meta records written by the official X3 image (`2be2e865cf39`) on a fresh
+Virtual X3. Skip Quick Start, open the CC0 fixture as `Test.epub`, turn
+three pages and return to Home. The test supplies a synthetic cover and
+compares both screens with a fresh card at the same page.
