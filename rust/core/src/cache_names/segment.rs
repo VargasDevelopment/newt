@@ -23,6 +23,8 @@ impl ChapterSegment {
 }
 /// Provider is borrowed for this operation only. Input is exactly 76 bytes;
 /// failure leaves all 128 name bytes unchanged. Success rewrites bytes 0..70.
+// Keep the encoder out of each map and segment probe's inlined body on X3.
+#[inline(never)]
 pub fn segment_name(
     segment: ChapterSegment,
     name: &mut [u8; 128],

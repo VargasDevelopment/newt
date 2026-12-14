@@ -10,6 +10,50 @@ use newt_core::{cache_names::{namespace::PageCacheNeed, segment::{MAX_PAGES, PAG
     producer_visit::MissingProbe, xml_session::ProducerBackend};
 use std::{boxed::Box, vec::Vec};
 
+#[test]
+fn chapter_output_lends_scratch_only_after_the_last_successful_write() {
+    struct Destination {
+        writes: Vec<usize>,
+        fail_at: usize,
+        committed: bool,
+    }
+    impl CacheStorage for Destination {
+        fn file_size(&mut self, _: &[u8]) -> i64 { unreachable!() }
+        fn read_at(&mut self, _: &[u8], _: u32, _: &mut [u8]) -> i32 { unreachable!() }
+        fn remove(&mut self, _: &[u8]) -> bool { unreachable!() }
+        fn begin_write(&mut self, _: &[u8]) -> bool { unreachable!() }
+        fn end_write(&mut self) -> bool { panic!("unchecked commit") }
+        fn write(&mut self, bytes: &[u8]) -> bool {
+            self.writes.push(bytes.len());
+            self.writes.len() != self.fail_at
+        }
+        fn end_write_checked(&mut self, live: &mut dyn FnMut() -> bool, scratch: Option<&mut [u8; 4096]>) -> bool {
+            scratch.expect("commit must not allocate").fill(0);
+            self.committed = live();
+            self.committed
+        }
+    }
+
+    let payload = [2; 4096 + 11];
+    for (size, fail_at, expected) in [
+        (4096, 0, &[4096][..]),
+        (payload.len(), 0, &[4096, 11][..]),
+        (payload.len(), 1, &[4096][..]),
+        (payload.len(), 2, &[4096, 11][..]),
+    ] {
+        let mut dest = Destination { writes: Vec::new(), fail_at, committed: false };
+        let mut scratch = [0; 4096];
+        let mut out = ChapterOutput { store: &mut dest, scratch: &mut scratch, used: 0 };
+        assert!(out.write(&payload[..3]));
+        let written = out.write(&payload[3..size]);
+        assert_eq!(written, fail_at != 1);
+        let sealed = written && out.end_write_checked(&mut || true, None);
+        assert_eq!(sealed, fail_at == 0);
+        assert_eq!(dest.committed, sealed);
+        assert_eq!(dest.writes, expected);
+    }
+}
+
 #[derive(Default)]
 struct Files { names: Vec<Vec<u8>>, writes: usize, probes: usize }
 impl CacheStorage for Files {

@@ -324,15 +324,16 @@ impl PageCacheWriter {
     pub fn finish(&mut self, s: &mut dyn CacheStorage, name: &[u8], m: &WriterMemory<'_>) -> bool {
         self.seal(s, name, m, None, None)
     }
+    /// The store owns any commit scratch so it can flush buffered page bytes
+    /// before lending that same memory to the checked publication.
     pub fn finish_checked(
         &mut self,
         s: &mut dyn CacheStorage,
         name: &[u8],
         m: &WriterMemory<'_>,
         receipt_live: &mut dyn FnMut() -> bool,
-        scratch: &mut [u8; 4096],
     ) -> bool {
-        self.seal(s, name, m, None, Some((receipt_live, scratch)))
+        self.seal(s, name, m, None, Some(receipt_live))
     }
     pub fn suspend(
         &mut self,
@@ -351,7 +352,7 @@ impl PageCacheWriter {
         name: &[u8],
         m: &WriterMemory<'_>,
         progress: Option<(u32, u32)>,
-        checked: Option<(&mut dyn FnMut() -> bool, &mut [u8; 4096])>,
+        checked: Option<&mut dyn FnMut() -> bool>,
     ) -> bool {
         if self.failed || !self.open {
             if self.open {
@@ -407,7 +408,7 @@ impl PageCacheWriter {
         self.raw(s, &f[..len]);
         // Preserve short circuit: stream failure here skips endWrite, unlike entry failure.
         let committed = !self.failed && match checked {
-            Some((receipt_live, scratch)) => s.end_write_checked(receipt_live, Some(scratch)),
+            Some(receipt_live) => s.end_write_checked(receipt_live, None),
             None => s.end_write(),
         };
         self.open = false;
