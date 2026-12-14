@@ -76,7 +76,8 @@ PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
 TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.md'))
-# Landing keeps its Rust owners as well as the A4 tests.
+# Both repaint tests exercise dispatch and Reading history. Landing pins the
+# Rust test count, including dispatch tests, and keeps its Rust owners too.
 A4_REPAINT_TESTS = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
 A4_ACCEPTANCE = 'a4_touch_only_acceptance_test.py'
 A4_READER_APP = 'a4_touch_only_reader_app_test.py'
