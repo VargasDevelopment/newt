@@ -3,8 +3,8 @@
 full:  every phase and every negative control (CI on release merges, nightly
        and manual runs; in CI also fresh objects and fresh toolchains).
 push:  positive tests except declared full-only suites, no negative controls.
-local: the push tier plus the negative controls of the tests this branch
-       changes or whose changed tests/ inputs they use (a worker's
+local: the push tier plus the negative controls of tests this branch
+       changes directly or through their inputs (a worker's
        per-candidate gate, tools/check.py's default, and CI on a pull request).
 
 A negative control proves a test can fail: it breaks the code on purpose and
@@ -76,10 +76,15 @@ PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
 TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.md'))
-# Product owners select moved positives only; test/harness changes select
-# mutation controls too. Deleted inputs follow the same ownership rules.
+# Both suites exercise dispatch and Reading history. Landing pins the Rust
+# test count, including dispatch tests, and keeps its normal Rust owners too.
+A4_REPAINT_TESTS = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
+A4_REPAINT_INPUTS = ('rust/salamander/input/touch_dispatch.rs', 'rust/device-ui/src/reading_history',
+                     'rust/landing.py')
+# FULL_POSITIVE_SOURCES selects only moved positives. Test inputs and the A4
+# triggers also select controls. Deleted inputs follow the same ownership rules.
 TEST_PATHS = ('tests', 'rust/tests', ':(glob)rust/*.py', ':(glob)rust/*.json', 'rust-health',
-              'tools/rust-toolchain.py', 'tools/rust_gate_families.py', *EXTRA_TEST_INPUTS,
+              'tools/rust-toolchain.py', 'tools/rust_gate_families.py', *EXTRA_TEST_INPUTS, *A4_REPAINT_INPUTS,
               *(path for roots in FULL_POSITIVE_SOURCES.values() for path in roots))
 
 
@@ -119,7 +124,9 @@ def changed_tests(root, changed):
     tests/ files (an include, path or module). None, meaning all, when a changed
     file has no such test: more work, never less proof."""
     root = Path(root)
-    positives = {key for name in changed for key in positive_owners(name)}
+    selected = {key for name in changed for key in positive_owners(name)}
+    if any(name == source or name.startswith(source + '/') for name in changed for source in A4_REPAINT_INPUTS):
+        selected.update(A4_REPAINT_TESTS)
     changed = [name for name in changed if not positive_owners(name)
                and (name.startswith(('tests/', 'rust/tests/', 'rust-health/'))
                     or name in SHARED_INPUTS or name in EXTRA_TEST_INPUTS
@@ -147,7 +154,7 @@ def changed_tests(root, changed):
                     reached.add(other)
                     pending.append(other)
         sources[script.name] = {path.name for path in reached | {script}}
-    selected = set(rust_selected) | positives
+    selected.update(rust_selected)
     for name in map(lambda path: Path(path).name, native):
         users = {script for script, used in sources.items()
                  if name in used or name.split('.')[0].startswith(script.removesuffix('_test.py'))}
