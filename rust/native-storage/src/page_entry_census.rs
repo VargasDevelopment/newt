@@ -308,8 +308,14 @@ pub fn entry_census<N: PageEntries>(native:&mut N,request:Request<'_>)->Grant {
     }
 }
 
-fn legacy_or_temp_for(folder: SweepFolder, name: &[u8]) -> bool {
+fn legacy_or_temp_for(folder: SweepFolder, name: &[u8], bytes: u64) -> bool {
     let parsed = PageName::parse(Some(name));
+    // Keep possible v0.14.1 records and backups for Home and rollback. Even
+    // the smallest (an 80-byte estimate) must have an NTCC footer.
+    if folder == SweepFolder::Meta && parsed.form != Form::Temporary
+        && bytes >= 80 + u64::from(crate::chapter_cache::FOOTER_BYTES) {
+        return false;
+    }
     let belongs = match folder {
         SweepFolder::Meta => matches!(parsed.kind, NameKind::Progress | NameKind::Semantic | NameKind::Identity),
         SweepFolder::Imported => matches!(parsed.kind, NameKind::Receipt | NameKind::SourceHints),
@@ -318,7 +324,7 @@ fn legacy_or_temp_for(folder: SweepFolder, name: &[u8]) -> bool {
 }
 
 /// Bounded one-time migration sweep for `Cache/Meta/` and `Cache/Imported/`:
-/// removes up to `VICTIMS` pre-P2b long-named files or orphan 8.3 temporaries
+/// removes up to `VICTIMS` obsolete long-named files or orphan temporaries
 /// in one `sized=true` pass (verifying regular files before unlink). Live 8.3
 /// canonical/backup records and unknown files are never touched.
 /// Caller invariant: no `Meta/` or `Imported/` temporary outlives its
@@ -358,7 +364,7 @@ pub fn sweep_legacy_folder<N: PageEntries>(
         }
         if cancel.cancelled() { stopped = true; return false; }
         let Some(name) = entry.name else { return true; };
-        if !legacy_or_temp_for(target, name) { return true; }
+        if !legacy_or_temp_for(target, name, entry.bytes) { return true; }
         if deleted >= VICTIMS as u32 {
             more = true;
             return false;

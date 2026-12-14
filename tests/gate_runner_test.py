@@ -429,6 +429,7 @@ class PlanTests(unittest.TestCase):
                                'preview_perf_p2a_test.py', 'preview_perf_p2b_test.py',
                                'preview_perf_p6_regression_test.py', 'preview_reader_work_full_test.py',
                                'preview_reader_home_projection_test.py', 'preview_reader_wake_progress_test.py',
+                               'preview_reader_upgrade_home_test.py',
                                'preview_reader_finish_test.py', 'preview_reader_reimport_test.py',
                                'preview_reader_reflow_test.py',
                                'preview_reader_work_test.py',
