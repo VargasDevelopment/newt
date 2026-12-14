@@ -479,17 +479,13 @@ impl<S: Native> Operation<'_, '_, S> {
             };
         }
         if !self.port.state.writing && self.port.state.names.is_some() {
-            let legacy = self.port.route.cancel().legacy_metadata().is_some();
-            if !matches!(self.io_state(|s, state| {
-                if legacy {
-                    // Only the legacy backup requires an absent long canonical.
-                    let path = &state.names.as_ref().ok_or(Error::Other)?[0];
-                    let canonical = path.strip_suffix(".bak").ok_or(Error::Missing)?;
-                    s.stat(canonical, false)
-                } else {
-                    s.stat(&state.path[..usize::from(state.final_bytes)], false)
-                }
-            }), Err(Error::Missing)) {
+            let current = if self.port.route.cancel().legacy_metadata().is_some() {
+                self.legacy_name_current()
+            } else {
+                matches!(self.io_state(|s, state|
+                    s.stat(&state.path[..usize::from(state.final_bytes)], false)), Err(Error::Missing))
+            };
+            if !current {
                 self.settle(false);
                 return Freshness::PathFailed;
             }

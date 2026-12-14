@@ -102,12 +102,25 @@ impl HomeMetadata<'_> {
 }
 
 impl<S: Native> Operation<'_, '_, S> {
+    // Short and long records can coexist. Only a long backup depends on
+    // its long canonical still being absent.
+    #[inline(never)]
+    pub(super) fn legacy_name_current(&mut self) -> bool {
+        self.io_state(|s, state| {
+            let path = state.names.as_ref().and_then(|names| names.first()).ok_or(Error::Other)?;
+            Ok(match path.strip_suffix(".bak") {
+                Some(canonical) => matches!(s.stat(canonical, false), Err(Error::Missing)),
+                None => true,
+            })
+        }).unwrap_or(false)
+    }
+
     #[inline(never)]
     pub(super) fn open_legacy_meta(&mut self, home: &HomeMetadata<'_>) -> Result<i32> {
         let short = ShortName::parse(self.suffix().as_bytes()).ok_or(Error::Missing)?;
         let mut names = Vec::new();
         names.try_reserve_exact(1).map_err(|_| Error::Other)?;
-        names.push(self.port.state.path);
+        names.extend_from_slice(core::slice::from_ref(&self.port.state.path));
         let path = &mut names[0];
         home.replace_leaf(path, self.port.route.key_bytes(), short).ok_or(Error::Missing)?;
         let opened = match self.io(|s| s.open(path, Open::ReadNonblock)) {

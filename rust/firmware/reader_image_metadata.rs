@@ -126,7 +126,7 @@ impl Runtime {
         if verification.state() != crate::reader_verification::Verification::Verified { return; }
         let flags = &mut verification.control().flags;
         if !flags.title_due(quiet) { return; }
-        let digest = *selection.digest();
+        let digest = selection.digest();
         let lookup = TitleLookup { queue, stopped: core::cell::Cell::new(false) };
         let mut wrote = false;
         let attempt = home.with_reader_io(|scope| {
