@@ -3,7 +3,7 @@
 //! the OPF. The index retains a title but has no author.
 use super::*;
 use newt_core::{
-    reading_stats::{StatsState, finished, DAY_UNSET},
+    reading_stats::StatsState,
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     xml_session::SourcePolicy, zip_window::source::BookSource,
 };
@@ -14,21 +14,37 @@ impl SourcePolicy for Stop<'_> {
     fn result(&self, ok: bool) -> bool { ok && !self.cancelled() }
 }
 
+// The selected file watches the reader deadline. A queued key must also
+// stop an idle ZIP directory walk, before it reaches the XML parser.
+struct MetadataSource<'a>(&'a mut dyn BookSource, &'a dyn StatsRequest);
+impl BookSource for MetadataSource<'_> {
+    fn size(&self) -> u64 { self.0.size() }
+    fn read_at(&mut self, at: u64, out: &mut [u8]) -> i32 {
+        if self.1.cancelled() { -1 } else { self.0.read_at(at, out) }
+    }
+}
+
 impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     #[inline(never)]
     pub(crate) fn retain_title<'io, P: CardPort>(
         &mut self, io: &'io UiIo, card: &mut P,
         resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        source: &mut dyn BookSource, digest: &Digest, request: &dyn StatsRequest,
+        source: &mut impl newt_reader_ui::SourceOperations, digest: &Digest, request: &dyn StatsRequest,
     ) {
-        if request.cancelled() || self.facts.barrier_owed()
+        if request.cancelled() || self.facts.barrier_owed() || !source.source_verified() || source.digest() != *digest
             || self.checkpoint.acknowledged_for(digest).is_none() { return; }
         let mut access = resources.pages.0.access();
         let mut medium = MountedStateMedium::new(io, Some(&mut access));
         let mut native = card.port(io);
         let mut store = ReadingStateRouter::new(NvsBlobBackend::new(&mut *self.nvs),
             &mut *self.facts, &mut medium, &mut native);
-        capture(&mut store, resources.storage, &mut resources.parser, source, digest, request);
+        // The selected descriptor was already verified. An optional read
+        // must neither rescan receipt blocks nor invalidate a live receipt.
+        let mut read = |raw: &mut dyn BookSource| {
+            capture(&mut store, resources.storage, &mut resources.parser, raw, digest, request);
+        };
+        let session = source.with_producer_source(|s| s.map(|s| s.with_held_source(&mut read)));
+        if session.is_none() { read(source); }
     }
 }
 
@@ -43,13 +59,12 @@ fn capture<B: StatsBackend>(
     if stats.load_title(digest, |_, _| {}) != StatsLoad::Absent || request.cancelled() { return; }
     let mut state = StatsState::default();
     if stats.load_ledger(&mut state) != StatsLoad::Loaded || request.cancelled() { return; }
-    let Some(ledger) = state.seeded().filter(|l| l.leases(digest)) else { return };
-    let facts = ledger.lease_facts();
-    if facts.first_day == DAY_UNSET && !finished(facts) { return; }
+    if !state.seeded().is_some_and(|l| l.leases(digest)) { return; }
 
     // Keep both the native display and the retained stylesheet intact.
     let _ = storage.with_frame_scratch(|scratch| {
-        newt_phased_reader::phase_storage::book_metadata(source, parser, &Stop(request), scratch,
+        let mut source = MetadataSource(source, request);
+        newt_phased_reader::phase_storage::book_metadata(&mut source, parser, &Stop(request), scratch,
             |title, author| {
                 if let Some(effects) = StatsStore::<B>::begin_effects(Some(&mut || request.cancelled())) {
                     let _ = stats.save_title(&effects, digest, title, author);

@@ -129,7 +129,7 @@ where
                             mark,
                         },
                     );
-                    if ui.notice == ReaderUiNotice::None && revision.source_verified() && revision.digest() == opened_digest {
+                    if ui.notice == ReaderUiNotice::None {
                         checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
                     }
                     break Some(ReaderUiIntent::Repaint);
@@ -191,6 +191,10 @@ where
                         if let Some((anchor, _)) = reflow {
                             candidate.locator = anchor;
                         }
+                        // Only a newly qualified reading session earns a label probe.
+                        // A turn, accepted open or exit never pays for one.
+                        let retain_title = idle && !accepted_open_owed && candidate.qualified_sessions >
+                            checkpoint.checkpoint.acknowledged_for(&opened_digest).map_or(0, |p| p.qualified_sessions);
                         let commit_reading = reflow.is_none();
                         checkpoint.save_admitted_core(
                             io,
@@ -225,6 +229,9 @@ where
                         PendingRecovery::complete_checkpoint(&mut resources.recovery, checkpoint.checkpoint,
                             candidate, resources.settings, &opened_digest);
                         if checkpoint_verified(checkpoint.checkpoint) {
+                            if retain_title {
+                                checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
+                            }
                             accepted_open_owed = false;
                             if checkpoint.checkpoint.notice().is_none() {
                                 resources.recovery = None;
@@ -252,9 +259,6 @@ where
                             now(),
                             StatsOperation::Idle,
                         ) {
-                            if revision.source_verified() && revision.digest() == opened_digest {
-                                checkpoint.retain_title(io, card, resources, revision, &opened_digest, request);
-                            }
                             // An attempted seed/fold consumes this quiet turn too.
                             idle_quiet_from = Some(now());
                             continue;
