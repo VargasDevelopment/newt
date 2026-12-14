@@ -78,6 +78,10 @@ impl Target {
                     otadata: 0xe000,
                 },
                 partition_csv: "rust/firmware/x3_existing_partitions.csv",
+                partition_table_sha256: [
+                    0x33, 0x4c, 0x95, 0x53, 0xe2, 0x79, 0x91, 0x07, 0xed, 0x33, 0xeb, 0x90, 0x57, 0xf8, 0x66, 0x1c,
+                    0x6d, 0xd7, 0x57, 0xc6, 0x62, 0xa6, 0x61, 0xed, 0xac, 0x6c, 0x73, 0xbb, 0x99, 0xae, 0x7d, 0x5e,
+                ],
                 legacy_release_alias: true,
             },
             Self::A4 => TargetProfile {
@@ -96,6 +100,10 @@ impl Target {
                     otadata: 0xe000,
                 },
                 partition_csv: "rust/firmware/a4_partitions.csv",
+                partition_table_sha256: [
+                    0x71, 0xf9, 0xca, 0x09, 0x80, 0x94, 0x77, 0xff, 0xaf, 0x57, 0xc3, 0xb5, 0x1c, 0xc2, 0xdd, 0xce,
+                    0x1f, 0x0c, 0x1e, 0x00, 0x91, 0x98, 0x88, 0x32, 0x38, 0x3d, 0xa8, 0x68, 0xa3, 0xbc, 0xf9, 0x94,
+                ],
                 legacy_release_alias: false,
             },
         }
@@ -113,6 +121,10 @@ pub struct TargetProfile {
     pub capabilities: Capabilities,
     pub slots: SlotGeometry,
     pub partition_csv: &'static str,
+    /// SHA-256 of the whole 0xC00-byte table `partition_csv` builds (entries,
+    /// MD5 entry, erased tail), as the bootloader reads it at 0x8000.
+    /// tests/device_registry_test.py pins it to the CSV.
+    pub partition_table_sha256: [u8; 32],
     pub legacy_release_alias: bool,
 }
 

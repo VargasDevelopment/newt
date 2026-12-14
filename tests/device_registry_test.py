@@ -2,6 +2,7 @@
 """Check the generated device contracts. Pass --write to regenerate them."""
 import argparse
 import csv
+import hashlib
 import json
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/tests/inflate')]
 from code_health_flash_policy import usable_flash
+from device_profiles import partition_table
 from gate_tier import negative_controls
 from run_support import Run, verify_tools
 
@@ -43,6 +45,8 @@ def check_profiles():
         assert [offsets[f'app{idx}'] for idx in range(2)] == [
             (at, slots['bytes']) for at in slots['offsets']], partitions
         assert slots['usableBytes'] == usable_flash(slots['bytes']), partitions
+        # The firmware installs only under this table (board/image.rs table_is_current).
+        assert profile['partitionTableSha256'] == hashlib.sha256(partition_table(profile['partitions'])).hexdigest(), partitions
     assert registry['devices'][0]['slots']['usableBytes'] == 7_016_448
 
 

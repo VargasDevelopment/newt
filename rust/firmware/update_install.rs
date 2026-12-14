@@ -98,6 +98,11 @@ impl<'sdk, P: FnMut(&mut newt_c3_board::Board<'sdk>, u32, u32)> Ports for Slots<
     fn selection_unconfirmed(&mut self) -> bool { *self.selection }
     fn mark_selection_unconfirmed(&mut self) { *self.selection = true; }
     fn slot_bytes(&mut self) -> u32 {
+        // A4 has a factory table and a planned larger one. Install only under
+        // the exact table this build's caps were checked against: zero refuses
+        // before any write. The X3 has only ever had one table.
+        #[cfg(feature = "a4")]
+        if !self.partitions.table_is_current() { return 0; }
         match (self.partitions.app_bytes(0), self.partitions.app_bytes(1)) {
             (Ok(a), Ok(b)) if a == b => a,
             _ => 0,

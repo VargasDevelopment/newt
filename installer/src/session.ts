@@ -5,7 +5,7 @@ import { md5Hex } from './digest.ts';
 import type { TargetProfile } from './device-registry.ts';
 import { romChip } from './devices.ts';
 import { identifyTarget } from './identify.ts';
-import { type FileProblem, type Firmware, slotImageIntact } from './image.ts';
+import { type FileProblem, type Firmware, imageCeiling, slotImageIntact } from './image.ts';
 import { slotLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
 import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason, SECTOR } from './slots.ts';
 
@@ -100,7 +100,7 @@ async function survey(device: Device, firmware: Firmware, status: (screen: Scree
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
   const found = plan(layout, ota, heads, profile);
-  if (firmware.image.length > layout.slots[found.target].size) return { code: 'bad-file', problem: 'too-large' };
+  if (firmware.image.length > imageCeiling(firmware.identity, profile)) return { code: 'bad-file', problem: 'too-large' };
   status({ kind: 'checking' });
   const kept = layout.slots[found.running];
   if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running], profile)))

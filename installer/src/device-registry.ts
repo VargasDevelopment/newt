@@ -28,6 +28,7 @@ export const deviceRegistry = {
         {"type": 1, "subtype": 130, "offset": 15663104, "size": 1048576, "label": "spiffs", "flags": 0},
         {"type": 1, "subtype": 3, "offset": 16711680, "size": 65536, "label": "coredump", "flags": 0}
       ],
+      "partitionTableSha256": "334c9553e2799107ed33eb9057f8661c6dd757c662a661edac6c73bb99ae7d5e",
       "legacyReleaseAlias": true
     },
     {
@@ -53,6 +54,7 @@ export const deviceRegistry = {
         {"type": 1, "subtype": 130, "offset": 15663104, "size": 1048576, "label": "spiffs", "flags": 0},
         {"type": 1, "subtype": 3, "offset": 16711680, "size": 65536, "label": "coredump", "flags": 0}
       ],
+      "partitionTableSha256": "71f9ca09809477ffaf57c3b51cc2ddce1f0c1e0091988832383da868a3bcf994",
       "legacyReleaseAlias": false
     }
   ]

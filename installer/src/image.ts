@@ -153,6 +153,13 @@ export function firmwareName(image: SlotImage): string {
   }
 }
 
+// The most of a slot an image may fill. Newt keeps its build's reserve
+// (usableBytes) however it arrives; another firmware may fill the slot, as its
+// own updater would.
+export function imageCeiling(identity: SlotImage, profile: TargetProfile): number {
+  return identity.kind === 'newt' ? profile.slots.usableBytes : profile.slots.bytes;
+}
+
 export type FileProblem = 'not-firmware' | 'damaged' | 'too-large' | 'extra-data' | 'other-device-newt';
 export type Checked = { readonly ok: true; readonly firmware: Firmware } | { readonly ok: false; readonly problem: FileProblem };
 
@@ -166,7 +173,7 @@ export async function checkFile(data: Uint8Array, profile: TargetProfile): Promi
   if (identity.kind === 'empty' || identity.kind === 'invalid') return { ok: false, problem: 'not-firmware' };
   const length = imageLength(data, profile);
   if (length === null) return { ok: false, problem: 'not-firmware' };
-  if (length > profile.slots.bytes) return { ok: false, problem: 'too-large' };
+  if (length > imageCeiling(identity, profile)) return { ok: false, problem: 'too-large' };
   if (hasNonErasedTail(data, length)) return { ok: false, problem: 'extra-data' };
   const image = data.subarray(0, length);
   if (!(await imageIntact(image, length, profile))) return { ok: false, problem: 'damaged' };
