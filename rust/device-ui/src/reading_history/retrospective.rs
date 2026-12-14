@@ -2,17 +2,17 @@
 //! Monthly daily bars and Annual month spines share the same shelf and zero scale.
 #![forbid(unsafe_code)]
 
-use super::{CONTENT_TOP, Line, MONTHS, NAV_RULE_Y, PAGE_LEFT, PAGE_WIDTH, activity, month_name};
+use super::{CONTENT_TOP, Line, MONTHS, NAV_RULE_Y, PAGE_LEFT, PAGE_WIDTH, activity, axis::{self, TimeAxis}, month_name};
 use crate::{UiCanvas, text, width};
-use newt_core::reading_history::{BookSummary, Lookup, Observation, Retrospective};
+use newt_core::reading_history::{BookLabel, BookSummary, Lookup, Observation, Retrospective};
 use newt_ui_canvas::{CROSSHATCH, HATCH_FWD};
 
 const TOP: i32 = CONTENT_TOP + 14;
 const SHELF: i32 = NAV_RULE_Y - 214;
-const HEIGHT: i32 = SHELF - TOP - 124;
+const HEIGHT: i32 = SHELF - TOP - 132;
 
 #[inline(never)]
-pub(super) fn draw(c: &mut UiCanvas<'_>, r: &Retrospective, lookup: Lookup, books: &BookSummary) {
+pub(super) fn draw(c: &mut UiCanvas<'_>, r: &Retrospective, lookup: Lookup, books: &BookSummary, titles: &[BookLabel; 2]) {
     let mut buf = [0; 128];
     let mut l = Line::new(&mut buf);
     if !r.annual {
@@ -45,7 +45,7 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, r: &Retrospective, lookup: Lookup, book
     }
     activity::draw_fit_para(c, PAGE_LEFT, SHELF + 35, &buf, 19, PAGE_WIDTH, 52);
     if lookup == Lookup::Ready {
-        super::books::finishes(c, books, &mut buf);
+        super::books::finishes(c, books, titles, &mut buf);
     }
     let mut l = Line::new(&mut buf);
     if r.clock_unset { l.str("The clock is unset. "); }
@@ -109,21 +109,15 @@ fn observation(r: &Retrospective, buf: &mut [u8]) {
 fn chart(c: &mut UiCanvas<'_>, r: &Retrospective, markers: u32) {
     let max = r.bars().flatten().max().unwrap_or(0);
     let mut buf = [0; 48];
-    let mut l = Line::new(&mut buf);
-    l.str(if r.annual { "Time per month" } else { "Time per day" });
-    if max > 0 {
-        l.str(" · 0 to ");
-        l.dur(max, true);
-    }
-    text(c, PAGE_LEFT, TOP + 92, &buf, 17, false, PAGE_WIDTH - 110);
+    let label: &[u8] = if r.annual { b"Time per month" } else { b"Time per day" };
+    text(c, PAGE_LEFT, TOP + 92, label, 17, false, PAGE_WIDTH - 110);
     if r.bars().any(|v| v.is_none()) {
-        let x = PAGE_LEFT + PAGE_WIDTH - 87;
-        activity::draw_cross(c, x, TOP + 101, 5);
-        text(c, x + 13, TOP + 92, b"No data", 17, false, 74);
+        axis::missing_key(c, TOP + 92);
     }
-    c.rect(PAGE_LEFT, SHELF, PAGE_WIDTH, 1, true);
+    let axis = TimeAxis::new(max, HEIGHT);
+    axis.draw(c, SHELF);
     let n = r.slots();
-    let center = |i: usize| PAGE_LEFT + (2 * i as i32 + 1) * PAGE_WIDTH / (2 * n as i32);
+    let center = |i: usize| axis::center(i, n);
     for (i, value) in r.bars().enumerate() {
         let x = center(i);
         let marked = !r.annual && markers & (1 << i) != 0;
@@ -134,14 +128,14 @@ fn chart(c: &mut UiCanvas<'_>, r: &Retrospective, markers: u32) {
             None => activity::draw_cross(c, x, SHELF - 8, 4),
             Some(0) => c.outline(x - 2, SHELF - 6, 5, 5),
             Some(sec) => {
-                let h = ((sec * HEIGHT as u32 + max / 2) / max).max(1) as i32;
+                let h = axis.rise(sec).max(1);
                 if r.annual {
                     spine(c, x - 14, h, r.peak() == Some(i));
                 } else if marked {
-                    c.rect(x - 5, SHELF - h, 11, h, true);
+                    c.rect(x - 4, SHELF - h, 9, h, true);
                 } else {
-                    c.outline(x - 5, SHELF - h, 11, h);
-                    for y in SHELF - h..SHELF { c.span(y, x - 5, x + 6, &HATCH_FWD); }
+                    c.outline(x - 4, SHELF - h, 9, h);
+                    for y in SHELF - h..SHELF { c.span(y, x - 4, x + 5, &HATCH_FWD); }
                 }
             }
         }

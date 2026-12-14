@@ -2,6 +2,7 @@
 //! Explicit book lookups use the mounted, read-only stats loader. Leave a
 //! queued input with its original consumer, including Power and A4 contacts.
 use super::*;
+use newt_sdk_heap::Fixed;
 use newt_core::{
     book_days::BookDays,
     book_days_store::{load_book_days, load_day_block},
@@ -27,11 +28,16 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
         };
         // The logical counting screen has already been published. Its next
         // use is a full composition. No display or reader-owned bank is lent.
-        let Some(bytes) = logical.first_chunk_mut::<BOOK_LOAN>() else {
+        if logical.len() < BOOK_LOAN {
             visit.lookup = Lookup::Refused;
             return true;
         };
-        let mut scan = BookScan::new(bytes);
+        let Some(mut details) = Fixed::try_new_with(|| BookDetails {
+            result: BookResult::Summary(BookSummary::default()), titles: Default::default(),
+        }) else {
+            visit.lookup = Lookup::Refused;
+            return true;
+        };
         let result = self.history_store(|store, io, mount| {
             let HomeRefresh::Stats(saved) = cache else { return None; };
             if saved.mount != mount { return None; }
@@ -46,18 +52,22 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             let status = classify_cross_ink_load(loaded, copy.status);
             let cross = (status == ArchiveStatus::Loaded).then(|| cross_ink_history(&copy));
             if snapshot_revision(ledger, cross.as_ref(), status) != visit.snapshot_rev() { return None; }
+            let mut scan = BookScan::new(logical.first_chunk_mut::<BOOK_LOAN>()?);
             scan.prepare(visit, ledger, status == ArchiveStatus::Absent, &mut |m, out| {
                 if pending() { ArchiveStatus::Unavailable } else { saved.months.load(&mut stats, m, out) }
             });
             if queue.pending() || !walk(&mut scan, ledger, &mut stats, io, &mut pending) { return None; }
-            Some(scan.finish(ledger))
+            details.result = scan.finish(ledger);
+            let targets = scan.title_digests();
+            crate::reader_image::resolve_titles(io, queue, logical, targets, &mut details.titles);
+            Some(details)
         }).flatten();
         if queue.pending() {
             visit.lookup = Lookup::Interrupted;
             return false;
         }
         if result.is_none() && let HomeRefresh::Stats(saved) = cache { saved.months.clear_months(); }
-        if let Some(result) = result.filter(|r| !matches!(r, BookResult::Summary(b) if b.partial && visit.view == HistoryView::AllTime)) {
+        if let Some(result) = result.filter(|r| !matches!(r.result, BookResult::Summary(b) if b.partial && visit.view == HistoryView::AllTime)) {
             if let HomeRefresh::Stats(saved) = cache { saved.books = Some(result); }
             visit.lookup = Lookup::Ready;
         } else {
@@ -97,7 +107,7 @@ fn walk<B: StatsBackend>(scan: &mut BookScan, ledger: &StatsLedger, stats: &mut 
             }
             if ledger.leases(&digest) { continue; }
         }
-        if let Some(span) = scan.facts(&facts) {
+        if let Some(span) = scan.facts(&digest, &facts) {
             if pending() { break false; }
             let mut head = BookDays::default();
             if load_book_days(stats, &digest, &mut head) != StatsLoad::Loaded {

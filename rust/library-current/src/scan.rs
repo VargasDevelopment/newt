@@ -140,15 +140,27 @@ fn scan_walk(
     };
     catalog.reset(LibraryStatus::Ok);
     let result = walk(root, &mut scratch, seen, folders, p,
-        Some(CatalogWalk { catalog, files, proof, listing, spill }));
+        Walk::Catalog(CatalogWalk { catalog, files, proof, listing, spill }));
     if result.is_none() && catalog.status() == LibraryStatus::Ok { catalog.reset(LibraryStatus::Unavailable); }
     result
+}
+
+enum Walk<'a, 'b> {
+    Catalog(CatalogWalk<'a, 'b>),
+    Visit(&'a mut dyn Visitor),
+    Presence,
+}
+
+impl Walk<'_, '_> {
+    fn omit(&mut self, reason: LibraryOmission) {
+        if let Self::Catalog(target) = self { target.catalog.omit(reason); }
+    }
 }
 
 #[inline(never)]
 fn walk(
     root: &[u8], scratch: &mut [u8], seen: &mut Report, folders: &mut dyn Folders,
-    p: &mut dyn Progress, mut target: Option<CatalogWalk<'_, '_>>,
+    p: &mut dyn Progress, mut mode: Walk<'_, '_>,
 ) -> Option<WalkResult> {
     let (full, lengths) = scratch.split_at_mut(256);
     seen.entries = 0;
@@ -183,6 +195,7 @@ fn walk(
     };
     let mut spill_ok = true;
     while open != 0 {
+        if matches!(&mode, Walk::Visit(v) if v.done()) { break; }
         let depth = open - 1;
         full[usize::from(lengths[depth])] = 0;
         let entry = folders.next(depth, full);
@@ -199,7 +212,7 @@ fn walk(
                 if depth == 0 {
                     failed = matches!(read, Read::Failed) || !closed;
                 } else if matches!(read, Read::Failed) {
-                    if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
+                    mode.omit(LibraryOmission::Folder);
                 }
                 continue;
             }
@@ -211,7 +224,7 @@ fn walk(
             } => {
                 seen.entries += 1;
                 if seen.entries > ENTRIES {
-                    if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Stopped); }
+                    mode.omit(LibraryOmission::Stopped);
                     break;
                 }
                 pace(p, seen.entries);
@@ -219,10 +232,10 @@ fn walk(
                     && full[root.len()..usize::from(lengths[depth])].eq_ignore_ascii_case(b"/Newt");
                 if !dot && !(folder && (hidden || newt)) {
                     if folder {
-                        if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
+                        mode.omit(LibraryOmission::Folder);
                     } else if epub && !newt {
-                        if target.is_none() { result.found = true; break; }
-                        if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Name); }
+                        if matches!(mode, Walk::Presence) { result.found = true; break; }
+                        mode.omit(LibraryOmission::Name);
                     }
                 }
                 continue;
@@ -230,7 +243,7 @@ fn walk(
         };
         seen.entries += 1;
         if seen.entries > ENTRIES {
-            if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Stopped); }
+            mode.omit(LibraryOmission::Stopped);
             break;
         }
         pace(p, seen.entries);
@@ -250,7 +263,7 @@ fn walk(
             }
             let books = newt || (depth == 0 && n.eq_ignore_ascii_case(b"Newt"));
             if depth == DEPTH || n.contains(&b':') || (!books && length + 1 + n.len() + 8 > 96) {
-                if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
+                mode.omit(LibraryOmission::Folder);
                 continue;
             }
             let start = usize::from(lengths[depth]);
@@ -258,7 +271,7 @@ fn walk(
             full[start + 1..start + 1 + n.len()].copy_from_slice(n);
             full[start + 1 + n.len()] = 0;
             if !folders.open(depth + 1, full) {
-                if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Folder); }
+                mode.omit(LibraryOmission::Folder);
                 continue;
             }
             lengths[open] = u8::try_from(start + 1 + n.len()).unwrap();
@@ -270,7 +283,7 @@ fn walk(
             continue;
         }
         if n.contains(&b':') {
-            if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Name); }
+            mode.omit(LibraryOmission::Name);
             continue;
         }
         let mut card = [0; 96];
@@ -278,7 +291,7 @@ fn walk(
             &name
         } else {
             if length + 1 + n.len() >= 96 {
-                if let Some(target) = target.as_mut() { target.catalog.omit(LibraryOmission::Name); }
+                mode.omit(LibraryOmission::Name);
                 continue;
             }
             card[..length].copy_from_slice(relative);
@@ -291,7 +304,11 @@ fn walk(
             card[length + 1..length + 1 + n.len()].copy_from_slice(n);
             &card
         };
-        let Some(target) = target.as_mut() else {
+        if let Walk::Visit(v) = &mut mode {
+            v.book(listed, bytes);
+            continue;
+        }
+        let Walk::Catalog(target) = &mut mode else {
             result.found = true;
             break;
         };
@@ -324,7 +341,7 @@ fn walk(
     if failed {
         return None;
     }
-    let Some(CatalogWalk { catalog, .. }) = target else { return Some(result); };
+    let Walk::Catalog(CatalogWalk { catalog, .. }) = mode else { return Some(result); };
     seen.compared = compared;
     if catalog.finish() != LibraryStatus::Ok {
         return None;
@@ -722,6 +739,20 @@ pub fn has_books(root: &[u8], folders: &mut dyn Folders) -> bool {
     let Some(root) = root.strip_suffix(&[0]) else { return false; };
     if root.len() + 96 + 16 >= 256 { return false; }
     let mut scratch = [0; 256 + DEPTH + 1];
-    walk(root, &mut scratch, &mut Report::default(), folders, &mut NoProgress, None)
+    walk(root, &mut scratch, &mut Report::default(), folders, &mut NoProgress, Walk::Presence)
         .is_some_and(|result| result.found)
+}
+
+/// Read-only traversal with the same path encoding and limits as Books.
+/// A visitor can stop between entries without building or spilling a catalog.
+pub trait Visitor {
+    fn done(&self) -> bool;
+    fn book(&mut self, name: &Name, bytes: u32);
+}
+
+pub fn visit_books(root: &[u8], folders: &mut dyn Folders, visitor: &mut dyn Visitor) {
+    let Some(root) = root.strip_suffix(&[0]) else { return };
+    if root.len() + 96 + 16 >= 256 { return; }
+    let mut scratch = [0; 256 + DEPTH + 1];
+    walk(root, &mut scratch, &mut Report::default(), folders, &mut NoProgress, Walk::Visit(visitor));
 }

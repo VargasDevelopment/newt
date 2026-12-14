@@ -2,7 +2,7 @@
 //! Read-only Reading history composition for `Screen::Stats`.
 //! Observe the clock once and check the mounted snapshot on each composition.
 use crate::{
-    app_runtime::{history_cache::HistoryCache, home_refresh::HomeRefresh},
+    app_runtime::{history_cache::{BookDetails, HistoryCache}, home_refresh::HomeRefresh},
     home_startup::{FirmwareCard, HomeRuntime},
     nvs::{self, NvsBlobBackend},
     reading_state_medium::MountedStateMedium,
@@ -139,7 +139,8 @@ fn read_history<B: StatsBackend>(
     let HomeRefresh::Stats(saved) = cache else { return StatsResult::Unavailable; };
     if import_status == ArchiveStatus::Unavailable { saved.months.clear_months(); }
     if !same_rev || visit.lookup != Lookup::Ready { saved.books = None; }
-    let books = saved.books.as_ref();
+    let details = saved.books.as_deref();
+    let books = details.map(|b| &b.result);
     let summary = match books {
         Some(BookResult::Summary(s)) => *s,
         _ => BookSummary::default(),
@@ -266,22 +267,25 @@ fn read_history<B: StatsBackend>(
         }
         HistoryView::ByBook => {
             if let Some(date) = visit.calendar_date() {
-                let mut chart = BookChart::default();
-                if let Some(BookResult::Examples(rows, partial)) = books {
-                    chart.rows = *rows;
-                    chart.partial = *partial;
+                view.content = HistoryContent::ByBook(BookChart::default());
+                if let HistoryContent::ByBook(chart) = &mut view.content {
+                    if let Some(BookDetails { result: BookResult::Examples(rows, partial), titles }) = details {
+                        chart.rows = *rows;
+                        chart.titles = *titles;
+                        chart.partial = *partial;
+                    }
+                    chart.query(date.month_key(), today, ledger, &mut load);
+                    visit.offer_books(!prior_future && chart.elapsed > 0 && ledger.oldest_month() != 0);
                 }
-                chart.query(date.month_key(), today, ledger, &mut load);
-                visit.offer_books(!prior_future && chart.elapsed > 0 && ledger.oldest_month() != 0);
-                view.content = HistoryContent::ByBook(chart);
             } else {
                 view.content = HistoryContent::Undated;
             }
         }
         HistoryView::Monthly | HistoryView::Annual => {
             if let Some(date) = visit.calendar_date() {
-                view.content = HistoryContent::Retrospective(Retrospective::default(), summary);
-                if let HistoryContent::Retrospective(ref mut review, _) = view.content {
+                let titles = details.map_or_else(Default::default, |b| [b.titles[0], b.titles[1]]);
+                view.content = HistoryContent::Retrospective(Retrospective::default(), summary, titles);
+                if let HistoryContent::Retrospective(ref mut review, _, _) = view.content {
                     query_retrospective_into(
                         date, visit.view == HistoryView::Annual, today, ledger, cross_ref,
                         visit.accounting_verified(), &mut load, review,

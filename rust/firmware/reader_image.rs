@@ -91,6 +91,9 @@ mod picture_native;
 mod picture_work;
 #[path = "reader_standalone_open.rs"]
 mod standalone_open;
+#[path = "reader_book_titles.rs"]
+mod book_titles;
+pub(crate) use book_titles::resolve_titles;
 #[path = "reader_image_open.rs"]
 mod open;
 use open::OpenOrigin;
@@ -122,27 +125,34 @@ fn millis() -> u32 {
 /// Frozen SdLibrary::sameBook: two current stats and two existing hint records,
 /// one at a time. A miss never falls back to hashing either book's contents.
 pub fn same_books(io: &newt_native_io::UiIo, kept: &[u8], copy: &[u8]) -> bool {
+    // Frozen cacheRoute(...,{}) supplies no cancellation hook for sameBook.
+    struct LibraryScan;
+    impl newt_native_storage::Authority for LibraryScan { fn cancelled(&self) -> bool { false } }
     let mut digests = [[0; 32]; 2];
     for (name, digest) in [kept, copy].into_iter().zip(&mut digests) {
-        if !verified_name_digest(io, name, digest) { return false; }
+        let mut buf = [0; BOOK_PATH_BYTES];
+        let Some(path) = book_path(name, &mut buf) else { return false };
+        if !verified_name_digest(io, name, path, &LibraryScan, digest) { return false; }
     }
     digests[0] == digests[1]
 }
 
-fn verified_name_digest(io: &newt_native_io::UiIo, name: &[u8], digest: &mut [u8; 32]) -> bool {
-    use newt_native_storage::{Authority, Kind, Native, ReaderSourceHints,
+const BOOK_PATH_BYTES: usize = b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES;
+
+fn book_path<'a>(name: &[u8], buf: &'a mut [u8; BOOK_PATH_BYTES]) -> Option<&'a str> {
+    if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"), Some(name), Some(buf)) {
+        return None;
+    }
+    core::ffi::CStr::from_bytes_until_nul(buf).ok()?.to_str().ok()
+}
+
+fn verified_name_digest(io: &newt_native_io::UiIo, name: &[u8], path: &str,
+    cancel: &dyn newt_native_storage::Authority, digest: &mut [u8; 32],
+) -> bool {
+    use newt_native_storage::{Kind, Native, ReaderSourceHints,
         ReaderSourceHintsState, RouteState, SourceChangeHints};
-    // Frozen cacheRoute(...,{}) supplies no cancellation hook for sameBook.
-    struct LibraryScan;
-    impl Authority for LibraryScan { fn cancelled(&self) -> bool { false } }
     let Some(filename) = newt_core::library_name::name_bytes(name)
         .and_then(|name| core::str::from_utf8(name).ok()) else { return false; };
-    let mut path = [0; b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES];
-    if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"), Some(name), Some(&mut path)) {
-        return false;
-    }
-    let Some(end) = path.iter().position(|&byte| byte == 0) else { return false; };
-    let Ok(path) = core::str::from_utf8(&path[..end]) else { return false; };
     let mut native = io.port();
     let Ok(stat) = native.stat(path, false) else { return false; };
     if stat.kind != Kind::Regular || stat.size < 0 { return false; }
@@ -151,7 +161,7 @@ fn verified_name_digest(io: &newt_native_io::UiIo, name: &[u8], digest: &mut [u8
     let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
     let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return false; };
     let state = RouteState::new(crate::reader_book::CACHE_ROOT, key);
-    let route = state.lend(&LibraryScan, millis);
+    let route = state.lend(cancel, millis);
     let mut state = ReaderSourceHintsState::new(&mut native, &route);
     let loaded = match ReaderSourceHints::lend(&mut state, &mut native, &route) {
         Ok(mut record) => record.verified_source_digest(hints, digest),

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Inline requests and recorded examples, independent of title availability.
-use super::{CONTENT_TOP, Line, MONTHS, NAV_RULE_Y, PAGE_LEFT, PAGE_WIDTH, TOUCH, activity, month_name, nav};
-use crate::{SystemPage, UiCanvas, text};
+use super::{CONTENT_TOP, Line, MONTHS, NAV_RULE_Y, PAGE_LEFT, PAGE_WIDTH, TOUCH, activity, axis::{self, TimeAxis}, month_name, nav};
+use crate::{SystemPage, UiCanvas, text, width};
 use newt_core::{
     app::Action,
-    reading_history::{BookChart, BookSummary, HistoryTap, HistoryView, HistoryVisit, Lookup, Observation, UNKNOWN},
+    reading_history::{BookChart, BookLabel, BookSummary, HistoryTap, HistoryView, HistoryVisit, Lookup, Observation, UNKNOWN},
     stats_graph_data::stats_weekday,
 };
 use newt_system_ui::{Card, HitTargetSink};
@@ -38,7 +38,7 @@ pub(super) fn request<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &Hi
     }
 }
 
-pub(super) fn finishes(c: &mut UiCanvas<'_>, b: &BookSummary, buf: &mut [u8]) {
+pub(super) fn finishes(c: &mut UiCanvas<'_>, b: &BookSummary, titles: &[BookLabel; 2], buf: &mut [u8]) {
     let mut l = Line::new(buf);
     if b.partial {
         l.str("Some finishes could not be verified.");
@@ -46,19 +46,20 @@ pub(super) fn finishes(c: &mut UiCanvas<'_>, b: &BookSummary, buf: &mut [u8]) {
         l.u32(b.count.into());
         l.str(" finished");
         if b.count > 2 { l.str(" · Last two"); }
-        if b.count == 1 { l.str(" · Title unavailable"); }
     }
-    text(c, PAGE_LEFT, 553, buf, 19, false, PAGE_WIDTH);
-    let mut l = Line::new(buf);
-    for (i, &day) in b.latest.iter().enumerate() {
-        if day == 0 { break; }
-        if i != 0 { l.str(" and "); }
-        let (_, month, day) = super::date_parts(day);
+    text(c, PAGE_LEFT, 550, buf, 17, false, PAGE_WIDTH);
+    for (i, (&date, title)) in b.latest.iter().zip(titles).enumerate() {
+        if date == 0 { break; }
+        let (_, month, day) = super::date_parts(date);
+        let mut l = Line::new(buf);
         l.u32(day.into());
         l.str(" ");
         l.str(MONTHS[usize::from(month - 1)]);
+        let y = 574 + i as i32 * 23;
+        text(c, PAGE_LEFT, y, buf, 17, false, 64);
+        let name = title.text().unwrap_or(b"Title unavailable");
+        text(c, PAGE_LEFT + 72, y, name, 17, false, PAGE_WIDTH - 72);
     }
-    text(c, PAGE_LEFT, 582, buf, 19, false, PAGE_WIDTH);
 }
 
 pub(super) fn observation(b: &BookSummary, key: u16, annual: bool, buf: &mut [u8]) {
@@ -121,31 +122,30 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, chart: &BookChart, state: Lookup) {
     } else if state != Lookup::Ready {
         text(c, PAGE_LEFT, y, b"Scan saved records for up to three examples.", 19, false, PAGE_WIDTH);
     } else {
-        let peak = u32::from(chart.rows.iter().flatten().copied().filter(|&v| v != UNKNOWN).max().unwrap_or(0)).div_ceil(60) * 60;
-        let mut l = Line::new(&mut buf);
-        if peak == 0 {
-            l.str("No verified book days for this month.");
-        } else {
-            l.str("Examples · Daily 0 to ");
-            l.dur(peak, true);
-            l.str(" · Dash 0 · Cross no data");
-        }
-        text(c, PAGE_LEFT, y, &buf, 17, false, PAGE_WIDTH);
+        let peak = chart.rows.iter().flatten().copied().filter(|&v| v != UNKNOWN).max().unwrap_or(0);
+        let caption: &[u8] = if peak == 0 { b"No verified book days for this month." }
+            else { "Daily examples · Dash 0 · Cross no data".as_bytes() };
+        text(c, PAGE_LEFT, y, caption, 17, false, PAGE_WIDTH);
+        let axis = TimeAxis::new(peak.into(), 30);
         for (i, row) in chart.rows.iter().enumerate() {
             if row.iter().all(|&s| s == 0) { break; }
             let top = y + 25 + i as i32 * 72;
-            let mut l = Line::new(&mut buf);
-            l.str("Book ");
-            l.u32(i as u32 + 1);
-            text(c, PAGE_LEFT, top, &buf, 17, false, PAGE_WIDTH);
+            let name = chart.titles[i].text().unwrap_or_else(|| {
+                let mut l = Line::new(&mut buf);
+                l.str("Book ");
+                l.u32(i as u32 + 1);
+                &buf[..]
+            });
+            text(c, PAGE_LEFT, top, name, 17, true, PAGE_WIDTH);
+            let base = top + 60;
+            axis.draw(c, base);
             for (j, &sec) in row[..usize::from(chart.elapsed)].iter().enumerate() {
-                let x = PAGE_LEFT + 7 + j as i32 * 15;
-                let base = top + 60;
+                let x = axis::center(j, 31);
                 match sec {
                     UNKNOWN => activity::draw_cross(c, x, base - 4, 3),
                     0 => c.rect(x - 3, base - 1, 7, 1, true),
                     _ => {
-                        let h = (36 * i32::from(sec) / peak as i32).max(2);
+                        let h = axis.rise(sec.into()).max(2);
                         c.rect(x - 3, base - h, 7, h, true);
                     }
                 }
@@ -153,22 +153,23 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, chart: &BookChart, state: Lookup) {
         }
         if chart.partial { text(c, PAGE_LEFT, y + 246, b"Some book days are unavailable.", 17, false, PAGE_WIDTH); }
     }
-    let base = if state == Lookup::Ready { NAV_RULE_Y - 38 } else { 482 };
-    let peak = chart.library.iter().flatten().max().copied().unwrap_or(0).div_ceil(60) * 60;
-    let mut l = Line::new(&mut buf);
-    l.str("All books · Monthly 0 to ");
-    l.dur(peak, true);
-    text(c, PAGE_LEFT, base - 85, &buf, 17, true, PAGE_WIDTH);
+    let (base, height) = if state == Lookup::Ready { (NAV_RULE_Y - 38, 62) } else { (500, 130) };
+    let peak = chart.library.iter().flatten().max().copied().unwrap_or(0);
+    let axis = TimeAxis::new(peak, height);
+    text(c, PAGE_LEFT, base - height - 36, "All books · Monthly".as_bytes(), 17, true, PAGE_WIDTH);
+    if chart.library.contains(&None) { axis::missing_key(c, base - height - 36); }
+    axis.draw(c, base);
     let mut prior = None;
     for (i, &value) in chart.library.iter().enumerate() {
-        let x = PAGE_LEFT + 38 + i as i32 * 79;
-        let m = usize::from((chart.month - 5 + i as u16) % 12);
-        text(c, x - 14, base + 7, MONTHS[m].as_bytes(), 16, false, 52);
+        let x = axis::center(i, chart.library.len());
+        let label = MONTHS[usize::from((chart.month - 5 + i as u16) % 12)].as_bytes();
+        let w = width(label, 16, false);
+        text(c, x - w / 2, base + 7, label, 16, false, w);
         if let Some(sec) = value {
-            let top = base - (sec * 52 / peak.max(1)) as i32;
+            let top = base - axis.rise(sec);
             c.rect(x - 3, top - 3, 7, 7, true);
-            if let Some(prev) = prior { c.line(x - 79, prev, x, top, 2, true); }
-            prior = Some(top);
+            if let Some((px, py)) = prior { c.line(px, py, x, top, 2, true); }
+            prior = Some((x, top));
         } else {
             activity::draw_cross(c, x, base - 5, 4);
             prior = None;

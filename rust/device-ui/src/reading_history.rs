@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+mod axis;
 mod books;
 mod calendar;
 mod compare;
@@ -26,7 +27,7 @@ use newt_core::{
     reading_history::{
         ArchiveStatus, CivilDate, CoverageCounts, DayEvidence, HistoryActivity, HistoryCalendar, HistoryCompare,
         HistoryDays, HistoryHabits, HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit,
-        BookChart, BookSummary, Lookup, Retrospective, system_history_days,
+        BookChart, BookLabel, BookSummary, Lookup, Retrospective, system_history_days,
     },
     reading_stats::{DAY_UNSET, MONTH_NONE},
     stats_graph_data::STATS_GRAPH_MAX_DAYS,
@@ -47,7 +48,7 @@ pub enum HistoryContent {
     Activity(HistoryActivity),
     Habits(HistoryHabits),
     Compare(HistoryCompare),
-    Retrospective(Retrospective, BookSummary),
+    Retrospective(Retrospective, BookSummary, [BookLabel; 2]),
     ByBook(BookChart),
     Undated,
     Days(HistoryDays),
@@ -182,7 +183,7 @@ pub fn render_history_to(
         HistoryContent::Activity(data) => activity::draw(page.canvas(), data),
         HistoryContent::Habits(data) => habits::draw(page.canvas(), data),
         HistoryContent::Compare(data) => compare::draw(page.canvas(), data, visit.lookup),
-        HistoryContent::Retrospective(data, result) => retrospective::draw(page.canvas(), data, visit.lookup, result),
+        HistoryContent::Retrospective(data, result, titles) => retrospective::draw(page.canvas(), data, visit.lookup, result, titles),
         HistoryContent::ByBook(chart) => books::draw(page.canvas(), chart, visit.lookup),
         HistoryContent::Undated => match visit.view {
             HistoryView::Activity => activity::draw_undated(page.canvas(), b"7-day average"),

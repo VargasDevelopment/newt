@@ -502,6 +502,22 @@ def book_context(firmware):
         assert directory not in lines and frames[4] == frames[5] and frames[4] not in (loaded, requested), (
             "a short loan must refuse without reading or publishing book results")
 
+        # Keep the saved days but move the EPUB away from its source hint.
+        book = world / "card/Newt/Books/Book.epub"
+        moved = world / "card/Books/Renamed.epub"
+        moved.parent.mkdir(exist_ok=True)
+        book.rename(moved)
+        frames, _ = run(firmware, [*route, load, idle])
+        assert frames[-1] == loaded, "Renaming a book lost its title"
+        resolved = (world / "frame.pbm").read_bytes()
+        moved.unlink()
+        frames, _ = run(firmware, [*route, load, idle])
+        missing = (world / "frame.pbm").read_bytes()
+        assert ink(resolved, 120, 288, 516, 310) > 0 and ink(missing, 120, 288, 516, 310) == 0, (
+            "Expected the recorded book title only while the EPUB was on the card")
+        assert resolved[-(768 - 310) * 69:] == missing[-(768 - 310) * 69:], (
+            "Missing EPUB changed the recorded days")
+
 
 def controls():
     # The preview board cannot swap cards mid-visit. Change the generation

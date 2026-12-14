@@ -35,7 +35,7 @@ fn read(scan: &mut BookScan, id: u8, start: u16, seconds: &[u16], finished: bool
     head.current.seconds[usize::from(start)..][..seconds.len()].copy_from_slice(seconds);
     let mut digest = [1; 32];
     digest[31] = id;
-    let span = scan.facts(&facts).unwrap();
+    let span = scan.facts(&digest, &facts).unwrap();
     scan.book(&digest, id == 0, span, &head, &mut |_, _| panic!("resident block"));
 }
 
@@ -45,16 +45,16 @@ fn active_manual_marks_and_automatic_ends_count_once_and_reconcile() {
     let mut s = scan(&mut bytes);
     s.eligible = true;
     let marked = BookFacts { manual_finish_day: START + 32, flags: MANUAL_FINISHED, ..BookFacts::default() };
-    s.facts(&marked);
-    s.facts(&BookFacts { end_day: START + 46, ..marked });
-    s.facts(&BookFacts { flags: 0, ..marked });
-    s.facts(&BookFacts { flags: MANUAL_FINISHED | CROSS_INK_FINISHED, ..marked });
+    s.facts(&[1; 32], &marked);
+    s.facts(&[1; 32], &BookFacts { end_day: START + 46, ..marked });
+    s.facts(&[1; 32], &BookFacts { flags: 0, ..marked });
+    s.facts(&[1; 32], &BookFacts { flags: MANUAL_FINISHED | CROSS_INK_FINISHED, ..marked });
     let b = result(&mut s, 2);
     assert_eq!((b.count, b.latest, b.markers), (2, [START + 46, START + 32], 4 | 1 << 16));
     assert_eq!((b.observation, b.counts), (Observation::TwoDates, [3, 14]));
     let mut bytes = [0; BOOK_LOAN];
     let mut mismatch = scan(&mut bytes);
-    mismatch.facts(&marked);
+    mismatch.facts(&[1; 32], &marked);
     assert!(result(&mut mismatch, 2).partial);
 }
 
@@ -63,7 +63,7 @@ fn unknown_undated_and_future_ends_cannot_fall_back_to_manual_dates() {
     for end_day in [DAY_UNKNOWN, DAY_UNDATED, START + 62] {
         let mut bytes = [0; BOOK_LOAN];
         let mut s = scan(&mut bytes);
-        s.facts(&BookFacts { end_day, manual_finish_day: START + 40, flags: MANUAL_FINISHED, ..BookFacts::default() });
+        s.facts(&[1; 32], &BookFacts { end_day, manual_finish_day: START + 40, flags: MANUAL_FINISHED, ..BookFacts::default() });
         let b = result(&mut s, 1);
         assert!(b.partial);
         assert_eq!((b.markers, b.latest, b.observation), (0, [0; 2], Observation::None));
@@ -76,10 +76,10 @@ fn in_progress_needs_a_known_native_start_and_unfinished_status() {
     let mut s = scan(&mut bytes);
     s.view = HistoryView::AllTime;
     let read = BookFacts { first_day: START, last_day: START, ..BookFacts::default() };
-    s.facts(&read);
-    s.facts(&BookFacts::default());
-    s.facts(&BookFacts { flags: CROSS_INK_FINISHED, ..read });
-    s.facts(&BookFacts { flags: MANUAL_FINISHED, manual_finish_day: START, ..read });
+    s.facts(&[1; 32], &read);
+    s.facts(&[1; 32], &BookFacts::default());
+    s.facts(&[1; 32], &BookFacts { flags: CROSS_INK_FINISHED, ..read });
+    s.facts(&[1; 32], &BookFacts { flags: MANUAL_FINISHED, manual_finish_day: START, ..read });
     let b = result(&mut s, 1);
     assert!(!b.partial);
     assert_eq!(b.count, 1);
@@ -92,7 +92,7 @@ fn examples_prioritize_the_active_lease_then_recency_and_full_digest() {
     s.view = HistoryView::ByBook;
     s.end = START + 30;
     for id in [4, 3, 0, 2, 1] { read(&mut s, id, if id == 0 { 0 } else { 2 }, &[60 + u16::from(id)], false); }
-    assert_eq!(s.examples.each_ref().map(|e| e.digest[31]), [0, 1, 2]);
+    assert_eq!(s.title_digests().map(|d| d[31]), [0, 1, 2]);
     assert_eq!(&s.examples[1].row[..3], &[0, 0, 61]);
 }
 
@@ -121,7 +121,7 @@ fn a_missing_interior_block_or_an_unordered_span_withdraws_attribution() {
         s.end = START + 125;
         s.today = s.end;
         let facts = BookFacts { first_day: START, last_day: if gap { s.end } else { START - 1 }, ..BookFacts::default() };
-        if let Some(span) = s.facts(&facts) {
+        if let Some(span) = s.facts(&[1; 32], &facts) {
             let mut head = BookDays { since_day: START, ..BookDays::default() };
             head.current.block = book_block(s.end);
             s.book(&[1; 32], false, span, &head, &mut |k, b| {
@@ -172,7 +172,7 @@ fn similar_library_totals_allow_a_facts_only_comparison_at_ten_percent() {
         s.pair = true;
         s.windows[0].seconds = 10000;
         s.windows[1].seconds = later;
-        for n in 0..8 { s.facts(&BookFacts { end_day: START + n * 5 + 15, ..BookFacts::default() }); }
+        for n in 0..8 { s.facts(&[1; 32], &BookFacts { end_day: START + n * 5 + 15, ..BookFacts::default() }); }
         s.missing_days();
         assert_eq!(result(&mut s, 8).observation,
             if later == 11000 { Observation::Finishes } else { Observation::None });
@@ -207,7 +207,7 @@ fn unknown_prefix_is_not_proof_of_no_reading() {
     let facts = BookFacts { first_day: START, last_day: START + 10, ..BookFacts::default() };
     let mut head = BookDays { since_day: START + 1, ..BookDays::default() };
     head.current.block = book_block(START);
-    let span = s.facts(&facts).unwrap();
+    let span = s.facts(&[1; 32], &facts).unwrap();
     s.book(&[1; 32], false, span, &head, &mut |_, _| panic!());
     assert!(!s.exact);
 }
@@ -220,14 +220,14 @@ fn undated_reading_cannot_hide_unrelated_dated_records() {
         s.view = view;
         s.eligible = true;
         let undated = BookFacts { first_day: DAY_UNDATED, last_day: DAY_UNDATED, ..BookFacts::default() };
-        assert!(s.facts(&undated).is_none());
+        assert!(s.facts(&[1; 32], &undated).is_none());
         assert!(s.exact && s.placed);
         if view == HistoryView::AllTime {
-            s.facts(&BookFacts { first_day: START, last_day: START, ..BookFacts::default() });
+            s.facts(&[1; 32], &BookFacts { first_day: START, last_day: START, ..BookFacts::default() });
             assert_eq!(result(&mut s, 0).count, 1);
         } else if view == HistoryView::Monthly {
             for end_day in [START + 30, START + 44] {
-                s.facts(&BookFacts { end_day, ..undated });
+                s.facts(&[1; 32], &BookFacts { end_day, ..undated });
             }
             assert_eq!(result(&mut s, 2).observation, Observation::TwoDates);
         }
@@ -239,9 +239,9 @@ fn corrupt_record_between_two_finishes_keeps_the_dates_but_withholds_the_claim()
     let mut bytes = [0; BOOK_LOAN];
     let mut s = scan(&mut bytes);
     s.eligible = true;
-    s.facts(&BookFacts { end_day: START + 33, ..BookFacts::default() });
+    s.facts(&[1; 32], &BookFacts { end_day: START + 33, ..BookFacts::default() });
     s.unreadable();
-    s.facts(&BookFacts { end_day: START + 47, ..BookFacts::default() });
+    s.facts(&[1; 32], &BookFacts { end_day: START + 47, ..BookFacts::default() });
     let b = result(&mut s, 2);
     assert!(b.partial);
     assert_eq!(b.latest, [START + 47, START + 33]);
@@ -282,4 +282,31 @@ fn one_book_and_finishes_have_equal_contrast_weight_and_finishes_win_ties() {
         s.second = s.total - leader;
         assert_eq!(result(&mut s, 8).observation, expected);
     }
+}
+
+#[test]
+fn finish_titles_stay_with_the_latest_dates_and_break_ties_by_full_digest() {
+    let mut bytes = [0; BOOK_LOAN];
+    let mut s = scan(&mut bytes);
+    for (id, day) in [(4, 50), (3, 50), (1, 32), (2, 55)] {
+        let mut digest = [1; 32];
+        digest[31] = id;
+        s.facts(&digest, &BookFacts { end_day: START + day, ..BookFacts::default() });
+    }
+    assert_eq!(result(&mut s, 4).latest, [START + 55, START + 50]);
+    assert_eq!(s.title_digests().map(|d| d[31]), [2, 3, 0]);
+}
+
+#[test]
+fn title_lines_keep_whole_characters_and_omit_an_absent_author() {
+    let mut label = super::super::BookLabel::default();
+    assert!(label.text().is_none());
+    label.set(b"River", b"Coast");
+    assert!(label.text().unwrap().starts_with("River · Coast\0".as_bytes()));
+    label.set(b"River", b"");
+    assert!(label.text().unwrap().starts_with(b"River\0"));
+    label.set(&[b'a'; 122], "海".as_bytes());
+    let bytes = label.text().unwrap().split(|b| *b == 0).next().unwrap();
+    assert_eq!(bytes.len(), 126);
+    assert!(core::str::from_utf8(bytes).is_ok());
 }
