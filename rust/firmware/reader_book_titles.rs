@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Read-only display names for an explicit Reading history request.
 use super::{BOOK_PATH_BYTES, book_path, selected::SelectedSource, standalone_open, verified_name_digest};
-use newt_core::{reading_history::BookLabel, reading_stats::StatsDigest, xml_session::SourcePolicy};
+use newt_core::{reading_history::{BookLabel, TITLE_SEARCH_BYTES, TitleSearch}, reading_stats::StatsDigest, xml_session::SourcePolicy};
 use newt_input_policy::native::UiQueue;
 use newt_library_current::{Name, library_base_name, scan::{Visitor, visit_books}};
 use newt_native_io::UiIo;
@@ -18,54 +18,30 @@ impl SourcePolicy for Cancel<'_, '_> {
     fn result(&self, ok: bool) -> bool { ok && !self.0.pending() }
 }
 
-const UNHINTED_BYTES: u32 = 8 * 1024 * 1024;
-
 struct Titles<'a, 'q> {
     io: &'a UiIo,
     cancel: Cancel<'a, 'q>,
     scratch: &'a mut [u8],
     wanted: [StatsDigest; 3],
     labels: &'a mut [BookLabel; 3],
-    fallback: Fallback,
-}
-
-#[derive(Default)]
-struct Fallback {
-    files: u32,
-    bytes: u32,
-    budget: Option<u32>,
-}
-
-impl Fallback {
-    fn consider(&mut self, bytes: u32) -> bool {
-        if bytes > UNHINTED_BYTES { return false; }
-        let Some(budget) = self.budget else {
-            self.files += 1;
-            self.bytes = self.bytes.saturating_add(bytes);
-            return false;
-        };
-        // When the whole set won't fit, leave a share for later files so a
-        // large unrelated book can't crowd out a small renamed one.
-        let fits = self.bytes <= budget || bytes <= budget / self.files.max(1);
-        self.files = self.files.saturating_sub(1);
-        self.bytes = self.bytes.saturating_sub(bytes);
-        fits && bytes <= budget
-    }
+    search: TitleSearch<'a>,
+    fallback: bool,
 }
 
 pub(crate) fn resolve_titles(io: &UiIo, queue: &UiQueue<'_>, scratch: &mut [u8],
     wanted: [StatsDigest; 3], labels: &mut [BookLabel; 3],
 ) {
+    let Some((scratch, sizes)) = scratch.split_last_chunk_mut::<TITLE_SEARCH_BYTES>() else { return };
     let mut titles = Titles {
         io, cancel: Cancel(queue), scratch, wanted, labels,
-        fallback: Fallback::default(),
+        search: TitleSearch::new(sizes), fallback: false,
     };
     if titles.done() { return; }
     let _ = io.with_library_folders(|folders| {
         // Ordinary lookups never hash unrelated unread books.
         visit_books(b"/newt-sd\0", folders, &mut titles);
-        if !titles.done() && titles.fallback.files > 0 {
-            titles.fallback.budget = Some(UNHINTED_BYTES);
+        if !titles.done() && !titles.search.is_empty() {
+            titles.fallback = true;
             visit_books(b"/newt-sd\0", folders, &mut titles);
         }
     });
@@ -73,7 +49,7 @@ pub(crate) fn resolve_titles(io: &UiIo, queue: &UiQueue<'_>, scratch: &mut [u8],
 
 impl Visitor for Titles<'_, '_> {
     fn done(&self) -> bool {
-        self.cancel.0.pending() || self.fallback.budget == Some(0) || self.wanted == [[0; 32]; 3]
+        self.cancel.0.pending() || self.fallback && self.search.is_empty() || self.wanted == [[0; 32]; 3]
     }
 
     fn book(&mut self, name: &Name, bytes: u32) {
@@ -83,17 +59,18 @@ impl Visitor for Titles<'_, '_> {
         let hinted = verified_name_digest(self.io, name, path, &self.cancel, &mut digest);
         if self.cancel.0.pending() { return; }
         if hinted {
-            if self.fallback.budget.is_some() || !self.wanted.contains(&digest) { return; }
-        } else if !self.fallback.consider(bytes) {
+            if self.fallback || !self.wanted.contains(&digest) { return; }
+        } else if !self.fallback {
+            self.search.offer(bytes);
+            return;
+        } else if !self.search.claim(bytes) {
             return;
         }
         let mut native = self.io.port();
         let mut file = SelectedSource::new();
         if !file.open(&mut native, path, Some(&self.cancel)) { return; }
         let _ = file.with_source(&mut native, Some(&self.cancel), |source| {
-            if let Some(budget) = &mut self.fallback.budget {
-                *budget = budget.checked_sub(u32::try_from(source.size()).ok()?)?;
-            }
+            if self.fallback && source.size() != u64::from(bytes) { return None; }
             // A size and timestamp match alone cannot rule out a replaced book.
             let actual = standalone_open::verify(source, None, &|| crate::app_power::delay_ms(1),
                 &|| !self.cancel.0.pending(), None).ok()?;
