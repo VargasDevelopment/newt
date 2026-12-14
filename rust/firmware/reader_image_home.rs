@@ -58,8 +58,10 @@ impl Projection {
             let cacheable = if hit {
                 false
             } else {
-                super::checkpoint::with_ownerless_pages(io, filename, &super::boot::NoCancel,
-                    |pages| super::boot::load_sd_home(pages, selection.digest(), at, present, title, data))
+                let lookup = newt_native_storage::HomeMetadata::new(
+                    selection.digest(), &newt_phased_reader::semantic_metadata::SDK);
+                super::checkpoint::with_ownerless_pages(io, filename, &lookup,
+                    |pages| super::boot::load_sd_home(pages, &lookup, at, present, title, data))
                     .unwrap_or(false)
             };
             // A card pulled meanwhile may have cut the lookup short.

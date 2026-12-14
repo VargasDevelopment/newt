@@ -1,13 +1,29 @@
 //! Read-only v0.14.1 names. The caller still verifies the entire NTCC record.
 use super::Operation;
 use crate::{Error, Native, Open, Result, text::Path};
-use core::fmt::Write;
+use core::{cell::Cell, fmt::Write};
 use newt_core::cache_names::{Digest, identity, namespace::Form, short_name::{ShortKind, ShortName}};
 use newt_core::book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION};
 
+/// One non-cancellable, closed-book read. No fallback state survives this loan.
 pub struct HomeMetadata<'a> {
     pub digest: &'a Digest,
-    pub sdk: &'a [u8; 20],
+    sdk: &'a [u8; 20],
+    legacy: Cell<bool>,
+}
+
+impl<'a> HomeMetadata<'a> {
+    pub fn new(digest: &'a Digest, sdk: &'a [u8; 20]) -> Self {
+        Self { digest, sdk, legacy: Cell::new(false) }
+    }
+    pub fn allow_legacy(&self) { self.legacy.set(true); }
+}
+
+impl crate::Authority for HomeMetadata<'_> {
+    fn cancelled(&self) -> bool { false }
+    fn legacy_metadata(&self) -> Option<&HomeMetadata<'_>> {
+        self.legacy.get().then_some(self)
+    }
 }
 
 fn hex(dst: &mut [u8], bytes: &[u8]) {
@@ -76,7 +92,8 @@ impl HomeMetadata<'_> {
 
 impl<S: Native> Operation<'_, '_, S> {
     #[inline(never)]
-    pub(super) fn open_legacy_meta(&mut self, home: &HomeMetadata<'_>, path: &mut Path) -> Result<i32> {
+    pub(super) fn open_legacy_meta(&mut self, path: &mut Path) -> Result<i32> {
+        let home = self.port.route.cancel().legacy_metadata().ok_or(Error::Missing)?;
         let short = ShortName::parse(self.suffix().as_bytes()).ok_or(Error::Other)?;
         home.replace_leaf(path, self.port.route.key_bytes(), short).ok_or(Error::Other)?;
         match self.io(|s| s.open(path, Open::ReadNonblock)) {

@@ -245,21 +245,21 @@ impl Runtime {
 /// records leave the fallback that load_progress set.
 /// Tries current-policy records first (exact counts when complete, else exit
 /// chapter weights), then falls back to pre-picture policy records as estimates.
-pub(super) fn load_sd_home(pages: &mut crate::reader_pages::ReaderPages<'_, impl Native>, digest: &[u8; 32],
+pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &mut S,
+    lookup: &newt_native_storage::HomeMetadata<'_>,
     at: Locator, present: bool, title: &mut [u8; 256], home: &mut HomeData<'_>,
 ) -> bool {
-    use crate::reader_metadata::{IdentityStorage, identity::IdentityLoad};
+    use crate::reader_metadata::identity::IdentityLoad;
     use newt_core::{book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION},
         durable::RecordReadError};
     use newt_phased_reader::semantic_metadata::{PositionProjection, READ_ATTEMPTS, ReaderSemanticMetadata};
     let mut label = [0; newt_reader_navigation::TITLE_BYTES];
     let mut degraded = false;
-    let legacy = newt_native_storage::HomeMetadata { digest, sdk: &newt_phased_reader::semantic_metadata::SDK };
-    let pages = &mut pages.0.access();
     // Empty peer slots are normal. Check the whole short-name snapshot
     // before probing any legacy slot so a current label always wins.
+    let digest = lookup.digest;
     let mut identity = crate::reader_metadata::load_identity(pages, digest, at, &mut label);
-    pages.allow_legacy_metadata(&legacy);
+    lookup.allow_legacy();
     if matches!(identity, IdentityLoad::Missing) {
         identity = crate::reader_metadata::load_identity(pages, digest, at, &mut label);
     }

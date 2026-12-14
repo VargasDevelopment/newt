@@ -103,6 +103,8 @@ pub trait Authority {
     fn action_boundary(&self, _boundary: u8) {}
     fn open_route(&self, _route: u32) {}
     fn cache_miss(&self, _reason: u8) {}
+    /// Only a Home projection can authorize recovery from pre-8.3 Meta files.
+    fn legacy_metadata(&self) -> Option<&HomeMetadata<'_>> { None }
     fn invalid(&self) -> bool {
         false
     }

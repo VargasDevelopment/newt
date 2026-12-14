@@ -103,7 +103,7 @@ def main():
         print('PASS v0.14.1 cold Home, cover, exact Read page, rollback records and invalid Meta')
         if negative_controls(__file__):
             broken = rust_preview.control([(
-                'reader_image_boot.rs', 'pages.allow_legacy_metadata(&legacy);', '',
+                'reader_image_boot.rs', 'lookup.allow_legacy();', '',
             )], optimize=False)
             try:
                 upgrade(broken, source, home, page)

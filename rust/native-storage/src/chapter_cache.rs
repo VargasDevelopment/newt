@@ -47,7 +47,6 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
         ChapterCacheAccess {
             file: self.file.operation(),
             state: &mut *self.state,
-            home: None,
         }
     }
     /// beginProducer, one synchronous attempt, then endProducer. The work
@@ -68,7 +67,6 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
         let mut attempt = ProducerAttempt(ChapterCacheAccess {
             file: self.file.attach_producer(policy)?,
             state: &mut *self.state,
-            home: None,
         });
         Some(work(&mut attempt.0))
     }
@@ -79,14 +77,6 @@ impl<'a, S: Native> ChapterCacheStorage<'a, S> {
 pub struct ChapterCacheAccess<'op, 'a, S: Native> {
     file: Operation<'op, 'a, S>,
     state: &'op mut State,
-    home: Option<&'op super::HomeMetadata<'op>>,
-}
-
-impl<'op, S: Native> ChapterCacheAccess<'op, '_, S> {
-    /// Only the closed-book Home projection may consult pre-8.3 metadata.
-    pub fn allow_legacy_metadata(&mut self, home: &'op super::HomeMetadata<'op>) {
-        self.home = Some(home);
-    }
 }
 
 // The callback cannot take or forget this owner. Cleanup keeps the policy
@@ -827,7 +817,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
         } else {
             MAX_BYTES + FOOTER_BYTES
         };
-        let opened = named && self.file.open_with_fallback(maximum, self.home);
+        let opened = named && self.file.open_read(maximum);
         if !opened || !self.validate() {
             // Only this lookup's own open may prove absence; it already released the port.
             let absent = named && !opened && self.file.absent();
@@ -943,7 +933,7 @@ impl<S: Native> CacheStorage for ChapterCacheAccess<'_, '_, S> {
     ) -> bool {
         let state = &mut *self.state;
         self.file.with_receipt_check(receipt_live, |file|
-            ChapterCacheAccess { file, state, home: None }.end_write_with(scratch))
+            ChapterCacheAccess { file, state }.end_write_with(scratch))
     }
     fn end_write(&mut self) -> bool {
         self.end_write_with(None)
