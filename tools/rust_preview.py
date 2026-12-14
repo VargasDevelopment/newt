@@ -73,6 +73,7 @@ def native_io(text: str) -> str:
                         'extern void preview_io_entry(void);\n'
                         'extern int preview_io_fault(const char *, int32_t);\n'
                         'extern void preview_io_call(const char *, int32_t, const char *);\n'
+                        'extern void preview_io_read_bytes(int32_t, size_t);\n'
                         'extern int preview_index_error(int32_t, uint32_t, int);\n'
                         'extern int preview_stat_fault(const char *);\n'
                         'extern int preview_io_rename_exists(const char *);')
@@ -99,7 +100,8 @@ def native_io(text: str) -> str:
                         '    if (fault == 1) return failure(EIO);\n'
                         '    const int error = preview_index_error(fd, 0, 0);\n'
                         '    if (error) return failure(error);\n'
-                        '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);')
+                        '    const ssize_t result = read(fd, data, fault == 3 && bytes > 1 ? bytes / 2 : bytes);\n'
+                        '    if (result >= 0) preview_io_read_bytes(fd, (size_t)result);')
     text = replace_once(text, '    const off_t result = lseek(fd, (off_t)at, SEEK_SET);',
                         '    const int error = preview_index_error(fd, at, 1);\n'
                         '    if (error) return failure(error);\n'

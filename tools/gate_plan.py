@@ -51,6 +51,7 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          "freeink_patch_destination_test.py", "toolchain_share_test.py", "rust_preview_control_test.py --negative-controls",
          "native_output_test.py", "make-reader-fixture.py --check", "make-builtin-app.py --check", "newt_package_test.py", "newt_delivery_test.py",
          "record_save_cancel_test.py", "library_preview_test.py", REVIEWED_UI_TEST, "system_ui_rule_test.py", "frozen_raster_test.py",
+         "preview_perf_p6_regression_test.py",
          *(name for _, name in UNIT_TESTS), "gate_previews.py")
 
 
@@ -261,6 +262,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_perf_p1_test.py", preview, after=("compile newt-preview",))
     test("preview_perf_p2a_test.py", preview, after=("compile newt-preview",))
     test("preview_perf_p2b_test.py", preview, after=("compile newt-preview",))
+    test("preview_perf_p6_regression_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_home_projection_test.py", preview, after=("compile newt-preview",),
          uses=(ROOT / ".build/rust-preview/a4",))
     test("preview_reader_wake_progress_test.py", preview, after=("compile newt-preview",))
@@ -274,7 +276,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("preview_reader_chapter_label_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_reflow_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_work_test.py", preview, after=("compile newt-preview",))
-    test("preview_reader_work_full_test.py", preview, after=("compile newt-preview",), full_only=True)
+    test("preview_reader_work_full_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_cancel_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_power_cut_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_saved_place_test.py", preview, after=("compile newt-preview",))

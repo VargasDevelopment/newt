@@ -427,6 +427,7 @@ class PlanTests(unittest.TestCase):
                                'preview_owners_test.py', 'preview_update_test.py', 'preview_reader_wake_test.py',
                                'preview_reader_wake_picture_test.py', 'preview_reader_perf_p1_test.py',
                                'preview_perf_p2a_test.py', 'preview_perf_p2b_test.py',
+                               'preview_perf_p6_regression_test.py', 'preview_reader_work_full_test.py',
                                'preview_reader_home_projection_test.py', 'preview_reader_wake_progress_test.py',
                                'preview_reader_finish_test.py', 'preview_reader_reimport_test.py',
                                'preview_reader_reflow_test.py',
@@ -556,7 +557,6 @@ class PlanTests(unittest.TestCase):
         full_renamed = {name for name in (phase.name for phase in complete)
                         if gate_plan.FULL_FLAGS.intersection(name.split())}
         tier_flags = gate_plan.CONTROL_FLAGS | gate_plan.FULL_FLAGS
-        full_reader = 'preview_reader_work_full_test.py'
         corpus_controls = {name for name in control_renamed
                            if name.startswith('large_epub_corpus_test.py --negative-controls ')}
         control_renamed -= corpus_controls
@@ -564,7 +564,7 @@ class PlanTests(unittest.TestCase):
         split_controls = {f'{script} --controls-only --part={part}/{count}'
                           for script, count in (('preview_reader_save_timeout_test.py', 2), ('slot_vectors_test.py', 3))
                           for part in range(1, count + 1)}
-        for chosen in ((), ('bench_flash_test.py', 'installer_test.py'), (full_reader,)):
+        for chosen in ((), ('bench_flash_test.py', 'installer_test.py')):
             with self.subTest(chosen=chosen):
                 push = [phase for phase in gate_plan.plan('linux', False, lambda script: script in chosen)
                         if str(gate_plan.ROOT / 'rust/check.py') not in phase.command]
@@ -572,7 +572,7 @@ class PlanTests(unittest.TestCase):
                 dropped = {phase.name for phase in complete} - {phase.name for phase in push}
                 kept = {name for name in control_renamed if name.split()[0] in chosen}
                 expected_dropped = (control_renamed - kept) | full_renamed
-                full_only = ({full_reader} - set(chosen)) | corpus_controls | {fat_controls} | split_controls
+                full_only = corpus_controls | {fat_controls} | split_controls
                 self.assertEqual(dropped, expected_dropped | full_only)
                 # A renamed phase still runs, without its dropped tier flags.
                 for name in expected_dropped:
