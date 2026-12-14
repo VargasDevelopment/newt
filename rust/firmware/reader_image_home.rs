@@ -58,11 +58,7 @@ impl Projection {
             let cacheable = if hit {
                 false
             } else {
-                let lookup = newt_native_storage::HomeMetadata::new(
-                    selection.digest(), &newt_phased_reader::semantic_metadata::SDK);
-                super::checkpoint::with_ownerless_pages(io, filename, &lookup,
-                    |pages| super::boot::load_sd_home(pages, &lookup, at, present, title, data))
-                    .unwrap_or(false)
+                load_metadata(io, filename, selection.digest(), at, present, title, data)
             };
             // A card pulled meanwhile may have cut the lookup short.
             if io.port().stat("/newt-sd/Newt", false).is_ok() { *pending = None; }
@@ -190,6 +186,18 @@ impl Projection {
     pub(super) fn title_to_publish(&self) -> Option<&[u8; 256]> {
         (self.title[0] != 0).then_some(self.title)
     }
+}
+
+#[inline(never)]
+fn load_metadata(io: &newt_native_io::UiIo, filename: &str, digest: &[u8; 32], at: Locator,
+    present: bool, title: &mut [u8; 256], data: &mut HomeData<'_>,
+) -> bool {
+    const _: () = assert!(crate::reader_book::CACHE_ROOT.len() <= newt_native_storage::HomeMetadata::MAX_ROOT_BYTES);
+    let lookup = newt_native_storage::HomeMetadata::new(
+        digest, &newt_phased_reader::semantic_metadata::SDK);
+    super::checkpoint::with_ownerless_pages(io, filename, &lookup,
+        |pages| super::boot::load_sd_home(pages, &lookup, at, present, title, data))
+        .unwrap_or(false)
 }
 
 fn read_exact(native: &mut impl Native, fd: i32, mut out: &mut [u8]) -> bool {

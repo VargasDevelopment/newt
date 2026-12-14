@@ -308,22 +308,23 @@ impl<S: Native> Operation<'_, '_, S> {
         {
             return false;
         }
-        let path = self.port.state.path;
-        let mut opened = self.io(|s| s.open(&path, Open::ReadNonblock));
-        if opened == Err(Error::Missing) && self.canonical().len() < PATH_BYTES {
-            let Some(backup)=self.backup_name() else {return self.fail();};
-            let mut names = Vec::new();
-            if names.try_reserve_exact(1).is_err() {
-                return self.fail();
+        let opened = if let Some(home) = self.port.route.cancel().legacy_metadata() {
+            self.open_legacy_meta(home)
+        } else {
+            let mut opened = self.io_state(|s, state| s.open(&state.path, Open::ReadNonblock));
+            if opened == Err(Error::Missing) && self.canonical().len() < PATH_BYTES {
+                let Some(backup)=self.backup_name() else {return self.fail();};
+                let mut names = Vec::new();
+                if names.try_reserve_exact(1).is_err() {
+                    return self.fail();
+                }
+                names.push(backup);
+                self.port.state.names = Some(names);
+                opened = self.io(|s| s.open(&backup, Open::ReadNonblock));
             }
-            names.push(backup);
-            opened = self.io(|s| s.open(&backup, Open::ReadNonblock));
-            if opened == Err(Error::Missing) {
-                opened = self.open_legacy_meta(&mut names[0]);
-            }
-            self.port.state.names = Some(names);
-            self.port.state.absent = opened == Err(Error::Missing);
-        }
+            opened
+        };
+        self.port.state.absent = opened == Err(Error::Missing);
         self.port.state.fd = opened.ok();
         if self.port.state.fd.is_none() {
             if self.port.state.absent {
@@ -478,8 +479,17 @@ impl<S: Native> Operation<'_, '_, S> {
             };
         }
         if !self.port.state.writing && self.port.state.names.is_some() {
-            if !matches!(self.io_state(|s, state|
-                s.stat(&state.path[..usize::from(state.final_bytes)], false)), Err(Error::Missing)) {
+            let legacy = self.port.route.cancel().legacy_metadata().is_some();
+            if !matches!(self.io_state(|s, state| {
+                if legacy {
+                    // Only the legacy backup requires an absent long canonical.
+                    let path = &state.names.as_ref().ok_or(Error::Other)?[0];
+                    let canonical = path.strip_suffix(".bak").ok_or(Error::Missing)?;
+                    s.stat(canonical, false)
+                } else {
+                    s.stat(&state.path[..usize::from(state.final_bytes)], false)
+                }
+            }), Err(Error::Missing)) {
                 self.settle(false);
                 return Freshness::PathFailed;
             }

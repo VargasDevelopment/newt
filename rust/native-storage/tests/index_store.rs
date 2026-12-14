@@ -952,6 +952,26 @@ fn pages_census_sweeps_legacy_lfn_files_and_counts_them_against_quota() {
     assert_eq!(card.model.files.keys().filter(|k| k.ends_with(".FBP")).count(), 1);
 }
 
+#[test]
+fn sweep_preserves_possible_home_records_and_backups_but_not_temps() {
+    use page_entry_census::{SweepFolder, SweepOutcome, sweep_legacy_folder};
+    let mut card = Card::new();
+    let meta = format!("{ROOT}/Meta");
+    card.model.dirs.extend([ROOT.to_owned(), meta.clone()]);
+    let name = format!("{meta}/{:064x}-pe-{:064x}.ntpe", 1, 1);
+    let truncated = format!("{meta}/{:064x}-pe-{:064x}.ntpe", 2, 2);
+    seed_card_file(&mut card, &truncated, vec![0; 91]);
+    for suffix in ["", ".bak", ".1234abcd.tmp"] {
+        seed_card_file(&mut card, &format!("{name}{suffix}"), vec![0; 92]);
+    }
+    assert_eq!(sweep_legacy_folder(&mut card, Some(ROOT), SweepFolder::Meta, &Never, None, None),
+        SweepOutcome::Clean);
+    assert!(card.model.files.contains_key(&name));
+    assert!(card.model.files.contains_key(&format!("{name}.bak")));
+    assert!(!card.model.files.contains_key(&format!("{name}.1234abcd.tmp")));
+    assert!(!card.model.files.contains_key(&truncated));
+}
+
 /// Bounded `sweep_legacy_folder` cleans legacy LFN records and orphan 8.3
 /// temporaries in `Meta/` and `Imported/` (8 per pass), preserves live 8.3
 /// canonical/backup records and unknown files, and honors cancellation.

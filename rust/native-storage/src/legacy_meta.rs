@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: MIT
 //! Read-only v0.14.1 names. The caller still verifies the entire NTCC record.
 use super::Operation;
+use alloc::vec::Vec;
 use crate::{Error, Native, Open, Result, text::Path};
 use core::{cell::Cell, fmt::Write};
 use newt_core::cache_names::{Digest, identity, namespace::Form, short_name::{ShortKind, ShortName}};
@@ -13,10 +15,19 @@ pub struct HomeMetadata<'a> {
 }
 
 impl<'a> HomeMetadata<'a> {
+    pub const MAX_ROOT_BYTES: usize = crate::text::PATH_BYTES - (6 + 187 + 4 + 1);
+
     pub fn new(digest: &'a Digest, sdk: &'a [u8; 20]) -> Self {
         Self { digest, sdk, legacy: Cell::new(false) }
     }
-    pub fn allow_legacy(&self) { self.legacy.set(true); }
+    /// Retry a complete, closed lookup only after a confirmed miss. A stale
+    /// short record can still exist after reading on the older firmware.
+    pub fn with_legacy<T>(&self, read: impl FnOnce() -> T) -> T {
+        self.legacy.set(true);
+        let result = read();
+        self.legacy.set(false);
+        result
+    }
 }
 
 impl crate::Authority for HomeMetadata<'_> {
@@ -50,7 +61,7 @@ fn base32hex(dst: &mut [u8; identity::DIGEST_KEY_BYTES], digest: &Digest) {
 }
 
 impl HomeMetadata<'_> {
-    // Reuse the missed backup's path allocation, including its trusted Meta prefix.
+    // Keep the trusted Meta prefix and replace only the short leaf.
     #[inline(never)]
     fn replace_leaf(&self, path: &mut Path, route: &Digest, short: ShortName) -> Option<()> {
         let start = path.len().checked_sub(12)?;
@@ -78,7 +89,7 @@ impl HomeMetadata<'_> {
                 hex(&mut tail[110..118], &policy.to_be_bytes());
                 tail[118..].copy_from_slice(b".ntsm\0");
             }
-            ShortKind::Progress => {
+            ShortKind::Progress if ShortName::for_progress(self.digest, Form::Canonical) == short => {
                 let tail = tail.first_chunk_mut::<74>()?;
                 tail[..4].copy_from_slice(b"-pe-");
                 hex(&mut tail[4..68], self.digest);
@@ -92,16 +103,23 @@ impl HomeMetadata<'_> {
 
 impl<S: Native> Operation<'_, '_, S> {
     #[inline(never)]
-    pub(super) fn open_legacy_meta(&mut self, path: &mut Path) -> Result<i32> {
-        let home = self.port.route.cancel().legacy_metadata().ok_or(Error::Missing)?;
-        let short = ShortName::parse(self.suffix().as_bytes()).ok_or(Error::Other)?;
-        home.replace_leaf(path, self.port.route.key_bytes(), short).ok_or(Error::Other)?;
-        match self.io(|s| s.open(path, Open::ReadNonblock)) {
+    pub(super) fn open_legacy_meta(&mut self, home: &HomeMetadata<'_>) -> Result<i32> {
+        let short = ShortName::parse(self.suffix().as_bytes()).ok_or(Error::Missing)?;
+        let mut names = Vec::new();
+        names.try_reserve_exact(1).map_err(|_| Error::Other)?;
+        names.push(self.port.state.path);
+        let path = &mut names[0];
+        home.replace_leaf(path, self.port.route.key_bytes(), short).ok_or(Error::Missing)?;
+        let opened = match self.io(|s| s.open(path, Open::ReadNonblock)) {
             Err(Error::Missing) => {
-                path.write_str(".bak").map_err(|_| Error::Other)?;
+                path.write_str(".bak").map_err(|_| Error::Missing)?;
                 self.io(|s| s.open(path, Open::ReadNonblock))
             }
             opened => opened,
-        }
+        };
+        // Keep the logical short key for same_name and the physical path
+        // for the descriptor snapshot and every freshness check.
+        self.port.state.names = Some(names);
+        opened
     }
 }

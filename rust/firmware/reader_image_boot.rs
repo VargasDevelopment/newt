@@ -240,6 +240,27 @@ impl Runtime {
     }
 }
 
+// A generation must finish and close before trying the other name. I/O
+// uncertainty stays degraded even when an older record might be readable.
+fn home_record<S: crate::reader_metadata::IdentityStorage, T>(
+    pages: &mut S, lookup: &newt_native_storage::HomeMetadata<'_>, attempts: u32,
+    mut load: impl FnMut(&mut S) -> Result<T, newt_core::durable::RecordReadError>,
+) -> Result<T, newt_core::durable::RecordReadError> {
+    use newt_core::durable::RecordReadError::{MissingOrInvalid, Unreadable};
+    let mut read = || {
+        let result = if pages.begin_metadata_read(attempts) {
+            let loaded = load(pages);
+            if pages.finish_metadata_read() { loaded } else { Err(Unreadable) }
+        } else { Err(Unreadable) };
+        pages.close_checkpoint_storage();
+        result
+    };
+    match read() {
+        Err(MissingOrInvalid) => lookup.with_legacy(read),
+        result => result,
+    }
+}
+
 /// Frozen loadSdHomeProgress without its cancel hook: Home, sleep or a card's
 /// return draws straight after it and needs its answer. Missing or corrupt
 /// records leave the fallback that load_progress set.
@@ -258,11 +279,11 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
     // Empty peer slots are normal. Check the whole short-name snapshot
     // before probing any legacy slot so a current label always wins.
     let digest = lookup.digest;
-    let mut identity = crate::reader_metadata::load_identity(pages, digest, at, &mut label);
-    lookup.allow_legacy();
-    if matches!(identity, IdentityLoad::Missing) {
-        identity = crate::reader_metadata::load_identity(pages, digest, at, &mut label);
-    }
+    let mut read = || crate::reader_metadata::load_identity(pages, digest, at, &mut label);
+    let identity = match read() {
+        IdentityLoad::Missing => lookup.with_legacy(read),
+        result => result,
+    };
     let identified = match identity {
         IdentityLoad::Found => home.set_chapter(Some(&label)),
         IdentityLoad::Missing => false,
@@ -276,39 +297,24 @@ pub(super) fn load_sd_home<S: crate::reader_metadata::IdentityStorage>(pages: &m
     for policy in [POLICY_VERSION, PRE_PICTURE_POLICY_VERSION] {
         let had_title = title[0] != 0;
         let mut position = PositionProjection::default();
-        let counted = if pages.begin_metadata_read(READ_ATTEMPTS) {
-            let loaded = ReaderSemanticMetadata::load_display_position(
-                pages, digest, 0, at.spine, title, &mut position, policy);
-            let fresh = pages.finish_metadata_read();
-            if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {
-                degraded = true;
-                if !had_title && !fresh { title.fill(0); }
-                false
-            } else { loaded.is_ok() }
-        } else {
+        let counted = home_record(pages, lookup, READ_ATTEMPTS, |pages|
+            ReaderSemanticMetadata::load_display_position(
+                pages, digest, 0, at.spine, title, &mut position, policy));
+        if matches!(counted, Err(RecordReadError::Unreadable)) {
             degraded = true;
-            false
-        };
-        pages.close_checkpoint_storage();
+            if !had_title { title.fill(0); }
+        }
         if needs_percent {
-            let percent = if counted && position.total != 0 && at.character <= position.chapter_chars {
+            let percent = if counted.is_ok() && position.total != 0 && at.character <= position.chapter_chars {
                 let percent = 100 * (position.prefix + u64::from(at.character)) / position.total;
                 Some((percent as i32, policy != POLICY_VERSION))
             } else {
-                let estimate = if pages.begin_metadata_read(newt_native_storage::chapter_cache::CACHE_READ_ATTEMPTS) {
-                    let loaded = crate::reader_metadata::estimate::load_for_home(
-                        pages, digest, at.spine, at.character, policy);
-                    let fresh = pages.finish_metadata_read();
-                    if !fresh || matches!(loaded, Err(RecordReadError::Unreadable)) {
-                        degraded = true;
-                        None
-                    } else { loaded.ok() }
-                } else {
-                    degraded = true;
-                    None
-                };
-                pages.close_checkpoint_storage();
-                estimate.and_then(|estimate| estimate.percent(at.character)).map(|p| (i32::from(p), true))
+                let estimate = home_record(pages, lookup,
+                    newt_native_storage::chapter_cache::CACHE_READ_ATTEMPTS, |pages|
+                    crate::reader_metadata::estimate::load_for_home(
+                        pages, digest, at.spine, at.character, policy));
+                if matches!(estimate, Err(RecordReadError::Unreadable)) { degraded = true; }
+                estimate.ok().and_then(|estimate| estimate.percent(at.character)).map(|p| (i32::from(p), true))
             };
             if let Some((percent, estimated)) = percent {
                 needs_percent = !home.set_percent(percent, estimated);

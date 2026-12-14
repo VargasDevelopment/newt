@@ -53,5 +53,6 @@ impl<const N: usize> fmt::Write for Text<N> {
     }
 }
 /// Maximum cache path bytes: root (<= 160) + "/Imported/" (10) + 8.3 leaf (12) + NUL (1) = 183 <= 224.
+/// Home also reads the v0.14.1 semantic backup (root + /Meta/ + 187 + .bak + NUL).
 pub(crate) const PATH_BYTES: usize = 224;
 pub(crate) type Path = Text<PATH_BYTES>;
