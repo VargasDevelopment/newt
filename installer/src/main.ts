@@ -47,7 +47,7 @@ function install(device: TargetProfile): void {
   // Choices from readnewt.com/choose, read only while Newt can take them.
   const choices = SETUP_FROM_COMPUTER ? readChoices(location.hash, device) : {};
   const concierge: Concierge | undefined = hasChoices(choices) ? { choices, device: others.length > 0 ? device.id : undefined } : undefined;
-  // Send to my Newt: the choices go to the Newt the X3 runs now, and nothing installs.
+  // Send to my Newt: the choices go to the Newt the device runs now, and nothing installs.
   let sending = concierge !== undefined && wantsSend(location.hash);
   // The log names the page and the checked choices, never the raw link.
   if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathname}`, choices));
@@ -199,7 +199,7 @@ function install(device: TargetProfile): void {
   });
 }
 
-const linked = linkedDevice(offered, new URLSearchParams(location.hash.replace(/^#/, '')).get('device'));
+const linked = linkedDevice(offered, location.hash);
 if (linked) install(linked);
 else {
   // A pick keeps the link's choices, and names the device so a reload returns to it.

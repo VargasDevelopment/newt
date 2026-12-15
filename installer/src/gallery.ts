@@ -5,7 +5,7 @@
 import './style.css';
 import { sha256Hex } from './digest.ts';
 import { deviceRegistry } from './device-registry.ts';
-import { appImage, CROSSINK, CROSSPOINT, EEGO_STOCK, NEWT, otadata, STOCK, type AppSpec } from './fixtures.ts';
+import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, type AppSpec } from './fixtures.ts';
 import { type Firmware, firmwareName } from './image.ts';
 import type { Problem, Screen, Survey } from './session.ts';
 import { readChoices, type SetupScreen } from './setup.ts';
@@ -40,11 +40,13 @@ async function survey(running: AppSpec, spare: AppSpec | null, chosen: Firmware)
   return { firmware: chosen, plan: found };
 }
 
-// A first install over the firmware the device came with, on a device that
-// promises no spare for it (Presentation.firstInstall).
+// A first install over the factory firmware, on a device that promises no
+// spare for it (Presentation.firstInstall). The firmware comes from the
+// presentation, so public builds strip it with an unreleased device.
 async function firstInstallScreens(newt: Firmware): Promise<[name: string, screen: Screen][]> {
-  if (!presentations[device.id].firstInstall) return [];
-  const first = await survey(EEGO_STOCK, null, newt);
+  const { factoryFirmware, firstInstall } = presentations[device.id];
+  if (!factoryFirmware || !firstInstall) return [];
+  const first = await survey({ project: factoryFirmware.project, version: 'V1.1.7' }, null, newt);
   return [
     ['summary-first-install', { kind: 'summary', survey: first }],
     ['consent-first-install', { kind: 'consent', survey: first }],

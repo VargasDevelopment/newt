@@ -77,6 +77,4 @@ export function otadata(first: RecordSpec, second: RecordSpec): Uint8Array {
 export const CROSSPOINT: AppSpec = { project: 'crosspoint-reader', version: '2.0.0' };
 export const CROSSINK: AppSpec = { project: 'CrossInk', version: 'v1.6.1' };
 export const STOCK: AppSpec = { project: 'arduino-lib-builder', version: 'idf-master-106-gc9c8a06-dirty' };
-// The factory A4's firmware, as a retail unit's app descriptor reports it.
-export const EEGO_STOCK: AppSpec = { project: 'eegoread_firmware', version: 'V1.1.7' };
 export const NEWT: AppSpec = { project: 'arduino-lib-builder', version: '0ee595f', newt: { version: '0.1.0-alpha.11', build: '0ee595fb7ae0' } };

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type AppSpec, appImage, EEGO_STOCK, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.ts';
+import { type AppSpec, appImage, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.ts';
+import { EEGO_STOCK } from './eego-stock.ts';
 import { firmwareName } from '../src/image.ts';
 import type { Problem, Screen, Survey } from '../src/session.ts';
 import { readChoices } from '../src/setup.ts';
@@ -424,10 +425,10 @@ function click(element: Element | null | undefined): void {
 describe('a page for more than one device', () => {
   it('opens the device its link names, or lets the reader pick', () => {
     // One offered device needs no name, and a link never opens one the page does not offer.
-    expect(linkedDevice([X3], 'eego-a4')).toBe(X3);
-    expect(linkedDevice([X3, A4], 'eego-a4')).toBe(A4);
-    expect(linkedDevice([X3, A4], null)).toBeNull();
-    expect(linkedDevice([X3, A4], 'xteink-x4')).toBeNull();
+    expect(linkedDevice([X3], '#device=eego-a4')).toBe(X3);
+    expect(linkedDevice([X3, A4], '#orientation=portrait&device=eego-a4')).toBe(A4);
+    expect(linkedDevice([X3, A4], '')).toBeNull();
+    expect(linkedDevice([X3, A4], '#device=xteink-x4')).toBeNull();
   });
 
   it("names the device in the link and keeps the reader's choices", () => {
@@ -472,12 +473,12 @@ describe('a page for more than one device', () => {
 });
 
 describe("the A4's first install", () => {
-  // Newt for the A4 against what its factory layout holds: `running` in app0, an empty app1.
-  async function a4Survey(running: AppSpec): Promise<Survey> {
+  // Newt for the A4 against what its factory layout holds: `running` in app0, `spare` in app1.
+  async function a4Survey(running: AppSpec, spare: AppSpec | null = null): Promise<Survey> {
     const image = await appImage(NEWT, A4);
     const identity = classify(image.slice(0, HEAD_BYTES), A4);
-    const head = (await appImage(running, A4)).slice(0, HEAD_BYTES);
-    const found = plan(slotLayout(A4), otadata([1, OtaState.Valid], null), [head, new Uint8Array(HEAD_BYTES).fill(0xff)], A4);
+    const head = async (spec: AppSpec | null) => (spec ? (await appImage(spec, A4)).slice(0, HEAD_BYTES) : new Uint8Array(HEAD_BYTES).fill(0xff));
+    const found = plan(slotLayout(A4), otadata([1, OtaState.Valid], null), [await head(running), await head(spare)], A4);
     return { firmware: { name: firmwareName(identity), image, identity, target: A4.id }, plan: found };
   }
 
@@ -504,8 +505,11 @@ describe("the A4's first install", () => {
   });
 
   it('keeps the firmware that runs as the spare once Newt runs', async () => {
-    const survey = await a4Survey(NEWT);
-    expect(renderView({ device: A4, screen: { kind: 'consent', survey } }).textContent).not.toContain('Newt starts in its place');
+    const survey = await a4Survey(NEWT, EEGO_STOCK);
+    const consent = renderView({ device: A4, screen: { kind: 'consent', survey } });
+    expect(consent.textContent).not.toContain('Newt starts in its place');
+    expect(consent.textContent).toContain("ReplacedEEGO's firmware V1.1.7");
+    expect(all(consent, 'a').map((node) => node.attributes.get('href'))).toContain(`${presentations[A4.id].guide}#back-up-your-a4`);
     expect(renderView({ device: A4, screen: { kind: 'done', survey, restarted: true } }).textContent).toContain('stays on your A4 as the spare');
   });
 });

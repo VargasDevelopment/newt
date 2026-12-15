@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fromHex, toHex } from '../src/digest.ts';
-import { appImage, CROSSINK, CROSSPOINT, EEGO_STOCK, NEWT, otadata, STOCK, X3_LAYOUT } from '../src/fixtures.ts';
+import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT } from '../src/fixtures.ts';
+import { EEGO_STOCK } from './eego-stock.ts';
 import {
   applied,
   bootRecord,
@@ -203,9 +204,12 @@ describe('sequence exhaustion', () => {
 
 describe('the write guard', () => {
   // Each device's own layout: the X3's and the A4's factory 5 MiB slots.
-  it.each([X3, A4])('allows the $shortName spare slot and the one selection sector, nothing else', async (profile) => {
+  it.each([
+    { profile: X3, running: CROSSPOINT },
+    { profile: A4, running: EEGO_STOCK },
+  ])('allows the $profile.shortName spare slot and the one selection sector, nothing else', async ({ profile, running }) => {
     const layout = slotLayout(profile);
-    const stock = (await appImage(profile === A4 ? EEGO_STOCK : CROSSPOINT, profile)).slice(0, HEAD_BYTES);
+    const stock = (await appImage(running, profile)).slice(0, HEAD_BYTES);
     const found = plan(layout, confirmed(0), [stock, new Uint8Array(HEAD_BYTES).fill(0xff)], profile);
     const spare = layout.slots[1];
     guardWrite(found, spare.offset, 1);

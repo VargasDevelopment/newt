@@ -195,7 +195,10 @@ def _unreleased_markers():
             continue
         mark_ascii = bytes(profile['mark']).rstrip(b'\0').decode('ascii')
         mark_bytes = ','.join(str(byte) for byte in profile['mark'])
-        markers.extend((profile['id'], needle) for needle in (profile['id'], profile['name'], mark_ascii, mark_bytes))
+        # The id's vendor prefix ('eego') also catches the maker's name in copy and
+        # its firmware's project, wherever a module outside the stripped files holds them.
+        vendor = profile['id'].split('-')[0]
+        markers.extend((profile['id'], needle) for needle in (profile['id'], profile['name'], vendor, mark_ascii, mark_bytes))
     if not markers:
         raise ValueError('Expected at least one unreleased device in tools/devices.json')
     return markers

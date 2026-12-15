@@ -11,7 +11,7 @@ import type { Problem, Screen, Survey } from './session.ts';
 import { TaskFeedback, taskStage } from './task-feedback.ts';
 import { settings } from './settings-contract.ts';
 import { changeHref, type Choices, type Ending, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
-import { UNKNOWN_FIRMWARE } from './slots.ts';
+import { type SlotImage, UNKNOWN_FIRMWARE } from './slots.ts';
 // Cut from the approved brand source by tools/make-install-wordmark.py.
 import wordmark from './newt-wordmark.png';
 
@@ -64,19 +64,22 @@ function slotRow(label: string, name: string, note?: string): HTMLElement {
   return h('div', { class: 'slot' }, h('div', { class: 'slot-label' }, label), h('div', { class: 'slot-name' }, name), note ? h('div', { class: 'slot-note' }, note) : null);
 }
 
-function runningName({ plan }: Survey): string {
-  return firmwareName(plan.images[plan.running]);
+// A slot's image, with the device's factory firmware named by its
+// presentation (Presentation.factoryFirmware).
+function slotImage({ firmware, plan }: Survey, slot: 0 | 1): SlotImage {
+  const image = plan.images[slot];
+  const factory = presentations[firmware.target].factoryFirmware;
+  return image.kind === 'other' && image.project === factory?.project ? { ...image, name: factory.name } : image;
 }
 
-function spareName({ plan }: Survey): string {
-  return firmwareName(plan.images[plan.target]);
-}
+const runningName = (survey: Survey) => firmwareName(slotImage(survey, survey.plan.running));
+const spareName = (survey: Survey) => firmwareName(slotImage(survey, survey.plan.target));
 
 // The device's first-install promises when this install puts Newt over the
-// firmware it came with. Null once Newt runs: then, as on every device, the
+// firmware it runs. Null once Newt runs: then, as on every device, the
 // firmware that runs now stays as the spare.
-function firstInstall(device: TargetProfile, { plan }: Survey): Presentation['firstInstall'] {
-  return plan.images[plan.running].kind === 'newt' ? null : presentations[device.id].firstInstall;
+function firstInstall({ firmware, plan }: Survey): Presentation['firstInstall'] {
+  return plan.images[plan.running].kind === 'newt' ? null : presentations[firmware.target].firstInstall;
 }
 
 // What a failed install did to the firmware the spare held; null when it held none. It names no
@@ -155,9 +158,8 @@ function linuxPortHelp(device: TargetProfile): Child[] {
   ];
 }
 
-// `linux`: desktopLinux.
-// `others`: the other devices the page offers.
-function problemPage(device: TargetProfile, problem: Problem, actions: Actions, newt: NewtOffer, linux: boolean, concierge: boolean, others: readonly TargetProfile[]): HTMLElement {
+function problemPage({ device, concierge: chosen, linux = false, others = [] }: View, problem: Problem, actions: Actions, newt: NewtOffer): HTMLElement {
+  const concierge = chosen !== undefined;
   const again = buttons(button('Start over', actions.restart));
   switch (problem.code) {
     case 'not-found':
@@ -292,23 +294,32 @@ function resultRows(choices: Choices, results: Results | undefined): HTMLElement
   );
 }
 
-// What installing does to the firmware the device has now.
-function besideOrReplaces(device: TargetProfile): string {
-  return presentations[device.id].firstInstall?.replaces ?? 'Newt installs beside the firmware you have now.';
+// What installing does to the firmware the device runs now: `beside` on a
+// device that keeps it as the spare.
+function startPromise(device: TargetProfile, beside: string): string {
+  const first = presentations[device.id].firstInstall;
+  return first ? `${first.replaces} ${first.stays}` : beside;
 }
 
-// Where to back up the firmware a first install replaces, when it replaces one.
+// Where to back up the firmware the device came with, when the page links one.
 function backupNote(device: TargetProfile): Child {
-  const { firstInstall, guide } = presentations[device.id];
-  if (!firstInstall) return null;
-  return h('p', { class: 'quiet' }, firstInstall.backup, ' ', guide ? link('How to back it up', `${guide}#back-up-your-${device.shortName.toLowerCase()}`) : null);
+  const backup = presentations[device.id].firstInstall?.backup;
+  return backup ? h('p', { class: 'quiet' }, backup.text, ' ', link('How to back it up', backup.href)) : null;
+}
+
+// Before the spare's firmware is written over, when the reader may not get it back.
+function keepCopyNote(device: TargetProfile, spare: SlotImage): Child {
+  if (spare.kind !== 'other') return null;
+  if (spare.project === presentations[device.id].factoryFirmware?.project) return backupNote(device);
+  // An unnamed firmware may be the factory one, which its maker may not offer for download.
+  return spare.name === UNKNOWN_FIRMWARE && h('p', {}, `If this is your ${device.shortName}'s original firmware, save a copy first. You may not be able to download it again.`);
 }
 
 // The start, when the reader comes from readnewt.com/choose with choices.
 function conciergeStart(device: TargetProfile, concierge: Concierge, actions: Actions, newt: NewtOffer): HTMLElement {
   return page(
     'Install Newt with your choices',
-    h('p', { class: 'lead' }, `${besideOrReplaces(device)} Then your ${device.shortName} asks to use these choices. ${presentations[device.id].press} Allow on it.`),
+    h('p', { class: 'lead' }, `${startPromise(device, 'Newt installs beside the firmware you have now.')} Then your ${device.shortName} asks to use these choices. ${presentations[device.id].press} Allow on it.`),
     resultRows(concierge.choices, undefined),
     h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices, concierge.device) }, 'Change your choices'), '. Your books and card stay as they are.'),
     backupNote(device),
@@ -511,13 +522,14 @@ function setupPage(device: TargetProfile, screen: SetupScreen, choices: Choices,
 
 const steps = (device: TargetProfile) => ({ write: 'Writing', check: 'Checking what was written', select: 'Setting it to start', restart: `Restarting your ${device.shortName}` }) as const;
 
-function screenPage(device: TargetProfile, screen: Screen, actions: Actions, newt: NewtOffer, linux: boolean, others: readonly TargetProfile[], concierge?: Concierge, setupCancelled = false): HTMLElement {
+function screenPage(view: View, actions: Actions, newt: NewtOffer): HTMLElement {
+  const { device, screen, concierge, setupCancelled = false, others = [] } = view;
   switch (screen.kind) {
     case 'start':
       if (concierge) return conciergeStart(device, concierge, actions, newt);
       return page(
         'Install Newt',
-        h('p', { class: 'lead' }, `Newt is a reading firmware for the ${device.name}. ${presentations[device.id].firstInstall?.replaces ?? `It installs beside the firmware you have now, which stays on your ${device.shortName}.`}`),
+        h('p', { class: 'lead' }, `Newt is a reading firmware for the ${device.name}. ${startPromise(device, `It installs beside the firmware you have now, which stays on your ${device.shortName}.`)}`),
         h(
           'ol',
           { class: 'steps' },
@@ -561,7 +573,7 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
     case 'checking':
       return page(`Checking your ${device.shortName}…`, h('p', { class: 'lead' }, 'Reading the firmware it runs now, to make sure it stays whole. The check may take several minutes. Keep the cable connected.'), h('div', { class: 'spinner', 'aria-label': 'Working' }));
     case 'summary': {
-      const first = firstInstall(device, screen.survey);
+      const first = firstInstall(screen.survey);
       return page(
         `Found your ${device.shortName}`,
         h(
@@ -575,32 +587,17 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
       );
     }
     case 'consent': {
-      const spare = screen.survey.plan.images[screen.survey.plan.target];
-      const first = firstInstall(device, screen.survey);
-      if (first)
-        return page(
-          ['Install ', screen.survey.firmware.name, '?'],
-          h(
-            'div',
-            { class: 'slots' },
-            slotRow('Stays', `Your books and your ${device.shortName}'s own settings`, first.stays),
-            slotRow('Replaced', runningName(screen.survey), first.replaced),
-          ),
-          backupNote(device),
-          buttons(button('Install', actions.install), button('Cancel', actions.cancel, 'secondary')),
-        );
+      const { survey } = screen;
+      const spare = slotImage(survey, survey.plan.target);
+      const first = firstInstall(survey);
+      // A first install replaces the firmware that runs; any other, the spare.
+      const [stays, replaced] = first
+        ? [slotRow('Stays', `Your books and your ${device.shortName}'s own settings`, first.stays), slotRow('Replaced', runningName(survey), first.replaced)]
+        : [slotRow('Stays', runningName(survey), 'Your books, settings and card stay as they are.'), slotRow('Replaced', spare.kind === 'empty' ? 'Nothing: the spare is empty.' : firmwareName(spare))];
       return page(
-        ['Install ', screen.survey.firmware.name, '?'],
-        h(
-          'div',
-          { class: 'slots' },
-          slotRow('Stays', runningName(screen.survey), 'Your books, settings and card stay as they are.'),
-          slotRow('Replaced', spare.kind === 'empty' ? 'Nothing: the spare is empty.' : spareName(screen.survey)),
-        ),
-        // An unnamed firmware may be the factory one, which its maker may not offer for download.
-        spare.kind === 'other' && spare.name === UNKNOWN_FIRMWARE
-          ? h('p', {}, `If this is your ${device.shortName}'s original firmware, save a copy first. You may not be able to download it again.`)
-          : null,
+        ['Install ', survey.firmware.name, '?'],
+        h('div', { class: 'slots' }, stays, replaced),
+        first ? backupNote(device) : keepCopyNote(device, spare),
         buttons(button('Install', actions.install), button('Cancel', actions.cancel, 'secondary')),
       );
     }
@@ -630,7 +627,7 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
       const isNewt = firmware.identity.kind === 'newt';
       const kept = plan.images[plan.running];
       // A first install promises no spare (Presentation.firstInstall).
-      const spareKept = firstInstall(device, screen.survey) === null;
+      const spareKept = firstInstall(screen.survey) === null;
       return page(
         'Done',
         h('p', { class: 'lead' }, screen.restarted ? `${firmware.name} is installed. You can unplug your ${device.shortName}.` : `${firmware.name} is installed. Restart your ${device.shortName} to start it.`),
@@ -662,7 +659,7 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
         );
       return page(['', screen.survey.firmware.name, ' is already installed'], h('p', { class: 'lead' }, `Your ${device.shortName} runs it now, so there is nothing to do.`), buttons(button('Start over', actions.restart, 'secondary')));
     case 'error':
-      return problemPage(device, screen.problem, actions, newt, linux, concierge !== undefined, others);
+      return problemPage(view, screen.problem, actions, newt);
   }
 }
 
@@ -686,11 +683,12 @@ export interface View {
   readonly others?: readonly TargetProfile[] | undefined;
 }
 
-function body({ device, screen, setup, concierge, sending = false, setupCancelled = false, linux = false, others = [] }: View, actions: Actions, newt: NewtOffer): HTMLElement {
+function body(view: View, actions: Actions, newt: NewtOffer): HTMLElement {
+  const { device, screen, setup, concierge, sending = false, setupCancelled = false } = view;
   if (setup && concierge) return setupPage(device, setup, concierge.choices, actions, sending);
   // A browser without Web Serial can't send either; its page says what to do.
   if (sending && concierge && screen.kind !== 'unsupported') return sendStart(device, concierge, actions, setupCancelled);
-  return screenPage(device, screen, actions, newt, linux, others, concierge, setupCancelled);
+  return screenPage(view, actions, newt);
 }
 
 const feedback = new WeakMap<HTMLElement, { task: TaskFeedback; host: HTMLElement }>();
@@ -739,12 +737,9 @@ function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetPro
   );
 }
 
-// The chooser in the page's frame. It counts nothing: counting starts with a device.
+// The chooser in the page's frame, before any install renders. It counts
+// nothing: counting starts with a device.
 export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void): void {
-  stopFeedback(root);
-  feedback.delete(root);
-  activeStage.delete(root);
-  activeScreen.delete(root);
   root.replaceChildren(...frame(null, chooserPage(devices, pick), undefined));
 }
 

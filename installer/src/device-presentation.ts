@@ -23,9 +23,13 @@ export interface Presentation {
   // Other firmware the device's readers install, linked from "Install another
   // firmware". None: the page offers Newt only.
   readonly otherFirmware: readonly { readonly name: string; readonly url: string }[];
-  // What a first install over the firmware the device came with promises, when
-  // the page does not keep that firmware as a spare: Newt writes the inactive
-  // slot as on any device, but its updates use both slots, so the page makes no
+  // The firmware the device comes with, by its descriptor's project, when the
+  // page names it. Kept here, not in slots.ts, so public builds strip the name
+  // with an unreleased device.
+  readonly factoryFirmware: { readonly project: string; readonly name: string } | null;
+  // What a first install over the firmware the device runs promises, when the
+  // page does not keep that firmware as a spare: Newt writes the inactive slot
+  // as on any device, but its updates use both slots, so the page makes no
   // promise to keep or restore the old firmware (the A4). `replaces` leads the
   // start; `stays` and `replaced` are the consent's notes; `backup` points to
   // the guide's backup section.
@@ -33,7 +37,7 @@ export interface Presentation {
     readonly replaces: string;
     readonly stays: string;
     readonly replaced: string;
-    readonly backup: string;
+    readonly backup: { readonly text: string; readonly href: string };
   } | null;
   // The SD card install beside USB, when the device's own firmware offers one.
   readonly cardPath: ((open: boolean, newt: NewtOffer, options?: { readonly concierge?: boolean }) => HTMLElement) | null;
@@ -52,6 +56,7 @@ export const presentations: Record<TargetId, Presentation> = {
       { name: 'CrossPoint', url: 'https://github.com/crosspoint-reader/crosspoint-reader/releases' },
       { name: 'CrossInk', url: 'https://github.com/uxjulia/CrossInk/releases' },
     ],
+    factoryFirmware: null,
     firstInstall: null,
     cardPath: x3CardPath,
   },
@@ -65,11 +70,15 @@ export const presentations: Record<TargetId, Presentation> = {
     counted: 'a4',
     guide: 'https://github.com/VargasDevelopment/newt/blob/main/docs/INSTALL-A4.md',
     otherFirmware: [],
+    factoryFirmware: { project: 'eegoread_firmware', name: "EEGO's firmware" },
     firstInstall: {
-      replaces: "This replaces EEGO's firmware on your A4. Its storage layout, identity, calibration and power settings stay as they are.",
+      replaces: "This replaces EEGO's firmware on your A4.",
       stays: 'Its storage layout, identity, calibration and power settings stay as they are.',
       replaced: "Newt starts in its place, and Newt's first update writes over it.",
-      backup: "Want to keep a copy of EEGO's firmware? Back it up before you install.",
+      backup: {
+        text: "Want to keep a copy of EEGO's firmware? Back it up before you install.",
+        href: 'https://github.com/VargasDevelopment/newt/blob/main/docs/INSTALL-A4.md#back-up-your-a4',
+      },
     },
     cardPath: null,
   },
@@ -85,8 +94,9 @@ export function offeredDevices(): readonly TargetProfile[] {
 // The device a page link names (#device=<id>, as readnewt.com/choose writes
 // it), when the page offers it. A page that offers one device needs no name.
 // null: the reader picks.
-export function linkedDevice(offered: readonly TargetProfile[], requested: string | null): TargetProfile | null {
+export function linkedDevice(offered: readonly TargetProfile[], hash: string): TargetProfile | null {
   if (offered.length === 1) return offered[0]!;
+  const requested = new URLSearchParams(hash.replace(/^#/, '')).get('device');
   return offered.find((profile) => profile.id === requested) ?? null;
 }
 

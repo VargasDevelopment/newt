@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observeCounts } from '../src/counts.ts';
 import { sha256Hex } from '../src/digest.ts';
-import { appImage, CROSSINK, CROSSPOINT, EEGO_STOCK, NEWT, otadata, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
+import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
+import { EEGO_STOCK } from './eego-stock.ts';
 import { checkFile, checkNewt } from '../src/image.ts';
 import { PortNotOpened, type Screen, Session } from '../src/session.ts';
 import { OtaState } from '../src/slots.ts';
