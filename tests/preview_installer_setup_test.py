@@ -62,6 +62,12 @@ KEEP_SETUP_AFTER_SUMMARY = (
     'quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);\n                *setup = Setup::default();',
     'quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);',
 )
+DROP_OVERLAY_ACTIVITY_GUARD = (
+    'app_runtime/run_loop.rs',
+    '                        changed |= computer_setup::press(home, ui, reader, action, physical);\n'
+    '                        if !was_activity && activity_visible(ui) { ui.activity_unseen = true; }',
+    '                        changed |= computer_setup::press(home, ui, reader, action, physical);',
+)
 STOP_ON_LINK_LOSS = (
     'computer_setup.rs',
     '        Phase::Saving if elapsed >= ITEM_INTERVAL_MS => {',
@@ -741,6 +747,8 @@ def main():
                                                                'usb.cdc-miss-after-request': 1}), built)
             reject_mutation('setup skips Share activity', [KEEP_SETUP_AFTER_SUMMARY],
                             lambda mutant: answers_share_activity(mutant, root / 'skips-activity'), built)
+            reject_mutation('overlay dismissal skips Share activity guard', [DROP_OVERLAY_ACTIVITY_GUARD],
+                            lambda mutant: answers_share_activity(mutant, root / 'skips-overlay-guard'), built)
             reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'), built)
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'), built)

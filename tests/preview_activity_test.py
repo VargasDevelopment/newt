@@ -237,9 +237,9 @@ def transient_read_failure_preserves_revocation(binary):
             return 'a transient read failure on revoke showed no retry notice'
         if (current(fault_dir) or (0,))[0] != YES:
             return f'a refused read changed the stored consent: {current(fault_dir)}'
-        # Retry in the same boot after the one-shot read fault completes the revoke.
+        # Retry after the read error refreshes to Yes; a second Switch revokes to No.
         conf(fault_dir, **{'store.refuse': 'nvs-get:newt_act$', 'store.refuse.once': 1})
-        rust_preview.run(binary, fault_dir, [*jump_to_share, QUEUED, CONFIRM, CONFIRM])
+        rust_preview.run(binary, fault_dir, [*jump_to_share, QUEUED, CONFIRM, CONFIRM, CONFIRM])
         found = peers(fault_dir)
         if len(found) != 2 or any(consent != NO or secret != bytes(16) for _, consent, secret, _ in found):
             return f'retry after a transient read failure did not revoke: {found}'
@@ -247,8 +247,8 @@ def transient_read_failure_preserves_revocation(binary):
 
 
 def queued_confirm_waits_for_activity_screen(binary):
-    """A Confirm queued on Books or during a cold-boot resume refresh must not
-    commit Share activity Yes before the reader sees the Share activity screen."""
+    """A Confirm queued on Books must not commit Share activity Yes before the
+    reader sees the Share activity screen."""
     with tempfile.TemporaryDirectory() as scratch:
         d = Path(scratch)
         clock(d)
@@ -258,16 +258,7 @@ def queued_confirm_waits_for_activity_screen(binary):
         receipt = (d / 'receipt.txt').read_text()
         if 'STATUS screen=7 ' not in receipt:
             return f'queued Confirm left Quick Start before Share activity was shown: {receipt}'
-        # Cold-boot resume onto Step::Activity with Confirm pressed during refresh #1.
-        conf(d, **{'refresh.press': 1, 'card.button': CONFIRM})
-        rust_preview.run(binary, d, [])
-        if current(d) is not None:
-            return f'first-refresh Confirm on resumed Activity saved consent sight unseen: {current(d)}'
-        receipt = (d / 'receipt.txt').read_text()
-        if 'STATUS screen=7 ' not in receipt:
-            return f'first-refresh Confirm left Quick Start: {receipt}'
         # Now that Share activity was painted, a fresh Confirm + Done finishes with Yes.
-        (d / 'fixture.conf').unlink(missing_ok=True)
         rust_preview.run(binary, d, [CONFIRM, CONFIRM])
         saved = current(d)
         if not saved or saved[0] != YES:
@@ -275,16 +266,40 @@ def queued_confirm_waits_for_activity_screen(binary):
     return None
 
 
+def resumed_activity_waits_for_first_paint(binary):
+    """A Confirm pressed during the first refresh of a cold-boot resumed
+    Share activity step must not commit Yes sight unseen."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        clock(d)
+        rust_preview.run(binary, d, [CONFIRM, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM])
+        conf(d, **{'refresh.press': 1, 'card.button': CONFIRM})
+        rust_preview.run(binary, d, [])
+        if current(d) is not None:
+            return f'first-refresh Confirm on resumed Activity saved consent sight unseen: {current(d)}'
+        receipt = (d / 'receipt.txt').read_text()
+        if 'STATUS screen=7 ' not in receipt:
+            return f'first-refresh Confirm left Quick Start: {receipt}'
+        (d / 'fixture.conf').unlink(missing_ok=True)
+        rust_preview.run(binary, d, [CONFIRM, CONFIRM])
+        saved = current(d)
+        if not saved or saved[0] != YES:
+            return f'fresh Confirm after resumed Activity paint did not save Yes: {saved}'
+    return None
+
+
 def paint_read_failure_does_not_show_off(binary):
     """When NVS cannot be read while painting Settings, Share activity must not
-    falsely display Off/No while durable consent is Yes."""
+    falsely display Off/No while durable consent is Yes, and pressing Select on
+    an unreadable '--' row must refresh to the real value without enabling Yes."""
     jump_to_share = [DOWN, DOWN, CONFIRM, *[k for _ in range(SHARE_ROW) for k in (QUEUED, DOWN)]]
     with tempfile.TemporaryDirectory() as scratch:
-        off_dir, fault_dir = Path(scratch) / 'off', Path(scratch) / 'fault'
-        off_dir.mkdir()
-        fault_dir.mkdir()
+        off_dir, fault_dir, no_dir = Path(scratch) / 'off', Path(scratch) / 'fault', Path(scratch) / 'no'
+        for path in (off_dir, fault_dir, no_dir):
+            path.mkdir()
         world(off_dir, binary, QUICK_START_NO)
         world(fault_dir, binary, QUICK_START_YES)
+        world(no_dir, binary, QUICK_START_NO)
         rust_preview.run(binary, off_dir, jump_to_share)
         off_frame = (off_dir / 'frame.pbm').read_bytes()
         conf(fault_dir, **{'store.refuse': 'nvs-get:newt_act$'})
@@ -292,6 +307,18 @@ def paint_read_failure_does_not_show_off(binary):
         fault_frame = (fault_dir / 'frame.pbm').read_bytes()
         if fault_frame == off_frame:
             return 'a failed NVS read during Settings paint falsely showed Off/No'
+        # Durable No with a one-shot paint read failure shows '--'; first Select
+        # refreshes to No without enabling reporting, second Select enables Yes.
+        conf(no_dir, **{'store.refuse': 'nvs-get:newt_act$', 'store.refuse.once': 1})
+        rust_preview.run(binary, no_dir, [*jump_to_share, CONFIRM])
+        if (current(no_dir) or (0,))[0] != NO:
+            return f'first Select on unreadable -- row enabled reporting: {current(no_dir)}'
+        if (no_dir / 'frame.pbm').read_bytes() != off_frame:
+            return 'first Select on unreadable -- row did not refresh to No'
+        (no_dir / 'fixture.conf').unlink(missing_ok=True)
+        rust_preview.run(binary, no_dir, [*jump_to_share, CONFIRM])
+        if (current(no_dir) or (0,))[0] != YES:
+            return f'explicit Select after refresh did not enable Yes: {current(no_dir)}'
     return None
 
 
@@ -435,18 +462,29 @@ CASES = [
     (transient_read_failure_preserves_revocation, 'device_lifecycle.rs',
      '            None => { app.settings_notice = SettingsNotice::ShareActivityReadFailed; return true; }',
      '            None => true,'),
-    # A queued or first-refresh Confirm cannot enable reporting before Share activity is shown.
+    # A queued Confirm on Books cannot enable reporting before Share activity is shown.
     (queued_confirm_waits_for_activity_screen, 'app_runtime/run_loop.rs',
-     'fn activity_visible(ui: &Application<\'_>) -> bool {\n'
-     '    ui.app.screen == Screen::QuickStart\n'
-     '        && ui.quick_start.step == newt_core::quick_start::Step::Activity\n'
-     '        && ui.visit.setup_phase() == Phase::Idle\n'
-     '}',
-     'fn activity_visible(_: &Application<\'_>) -> bool { false }'),
-    # Settings paint never collapses an unreadable NVS record to Off/No.
+     '            let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;\n'
+     '            if !was_activity && activity_visible(ui) { ui.activity_unseen = true; }',
+     '            let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;'),
+    # Cold-boot resume onto Step::Activity retires a Confirm pressed during refresh #1.
+    (resumed_activity_waits_for_first_paint, 'app_runtime/run_loop.rs',
+     '            if activity_visible(ui) { ui.activity_unseen = true; }\n'
+     '            paint(home, ui, reader, logical, events, force, false)?;',
+     '            paint(home, ui, reader, logical, events, force, false)?;'),
+    # Settings paint never collapses an unreadable NVS record to Off/No, and
+    # pressing Select on '--' refreshes without toggling consent.
     (paint_read_failure_does_not_show_off, 'app_runtime/paint.rs',
      'crate::activity::read_consent(&mut home.nvs)',
      'Some(crate::activity::read_consent(&mut home.nvs).unwrap_or(Consent::Unset))'),
+    (paint_read_failure_does_not_show_off, 'device_lifecycle.rs',
+     '        SettingsNotice::ShareActivityReadFailed => {\n'
+     '            if crate::activity::read_consent(&mut home.nvs).is_some() {\n'
+     '                app.settings_notice = SettingsNotice::None;\n'
+     '            }\n'
+     '            return true;\n'
+     '        }\n',
+     ''),
     # Quick Start entry and cold-boot resume never collapse an unreadable NVS record to Unset (Yes focus).
     (quick_start_read_failure_focuses_no, 'quick_start_ports.rs',
      '            .unwrap_or(newt_core::activity_reporting::Consent::No),',

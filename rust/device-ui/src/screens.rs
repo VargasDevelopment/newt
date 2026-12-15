@@ -163,15 +163,14 @@ fn settings_note(
         }
         SettingsRow::QuickStart => b.write_str("Walk through setup again."),
         SettingsRow::ShareActivity => b.write_str(if matches!(notice,
-            SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed
-            | SettingsNotice::ShareActivityReadFailed) {
+            SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed) {
             "Save not confirmed. Try again."
+        } else if notice == SettingsNotice::ShareActivityReadFailed || share_activity.is_none() {
+            "Could not read setting. Try again."
+        } else if share_activity == Some(Consent::Yes) {
+            "Counts days read, sent with update checks."
         } else {
-            match share_activity {
-                Some(Consent::Yes) => "Counts days read, sent with update checks.",
-                Some(_) => "Off. Your device sends no activity counts.",
-                None => "Could not read setting. Try again.",
-            }
+            "Off. Your device sends no activity counts."
         }),
         SettingsRow::About => b.write_str("Newt's version and What's new."),
         SettingsRow::Update => b.write_str(if notice == SettingsNotice::UpdateNotStarted {

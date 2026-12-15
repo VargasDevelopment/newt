@@ -194,6 +194,14 @@ impl AppRuntime<'_, '_> {
         let PreparedSystemPaint { bar, zone, sleep, test_builds, holidays, orientation, wifi_saved, share_activity } = prepared;
         match screen {
             Screen::Device => {
+                if share_activity.is_none() && matches!(
+                    self.rest.app.settings_notice,
+                    newt_core::app::SettingsNotice::None
+                        | newt_core::app::SettingsNotice::Saved
+                        | newt_core::app::SettingsNotice::FormatSaved
+                ) {
+                    self.rest.app.settings_notice = newt_core::app::SettingsNotice::ShareActivityReadFailed;
+                }
                 newt_device_ui::render_device_ui_to(
                     self.rest.app, info, &bar, frame, zone, scratch,
                     build, sleep, test_builds, holidays, share_activity, targets,

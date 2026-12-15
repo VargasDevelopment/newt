@@ -56,12 +56,18 @@ fn format<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:
 /// Yes to No writes No to both peers, zeroing the secret and pending days,
 /// before the notice clears. Retries preserve the failed direction (On or Off)
 /// so a landed write or half-scrubbed decline never reverses intent; an
-/// unreadable NVS record reports a retry notice without guessing a toggle.
+/// unreadable setting refreshes on the first press without toggling consent.
 fn share_activity<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings || app.zone_list_open || action!=Action::Activate || app.settings_row!=SettingsRow::ShareActivity {return false;}
     let yes = match app.settings_notice {
         SettingsNotice::ShareActivityOnFailed => true,
         SettingsNotice::ShareActivityOffFailed => false,
+        SettingsNotice::ShareActivityReadFailed => {
+            if crate::activity::read_consent(&mut home.nvs).is_some() {
+                app.settings_notice = SettingsNotice::None;
+            }
+            return true;
+        }
         _ => match crate::activity::read_consent(&mut home.nvs) {
             Some(current) => current != newt_core::activity_reporting::Consent::Yes,
             None => { app.settings_notice = SettingsNotice::ShareActivityReadFailed; return true; }
