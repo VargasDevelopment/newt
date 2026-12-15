@@ -67,6 +67,7 @@ pub mod external_progress_store;
 pub mod reading_stats_service;
 pub mod reading_stats_once;
 pub mod stats_service_backend;
+pub mod reading_stats_sync;
 
 pub mod zip_window;
 

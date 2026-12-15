@@ -50,3 +50,10 @@ test = false
 name = "activity_reporting"
 path = "../tests/activity_reporting/activity.rs"
 required-features = ["activity-reporting"]
+
+# Multi-device Stats sync over synthetic cards and a model Hub;
+# tests/stats_sync_test.py runs it with its negative controls.
+[[test]]
+name = "stats_sync"
+path = "../tests/stats_sync/sync.rs"
+test = false

@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Multi-device Stats sync: lineage, fence packs and the merge rules (NEWT-362).
+
+rust/tests/stats_sync drives newt_core::reading_stats_sync. Its codec tests
+round-trip and damage fence packs and the lineage record; its merge tests
+port the Slot 501 merge model's scenarios over synthetic cards, devices and a
+model Hub. This runs them in a scratch copy of rust/. Each negative control
+then breaks one rule and expects the named test to fail, never to fail to
+compile. The first four and the codec controls break newt_core. The firmware
+Stats seed and Sync step and the transfer tool are not wired yet, so the
+writeback, lineage-drop and late-seed controls break the test's adapter model
+of them (rust/tests/stats_sync/world.rs).
+"""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from gate_tier import negative_controls
+
+BINARY = 'stats_sync'
+TESTS = 27
+MERGE = 'core/src/reading_stats_sync.rs'
+FENCE = 'core/src/reading_stats_sync/fence.rs'
+LINEAGE = 'core/src/reading_stats_sync/lineage.rs'
+WORLD = 'tests/stats_sync/world.rs'
+CLONE = 'merge::a_clone_after_the_fence_is_exact_in_either_sync_order'
+RANDOM = 'merge::sync_from_start_random_runs_are_exact'
+# (what breaks, its file under rust/, its text there, the broken text, the test that must fail)
+CONTROLS = (
+    # The merge model's seven controls.
+    ('legacy_sum: legacy shards add instead of max', MERGE,
+     'Class::Legacy => self.legacy = self.legacy.max(value),',
+     'Class::Legacy => self.legacy = self.legacy.saturating_add(value),',
+     'merge::pre_sync_transfer_then_disjoint_reading_is_exact'),
+    ('no_fork: a foreign origin is continued', LINEAGE,
+     'Some(lineage) if lineage.creator == *creator => Mount::Keep,', 'Some(_) => Mount::Keep,', CLONE),
+    ('writeback: merged values enter the card', WORLD,
+     '        // The merged view is derived; it never enters the card.\n',
+     '        for (key, value) in self.hub.merged() {\n'
+     '            let cell = card.cells.entry(key).or_default();\n'
+     '            *cell = (*cell).max(value);\n'
+     '        }\n', CLONE),
+    ('drop_lineage: a card copy leaves its lineage behind', WORLD,
+     'lineage: card.lineage, packs: card.packs.clone() }', 'lineage: None, packs: HashMap::new() }', CLONE),
+    ('lww_native: the last writer wins instead of cell-wise max', MERGE,
+     '*stored = (*stored).max(value);', '*stored = value;', RANDOM),
+    ('late_seed: reading folds before the lineage is seeded', WORLD,
+     '        self.mount(name);\n        for (key, value) in [', '        for (key, value) in [', RANDOM),
+    ('import_per_copy: import copies add instead of max', MERGE,
+     'Class::Import => self.imported = self.imported.max(value),',
+     'Class::Import => self.imported = self.imported.saturating_add(value),',
+     'merge::an_import_on_two_cards_counts_once_and_a_reimport_supersedes'),
+    # The lineage record and fence packs.
+    ('a fork drops the previous origin instead of handing it off', LINEAGE,
+     'let queued = previous.pending.iter().flatten().chain(core::iter::once(&previous.fence));',
+     'let queued = previous.pending.iter().flatten();',
+     'merge::a_removed_device_publishes_nothing_and_its_reenrolment_publishes_the_card_once'),
+    ('a damaged lineage reseeds', LINEAGE,
+     'StatsLoad::Absent => Ok(None),', 'StatsLoad::Absent | StatsLoad::Corrupt => Ok(None),',
+     'codec::a_damaged_lineage_blocks_sync_instead_of_reseeding'),
+    ('the pack checksum is not compared', FENCE,
+     ' || fnv(FNV_BASIS, &bytes[..end + 4]) != checksum', '',
+     'codec::every_single_byte_corruption_of_a_pack_is_refused'),
+    ('a pack is read without its pin', FENCE, 'if pack.pack != *expected {', 'if false {',
+     'codec::a_stale_or_swapped_pack_is_refused'),
+    ('unordered local cells are read past their fence', MERGE,
+     'let fenced = if self.last.is_some_and(|previous| previous >= key) {', 'let fenced = if false {',
+     'codec::unordered_cells_are_refused_rather_than_read_past_their_fence'),
+)
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_binary(run, workspace, target):
+    """Compiles the test; a compiler error is a failure, never a control's kill."""
+    wire = run.cargo(workspace, target, 'test', '-p', 'newt-core', '--test', BINARY, '--no-run',
+                     '--message-format=json')
+    outputs = [row['executable'] for row in map(json.loads, wire.splitlines())
+               if row.get('reason') == 'compiler-artifact' and row.get('executable')
+               and row['target']['name'] == BINARY]
+    if len(outputs) != 1:
+        raise RuntimeError(f'one compiled {BINARY} test executable required')
+    return outputs[0]
+
+
+def control(run, workspace, target, support, name, source, good, bad, test):
+    path = workspace / source
+    text = path.read_text()
+    support.require(text.count(good) == 1, f'control "{name}": its anchor is not in rust/{source} exactly once')
+    path.write_text(text.replace(good, bad))
+    try:
+        binary = test_binary(run, workspace, target)
+        number = len(run.commands)
+        try:
+            run.run([binary, test, '--exact'], workspace)
+        except RuntimeError:
+            stdout = (run.output / f'{number:03d}.stdout').read_text()
+            support.require('test result: FAILED. 0 passed; 1 failed' in stdout and 'panicked at' in stdout,
+                            f'control "{name}": {test} must fail on an assertion')
+        else:
+            raise RuntimeError(f'control "{name}": {test} passed with the rule broken')
+    finally:
+        path.write_text(text)
+    print(f'PASS control: {test} fails when {name}', flush=True)
+
+
+def main():
+    support = load('stats_sync_support', ROOT / 'rust/tests/inflate/run_support.py')
+    support.install_signal_handlers()
+    scratch = ROOT / '.build/stats-sync'
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
+        output = Path(directory)
+        workspace = output / 'rust'
+        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        (output / 'logs').mkdir()
+        # Wall-clock safety cap under parallel CI contention; CPU budget stays in gate-cpu-budgets.json.
+        run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 600)
+        run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
+        target = output / 'target'
+        try:
+            result = run.run([test_binary(run, workspace, target)], workspace)
+            support.require(f'test result: ok. {TESTS} passed; 0 failed; 0 ignored' in result,
+                            f'all {TESTS} {BINARY} tests ran and passed')
+            print('PASS Stats sync never over-counts and its lineage and fence packs refuse damage', flush=True)
+            if negative_controls(__file__):
+                # A broken rule can leave a value unused; only the test may kill it.
+                run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+                for row in CONTROLS:
+                    control(run, workspace, target, support, *row)
+        except RuntimeError:
+            for log in sorted((output / 'logs').glob('*.std*'))[-2:]:
+                print(log.read_text(), file=sys.stderr, end='')
+            raise
+
+
+if __name__ == '__main__':
+    main()
