@@ -38,10 +38,12 @@ describe('choices in the link', () => {
     }
   });
 
-  it('keeps A4 Frontlight out of setup links and messages', () => {
-    const choices = readChoices('#frontlight=on&orientation=portrait', X3);
-    expect(choicesHash(choices)).toBe('orientation=portrait');
-    expect(setupMessage(choices).choices).toEqual({ orientation: 'portrait' });
+  it('keeps device-only Frontlight and Share activity out of setup links and messages', () => {
+    for (const device of [X3, A4]) {
+      const choices = readChoices('#frontlight=on&share-activity=yes&orientation=portrait', device);
+      expect(choicesHash(choices)).toBe('orientation=portrait');
+      expect(setupMessage(choices).choices).toEqual({ orientation: 'portrait' });
+    }
   });
 
   it('sends only what was chosen, by id, without Wi-Fi', () => {

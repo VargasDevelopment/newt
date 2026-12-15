@@ -53,9 +53,10 @@ fn format<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:
     let next=if home.clock.format()==ClockFormat::TwelveHour {ClockFormat::TwentyFourHour}else{ClockFormat::TwelveHour};
     app.settings_notice=if home.commit(HomeChoice::Format(next))==Commit::Saved {SettingsNotice::FormatSaved}else{SettingsNotice::FormatSaveFailed};true
 }
-/// Yes to No scrubs the secret and pending days before the row reads No.
-/// After a failed No, Select retries No: a half-scrubbed No already reads No,
-/// so toggling the shown answer would turn reporting back on.
+/// Yes to No writes No to both peers, zeroing the secret and pending days,
+/// before the notice clears. A No that failed halfway already reads No and
+/// reports nothing, so Select after the failure retries No to finish the
+/// scrub; toggling the shown answer would turn reporting back on.
 fn share_activity<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings || app.zone_list_open || action!=Action::Activate || app.settings_row!=SettingsRow::ShareActivity {return false;}
     let yes=app.settings_notice!=SettingsNotice::ShareActivityOffFailed
