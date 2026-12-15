@@ -92,7 +92,7 @@ impl Target {
                 display: a4::DISPLAY,
                 screen: a4::SCREEN,
                 input: a4::INPUT_CAPS,
-                capabilities: Capabilities { frontlight: true, rtc: false, wifi_update: false, ota: true },
+                capabilities: Capabilities { frontlight: true, rtc: false, wifi_update: true, ota: true },
                 slots: SlotGeometry {
                     offsets: [0x10000, 0x510000],
                     bytes: 0x500000,

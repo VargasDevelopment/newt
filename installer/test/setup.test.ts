@@ -80,6 +80,13 @@ describe('choices in the link', () => {
     );
   });
 
+  it('names the device first in links back to /choose, as /choose writes them, only when given one', () => {
+    const choices = readChoices('#device=eego-a4&orientation=portrait', A4);
+    expect(changeHref(choices, A4.id)).toBe('../choose/#device=eego-a4&orientation=portrait');
+    expect(readyHref(choices, false, true, A4.id)).toBe('../choose/#device=eego-a4&orientation=portrait&step=ready&books=0&place=1');
+    expect(changeHref(choices)).toBe('../choose/#orientation=portrait');
+  });
+
   it('carries nothing but checked choices into the links it writes and the debug log', () => {
     const choices = readChoices('#orientation=portrait&password=x', X3);
     const written = [readyHref(choices, true, true), changeHref(choices), debugWhere('https://readnewt.com/install/', choices)];

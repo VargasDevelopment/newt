@@ -1,7 +1,7 @@
-// Two builds. The page (default) needs Newt's release for its device
-// (pageDevice): NEWT_RELEASE, the release folder itself (newt.bin,
-// newt.manifest and the firmware's NOTICES.txt), or NEWT_RELEASES, a folder
-// of <device id>/ release folders. The pair is checked as the page will check
+// Two builds. The page (default) needs Newt's release for each device it
+// offers (offeredDevices): NEWT_RELEASE, the release folder itself (newt.bin,
+// newt.manifest and the firmware's NOTICES.txt) when it offers one, or
+// NEWT_RELEASES, a folder of <device id>/ release folders. The pair is checked as the page will check
 // it and copied into the site (bundle.ts), since browsers cannot read GitHub
 // Release assets.
 // The gallery (--mode gallery) renders every screen from fixtures, for review.
@@ -10,8 +10,8 @@ import { resolve } from 'node:path';
 import { transformWithOxc } from 'vite';
 import { defineConfig, type Plugin } from 'vitest/config';
 import { firmwareFiles, type Release } from './src/bundle.ts';
-import { pageDevice, presentations } from './src/device-presentation.ts';
-import { deviceRegistry } from './src/device-registry.ts';
+import { offeredDevices, presentations } from './src/device-presentation.ts';
+import { deviceRegistry, type TargetProfile } from './src/device-registry.ts';
 
 const SRC_DIR = resolve(import.meta.dirname, 'src');
 const REGISTRY_FILE = resolve(SRC_DIR, 'device-registry.ts');
@@ -102,10 +102,14 @@ function publicDevices(): Plugin {
   };
 }
 
-function releaseFolder(single: string | undefined, releases: string | undefined): string {
+// One release folder per offered device. NEWT_RELEASE names the folder itself
+// and so fits only a page that offers one device.
+function releaseFolders(single: string | undefined, releases: string | undefined): [TargetProfile, string][] {
+  const offered = offeredDevices();
   if (single && releases) throw new Error('Set NEWT_RELEASE or NEWT_RELEASES, not both');
-  if (single) return single;
-  if (releases) return resolve(releases, pageDevice().id);
+  if (single && offered.length === 1) return [[offered[0]!, single]];
+  if (single) throw new Error(`The page offers ${offered.length} devices: set NEWT_RELEASES to a folder of <device id>/ release folders`);
+  if (releases) return offered.map((device) => [device, resolve(releases, device.id)]);
   throw new Error('Set NEWT_RELEASE to a release folder, or NEWT_RELEASES to a folder of <device id>/ release folders');
 }
 
@@ -118,11 +122,12 @@ function newtRelease(single: string | undefined, releases: string | undefined): 
   return {
     name: 'newt-release',
     async generateBundle() {
-      const folder = releaseFolder(single, releases);
-      for (const { fileName, source } of await firmwareFiles(readRelease(folder)))
-        this.emitFile({ type: 'asset', fileName, source });
+      for (const [device, folder] of releaseFolders(single, releases)) {
+        for (const { fileName, source } of await firmwareFiles(readRelease(folder), device))
+          this.emitFile({ type: 'asset', fileName, source });
+        console.log(`Bundled Newt for ${device.id} from ${folder}`);
+      }
       this.emitFile({ type: 'asset', fileName: 'NOTICES.txt', source: readFileSync(resolve(import.meta.dirname, 'NOTICES.txt')) });
-      console.log(`Bundled Newt for ${pageDevice().id} from ${folder}`);
     },
   };
 }

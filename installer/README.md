@@ -157,18 +157,27 @@ installation are untested on that layout.
 
 ## Devices
 
-The page installs on one device, `pageDevice()` (`src/device-presentation.ts`):
-the one registered device marked released. Every check and every screen takes
-that device's profile; nothing assumes the X3. `src/device-presentation.ts`
-holds what the registry does not: whether the public page offers the device,
-the words for Allow on its prompt, and its SD card install, if any
+The page installs on the registered devices marked released,
+`offeredDevices()` (`src/device-presentation.ts`). With one, it opens that
+device's install. With more, it opens the device its link names
+(`#device=<id>`, as readnewt.com/choose writes it) or shows a chooser first.
+Every check and every screen takes the picked device's profile; nothing
+assumes the X3. `src/device-presentation.ts` holds what the registry does not:
+whether the public page offers the device, how the chooser tells it apart, the
+words for Allow on its prompt, its install guide, other firmware for it, what
+its first install promises, and its SD card install, if any
 (`src/card-path.ts` is the X3's).
 
 The registry matches the factory table measured on an EEGO A4 running
 V1.1.7. A unit with that chip, flash size and table passes identification.
-Installation on A4 remains unqualified. With stock running from app0, an
-install targets app1 at `0x510000`. If Newt runs from app1, the next install
-targets app0 and can replace stock.
+The A4 installs on that factory layout, as the X3 does on its own: with stock
+running from app0, an install writes app1 at `0x510000` and the selection
+sector, and nothing else (`guardWrite`). A Newt image may fill at most the
+4,718,592 usable bytes of the 5 MiB slot. The page never writes the partition
+table, bootloader or NVS. Newt's updates use both slots, so the A4's first
+install promises no spare: the page says Newt replaces EEGO's firmware,
+offers no other firmware, and links the guide's backup section
+(`docs/INSTALL-A4.md`).
 
 The A4's `released: false` keeps it off the public page. Production Vite
 builds exclude unreleased profiles and presentation metadata from the bundle

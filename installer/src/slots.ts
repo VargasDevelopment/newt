@@ -27,6 +27,8 @@ const NEWT_BUILD_BYTES = 16;
 // Another firmware's name as Newt's Settings shows it ("Restart into <name>"),
 // by its descriptor's exact project: x3_slots.FIRMWARE_NAMES and
 // kFirmwareTitles. Stock reports the same project Newt's older builds did.
+// A device's own factory firmware is named by its presentation instead
+// (Presentation.factoryFirmware).
 const FIRMWARE_NAMES: ReadonlyMap<string, string> = new Map([
   ['CrossInk', 'CrossInk'],
   ['crosspoint-reader', 'CrossPoint'],

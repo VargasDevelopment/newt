@@ -1,7 +1,7 @@
 // Setup from the computer: the choices a reader made on
 // readnewt.com/choose, the one message that carries them to Newt, what Newt
 // answers, and the page's steps after the install. No DOM or Web Serial.
-import type { TargetProfile } from './device-registry.ts';
+import type { TargetId, TargetProfile } from './device-registry.ts';
 import { supported } from './devices.ts';
 import { type Setting, settings } from './settings-contract.ts';
 
@@ -63,9 +63,17 @@ export function choicesHash(choices: Choices): string {
   return params.toString();
 }
 
+// A link back to readnewt.com/choose. `device`: set when the page offers more
+// than one, as /choose names it then, so the reader returns to the same device.
+function chooseParams(choices: Choices, device: TargetId | undefined): URLSearchParams {
+  const params = new URLSearchParams(device ? { device } : {});
+  for (const [key, value] of new URLSearchParams(choicesHash(choices))) params.append(key, value);
+  return params;
+}
+
 // Back to readnewt.com/choose, to change the choices.
-export function changeHref(choices: Choices): string {
-  return `../choose/#${choicesHash(choices)}`;
+export function changeHref(choices: Choices, device?: TargetId): string {
+  return `../choose/#${chooseParams(choices, device)}`;
 }
 
 // The page's address for the ?debug log: its own path and the checked choices.
@@ -342,8 +350,8 @@ export class Setup {
 
 // Where the page goes once everything is saved: readnewt.com/choose's Ready step,
 // with the reader's choices and what Newt said about the card.
-export function readyHref(choices: Choices, books: boolean, place: boolean): string {
-  const params = new URLSearchParams(choicesHash(choices));
+export function readyHref(choices: Choices, books: boolean, place: boolean, device?: TargetId): string {
+  const params = chooseParams(choices, device);
   params.set('step', 'ready');
   params.set('books', books ? '1' : '0');
   params.set('place', place ? '1' : '0');

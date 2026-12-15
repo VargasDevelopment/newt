@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeCounts } from '../src/counts.ts';
+import { countsOptOut, observeCounts } from '../src/counts.ts';
 import { sha256Hex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
+import { EEGO_STOCK } from './eego-stock.ts';
 import { checkFile, checkNewt } from '../src/image.ts';
 import { PortNotOpened, type Screen, Session } from '../src/session.ts';
 import { OtaState } from '../src/slots.ts';
 import { FakeX3, type Faults, x3 } from './fake-device.ts';
-import { X3 } from '../src/devices.ts';
+import { A4, romChip, X3 } from '../src/devices.ts';
+import { writeManifest } from '../src/manifest.ts';
+import { TABLE_OFFSET, tableBytes } from '../src/partitions.ts';
 
 const SPARE = X3_LAYOUT.slots[0].offset; // running() boots app1
 const SITE = 'https://readnewt.com/install/';
@@ -34,6 +37,17 @@ function browser(href = SITE, { referrer = '', privacy = {}, legacy = {} } = {})
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+// The chooser shows it before any count, so it must send nothing.
+it('offers the opt-out without counting', () => {
+  const { fetch } = browser(`${SITE}?debug&internal`);
+  expect(countsOptOut()).toBe('?nocount&debug&internal');
+  browser(SITE, { privacy: { globalPrivacyControl: true } });
+  expect(countsOptOut()).toBeUndefined();
+  browser('http://127.0.0.1/install/');
+  expect(countsOptOut()).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 async function pageFile(identity = NEXT) {
   const image = await appImage({ ...SAME, newt: identity, extra: 8000 });
@@ -282,6 +296,23 @@ describe('install counts', () => {
       { event: 'attempt', ...details },
       { event: 'installed', ...details },
     ]);
+  });
+
+  it("counts an A4 install as the A4's, from firmware it does not name", async () => {
+    const { payloads } = browser();
+    const device = new FakeX3();
+    device.chip = romChip(A4);
+    device.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
+    device.flash.set(await appImage(EEGO_STOCK, A4), A4.slots.offsets[0]);
+    const image = await appImage(SAME, A4);
+    const newt = checkNewt(writeManifest({ target: A4.id, ...NEXT, size: image.length, sha256: await sha256Hex(image) }), image, A4);
+    const session = new Session<'port'>({ requestPort: async () => 'port', open: async () => device, newt, wait: async () => {} }, true, A4);
+    observeCounts(session);
+
+    await install(session);
+
+    const details = { device: 'a4', target: 'newt', version: NEXT.version, from: 'unknown', traffic: 'public' };
+    expect(payloads()).toEqual([VISIT, { event: 'connected', result: 'ready', ...details }, { event: 'attempt', ...details }, { event: 'installed', ...details }]);
   });
 
   it('omits the target version of a locally picked Newt image', async () => {

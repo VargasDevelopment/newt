@@ -1,9 +1,10 @@
 // The install page's counts. Copy only contract fields out of the session.
+import { type Presentation, presentations } from './device-presentation.ts';
 import type { Session, Survey } from './session.ts';
 import type { SlotImage } from './slots.ts';
 
 type Connection = {
-  device: 'x3';
+  device: Presentation['counted'];
   target: 'newt' | 'other';
   version: string | undefined;
   from: 'newt' | 'crosspoint' | 'crossink' | 'unknown';
@@ -39,20 +40,19 @@ function previous(image: SlotImage): Pick<Connection, 'from' | 'from_version'> {
 function connection({ firmware, plan }: Survey): Connection {
   const newt = firmware.identity.kind === 'newt';
   return {
-    device: 'x3',
+    device: presentations[firmware.target].counted,
     target: newt ? 'newt' : 'other',
     version: newt ? version(firmware.version) : undefined, // Only the checked page file carries a manifest version.
     ...previous(plan.images[plan.running]),
   };
 }
 
-// Call after the page's other listeners. Return the opt-out link for the footer
-// only when the page can count. A failed observer stays silent for this load.
-export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscribe'>): string | undefined {
+// The footer's opt-out link when this load counts; undefined when it does not.
+// The device chooser shows it before any count: counting starts with a device.
+export function countsOptOut(): string | undefined {
   try {
     const params = new URLSearchParams(location.search);
     if (!site(location.hostname) || params.has('nocount')) return;
-
     const privacy: Navigator & { globalPrivacyControl?: boolean; msDoNotTrack?: string } = navigator;
     const browser: Window & { doNotTrack?: string } = window;
     if (
@@ -60,11 +60,22 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
       [privacy.doNotTrack, privacy.msDoNotTrack, browser.doNotTrack].some((signal) => signal === '1' || signal === 'yes') ||
       typeof fetch !== 'function'
     ) return;
+    return `?${['nocount', ...['debug', 'internal'].filter((flag) => params.has(flag))].join('&')}`;
+  } catch {
+    return undefined;
+  }
+}
 
+// Call after the page's other listeners. Return the opt-out link for the footer
+// only when the page can count. A failed observer stays silent for this load.
+export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscribe'>): string | undefined {
+  try {
+    const optOut = countsOptOut();
+    if (optOut === undefined) return;
+    const params = new URLSearchParams(location.search);
     const traffic = params.has('internal') ? 'internal' : 'public';
     const referrer = document.referrer;
     const arrived = referrer && site(new URL(referrer).hostname) ? 'site' : 'elsewhere';
-    const optOut = ['nocount', ...['debug', 'internal'].filter((flag) => params.has(flag))].join('&');
 
     async function post(count: Count): Promise<void> {
       try {
@@ -155,7 +166,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
     });
 
     void post({ event: 'visit', result: visit, arrived });
-    return `?${optOut}`;
+    return optOut;
   } catch {
     return undefined;
   }
