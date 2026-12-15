@@ -6,8 +6,8 @@
 //! A pack is not an NRS file (232-byte pages would cost a cluster each).
 //! Its writer and reader both stream, so no device holds a whole pack in RAM:
 //! - header, 24 bytes: magic `NWTF`, version 1, origin;
-//! - entries, 24 bytes each, strictly ascending by key: subject (16), kind,
-//!   a zero byte, day (u16), value (u32, never zero);
+//! - entries, 24 bytes each, strictly ascending by key: subject (16), kind
+//!   (never an import), a zero byte, day (u16), value (u32, never zero);
 //! - trailer, 8 bytes: entry count, then FNV-1a of every byte before it.
 //!
 //! The lineage pins each pack by origin, count and checksum, and the reader
@@ -82,13 +82,14 @@ impl PackWriter {
     }
 
     /// The entry to append, or None for a zero cell (a fence of zero is the
-    /// same as no fence). Keys must ascend strictly.
+    /// same as no fence) or an import cell (imports are never fenced). Keys
+    /// must ascend strictly.
     pub fn push(&mut self, key: CellKey, value: u32) -> Result<Option<[u8; ENTRY_BYTES]>, PackError> {
         if self.last.is_some_and(|last| last >= key) {
             return Err(PackError::Unordered);
         }
         self.last = Some(key);
-        if value == 0 {
+        if value == 0 || key.kind().is_import() {
             return Ok(None);
         }
         let count = self.count.checked_add(1).ok_or(PackError::Corrupt)?;
@@ -130,7 +131,7 @@ fn entry(raw: &[u8; ENTRY_BYTES]) -> Option<(CellKey, u32)> {
     let (subject, rest) = raw.split_first_chunk::<16>()?;
     let kind = Kind::from_wire(rest[0])?;
     let value = get32(rest, 4);
-    if rest[1] != 0 || value == 0 {
+    if kind.is_import() || rest[1] != 0 || value == 0 {
         return None;
     }
     Some((CellKey::new(*subject, kind, u16::from_le_bytes([rest[2], rest[3]]))?, value))
@@ -192,7 +193,7 @@ impl PackReader {
             return Err(error);
         }
         let checksum = fnv(self.checksum, &trailer[..4]);
-        if get32(trailer, 0) != self.count || get32(trailer, 4) != checksum {
+        if self.count != self.entries || get32(trailer, 0) != self.count || get32(trailer, 4) != checksum {
             return Err(PackError::Corrupt);
         }
         if PackRef::from_parts(self.origin, self.count, checksum) != *expected {

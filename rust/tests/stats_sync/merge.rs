@@ -126,6 +126,43 @@ fn hand_offs_beyond_the_card_capacity_under_count_and_never_over_count() {
     assert_eq!(merged[&day_seconds(1, 1)], 100 * (names.len() as u32 - 1), "only d0's hand-off dropped");
 }
 
+/// A card moved between two devices without reading forks each time but
+/// queues no empty hand-off, so idle moves never evict real reading.
+#[test]
+fn idle_moves_between_devices_keep_every_hand_off() {
+    let mut w = World::default();
+    w.device("x3", true);
+    w.device("a4", true);
+    w.hub.members.clear(); // nothing publishes while the card moves
+    w.read("x3", 1, 1, 3600, 20);
+    let mut at = "x3";
+    for _ in 0..=HANDOFFS {
+        let to = if at == "x3" { "a4" } else { "x3" };
+        w.moved(at, to);
+        at = to;
+    }
+    let tag = w.tag(at);
+    w.hub.members.insert(tag);
+    let merged = w.settle(&[at]);
+    assert_eq!(w.dropped, 0);
+    assert_eq!(w.wrong(&merged, &[]), []);
+}
+
+/// A card whose lineage is lost after it published keeps its packs. Seeding
+/// again would fence nothing it already published, so sync stays off.
+#[test]
+fn a_card_that_lost_its_lineage_after_publishing_never_seeds_again() {
+    let mut w = World::default();
+    w.device("x3", true);
+    w.read("x3", 1, 1, 600, 4);
+    let published = w.settle(&["x3"]);
+    w.card("x3").lineage = None;
+    w.read("x3", 1, 2, 300, 2);
+    let merged = w.settle(&["x3"]);
+    assert!(w.card("x3").lineage.is_none());
+    assert_eq!(merged, published);
+}
+
 fn random_sync_from_start(seed: u64) -> (World, crate::world::Cells) {
     let mut w = World::default();
     let mut r = Rng::new(seed);

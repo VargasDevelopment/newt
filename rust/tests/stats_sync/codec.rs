@@ -26,7 +26,6 @@ fn sample() -> Cells {
         (turns(1), 9),
         (day_seconds(2, 1), 120),
         (turns(2), 4),
-        (import_seconds(1), 5000),
     ])
 }
 
@@ -43,6 +42,7 @@ fn a_writer_skips_zero_cells_and_refuses_unordered_ones() {
     let (mut writer, _) = PackWriter::new(origin(1));
     assert_eq!(writer.push(day_seconds(1, 1), 0), Ok(None));
     assert!(matches!(writer.push(day_seconds(1, 2), 5), Ok(Some(_))));
+    assert_eq!(writer.push(import_seconds(1), 5000), Ok(None), "imports are never fenced");
     assert_eq!(writer.push(day_seconds(1, 2), 5), Err(PackError::Unordered));
     assert_eq!(writer.push(day_seconds(1, 1), 5), Err(PackError::Unordered));
 }
@@ -79,8 +79,16 @@ fn a_reader_fed_too_few_or_too_many_entries_refuses_the_pack() {
     for raw in &entries {
         long.entry(raw).expect("valid entry");
     }
-    assert_eq!(long.entry(entries[0]), Err(PackError::Corrupt));
+    let mut past = *entries[entries.len() - 1];
+    past[0] = 0xff; // a valid cell above every other
+    assert_eq!(long.entry(&past), Err(PackError::Corrupt));
     assert_eq!(long.finish(trailer, &pack), Err(PackError::Corrupt));
+    // A whole, pinned empty pack still fails when the file has room for more.
+    let (empty, empty_pack) = write_pack(origin(3), &Cells::new());
+    let header = empty.first_chunk::<HEADER_BYTES>().expect("header");
+    let trailer = empty.last_chunk::<TRAILER_BYTES>().expect("trailer");
+    let unread = PackReader::new(header, empty.len() + ENTRY_BYTES).expect("header");
+    assert_eq!(unread.finish(trailer, &empty_pack), Err(PackError::Corrupt));
 }
 
 /// Re-seals a pack or a lineage slot after an edit, as a writer with a bug would.
@@ -93,10 +101,12 @@ fn reseal(bytes: &mut [u8]) {
 #[test]
 fn a_well_sealed_pack_with_an_invalid_cell_is_refused() {
     let (bytes, pack) = write_pack(origin(3), &sample());
-    let entry = 24;
+    let entry = 24; // offsets count from the first entry; the third is turns(1)
     let late = (STATS_LAST_DAY + 1).to_le_bytes();
     for (at, edit, expected) in [
-        (16, &[0][..], PackError::Corrupt),      // unknown kind
+        (48 + 16, &[5][..], PackError::Corrupt), // an import is never fenced
+        (48 + 16, &[6], PackError::Corrupt),     // an import is never fenced
+        (16, &[0], PackError::Corrupt),          // unknown kind
         (16, &[99], PackError::Corrupt),         // unknown kind
         (17, &[1], PackError::Corrupt),          // reserved byte set
         (18, &late, PackError::Corrupt),         // a day past the trusted range
@@ -162,6 +172,7 @@ fn native_reading_is_the_card_above_its_fence() {
     *now.get_mut(&day_seconds(1, 2)).expect("cell") += 50;
     now.insert(day_seconds(3, 1), 70);
     *now.get_mut(&turns(2)).expect("cell") -= 1; // below its fence: nothing
+    now.insert(import_seconds(1), 5000); // imports publish to their own shards
     let reading: Cells = native(now, fence).map(|cell| cell.expect("ascending")).collect();
     assert_eq!(reading, Cells::from([(day_seconds(1, 2), 50), (day_seconds(3, 1), 70)]));
 }
@@ -175,6 +186,9 @@ fn unordered_cells_are_refused_rather_than_read_past_their_fence() {
     let unordered_fence = [(turns(1), 9), (day_seconds(1, 1), 600)];
     let result: Vec<_> = native(fence, unordered_fence).collect();
     assert!(result.contains(&Err(Unordered)));
+    // An unordered fence tail past the last local cell still fails the stream.
+    let result: Vec<_> = native([(day_seconds(1, 1), 600)], unordered_fence).collect();
+    assert_eq!(result.last(), Some(&Err(Unordered)));
 }
 
 #[test]
@@ -257,8 +271,12 @@ fn load(medium: &mut Medium) -> Result<Option<Lineage>, StatsLoad> {
     StatsStore::new(medium).load_lineage()
 }
 
+fn slot<'a>(medium: &'a mut Medium, name: &str) -> &'a mut Vec<u8> {
+    medium.records.get_mut(lineage::NAMESPACE).and_then(|record| record.get_mut(name)).expect("slot")
+}
+
 fn slot0(medium: &mut Medium) -> &mut Vec<u8> {
-    medium.records.get_mut(lineage::NAMESPACE).and_then(|record| record.get_mut("slot0")).expect("slot0")
+    slot(medium, "slot0")
 }
 
 fn forked() -> Lineage {
@@ -280,13 +298,28 @@ fn a_lineage_round_trips_through_its_two_slot_record() {
     assert_eq!(load(&mut medium), Ok(Some(published)));
 }
 
+/// Both slots hold the newest lineage, so one damaged slot never rolls a
+/// fork back to the seed it replaced.
+#[test]
+fn a_lineage_survives_either_slot_damaged() {
+    let (_, first) = write_pack(origin(1), &sample());
+    let seeded = Lineage::start(None, creator(1), first).expect("seed");
+    for damaged in ["slot0", "slot1"] {
+        let mut medium = Medium::default();
+        assert_eq!(save(&mut medium, &seeded), StatsSave::Saved);
+        assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
+        slot(&mut medium, damaged)[40] ^= 1;
+        assert_eq!(load(&mut medium), Ok(Some(forked())), "{damaged} damaged");
+    }
+}
+
 /// Reseeding would fence history an origin already published as new legacy.
 #[test]
 fn a_damaged_lineage_blocks_sync_instead_of_reseeding() {
     let mut medium = Medium::default();
     assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
-    let slot = slot0(&mut medium);
-    slot[40] ^= 1;
+    slot(&mut medium, "slot0")[40] ^= 1;
+    slot(&mut medium, "slot1")[40] ^= 1;
     assert_eq!(load(&mut medium), Err(StatsLoad::Corrupt));
     medium.unavailable = true;
     assert_eq!(load(&mut medium), Err(StatsLoad::Unavailable));
@@ -296,9 +329,11 @@ fn a_damaged_lineage_blocks_sync_instead_of_reseeding() {
 fn a_newer_lineage_is_unsupported_and_blocks_sync() {
     let mut medium = Medium::default();
     assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
-    let slot = slot0(&mut medium);
-    put32(slot, 4, 2);
-    reseal(slot);
+    for name in ["slot0", "slot1"] {
+        let record = slot(&mut medium, name);
+        put32(record, 4, 2);
+        reseal(record);
+    }
     assert_eq!(load(&mut medium), Err(StatsLoad::Unsupported));
 }
 
@@ -307,11 +342,26 @@ fn a_well_sealed_lineage_that_repeats_an_origin_is_corrupt() {
     let mut medium = Medium::default();
     let lineage = forked();
     assert_eq!(save(&mut medium, &lineage), StatsSave::Saved);
-    let slot = slot0(&mut medium);
+    let record = slot0(&mut medium);
     // The hand-off names the current origin: its reading would publish twice.
-    let current: Vec<u8> = slot[28..52].to_vec();
-    slot[80..104].copy_from_slice(&current);
-    reseal(slot);
+    let current: Vec<u8> = record[28..52].to_vec();
+    record[80..104].copy_from_slice(&current);
+    reseal(record);
+    slot(&mut medium, "slot1")[40] ^= 1;
+    assert_eq!(load(&mut medium), Err(StatsLoad::Corrupt));
+}
+
+#[test]
+fn a_well_sealed_lineage_with_legacy_after_the_first_origin_is_corrupt() {
+    let mut medium = Medium::default();
+    assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
+    let record = slot0(&mut medium);
+    // Swap the hand-off and the fence: legacy's origin is now the fence.
+    let (fence, handoff): (Vec<u8>, Vec<u8>) = (record[28..52].to_vec(), record[80..104].to_vec());
+    record[28..52].copy_from_slice(&handoff);
+    record[80..104].copy_from_slice(&fence);
+    reseal(record);
+    slot(&mut medium, "slot1")[40] ^= 1;
     assert_eq!(load(&mut medium), Err(StatsLoad::Corrupt));
 }
 
@@ -319,9 +369,10 @@ fn a_well_sealed_lineage_that_repeats_an_origin_is_corrupt() {
 fn mount_keeps_only_the_creators_own_origin() {
     let (_, pack) = write_pack(origin(1), &sample());
     let lineage = Lineage::start(None, creator(1), pack).expect("seed");
-    assert_eq!(lineage::mount(None, &creator(1)), Mount::Start);
-    assert_eq!(lineage::mount(Some(&lineage), &creator(1)), Mount::Keep);
-    assert_eq!(lineage::mount(Some(&lineage), &creator(2)), Mount::Start);
+    assert_eq!(lineage::mount(None, &creator(1), false), Mount::Start);
+    assert_eq!(lineage::mount(None, &creator(1), true), Mount::Blocked, "packs without a lineage");
+    assert_eq!(lineage::mount(Some(&lineage), &creator(1), true), Mount::Keep);
+    assert_eq!(lineage::mount(Some(&lineage), &creator(2), true), Mount::Start);
     assert_eq!(lineage.legacy(), lineage.fence());
     assert_eq!(Lineage::start(Some(&lineage), creator(2), pack), None, "an origin in use is refused");
 }
@@ -353,6 +404,6 @@ fn a_pack_and_a_lineage_keep_their_wire_bytes() {
     let mut medium = Medium::default();
     assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
     let record = &medium.records[lineage::NAMESPACE]["slot0"];
-    assert_eq!(hex(&pack), "4e57544601000000070707070707070707070707070707070100000000000000000000000000000001001a25580200000100000000000000000000000000000001001b252c0100000100000000000000000000000000000003000000090000000200000000000000000000000000000001001a257800000002000000000000000000000000000000030000000400000081000000000000000000000000000000050000008813000006000000cefacdd1");
-    assert_eq!(hex(record), "4e5754590100000001000000020202020202020202020202020202020202020202020202020202020202020206000000fe16944901010101010101010101010101010101060000004e78a1390100000001010101010101010101010101010101060000004e78a139000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011eb8b8");
+    assert_eq!(hex(&pack), "4e57544601000000070707070707070707070707070707070100000000000000000000000000000001001a25580200000100000000000000000000000000000001001b252c0100000100000000000000000000000000000003000000090000000200000000000000000000000000000001001a2578000000020000000000000000000000000000000300000004000000050000007002e0fd");
+    assert_eq!(hex(record), "4e5754590100000001000000020202020202020202020202020202020202020202020202020202020202020205000000005907ec0101010101010101010101010101010105000000f0c1fd95010000000101010101010101010101010101010105000000f0c1fd950000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007d4374c9");
 }

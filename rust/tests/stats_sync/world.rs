@@ -220,16 +220,24 @@ impl World {
     pub fn mount(&mut self, name: &'static str) {
         let origin = Origin::new(self.fresh()).expect("non-zero origin");
         let device = self.devices.get_mut(name).expect("device");
-        if !device.sync || lineage::mount(device.card.lineage.as_ref(), &device.tag) == Mount::Keep {
+        let card = &mut device.card;
+        if !device.sync || lineage::mount(card.lineage.as_ref(), &device.tag, !card.packs.is_empty()) != Mount::Start {
             return;
         }
-        let card = &mut device.card;
-        if card.lineage.is_some_and(|lineage| lineage.handoffs().count() == HANDOFFS) {
-            self.dropped += 1;
-        }
         let (bytes, pack) = write_pack(origin, &card.cells);
+        let lineage = match card.lineage {
+            Some(lineage) if diff(card.cells.clone(), card.pack(lineage.fence())).is_empty() => {
+                lineage.replace(device.tag, pack)
+            }
+            previous => {
+                if previous.is_some_and(|lineage| lineage.handoffs().count() == HANDOFFS) {
+                    self.dropped += 1;
+                }
+                Lineage::start(previous.as_ref(), device.tag, pack)
+            }
+        };
         card.packs.insert(origin, bytes);
-        card.lineage = Some(Lineage::start(card.lineage.as_ref(), device.tag, pack).expect("fresh origin"));
+        card.lineage = Some(lineage.expect("fresh origin"));
     }
 
     /// Adapter: an explicit Sync.
@@ -240,7 +248,9 @@ impl World {
         self.mount(name);
         let device = self.devices.get_mut(name).expect("device");
         let (tag, card) = (device.tag, &mut device.card);
-        let lineage = card.lineage.expect("mounted");
+        let Some(lineage) = card.lineage else {
+            return; // Mount::Blocked
+        };
         let mut handed_off = true;
         for handoff in lineage.handoffs() {
             let reading = diff(card.pack(&handoff.to), card.pack(&handoff.from));

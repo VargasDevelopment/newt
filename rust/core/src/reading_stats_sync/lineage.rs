@@ -40,19 +40,28 @@ pub enum Mount {
     /// This device started the card's origin.
     Keep,
     /// Write a fence pack of the card as it is now, then save
-    /// [`Lineage::start`] before any new reading folds.
+    /// [`Lineage::start`] (or [`Lineage::replace`] when the card read nothing
+    /// above its fence) before any new reading folds.
     Start,
+    /// `sy` packs but no lineage: the lineage was lost after the card may
+    /// have published, and seeding again would count that history twice.
+    /// Sync stays off for this card; local Stats keep working. Writing each
+    /// pack under a temporary name and renaming it only after the lineage
+    /// that pins it saves keeps a torn seed from landing here.
+    Blocked,
 }
 
 /// Runs at Stats seed on a sync-enabled device, before any new reading
-/// folds; a later seed would hide that reading inside the fence. A card with
-/// no lineage, or one another device started (a clone, a moved card, or
-/// this device re-enrolled), starts a new origin: two devices continuing one
-/// origin from different cards would publish over each other, and cell-wise
-/// max would drop one side.
-pub fn mount(card: Option<&Lineage>, creator: &Creator) -> Mount {
+/// folds; a later seed would hide that reading inside the fence. `packs`
+/// says whether the card holds any `sy` pack. A card with no lineage, or one
+/// another device started (a clone, a moved card, or this device
+/// re-enrolled), starts a new origin: two devices continuing one origin from
+/// different cards would publish over each other, and cell-wise max would
+/// drop one side.
+pub fn mount(card: Option<&Lineage>, creator: &Creator, packs: bool) -> Mount {
     match card {
         Some(lineage) if lineage.creator == *creator => Mount::Keep,
+        None if packs => Mount::Blocked,
         _ => Mount::Start,
     }
 }
@@ -93,6 +102,18 @@ impl Lineage {
             *slot = Some(*pack);
         }
         Some(Self { creator, fence, legacy: previous.legacy, pending })
+    }
+
+    /// [`Lineage::start`] for a card that read nothing above its fence: the
+    /// current origin holds no reading here, so the new origin takes its place
+    /// instead of queuing an empty hand-off. Moving a card between devices
+    /// then never evicts an older hand-off. None when `fence`'s origin is
+    /// already in use.
+    pub fn replace(&self, creator: Creator, fence: PackRef) -> Option<Self> {
+        if self.packs().any(|pack| pack.origin() == fence.origin()) {
+            return None;
+        }
+        Some(Self { creator, fence, ..*self })
     }
 
     pub fn origin(&self) -> Origin {
@@ -161,13 +182,17 @@ impl Lineage {
                 return None;
             }
         }
-        // Every origin but legacy's appears once: a repeated one would publish
-        // the same reading twice.
+        // Every origin appears once: a repeated one would publish the same
+        // reading twice. Legacy is the first origin's fence, so it may only
+        // open the chain, as exactly that pack; anywhere else its reading
+        // would count as legacy and as native.
         let chain = || pending.iter().flatten().chain(core::iter::once(&fence));
         let distinct = chain()
             .enumerate()
             .all(|(at, pack)| chain().skip(at + 1).all(|other| other.origin() != pack.origin()));
-        distinct.then_some(Self { creator, fence, legacy, pending })
+        let legacy_first =
+            chain().enumerate().all(|(at, pack)| pack.origin() != legacy.origin() || (at == 0 && *pack == legacy));
+        (distinct && legacy_first).then_some(Self { creator, fence, legacy, pending })
     }
 }
 
@@ -202,6 +227,9 @@ fn valid(bytes: &[u8]) -> bool {
     Lineage::decode(bytes).is_some()
 }
 
+/// The firmware's reading-state router must send [`NAMESPACE`] to the card
+/// (reading_state_namespace::stats_namespace) before these run; elsewhere the
+/// lineage would part from the card it describes.
 impl<B: StatsBackend> StatsStore<'_, B> {
     /// Only an absent lineage may seed a new one. A damaged, newer or
     /// unreadable lineage blocks sync instead: reseeding would fence history
@@ -216,8 +244,14 @@ impl<B: StatsBackend> StatsStore<'_, B> {
         }
     }
 
+    /// Writes both slots, so damage to either one leaves this lineage, never
+    /// an older one: rolling back across a fork would publish the new origin's
+    /// reading again under the old. Saved only once both slots hold it.
     pub fn save_lineage(&mut self, effects: &StatsEffects, lineage: &Lineage) -> StatsSave {
-        save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode())
+        match save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode()) {
+            StatsSave::Saved => save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode()),
+            other => other,
+        }
     }
 }
 

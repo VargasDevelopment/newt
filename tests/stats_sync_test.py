@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from gate_tier import negative_controls
 
 BINARY = 'stats_sync'
-TESTS = 29
+TESTS = 33
 MERGE = 'core/src/reading_stats_sync.rs'
 FENCE = 'core/src/reading_stats_sync/fence.rs'
 LINEAGE = 'core/src/reading_stats_sync/lineage.rs'
@@ -66,8 +66,8 @@ CONTROLS = (
      'StatsLoad::Absent => Ok(None),', 'StatsLoad::Absent | StatsLoad::Corrupt => Ok(None),',
      'codec::a_damaged_lineage_blocks_sync_instead_of_reseeding'),
     ('the reader trusts the stored checksum', FENCE,
-     'let checksum = fnv(self.checksum, &trailer[..4]);\n        if get32(trailer, 0)',
-     'let checksum = get32(trailer, 4);\n        if get32(trailer, 0)',
+     'let checksum = fnv(self.checksum, &trailer[..4]);\n        if self.count',
+     'let checksum = get32(trailer, 4);\n        if self.count',
      'codec::every_single_byte_corruption_of_a_pack_is_refused'),
     ('a pack is read without its pin', FENCE,
      'if PackRef::from_parts(self.origin, self.count, checksum) != *expected {', 'if false {',
@@ -75,9 +75,37 @@ CONTROLS = (
     ('a reader takes entries past the file length', FENCE,
      'if self.count == self.entries {', 'if false {',
      'codec::a_reader_fed_too_few_or_too_many_entries_refuses_the_pack'),
+    ('a reader finishes before the file length', FENCE,
+     'self.count != self.entries || ', '',
+     'codec::a_reader_fed_too_few_or_too_many_entries_refuses_the_pack'),
+    ('a pack reader takes import cells', FENCE,
+     'if kind.is_import() || rest[1] != 0 || value == 0 {', 'if rest[1] != 0 || value == 0 {',
+     'codec::a_well_sealed_pack_with_an_invalid_cell_is_refused'),
+    ('a pack writer fences import cells', FENCE,
+     'if value == 0 || key.kind().is_import() {', 'if value == 0 {',
+     'codec::a_writer_skips_zero_cells_and_refuses_unordered_ones'),
+    ('a lineage saves one slot', LINEAGE,
+     'StatsSave::Saved => save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode()),',
+     'StatsSave::Saved => StatsSave::Saved,',
+     'codec::a_lineage_survives_either_slot_damaged'),
+    ('legacy re-enters the hand-off chain', LINEAGE,
+     '(distinct && legacy_first).then_some', '(distinct || !legacy_first).then_some',
+     'codec::a_well_sealed_lineage_with_legacy_after_the_first_origin_is_corrupt'),
+    ('a card that lost its lineage seeds again', LINEAGE,
+     'None if packs => Mount::Blocked,', 'None if packs => Mount::Start,',
+     'merge::a_card_that_lost_its_lineage_after_publishing_never_seeds_again'),
+    ('an idle fork queues an empty hand-off', LINEAGE,
+     'Some(Self { creator, fence, ..*self })', 'Self::start(Some(self), creator, fence)',
+     'merge::idle_moves_between_devices_keep_every_hand_off'),
     ('unordered local cells are read past their fence', MERGE,
      'let fenced = if self.last.is_some_and(|previous| previous >= key) {', 'let fenced = if false {',
      'codec::unordered_cells_are_refused_rather_than_read_past_their_fence'),
+    ('the fence tail past the last local cell goes unchecked', MERGE,
+     'for (at, _) in self.fence.by_ref() {', 'for (at, _) in self.fence.by_ref().take(0) {',
+     'codec::unordered_cells_are_refused_rather_than_read_past_their_fence'),
+    ('imports enter native reading', MERGE,
+     'Ok(_) if key.kind.is_import() => {}', 'Ok(_) if false => {}',
+     'codec::native_reading_is_the_card_above_its_fence'),
 )
 
 

@@ -86,8 +86,10 @@ impl Creator {
 pub enum Kind {
     /// Seconds read in one book on one trusted civil day.
     DaySeconds = 1,
-    /// A book's seconds with no trusted date (its total minus its dated days).
-    UndatedSeconds = 2,
+    /// A book's lifetime seconds, dated or not. Day cells break part of it
+    /// down by day and are never added to it, so a residual that one device
+    /// can shrink never has to be published.
+    BookSeconds = 2,
     /// Forward page turns. A turn covers different text on each screen and
     /// layout, so turns from several devices add as turns and are never
     /// converted to pages. Reading time is the cross-device headline.
@@ -102,13 +104,19 @@ impl Kind {
     fn from_wire(byte: u8) -> Option<Self> {
         Some(match byte {
             1 => Self::DaySeconds,
-            2 => Self::UndatedSeconds,
+            2 => Self::BookSeconds,
             3 => Self::ForwardPageTurns,
             4 => Self::Sessions,
             5 => Self::ImportSeconds,
             6 => Self::ImportPageTurns,
             _ => return None,
         })
+    }
+
+    /// Imports are frozen foreign copies: they publish to import shards and
+    /// never enter a fence or an origin's native reading.
+    pub fn is_import(self) -> bool {
+        matches!(self, Self::ImportSeconds | Self::ImportPageTurns)
     }
 }
 
@@ -225,10 +233,13 @@ impl<const N: usize> Shard<N> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Unordered;
 
-/// An origin's own reading on a card: each local cell above its fence.
-/// Both streams must ascend strictly by key (a verified fence pack always
-/// does). A stream that does not yields `Err(Unordered)` once and ends,
-/// because a missed fence would publish fenced history as new reading.
+/// An origin's own reading on a card: each non-import local cell above its
+/// fence. Both streams must ascend strictly by key (a verified fence pack
+/// always does). A stream that does not yields `Err(Unordered)` once and
+/// ends, because a missed fence would publish fenced history as new reading.
+/// The fence's tail is checked once the local cells end, so the cells are
+/// provisional until the iterator ends without an error (and the pack's
+/// reader finishes).
 pub fn native<L, F>(local: L, fence: F) -> Native<L::IntoIter, F::IntoIter>
 where
     L: IntoIterator<Item = (CellKey, u32)>,
@@ -263,6 +274,17 @@ where
         }
         Ok(0)
     }
+
+    /// Checks the fence cells no local cell reached.
+    fn drain(&mut self) -> Result<(), Unordered> {
+        for (at, _) in self.fence.by_ref() {
+            if self.fenced.is_some_and(|previous| previous >= at) {
+                return Err(Unordered);
+            }
+            self.fenced = Some(at);
+        }
+        Ok(())
+    }
 }
 
 impl<L, F> Iterator for Native<L, F>
@@ -274,7 +296,10 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         while !self.done {
-            let Some((key, value)) = self.local.next() else { break };
+            let Some((key, value)) = self.local.next() else {
+                self.done = true;
+                return self.drain().err().map(Err);
+            };
             let fenced = if self.last.is_some_and(|previous| previous >= key) {
                 Err(Unordered)
             } else {
@@ -286,11 +311,11 @@ where
                     self.done = true;
                     return Some(Err(error));
                 }
+                Ok(_) if key.kind.is_import() => {}
                 Ok(fence) if value > fence => return Some(Ok((key, value - fence))),
                 Ok(_) => {}
             }
         }
-        self.done = true;
         None
     }
 }
