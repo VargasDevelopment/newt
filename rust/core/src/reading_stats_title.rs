@@ -106,7 +106,7 @@ impl<B: StatsBackend> StatsStore<'_, B> {
     #[inline(never)]
     pub fn save_title(&mut self, _effects: &StatsEffects, title: &mut StatsTitle) -> StatsSave {
         let bytes = &mut title.0;
-        let digest = *bytes[12..44].first_chunk::<32>().unwrap();
+        let Some(&digest) = bytes[12..44].first_chunk::<32>() else { return StatsSave::Corrupt; };
         if digest == [0; 32] || bytes[45] == 0 { return StatsSave::Corrupt; }
         let mut slots = [[0; BYTES]; 2];
         save_slots(self.store, digest_namespace(&digest, *b"st").as_str(), MAGIC,
