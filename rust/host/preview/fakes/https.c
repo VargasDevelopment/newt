@@ -6,7 +6,8 @@
  * is a status line ("200"), header lines ("Date: ..."), a blank line, then
  * the body. A missing file is an unreachable host.
  * A POST appends its body and a newline to NEWT_PREVIEW_DIR/http-posts, then
- * answers like a GET.
+ * answers like a GET; with http.post-headers-fail=1 its header read fails
+ * after the status line, as a torn ESP-IDF fetch returns -1.
  * freeze point: http.read, once http.freeze_bytes of one body were read. */
 #include "fixture.h"
 #include <stdbool.h>
@@ -17,7 +18,7 @@
 
 void newt_https_note_header(void *context, const char *key, const char *value);
 
-struct client { char name[512]; FILE *file; void *context; int32_t status; long body, length, read; };
+struct client { char name[512]; FILE *file; void *context; int32_t status; long body, length, read; bool post; };
 
 void *nh_http_init(const char *url, uint32_t timeout) {
     (void)timeout;
@@ -63,6 +64,7 @@ bool nh_http_post(void *opaque, const uint8_t *body, int32_t length) {
     FILE *posts = fopen(preview_path("http-posts"), "ab");
     if (!posts) abort();
     if (fwrite(body, 1, (size_t)length, posts) != (size_t)length || fputc('\n', posts) == EOF || fclose(posts)) abort();
+    ((struct client *)opaque)->post = true;
     return nh_http_open(opaque);
 }
 bool nh_http_set_context(void *opaque, void *context) {
@@ -72,6 +74,7 @@ bool nh_http_set_context(void *opaque, void *context) {
 /* Headers go to the firmware's own header note, as the SDK event would. */
 int64_t nh_http_headers(void *opaque) {
     struct client *client = opaque;
+    if (client->post && preview_conf_long("http.post-headers-fail", 0) == 1) return -1;
     char line[2048];
     while (fgets(line, sizeof line, client->file)) {
         line[strcspn(line, "\r\n")] = 0;

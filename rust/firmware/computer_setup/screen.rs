@@ -17,7 +17,7 @@ const fn buttons(phase: Phase, not_now: bool) -> SystemButtons<'static> {
         Phase::Consent => clamped_list_buttons(Some(b"Back"), Some(b"Choose"), not_now as u32, 2),
         Phase::Saving => SystemButtons::back_only(b"Cancel"),
         Phase::Summary => SystemButtons::confirm_only(NEXT),
-        Phase::Idle | Phase::Books => SystemButtons::none(),
+        Phase::Idle => SystemButtons::none(),
     }
 }
 

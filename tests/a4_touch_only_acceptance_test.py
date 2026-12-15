@@ -475,7 +475,7 @@ INVENTORY = {
     "CardAppPage.Offer": card_app, "CardAppPage.Installed": card_app,
     **dict.fromkeys(("CardAppPage.Refused", "CardAppPage.Unconfirmed"),
                     Exempt("Back only, the same target as Offer's, after a refused or unconfirmed install")),
-    **dict.fromkeys(("SetupPhase.Consent", "SetupPhase.Summary", "SetupPhase.Books"),
+    **dict.fromkeys(("SetupPhase.Consent", "SetupPhase.Summary"),
                     Elsewhere(("a4_confirm_row_test.py", "setup_summary"))),
     "SetupPhase.Idle": Exempt("no page: the installer has not asked"),
     # Home's Stats: Reading history's tabs and views.

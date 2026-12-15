@@ -134,6 +134,22 @@ def yes_by_default_reports_once(binary):
     return None
 
 
+def torn_204_is_not_received(binary):
+    """A 204 whose header read failed keeps the day to send again."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_YES)
+        add_books(d)
+        clock(d)
+        rust_preview.run(binary, d, READ)
+        answer(d, 204)
+        conf(d, **{'http.post-headers-fail': 1})
+        _, log = rust_preview.run(binary, d, CHECK)
+        if len(posts(d)) != 1 or 'Newt activity: saved' in log or not (current(d) or (0, 0, 0))[2]:
+            return f'a torn 204 was taken as received: {len(posts(d))} POSTs, {current(d)}'
+    return None
+
+
 def quick_start_no_is_kept(binary):
     """No saves No with no secret; reading and checking then send nothing."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -294,6 +310,8 @@ CASES = [
     # Leaving a book saves its place: that is a read day too.
     (exit_marks_the_day, 'reader_book_exit.rs',
      'if !kept { self.mark_read_day(resources.panel, request.zone()); }', ''),
+    # Only a cleanly read 204 acknowledges.
+    (torn_204_is_not_received, 'update_https.rs', ' && (body.is_none() || length >= 0)', ''),
     # Only a 204 acknowledges.
     (yes_by_default_reports_once, 'update_online_runtime.rs',
      '(status == 204).then_some(after_204)', '(status != 0).then_some(after_204)'),

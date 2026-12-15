@@ -345,7 +345,6 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             let setup_phase = ui.visit.setup_phase();
             if setup_phase != Phase::Idle {
                 match (setup_phase, action) {
-                    (Phase::Books, Action::Back) => ui.visit.reset_setup(),
                     (phase, Action::Sleep) if computer_setup::accepts_sleep(phase) => {
                         ui.visit.reset_setup();
                     }

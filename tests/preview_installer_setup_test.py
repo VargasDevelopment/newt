@@ -19,7 +19,8 @@ SLEEP = (*SETTINGS, RIGHT, RIGHT, CONFIRM)
 HOLIDAYS = (*SLEEP, RIGHT, RIGHT, RIGHT, CONFIRM)
 OPEN_BOOK = (CONFIRM, CONFIRM)
 SAVE_PLACE = (*OPEN_BOOK, RIGHT, WAIT, POWER)
-FINISH = (CONFIRM, CONFIRM, CONFIRM)
+# Allow, the summary's Next, Books' Next, Share activity No, then Done.
+FINISH = (CONFIRM, CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM)
 CARD = 'card/Newt/State'
 ASKING = {'kind': 'asking'}
 ALL = {
@@ -55,6 +56,11 @@ LOCK_AFTER_FAILED_STEP = (
     'quick_start_owner.rs',
     '    if shown.notice == Notice::None {',
     '    if true {',
+)
+KEEP_SETUP_AFTER_SUMMARY = (
+    'computer_setup.rs',
+    'quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);\n                *setup = Setup::default();',
+    'quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);',
 )
 STOP_ON_LINK_LOSS = (
     'computer_setup.rs',
@@ -219,6 +225,15 @@ def books_back(binary, directory):
     boot(binary, directory, (CONFIRM, CONFIRM, BACK, POWER), choices={})
     CHECK.assertEqual(scalar(directory, 'quick'), 3, 'Back from Your books must return to Wi-Fi')
     rx_restored(directory)
+
+
+def answers_share_activity(binary, directory):
+    """A computer cannot answer Share activity, so setup leaves it to the reader."""
+    seed(directory)
+    boot(binary, directory, FINISH, choices={'time-format': '12h'})
+    consent = [path.read_bytes()[12] for path in (directory / 'nvs/newt_act').glob('[ab]')]
+    CHECK.assertIn(1, consent, 'setup from a computer skipped Share activity')
+    home_visible(directory)
 
 
 def recover_dev_after_refusal(binary, directory):
@@ -387,7 +402,7 @@ def commit_fault(binary, directory):
 
 def cancel(binary, directory):
     seed(directory)
-    _, events = boot(binary, directory, (CONFIRM, BACK, CONFIRM, CONFIRM), choices=ALL,
+    _, events = boot(binary, directory, (CONFIRM, BACK, *FINISH[1:]), choices=ALL,
                      conf={'script.press-after-paint-ms': 240})
     CHECK.assertEqual(events[:2], [ASKING, {'kind': 'allowed'}])
     CHECK.assertEqual(events[-1], {'kind': 'done', 'books': True, 'place': False})
@@ -642,6 +657,7 @@ def main():
             power_exits(binary, root / f'power-{count}', (CONFIRM,) * count)
         power_during_save(binary, root / 'power-saving')
         books_back(binary, root / 'books-back')
+        answers_share_activity(binary, root / 'share-activity')
         recover_dev_after_refusal(binary, root / 'refusal-recovery')
         ordinary_dev_at_home(binary, root / 'ordinary-dev')
         without_dev = rust_preview.build(dev_usb=False)
@@ -707,6 +723,8 @@ def main():
                             lambda mutant: awaiting_consent(mutant, root / 'expired-asking',
                                                             **{**SLOW_CONSENT_PAINT,
                                                                'usb.cdc-miss-after-request': 1}), built)
+            reject_mutation('setup skips Share activity', [KEEP_SETUP_AFTER_SUMMARY],
+                            lambda mutant: answers_share_activity(mutant, root / 'skips-activity'), built)
             reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'), built)
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
                             lambda mutant: cold_assert(mutant, world, saved, root / 'no-view'), built)

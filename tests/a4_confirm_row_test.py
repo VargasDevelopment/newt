@@ -234,7 +234,7 @@ def main():
     if args.negative_controls:
         summary_control = rust_preview.control([
             ("app_runtime/run_loop.rs", "ui.visit.setup_phase() == Phase::Saving { continue; }",
-             "!matches!(ui.visit.setup_phase(), Phase::Idle | Phase::Books | Phase::Consent) { continue; }")
+             "!matches!(ui.visit.setup_phase(), Phase::Idle | Phase::Consent) { continue; }")
         ], a4=True)
         try:
             setup_summary(summary_control)
@@ -246,7 +246,7 @@ def main():
         # The summary moves on without saving: only the cold boot can tell.
         unsaved_control = rust_preview.control([
             ("computer_setup.rs", "if home.commit_quick_start(record) == Commit::Saved {",
-             "if !finished || home.commit_quick_start(record) == Commit::Saved {")
+             "if record.step == Step::Books {")
         ], a4=True)
         try:
             setup_summary(unsaved_control)

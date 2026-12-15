@@ -99,15 +99,15 @@ mod tests {
         let mut values = [0; 12];
         values[2] = 256;
         values[3] = u32::MAX;
-        values[8] = 9;
+        values[8] = 10;
         values[11] = 10;
         let value = state(&values).unwrap();
         assert_eq!((value.selected, value.page), (0, 255));
-        assert_eq!(value.settings_row, SettingsRow::QuickStart);
+        assert_eq!(value.settings_row, SettingsRow::ShareActivity);
         assert_eq!(value.settings_notice, SettingsNotice::QuickStartSaveFailed);
         assert!(screen(8).is_some());
         assert!(screen(9).is_none());
-        values[8] = 10;
+        values[8] = 11;
         assert!(state(&values).is_none());
     }
 }

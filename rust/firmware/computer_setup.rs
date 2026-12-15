@@ -29,7 +29,6 @@ pub enum Phase {
     Consent,
     Saving,
     Summary,
-    Books,
 }
 
 impl ResultWord {
@@ -203,7 +202,7 @@ pub(super) const fn accepts_press(phase: Phase, not_now: bool, action: Action) -
         (Phase::Consent, Action::Next) => !not_now,
         (Phase::Consent, Action::Back | Action::Activate) => true,
         (Phase::Saving, Action::Back) => true,
-        (Phase::Summary | Phase::Books, Action::Activate) => true,
+        (Phase::Summary, Action::Activate) => true,
         _ => false,
     }
 }
@@ -237,20 +236,20 @@ pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader
             finish(home, ui, reader, true);
             true
         }
-        (Phase::Summary | Phase::Books, Action::Activate) => {
-            let finished = setup.phase == Phase::Books;
-            let record = Record { finished, step: Step::Books, from_settings: ui.quick_start.from_settings };
+        // From Books on, Quick Start runs as if resumed there, so the reader
+        // still answers the steps a computer cannot, such as Share activity.
+        (Phase::Summary, Action::Activate) => {
+            let record = Record { finished: false, step: Step::Books, from_settings: ui.quick_start.from_settings };
             let facts = quick_start::Facts::default();
             if home.commit_quick_start(record) == Commit::Saved {
-                if !finished {
-                    quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);
-                    setup.phase = Phase::Books;
-                    return true;
-                }
-            } else if crate::quick_start_owner::show_first_save_failure(&mut ui.quick_start, &facts) {
+                quick_start::enter_step(&mut ui.quick_start, &facts, Step::Books);
+                *setup = Setup::default();
                 return true;
             }
-            let to_settings = !finished && ui.quick_start.from_settings;
+            if crate::quick_start_owner::show_first_save_failure(&mut ui.quick_start, &facts) {
+                return true;
+            }
+            let to_settings = ui.quick_start.from_settings;
             *setup = Setup::default();
             ui.quick_start = quick_start::State::default();
             newt_core::app::leave_quick_start(&mut ui.app, to_settings);
