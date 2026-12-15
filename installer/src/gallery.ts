@@ -1,26 +1,32 @@
 // Every screen of the page from fixtures, through the page's own view, for
 // screenshots and review. `?state=NAME` shows one; no parameter lists them.
+// `?device=ID` picks the device (the registry's first by default); a build
+// with more than one device (NEWT_INCLUDE_UNRELEASED=1) adds the chooser.
 import './style.css';
 import { sha256Hex } from './digest.ts';
-import { pageDevice } from './device-presentation.ts';
-import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, type AppSpec } from './fixtures.ts';
+import { deviceRegistry } from './device-registry.ts';
+import { appImage, CROSSINK, CROSSPOINT, EEGO_STOCK, NEWT, otadata, STOCK, type AppSpec } from './fixtures.ts';
 import { type Firmware, firmwareName } from './image.ts';
 import type { Problem, Screen, Survey } from './session.ts';
 import { readChoices, type SetupScreen } from './setup.ts';
 import { slotLayout } from './partitions.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from './slots.ts';
-import { type Actions, type Concierge, type NewtOffer, render, type View } from './view.ts';
+import { type Actions, type Concierge, type NewtOffer, render, renderChooser, type View } from './view.ts';
+import { presentations } from './device-presentation.ts';
 
-const device = pageDevice();
+const params = new URLSearchParams(location.search);
+const device = deviceRegistry.devices.find((profile) => profile.id === params.get('device')) ?? deviceRegistry.devices[0];
+// The other devices in this build, as the page would offer them.
+const others = deviceRegistry.devices.filter((profile) => profile !== device);
 const NEWT_NAME = 'Newt 0.1.0-alpha.11';
 // What Chrome on Linux says when the port would not open, for any reason.
 const OPEN_FAILED = "NetworkError: Failed to execute 'open' on 'SerialPort': Failed to open serial port.";
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, cancelSetup: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, cancelSetup: noop, join: noop, skipWifi: noop, switchDevice: noop };
 
 // A reader's choices from readnewt.com/choose, as its link carries them.
 const HASH = 'orientation=portrait&text-size=24&sleep-screen=book-progress,last-7-days&time-zone=us-pacific&time-format=12h&wifi=set-up';
-const concierge: Concierge = { choices: readChoices(HASH, device) };
+const concierge: Concierge = { choices: readChoices(HASH, device), device: others.length > 0 ? device.id : undefined };
 
 async function firmware(spec: AppSpec): Promise<Firmware> {
   const image = await appImage({ ...spec, extra: 3_300_000 }, device);
@@ -32,6 +38,19 @@ async function survey(running: AppSpec, spare: AppSpec | null, chosen: Firmware)
   const head = async (spec: AppSpec | null) => (spec ? (await appImage(spec, device)).slice(0, HEAD_BYTES) : new Uint8Array(HEAD_BYTES).fill(0xff));
   const found = plan(slotLayout(device), otadata([7, OtaState.Valid], [6, OtaState.Valid]), [await head(running), await head(spare)], device);
   return { firmware: chosen, plan: found };
+}
+
+// A first install over the firmware the device came with, on a device that
+// promises no spare for it (Presentation.firstInstall).
+async function firstInstallScreens(newt: Firmware): Promise<[name: string, screen: Screen][]> {
+  if (!presentations[device.id].firstInstall) return [];
+  const first = await survey(EEGO_STOCK, null, newt);
+  return [
+    ['summary-first-install', { kind: 'summary', survey: first }],
+    ['consent-first-install', { kind: 'consent', survey: first }],
+    ['done-first-install', { kind: 'done', survey: first, restarted: true }],
+    ['error-write-stopped-first-install', { kind: 'error', problem: { code: 'write-stopped', survey: first } }],
+  ];
 }
 
 // Setup from the computer, after Newt starts: each step and each quiet end.
@@ -93,6 +112,7 @@ async function screens(): Promise<[name: string, screen: Screen | Shown, offer?:
     ['error-no-connection-linux', { screen: error({ code: 'no-connection', portOpened: false, detail: OPEN_FAILED }), linux: true }],
     ['error-no-connection-linux-talk', { screen: error({ code: 'no-connection', portOpened: true }), linux: true }],
     ['error-not-x3', error({ code: 'not-x3' })],
+    ...others.map((other): [string, Screen] => [`error-not-x3-found-${other.shortName.toLowerCase()}`, error({ code: 'not-x3', found: other.id })]),
     ['error-flash-size-unverified', error({ code: 'flash-size-unverified', detectedBytes: null })],
     ['error-flash-size-unexpected', error({ code: 'flash-size-unverified', detectedBytes: 4 << 20 })],
     ['error-newt-file', error({ code: 'newt-file' })],
@@ -110,6 +130,7 @@ async function screens(): Promise<[name: string, screen: Screen | Shown, offer?:
     ['error-check-failed', error({ code: 'check-failed', survey: replacing })],
     ['error-not-selected', error({ code: 'not-selected', survey: replacing })],
     ['error-unconfirmed', error({ code: 'unconfirmed', survey: fresh })],
+    ...(await firstInstallScreens(newt)),
     ['concierge-start', { screen: { kind: 'start' }, concierge }],
     ['concierge-already', { screen: { kind: 'already', survey: fresh }, concierge }],
     ['concierge-already-cancelled', { screen: { kind: 'already', survey: fresh }, concierge, setupCancelled: true }],
@@ -129,13 +150,17 @@ async function screens(): Promise<[name: string, screen: Screen | Shown, offer?:
 type Shown = Omit<View, 'device'>;
 
 function asView(entry: Screen | Shown): View {
-  return 'kind' in entry ? { device, screen: entry } : { device, ...entry };
+  return 'kind' in entry ? { device, screen: entry, others } : { device, others, ...entry };
+}
+
+// The chooser, which only a page offering more than one device shows.
+function chooser(root: HTMLElement): void {
+  renderChooser(root, deviceRegistry.devices, noop);
 }
 
 async function main(): Promise<void> {
   const root = document.getElementById('app');
   if (!root) return;
-  const params = new URLSearchParams(location.search);
   const wanted = params.get('state');
   const openSet = new Set((params.get('open') ?? '').split(',').filter(Boolean));
   const newt = await firmware(NEWT);
@@ -161,13 +186,19 @@ async function main(): Promise<void> {
       if (details) details.open = true;
     }
   };
-  if (wanted) {
+  if (wanted === 'chooser' && others.length > 0) {
+    chooser(root);
+  } else if (wanted) {
     const found = all.find(([name]) => name === wanted);
     if (!found) throw new Error(`No screen named ${wanted}`);
     render(root, asView(found[1]), actions, found[2] ?? ready);
     applyOpen(root);
   } else {
+    const chooserFrame = document.createElement('div');
+    chooserFrame.id = 'chooser';
+    if (others.length > 0) chooser(chooserFrame);
     root.replaceChildren(
+      ...(others.length > 0 ? [chooserFrame] : []),
       ...all.map(([name, screen, offer]) => {
         const frame = document.createElement('div');
         frame.id = name;

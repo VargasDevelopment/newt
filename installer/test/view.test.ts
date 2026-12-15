@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { appImage, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.ts';
+import { type AppSpec, appImage, EEGO_STOCK, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.ts';
 import { firmwareName } from '../src/image.ts';
-import type { Problem, Survey } from '../src/session.ts';
+import type { Problem, Screen, Survey } from '../src/session.ts';
 import { readChoices } from '../src/setup.ts';
 import { classify, HEAD_BYTES, OtaState, plan } from '../src/slots.ts';
-import { type Actions, desktopLinux, type NewtOffer, render, type View } from '../src/view.ts';
+import { slotLayout } from '../src/partitions.ts';
+import { type Actions, desktopLinux, type NewtOffer, render, renderChooser, type View } from '../src/view.ts';
 import { Element } from './fake-dom.ts';
 import { deviceRegistry } from '../src/device-registry.ts';
-import { pageDevice, presentations } from '../src/device-presentation.ts';
-import { X3 } from '../src/devices.ts';
+import { deviceHash, linkedDevice, offeredDevices, presentations } from '../src/device-presentation.ts';
+import { A4, X3 } from '../src/devices.ts';
 
 // Chrome's reduced user agents. Only desktop Linux needs a serial group.
 it.each([
@@ -26,7 +27,7 @@ function all(element: Element, tag: string): Element[] {
 afterEach(() => vi.unstubAllGlobals());
 
 const noop = () => {};
-const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, cancelSetup: noop, join: noop, skipWifi: noop };
+const actions: Actions = { installNewt: noop, chooseOther: noop, pickFile: noop, installChosen: noop, next: noop, install: noop, cancel: noop, restart: noop, retry: noop, sendChoices: noop, showSend: noop, showInstall: noop, sendSetup: noop, cancelSetup: noop, join: noop, skipWifi: noop, switchDevice: noop };
 
 function renderError(problem: Problem, linux = false): Element {
   vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
@@ -374,7 +375,7 @@ describe('SD card fallback path (NEWT-353)', () => {
 
 describe('the device the page is for', () => {
   it('is the one released device; the A4 stays off the public page', () => {
-    expect(pageDevice()).toBe(X3);
+    expect(offeredDevices()).toEqual([X3]);
     expect(Object.entries(presentations).filter(([, shown]) => shown.released).map(([id]) => id)).toEqual([X3.id]);
   });
 
@@ -412,5 +413,99 @@ describe('the device the page is for', () => {
     const asking = renderView({ device, screen: { kind: 'start' }, setup: { kind: 'allow', wifi: false, reply: 'asking' }, concierge: { choices: readChoices('#orientation=portrait', device) } }).textContent;
     expect(asking).toContain(`${press} Allow on your ${device.shortName}`);
     expect(asking).not.toMatch(press === 'Press' ? /tap Allow/i : /press Allow/i);
+  });
+});
+
+function click(element: Element | null | undefined): void {
+  if (!element) throw new Error('Nothing to click');
+  element.dispatchEvent(new Event('click'));
+}
+
+describe('a page for more than one device', () => {
+  it('opens the device its link names, or lets the reader pick', () => {
+    // One offered device needs no name, and a link never opens one the page does not offer.
+    expect(linkedDevice([X3], 'eego-a4')).toBe(X3);
+    expect(linkedDevice([X3, A4], 'eego-a4')).toBe(A4);
+    expect(linkedDevice([X3, A4], null)).toBeNull();
+    expect(linkedDevice([X3, A4], 'xteink-x4')).toBeNull();
+  });
+
+  it("names the device in the link and keeps the reader's choices", () => {
+    expect(deviceHash('#orientation=portrait&send=1', 'eego-a4')).toBe('#orientation=portrait&send=1&device=eego-a4');
+    expect(deviceHash('#device=eego-a4&orientation=portrait', null)).toBe('#orientation=portrait');
+    expect(deviceHash('', null)).toBe('');
+  });
+
+  it('shows one choice per device, and a pick opens that device', () => {
+    vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+    const root = new Element('main');
+    const picked: string[] = [];
+    renderChooser(root as unknown as HTMLElement, [X3, A4], (device) => picked.push(device.id));
+    const readers = all(root, 'button').filter((node) => node.className === 'reader');
+    expect(readers.map((node) => node.textContent)).toEqual([`${X3.name}${presentations[X3.id].looks}`, `${A4.name}${presentations[A4.id].looks}`]);
+    click(readers[1]);
+    expect(picked).toEqual([A4.id]);
+    expect(root.querySelector('.for')).toBeNull();
+  });
+
+  it('sends a reader who connected another offered device to its install', () => {
+    const switched: (string | null)[] = [];
+    const root = renderView({ device: A4, screen: { kind: 'error', problem: { code: 'not-x3', found: X3.id } }, others: [X3] }, { switchDevice: (id) => switched.push(id) });
+    expect(all(root, 'h1').map((node) => node.textContent)).toEqual(['This is an X3, not an A4']);
+    click(all(root, 'button').find((node) => node.textContent === 'Install on your X3'));
+    expect(switched).toEqual([X3.id]);
+  });
+
+  it('names no device the page does not offer', () => {
+    const text = renderView({ device: X3, screen: { kind: 'error', problem: { code: 'not-x3', found: A4.id } } }).textContent;
+    expect(text).toContain("This isn't an X3");
+    expect(text).not.toMatch(/\bA4|EEGO/);
+  });
+
+  it('offers the chooser from the start only beside another device', () => {
+    const switched: (string | null)[] = [];
+    const root = renderView({ device: A4, screen: { kind: 'start' }, others: [X3] }, { switchDevice: (id) => switched.push(id) });
+    click(root.querySelector('.text-button'));
+    expect(switched).toEqual([null]);
+    expect(renderView({ device: X3, screen: { kind: 'start' } }).querySelector('.text-button')).toBeNull();
+  });
+});
+
+describe("the A4's first install", () => {
+  // Newt for the A4 against what its factory layout holds: `running` in app0, an empty app1.
+  async function a4Survey(running: AppSpec): Promise<Survey> {
+    const image = await appImage(NEWT, A4);
+    const identity = classify(image.slice(0, HEAD_BYTES), A4);
+    const head = (await appImage(running, A4)).slice(0, HEAD_BYTES);
+    const found = plan(slotLayout(A4), otadata([1, OtaState.Valid], null), [head, new Uint8Array(HEAD_BYTES).fill(0xff)], A4);
+    return { firmware: { name: firmwareName(identity), image, identity, target: A4.id }, plan: found };
+  }
+
+  it('says what it replaces before the reader connects, and offers no other firmware', () => {
+    const a4 = renderView({ device: A4, screen: { kind: 'start' } });
+    expect(a4.textContent).toContain("This replaces EEGO's firmware on your A4. Its storage layout, identity, calibration and power settings stay as they are.");
+    expect(all(a4, 'button').map((node) => node.textContent)).toEqual(['Install Newt']);
+    expect(all(a4, 'a').map((node) => node.attributes.get('href'))).toContain(`${presentations[A4.id].guide}#back-up-your-a4`);
+    const x3 = renderView({ device: X3, screen: { kind: 'start' } });
+    expect(x3.textContent).toContain('which stays on your X3');
+    expect(all(x3, 'button').map((node) => node.textContent)).toContain('Install another firmware');
+  });
+
+  it("names EEGO's firmware as replaced, and promises no spare", async () => {
+    const survey = await a4Survey(EEGO_STOCK);
+    const rows = (screen: Screen) => all(renderView({ device: A4, screen }), 'div').filter((node) => node.className === 'slot').map((node) => node.textContent);
+    expect(rows({ kind: 'summary', survey })).toEqual(["Runs nowEEGO's firmware V1.1.7", "After the installNewt 0.1.0-alpha.11Newt starts in its place, and Newt's first update writes over it."]);
+    expect(rows({ kind: 'consent', survey })).toEqual([
+      "StaysYour books and your A4's own settingsIts storage layout, identity, calibration and power settings stay as they are.",
+      "ReplacedEEGO's firmware V1.1.7Newt starts in its place, and Newt's first update writes over it.",
+    ]);
+    const done = renderView({ device: A4, screen: { kind: 'done', survey, restarted: true } }).textContent;
+    expect(done).not.toMatch(/spare|Restart into/);
+  });
+
+  it('keeps the firmware that runs as the spare once Newt runs', async () => {
+    const survey = await a4Survey(NEWT);
+    expect(renderView({ device: A4, screen: { kind: 'consent', survey } }).textContent).not.toContain('Newt starts in its place');
+    expect(renderView({ device: A4, screen: { kind: 'done', survey, restarted: true } }).textContent).toContain('stays on your A4 as the spare');
   });
 });

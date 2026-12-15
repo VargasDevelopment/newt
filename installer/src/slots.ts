@@ -26,10 +26,13 @@ const NEWT_VERSION_BYTES = 24;
 const NEWT_BUILD_BYTES = 16;
 // Another firmware's name as Newt's Settings shows it ("Restart into <name>"),
 // by its descriptor's exact project: x3_slots.FIRMWARE_NAMES and
-// kFirmwareTitles. Stock reports the same project Newt's older builds did.
+// kFirmwareTitles. Stock X3 reports the same project Newt's older builds did.
+// The stock A4's name is the page's alone: the page promises no Restart into
+// it (Presentation.firstInstall), so Newt's Settings needs no name for it.
 const FIRMWARE_NAMES: ReadonlyMap<string, string> = new Map([
   ['CrossInk', 'CrossInk'],
   ['crosspoint-reader', 'CrossPoint'],
+  ['eegoread_firmware', "EEGO's firmware"],
 ]);
 export const UNKNOWN_FIRMWARE = 'the other firmware';
 

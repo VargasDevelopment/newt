@@ -1,9 +1,10 @@
 // The install page's counts. Copy only contract fields out of the session.
+import { type Presentation, presentations } from './device-presentation.ts';
 import type { Session, Survey } from './session.ts';
 import type { SlotImage } from './slots.ts';
 
 type Connection = {
-  device: 'x3';
+  device: Presentation['counted'];
   target: 'newt' | 'other';
   version: string | undefined;
   from: 'newt' | 'crosspoint' | 'crossink' | 'unknown';
@@ -39,7 +40,7 @@ function previous(image: SlotImage): Pick<Connection, 'from' | 'from_version'> {
 function connection({ firmware, plan }: Survey): Connection {
   const newt = firmware.identity.kind === 'newt';
   return {
-    device: 'x3',
+    device: presentations[firmware.target].counted,
     target: newt ? 'newt' : 'other',
     version: newt ? version(firmware.version) : undefined, // Only the checked page file carries a manifest version.
     ...previous(plan.images[plan.running]),

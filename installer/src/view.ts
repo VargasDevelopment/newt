@@ -1,8 +1,8 @@
 // Every screen's words and layout. The page (main.ts) and the screenshot
 // gallery (gallery.ts) both render through here, so they cannot drift.
 import { DOWNLOAD_FAILED, DOWNLOAD_READY_ANNOUNCEMENT } from './card-path.ts';
-import type { TargetProfile } from './device-registry.ts';
-import { presentations } from './device-presentation.ts';
+import type { TargetId, TargetProfile } from './device-registry.ts';
+import { type Presentation, presentations } from './device-presentation.ts';
 import { romChip } from './devices.ts';
 import { button, buttons, type Child, h, link } from './dom.ts';
 import { firmwareName, type FileProblem } from './image.ts';
@@ -32,11 +32,15 @@ export interface Actions {
   cancelSetup(): void;
   join(name: string, password: string): void;
   skipWifi(): void;
+  // Install on another offered device instead; null: back to the chooser.
+  switchDevice(device: TargetId | null): void;
 }
 
 // The reader's choices from readnewt.com/choose, checked against the contract.
 export interface Concierge {
   readonly choices: Choices;
+  // Set when the page offers more than one device, so links back keep it.
+  readonly device?: TargetId | undefined;
 }
 
 // What the start screen knows about the page's own newt.bin.
@@ -66,6 +70,13 @@ function runningName({ plan }: Survey): string {
 
 function spareName({ plan }: Survey): string {
   return firmwareName(plan.images[plan.target]);
+}
+
+// The device's first-install promises when this install puts Newt over the
+// firmware it came with. Null once Newt runs: then, as on every device, the
+// firmware that runs now stays as the spare.
+function firstInstall(device: TargetProfile, { plan }: Survey): Presentation['firstInstall'] {
+  return plan.images[plan.running].kind === 'newt' ? null : presentations[device.id].firstInstall;
 }
 
 // What a failed install did to the firmware the spare held; null when it held none. It names no
@@ -145,7 +156,8 @@ function linuxPortHelp(device: TargetProfile): Child[] {
 }
 
 // `linux`: desktopLinux.
-function problemPage(device: TargetProfile, problem: Problem, actions: Actions, newt: NewtOffer, linux: boolean, concierge: boolean): HTMLElement {
+// `others`: the other devices the page offers.
+function problemPage(device: TargetProfile, problem: Problem, actions: Actions, newt: NewtOffer, linux: boolean, concierge: boolean, others: readonly TargetProfile[]): HTMLElement {
   const again = buttons(button('Start over', actions.restart));
   switch (problem.code) {
     case 'not-found':
@@ -167,8 +179,18 @@ function problemPage(device: TargetProfile, problem: Problem, actions: Actions, 
         usbFallbackHint(device),
         cardPath(device, false, newt, { concierge }),
       );
-    case 'not-x3':
+    case 'not-x3': {
+      // The connected reader is one this page also installs on: one click to its install.
+      const found = others.find((other) => other.id === problem.found);
+      if (found)
+        return page(
+          `This is an ${found.shortName}, not an ${device.shortName}`,
+          h('p', {}, `The connected reader is an ${found.name}. This install is for the ${device.name}, so nothing was written.`),
+          h('p', { class: 'outcome' }, `Nothing on your ${found.shortName} changed.`),
+          buttons(button(`Install on your ${found.shortName}`, () => actions.switchDevice(found.id)), button('Start over', actions.restart, 'secondary')),
+        );
       return page(`This isn't an ${device.shortName}`, h('p', {}, `The connected device isn't an ${device.name}, so nothing was written.`), again);
+    }
     case 'flash-size-unverified': {
       const { detectedBytes } = problem;
       const mib = 1024 * 1024;
@@ -270,13 +292,26 @@ function resultRows(choices: Choices, results: Results | undefined): HTMLElement
   );
 }
 
+// What installing does to the firmware the device has now.
+function besideOrReplaces(device: TargetProfile): string {
+  return presentations[device.id].firstInstall?.replaces ?? 'Newt installs beside the firmware you have now.';
+}
+
+// Where to back up the firmware a first install replaces, when it replaces one.
+function backupNote(device: TargetProfile): Child {
+  const { firstInstall, guide } = presentations[device.id];
+  if (!firstInstall) return null;
+  return h('p', { class: 'quiet' }, firstInstall.backup, ' ', guide ? link('How to back it up', `${guide}#back-up-your-${device.shortName.toLowerCase()}`) : null);
+}
+
 // The start, when the reader comes from readnewt.com/choose with choices.
 function conciergeStart(device: TargetProfile, concierge: Concierge, actions: Actions, newt: NewtOffer): HTMLElement {
   return page(
     'Install Newt with your choices',
-    h('p', { class: 'lead' }, `Newt installs beside the firmware you have now. Then your ${device.shortName} asks to use these choices. ${presentations[device.id].press} Allow on it.`),
+    h('p', { class: 'lead' }, `${besideOrReplaces(device)} Then your ${device.shortName} asks to use these choices. ${presentations[device.id].press} Allow on it.`),
     resultRows(concierge.choices, undefined),
-    h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices) }, 'Change your choices'), '. Your books and card stay as they are.'),
+    h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices, concierge.device) }, 'Change your choices'), '. Your books and card stay as they are.'),
+    backupNote(device),
     h(
       'ol',
       { class: 'steps' },
@@ -299,7 +334,7 @@ function sendStart(device: TargetProfile, concierge: Concierge, actions: Actions
     h('p', { class: 'lead' }, 'Nothing is reinstalled. Your books, your place and your other settings stay as they are.'),
     setupCancelled ? h('p', { class: 'outcome' }, dismissSetupPrompt(device)) : null,
     resultRows(concierge.choices, undefined),
-    h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices) }, 'Change your choices'), '.'),
+    h('p', { class: 'quiet' }, h('a', { href: changeHref(concierge.choices, concierge.device) }, 'Change your choices'), '.'),
     h(
       'ol',
       { class: 'steps' },
@@ -476,13 +511,13 @@ function setupPage(device: TargetProfile, screen: SetupScreen, choices: Choices,
 
 const steps = (device: TargetProfile) => ({ write: 'Writing', check: 'Checking what was written', select: 'Setting it to start', restart: `Restarting your ${device.shortName}` }) as const;
 
-function screenPage(device: TargetProfile, screen: Screen, actions: Actions, newt: NewtOffer, linux: boolean, concierge?: Concierge, setupCancelled = false): HTMLElement {
+function screenPage(device: TargetProfile, screen: Screen, actions: Actions, newt: NewtOffer, linux: boolean, others: readonly TargetProfile[], concierge?: Concierge, setupCancelled = false): HTMLElement {
   switch (screen.kind) {
     case 'start':
       if (concierge) return conciergeStart(device, concierge, actions, newt);
       return page(
         'Install Newt',
-        h('p', { class: 'lead' }, `Newt is a reading firmware for the ${device.name}. It installs beside the firmware you have now, which stays on your ${device.shortName}.`),
+        h('p', { class: 'lead' }, `Newt is a reading firmware for the ${device.name}. ${presentations[device.id].firstInstall?.replaces ?? `It installs beside the firmware you have now, which stays on your ${device.shortName}.`}`),
         h(
           'ol',
           { class: 'steps' },
@@ -490,8 +525,10 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
           h('li', {}, `Click Install Newt, then pick your ${device.shortName} from the list.`),
           h('li', {}, 'Keep the cable connected until this page says Done.'),
         ),
-        buttons(button('Install Newt', actions.installNewt), button('Install another firmware', actions.chooseOther, 'secondary')),
+        buttons(button('Install Newt', actions.installNewt), presentations[device.id].otherFirmware.length > 0 ? button('Install another firmware', actions.chooseOther, 'secondary') : null),
         h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
+        backupNote(device),
+        otherReaders(device, others, actions),
         cardPath(device, false, newt),
       );
     case 'unsupported':
@@ -523,15 +560,35 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
       return page('Connecting…', h('p', { class: 'lead' }, screen.stage ? `Keep your ${device.shortName} connected by USB while we check it.` : `Pick your ${device.shortName} in the list. It shows as “USB JTAG/serial debug unit”.`), h('div', { class: 'spinner', 'aria-label': 'Working' }));
     case 'checking':
       return page(`Checking your ${device.shortName}…`, h('p', { class: 'lead' }, 'Reading the firmware it runs now, to make sure it stays whole. The check may take several minutes. Keep the cable connected.'), h('div', { class: 'spinner', 'aria-label': 'Working' }));
-    case 'summary':
+    case 'summary': {
+      const first = firstInstall(device, screen.survey);
       return page(
         `Found your ${device.shortName}`,
-        h('div', { class: 'slots' }, slotRow('Runs now', runningName(screen.survey)), slotRow('Spare', spareName(screen.survey))),
-        h('p', { class: 'quiet' }, 'Only the spare changes.'),
+        h(
+          'div',
+          { class: 'slots' },
+          slotRow('Runs now', runningName(screen.survey)),
+          first ? slotRow('After the install', screen.survey.firmware.name, first.replaced) : slotRow('Spare', spareName(screen.survey)),
+        ),
+        h('p', { class: 'quiet' }, first ? 'Nothing has been written yet.' : 'Only the spare changes.'),
         buttons(button('Continue', actions.next), button('Cancel', actions.cancel, 'secondary')),
       );
+    }
     case 'consent': {
       const spare = screen.survey.plan.images[screen.survey.plan.target];
+      const first = firstInstall(device, screen.survey);
+      if (first)
+        return page(
+          ['Install ', screen.survey.firmware.name, '?'],
+          h(
+            'div',
+            { class: 'slots' },
+            slotRow('Stays', `Your books and your ${device.shortName}'s own settings`, first.stays),
+            slotRow('Replaced', runningName(screen.survey), first.replaced),
+          ),
+          backupNote(device),
+          buttons(button('Install', actions.install), button('Cancel', actions.cancel, 'secondary')),
+        );
       return page(
         ['Install ', screen.survey.firmware.name, '?'],
         h(
@@ -572,14 +629,16 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
       const { firmware, plan } = screen.survey;
       const isNewt = firmware.identity.kind === 'newt';
       const kept = plan.images[plan.running];
+      // A first install promises no spare (Presentation.firstInstall).
+      const spareKept = firstInstall(device, screen.survey) === null;
       return page(
         'Done',
         h('p', { class: 'lead' }, screen.restarted ? `${firmware.name} is installed. You can unplug your ${device.shortName}.` : `${firmware.name} is installed. Restart your ${device.shortName} to start it.`),
         isNewt ? h('p', {}, `If Quick start appears on your ${device.shortName}, follow the steps on its screen.`) : null,
         isNewt ? h('p', {}, `To add books, open Books on your ${device.shortName} and choose Add books. Or copy EPUB books anywhere on the card.`) : null,
-        h('p', {}, `${runningName(screen.survey)} stays on your ${device.shortName} as the spare.`),
+        spareKept ? h('p', {}, `${runningName(screen.survey)} stays on your ${device.shortName} as the spare.`) : null,
         // Newt's Settings names the kept firmware the same way (N4).
-        isNewt && kept.kind === 'other' ? h('p', {}, `To switch back, use Restart into ${kept.name} in Newt's Settings.`) : null,
+        isNewt && kept.kind === 'other' && spareKept ? h('p', {}, `To switch back, use Restart into ${kept.name} in Newt's Settings.`) : null,
         // Setup needs the new Newt running; without the restart nothing was sent.
         concierge && !screen.restarted ? h('p', {}, `Your choices weren't sent. Set them on your ${device.shortName}, in Settings.`) : null,
         buttons(button('Start over', actions.restart, 'secondary')),
@@ -603,7 +662,7 @@ function screenPage(device: TargetProfile, screen: Screen, actions: Actions, new
         );
       return page(['', screen.survey.firmware.name, ' is already installed'], h('p', { class: 'lead' }, `Your ${device.shortName} runs it now, so there is nothing to do.`), buttons(button('Start over', actions.restart, 'secondary')));
     case 'error':
-      return problemPage(device, screen.problem, actions, newt, linux, concierge !== undefined);
+      return problemPage(device, screen.problem, actions, newt, linux, concierge !== undefined, others);
   }
 }
 
@@ -623,13 +682,15 @@ export interface View {
   // Returned from a cancelled Allow wait: the X3 may still show its consent prompt.
   readonly setupCancelled?: boolean | undefined;
   readonly linux?: boolean | undefined; // desktopLinux(navigator.userAgent)
+  // The other devices the page offers, for the chooser link and a wrong device.
+  readonly others?: readonly TargetProfile[] | undefined;
 }
 
-function body({ device, screen, setup, concierge, sending = false, setupCancelled = false, linux = false }: View, actions: Actions, newt: NewtOffer): HTMLElement {
+function body({ device, screen, setup, concierge, sending = false, setupCancelled = false, linux = false, others = [] }: View, actions: Actions, newt: NewtOffer): HTMLElement {
   if (setup && concierge) return setupPage(device, setup, concierge.choices, actions, sending);
   // A browser without Web Serial can't send either; its page says what to do.
   if (sending && concierge && screen.kind !== 'unsupported') return sendStart(device, concierge, actions, setupCancelled);
-  return screenPage(device, screen, actions, newt, linux, concierge, setupCancelled);
+  return screenPage(device, screen, actions, newt, linux, others, concierge, setupCancelled);
 }
 
 const feedback = new WeakMap<HTMLElement, { task: TaskFeedback; host: HTMLElement }>();
@@ -651,6 +712,86 @@ function screenKey(view: View): string {
 
 export function stopFeedback(root: HTMLElement): void {
   feedback.get(root)?.task.stop();
+}
+
+// "Not an A4? Choose your reader", when the page offers other devices.
+function otherReaders(device: TargetProfile, others: readonly TargetProfile[], actions: Actions): Child {
+  if (others.length === 0) return null;
+  const choose = h('button', { class: 'text-button' }, 'Choose your reader');
+  choose.type = 'button';
+  choose.addEventListener('click', () => actions.switchDevice(null));
+  return h('p', { class: 'quiet' }, `Not an ${device.shortName}? `, choose, '.');
+}
+
+// The first screen when the page offers more than one device and the link names none.
+function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetProfile) => void): HTMLElement {
+  const card = (device: TargetProfile) => {
+    const choice = h('button', { class: 'reader' }, h('span', { class: 'reader-name' }, device.name), h('span', { class: 'reader-looks' }, presentations[device.id].looks));
+    choice.type = 'button';
+    choice.addEventListener('click', () => pick(device));
+    return choice;
+  };
+  return page(
+    'Install Newt',
+    h('p', { class: 'lead' }, 'Newt is a reading firmware. Which reader are you installing it on?'),
+    h('div', { class: 'readers' }, ...devices.map(card)),
+    h('p', { class: 'quiet' }, 'You install from this computer, over the reader’s USB cable, in Chrome or Edge.'),
+  );
+}
+
+// The chooser in the page's frame. It counts nothing: counting starts with a device.
+export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void): void {
+  stopFeedback(root);
+  feedback.delete(root);
+  activeStage.delete(root);
+  activeScreen.delete(root);
+  root.replaceChildren(...frame(null, chooserPage(devices, pick), undefined));
+}
+
+// The page around a screen: the wordmark, the screen, and the footer.
+// `device` null: the chooser, before the reader picks a device.
+function frame(device: TargetProfile | null, content: HTMLElement, optOutHref: string | undefined): HTMLElement[] {
+  const guide = device ? presentations[device.id].guide : null;
+  return [
+    h(
+      'header',
+      { class: 'brand' },
+      h(
+        'a',
+        { class: 'home-link', href: 'https://readnewt.com/', 'aria-label': 'Newt home' },
+        h('img', { class: 'mark', src: wordmark, alt: '', width: '628', height: '210' }),
+      ),
+      device && h('span', { class: 'for' }, `for ${device.name}`),
+    ),
+    content,
+    h(
+      'footer',
+      {},
+      'Newt never erases your books or settings. USB installation runs in your browser. ',
+      // Every footer link opens a new tab: leaving mid-install strands the device.
+      ...(guide ? [link('Install guide', guide), ' · '] : []),
+      link('Newt on GitHub', REPO_URL),
+      ' · ',
+      link('Notices', 'NOTICES.txt'),
+      optOutHref
+        ? h(
+            'p',
+            {},
+            'This page counts: visits, whether you came from another readnewt.com page, and whether your browser can install; ',
+            `whether ${device ? `an ${device.shortName}` : 'a reader'} connected, or why not; that an install started, and how it ended; `,
+            'whether it installs Newt, and which of its versions, or another firmware; ',
+            `and which firmware your ${device ? device.shortName : 'reader'} ran before, with its version, if this page recognises it. `,
+            'An install counts once it is written, checked, set to start and the restart is sent. ',
+            'A page opened with ?internal is marked as a test. ',
+            `Your browser sends the counts to readnewt.com, which Cloudflare hosts; your ${device ? device.shortName : 'reader'} sends nothing. `,
+            'They carry no identifier, and no IP address is stored with them. Cloudflare keeps its own security logs of requests to this site. ',
+            'To avoid counting, turn on Global Privacy Control or Do Not Track, or ',
+            link('open this page without counting', optOutHref),
+            '.',
+          )
+        : h('p', {}, 'This page sends no install counts.'),
+    ),
+  ];
 }
 
 export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
@@ -698,47 +839,7 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
   }
   const status = task.update(stage);
   if (status) content.append(status);
-  const { guide } = presentations[device.id];
-  host.replaceChildren(
-    h(
-      'header',
-      { class: 'brand' },
-      h(
-        'a',
-        { class: 'home-link', href: 'https://readnewt.com/', 'aria-label': 'Newt home' },
-        h('img', { class: 'mark', src: wordmark, alt: '', width: '628', height: '210' }),
-      ),
-      h('span', { class: 'for' }, `for ${device.name}`),
-    ),
-    content,
-    h(
-      'footer',
-      {},
-      'Newt never erases your books or settings. USB installation runs in your browser. ',
-      // Every footer link opens a new tab: leaving mid-install strands the device.
-      ...(guide ? [link('Install guide', guide), ' · '] : []),
-      link('Newt on GitHub', REPO_URL),
-      ' · ',
-      link('Notices', 'NOTICES.txt'),
-      optOutHref
-        ? h(
-            'p',
-            {},
-            'This page counts: visits, whether you came from another readnewt.com page, and whether your browser can install; ',
-            `whether an ${device.shortName} connected, or why not; that an install started, and how it ended; `,
-            'whether it installs Newt, and which of its versions, or another firmware; ',
-            `and which firmware your ${device.shortName} ran before, with its version, if this page recognises it. `,
-            'An install counts once it is written, checked, set to start and the restart is sent. ',
-            'A page opened with ?internal is marked as a test. ',
-            `Your browser sends the counts to readnewt.com, which Cloudflare hosts; your ${device.shortName} sends nothing. `,
-            'They carry no identifier, and no IP address is stored with them. Cloudflare keeps its own security logs of requests to this site. ',
-            'To avoid counting, turn on Global Privacy Control or Do Not Track, or ',
-            link('open this page without counting', optOutHref),
-            '.',
-          )
-        : h('p', {}, 'This page sends no install counts.'),
-    ),
-  );
+  host.replaceChildren(...frame(device, content, optOutHref));
   if (setupAction) {
     const action = host.querySelector<HTMLButtonElement>(`#${setupAction}`) ?? host.querySelector<HTMLButtonElement>('#cancel-setup');
     if (action && !action.disabled) action.focus();

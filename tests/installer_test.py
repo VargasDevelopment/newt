@@ -113,6 +113,8 @@ CONTROLS = {
         ('src/setup.ts', 'return found as Choices;', 'return { ...Object.fromEntries(params), ...found } as Choices;'),
     'leaving during install or setup is allowed without confirmation':
         ('src/main.ts', 'event.preventDefault();', 'void event;'),
+    'counts name the X3 whatever the device':
+        ('src/counts.ts', 'device: presentations[firmware.target].counted,', "device: 'x3',"),
 }
 # Each bundle control disables part of the public build's unreleased-device
 # exclusion in a scratch copy; the production Vite build still succeeds, and
@@ -186,7 +188,7 @@ def node(tool, *arguments, cwd=INSTALLER, quiet=False, env=None):
 
 
 def _unreleased_markers():
-    # pageDevice() and test/view.test.ts enforce that X3 is the sole released device.
+    # test/view.test.ts enforces that X3 is the sole released device (offeredDevices()).
     markers = []
     for profile in DEVICE_REGISTRY['devices']:
         if profile['id'] == X3.id:

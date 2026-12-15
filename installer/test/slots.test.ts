@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromHex, toHex } from '../src/digest.ts';
-import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, STOCK, X3_LAYOUT } from '../src/fixtures.ts';
+import { appImage, CROSSINK, CROSSPOINT, EEGO_STOCK, NEWT, otadata, STOCK, X3_LAYOUT } from '../src/fixtures.ts';
 import {
   applied,
   bootRecord,
@@ -18,7 +18,8 @@ import {
   slotOfSeq,
 } from '../src/slots.ts';
 import vectors from './x3-slot-vectors.json';
-import { X3 } from '../src/devices.ts';
+import { A4, X3 } from '../src/devices.ts';
+import { slotLayout } from '../src/partitions.ts';
 
 const { New, PendingVerify, Valid, Invalid, Aborted, Undefined } = OtaState;
 
@@ -201,21 +202,25 @@ describe('sequence exhaustion', () => {
 });
 
 describe('the write guard', () => {
-  it('allows the spare slot and the one selection sector, nothing else', async () => {
-    const found = plan(X3_LAYOUT, confirmed(0), await heads(CROSSPOINT, null), X3);
-    const spare = X3_LAYOUT.slots[1];
+  // Each device's own layout: the X3's and the A4's factory 5 MiB slots.
+  it.each([X3, A4])('allows the $shortName spare slot and the one selection sector, nothing else', async (profile) => {
+    const layout = slotLayout(profile);
+    const stock = (await appImage(profile === A4 ? EEGO_STOCK : CROSSPOINT, profile)).slice(0, HEAD_BYTES);
+    const found = plan(layout, confirmed(0), [stock, new Uint8Array(HEAD_BYTES).fill(0xff)], profile);
+    const spare = layout.slots[1];
     guardWrite(found, spare.offset, 1);
     guardWrite(found, spare.offset, spare.size);
     guardWrite(found, found.selection.offset, SECTOR);
     for (const [offset, length] of [
-      [X3_LAYOUT.slots[0].offset, 4096], // the running firmware
+      [layout.slots[0].offset, 4096], // the running firmware
       [0, 4096], // bootloader
       [0x8000, 4096], // partition table
       [0x9000, 4096], // NVS
-      [found.selection.offset === X3_LAYOUT.otadata ? X3_LAYOUT.otadata + SECTOR : X3_LAYOUT.otadata, SECTOR], // the followed record
+      [found.selection.offset === layout.otadata ? layout.otadata + SECTOR : layout.otadata, SECTOR], // the followed record
       [spare.offset, spare.size + 1],
       [spare.offset, 0],
       [spare.offset + SECTOR, 4096],
+      [spare.offset + spare.size, 4096], // whatever follows the spare (the A4's fonts)
       [found.selection.offset, 2 * SECTOR],
     ] as const)
       expect(() => guardWrite(found, offset, length), `0x${offset.toString(16)}+${length}`).toThrow();

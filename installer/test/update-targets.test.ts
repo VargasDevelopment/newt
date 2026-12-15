@@ -130,14 +130,14 @@ describe('a page for one device stops at another before any write', () => {
 
   it('an X3 page and an A4', async () => {
     const reader = await a4Reader();
-    expect(await install(reader, X3)).toEqual({ kind: 'error', problem: { code: 'not-x3' } });
+    expect(await install(reader, X3)).toEqual({ kind: 'error', problem: { code: 'not-x3', found: A4.id } });
     expect([reader.reads, reader.writes]).toEqual([0, []]);
   });
 
   it('an A4 page and an X3', async () => {
     const reader = new FakeX3();
     reader.flash.set(tableBytes(X3.partitions), TABLE_OFFSET);
-    expect(await install(reader, A4)).toEqual({ kind: 'error', problem: { code: 'not-x3' } });
+    expect(await install(reader, A4)).toEqual({ kind: 'error', problem: { code: 'not-x3', found: X3.id } });
     expect([reader.reads, reader.writes]).toEqual([0, []]);
   });
 

@@ -2,7 +2,7 @@
 // device, asks for consent, writes the spare slot, verifies it, selects it and
 // restarts. The browser wiring (main.ts) and the tests both drive it.
 import { md5Hex } from './digest.ts';
-import type { TargetProfile } from './device-registry.ts';
+import { deviceRegistry, type TargetId, type TargetProfile } from './device-registry.ts';
 import { romChip } from './devices.ts';
 import { identifyTarget } from './identify.ts';
 import { type FileProblem, type Firmware, imageCeiling, slotImageIntact } from './image.ts';
@@ -55,7 +55,9 @@ export type Problem =
   // `portOpened` is false when the port itself would not open (PortNotOpened).
   // `detail` is the browser's own error, shown only on this computer.
   | { readonly code: 'no-connection'; readonly portOpened: boolean; readonly detail?: string | undefined }
-  | { readonly code: 'not-x3' } // not the page's device (the code predates other devices; counts keep it)
+  // Not the page's device (the code predates other devices; counts keep it).
+  // `found`: the registered device with that chip, when exactly one has it.
+  | { readonly code: 'not-x3'; readonly found?: TargetId | undefined }
   | { readonly code: 'flash-size-unverified'; readonly detectedBytes: number | null }
   | { readonly code: 'newt-file' } // the page's newt.bin is missing or does not match its manifest
   | { readonly code: 'bad-file'; readonly problem: FileProblem }
@@ -87,7 +89,7 @@ export type Screen = (
 // the bootloader starts the other slot instead, so the "spare" would be the
 // firmware that really runs.
 async function survey(device: Device, firmware: Firmware, status: (screen: Screen) => void, profile: TargetProfile): Promise<Survey | Problem> {
-  if (device.chip !== romChip(profile)) return { code: 'not-x3' };
+  if (device.chip !== romChip(profile)) return { code: 'not-x3', found: deviceWithChip(device.chip) };
   if (device.flashBytes !== profile.flashBytes) return { code: 'flash-size-unverified', detectedBytes: device.flashBytes || null };
   if (firmware.target !== profile.id) return { code: 'bad-file', problem: 'other-device-newt' };
   status({ kind: 'connecting', stage: 'layout' });
@@ -106,6 +108,13 @@ async function survey(device: Device, firmware: Firmware, status: (screen: Scree
   if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running], profile)))
     throw new Refused('kept-damaged', `app${found.running}, the slot that boots, fails its whole-image check`);
   return { firmware, plan: found };
+}
+
+// The ROM's chip name is all the page reads from another device: it never
+// gets the flasher stub (esp.ts), so its table stays unread.
+function deviceWithChip(chip: string): TargetId | undefined {
+  const [only, ...others] = deviceRegistry.devices.filter((profile) => romChip(profile) === chip);
+  return only && others.length === 0 ? only.id : undefined;
 }
 
 // Only a DOMException becomes the detail: the browser's fixed messages name no
