@@ -46,7 +46,7 @@ pub fn build<B: ParserBackend + ?Sized, C: ReadScope>(source: &mut dyn BookSourc
             if !newt_core::phased_metadata::admissible_href(crate::xml_input::c_bytes(name), name.len()) {
                 return Err(Status::Unsupported);
             }
-            let chars = canonical::semantic_count_member(&mut workflow, &entry, on_yield)?;
+            let chars = canonical::semantic_count_member(&mut workflow, &entry, on_yield, Default::default())?;
             let status = canonical::semantic_validate(workflow.source, source_bytes);
             if status != Status::Ok { return Err(status); }
             if !index.record(digest, POLICY_VERSION, spine, chars) { return Err(Status::Stale); }

@@ -232,3 +232,45 @@ fn c_string_local_name_and_unsigned_depth_wrap() {
     assert_eq!(c.overflow_depth, 0);
     assert_eq!(c.finish(), Some(1));
 }
+
+#[test]
+fn streamed_units_escape_text_and_coalesce_only_structural_boundaries() {
+    let mut bytes = [0; 32];
+    let mut used = 0;
+    let mut emit = |byte| {
+        bytes[used] = byte;
+        used += 1;
+        true
+    };
+    let mut c = Counter::streaming(&mut emit);
+    start(&mut c, b"body");
+    start(&mut c, b"div");
+    start(&mut c, b"p");
+    c.text(b" a\t");
+    c.text(b"  b\0 ");
+    c.end_element(b"p");
+    c.end_element(b"div");
+    c.start_element(b"img", false, true, Some(b"map"));
+    c.end_element(b"img");
+    c.start_element(b"img", false, true, Some(b" "));
+    c.end_element(b"img");
+    start(&mut c, b"br");
+    c.text("é".as_bytes());
+    assert_eq!(c.finish(), Some(7));
+    assert_eq!(&bytes[..used], b"a b\0\0\0\x02\0\x01\n\xc3\xa9\0\x02");
+}
+
+#[test]
+fn buffer_wrap_adds_no_token_and_a_failed_final_flush_invalidates_the_count() {
+    let mut emitted = 0;
+    let mut emit = |byte| {
+        emitted += 1;
+        if emitted <= 3072 { assert_eq!(byte, b'x'); }
+        emitted < 3074
+    };
+    let mut c = Counter::streaming(&mut emit);
+    start(&mut c, b"body");
+    c.text(&[b'x'; 3072]);
+    assert_eq!(c.finish(), None);
+    assert_eq!(emitted, 3074);
+}

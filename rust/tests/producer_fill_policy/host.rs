@@ -68,6 +68,9 @@ struct Hasher {
     buf: Vec<u8>,
 }
 
+mod reader_hash { pub(super) use super::Hasher as MbedHasher; }
+impl Hasher { unsafe fn new(_: Option<fn()>) -> Self { Self::default() } }
+
 impl RevisionHasher for Hasher {
     fn begin(&mut self) -> bool {
         self.buf.clear();

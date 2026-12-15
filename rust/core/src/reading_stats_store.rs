@@ -10,6 +10,7 @@ use crate::wire::{fnv1a, get32, put32};
 
 #[path = "reading_stats_title.rs"]
 mod title;
+pub use title::StatsTitle;
 
 pub const LEDGER_NAMESPACE: &str = "newt_stats";
 pub const STREAK_NAMESPACE: &str = "newt_stats_sk";

@@ -24,6 +24,7 @@ mod reader_action { pub use newt_core::reader_action_profile::ActionStage; }
 #[path = "boot_resume.rs"] mod boot_resume;
 #[path = "picture_restore.rs"] mod picture_restore;
 #[path = "cache_only_cancel.rs"] mod cache_only_cancel;
+mod reader_hash { pub(super) use super::cache_only_cancel::ShaHasher as MbedHasher; }
 
 use core::ffi::CStr;
 use newt_core::{progress::Progress, producer_policy::Stop, zip_window::source::BookSource};

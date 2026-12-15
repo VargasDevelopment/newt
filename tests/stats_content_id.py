@@ -1,0 +1,134 @@
+"""Check Model 2 Stats identity in the real A4 reader against independent CC0 vectors."""
+import hashlib
+import io
+import zipfile
+
+import host_common
+import preview_driver as preview
+import rust_preview
+from preview_reader_saved_place_test import fnv
+
+# Independent SHA-256 of the Model 2 stream (2,261 + 2,215 units).
+LANTERN = bytes.fromhex("1aa74463e19b50e50e0c6da27178a13449a059ed12213507274c057c83fb4cb4")
+
+
+def repack(*, text=None, missing=False):
+    out = io.BytesIO()
+    with zipfile.ZipFile(preview.SAMPLE) as original, zipfile.ZipFile(out, "w") as copy:
+        for name in reversed(original.namelist()):
+            body = original.read(name)
+            if name.endswith(".opf"):
+                body = body.replace(b"</metadata>", b'<meta name="calibre:timestamp" content="0"/></metadata>')
+                body = body.replace(b"two.xhtml", b"renamed.xhtml")
+            if name.endswith("two.xhtml"):
+                if missing:
+                    continue
+                name = "OEBPS/renamed.xhtml"
+                body = body.replace(b"<body>", b'<body><div class="wrapper">\n')
+                body = body.replace(b"</body>", b"\n</div></body>")
+                if text is not None:
+                    body = text
+            copy.writestr(name, body, compress_type=zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+def read(firmware, world):
+    preview.fresh(world)
+    preview.write_conf(world, {"script.next-press-ms": "8000"})
+    rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.DOWN, preview.BACK])
+    path, = (world / "card/Newt/Stats").glob("st*.nrs")
+    return path
+
+
+def newest(path):
+    data = path.read_bytes()
+    records = [data[i + 20:i + 252] for i in range(256, len(data), 256)
+               if data[i + 20:i + 24] == b"NWTL"]
+    value = max(records, key=lambda record: int.from_bytes(record[8:12], "little"))
+    assert value[:8] == b"NWTL\x01\0\0\0" and int.from_bytes(value[228:], "little") == fnv(value[:228])
+    return value
+
+
+def capture(firmware, data):
+    with host_common.native_fixture_root() as world:
+        preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
+        books = world / "card/Newt/Books"
+        books.mkdir(exist_ok=True)
+        (books / "Book.epub").write_bytes(data)
+        record = newest(read(firmware, world))
+        assert record[12:44] == hashlib.sha256(data).digest()
+        return record[44], record[48:80]
+
+
+def compatible_copies(firmware):
+    base = preview.SAMPLE.read_bytes()
+    copy = repack()
+    assert base != copy
+    for book in (base, copy):
+        assert capture(firmware, book) == (2, LANTERN), "Wrong Model 2 identity"
+    with zipfile.ZipFile(preview.SAMPLE) as original:
+        chapter = original.read("OEBPS/two.xhtml")
+    at = chapter.index(b"<p>") + 3
+    edit = chapter[:at] + b"X" + chapter[at + 1:]
+    assert edit != chapter
+    model, changed = capture(firmware, repack(text=edit))
+    assert model == 2 and changed not in (LANTERN, bytes(32)), "Same-length edit lost"
+    picture = chapter.replace(b"</body>", b'<img src="map.jpg" alt="map"/></body>')
+    expected = bytes.fromhex("7f18a2925f50cd2a7a075135607277640477e17bbb21e9c886bf00d578515ed3")
+    assert capture(firmware, repack(text=picture)) == (2, expected), "Wrong picture token"
+    for damaged in (repack(missing=True), repack(text=chapter[:-16])):
+        assert capture(firmware, damaged) == (0, bytes(32)), "Partial spine identity"
+
+
+def backfill(firmware):
+    def legacy(record):
+        if record[20:24] == b"NWTL":
+            record[64] = 0
+            record[68:100] = bytes(32)
+            record[100] = ord("X")
+            record[248:252] = fnv(record[20:248]).to_bytes(4, "little")
+
+    with host_common.native_fixture_root() as world:
+        preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
+        books = world / "card/Newt/Books"
+        books.mkdir(exist_ok=True)
+        (books / "Book.epub").write_bytes(preview.SAMPLE.read_bytes())
+        path = read(firmware, world)
+        preview.reseal_records(path, legacy)
+        before = newest(path)
+        assert before[44] == 0
+        after = newest(read(firmware, world))
+        assert after[44] == 2 and after[48:80] == LANTERN, "Skipped identity backfill"
+        assert after[80:228] == before[80:228], "Replaced the saved title"
+        saved = path.read_bytes()
+        read(firmware, world)
+        assert path.read_bytes() == saved, "Rewrote a complete record"
+
+
+def controls():
+    with rust_preview.dependency_control_batch(a4=True) as build:
+        for name, edit, message in (
+            ("chapter framing", ("phased-reader/src/phase_storage/content_id.rs",
+                                 "stream.write(&spine.to_le_bytes())?;", ""), "Wrong Model 2 identity"),
+            ("picture unit", ("core/src/book_semantic_index.rs", "self.push(1);", ""), "Wrong picture token"),
+        ):
+            broken = build([], optimize=False, dependencies=[edit])
+            try:
+                compatible_copies(broken)
+            except AssertionError as error:
+                assert message in str(error), (name, error)
+            else:
+                raise AssertionError(f"{name} control survived")
+            print(f"PASS Stats identity negative control: {name}", flush=True)
+    for name, old, new, check, expected in (
+        ("receipt lost", "revision.producer_receipt_live()", "false", compatible_copies, "Wrong Model 2 identity"),
+        ("legacy ignored", "if !title.has_identity()", "if false", backfill, "Skipped identity backfill"),
+    ):
+        broken = rust_preview.control([("reader_stats_title.rs", old, new)], a4=True, optimize=False)
+        try:
+            check(broken)
+        except AssertionError as error:
+            assert expected in str(error), (name, error)
+        else:
+            raise AssertionError(f"{name} control survived")
+        print(f"PASS Stats identity negative control: {name}", flush=True)
