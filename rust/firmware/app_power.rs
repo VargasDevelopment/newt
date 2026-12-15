@@ -47,11 +47,11 @@ pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &Quiesced
     if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return false; }
     let prepared = prepare(home, &|| queued_wake || power_press.requested());
     let mut retained = prepared.record;
-    let _written = home.write_retained_sleep(&retained);
-    let _retired = home.bus.board.panel_sleep();
+    let _written = home.write_retained_sleep(&retained).is_ok();
+    let _retired = home.bus.board.panel_sleep().is_ok();
     #[cfg(feature = "a4")]
     home.bus.board.record_sleep_frame(retained.checksum,
-        if _written.is_ok() && _retired.is_ok() { prepared.page_crc } else { 0 });
+        if _written && _retired { prepared.page_crc } else { 0 });
     #[cfg(feature = "dev-usb")]
     {
         let pre_rails_us = home.bus.board.micros();
