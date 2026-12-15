@@ -229,15 +229,27 @@ def books_back(binary, directory):
 
 def answers_share_activity(binary, directory):
     """A computer cannot answer Share activity, so setup leaves it to the reader;
-    queued Confirms from Summary/Books still wait for Share activity to paint."""
+    queued Confirms from Summary/Books or overlay dismissal still wait for Share activity to paint."""
     seed(directory)
-    boot(binary, directory, (CONFIRM, CONFIRM, QUEUED, CONFIRM, QUEUED, CONFIRM), choices={'time-format': '12h'})
-    CHECK.assertFalse((directory / 'nvs/newt_act').exists(), 'queued Confirm saved Share activity sight unseen')
-    CHECK.assertIn('STATUS screen=7 ', (directory / 'receipt.txt').read_text())
-    boot(binary, directory, (DOWN, CONFIRM, CONFIRM))
+    boot(binary, directory, FINISH, choices={'time-format': '12h'})
     consent = [path.read_bytes()[12] for path in (directory / 'nvs/newt_act').glob('[ab]')]
     CHECK.assertIn(1, consent, 'setup from a computer skipped Share activity')
     home_visible(directory)
+
+    queued = directory / 'queued-activity'
+    queued.mkdir()
+    seed(queued)
+    boot(binary, queued, (CONFIRM, CONFIRM, QUEUED, CONFIRM, QUEUED, CONFIRM), choices={'time-format': '12h'})
+    CHECK.assertFalse((queued / 'nvs/newt_act').exists(), 'queued Confirm saved Share activity sight unseen')
+    CHECK.assertIn('STATUS screen=7 ', (queued / 'receipt.txt').read_text())
+    # Dismissing an installer consent overlay over Share activity also retires a queued Confirm.
+    boot(binary, queued, (RIGHT, CONFIRM, QUEUED, CONFIRM), choices={'time-format': '24h'})
+    CHECK.assertFalse((queued / 'nvs/newt_act').exists(), 'overlay-dismissal queued Confirm saved Share activity')
+    CHECK.assertIn('STATUS screen=7 ', (queued / 'receipt.txt').read_text())
+    boot(binary, queued, (DOWN, CONFIRM, CONFIRM))
+    consent = [path.read_bytes()[12] for path in (queued / 'nvs/newt_act').glob('[ab]')]
+    CHECK.assertIn(1, consent, 'Share activity after overlay dismissal did not save No')
+    home_visible(queued)
 
 
 def recover_dev_after_refusal(binary, directory):

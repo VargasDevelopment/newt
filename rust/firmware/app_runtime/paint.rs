@@ -25,7 +25,7 @@ pub struct PreparedSystemPaint {
     holidays: HolidayOutfits,
     orientation: Orientation,
     wifi_saved: bool,
-    share_activity: Consent,
+    share_activity: Option<Consent>,
 }
 
 impl AppRuntime<'_, '_> {
@@ -118,9 +118,9 @@ impl AppRuntime<'_, '_> {
             share_activity: if self.rest.app.screen == Screen::Device
                 && newt_core::app::device_page(self.rest.app) == newt_core::app::DevicePage::Settings
             {
-                crate::activity::consent(&mut home.nvs)
+                crate::activity::read_consent(&mut home.nvs)
             } else {
-                Consent::default()
+                Some(Consent::default())
             },
         })
     }

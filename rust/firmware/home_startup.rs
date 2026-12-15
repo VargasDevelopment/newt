@@ -302,7 +302,8 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
         *facts = quick::Facts {
             orientation: self.preferences.settings().orientation,
             zone: self.clock.zone(),
-            activity: newt_core::activity_reporting::consent(&mut NvsBlobBackend::new(&mut self.nvs)),
+            activity: newt_core::activity_reporting::read_consent(&mut NvsBlobBackend::new(&mut self.nvs))
+                .unwrap_or(newt_core::activity_reporting::Consent::No),
             ..quick::Facts::default()
         };
         quick::enter_step(shown, facts, resume.at.step);

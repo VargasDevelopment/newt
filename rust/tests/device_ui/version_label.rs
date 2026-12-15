@@ -75,7 +75,7 @@ fn every_settings_note_fits_the_room_its_list_keeps() {
                     for other_firmware in names {
                         let info = DeviceInfo { firmware_switch, other_firmware, ..DeviceInfo::default() };
                         for (row, share) in SettingsRow::ALL.into_iter().flat_map(|row|
-                            [Consent::Unset, Consent::No, Consent::Yes].map(|share| (row, share)))
+                            [None, Some(Consent::Unset), Some(Consent::No), Some(Consent::Yes)].map(|share| (row, share)))
                         {
                             if settings_note(row, notice, zone, format, &info, share, &mut note) {
                                 let rows = newt_ui_canvas::paragraph_rows(Some(cstr(&note)), 21, PAGE_WIDTH);

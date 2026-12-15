@@ -67,7 +67,7 @@ fn settings(
     state: &AppState,
     zone: TimeZone,
     info: &DeviceInfo<'_>,
-    share_activity: Consent,
+    share_activity: Option<Consent>,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let row = state.settings_row;
@@ -88,9 +88,13 @@ fn settings(
             SettingsRow::TimeFormat => {
                 (TIME_FORMAT.name.as_bytes(), RowEnd::Value(clock_format_label(bar.format).as_bytes()))
             }
-            SettingsRow::ShareActivity => {
-                (SHARE_ACTIVITY.name.as_bytes(), RowEnd::Value(share_activity_label(share_activity).as_bytes()))
-            }
+            SettingsRow::ShareActivity => (
+                SHARE_ACTIVITY.name.as_bytes(),
+                match share_activity {
+                    Some(consent) => RowEnd::Value(share_activity_label(consent).as_bytes()),
+                    None => RowEnd::Quiet(b"--"),
+                },
+            ),
             // With no other firmware there is nothing to restart into; the note says how to add one.
             // Its tap is still accepted (a no-op), so it returns the page to touch like any row.
             SettingsRow::FirmwareSwitch if info.firmware_switch == FirmwareSwitch::Missing => {
@@ -130,6 +134,7 @@ fn settings(
             SettingsNotice::QuickStartSaveFailed | SettingsNotice::QuickStartNoCard => Some(SettingsRow::QuickStart),
             SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed
                 | SettingsNotice::ShareActivityReadFailed => Some(SettingsRow::ShareActivity),
+            _ if share_activity.is_none() => Some(SettingsRow::ShareActivity),
             _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
                 | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => Some(SettingsRow::FirmwareSwitch),
             _ => None,
@@ -144,7 +149,7 @@ fn settings(
 /// The note under Settings for `row`, or false when it has none.
 fn settings_note(
     row: SettingsRow, notice: SettingsNotice, zone: TimeZone, format: ClockFormat, info: &DeviceInfo<'_>,
-    share_activity: Consent, note: &mut [u8; 128],
+    share_activity: Option<Consent>, note: &mut [u8; 128],
 ) -> bool {
     if row == SettingsRow::FirmwareSwitch {
         switch_note(info.firmware_switch, info.other_firmware, note);
@@ -161,10 +166,12 @@ fn settings_note(
             SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed
             | SettingsNotice::ShareActivityReadFailed) {
             "Save not confirmed. Try again."
-        } else if share_activity == Consent::Yes {
-            "Counts days read, sent with update checks."
         } else {
-            "Off. Your device sends no activity counts."
+            match share_activity {
+                Some(Consent::Yes) => "Counts days read, sent with update checks.",
+                Some(_) => "Off. Your device sends no activity counts.",
+                None => "Could not read setting. Try again.",
+            }
         }),
         SettingsRow::About => b.write_str("Newt's version and What's new."),
         SettingsRow::Update => b.write_str(if notice == SettingsNotice::UpdateNotStarted {
@@ -481,7 +488,7 @@ pub fn render_device_ui(
     sleep: SleepScreenChoices,
     test_builds: TestBuilds,
     holidays: HolidayOutfits,
-    share_activity: Consent,
+    share_activity: Option<Consent>,
 ) {
     render_device_ui_to(state, info, bar, frame, zone, scratch, build, sleep, test_builds, holidays, share_activity, &mut ());
 }
@@ -509,7 +516,7 @@ pub fn render_device_ui_to(
     sleep: SleepScreenChoices,
     test_builds: TestBuilds,
     holidays: HolidayOutfits,
-    share_activity: Consent,
+    share_activity: Option<Consent>,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     match device_page(state) {
@@ -602,7 +609,7 @@ mod touch_tests {
             targets.clear(SCREEN, 0);
             render_device_ui_to(state, &info, &bar, Some(&mut frame), TimeZone::default(), None,
                 BuildIdentity::default(), SleepScreenChoices::default(), TestBuilds::default(),
-                HolidayOutfits::default(), Consent::default(), targets);
+                HolidayOutfits::default(), Some(Consent::default()), targets);
         };
         paint(&state, &mut targets);
         assert_eq!(targets.as_slice().len(), state.settings_rows().len());

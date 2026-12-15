@@ -17,9 +17,9 @@ use newt_core::{
 /// stats_session_clock's UTC seconds (from 2000; 0 when untrusted) as a day.
 pub fn utc_day(utc: u32) -> Option<u16> { (utc != 0).then_some((utc / 86_400) as u16) }
 
+/// Reads the durable consent, returning None if storage could not be read.
+/// UI surfaces must use this so read failures never masquerade as Off/Unset.
 pub fn read_consent<N: nvs::Native>(nvs: &mut N) -> Option<Consent> { act::read_consent(&mut NvsBlobBackend::new(nvs)) }
-
-pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { read_consent(nvs).unwrap_or(Consent::Unset) }
 
 /// Count today as a read day. Off costs one record read and no clock read.
 /// A failed mark loses only that day's count; reading goes on.

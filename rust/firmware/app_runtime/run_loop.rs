@@ -162,6 +162,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
     if initial {
         let force = !ui.press_answered();
         if ui.app.screen != Screen::Sleeping && !continues_reopen(ui, reader) {
+            if activity_visible(ui) { ui.activity_unseen = true; }
             paint(home, ui, reader, logical, events, force, false)?;
         }
         finish_action(events, home);
@@ -346,6 +347,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 && matches!(action, Action::Previous | Action::Next);
             let updated = ui.app.about == app::AboutView::Updated;
             let setup_phase = ui.visit.setup_phase();
+            let was_activity = activity_visible(ui);
             if setup_phase != Phase::Idle {
                 match (setup_phase, action) {
                     (phase, Action::Sleep) if computer_setup::accepts_sleep(phase) => {
@@ -353,20 +355,15 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                     }
                     _ => {
                         changed |= computer_setup::press(home, ui, reader, action, physical);
+                        if !was_activity && activity_visible(ui) { ui.activity_unseen = true; }
                         if INPUT_CAPS.touch.is_some() && !changed && !moved { ui.displayed.resume_touch(events.control); }
                         continue;
                     }
                 }
             }
             let vertical = matches!(button, Some(4 | 5));
-            let was_activity = ui.app.screen == Screen::QuickStart
-                && ui.quick_start.step == newt_core::quick_start::Step::Activity;
             let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;
-            if !was_activity && ui.app.screen == Screen::QuickStart
-                && ui.quick_start.step == newt_core::quick_start::Step::Activity
-            {
-                ui.activity_unseen = true;
-            }
+            if !was_activity && activity_visible(ui) { ui.activity_unseen = true; }
             #[cfg(feature = "dev-usb")]
             { timer_wake = !physical && button == Some(dev_usb::SLEEP_TIMER_BUTTON); }
             // The Updated page follows a whole install, so its Home starts from a clear. Later
@@ -415,7 +412,9 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             ui.visit.start_setup(request, home.bus.board.millis());
             changed = true;
         }
+        let was_activity = activity_visible(ui);
         changed |= computer_setup::tick(home, ui, reader);
+        if !was_activity && activity_visible(ui) { ui.activity_unseen = true; }
         if held_usb && !ui.visit.setup_holds_usb() { receive.discard(); }
         if home_painted { ui.home_unseen = false; }
         if activity_painted { ui.activity_unseen = false; }
@@ -497,6 +496,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         crate::app_power::delay_ms(delay);
     }
     Ok(None)
+}
+
+fn activity_visible(ui: &Application<'_>) -> bool {
+    ui.app.screen == Screen::QuickStart
+        && ui.quick_start.step == newt_core::quick_start::Step::Activity
+        && ui.visit.setup_phase() == Phase::Idle
 }
 
 fn finish_action(events: &Events<'_ , '_>, home: &mut Home<'_>) {
