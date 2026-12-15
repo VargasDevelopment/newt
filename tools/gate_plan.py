@@ -144,6 +144,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("app_store_test.py")
     test("activity_reporting_test.py")
     test("dev_put_test.py")
+    test("stats_sync_test.py")
     test("dev_usb_live_capture_test.py")
     test("producer_fill_policy_test.py")
     # Its controls are a phase of their own too: on CI the two together came
