@@ -186,9 +186,10 @@ def settings(firmware, world, *, present):
     before, _ = play(firmware, world, SETTINGS, present=present)
     after, _ = play(firmware, world, SETTINGS, FRONTLIGHT_ROW, present=present)
     if present:
+        assert settings_labels(before) == 10, "unexpected Settings rows with a light"
         assert open_drawer(after), "Settings Frontlight row did not open the drawer"
     else:
-        assert settings_labels(before) == 10, "an absent light exposed a Settings target"
+        assert settings_labels(before) == 9, "an absent light exposed a Settings target"
         assert before == after and not open_drawer(after), "an absent light exposed a Settings target"
         assert light(world) == (None, 0), "an absent light received a driver write"
 
