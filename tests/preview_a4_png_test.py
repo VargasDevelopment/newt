@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """tools/preview.py writes the A4 frame as a lossless 552 x 768 PNG from A4 fixtures; X3 exports
 still refuse it."""
+from contextlib import redirect_stderr
+import io
 import os
 from pathlib import Path
 import re
@@ -8,12 +10,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from host_common import png_from_pbm
+from host_common import FRAME_GEOMETRIES, png_from_pbm
+import preview
 import preview_driver
 import rust_preview
 from preview_driver import update_fixtures
@@ -40,6 +44,29 @@ def export(*arguments):
         subprocess.run([sys.executable, "-B", str(ROOT / "tools/preview.py"), "--output", directory,
                         *arguments], cwd=ROOT, check=True, capture_output=True)
         return (Path(directory) / "preview.pbm").read_bytes(), (Path(directory) / "preview.png").read_bytes()
+
+
+def check_selectors():
+    # This phase owns the A4 build directory only. Leave the parallel X3 build alone.
+    for flags in ([], ["--profile", "xteink-x3"], ["--device", "xteink-x3"]):
+        with (patch.object(preview, "build") as build, patch.object(preview, "cli") as cli,
+              patch.object(preview, "export_preview") as write):
+            preview.main(flags)
+            build.assert_called_once_with(a4=False)
+            cli.assert_called_once_with(build.return_value, a4=False)
+            assert write.call_args.kwargs["geometries"] == FRAME_GEOMETRIES
+
+    for flags in (["--profile", "unknown"], ["--device", "unknown"], ["--profile", "xteink-x3", "--a4"],
+                  ["--device", "eego-a4", "--a4"], ["--profile", "xteink-x3", "--device", "eego-a4"],
+                  ["--device", "eego-a4", "--profile", "xteink-x3"]):
+        with patch.object(preview, "build", side_effect=AssertionError(flags)), redirect_stderr(io.StringIO()):
+            try:
+                preview.main(flags)
+            except SystemExit as error:
+                assert error.code == 2, flags
+            else:
+                raise AssertionError(flags)
+    print("PASS preview defaults to X3 and rejects invalid or conflicting selectors before building")
 
 
 # The update worlds that hold firmware images.
@@ -75,6 +102,7 @@ def online_result(firmware, update):
 
 
 def main():
+    check_selectors()
     # ESP32-C3 images fail the A4's own chip check, so A4 installs would fail.
     assert chips(a4=False) == {5} and chips(a4=True) == {9}, "an A4 world held another chip's image"
     header = b"P4\n552 768\n"

@@ -19,7 +19,7 @@ def action_list(value: str) -> str:
     return value
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screen", choices=("home", "stats", "device", "sleeping", "epub", "app", "library"),
                         default="home")
@@ -47,11 +47,13 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts",
                         help="directory for PBM and lossless PNG files")
     device = parser.add_mutually_exclusive_group()
-    device.add_argument("--profile", "--device", choices=(X3.id, A4.id), default=X3.id,
-                        help=f"firmware device profile (default: {X3.id})")
+    # Separate actions let argparse reject conflicting selectors in either order.
+    for flag in ("--profile", "--device"):
+        device.add_argument(flag, dest="profile", choices=(X3.id, A4.id), default=X3.id,
+                            help=f"firmware device profile (default: {X3.id})")
     device.add_argument("--a4", dest="profile", action="store_const", const=A4.id,
                         help=f"shorthand for --profile {A4.id} (552 x 768)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     a4 = args.profile == A4.id
     binary = cli(build(a4=a4), a4=a4)
     name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
