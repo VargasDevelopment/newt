@@ -126,13 +126,10 @@ pub fn prepare(
     if state.consent != Consent::Yes || time.day < state.server_day {
         return Ok(Plan::Idle);
     }
-    // Only a bad, never-verified RTC can put consent after the server date.
-    // A correction admits today's live marks, never earlier history.
-    let future_start = time.day < state.enabled_since;
-    if future_start && (state.server_day != 0 || time.trust_dates) {
-        return Ok(Plan::Idle);
-    }
-    let anchor = state.enabled_since == 0 || future_start;
+    // The RTC may already have been corrected after a failed first POST.
+    // Only server_day is authoritative for rollback. A corrected start
+    // permits at most today's activity, never a historical backfill.
+    let anchor = state.enabled_since == 0 || time.day < state.enabled_since;
     let enabled_since = if anchor { time.day } else { state.enabled_since };
     let traffic = if !state.internal && build.public() { "public" } else { "internal" };
     let mut out = Output { bytes: body, used: 0 };

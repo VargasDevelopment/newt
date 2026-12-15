@@ -423,3 +423,27 @@ fn stale_clock_fix_cannot_overwrite_activity_or_decline() {
     assert_eq!(fix.commit(&mut nvs), Unconfirmed);
     silent(&mut nvs.boot(), Consent::No);
 }
+
+#[test]
+fn corrected_rtc_retires_future_marks_without_upload() {
+    for lead in [1, 400] {
+        let mut nvs = Nvs::enabled(TODAY + lead);
+        nvs.act(TODAY + lead);
+        let server = u32::from(TODAY) * 86_400 + 22 * 3600;
+        let sync = |rtc| SyncTime::new(946_684_800 + server, NETWORK_CLOCK_FLOOR, Some(rtc))
+            .expect("server date");
+        let rtc = if lead == 400 {
+            // The pointer corrected the clock, but the first POST failed.
+            let _failed = nvs.report(sync(server + 400 * 86_400)).expect("first attempt");
+            server
+        } else {
+            // A small skew put the RTC across midnight at confirmation.
+            server + 3 * 3600
+        };
+        let fix = nvs.reconcile(sync(rtc));
+        assert_eq!(fix.commit(&mut nvs), Saved);
+        assert!(nvs.boot().body(TODAY + lead).is_empty());
+        nvs.act(TODAY);
+        assert!(nvs.body(TODAY).contains("2026-12-14"));
+    }
+}
