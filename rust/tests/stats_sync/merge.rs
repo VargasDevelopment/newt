@@ -104,8 +104,8 @@ fn a_removed_device_publishes_nothing_and_its_reenrolment_publishes_the_card_onc
 /// an under-count, never an over-count.
 #[test]
 fn hand_offs_beyond_the_card_capacity_under_count_and_never_over_count() {
-    const NAMES: [&str; 8] = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
-    let names = &NAMES[..HANDOFFS + 2];
+    // One device more than the card's hand-offs plus its current origin.
+    let names: [&str; HANDOFFS + 2] = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
     let mut w = World::default();
     for name in names {
         w.device(name, true);

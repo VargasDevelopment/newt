@@ -3,10 +3,12 @@
 //!
 //! The functions marked "adapter" stand in for the firmware's Stats seed and
 //! Sync step and the transfer tool, which are not wired yet; they call only
-//! newt_core's rules. tests/stats_sync_test.py breaks both kinds.
+//! newt_core's rules. tests/stats_sync_test.py breaks both kinds. When the
+//! firmware adapter lands, the writeback, drop_lineage and late_seed controls
+//! move onto it.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use newt_core::reading_stats_sync::fence::{FencePack, PackRef, PackWriter};
+use newt_core::reading_stats_sync::fence::{ENTRY_BYTES, HEADER_BYTES, PackError, PackReader, PackRef, PackWriter};
 use newt_core::reading_stats_sync::lineage::{self, HANDOFFS, Lineage, Mount};
 use newt_core::reading_stats_sync::{CellKey, CellTotal, Class, Creator, Kind, Origin, Shard, native};
 use newt_core::stats_clock::STATS_FIRST_DAY;
@@ -42,6 +44,19 @@ pub fn write_pack(origin: Origin, cells: &Cells) -> (Vec<u8>, PackRef) {
     (bytes, pack)
 }
 
+/// Streams `bytes` through a [`PackReader`] the way the firmware reads a
+/// file, keeping the cells only once the pin checks.
+pub fn read_pack(bytes: &[u8], pin: &PackRef) -> Result<Cells, PackError> {
+    let (Some(header), Some(trailer)) = (bytes.first_chunk::<HEADER_BYTES>(), bytes.last_chunk()) else {
+        return Err(PackError::Corrupt);
+    };
+    let mut reader = PackReader::new(header, bytes.len())?;
+    let body = &bytes[HEADER_BYTES..bytes.len() - trailer.len()];
+    let cells = body.chunks_exact(ENTRY_BYTES).map(|raw| reader.entry(raw.try_into().expect("chunk"))).collect();
+    reader.finish(trailer, pin)?;
+    cells
+}
+
 /// Native reading: `now` above `fence`.
 pub fn diff(now: impl IntoIterator<Item = (CellKey, u32)>, fence: impl IntoIterator<Item = (CellKey, u32)>) -> Cells {
     native(now, fence).map(|cell| cell.expect("cells ascend")).collect()
@@ -59,7 +74,7 @@ pub struct Card {
 
 impl Card {
     fn pack(&self, pack: &PackRef) -> Cells {
-        FencePack::pinned(&self.packs[&pack.origin()], pack).expect("pinned pack").cells().collect()
+        read_pack(&self.packs[&pack.origin()], pack).expect("pinned pack")
     }
 }
 
@@ -190,7 +205,7 @@ impl World {
     pub fn transfer(&mut self, from: &str, to: &'static str) {
         let card = &self.devices[from].card;
         // The copy carries the lineage and its packs with the history.
-        let copy = Card { cells: card.cells.clone(), imports: card.imports.clone(), lineage: card.lineage, packs: card.packs.clone() };
+        let copy = card.clone();
         *self.card(to) = copy;
         self.mount(to);
     }

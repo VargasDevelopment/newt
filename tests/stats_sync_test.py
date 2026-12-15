@@ -6,10 +6,10 @@ round-trip and damage fence packs and the lineage record; its merge tests
 port the Slot 501 merge model's scenarios over synthetic cards, devices and a
 model Hub. This runs them in a scratch copy of rust/. Each negative control
 then breaks one rule and expects the named test to fail, never to fail to
-compile. The first four and the codec controls break newt_core. The firmware
-Stats seed and Sync step and the transfer tool are not wired yet, so the
-writeback, lineage-drop and late-seed controls break the test's adapter model
-of them (rust/tests/stats_sync/world.rs).
+compile. The firmware Stats seed and Sync step and the transfer tool are not
+wired yet, so the writeback, drop_lineage and late_seed controls break the
+test's adapter model of them (rust/tests/stats_sync/world.rs); every other
+control breaks newt_core.
 """
 import importlib.util
 import json
@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from gate_tier import negative_controls
 
 BINARY = 'stats_sync'
-TESTS = 27
+TESTS = 29
 MERGE = 'core/src/reading_stats_sync.rs'
 FENCE = 'core/src/reading_stats_sync/fence.rs'
 LINEAGE = 'core/src/reading_stats_sync/lineage.rs'
@@ -48,7 +48,7 @@ CONTROLS = (
      '            *cell = (*cell).max(value);\n'
      '        }\n', CLONE),
     ('drop_lineage: a card copy leaves its lineage behind', WORLD,
-     'lineage: card.lineage, packs: card.packs.clone() }', 'lineage: None, packs: HashMap::new() }', CLONE),
+     'let copy = card.clone();', 'let copy = Card { lineage: None, packs: HashMap::new(), ..card.clone() };', CLONE),
     ('lww_native: the last writer wins instead of cell-wise max', MERGE,
      '*stored = (*stored).max(value);', '*stored = value;', RANDOM),
     ('late_seed: reading folds before the lineage is seeded', WORLD,
@@ -65,11 +65,16 @@ CONTROLS = (
     ('a damaged lineage reseeds', LINEAGE,
      'StatsLoad::Absent => Ok(None),', 'StatsLoad::Absent | StatsLoad::Corrupt => Ok(None),',
      'codec::a_damaged_lineage_blocks_sync_instead_of_reseeding'),
-    ('the pack checksum is not compared', FENCE,
-     ' || fnv(FNV_BASIS, &bytes[..end + 4]) != checksum', '',
+    ('the reader trusts the stored checksum', FENCE,
+     'let checksum = fnv(self.checksum, &trailer[..4]);\n        if get32(trailer, 0)',
+     'let checksum = get32(trailer, 4);\n        if get32(trailer, 0)',
      'codec::every_single_byte_corruption_of_a_pack_is_refused'),
-    ('a pack is read without its pin', FENCE, 'if pack.pack != *expected {', 'if false {',
+    ('a pack is read without its pin', FENCE,
+     'if PackRef::from_parts(self.origin, self.count, checksum) != *expected {', 'if false {',
      'codec::a_stale_or_swapped_pack_is_refused'),
+    ('a reader takes entries past the file length', FENCE,
+     'if self.count == self.entries {', 'if false {',
+     'codec::a_reader_fed_too_few_or_too_many_entries_refuses_the_pack'),
     ('unordered local cells are read past their fence', MERGE,
      'let fenced = if self.last.is_some_and(|previous| previous >= key) {', 'let fenced = if false {',
      'codec::unordered_cells_are_refused_rather_than_read_past_their_fence'),

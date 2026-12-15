@@ -3,13 +3,13 @@ use std::collections::HashMap;
 
 use newt_core::durable::{Backend, BlobRead, DurableWrite, StorageOpen};
 use newt_core::reading_stats_store::{StatsBackend, StatsLoad, StatsSave, StatsStore};
-use newt_core::reading_stats_sync::fence::{FencePack, PackError, PackWriter};
+use newt_core::reading_stats_sync::fence::{ENTRY_BYTES, HEADER_BYTES, PackError, PackReader, PackWriter, TRAILER_BYTES};
 use newt_core::reading_stats_sync::lineage::{self, HANDOFFS, Lineage, Mount};
 use newt_core::reading_stats_sync::{CellKey, Creator, Kind, Origin, Unordered, native};
 use newt_core::stats_clock::{STATS_FIRST_DAY, STATS_LAST_DAY};
 use newt_core::wire::{fnv1a, put32};
 
-use crate::world::{Cells, Rng, day_seconds, import_seconds, subject, turns, write_pack};
+use crate::world::{Cells, Rng, day_seconds, import_seconds, read_pack, subject, turns, write_pack};
 
 fn origin(id: u8) -> Origin {
     Origin::new([id; 16]).expect("non-zero origin")
@@ -34,9 +34,7 @@ fn sample() -> Cells {
 fn a_pack_round_trips_its_cells_and_pins_itself() {
     let cells = sample();
     let (bytes, pack) = write_pack(origin(7), &cells);
-    let parsed = FencePack::pinned(&bytes, &pack).expect("valid pack");
-    assert_eq!(parsed.pack(), pack);
-    assert_eq!(parsed.cells().collect::<Cells>(), cells);
+    assert_eq!(read_pack(&bytes, &pack), Ok(cells.clone()));
     assert_eq!(bytes.len(), 24 + 24 * cells.len() + 8);
 }
 
@@ -56,16 +54,36 @@ fn every_single_byte_corruption_of_a_pack_is_refused() {
         for flip in [0x01, 0x80, 0xff] {
             let mut damaged = bytes.clone();
             damaged[at] ^= flip;
-            assert!(FencePack::parse(&damaged).is_err(), "byte {at} ^ {flip:#x} accepted");
-            assert!(FencePack::pinned(&damaged, &pack).is_err());
+            assert!(read_pack(&damaged, &pack).is_err(), "byte {at} ^ {flip:#x} accepted");
         }
     }
     for length in 0..bytes.len() {
-        assert!(FencePack::parse(&bytes[..length]).is_err(), "truncated to {length} accepted");
+        assert!(read_pack(&bytes[..length], &pack).is_err(), "truncated to {length} accepted");
     }
 }
 
-/// Re-seals a pack after an edit, as a writer with a bug would.
+/// The firmware feeds entries itself; skipping or repeating one must not pass.
+#[test]
+fn a_reader_fed_too_few_or_too_many_entries_refuses_the_pack() {
+    let (bytes, pack) = write_pack(origin(3), &sample());
+    let header = bytes.first_chunk::<HEADER_BYTES>().expect("header");
+    let trailer = bytes.last_chunk::<TRAILER_BYTES>().expect("trailer");
+    let entries: Vec<&[u8; ENTRY_BYTES]> =
+        bytes[HEADER_BYTES..bytes.len() - TRAILER_BYTES].chunks_exact(ENTRY_BYTES).map(|raw| raw.try_into().expect("entry")).collect();
+    let mut short = PackReader::new(header, bytes.len()).expect("header");
+    for raw in &entries[..entries.len() - 1] {
+        short.entry(raw).expect("valid entry");
+    }
+    assert_eq!(short.finish(trailer, &pack), Err(PackError::Corrupt));
+    let mut long = PackReader::new(header, bytes.len()).expect("header");
+    for raw in &entries {
+        long.entry(raw).expect("valid entry");
+    }
+    assert_eq!(long.entry(entries[0]), Err(PackError::Corrupt));
+    assert_eq!(long.finish(trailer, &pack), Err(PackError::Corrupt));
+}
+
+/// Re-seals a pack or a lineage slot after an edit, as a writer with a bug would.
 fn reseal(bytes: &mut [u8]) {
     let end = bytes.len() - 4;
     let checksum = fnv1a(&bytes[..end]);
@@ -74,35 +92,30 @@ fn reseal(bytes: &mut [u8]) {
 
 #[test]
 fn a_well_sealed_pack_with_an_invalid_cell_is_refused() {
-    let (bytes, _) = write_pack(origin(3), &sample());
+    let (bytes, pack) = write_pack(origin(3), &sample());
     let entry = 24;
-    for (offset, value, expected) in [
-        (16, 0, PackError::Corrupt),   // unknown kind
-        (16, 99, PackError::Corrupt),  // unknown kind
-        (17, 1, PackError::Corrupt),   // reserved byte set
-        (20, 0, PackError::Corrupt),   // a zero value is never written
-        (0, 0xff, PackError::Unordered), // the first cell now sorts after the second
+    let late = (STATS_LAST_DAY + 1).to_le_bytes();
+    for (at, edit, expected) in [
+        (16, &[0][..], PackError::Corrupt),      // unknown kind
+        (16, &[99], PackError::Corrupt),         // unknown kind
+        (17, &[1], PackError::Corrupt),          // reserved byte set
+        (18, &late, PackError::Corrupt),         // a day past the trusted range
+        (20, &[0; 4], PackError::Corrupt),       // a zero value is never written
+        (0, &[0xff], PackError::Unordered),      // the first cell now sorts after the second
     ] {
         let mut edited = bytes.clone();
-        edited[entry + offset] = value;
-        if offset == 20 {
-            edited[entry + 20..entry + 24].fill(0);
-        }
+        edited[entry + at..entry + at + edit.len()].copy_from_slice(edit);
         reseal(&mut edited);
-        assert_eq!(FencePack::parse(&edited).map(|p| p.pack()), Err(expected), "offset {offset} = {value}");
+        assert_eq!(read_pack(&edited, &pack), Err(expected), "offset {at} = {edit:?}");
     }
-    let mut dated = bytes.clone();
-    dated[entry + 18..entry + 20].copy_from_slice(&(STATS_LAST_DAY + 1).to_le_bytes());
-    reseal(&mut dated);
-    assert_eq!(FencePack::parse(&dated).map(|p| p.pack()), Err(PackError::Corrupt));
 }
 
 #[test]
 fn a_newer_pack_version_is_unsupported_not_corrupt() {
-    let (mut bytes, _) = write_pack(origin(3), &sample());
+    let (mut bytes, pack) = write_pack(origin(3), &sample());
     put32(&mut bytes, 4, 2);
     reseal(&mut bytes);
-    assert_eq!(FencePack::parse(&bytes).map(|p| p.pack()), Err(PackError::Unsupported));
+    assert_eq!(read_pack(&bytes, &pack), Err(PackError::Unsupported));
 }
 
 #[test]
@@ -112,14 +125,15 @@ fn a_stale_or_swapped_pack_is_refused() {
     *cells.get_mut(&turns(1)).expect("cell") += 1;
     let (new, new_pack) = write_pack(origin(3), &cells);
     let (other, _) = write_pack(origin(4), &cells);
-    assert_eq!(FencePack::pinned(&old, &new_pack).map(|p| p.pack()), Err(PackError::Mismatch));
-    assert_eq!(FencePack::pinned(&new, &old_pack).map(|p| p.pack()), Err(PackError::Mismatch));
-    assert_eq!(FencePack::pinned(&other, &new_pack).map(|p| p.pack()), Err(PackError::Mismatch));
-    assert!(FencePack::pinned(&new, &new_pack).is_ok());
+    assert_eq!(read_pack(&old, &new_pack), Err(PackError::Mismatch));
+    assert_eq!(read_pack(&new, &old_pack), Err(PackError::Mismatch));
+    assert_eq!(read_pack(&other, &new_pack), Err(PackError::Mismatch));
+    assert!(read_pack(&new, &new_pack).is_ok());
 }
 
 #[test]
 fn arbitrary_bytes_never_panic_and_never_parse_as_a_pack() {
+    let (_, pack) = write_pack(origin(3), &sample());
     let mut r = Rng::new(11);
     for _ in 0..20_000 {
         let length = r.below(200) as usize;
@@ -128,7 +142,7 @@ fn arbitrary_bytes_never_panic_and_never_parse_as_a_pack() {
             bytes[..4].copy_from_slice(b"NWTF"); // reach the deeper checks
             bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
         }
-        assert!(FencePack::parse(&bytes).is_err());
+        assert!(read_pack(&bytes, &pack).is_err());
     }
 }
 
@@ -243,6 +257,10 @@ fn load(medium: &mut Medium) -> Result<Option<Lineage>, StatsLoad> {
     StatsStore::new(medium).load_lineage()
 }
 
+fn slot0(medium: &mut Medium) -> &mut Vec<u8> {
+    medium.records.get_mut(lineage::NAMESPACE).and_then(|record| record.get_mut("slot0")).expect("slot0")
+}
+
 fn forked() -> Lineage {
     let (_, first) = write_pack(origin(1), &sample());
     let (_, second) = write_pack(origin(2), &sample());
@@ -267,7 +285,7 @@ fn a_lineage_round_trips_through_its_two_slot_record() {
 fn a_damaged_lineage_blocks_sync_instead_of_reseeding() {
     let mut medium = Medium::default();
     assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
-    let slot = medium.records.get_mut(lineage::NAMESPACE).and_then(|r| r.get_mut("slot0")).expect("slot0");
+    let slot = slot0(&mut medium);
     slot[40] ^= 1;
     assert_eq!(load(&mut medium), Err(StatsLoad::Corrupt));
     medium.unavailable = true;
@@ -278,11 +296,9 @@ fn a_damaged_lineage_blocks_sync_instead_of_reseeding() {
 fn a_newer_lineage_is_unsupported_and_blocks_sync() {
     let mut medium = Medium::default();
     assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
-    let slot = medium.records.get_mut(lineage::NAMESPACE).and_then(|r| r.get_mut("slot0")).expect("slot0");
+    let slot = slot0(&mut medium);
     put32(slot, 4, 2);
-    let end = slot.len() - 4;
-    let checksum = fnv1a(&slot[..end]);
-    put32(slot, end, checksum);
+    reseal(slot);
     assert_eq!(load(&mut medium), Err(StatsLoad::Unsupported));
 }
 
@@ -291,13 +307,11 @@ fn a_well_sealed_lineage_that_repeats_an_origin_is_corrupt() {
     let mut medium = Medium::default();
     let lineage = forked();
     assert_eq!(save(&mut medium, &lineage), StatsSave::Saved);
-    let slot = medium.records.get_mut(lineage::NAMESPACE).and_then(|r| r.get_mut("slot0")).expect("slot0");
+    let slot = slot0(&mut medium);
     // The hand-off names the current origin: its reading would publish twice.
     let current: Vec<u8> = slot[28..52].to_vec();
     slot[80..104].copy_from_slice(&current);
-    let end = slot.len() - 4;
-    let checksum = fnv1a(&slot[..end]);
-    put32(slot, end, checksum);
+    reseal(slot);
     assert_eq!(load(&mut medium), Err(StatsLoad::Corrupt));
 }
 
@@ -326,4 +340,19 @@ fn a_fork_keeps_legacy_and_chains_its_hand_offs() {
     assert_eq!(handoffs.len(), HANDOFFS);
     assert_eq!(handoffs, chained);
     assert_eq!(lineage.without_handoffs().handoffs().count(), 0);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Readers outside Rust pin these bytes too; changing them is a format change.
+#[test]
+fn a_pack_and_a_lineage_keep_their_wire_bytes() {
+    let (pack, _) = write_pack(origin(7), &sample());
+    let mut medium = Medium::default();
+    assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
+    let record = &medium.records[lineage::NAMESPACE]["slot0"];
+    assert_eq!(hex(&pack), "4e57544601000000070707070707070707070707070707070100000000000000000000000000000001001a25580200000100000000000000000000000000000001001b252c0100000100000000000000000000000000000003000000090000000200000000000000000000000000000001001a257800000002000000000000000000000000000000030000000400000081000000000000000000000000000000050000008813000006000000cefacdd1");
+    assert_eq!(hex(record), "4e5754590100000001000000020202020202020202020202020202020202020202020202020202020202020206000000fe16944901010101010101010101010101010101060000004e78a1390100000001010101010101010101010101010101060000004e78a139000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011eb8b8");
 }

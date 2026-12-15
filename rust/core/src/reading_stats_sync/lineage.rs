@@ -5,14 +5,14 @@
 //! copy carries it with the history it describes. Older firmware never lists
 //! the `sy` names, and `sb` stays NWTB v1, so a downgrade leaves Stats live.
 //!
-//! Two-slot Stats record, 132 bytes:
+//! Two-slot Stats record, 228 bytes:
 //! - 0..12: magic `NWTY`, version 1, generation;
 //! - 12..28: creator;
 //! - 28..52: fence (origin, entry count, checksum); its origin is the card's;
 //! - 52..76: legacy, the fence of the card's first origin;
 //! - 76: hand-off count, then 3 zero bytes;
-//! - 80..128: two hand-off fences, oldest first, unused ones zero;
-//! - 128..132: FNV-1a.
+//! - 80..224: up to [`HANDOFFS`] hand-off fences, oldest first, unused ones zero;
+//! - 224..228: FNV-1a.
 use super::fence::PackRef;
 use super::{Creator, Origin};
 use crate::reading_stats_store::{
@@ -21,13 +21,16 @@ use crate::reading_stats_store::{
 use crate::wire::{get32, put32};
 
 pub const NAMESPACE: &str = "newt_stats_sy";
-pub const MAGIC: u32 = u32::from_le_bytes(*b"NWTY");
+const MAGIC: u32 = u32::from_le_bytes(*b"NWTY");
+const VERSION: u32 = 1;
 const BYTES: usize = 228;
 /// Hand-offs a card keeps unpublished. A further fork drops the oldest: that
 /// origin's unpublished reading on this card is under-counted, never doubled.
 pub const HANDOFFS: usize = 6;
+const CREATOR: usize = 12;
 const FENCE: usize = 28;
 const LEGACY: usize = 52;
+const COUNT: usize = 76;
 const PENDING: usize = 80;
 const REF_BYTES: usize = 24;
 
@@ -127,12 +130,12 @@ impl Lineage {
     fn encode(&self) -> [u8; BYTES] {
         let mut bytes = [0; BYTES];
         put32(&mut bytes, 0, MAGIC);
-        put32(&mut bytes, 4, 1);
-        bytes[12..FENCE].copy_from_slice(self.creator.bytes());
+        put32(&mut bytes, 4, VERSION);
+        bytes[CREATOR..FENCE].copy_from_slice(self.creator.bytes());
         put_ref(&mut bytes[FENCE..LEGACY], &self.fence);
-        put_ref(&mut bytes[LEGACY..LEGACY + REF_BYTES], &self.legacy);
+        put_ref(&mut bytes[LEGACY..COUNT], &self.legacy);
         let pending = self.pending.iter().flatten();
-        bytes[LEGACY + REF_BYTES] = pending.clone().count() as u8;
+        bytes[COUNT] = pending.clone().count() as u8;
         for (at, pack) in pending.enumerate() {
             let start = PENDING + at * REF_BYTES;
             put_ref(&mut bytes[start..start + REF_BYTES], pack);
@@ -142,11 +145,11 @@ impl Lineage {
 
     /// The slot reader already checked size, magic, version and FNV.
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let creator = Creator::new(bytes[12..FENCE].try_into().ok()?)?;
+        let creator = Creator::new(bytes[CREATOR..FENCE].try_into().ok()?)?;
         let fence = get_ref(&bytes[FENCE..LEGACY])?;
-        let legacy = get_ref(&bytes[LEGACY..LEGACY + REF_BYTES])?;
-        let count = usize::from(bytes[LEGACY + REF_BYTES]);
-        if count > HANDOFFS || bytes[LEGACY + REF_BYTES + 1..PENDING].iter().any(|&b| b != 0) {
+        let legacy = get_ref(&bytes[LEGACY..COUNT])?;
+        let count = usize::from(bytes[COUNT]);
+        if count > HANDOFFS || bytes[COUNT + 1..PENDING].iter().any(|&b| b != 0) {
             return None;
         }
         let mut pending = [None; HANDOFFS];
@@ -182,7 +185,9 @@ fn get_ref(bytes: &[u8]) -> Option<PackRef> {
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// The fence pack's file stem on the card: `sy` and the origin's first 13 hex
-/// digits, like the other per-key Stats names.
+/// digits, like the other per-key Stats names. A pack is raw bytes, not an
+/// NRS record, so its file is `Newt/Stats/<stem>.bin`. The hex loop mirrors
+/// reading_stats_store's private digest naming.
 pub fn pack_namespace(origin: &Origin) -> Namespace {
     let mut name = [0; 16];
     name[..2].copy_from_slice(b"sy");
@@ -217,4 +222,4 @@ impl<B: StatsBackend> StatsStore<'_, B> {
 }
 
 // The layout above ends exactly at the checksum.
-const _: () = assert!(PENDING + HANDOFFS * REF_BYTES + 4 == BYTES);
+const _: () = assert!(LEGACY + REF_BYTES == COUNT && PENDING + HANDOFFS * REF_BYTES + 4 == BYTES);

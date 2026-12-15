@@ -26,6 +26,8 @@ pub mod fence;
 #[path = "reading_stats_sync/lineage.rs"]
 pub mod lineage;
 
+use core::iter::Peekable;
+
 use crate::stats_clock::{STATS_FIRST_DAY, STATS_LAST_DAY};
 
 /// One card history's identity: random, never zero.
@@ -46,6 +48,8 @@ impl Origin {
 pub struct Creator([u8; 16]);
 
 const CREATOR_DOMAIN: &[u8] = b"newt-stats-creator";
+/// The Hub's device ID format is not fixed yet. 64 bytes bounds the stack
+/// buffer and holds a UUID or a 256-bit hex token.
 const MAX_DEVICE_ID: usize = 64;
 
 impl Creator {
@@ -170,8 +174,9 @@ impl CellTotal {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ShardFull;
 
-/// One origin's cells of one class, ascending by key: the unit a Hub
-/// record's read-modify-write merges before compare-and-swap.
+/// One origin's cells of one class, ascending by key, merged cell-wise
+/// before a Hub record's compare-and-swap. The Hub page codec decides how
+/// shards split into on-wire pages; this keeps only the merge rule.
 #[derive(Clone, Debug)]
 pub struct Shard<const N: usize> {
     cells: [(CellKey, u32); N],
@@ -229,14 +234,12 @@ where
     L: IntoIterator<Item = (CellKey, u32)>,
     F: IntoIterator<Item = (CellKey, u32)>,
 {
-    Native { local: local.into_iter(), fence: fence.into_iter(), pending: None, last: None, fenced: None, done: false }
+    Native { local: local.into_iter(), fence: fence.into_iter().peekable(), last: None, fenced: None, done: false }
 }
 
-pub struct Native<L, F> {
+pub struct Native<L, F: Iterator> {
     local: L,
-    fence: F,
-    /// The next fence cell not yet passed.
-    pending: Option<(CellKey, u32)>,
+    fence: Peekable<F>,
     last: Option<CellKey>,
     fenced: Option<CellKey>,
     done: bool,
@@ -246,23 +249,19 @@ impl<L, F> Native<L, F>
 where
     F: Iterator<Item = (CellKey, u32)>,
 {
-    /// The fence value at `key`, advancing past smaller fence cells.
+    /// The fence value at `key`, passing smaller fence cells. A fence cell
+    /// above `key` stays for a later key.
     fn fence_at(&mut self, key: &CellKey) -> Result<u32, Unordered> {
-        loop {
-            let Some((at, value)) = self.pending.or_else(|| self.fence.next()) else { return Ok(0) };
+        while let Some((at, value)) = self.fence.next_if(|(at, _)| at <= key) {
             if self.fenced.is_some_and(|previous| previous >= at) {
                 return Err(Unordered);
             }
-            if at > *key {
-                self.pending = Some((at, value));
-                return Ok(0);
-            }
-            self.pending = None;
             self.fenced = Some(at);
             if at == *key {
                 return Ok(value);
             }
         }
+        Ok(0)
     }
 }
 
