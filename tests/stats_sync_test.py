@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from gate_tier import negative_controls
 
 BINARY = 'stats_sync'
-TESTS = 33
+TESTS = 36
 MERGE = 'core/src/reading_stats_sync.rs'
 FENCE = 'core/src/reading_stats_sync/fence.rs'
 LINEAGE = 'core/src/reading_stats_sync/lineage.rs'
@@ -103,6 +103,9 @@ CONTROLS = (
     ('the fence tail past the last local cell goes unchecked', MERGE,
      'for (at, _) in self.fence.by_ref() {', 'for (at, _) in self.fence.by_ref().take(0) {',
      'codec::unordered_cells_are_refused_rather_than_read_past_their_fence'),
+    ('a month cell leaves the library subject', MERGE,
+     'subject == [0; 16] && (FIRST_MONTH..=LAST_MONTH)', '(FIRST_MONTH..=LAST_MONTH)',
+     'codec::cells_check_their_day_against_their_kind'),
     ('imports enter native reading', MERGE,
      'Ok(_) if key.kind.is_import() => {}', 'Ok(_) if false => {}',
      'codec::native_reading_is_the_card_above_its_fence'),

@@ -2,14 +2,15 @@
 use std::collections::HashMap;
 
 use newt_core::durable::{Backend, BlobRead, DurableWrite, StorageOpen};
+use newt_core::reading_stats::{FIRST_MONTH, LAST_MONTH};
 use newt_core::reading_stats_store::{StatsBackend, StatsLoad, StatsSave, StatsStore};
 use newt_core::reading_stats_sync::fence::{ENTRY_BYTES, HEADER_BYTES, PackError, PackReader, PackWriter, TRAILER_BYTES};
 use newt_core::reading_stats_sync::lineage::{self, HANDOFFS, Lineage, Mount};
-use newt_core::reading_stats_sync::{CellKey, Creator, Kind, Origin, Unordered, native};
+use newt_core::reading_stats_sync::{CellKey, Creator, Kind, Origin, Shard, ShardFull, Unordered, native};
 use newt_core::stats_clock::{STATS_FIRST_DAY, STATS_LAST_DAY};
 use newt_core::wire::{fnv1a, put32};
 
-use crate::world::{Cells, Rng, day_seconds, import_seconds, read_pack, subject, turns, write_pack};
+use crate::world::{Cells, Rng, day_seconds, import_seconds, month_pages, read_pack, subject, turns, write_pack};
 
 fn origin(id: u8) -> Origin {
     Origin::new([id; 16]).expect("non-zero origin")
@@ -21,6 +22,7 @@ fn creator(id: u8) -> Creator {
 
 fn sample() -> Cells {
     Cells::from([
+        (month_pages(1), 240),
         (day_seconds(1, 1), 600),
         (day_seconds(1, 2), 300),
         (turns(1), 9),
@@ -101,7 +103,7 @@ fn reseal(bytes: &mut [u8]) {
 #[test]
 fn a_well_sealed_pack_with_an_invalid_cell_is_refused() {
     let (bytes, pack) = write_pack(origin(3), &sample());
-    let entry = 24; // offsets count from the first entry; the third is turns(1)
+    let entry = 48; // offsets count from day_seconds(1, 1); turns(1) is two entries on
     let late = (STATS_LAST_DAY + 1).to_le_bytes();
     for (at, edit, expected) in [
         (48 + 16, &[5][..], PackError::Corrupt), // an import is never fenced
@@ -163,6 +165,24 @@ fn cells_check_their_day_against_their_kind() {
     assert!(CellKey::new(subject(1), Kind::DaySeconds, 0).is_none());
     assert!(CellKey::new(subject(1), Kind::ForwardPageTurns, 0).is_some());
     assert!(CellKey::new(subject(1), Kind::Sessions, STATS_FIRST_DAY).is_none());
+    assert!(CellKey::new(subject(1), Kind::BookSeconds, 0).is_some());
+    assert!(CellKey::new(subject(1), Kind::BookSeconds, STATS_FIRST_DAY).is_none());
+    // Month cells sit on the library subject, within the trusted months.
+    assert!(CellKey::new([0; 16], Kind::MonthBucket3Seconds, LAST_MONTH).is_some());
+    assert!(CellKey::new([0; 16], Kind::MonthPages, FIRST_MONTH - 1).is_none());
+    assert!(CellKey::new(subject(1), Kind::MonthPages, FIRST_MONTH).is_none());
+}
+
+#[test]
+fn a_shard_keeps_each_cells_max_and_reports_when_full() {
+    let mut shard = Shard::<2>::default();
+    assert_eq!(shard.absorb(turns(1), 5), Ok(()));
+    assert_eq!(shard.absorb(turns(1), 3), Ok(()), "a stale publish never lowers");
+    assert_eq!(shard.absorb(day_seconds(1, 1), 0), Ok(()), "a zero cell takes no room");
+    assert_eq!(shard.absorb(day_seconds(1, 1), 60), Ok(()));
+    assert_eq!(shard.absorb(turns(2), 1), Err(ShardFull));
+    assert_eq!(shard.cells(), [(day_seconds(1, 1), 60), (turns(1), 5)]);
+    assert_eq!(shard.get(&turns(2)), 0);
 }
 
 #[test]
@@ -366,6 +386,39 @@ fn a_well_sealed_lineage_with_legacy_after_the_first_origin_is_corrupt() {
 }
 
 #[test]
+fn a_well_sealed_lineage_with_a_malformed_field_is_corrupt() {
+    for (at, edit) in [
+        (76, &[HANDOFFS as u8 + 1][..]), // more hand-offs than the record holds
+        (77, &[1]),                      // reserved byte set
+        (104, &[1]),                     // a hand-off slot past the count
+        (68, &[9]),                      // legacy's origin opens the chain as another pack
+    ] {
+        let mut medium = Medium::default();
+        assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
+        let record = slot0(&mut medium);
+        record[at..at + edit.len()].copy_from_slice(edit);
+        reseal(record);
+        slot(&mut medium, "slot1")[40] ^= 1;
+        assert_eq!(load(&mut medium), Err(StatsLoad::Corrupt), "offset {at} = {edit:?}");
+    }
+}
+
+#[test]
+fn a_replaced_origin_keeps_legacy_and_hand_offs_and_round_trips() {
+    let packs: Vec<_> = (1..=3).map(|id| write_pack(origin(id), &sample()).1).collect();
+    let seeded = Lineage::start(None, creator(1), packs[0]).expect("seed");
+    assert_eq!(seeded.replace(creator(2), packs[0]), None, "an origin in use is refused");
+    let replaced = seeded.replace(creator(2), packs[1]).expect("replace");
+    assert_eq!((replaced.legacy(), replaced.fence(), replaced.handoffs().count()), (&packs[0], &packs[1], 0));
+    let mut medium = Medium::default();
+    assert_eq!(save(&mut medium, &replaced), StatsSave::Saved);
+    assert_eq!(load(&mut medium), Ok(Some(replaced)));
+    // A pending hand-off now ends at the new fence, which holds the same cells.
+    let moved = forked().replace(creator(3), packs[2]).expect("replace");
+    assert_eq!(moved.handoffs().map(|h| (h.from, h.to)).collect::<Vec<_>>(), [(packs[0], packs[2])]);
+}
+
+#[test]
 fn mount_keeps_only_the_creators_own_origin() {
     let (_, pack) = write_pack(origin(1), &sample());
     let lineage = Lineage::start(None, creator(1), pack).expect("seed");
@@ -404,6 +457,6 @@ fn a_pack_and_a_lineage_keep_their_wire_bytes() {
     let mut medium = Medium::default();
     assert_eq!(save(&mut medium, &forked()), StatsSave::Saved);
     let record = &medium.records[lineage::NAMESPACE]["slot0"];
-    assert_eq!(hex(&pack), "4e57544601000000070707070707070707070707070707070100000000000000000000000000000001001a25580200000100000000000000000000000000000001001b252c0100000100000000000000000000000000000003000000090000000200000000000000000000000000000001001a2578000000020000000000000000000000000000000300000004000000050000007002e0fd");
-    assert_eq!(hex(record), "4e5754590100000001000000020202020202020202020202020202020202020202020202020202020202020205000000005907ec0101010101010101010101010101010105000000f0c1fd95010000000101010101010101010101010101010105000000f0c1fd950000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007d4374c9");
+    assert_eq!(hex(&pack), "4e5754460100000007070707070707070707070707070707000000000000000000000000000000000700f95ef00000000100000000000000000000000000000001001a25580200000100000000000000000000000000000001001b252c0100000100000000000000000000000000000003000000090000000200000000000000000000000000000001001a257800000002000000000000000000000000000000030000000400000006000000eb419f2f");
+    assert_eq!(hex(record), "4e5754590100000001000000020202020202020202020202020202020202020202020202020202020202020206000000db25b75901010101010101010101010101010101060000006bb9fa180100000001010101010101010101010101010101060000006bb9fa180000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009a76cc38");
 }

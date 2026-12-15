@@ -7,7 +7,8 @@
 //! Its writer and reader both stream, so no device holds a whole pack in RAM:
 //! - header, 24 bytes: magic `NWTF`, version 1, origin;
 //! - entries, 24 bytes each, strictly ascending by key: subject (16), kind
-//!   (never an import), a zero byte, day (u16), value (u32, never zero);
+//!   (never an import), a zero byte, day or month (u16), value (u32, never
+//!   zero);
 //! - trailer, 8 bytes: entry count, then FNV-1a of every byte before it.
 //!
 //! The lineage pins each pack by origin, count and checksum, and the reader
@@ -63,8 +64,9 @@ fn fnv(state: u32, bytes: &[u8]) -> u32 {
 }
 const FNV_BASIS: u32 = 2_166_136_261;
 
-/// Streams a pack: write [`PackWriter::header`], then each [`PackWriter::push`]
-/// result, then the [`PackWriter::finish`] trailer.
+/// Streams a pack: write the header from [`PackWriter::new`], then each
+/// [`PackWriter::push`] result, then the [`PackWriter::finish`] trailer. After
+/// any error from `push` the pack is unusable: discard it and start again.
 pub struct PackWriter {
     origin: Origin,
     checksum: u32,

@@ -28,6 +28,7 @@ pub mod lineage;
 
 use core::iter::Peekable;
 
+use crate::reading_stats::{FIRST_MONTH, LAST_MONTH};
 use crate::stats_clock::{STATS_FIRST_DAY, STATS_LAST_DAY};
 
 /// One card history's identity: random, never zero.
@@ -98,6 +99,15 @@ pub enum Kind {
     /// Seconds in a frozen import; the subject is the source's digest.
     ImportSeconds = 5,
     ImportPageTurns = 6,
+    /// Library-level month cells from `sm`, keyed by month on the library
+    /// subject (all zeros). A clock set back can fold into a past month, so
+    /// fences snapshot them too.
+    MonthPages = 7,
+    /// A month's seconds in one of the four time-of-day buckets.
+    MonthBucket0Seconds = 8,
+    MonthBucket1Seconds = 9,
+    MonthBucket2Seconds = 10,
+    MonthBucket3Seconds = 11,
 }
 
 impl Kind {
@@ -109,6 +119,11 @@ impl Kind {
             4 => Self::Sessions,
             5 => Self::ImportSeconds,
             6 => Self::ImportPageTurns,
+            7 => Self::MonthPages,
+            8 => Self::MonthBucket0Seconds,
+            9 => Self::MonthBucket1Seconds,
+            10 => Self::MonthBucket2Seconds,
+            11 => Self::MonthBucket3Seconds,
             _ => return None,
         })
     }
@@ -118,24 +133,34 @@ impl Kind {
     pub fn is_import(self) -> bool {
         matches!(self, Self::ImportSeconds | Self::ImportPageTurns)
     }
+
+    pub fn is_month(self) -> bool {
+        self >= Self::MonthPages
+    }
 }
 
 /// A cell's identity: a book (or import source) digest prefix, a kind and,
-/// for [`Kind::DaySeconds`] only, a trusted day. Keys order by subject, kind
-/// then day; fence packs and shards keep that order.
+/// for [`Kind::DaySeconds`], a trusted day, or for a month kind, a month on
+/// the library subject. Keys order by subject, kind then day; fence packs and
+/// shards keep that order.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CellKey {
     subject: [u8; 16],
     kind: Kind,
+    /// The day, the month for a month kind, or zero.
     day: u16,
 }
 
 impl CellKey {
-    /// None when `day` is outside the trusted range for a dated kind, or not
-    /// zero for any other kind.
+    /// None when `day` is outside the trusted range for a dated kind, a
+    /// month kind is not on the library subject or outside the trusted
+    /// months, or `day` is not zero for any other kind.
     pub fn new(subject: [u8; 16], kind: Kind, day: u16) -> Option<Self> {
-        let dated = kind == Kind::DaySeconds;
-        let valid = if dated { (STATS_FIRST_DAY..=STATS_LAST_DAY).contains(&day) } else { day == 0 };
+        let valid = match kind {
+            Kind::DaySeconds => (STATS_FIRST_DAY..=STATS_LAST_DAY).contains(&day),
+            _ if kind.is_month() => subject == [0; 16] && (FIRST_MONTH..=LAST_MONTH).contains(&day),
+            _ => day == 0,
+        };
         valid.then_some(Self { subject, kind, day })
     }
     pub fn subject(&self) -> &[u8; 16] {
@@ -166,6 +191,8 @@ pub struct CellTotal {
 }
 
 impl CellTotal {
+    /// The Hub page codec checks that import kinds arrive only in import
+    /// shards; this keeps only the arithmetic.
     pub fn add(&mut self, class: Class, value: u32) {
         match class {
             Class::Legacy => self.legacy = self.legacy.max(value),

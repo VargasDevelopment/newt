@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use newt_core::reading_stats_sync::fence::{ENTRY_BYTES, HEADER_BYTES, PackError, PackReader, PackRef, PackWriter};
 use newt_core::reading_stats_sync::lineage::{self, HANDOFFS, Lineage, Mount};
+use newt_core::reading_stats::FIRST_MONTH;
 use newt_core::reading_stats_sync::{CellKey, CellTotal, Class, Creator, Kind, Origin, Shard, native};
 use newt_core::stats_clock::STATS_FIRST_DAY;
 
@@ -27,6 +28,11 @@ pub fn day_seconds(book: u8, day: u16) -> CellKey {
 
 pub fn turns(book: u8) -> CellKey {
     CellKey::new(subject(book), Kind::ForwardPageTurns, 0).expect("undated kind")
+}
+
+/// A library-level month cell, `month` months after the first trusted one.
+pub fn month_pages(month: u16) -> CellKey {
+    CellKey::new([0; 16], Kind::MonthPages, FIRST_MONTH + month).expect("trusted month")
 }
 
 pub fn import_seconds(source: u8) -> CellKey {

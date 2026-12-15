@@ -39,21 +39,24 @@ const REF_BYTES: usize = 24;
 pub enum Mount {
     /// This device started the card's origin.
     Keep,
-    /// Write a fence pack of the card as it is now, then save
-    /// [`Lineage::start`] (or [`Lineage::replace`] when the card read nothing
-    /// above its fence) before any new reading folds.
+    /// Before any new reading folds: write a fence pack of the card as it is
+    /// now under a temporary name, save [`Lineage::start`] (or
+    /// [`Lineage::replace`] when the card read nothing above its fence), then
+    /// rename the pack into place. Mount first finishes a rename that power
+    /// loss interrupted (the lineage pins a missing pack whose temporary file
+    /// exists; the reader checks the pin) and deletes any other temporary
+    /// pack. A torn seed then never leaves a final-name pack without the
+    /// lineage that pins it.
     Start,
-    /// `sy` packs but no lineage: the lineage was lost after the card may
-    /// have published, and seeding again would count that history twice.
-    /// Sync stays off for this card; local Stats keep working. Writing each
-    /// pack under a temporary name and renaming it only after the lineage
-    /// that pins it saves keeps a torn seed from landing here.
+    /// Final-name `sy` packs but no lineage: the lineage was lost after the
+    /// card may have published, and seeding again would count that history
+    /// twice. Sync stays off for this card; local Stats keep working.
     Blocked,
 }
 
 /// Runs at Stats seed on a sync-enabled device, before any new reading
 /// folds; a later seed would hide that reading inside the fence. `packs`
-/// says whether the card holds any `sy` pack. A card with no lineage, or one
+/// says whether the card holds any final-name `sy` pack. A card with no lineage, or one
 /// another device started (a clone, a moved card, or this device
 /// re-enrolled), starts a new origin: two devices continuing one origin from
 /// different cards would publish over each other, and cell-wise max would
@@ -246,7 +249,9 @@ impl<B: StatsBackend> StatsStore<'_, B> {
 
     /// Writes both slots, so damage to either one leaves this lineage, never
     /// an older one: rolling back across a fork would publish the new origin's
-    /// reading again under the old. Saved only once both slots hold it.
+    /// reading again under the old. Saved only once both slots hold it. Power
+    /// lost between the two writes leaves one slot a save behind until the
+    /// next save; rolling back then needs damage to the newer slot as well.
     pub fn save_lineage(&mut self, effects: &StatsEffects, lineage: &Lineage) -> StatsSave {
         match save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode()) {
             StatsSave::Saved => save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode()),
