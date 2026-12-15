@@ -15,7 +15,7 @@ pub(crate) fn settings_buttons(state: &AppState, slot: FirmwareSwitch) -> System
         SettingsRow::TimeFormat => b"Switch",
         _ => b"Open",
     };
-    clamped_list_buttons(Some(b"Back"), (!missing).then_some(action), row as u32, state.settings_rows().len() as u32)
+    clamped_list_buttons(Some(b"Back"), (!missing).then_some(action), state.settings_position().unwrap_or(0) as u32, state.settings_rows().len() as u32)
 }
 
 pub(crate) fn about_buttons(view: AboutView) -> SystemButtons<'static> {

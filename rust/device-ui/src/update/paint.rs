@@ -23,7 +23,7 @@ fn joined(out: &mut [u8], parts: &[&[u8]]) {
 }
 pub(super) fn firmware_title(name: FirmwareName) -> &'static [u8] {
     match name { FirmwareName::Unknown => b"the other firmware", FirmwareName::CrossInk => b"CrossInk",
-        FirmwareName::CrossPoint => b"CrossPoint" }
+        FirmwareName::CrossPoint => b"CrossPoint", FirmwareName::Eego => b"EEGO's firmware" }
 }
 fn offer_label(offer: &UpdateOffer, out: &mut [u8; 48]) {
     if firmware(offer) && offer.readable && offer.name != FirmwareName::Unknown {
@@ -32,6 +32,23 @@ fn offer_label(offer: &UpdateOffer, out: &mut [u8; 48]) {
     else if matches!(offer.image, SlotImage::WrongDevice(_)) { joined(out, &[b"Newt update"]); }
     else if !offer.readable { joined(out, &[b"Newt: unreadable file"]); }
     else { joined(out, &[b"Newt ", &offer.manifest.version]); }
+}
+fn refusal_note(offer: &UpdateOffer) -> &'static [u8] {
+    if matches!(offer.image, SlotImage::WrongDevice(_)) {
+        b"This update is for a different reader. Copy the A4 update files to the card."
+    } else if firmware(offer) {
+        if offer.manifest.size > newt_core::update_card::APP_SLOT_BYTES {
+            b"This file is too large. Use an A4 app file, not a full backup."
+        } else if offer.image == SlotImage::Newt {
+            b"To update Newt, copy both newt.bin and newt.manifest to the card."
+        } else {
+            b"Newt can't read this firmware. Copy a complete A4 app file to the card."
+        }
+    } else if !offer.readable {
+        b"Newt can't read the update manifest. Copy newt.bin and newt.manifest to the card again."
+    } else {
+        b"This version is older than the one installed. Check for updates or copy a newer version to the card."
+    }
 }
 fn offer_note<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, note: &mut [u8; 160]) {
     if let SlotImage::WrongDevice(target) = offer.image {
@@ -82,8 +99,9 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
         let line = ListRow { label: cstr(&label), end, target: row as u8, rule: row == 0 };
         page.list_row(list, row, line); row += 1;
     }
-    // Set up Wi-Fi opens the networks; Check GitHub starts the check itself.
-    let (label, end): (&[u8], _) = if wifi { (b"Set up Wi-Fi", RowEnd::Opens) } else { (b"Check GitHub for updates", RowEnd::None) };
+    // Set up Wi-Fi opens the networks. Check starts the check itself.
+    let (label, end): (&[u8], _) = if wifi { (b"Set up Wi-Fi", RowEnd::Opens) }
+        else { (CHECK_UPDATES, RowEnd::None) };
     page.list_row(list, row, ListRow { label, end, target: row as u8, rule: true });
     row += 1;
     let mut top = list.note_top(row);
@@ -94,14 +112,16 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
         top += rows.max(1) * 30 + 16;
     };
     let show_focus = bar.modality.shows_navigation_focus();
-    if show_focus && returning {
+    if let Some(index) = offer.filter(|_| cfg!(feature = "a4") && !show_focus && view.explain_refusal) {
+        paragraph(refusal_note(&view.offers[index]));
+    } else if show_focus && returning {
         if let Some(index) = offer {
             joined(&mut note, &[b"Return to the official release: ", view.running.to_bytes(), b" to ", &view.offers[index].manifest.version, b". This version is older."]);
             paragraph(&note);
         }
     } else if let Some(index) = offer.filter(|_| show_focus) { offer_note(view, &view.offers[index], &mut note); paragraph(&note); }
     else if !view.card_ready { paragraph(b"No card found. Insert the card, then open Update again."); }
-    else if (show_focus || count == 0) && wifi { paragraph(b"Save a Wi-Fi network to check GitHub for updates."); }
+    else if (show_focus || count == 0) && wifi { paragraph(SAVE_TO_CHECK); }
     else if show_focus || count == 0 { paragraph(b"Downloads a newer Newt from GitHub to the card with the saved Wi-Fi network."); }
     if check && view.card_ready && count == 0 {
         paragraph(b"Or copy newt.bin and newt.manifest to /Newt/Update/.");
@@ -214,7 +234,7 @@ pub(super) fn confirm_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButton
 fn confirm_return_note(name: FirmwareName, out: &mut [u8; 160]) {
     // Unnamed firmware (such as the X3's own) has no card picker; readnewt.com/install covers card and USB.
     joined(out, &[named_copy!(THEN_RESTARTS, DEVICE_SHORT_NAME).as_bytes(),
-        if name == FirmwareName::Unknown { b"To return to Newt, visit readnewt.com/install." }
+        if matches!(name, FirmwareName::Unknown | FirmwareName::Eego) { b"To return to Newt, visit readnewt.com/install." }
         else { b"To come back to Newt, install newt.bin from that firmware or a computer." }]);
 }
 fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
@@ -223,6 +243,18 @@ fn render_confirm<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Opt
     let Some(index) = focused_offer(view) else { return; };
     let bottom = confirm_text(view, &view.offers[index], page.canvas());
     if let Some(label) = buttons.confirm { page.confirm_row(label, || bottom); }
+}
+fn replacement_warning(other: &[u8], firmware: bool, returning: bool, out: &mut [u8; 160]) {
+    if cfg!(feature = "a4") {
+        joined(out, &[b"This update replaces ", other,
+            b". Newt can't restore it from your full backup. Tap Back to keep it."]);
+    } else if firmware {
+        joined(out, &[b"It replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]);
+    } else {
+        let suffix = if returning { named_copy!(ON_THIS, DEVICE_SHORT_NAME) }
+            else { named_copy!(ON_THIS_UNTIL_COPIED, DEVICE_SHORT_NAME) };
+        joined(out, &[b"This replaces ", other, suffix.as_bytes()]);
+    }
 }
 /// The question and its notes; returns the top of the space below them.
 fn confirm_text<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, c: &mut UiCanvas<'_>) -> i32 {
@@ -238,20 +270,19 @@ fn confirm_text<P, S>(view: &UpdateView<'_, P, S>, offer: &UpdateOffer, c: &mut 
         if returning {
             joined(&mut text, &[b"Return to the official release? ", view.running.to_bytes(), b" to ", &offer.manifest.version, b". This version is older. Back keeps this version."]);
             paragraph(&text, 24);
-            if view.target == SlotImage::Other {
-                joined(&mut text, &[b"This replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]); paragraph(&text, 21);
-            }
-            return top;
         }
-        if view.target == SlotImage::Other { joined(&mut text, &[b"This replaces ", other,
-            named_copy!(ON_THIS_UNTIL_COPIED, DEVICE_SHORT_NAME).as_bytes()]); }
-        else { joined(&mut text, &[b"This version is already installed. Install it again?"]); }
-        paragraph(&text, 24); return top;
+        if view.target == SlotImage::Other {
+            replacement_warning(other, false, returning, &mut text);
+            paragraph(&text, if returning { 21 } else { 24 });
+        } else if !returning {
+            paragraph(b"This version is already installed. Install it again?", 24);
+        }
+        return top;
     }
     let mut label = [0; 48]; offer_label(offer, &mut label);
     joined(&mut text, &[b"Install ", &label, b"?"]); paragraph(&text, 24);
     match view.target {
-        SlotImage::Other => joined(&mut text, &[b"It replaces ", other, named_copy!(ON_THIS, DEVICE_SHORT_NAME).as_bytes()]),
+        SlotImage::Other => replacement_warning(other, true, false, &mut text),
         SlotImage::Newt => joined(&mut text, &[named_copy!(REPLACES_SPARE_NEWT, DEVICE_SHORT_NAME).as_bytes()]),
         SlotImage::Empty => joined(&mut text, &[b"No other firmware is installed, so nothing is replaced."]),
         SlotImage::Invalid | SlotImage::WrongDevice(_) => joined(&mut text, &[named_copy!(REPLACES_DAMAGED, DEVICE_SHORT_NAME).as_bytes()]),
@@ -318,6 +349,18 @@ mod tests {
     impl Password for Empty<PASSWORD_BYTES> {
         fn append(&mut self, _: &[u8]) -> bool { false }
         fn erase(&mut self) -> bool { false }
+    }
+
+    #[cfg(feature = "a4")]
+    #[test]
+    fn replacement_names_only_the_identified_spare_and_never_promises_a_restore() {
+        let mut text = [0; 160];
+        for (firmware, returning) in [(false, false), (false, true), (true, false)] {
+            replacement_warning(firmware_title(FirmwareName::Eego), firmware, returning, &mut text);
+            assert_eq!(cstr(&text), b"This update replaces EEGO's firmware. Newt can't restore it from your full backup. Tap Back to keep it.");
+            replacement_warning(firmware_title(FirmwareName::Unknown), firmware, returning, &mut text);
+            assert_eq!(cstr(&text), b"This update replaces the other firmware. Newt can't restore it from your full backup. Tap Back to keep it.");
+        }
     }
 
     #[test]

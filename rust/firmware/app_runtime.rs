@@ -159,7 +159,10 @@ impl AppRuntime<'_, '_> {
                 Work::QuickStartHome => app::leave_quick_start(self.rest.app, false),
                 Work::QuickStartSettings => app::leave_quick_start(self.rest.app, true),
                 Work::QuickStartOpeningUnconfirmed => {
-                    self.rest.app.settings_notice = SettingsNotice::QuickStartSaveFailed;
+                    // Without a mounted card the opening record could never be written.
+                    self.rest.app.settings_notice = if home.bus.board.sd_mounted() {
+                        SettingsNotice::QuickStartSaveFailed
+                    } else { SettingsNotice::QuickStartNoCard };
                 }
                 _ => return Some(dispatched),
             }

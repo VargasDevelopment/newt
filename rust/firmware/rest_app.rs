@@ -89,7 +89,7 @@ pub enum Work {
     QuickStartHome,
     /// The app owner selects the frozen SettingsRow::QuickStart.
     QuickStartSettings,
-    /// The app owner sets QuickStartSaveFailed, never generic SaveFailed.
+    /// The app owner distinguishes a missing mount from an unconfirmed save.
     QuickStartOpeningUnconfirmed,
     /// Apps opened: look once for an app file on the card.
     EnterApps,

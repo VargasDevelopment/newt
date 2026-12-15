@@ -120,6 +120,7 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
             if action == Action::Back { view.page = UpdatePage::List; return UpdateIntent::Repaint; }
         }
         UpdatePage::List => {
+            if action != Action::Activate { view.explain_refusal = false; }
             if action == Action::Back { return UpdateIntent::Exit; }
             if action == Action::Previous && view.focus > 0 { view.focus -= 1; return UpdateIntent::Repaint; }
             if action == Action::Next && u32::from(view.focus) + 1 < present_count(view) + 1 {
@@ -136,7 +137,9 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
     if view.page == UpdatePage::List && choice == UpdateChoice::Confirm {
         view.page = UpdatePage::Confirm; return UpdateIntent::Repaint;
     }
-    if choice == UpdateChoice::None { return UpdateIntent::None; }
+    if choice == UpdateChoice::None {
+        return if view.explain_refusal { UpdateIntent::Repaint } else { UpdateIntent::None };
+    }
     if view.page == UpdatePage::Confirm
         && focused_offer(view).is_some_and(|index| returning(view, &view.offers[index])) {
         view.official_return.confirm();
@@ -147,7 +150,10 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
 /// Apply the selected visible row, or keyboard key, before the normal Update action dispatch.
 pub fn select_update_row<P, S>(view: &mut UpdateView<'_, P, S>, index: u8) -> bool {
     match view.page {
-        UpdatePage::List if u32::from(index) <= present_count(view) => view.focus = index,
+        UpdatePage::List if u32::from(index) <= present_count(view) => {
+            view.focus = index;
+            view.explain_refusal = focused_offer(view).is_some_and(|i| update_choice(view, i) == UpdateChoice::None);
+        }
         UpdatePage::Networks if u32::from(index) < network_rows(view) => view.network_focus = index,
         UpdatePage::Password => match keyboard::targeted(view.symbols, view.shifted, index) {
             Some(key) => (view.key_row, view.key_column) = key,

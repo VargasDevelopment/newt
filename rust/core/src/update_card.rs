@@ -23,7 +23,7 @@ pub const APP_SLOT_BYTES: u32 = CURRENT.slots.bytes;
 pub enum SlotImage { Empty = 0, #[default] Invalid = 1, Other = 2, Newt = 3, WrongDevice(Option<Target>) }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
-pub enum FirmwareName { #[default] Unknown, CrossInk, CrossPoint }
+pub enum FirmwareName { #[default] Unknown, CrossInk, CrossPoint, Eego }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UpdateOffer {
     pub present: bool,
@@ -99,7 +99,8 @@ fn classify(head: &[u8; 512]) -> SlotImage {
 }
 pub fn firmware_name(head: &[u8; 512]) -> FirmwareName {
     let project = &head[80..112];
-    if project.starts_with(b"CrossInk\0") { FirmwareName::CrossInk }
+    if cfg!(feature = "a4") && project.starts_with(b"eegoread_firmware\0") { FirmwareName::Eego }
+    else if project.starts_with(b"CrossInk\0") { FirmwareName::CrossInk }
     else if project.starts_with(b"crosspoint-reader\0") { FirmwareName::CrossPoint }
     else { FirmwareName::Unknown }
 }
@@ -136,11 +137,14 @@ pub fn read_firmware_offer(files: &mut dyn Files, offer: &mut UpdateOffer, head:
     let read = info.is_some_and(|i| i.regular && i.size >= 512 && i.size <= i64::from(APP_SLOT_BYTES)) &&
         read_whole(files, fd, head);
     files.close(fd);
-    if !read { return; }
     let Some(info) = info else { return };
+    // Keep oversized files distinguishable even though we never read their headers.
+    if info.regular && info.size >= 512 {
+        offer.manifest.size = u32::try_from(info.size).unwrap_or(u32::MAX);
+    }
+    if !read { return; }
     offer.image = classify(head);
     offer.name = firmware_name(head);
-    offer.manifest.size = info.size as u32;
     offer.manifest.version.copy_from_slice(&head[48..80]);
     offer.manifest.elf_sha256.copy_from_slice(&head[176..208]);
     offer.readable = offer.image == SlotImage::Other;

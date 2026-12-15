@@ -9,7 +9,7 @@ use crate::{app_image::Events, app_runtime::run_loop::ImageError, update_install
     wifi_secrets::Wipe};
 use newt_core::{frame::{Frame, INPUT_CAPS, InteractionModality}, update_card::{self, slot_installer::InstallIssue},
     update_manifest::UpdateKind, update_mode_request::UpdateModeRequest,
-    wifi_network_store::workflow::WifiChoice};
+    wifi_network_store::workflow::{WifiChoice, WifiCommit}};
 use newt_device_ui::update::{self, UpdateIntent};
 use newt_native_io::{UpdateDirectory, UpdateFiles};
 
@@ -117,6 +117,7 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
                 let into = update::focused_offer(view).map(|index| &view.offers[index]);
                 let into = match into {
                     Some(offer) if offer.manifest.kind == UpdateKind::Firmware => match offer.name {
+                        update_card::FirmwareName::Eego => "EEGO",
                         update_card::FirmwareName::CrossInk => "CrossInk",
                         update_card::FirmwareName::CrossPoint => "CrossPoint",
                         update_card::FirmwareName::Unknown => "the other firmware",
@@ -193,6 +194,8 @@ fn change_network(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<
 ) -> Result<(), ImageError> {
     ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     let report = state.change(&mut ui.bus.board, view, sdk);
+    // Wi-Fi-only boots skip the offer scan. Use the mount after this save attempt.
+    if report.record == WifiCommit::NotSaved { view.card_ready = ui.bus.board.sd_mounted(); }
     let _ = writeln!(ui.bus.log, "Newt Wi-Fi network {}: record {}, key-written {}, key {}",
         if view.forgetting { "forget" } else { "save" }, report.record as u8,
         u8::from(report.key_written), report.key as u8);

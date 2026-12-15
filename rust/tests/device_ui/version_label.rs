@@ -57,7 +57,7 @@ fn every_settings_note_fits_the_room_its_list_keeps() {
     let lines = (LIST_NOTE_SPACE - 26 - 10) / 30 + 1;
     let notices = [SettingsNotice::None, SettingsNotice::Saved, SettingsNotice::SaveFailed, SettingsNotice::FormatSaved,
         SettingsNotice::FormatSaveFailed, SettingsNotice::UpdateNotStarted, SettingsNotice::WifiNotStarted,
-        SettingsNotice::QuickStartSaveFailed];
+        SettingsNotice::QuickStartSaveFailed, SettingsNotice::QuickStartNoCard];
     let switches = [FirmwareSwitch::Missing, FirmwareSwitch::Available, FirmwareSwitch::Failed,
         FirmwareSwitch::SaveUnconfirmed, FirmwareSwitch::SwitchUnconfirmed];
     let names = [FirmwareName::Unknown, FirmwareName::CrossInk, FirmwareName::CrossPoint];

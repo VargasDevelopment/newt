@@ -18,6 +18,7 @@ import newt_package
 import page_turn_fixtures
 import preview_driver
 import rust_preview
+from a4_touch_journey_test import SETTINGS_Y
 from a4_touch_journey_test import native_ink, panel_tap
 from a4_wifi_keyboard_test import TYPING
 
@@ -28,8 +29,7 @@ BACK = (76, 112)
 # Home's tiles.
 BOOKS, STATS, SETTINGS = (112, 658), (276, 658), (440, 658)
 # Settings' rows, top to bottom.
-ROWS = dict(zip(("TimeZone", "TimeFormat", "SleepScreen", "Diagnostics", "Apps", "FirmwareSwitch", "Update",
-                 "Wifi", "About", "QuickStart", "Frontlight"), range(175, 700, 47)))
+ROWS = SETTINGS_Y
 # The time zone card's pager: its band under nine rows, and each side's half.
 ZONE_NEXT, ZONE_PREVIOUS = (380, 623), (150, 623)
 ZONE_NEXT_SIDE, ZONE_PREVIOUS_SIDE = (254, 603, 444, 643), (62, 603, 252, 643)
@@ -226,7 +226,7 @@ def update_outcomes(firmware):
     outcomes = (
         ("fail-write", (("Settings", SETTINGS), ("Update", (87, ROWS["Update"])), ("offer", (220, 180)),
                         ("Install", (200, 296)), ("Back from the failure", (100, 125)), ("inert", INERT))),
-        ("check-latest", (("Settings", SETTINGS), ("Update", (87, ROWS["Update"])), ("Check GitHub", (220, 180)),
+        ("check-latest", (("Settings", SETTINGS), ("Update", (87, ROWS["Update"])), ("Check for updates", (220, 180)),
                           ("Back from up to date", (100, 125)), ("Back from Update", (100, 125)), ("inert", INERT))),
     )
     # The check needs a saved network: join the open Tower 7, fifth listed, by touch.
@@ -257,7 +257,7 @@ def update_outcomes(firmware):
                 assert below == [False, True], f"Back from up to date did not return to Update's list: {below}"
                 # Result 4 is the running release: nothing newer.
                 assert any(line.startswith("Newt update online: result 4, ") for line in lines), \
-                    "Check GitHub did not reach up to date"
+                    "Check for updates did not reach up to date"
     reached("UpdatePage.Installing", "UpdatePage.Result", "UpdatePage.Online")
     print("PASS A4 touch only: a failed install and an up-to-date check, each left by touch")
 
@@ -437,7 +437,7 @@ INVENTORY = {
     **{f"DevicePage.{page}": settings for page in ("Settings", "Diagnostics", "About", "FirstNewt",
                                                     "WhatsNew", "SleepScreen", "HolidayOutfits")},
     **dict.fromkeys(("DevicePage.FirmwareSwitch", "SettingsRow.FirmwareSwitch"),
-                    Exempt("firmware switching is not qualified on A4: the row reads None and does nothing "
+                    Exempt("firmware switching is not qualified on A4: the row is hidden "
                            "(firmware_switch::locate)")),
     "DevicePage.Developer": Exempt("a hidden developer page, unlocked by the side keys on the first Newt "
                                    "(tests/a4_developer_unlock_test.py)"),

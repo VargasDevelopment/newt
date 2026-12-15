@@ -85,7 +85,7 @@ def chips(a4):
 
 
 # Settings, then Update and its GitHub check.
-CHECK = ["--screen", "device", "--actions", "next,next,next,next,next,next,activate,activate", "--update"]
+CHECK = ["--screen", "device", "--actions", "next,next,next,next,next,activate,activate", "--update"]
 # OnlineCheck::diagnostic_code for Ready and NoRelease.
 READY, NO_RELEASE = 3, 8
 

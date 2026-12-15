@@ -38,9 +38,14 @@ NETWORKS = [(-71, 0, 'Lighthouse Reading Room'), (-48, 0, ''), (-58, 0, 'Harbour
             (-80, 0, 'Bibliothèque Été'), (-88, 1, 'Tower 7'), (-63, 0, 'Garden Studio'),
             (-75, 0, 'Riverside Commons'), (-84, 0, 'Orchard Lane 2.4')]
 # Buttons: 0 Back, 1 Confirm, 5 Down. From Home on a card that ran Newt:
-# Settings, its Wi-Fi row, then the open Tower 7 (fifth listed network). The
-# join saves it, the firmware checks GitHub, and Back restarts into Newt.
-SAVE_OPEN_NETWORK = [5, 5, 1, *[5] * 7, 1, *[5] * 5, 1, 0]
+# A4 omits firmware switching, so Update and Wi-Fi are one row earlier.
+def open_update(a4=False):
+    return [5, 5, 1, *[5] * (5 if a4 else 6), 1]
+
+
+def save_open_network(a4=False):
+    # Settings, Wi-Fi, Tower 7 (fifth listed network), then Back.
+    return [5, 5, 1, *[5] * (6 if a4 else 7), 1, *[5] * 5, 1, 0]
 
 
 def image(project, version=None, newt=None, intact=True, a4=False):
@@ -96,7 +101,7 @@ def otadata(*records):
 def others(a4=False):
     """The image each --other-firmware choice leaves in app1."""
     return {'crossink': image('CrossInk', '1.2.0', a4=a4), 'crosspoint': image('crosspoint-reader', '2.0.0', a4=a4),
-            'stock': image('x3-reader', 'V6.5.5', a4=a4), 'missing': None,
+            'stock': image('eegoread_firmware', 'V1.1.7', a4=True) if a4 else image('x3-reader', 'V6.5.5'), 'missing': None,
             'failing': image('CrossInk', '1.2.0', intact=False, a4=a4),
             'unsaved': image('CrossInk', '1.2.0', a4=a4), 'unconfirmed': image('CrossInk', '1.2.0', a4=a4)}
 
@@ -254,7 +259,7 @@ def write(directory, update=None, other_firmware='crossink', run=None, a4=False)
         if run is None:
             raise ValueError(f'{update} needs a saved network: pass run')
         (directory / 'fixture.conf').write_text(''.join(f'{k}={v}\n' for k, v in conf.items()))
-        run(SAVE_OPEN_NETWORK)
+        run(save_open_network(a4))
     responses = directory / 'http'
     responses.mkdir(exist_ok=True)
     for url, body in world['http'].items():

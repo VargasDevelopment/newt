@@ -16,7 +16,7 @@ import preview_driver
 import rust_preview
 from a4_frontlight_dead_tap_support import run_suite as run_dead_tap_suite
 from a4_frontlight_restore_test import WARM_80, light, nwtl
-from a4_touch_journey_test import panel_tap
+from a4_touch_journey_test import SETTINGS_Y, panel_tap
 from gate_tier import negative_controls
 from preview_reader_wake_picture_test import drop_pages
 from preview_reader_wake_support import PICTURE, SHOWN
@@ -26,9 +26,8 @@ TOGGLE = panel_tap(192, 58)
 CROSS = panel_tap(492, 56)
 HOME_HOLD = (0x03a0, 0x1020, 712)
 SETTINGS = panel_tap(449, 660)
-# Frontlight is Settings' last row, y 622-669; without a light ten rows spread
-# to pitch 51 and Quick start ends at y 662, so this tap then meets nothing.
-FRONTLIGHT_ROW = panel_tap(246, 665)
+# Frontlight ends at y 662. Without a light, Quick start ends at y 656.
+FRONTLIGHT_ROW = panel_tap(246, 659)
 RETRY = panel_tap(442, 257)
 NEXT, POWER = 5, 6
 LIFT = (65535, 0, 0)
@@ -187,9 +186,10 @@ def settings(firmware, world, *, present):
     before, _ = play(firmware, world, SETTINGS, present=present)
     after, _ = play(firmware, world, SETTINGS, FRONTLIGHT_ROW, present=present)
     if present:
+        assert settings_labels(before) == 10, "unexpected Settings rows with a light"
         assert open_drawer(after), "Settings Frontlight row did not open the drawer"
     else:
-        assert settings_labels(before) == 10, "an absent light exposed a Settings target"
+        assert settings_labels(before) == 9, "an absent light exposed a Settings target"
         assert before == after and not open_drawer(after), "an absent light exposed a Settings target"
         assert light(world) == (None, 0), "an absent light received a driver write"
 
@@ -421,10 +421,10 @@ def page_numbers(log):
 
 def home_returns(firmware):
     for path in [
-        OPEN_BOOK[:1], (SETTINGS,), (SETTINGS, panel_tap(110, 180)),
-        (SETTINGS, panel_tap(100, 268)), (SETTINGS, panel_tap(130, 550)),
-        (SETTINGS, panel_tap(120, 600), 1),  # Quick Start opened from Settings
-        (SETTINGS, panel_tap(100, 360), 1),  # Pocket Pause
+        OPEN_BOOK[:1], (SETTINGS,), (SETTINGS, panel_tap(110, SETTINGS_Y["TimeZone"])),
+        (SETTINGS, panel_tap(100, SETTINGS_Y["SleepScreen"])), (SETTINGS, panel_tap(130, SETTINGS_Y["About"])),
+        (SETTINGS, panel_tap(120, SETTINGS_Y["QuickStart"]), 1),
+        (SETTINGS, panel_tap(100, SETTINGS_Y["Apps"]), 1),  # Pocket Pause
         (panel_tap(276, 660), panel_tap(276, 508)),  # Stats, Time of day
     ]:
         with host_common.native_fixture_root() as world:
@@ -506,7 +506,7 @@ def header(firmware):
         _, log = play(firmware, world, *OPEN_BOOK, panel_tap(420, 44))
         assert page_numbers(log) == ["0", "1"], "header swallowed a reading tap"
     for path in [(panel_tap(276, 658),), (panel_tap(276, 658), panel_tap(276, 508)),
-                 (SETTINGS, panel_tap(110, 268)), (SETTINGS, panel_tap(110, 550))]:
+                 (SETTINGS, panel_tap(110, SETTINGS_Y["SleepScreen"])), (SETTINGS, panel_tap(110, SETTINGS_Y["About"]))]:
         with host_common.native_fixture_root() as world:
             start(firmware, world)
             assert open_drawer(play(firmware, world, *path, GRABBER)[0]), path

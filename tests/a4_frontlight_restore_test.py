@@ -82,7 +82,7 @@ WARM_80 = (191, 161)
 def check_update(firmware, world):
     on = nwtl(1, 80, 70, sequence=3)
     off = nwtl(0, 80, 70, sequence=4)
-    wifi = [*settings_row(7), CONFIRM]
+    wifi = [*settings_row(6), CONFIRM]
     for entry, slots, fault, expected in (
         (OPEN_UPDATE, [on], None, WARM_80),
         (wifi, [on], "flaky", WARM_80),

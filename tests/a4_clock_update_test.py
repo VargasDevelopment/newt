@@ -25,7 +25,8 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rust/host/preview")]
-from a4_touch_journey_test import panel_tap
+from a4_confirm_row_test import screen, taps_only
+from a4_touch_journey_test import SETTINGS_Y, panel_tap
 from device_profiles import A4, REGISTRY, X3, partition_table  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 import host_common  # noqa: E402
@@ -36,13 +37,13 @@ import update_fixtures  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN = 0, 1, 2, 3, 4, 5
 READY, UNREACHABLE, NO_RELEASE, WRONG_FILE, WRONG_DEVICE = 3, 7, 8, 9, 14  # OnlineCheck::diagnostic_code
-# Settings rows: Time zone (0), Time format (1), ..., Update (6), Wi-Fi (7).
+# Settings rows: Time zone (0), Time format (1), ..., Update (5), Wi-Fi (6).
 def settings_row(row):
     return [DOWN, DOWN, CONFIRM, *[DOWN] * row]
-OPEN_UPDATE = [*settings_row(6), CONFIRM]
+OPEN_UPDATE = update_fixtures.open_update(a4=True)
 CHECK_ONLINE = [*OPEN_UPDATE, CONFIRM]
 # In Wi-Fi networks: open "Tower 7" is the fifth listed network.
-SAVE_OPEN_NETWORK = [*settings_row(7), CONFIRM, *[DOWN] * 5, CONFIRM, BACK]
+SAVE_OPEN_NETWORK = update_fixtures.save_open_network(a4=True)
 
 CONTROLS = (
     ("404-date", "update_https.rs",
@@ -364,11 +365,10 @@ def check_update_mode_and_network_clock(binary):
     with tempfile.TemporaryDirectory(prefix="a4-touch-update-") as scratch:
         world = Path(scratch)
         write_a4_world(world, with_network=True, binary=binary)
-        # The A4 page's title band holds Back at x=24..128, y=88..152; y 446 is
-        # inside Settings' row 6, "Update".
+        # The A4 page's title band holds Back at x=24..128, y=88..152.
         cancel_taps = (
             panel_tap(440, 660),  # Home: Settings dock tile
-            panel_tap(220, 446),  # Settings: Update (row 6)
+            panel_tap(220, SETTINGS_Y["Update"]),
             panel_tap(110, 126),  # Update: on-screen Back button
         )
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in cancel_taps))
@@ -384,8 +384,8 @@ def check_update_mode_and_network_clock(binary):
         payload, _ = write_http_release(world, A4, update_fixtures.NEWER, fmt=2)
         install_taps = (
             panel_tap(440, 660),  # Home: Settings dock tile
-            panel_tap(220, 446),  # Settings: Update (row 6)
-            panel_tap(220, 188),  # Update: Check GitHub for updates (row 0)
+            panel_tap(220, SETTINGS_Y["Update"]),
+            panel_tap(220, 188),  # Update: Check for updates (row 0)
             panel_tap(220, 188),  # Update: Newt <newer> (row 0) -> Install
         )
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in install_taps))
@@ -472,6 +472,118 @@ def check_install_limits(binary):
             return f"A4 installed under {name}"
 
 
+def partition_bytes(world):
+    return {p.name: p.read_bytes() for p in (world / "partitions").glob("*.bin")}
+
+
+def touch_frame(binary, world, *taps):
+    _, log = taps_only(binary, world, taps)
+    return (world / "frame.pbm").read_bytes(), log
+
+
+SETTINGS = (440, 658)
+UPDATE = (SETTINGS, (220, SETTINGS_Y["Update"]))
+FIRST = (220, 180)
+
+
+def check_update_consent(binary):
+    """Only a different app requires consent for a newer Newt, from either source."""
+    warnings = {}
+    for online in (False, True):
+        for spare in ("stock", "unknown", "empty", "newt"):
+            with host_common.native_fixture_root() as world:
+                write_a4_world(world, binary=binary, with_network=online)
+                slot = world / "partitions/app1.bin"
+                if spare == "stock":
+                    slot.write_bytes(update_fixtures.others(a4=True)["stock"])
+                elif spare == "unknown":
+                    slot.write_bytes(update_fixtures.image("eegoread_firmware_extra", "1.0", a4=True))
+                elif spare == "newt":
+                    slot.write_bytes(target_image(A4, update_fixtures.OLDER))
+                before = partition_bytes(world)
+                payload = target_image(A4, update_fixtures.NEWER)
+                if online:
+                    write_http_release(world, A4, update_fixtures.NEWER)
+                else:
+                    card = world / "card/Newt/Update"
+                    (card / "newt.bin").write_bytes(payload)
+                    (card / "newt.manifest").write_bytes(target_manifest(A4, update_fixtures.NEWER, payload))
+                actions = (*UPDATE, FIRST, FIRST) if online else (*UPDATE, FIRST)
+                frame, log = touch_frame(binary, world, *actions)
+                if online:
+                    assert online_result(log) == READY
+                if spare in ("empty", "newt"):
+                    assert slot.read_bytes().startswith(payload) and rust_preview.other_slot_selected(world)
+                else:
+                    assert partition_bytes(world) == before, (online, spare)
+                    # The HTTP Date can change the header clock.
+                    warnings[online, spare] = frame[-69 * (768 - 152):]
+                    assert warnings[online, spare] == warnings[False, spare]
+        assert warnings[online, "stock"] != warnings[online, "unknown"]
+
+
+def check_touch_refusals(binary):
+    """Each tap adds a distinct explanation below the rows, without a write."""
+    notes = set()
+    for bad in ("wrong", "older", "unreadable", "backup"):
+        with host_common.native_fixture_root() as world:
+            write_a4_world(world, binary=binary)
+            card = world / "card/Newt/Update"
+            if bad == "backup":
+                with (card / "backup.bin").open("wb") as backup:
+                    backup.truncate(16 * 1024 * 1024)
+            elif bad == "unreadable":
+                (card / "newt.manifest").write_bytes(b"damaged")
+            else:
+                profile, version = (X3, update_fixtures.NEWER) if bad == "wrong" else (A4, update_fixtures.OLDER)
+                payload = target_image(profile, version)
+                (card / "newt.bin").write_bytes(payload)
+                (card / "newt.manifest").write_bytes(target_manifest(profile, version, payload))
+            before = partition_bytes(world)
+            listing, _ = touch_frame(binary, world, *UPDATE)
+            tapped, _ = touch_frame(binary, world, *UPDATE, FIRST)
+            note = tapped[-69 * (768 - 264):]
+            assert any(note) and tapped[:-len(note)] == listing[:-len(note)] and tapped != listing, bad
+            assert partition_bytes(world) == before, bad
+            notes.add(note)
+    assert len(notes) == 4
+
+
+def check_save_feedback(binary):
+    """An absent mount, a refused key and a lost sync are different outcomes."""
+    results = set()
+    for fixture, record in (("no-card", 1), ("wifi-not-saved", 1), ("wifi-unconfirmed", 2)):
+        with host_common.native_fixture_root() as world:
+            rust_preview.run(binary, world, preview_driver.SKIP_QUICK_START)
+            update_fixtures.write(world, update=fixture, a4=True, run=lambda keys: rust_preview.run(binary, world, keys))
+            frame, log = touch_frame(binary, world, SETTINGS, (220, SETTINGS_Y["Wifi"]), (220, 461))
+            assert f"Newt Wi-Fi network save: record {record}," in log, fixture
+            results.add(frame)
+    assert len(results) == 3
+    quick = []
+    for fault in ({"card.absent": 1}, {"store.drop": "card-sync:/newt-sd/Newt/State/newt-quick"}):
+        with host_common.native_fixture_root() as world:
+            write_a4_world(world, binary=binary, extra_conf=fault)
+            frame, _ = touch_frame(binary, world, SETTINGS, (220, SETTINGS_Y["QuickStart"]))
+            assert screen(world) == "2"
+            quick.append(frame)
+    assert quick[0] != quick[1]
+
+    with host_common.native_fixture_root() as world:
+        preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
+        # Quick start, keep Portrait, skip time zone, set up Wi-Fi, save Tower 7.
+        _, log = rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM])
+        assert "Newt Wi-Fi network save: record 0," in log and online_result(log) == UNREACHABLE
+        saved = (world / "frame.pbm").read_bytes()
+    with host_common.native_fixture_root() as world:
+        write_a4_world(world, binary=binary, with_network=True)
+        failed, log = touch_frame(binary, world, *UPDATE, FIRST)
+        assert online_result(log) == UNREACHABLE and failed != saved
+        preview_driver.write_conf(world, {"wifi.join": "wrong-password"})
+        join, log = touch_frame(binary, world, *UPDATE, FIRST)
+        assert online_result(log) == 6 and join != failed
+
+
 def check(binary):
     return (check_clock_display_and_refusals(binary) or check_update_mode_and_network_clock(binary)
             or check_install_limits(binary))
@@ -479,6 +591,10 @@ def check(binary):
 
 def main():
     binary = rust_preview.build(a4=True)
+    check_update_consent(binary)
+    check_touch_refusals(binary)
+    check_save_feedback(binary)
+    print("PASS A4 card and Wi-Fi consent, touch refusals and save feedback")
     failure = check(binary)
     assert failure is None, failure
     if not negative_controls(__file__):

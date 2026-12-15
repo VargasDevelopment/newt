@@ -55,6 +55,7 @@ fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
     if view.committing { return if view.forgetting { b"Forgetting..." } else { b"Saving..." }; }
     match view.commit {
         WifiCommit::Saved => if view.forgetting { b"Network forgotten." } else { b"Network saved." },
+        WifiCommit::NotSaved if !view.card_ready => INSERT_CARD.as_bytes(),
         WifiCommit::NotSaved => b"Not saved. Nothing was changed.",
         WifiCommit::Unconfirmed => named_copy!(WIFI_UNCONFIRMED, DEVICE_SHORT_NAME).as_bytes(),
     }
@@ -76,10 +77,10 @@ pub struct OnlineStatus<'a> {
     #[cfg(feature = "dev-usb")]
     pub card_failure: &'a CardFailure,
 }
-fn online_text<'a>(view: &OnlineStatus<'_>, line: &'a mut [u8; 96]) -> &'a [u8] {
+fn online_text<'a>(view: &OnlineStatus<'_>, network_saved: bool, line: &'a mut [u8; 96]) -> &'a [u8] {
     match view.online {
         OnlineCheck::Joining => "Connecting to Wi-Fi…".as_bytes(),
-        OnlineCheck::Looking => "Looking for an update on GitHub…".as_bytes(),
+        OnlineCheck::Looking => "Checking for updates…".as_bytes(),
         OnlineCheck::Downloading => "Downloading…".as_bytes(),
         OnlineCheck::CheckAgain => b"Couldn't confirm the return on the card. Check again.",
         OnlineCheck::ReturnIncompatible => b"This official release is too old for your saved books and settings, so Newt can't return to it.",
@@ -94,9 +95,13 @@ fn online_text<'a>(view: &OnlineStatus<'_>, line: &'a mut [u8; 96]) -> &'a [u8] 
             line[used] = 0; line
         }
         OnlineCheck::NoNetwork => b"No Wi-Fi network is saved. Save one in Settings, Wi-Fi.",
-        OnlineCheck::NoJoin => b"Newt could not connect to the saved Wi-Fi network.",
-        OnlineCheck::Unreachable => b"Newt could not reach GitHub. Try again later.",
+        OnlineCheck::NoJoin if network_saved => b"Network saved. Newt couldn't connect. Open Settings, then Wi-Fi, then Test.",
+        OnlineCheck::NoJoin => b"Newt couldn't connect. Open Settings, then Wi-Fi, then Test.",
+        OnlineCheck::Unreachable if network_saved => b"Network saved. Newt couldn't check for updates. Try again later.",
+        OnlineCheck::Unreachable => b"Newt couldn't check for updates. Try again later.",
+        OnlineCheck::NoRelease if cfg!(feature = "a4") => b"No update is available to download.",
         OnlineCheck::NoRelease => b"GitHub has no Newt update to download.",
+        OnlineCheck::WrongFile if cfg!(feature = "a4") => b"The update is not a valid Newt file. Nothing was installed.",
         OnlineCheck::WrongFile => b"The update on GitHub is not a valid Newt file. Nothing was installed.",
         OnlineCheck::WrongDevice(target) => { wrong_device_text(target, line); line }
         OnlineCheck::Interrupted => b"The download did not finish. Nothing was installed.",
@@ -121,12 +126,12 @@ pub(super) fn online_buttons(online: OnlineCheck) -> SystemButtons<'static> {
     status_buttons(online.running())
 }
 pub fn render_online(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mut Frame>) {
-    render_online_to(view, bar, frame, &mut ());
+    render_online_to(view, false, bar, frame, &mut ());
 }
 
-fn render_online_to(view: &OnlineStatus<'_>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
+fn render_online_to(view: &OnlineStatus<'_>, network_saved: bool, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let mut page = SystemPage::primary(frame, bar, online_buttons(view.online), Some(b"Update"), targets);
-    let c = page.canvas(); let mut line = [0; 96]; let text = online_text(view, &mut line);
+    let c = page.canvas(); let mut line = [0; 96]; let text = online_text(view, network_saved, &mut line);
     if view.online != OnlineCheck::Downloading {
         c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 14, Some(text), 24, PAGE_WIDTH, PAGE_BODY_TOP + 254);
         #[cfg(feature = "dev-usb")]
@@ -148,7 +153,8 @@ pub(super) fn render<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: 
 ) {
     if view.page == UpdatePage::Online {
         render_online_to(&OnlineStatus { online: view.online, percent: view.percent, running: view.running,
-            #[cfg(feature = "dev-usb")] card_failure: &view.card_failure }, bar, frame, targets);
+            #[cfg(feature = "dev-usb")] card_failure: &view.card_failure },
+            view.quick_start && view.commit == WifiCommit::Saved && !view.forgetting, bar, frame, targets);
         return;
     }
     if view.page == UpdatePage::Installing { render_installing(view.checking, view.percent, bar, frame); return; }
@@ -187,6 +193,21 @@ pub fn render_installing(checking: bool, percent: u8, bar: &SystemBar, frame: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_check_distinguishes_setup_and_join_failure() {
+        let mut status = OnlineStatus { online: OnlineCheck::Unreachable, percent: 0, running: c"1.0.0",
+            #[cfg(feature = "dev-usb")] card_failure: &CardFailure::default() };
+        let mut line = [0; 96];
+        assert_eq!(online_text(&status, false, &mut line), b"Newt couldn't check for updates. Try again later.");
+        assert_eq!(online_text(&status, true, &mut line), b"Network saved. Newt couldn't check for updates. Try again later.");
+        status.online = OnlineCheck::NoJoin;
+        for saved in [true, false] {
+            let text = online_text(&status, saved, &mut line);
+            assert_eq!(text.starts_with(b"Network saved."), saved);
+            assert!(text.ends_with(b"Open Settings, then Wi-Fi, then Test."));
+        }
+    }
 
     #[test]
     fn older_issue_does_not_claim_usb_is_required() {

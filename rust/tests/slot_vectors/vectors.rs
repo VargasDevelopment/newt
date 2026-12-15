@@ -393,6 +393,7 @@ fn slot_names_match_every_head() {
         // Only another firmware is named; Python shows the rest as ''.
         if kind == "other" {
             let shown = match firmware_name(&head) {
+                FirmwareName::Eego => "EEGO",
                 FirmwareName::CrossInk => "CrossInk",
                 FirmwareName::CrossPoint => "CrossPoint",
                 FirmwareName::Unknown => "the other firmware",
