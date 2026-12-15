@@ -34,23 +34,18 @@ pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics
 // Harnesses may select the A4 profile without this crate's rows.
 const _: () = assert!(!cfg!(feature = "a4") || crate::settings_contract::supported_here(&crate::settings_contract::FRONTLIGHT));
 impl SettingsRow {
-    pub const ALL: [Self; 10] = [Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics,
-        Self::Apps, Self::FirmwareSwitch, Self::Update, Self::Wifi, Self::About, Self::QuickStart];
-
-    #[cfg(feature = "a4")]
-    const WITH_FRONTLIGHT: [Self; 11] = {
-        let mut rows = [Self::Frontlight; 11];
-        let mut i = 0;
-        while i < Self::ALL.len() {
-            rows[i] = Self::ALL[i];
-            i += 1;
-        }
-        rows
-    };
+    pub const ALL: [Self; 10] = [
+        Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics, Self::Apps,
+        #[cfg(not(feature = "a4"))]
+        Self::FirmwareSwitch,
+        Self::Update, Self::Wifi, Self::About, Self::QuickStart,
+        #[cfg(feature = "a4")]
+        Self::Frontlight,
+    ];
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed }
+pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed, QuickStartNoCard }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AppState {
@@ -78,8 +73,12 @@ pub struct AppState {
 impl AppState {
     pub fn settings_rows(&self) -> &'static [SettingsRow] {
         #[cfg(feature = "a4")]
-        if self.frontlight { return &SettingsRow::WITH_FRONTLIGHT; }
+        if !self.frontlight { return &SettingsRow::ALL[..SettingsRow::ALL.len() - 1]; }
         &SettingsRow::ALL
+    }
+
+    pub fn settings_position(&self) -> Option<usize> {
+        self.settings_rows().iter().position(|row| *row == self.settings_row)
     }
 }
 
@@ -130,7 +129,7 @@ pub fn device_page(state: &AppState) -> DevicePage {
     }}
 }
 fn settings(state: &mut AppState, action: Action) -> bool {
-    let position = state.settings_row as usize;
+    let Some(position) = state.settings_position() else { return false; };
     let rows = state.settings_rows();
     match action {
         Action::Previous if position > 0 => state.settings_row = rows[position - 1],
@@ -415,6 +414,7 @@ mod tests {
             settings_row: SettingsRow::QuickStart,
             ..AppState::default()
         };
+        assert_eq!(state.settings_rows().contains(&SettingsRow::FirmwareSwitch), !cfg!(feature = "a4"));
         assert!(!dispatch(&mut state, Action::Next));
         assert_eq!(state.settings_rows().last(), Some(&SettingsRow::QuickStart));
         #[cfg(feature = "a4")]

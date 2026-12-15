@@ -76,6 +76,7 @@ pub struct UpdateView<'a, P, S> {
     pub offers: [UpdateOffer; OFFERS],
     pub more_files: bool,
     pub focus: u8,
+    explain_refusal: bool,
     pub running: &'a CStr,
     pub target: SlotImage,
     pub official_return: ReturnOffer,
@@ -112,7 +113,7 @@ impl<'a, P: Password, S: Secret<32>> UpdateView<'a, P, S> {
     /// whole view in its no-move scope before any fill/append/mix; afterwards
     /// pages and scalars change in place and the live view is never reassigned.
     pub fn new(running: &'a CStr, empty_password: P, empty_seed: S) -> Self {
-        Self { page: UpdatePage::List, offers: [UpdateOffer::default(); OFFERS], more_files: false, focus: 0,
+        Self { page: UpdatePage::List, offers: [UpdateOffer::default(); OFFERS], more_files: false, focus: 0, explain_refusal: false,
             running, target: SlotImage::Empty, official_return: ReturnOffer::None, target_name: FirmwareName::Unknown,
             card_ready: false, rolled_back: false, checking: false, percent: 0, issue: InstallIssue::None,
             scan: WifiScan::Scanning, network_count: 0, networks: [WifiNetwork::default(); NETWORK_ROWS],

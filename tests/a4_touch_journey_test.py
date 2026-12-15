@@ -14,6 +14,11 @@ import preview_driver
 import rust_preview
 
 
+# Centres of the visible Settings rows on a reader with a frontlight.
+SETTINGS_Y = dict(zip(("TimeZone", "TimeFormat", "SleepScreen", "Diagnostics", "Apps",
+                       "Update", "Wifi", "About", "QuickStart", "Frontlight"), range(177, 687, 51), strict=True))
+
+
 def panel_tap(x, y):
     # Invert the board fit, then the GSL raster. Some pixels fall between
     # controller steps. Choose the nearest reachable coordinate.
@@ -129,7 +134,7 @@ def reader_page_turn(firmware):
 
 
 def update_back_tap(firmware):
-    taps = ((440, 658), (120, 457), (100, 125), (4, 430))
+    taps = ((440, 658), (120, SETTINGS_Y["Update"]), (100, 125), (4, 430))
     touch, _ = frame_after(firmware, [10, 11], taps, update="same")
     # Show button focus, open the confirm screen, then tap Back on that page.
     returned, _ = frame_after(firmware, [10, 11, 4, 1, 12], taps, update="same")
@@ -151,7 +156,7 @@ def modal_boundary(firmware):
 
 
 # Home's Settings tile, then Settings' fifth row, Apps.
-APPS = ((440, 658), (87, 363))
+APPS = ((440, 658), (87, SETTINGS_Y["Apps"]))
 
 
 def pause_layout(firmware):

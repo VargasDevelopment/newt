@@ -71,7 +71,7 @@ fn settings(
     let row = state.settings_row;
     let rows = state.settings_rows();
     let count = rows.len() as u32;
-    let list = PageList::new(PAGE_BODY_TOP, count, rows.iter().position(|r| *r == row).map(|i| i as u32));
+    let list = PageList::new(PAGE_BODY_TOP, count, state.settings_position().map(|i| i as u32));
     let mut page = SystemPage::primary(
         frame,
         bar,
@@ -109,7 +109,8 @@ fn settings(
             }.as_bytes(), RowEnd::Opens),
         };
         let rule = matches!(r, SettingsRow::TimeZone | SettingsRow::SleepScreen
-            | SettingsRow::FirmwareSwitch | SettingsRow::About);
+            | SettingsRow::FirmwareSwitch | SettingsRow::About)
+            || (cfg!(feature = "a4") && *r == SettingsRow::Update);
         page.list_row(list, i as u32, ListRow { label, end, target: i as u8, rule });
     }
     // Buttons describe the focused row; touch shows only a notice's note.
@@ -121,7 +122,7 @@ fn settings(
             SettingsNotice::FormatSaved | SettingsNotice::FormatSaveFailed => Some(SettingsRow::TimeFormat),
             SettingsNotice::UpdateNotStarted => Some(SettingsRow::Update),
             SettingsNotice::WifiNotStarted => Some(SettingsRow::Wifi),
-            SettingsNotice::QuickStartSaveFailed => Some(SettingsRow::QuickStart),
+            SettingsNotice::QuickStartSaveFailed | SettingsNotice::QuickStartNoCard => Some(SettingsRow::QuickStart),
             _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
                 | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => Some(SettingsRow::FirmwareSwitch),
             _ => None,
@@ -144,6 +145,7 @@ fn settings_note(
     }
     let mut b = Buffer::new(note);
     let _ = match row {
+        SettingsRow::QuickStart if notice == SettingsNotice::QuickStartNoCard => b.write_str(INSERT_CARD),
         SettingsRow::QuickStart if notice == SettingsNotice::QuickStartSaveFailed => {
             b.write_str("Could not confirm the save. After a restart it may change.")
         }
@@ -585,9 +587,9 @@ mod touch_tests {
                 HolidayOutfits::default(), targets);
         };
         paint(&state, &mut targets);
-        assert_eq!(targets.as_slice().len(), SettingsRow::ALL.len());
+        assert_eq!(targets.as_slice().len(), state.settings_rows().len());
         let sleep = targets.as_slice()[SettingsRow::SleepScreen as usize];
-        state.settings_row = SettingsRow::ALL[usize::from(sleep.index.unwrap())];
+        state.settings_row = state.settings_rows()[usize::from(sleep.index.unwrap())];
         assert!(newt_core::app::dispatch(&mut state, sleep.action));
         assert_eq!(device_page(&state), DevicePage::SleepScreen);
         paint(&state, &mut targets);

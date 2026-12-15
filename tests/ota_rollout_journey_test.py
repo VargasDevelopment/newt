@@ -51,9 +51,8 @@ import x3_slots  # noqa: E402
 
 CONFIRM, DOWN = 1, 5
 READY, NO_RELEASE, WRONG_FILE, WRONG_DEVICE = 3, 8, 9, 14  # newt_core::update_online::OnlineCheck::diagnostic_code
-OPEN_UPDATE = [DOWN, DOWN, CONFIRM, *[DOWN] * 6, CONFIRM]
+OPEN_UPDATE = update_fixtures.open_update()
 CHECK_ONLINE = [*OPEN_UPDATE, CONFIRM]
-CHECK_ONLINE_WITH_STAGED = [*OPEN_UPDATE, DOWN, CONFIRM]
 
 PRE_VERSION = '0.14.1'
 X3_ONLY_CUTOVER = '0.14.2'
@@ -182,7 +181,7 @@ def init_device_world(world, binary, profile, running_version, *, running_image=
     if is_a4:
         rust_preview.run(binary, world, preview_driver.SKIP_QUICK_START)
     if save_wifi:
-        rust_preview.run(binary, world, update_fixtures.SAVE_OPEN_NETWORK)
+        rust_preview.run(binary, world, update_fixtures.save_open_network(is_a4))
 
 
 def seed_http_from_catalog(world, catalog_out, snapshot, active_tags, *, swap_targets=False):
@@ -358,7 +357,7 @@ def check_leg1_and_x3_continuous_journey(snapshot, x3_binary, post_out, post_tag
         run_on_slot(x3_binary, world, [], running_slot=1)
         assert (world / 'partitions/state').read_text(encoding='utf-8').strip() == '2', (
             'v0.15.0 in app1 did not confirm itself valid on first finished paint')
-        run_on_slot(x3_binary, world, update_fixtures.SAVE_OPEN_NETWORK, running_slot=1)
+        run_on_slot(x3_binary, world, update_fixtures.save_open_network(), running_slot=1)
         seed_http_from_catalog(world, post_out, snapshot, post_tags)
         _, check_log = run_on_slot(x3_binary, world, CHECK_ONLINE, running_slot=1)
         got = online_result(check_log)
@@ -434,14 +433,15 @@ def check_target_update_and_install(binary, profile, post_out, snapshot, post_ta
         world = Path(scratch)
         init_device_world(world, binary, profile, CUTOVER_VERSION, running_image=running_image)
         seed_http_from_catalog(world, post_out, snapshot, post_tags)
-        _, log = rust_preview.run(binary, world, CHECK_ONLINE)
+        entry = update_fixtures.open_update(profile == A4)
+        _, log = rust_preview.run(binary, world, [*entry, CONFIRM])
         got = online_result(log)
         assert got == READY, f'{profile.id}: expected OnlineCheck::Ready ({READY}), got {got}'
         target = snapshot.targets['v' + NEXT_STABLE, profile.id]
         card = world / 'card/Newt/Update'
         assert (card / 'newt.bin').read_bytes() == target.image, f'{profile.id}: staged newt.bin mismatch'
         assert (card / 'newt.manifest').read_bytes() == target.manifest, f'{profile.id}: staged manifest mismatch'
-        _, install_log = rust_preview.run(binary, world, [*OPEN_UPDATE, CONFIRM])
+        _, install_log = rust_preview.run(binary, world, [*entry, CONFIRM])
         assert 'Newt restarting into the new Newt' in install_log, f'{profile.id}: staged 0.16.0 did not install'
         app1 = (world / 'partitions/app1.bin').read_bytes()
         assert app1[:len(target.image)] == target.image, f'{profile.id}: installed app1 differs from 0.16.0'
@@ -449,13 +449,13 @@ def check_target_update_and_install(binary, profile, post_out, snapshot, post_ta
             f'{profile.id}: otadata did not arm app1 with STATE_NEW: {boot_selection(world)}')
 
 
-def assert_refusal_keeps_staged_files(world, binary, expected_code, label, expected_files):
+def assert_refusal_keeps_staged_files(world, binary, expected_code, label, expected_files, *, profile=X3):
     """Run Check with staged files already on the card and prove refusal performs no mutations."""
     card = world / 'card/Newt/Update'
     preview_driver.write_conf(world, {'card.trace': 'Newt/Update', 'card.trace.calls': '1'})
     trace_path = world / 'card-trace.txt'
     trace_path.unlink(missing_ok=True)
-    _, log = rust_preview.run(binary, world, CHECK_ONLINE_WITH_STAGED)
+    _, log = rust_preview.run(binary, world, [*update_fixtures.open_update(profile == A4), DOWN, CONFIRM])
     got = online_result(log)
     assert got == expected_code, f'{label}: expected OnlineCheck {expected_code}, got {got}'
     for name, expected_bytes in expected_files.items():
@@ -531,7 +531,7 @@ def check_swapped_pointer_refused(binary, profile, post_out, snapshot, post_tags
         (card / 'newt.manifest').write_bytes(staged.manifest)
         assert_refusal_keeps_staged_files(
             world, binary, WRONG_DEVICE, f'{profile.id} swapped pointer (WrongDevice)',
-            {'newt.bin': staged.image, 'newt.manifest': staged.manifest})
+            {'newt.bin': staged.image, 'newt.manifest': staged.manifest}, profile=profile)
 
 
 def check_pre_cutover_404_fails_closed(binary, profile, pre_out, snapshot, pre_tags,
@@ -547,7 +547,7 @@ def check_pre_cutover_404_fails_closed(binary, profile, pre_out, snapshot, pre_t
         (card / 'newt.manifest').write_bytes(staged.manifest)
         assert_refusal_keeps_staged_files(
             world, binary, NO_RELEASE, f'{profile.id} pre-cutover (NoRelease)',
-            {'newt.bin': staged.image, 'newt.manifest': staged.manifest})
+            {'newt.bin': staged.image, 'newt.manifest': staged.manifest}, profile=profile)
 
 
 def load_mutated_catalog(scratch, name, replacements):

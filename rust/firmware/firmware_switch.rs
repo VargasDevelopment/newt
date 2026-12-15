@@ -76,7 +76,7 @@ fn read(parts: &mut ImagePartitions<'_, '_>, slot: usize, name: &mut FirmwareNam
     let mut head = [0; 512];
     if parts.read_app(slot, 0, &mut head).is_err() { return SlotImage::Invalid; }
     *name = match update_card::firmware_name(&head) {
-        update_card::FirmwareName::Unknown => FirmwareName::Unknown,
+        update_card::FirmwareName::Unknown | update_card::FirmwareName::Eego => FirmwareName::Unknown,
         update_card::FirmwareName::CrossInk => FirmwareName::CrossInk,
         update_card::FirmwareName::CrossPoint => FirmwareName::CrossPoint,
     };

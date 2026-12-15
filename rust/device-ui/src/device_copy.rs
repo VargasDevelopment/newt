@@ -68,9 +68,15 @@ pub const TOO_LARGE: NamedCopy =
     line("Nothing was changed. The file is too large for this ", ", or it changed after Newt listed it.");
 pub const NOT_AN_APP: NamedCopy = line("Nothing was changed. The file is not a complete ", " app.");
 pub const KEEP_POWERED: NamedCopy = line("Do not turn off the ", " or remove the card.");
+pub const INSERT_CARD: &str = "Insert the SD card, then try again.";
 pub const WIFI_UNCONFIRMED: NamedCopy =
     line("Not confirmed. After restart the ", " may use the old or the new setting.");
-pub const LATEST_RUNNING: NamedCopy = line("No newer Newt on GitHub. This ", " has ");
+pub const CHECK_UPDATES: &[u8] = if cfg!(feature = "a4") { b"Check for updates" }
+    else { b"Check GitHub for updates" };
+pub const SAVE_TO_CHECK: &[u8] = if cfg!(feature = "a4") { b"Save a Wi-Fi network to check for updates." }
+    else { b"Save a Wi-Fi network to check GitHub for updates." };
+pub const LATEST_RUNNING: NamedCopy = if cfg!(feature = "a4") { line("No newer Newt. This ", " has ") }
+    else { line("No newer Newt on GitHub. This ", " has ") };
 pub const PANEL_UNVERIFIED: NamedCopy = line("", " / unverified");
 pub const PANEL_INCONCLUSIVE: NamedCopy = line("", " / panel probe inconclusive");
 pub const PANEL_UC8279: NamedCopy = line("", " / UC8279 detected");

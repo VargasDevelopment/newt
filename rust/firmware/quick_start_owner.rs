@@ -33,7 +33,7 @@ pub enum Route {
     Home,
     /// QuickStart state is already cleared; caller selects Settings/QuickStart.
     Settings,
-    /// Keep Settings and show its QuickStartSaveFailed notice (unconfirmed).
+    /// Keep Settings and report the opening failure.
     OpeningUnconfirmed,
 }
 

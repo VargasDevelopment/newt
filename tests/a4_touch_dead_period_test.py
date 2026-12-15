@@ -14,14 +14,14 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import page_turn_fixtures
 import preview_driver
 import rust_preview
+from a4_touch_journey_test import SETTINGS_Y
 from a4_touch_dead_period_support import (
     BOOKS, COVER, DRAWER, EARLIER, MENU, SETTINGS, STATS,
     case, check, expect_failure, lands, rejected, stats_world,
 )
 
 BACK = (76, 112)
-ROWS = dict(zip(("TimeZone", "TimeFormat", "SleepScreen", "Diagnostics", "Apps", "FirmwareSwitch", "Update",
-                 "Wifi", "About", "QuickStart", "Frontlight"), range(175, 700, 47)))
+ROWS = SETTINGS_Y
 # Rows on Sleep screen, Holiday outfits and Developer pages, top to bottom.
 PAGE_ROWS = ((87, 180), (87, 236), (87, 292), (87, 348))
 VERSION = (87, 276)

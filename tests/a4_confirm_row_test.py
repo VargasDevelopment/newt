@@ -15,7 +15,7 @@ import host_common
 import newt_package
 import preview_driver
 import rust_preview
-from a4_touch_journey_test import ink, panel_tap
+from a4_touch_journey_test import SETTINGS_Y, ink, panel_tap
 
 
 def taps_only(firmware, world, taps):
@@ -45,7 +45,7 @@ def screen(world):
 # its own action draws it as a row; these taps land on those rows.
 INERT = (4, 430)
 # Home's Settings tile, then Settings' fifth row, Apps.
-APPS = ((440, 658), (87, 363))
+APPS = ((440, 658), (87, SETTINGS_Y["Apps"]))
 
 
 def setup_summary(firmware):
@@ -75,7 +75,7 @@ def update_confirm_install(firmware):
         rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
         preview_driver.update_fixtures.write(world, update="newer", a4=True)
         payload = (world / "card/Newt/Update/newt.bin").read_bytes()
-        _, serial = taps_only(firmware, world, ((440, 658), (220, 457), (220, 180), (200, 296)))
+        _, serial = taps_only(firmware, world, ((440, 658), (220, SETTINGS_Y["Update"]), (220, 180), (200, 296)))
         assert "Newt restarting into the new Newt" in serial, "Update's Install row did not install"
         app1 = (world / "partitions/app1.bin").read_bytes()
         assert app1[:len(payload)] == payload and rust_preview.other_slot_selected(world), \

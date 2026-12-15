@@ -10,7 +10,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import host_common
 import rust_preview
 from a4_clock_update_test import write_a4_world
-from a4_touch_journey_test import panel_tap
+from a4_touch_journey_test import SETTINGS_Y, panel_tap
 
 
 def key(x, row):
@@ -22,7 +22,7 @@ SHIFT, DEL, SYMBOLS, SPACE, SAVE = key(72, 3), key(480, 3), key(84, 4), key(276,
 # The symbols layout has a row fewer: ABC sits where Shift does.
 LETTERS = key(84, 3)
 # Home's Settings tile, Settings' Wi-Fi row, then the fixture's first network.
-TO_PASSWORD = ((440, 658), (220, 504), (220, 237))
+TO_PASSWORD = ((440, 658), (220, SETTINGS_Y["Wifi"]), (220, 237))
 # "Read" (Shift for the capital), an early Save, then "4!", " x", Del, "z", Save: "Read4! z".
 TYPING = (SHIFT, key(204, 1), SHIFT, key(156, 1), key(84, 2), key(180, 2), SAVE,
           SYMBOLS, key(204, 0), key(240, 2), LETTERS, SPACE, key(180, 3), DEL, key(132, 3), SAVE)

@@ -26,9 +26,8 @@ TOGGLE = panel_tap(192, 58)
 CROSS = panel_tap(492, 56)
 HOME_HOLD = (0x03a0, 0x1020, 712)
 SETTINGS = panel_tap(449, 660)
-# Frontlight is Settings' last row, y 622-669; without a light ten rows spread
-# to pitch 51 and Quick start ends at y 662, so this tap then meets nothing.
-FRONTLIGHT_ROW = panel_tap(246, 665)
+# Frontlight ends at y 662. Without a light, Quick start ends at y 656.
+FRONTLIGHT_ROW = panel_tap(246, 659)
 RETRY = panel_tap(442, 257)
 NEXT, POWER = 5, 6
 LIFT = (65535, 0, 0)

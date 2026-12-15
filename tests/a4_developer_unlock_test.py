@@ -12,13 +12,14 @@ sys.path.insert(0, str(ROOT / "tests"))
 import host_common
 import preview_driver
 import rust_preview
+from a4_touch_journey_test import SETTINGS_Y
 from a4_confirm_row_test import INERT, keys_and_taps, screen
 
 # Home's Settings tile, Settings' About row, then five taps on About's Version
 # row open the first Newt. Its unlock is Previous, Next, Previous, Next on the
 # side keys: that page has no touch targets for them.
 VERSION = (87, 276)
-UNLOCK_TAPS = ((440, 658), (87, 551), *(VERSION,) * 5)
+UNLOCK_TAPS = ((440, 658), (87, SETTINGS_Y["About"]), *(VERSION,) * 5)
 UNLOCK = [*range(10, 10 + len(UNLOCK_TAPS)), 4, 5, 4, 5]
 TEST_BUILDS = (87, 180)
 # Test builds' value at the right of its row, as byte columns of the 69-byte rows.
