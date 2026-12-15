@@ -25,6 +25,7 @@ HEADER = ROOT / 'rust/salamander/board/native/a4_wake_trace.h'
 RINGS = ('ui', 'loader', 'input')
 MILESTONES = ('setup', 'mount', 'panel_ready', 'route', 'loan', 'stats_rtc', 'paint_start',
               'drf1', 'drf2', 'gsl_ready', 'first_input')
+READING_WAKE_PAINT = 3
 GRAY_PAINT = 0x10
 POWER_BUTTON = 4  # salamander::a4::Buttons::Power
 NB_OK = 0  # board.h
@@ -172,7 +173,7 @@ def paints(ui):
     for record in ui:
         event = record.event
         if event in ('PanelReady', 'VcomSample'):
-            cold = True  # The controller was begun, so the next B/W paint drives twice.
+            cold = True  # The first ordinary B/W paint needs a conditioning drive.
             ready = True
         elif event == 'RoleBegin':
             if role is not None:
@@ -189,7 +190,8 @@ def paints(ui):
                 raise TraceError('nested paints')
             if not ready:
                 raise TraceError(f'paint at {record.at} before the panel was ready')
-            paint = Paint(record.arg, record.at, role, cold and record.arg != GRAY_PAINT, [])
+            conditioning = cold and record.arg not in (READING_WAKE_PAINT, GRAY_PAINT)
+            paint = Paint(record.arg, record.at, role, conditioning, [])
         elif event == 'BusyBegin':
             if paint is None or busy is not None:
                 raise TraceError(f'BUSY wait outside a paint at {record.at}')

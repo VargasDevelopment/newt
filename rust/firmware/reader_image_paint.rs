@@ -117,7 +117,7 @@ impl Runtime {
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
             let refresh = if full && !inverse { Refresh::Full } else { Refresh::Fast };
             #[cfg(feature = "a4")]
-            let refresh = if ui.displayed.matches_wake(page) && !events.control.cancelled()
+            let refresh = if ui.displayed.matches_wake(page)
                 && check == newt_core::resume_picture::Check::None && self.exact_reading_wake()
             { Refresh::ReadingWake } else { refresh };
             panel_binary(home, ui, refresh, "reader")?;

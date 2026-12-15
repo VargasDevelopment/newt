@@ -194,9 +194,6 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
         Display::HALF_REFRESH, Display::FAST_REFRESH};
     auto& panel = *static_cast<Display*>(display);
 #if FREEINK_DEVICE_EEGO_A4
-    wake_trace::Paint paint{uint16_t(mode)};
-    salamander::a4::discard_boot_clock();
-    salamander::a4::start_touch();
     auto refresh = modes[mode];
     if (reading_wake) {
         const auto pin = BoardConfig::EEGO_A4.batteryChargeStatus;
@@ -207,6 +204,9 @@ int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off) {
             refresh = Display::READING_WAKE;
         }
     }
+    wake_trace::Paint paint{uint16_t(refresh)};
+    salamander::a4::discard_boot_clock();
+    salamander::a4::start_touch();
     panel.displayBuffer(refresh, false);
     salamander::a4::schedule_idle();
     return paint.done(panel.displayCommitted()) ? NB_OK : NB_IO;

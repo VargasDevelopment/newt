@@ -48,7 +48,7 @@ def naive(rings):
             next(r.at for r in after if r.event == 'BusyEnd'))
 
 
-def retag(dump, ring, index, event=None, at=None):
+def retag(dump, ring, index, event=None, at=None, arg=None):
     """Rewrite one record in place, keeping every count consistent."""
     lines, seen = dump.splitlines(), -1
     for i, line in enumerate(lines):
@@ -58,6 +58,7 @@ def retag(dump, ring, index, event=None, at=None):
             if seen == index:
                 fields[3] = at or fields[3]
                 fields[4] = event or fields[4]
+                fields[5] = arg or fields[5]
                 lines[i] = ' '.join(fields)
                 return '\n'.join(lines) + '\n'
     raise AssertionError(f'no record {index} in {ring}')
@@ -164,6 +165,19 @@ class WakeTraceTest(unittest.TestCase):
             ('MountEnd', 150_000, 4), ('PanelReady', 180_000, 0),
             ('MountBegin', 190_000, 0), ('MountEnd', 240_000, 0)])
         self.assertEqual(summarize(retry)['steps_ms'][1], {'from': 'panel_ready', 'to': 'mount', 'ms': 60.0})
+
+    def test_reading_wake_names_one_drive_with_or_without_a_visible_power_wait(self):
+        dump = self.dumps['cold-page']
+        begin = index_of(dump, 'ui', 'PaintBegin', self.ids)
+        visible = retag(dump, 'ui', begin, arg='0003')
+        busy = index_of(visible, 'ui', 'BusyBegin', self.ids)
+        short = retag(retag(visible, 'ui', busy, event='0010'), 'ui', busy + 1, event='0010')
+        for trace, labels in ((visible, ['power', 'drf']), (short, ['drf'])):
+            summary = summarize(parse(trace, self.ids))
+            self.assertFalse(summary['target']['cold'])
+            self.assertEqual([wait['label'] for wait in summary['target']['waits']], labels)
+            self.assertIsNone(summary['milestones_us']['drf1'])
+            self.assertEqual(summary['milestones_us']['drf2'], 1_400_000)
 
     def test_cold_page_names_both_drives(self):
         summary = summarize(parse(self.dumps['cold-page'], self.ids))

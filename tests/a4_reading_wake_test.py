@@ -64,7 +64,7 @@ def wake(firmware, root):
             assert "storage-warning=1" in log
         else:
             shutil.copytree(seed, world)
-        if name in ("picture", "opening", "different", "corrupt-picture", "picture-footer"):
+        if name in ("picture", "opening", "different", "corrupt-picture", "picture-footer", "picture-back"):
             drop_pages(world)
         if name == "book-missing":
             (world / "card/Newt/Books/Lantern.epub").unlink()
@@ -132,12 +132,16 @@ def wake(firmware, root):
             assert "actual_character=470 " in log and "reader_open=1" in log, name
         if name in ("picture", "different", "picture-footer"):
             assert SHOWN in log
+        if name in ("page-back", "picture-back"):
+            assert SHOWN not in log and "STATUS screen=0 " in log, name
         if name == "different":
             assert "Reader picture miss" in log and trace.read_text().count("binary-") == 2
         print(f"PASS {name} reading-wake={actual}", flush=True)
 
     check("page", True)
     check("picture", True)
+    check("page-back", **{"open.back": "/Pages/", "open.after_refresh": 0})
+    check("picture-back", **{"open.back": "/resume.pic", "open.after_refresh": 0, "open.skip": 2})
     for name in ("book-missing", "opening", "different", "corrupt-picture", "missing", "corrupt", "rejected", "recovery",
                  "stale", "unconfirmed", "settings", "no-frame", "amv", "broken-calibration"):
         check(name)
@@ -156,12 +160,15 @@ def wake(firmware, root):
     check("usb", **{"wake.cause": 13})
     check("save-failure", **{"store.refuse": "nvs-set:newt_vcom"})
     if negative_controls(__file__):
-        # Keep the live pixels identical but report a different actual locator.
-        mismatch = rust_preview.control([("reader_image_wake.rs",
-            "self.wake.initial_reader_attempt(outcome, &observation, policy as u8);",
-            "self.wake.initial_reader_attempt(outcome, &observation, policy as u8); self.wake.actual_character += 1;")],
-            optimize=False, a4=True)
-        check("inexact", binary=mismatch)
+        # Keep the live pixels identical while varying only the observed restore.
+        observe = "self.wake.initial_reader_attempt(outcome, &observation, policy as u8);"
+        mismatch = ("reader_image_wake.rs", observe, observe + " self.wake.actual_character += 1;")
+        check("inexact", binary=rust_preview.control([mismatch], optimize=False, a4=True))
+        pending = ("reader_image_wake.rs", observe, observe + " self.wake.attempt = Attempt::Pending;")
+        check("pending", binary=rust_preview.control([pending], optimize=False, a4=True))
+        bypass = ("reader_image_wake.rs", "wake.attempt == Attempt::Succeeded", "true")
+        check("pending-bypass", True, binary=rust_preview.control([pending, bypass], optimize=False, a4=True))
+        print("PASS negative control removed live attempt guard")
         for name, source, old, new in (
             ("selected-corrupt", "boot", "self.selection.selection_verified(&mut || self.session.is_none())", "true"),
             ("font-corrupt", "boot", "home.preferences.view_restored", "true"),
