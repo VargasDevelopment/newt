@@ -45,6 +45,12 @@ test names selects every control. A test that mixes positive checks and
 controls asks `gate_tier.negative_controls(__file__)`; run by hand, outside the
 gate, it runs both.
 
+The installer's positive checks run once with `--cases-only`. When selected,
+its Vitest and public bundle controls run in two separate phases with
+`--controls-only --part=1/2` and `--controls-only --part=2/2`. Each phase
+uses a different shard in public CI. Run
+`python3 tests/installer_test.py --negative-controls` for the whole set locally.
+
 The same selection includes Rust test packets and top-level validation/config
 inputs under `rust/`, plus `rust-health/`. A family owns its adapter and packet;
 named shared inputs select every family that uses them. Unowned inputs select

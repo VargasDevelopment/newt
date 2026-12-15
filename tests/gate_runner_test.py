@@ -565,7 +565,8 @@ class PlanTests(unittest.TestCase):
         control_renamed -= standalone_controls
         fat_controls = 'reading_state_fat_test.py --controls-only'
         split_controls = {f'{script} --controls-only --part={part}/{count}'
-                          for script, count in (('preview_reader_save_timeout_test.py', 2), ('slot_vectors_test.py', 3))
+                          for script, count in (('installer_test.py', 2), ('preview_reader_save_timeout_test.py', 2),
+                                                ('slot_vectors_test.py', 3))
                           for part in range(1, count + 1)}
         for chosen in ((), ('bench_flash_test.py', 'installer_test.py')):
             with self.subTest(chosen=chosen):
@@ -576,7 +577,7 @@ class PlanTests(unittest.TestCase):
                 kept = {name for name in control_renamed if name.split()[0] in chosen}
                 expected_dropped = (control_renamed - kept) | full_renamed
                 full_only = standalone_controls | {fat_controls} | split_controls
-                self.assertEqual(dropped, expected_dropped | full_only)
+                self.assertEqual(dropped, expected_dropped | {name for name in full_only if name.split()[0] not in chosen})
                 # A renamed phase still runs, without its dropped tier flags.
                 for name in expected_dropped:
                     self.assertIn(' '.join(part for part in name.split() if part not in tier_flags),

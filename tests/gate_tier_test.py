@@ -174,6 +174,45 @@ class ControlSelectionTests(unittest.TestCase):
                     expected.append(f'{script} --controls-only')
                 self.assertCountEqual(phases, expected)
 
+    def test_installer_shards_cover_both_control_families_once(self):
+        import installer_test as installer
+
+        root = gate_plan.ROOT
+        script = 'installer_test.py'
+        owners = gate_tier.changed_tests(root, [f'tests/{script}'])
+        self.assertIn(script, owners)
+        cases = f'{script} --cases-only'
+        controls = [f'{script} --controls-only --part={part}' for part in ('1/2', '2/2')]
+        for included, expected in (('all', [cases, *controls]), (','.join(owners), [cases, *controls]),
+                                   ('', [cases]), ('other_test.py', [cases])):
+            with self.subTest(included=included):
+                phases = [(index, phase) for index in range(7)
+                          for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                          if phase.name.split()[0] == script]
+                self.assertCountEqual([phase.name for _, phase in phases], expected)
+                self.assertEqual(len({index for index, _ in phases}), len(expected))
+
+        quick = [p for p in gate_plan.quick('linux', False) if p.name.split()[0] == script]
+        self.assertCountEqual([p.name for p in quick], [cases, *controls])
+        with patch.object(installer, 'BIN', root), patch.object(installer, 'run_controls') as run:
+            for phase in quick:
+                if '--controls-only' in phase.command:
+                    installer.main(phase.command[3:])
+            for index, family in enumerate((installer.CONTROLS, installer.BUNDLE_CONTROLS)):
+                parts = [call.args[index] for call in run.call_args_list]
+                self.assertCountEqual([row for part in parts for row in part], family.items())
+                self.assertLessEqual(abs(len(parts[0]) - len(parts[1])), 1)
+
+    def test_installer_rejects_ambiguous_or_unknown_parts(self):
+        import installer_test as installer
+
+        for flags in (['--part=1/2'], ['--cases-only', '--part=1/2'], ['--negative-controls', '--part=1/2'],
+                      ['--controls-only', '--part=1/3'], ['--controls-only', '--part=1/2', '--part=2/2'],
+                      ['--cases-only', '--controls-only']):
+            with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
+                installer.main(flags)
+            self.assertEqual(error.exception.code, 2)
+
     def test_slot_vector_shards_match_standalone_selection(self):
         import slot_vectors_test as slots
 
