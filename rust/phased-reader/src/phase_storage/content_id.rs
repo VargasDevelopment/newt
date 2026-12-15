@@ -62,7 +62,6 @@ pub fn content_id_v2(
             let total = book.header().spine;
             if spine == 0 {
                 spines = total;
-                stream.write(&total.to_le_bytes())?;
             } else if total != spines { return Err(Status::Stale); }
             let count = batch.len().min((total - spine) as usize);
             for (i, slot) in batch[..count].iter_mut().enumerate() {
@@ -73,6 +72,7 @@ pub fn content_id_v2(
             }
             Ok(count)
         })?;
+        if spine == 0 { stream.write(&spines.to_le_bytes())?; }
         let r = io(&mut Parts(parts.0), backend)?;
         let mut xml = Workflow { source: &mut *source, backend: r.backend, decoder: r.decoder,
             buffer: r.xml_buffer, filter: r.filter, policy: Some(policy) };

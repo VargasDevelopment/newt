@@ -606,7 +606,7 @@ where
                 opening_presence: None,
                 session_checkpoint: false,
                 info: &device_info,
-                cancel: &Never,
+                cancel: &Never, input_pending: &|| false,
                 now: clock_now,
                 sleep: None,
                 zone: newt_core::time_zone::TimeZone::Utc,

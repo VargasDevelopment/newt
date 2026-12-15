@@ -4,7 +4,7 @@
 use super::*;
 use newt_reader_ui::ReaderSource;
 use newt_core::{
-    producer_policy::{ProducerReceipt, Stop as ProducerStop}, reading_stats::StatsState,
+    admission::Yield, producer_policy::ProducerReceipt, reading_stats::StatsState,
     reading_stats_store::{StatsBackend, StatsLoad, StatsSave, StatsStore, StatsTitle},
     xml_session::SourcePolicy, zip_window::source::BookSource,
 };
@@ -31,12 +31,12 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         &mut self, io: &'io UiIo, card: &mut P,
         resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
         source: &mut impl newt_reader_ui::SourceOperations, digest: &Digest, request: &BookRequest<'_>,
-        producer: &ProducerCallbacks<'_>,
+        on_yield: Yield<'_>,
     ) -> bool {
         if request.cancelled() || self.facts.barrier_owed() || !source.source_verified() || source.digest() != *digest
             || self.checkpoint.acknowledged_for(digest).is_none() { return false; }
         let mut capture = |book: Source<'_, '_>| {
-            self.capture(io, card, resources, book, digest, request, producer)
+            self.capture(io, card, resources, book, digest, request, on_yield)
         };
         source.with_producer_source(|s| s.map(|s| capture(Source::Reader(s))))
             .unwrap_or_else(|| capture(Source::Strict(source)))
@@ -47,7 +47,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
     fn capture<'io, P: CardPort>(
         &mut self, io: &'io UiIo, card: &mut P,
         resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        mut book: Source<'_, '_>, digest: &Digest, request: &BookRequest<'_>, producer: &ProducerCallbacks<'_>,
+        mut book: Source<'_, '_>, digest: &Digest, request: &BookRequest<'_>, on_yield: Yield<'_>,
     ) -> bool {
         // Index queries use the same Pages owner between the two state loans.
         if !resources.pages.0.access().release_for_state() { return false; }
@@ -67,8 +67,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
 
         // Mark finished runs in a foreground duty. Poll queued input there
         // too, independently of the reader's existing deadline and Back key.
-        let began = (request.now)();
-        let stop = Stop(&|| request.cancelled() || (producer.stop)(began) == ProducerStop::Interrupted);
+        let stop = Stop(&|| request.cancelled() || (request.input_pending)());
         let result = resources.storage.with_frame_scratch(|scratch| {
             if missing {
                 let mut read = |raw: &mut dyn BookSource| {
@@ -80,11 +79,11 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                     Source::Reader(s) => s.with_held_source(read).flatten(),
                     Source::Strict(s) => read(*s),
                 };
-                if parsed.is_none() { return false; }
+                if parsed.is_none() || !title.has_title() { return false; }
             }
             if stop.cancelled() { return false; }
             let id = book.verified_read(|source| {
-                compute_id(source, digest, resources.pages, &mut resources.parser, &stop, producer.yield_now, scratch)
+                compute_id(source, digest, resources.pages, &mut resources.parser, &stop, on_yield, scratch)
             });
             if let Some(id) = id { title.set_content_id_v2(&id); }
             // An unreadable later chapter must not cost a new book its label.
@@ -138,7 +137,7 @@ fn persist<B: StatsBackend>(stats: &mut StatsStore<'_, B>, title: &mut StatsTitl
 #[inline(never)]
 fn compute_id(
     source: &mut dyn BookSource, digest: &Digest, pages: &mut impl newt_phased_reader::phase_storage::ReadScope,
-    parser: &mut Expat, stop: &Stop<'_>, on_yield: newt_core::admission::Yield<'_>, scratch: &mut [u8],
+    parser: &mut Expat, stop: &Stop<'_>, on_yield: Yield<'_>, scratch: &mut [u8],
 ) -> Option<Digest> {
     // SAFETY: the reader holds the live Board on the UI task under the pinned
     // SDK. This independent context is dropped before persistence.

@@ -1,4 +1,4 @@
-"""Check Model 2 Stats identity in the real A4 reader against independent CC0 vectors."""
+"""Check Model 2 Stats identity in the real reader against independent CC0 vectors."""
 import hashlib
 import io
 import zipfile
@@ -80,14 +80,54 @@ def compatible_copies(firmware):
         assert capture(firmware, damaged) == (0, bytes(32)), "Partial spine identity"
 
 
-def backfill(firmware):
-    def legacy(record):
-        if record[20:24] == b"NWTL":
-            record[64] = 0
-            record[68:100] = bytes(32)
-            record[100] = ord("X")
-            record[248:252] = fnv(record[20:248]).to_bytes(4, "little")
+def legacy(record):
+    if record[20:24] == b"NWTL":
+        record[64] = 0
+        record[68:100] = bytes(32)
+        record[100] = ord("X")
+        record[248:252] = fnv(record[20:248]).to_bytes(4, "little")
 
+
+def mark_finished(firmware, keys):
+    # Repeat a resolved member across the 16-entry batch boundary.
+    out = io.BytesIO()
+    with zipfile.ZipFile(preview.SAMPLE) as original, zipfile.ZipFile(out, "w") as copy:
+        for name in original.namelist():
+            body = original.read(name)
+            if name.endswith(".opf"):
+                first = b'<itemref idref="one"/>'
+                body = body.replace(first, first * 16)
+            copy.writestr(name, body)
+    expected = bytes.fromhex("a4f145b64a0caff244b5ba8018b288d2322e46eddf0114522aab7155376bd5aa")
+    with host_common.native_fixture_root() as world:
+        preview.world(firmware, world, preview.parse(["--library-fixture", "empty"]))
+        books = world / "card/Newt/Books"
+        books.mkdir(exist_ok=True, parents=True)
+        (books / "Book.epub").write_bytes(out.getvalue())
+        preview.write_conf(world, {"script.next-press-ms": 300, "add-books.battery": 14,
+                                  "add-books.charging": "off", "telemetry": "sample"})
+        rust_preview.run(firmware, world, keys)
+        path, = (world / "card/Newt/Stats").glob("st*.nrs")
+        title = newest(path)
+        if title[44] != 2 or title[48:80] != expected:
+            return "Mark finished missed the second batch"
+
+        # A legacy label skips OPF parsing. Stall a block read in the identity
+        # pass, then close the menu and turn through an uncached chapter.
+        preview.reseal_records(path, legacy)
+        saved = path.read_bytes()
+        preview.fresh(world)
+        preview.write_conf(world, {"card.slow": "/Books/", "card.slow.press": len(keys),
+                                   "card.slow.skip": 3, "card.trace": "/Books/", "card.trace.time": 1})
+        rust_preview.run(firmware, world, (*keys, preview.BACK, *([preview.RIGHT] * 12)))
+        assert "stall " in (world / "card-trace.txt").read_text()
+        assert path.read_bytes() == saved, "Committed an interrupted identity"
+        log = (world / "receipt.txt").read_text()
+        if "reader_open=1" not in log or "actual_spine=0 " in log:
+            return "A stopped identity pass broke the next chapter"
+
+
+def backfill(firmware):
     with host_common.native_fixture_root() as world:
         preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
         books = world / "card/Newt/Books"

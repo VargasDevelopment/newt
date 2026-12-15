@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
+import stats_content_id  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT_MINUTE, QUEUED = range(9)
@@ -580,7 +581,12 @@ def cancelled_and_error_notices_stay_honest(binary):
             return 'explicit MarkFinished on the reopened replacement did not mark it finished'
 
 
+def mark_identity(binary):
+    return stats_content_id.mark_finished(binary, (CONFIRM, CONFIRM, *QUEUED_MENU_MARK))
+
+
 CASES = (
+    mark_identity,
     mark_finished_immediately_across_open_paths,
     last_page_fast_open_preserves_requested_mark,
     books_no_nb_commits_progress_and_destination,
@@ -591,6 +597,8 @@ CASES = (
 )
 
 CONTROLS = (
+    (mark_identity, 'reader_image_action.rs',
+     'self.receipt_reload_owed |= events.control.cancelled();', ''),
     (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
      '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
      '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),

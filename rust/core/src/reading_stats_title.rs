@@ -72,6 +72,7 @@ impl StatsTitle {
         bytes[46] = copy(&mut bytes[AUTHOR..END], author);
         Self(bytes)
     }
+    pub fn has_title(&self) -> bool { self.0[45] != 0 }
     pub fn has_identity(&self) -> bool { self.0[44] != 0 }
 
     pub fn set_content_id_v2(&mut self, id: &StatsDigest) {
