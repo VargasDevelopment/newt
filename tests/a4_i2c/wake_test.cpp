@@ -3,6 +3,7 @@
 #include "a4_display.h"
 #include "a4_panel.h"
 #include "a4_peripherals.h"
+#include "a4_power.h"
 #include "a4_wake_trace.h"
 #include "frame_check.h"
 #include "wake_test.h"

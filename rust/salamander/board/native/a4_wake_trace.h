@@ -26,7 +26,7 @@ namespace salamander::a4::wake_trace {
     X(ClockEnd, 0x09)       /* arg: 1 valid time */ \
     X(Loan, 0x0a)           /* first successful build-storage loan only */ \
     X(GslStart, 0x0b)       /* touch lease taken */ \
-    X(PaintBegin, 0x0c)     /* arg: B/W refresh mode 0..2, or 0x10 gray */ \
+    X(PaintBegin, 0x0c)     /* arg: B/W 0..2, 3 Reading wake, 0x10 gray */ \
     X(BusyBegin, 0x0d)      /* SDK hook, about 20 ms into a BUSY wait */ \
     X(BusyEnd, 0x0e) \
     X(PaintEnd, 0x0f)       /* arg: 1 committed */ \

@@ -87,7 +87,9 @@ The firmware composes the regional display and producer policy patches over the
 official FreeInk pin. The display patch retains the qualified X3 waveform bytes
 and the UC8253 split refresh. It uses upstream's equal-plane UC8279d policy on an
 unknown B/W baseline. For UC8279C, it uses the stock Factory B four-gray rows and
-limits consecutive Fast refreshes. Salamander owns the A4 calibration record,
+limits consecutive Fast refreshes. A verified A4 Reading wake uses one full
+equal-plane refresh when the saved page and footer match. Other first B/W
+paints keep the inverse pass. Salamander owns the A4 calibration record,
 idle service, and GPIO6 selection. The standalone cover decoder patch records
 the historical source used for the Rust port.
 

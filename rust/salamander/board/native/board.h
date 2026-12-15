@@ -41,7 +41,7 @@ struct nb_storage { uint8_t *data; size_t len; };
  * No exception/longjmp may cross this ABI. Raw callers enforce this protocol. */
 int32_t nb_lend_build(void *display, struct nb_storage *out);
 void nb_return_build(void *display);
-/* Blocking only: mode 0 full, 1 half, 2 fast. No async shadow allocation.
+/* Blocking only: mode 0 full, 1 half, 2 fast, 3 verified Reading wake (A4 only). No async shadow allocation.
  * Success means SDK returned, not a measured successful physical refresh. */
 int32_t nb_update(void *display, uint32_t mode, uint32_t turn_off);
 int32_t nb_panel_sleep(void *display);

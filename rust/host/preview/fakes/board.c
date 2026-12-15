@@ -112,6 +112,12 @@ void nb_return_build(void *d) {
 }
 int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     if (!d || lent) return NB_NULL;
+#ifdef NEWT_PREVIEW_A4
+    if (mode == 3) {
+        preview_trace_panel("reading-wake");
+        mode = 0;
+    }
+#endif
     if (mode > 2 || off > 1) return NB_MODE;
 #ifdef NEWT_PREVIEW_A4
     preview_a4_paint();
@@ -242,7 +248,7 @@ int32_t nb_boot(struct nb_boot *out) {
     switch (preview_boot_kind()) {
     case 1: *out = (struct nb_boot){3, 0, 0, 0}; break;  /* ESP_RST_SW */
 #ifdef NEWT_PREVIEW_A4
-    case 2: *out = (struct nb_boot){8, 3, 0, 1}; break;  /* ESP_RST_DEEPSLEEP, EXT1 wake */
+    case 2: *out = (struct nb_boot){8, (uint32_t)preview_conf_long("wake.cause", 3), 0, 1}; break;  /* ESP_RST_DEEPSLEEP, EXT1 wake */
 #else
     case 2: *out = (struct nb_boot){8, 7, 0, 1}; break;  /* ESP_RST_DEEPSLEEP, GPIO wake */
 #endif
@@ -253,7 +259,17 @@ int32_t nb_boot(struct nb_boot *out) {
 
 /* RTC memory: zero after power-on, kept across restart and deep sleep. */
 struct retained_regions { uint32_t *sleep; size_t sleep_words; uint32_t *sd; size_t sd_words; };
+#ifdef NEWT_PREVIEW_A4
+static uint32_t retained[17 + 35 + 2];
+uint64_t nb_a4_exchange_sleep_frame(uint64_t value) {
+    uint64_t previous;
+    memcpy(&previous, retained + 52, sizeof previous);
+    memcpy(retained + 52, &value, sizeof value);
+    return previous;
+}
+#else
 static uint32_t retained[17 + 35];
+#endif
 static int retained_loaded;
 int32_t nb_retained_words(struct retained_regions *out) {
     if (!retained_loaded) {

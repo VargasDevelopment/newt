@@ -19,6 +19,7 @@ VCOM_SOURCE = ROOT / "rust/salamander/board/a4_vcom.rs"
 CONTROL_WRAPPER = """
 pub struct Board<'a> {
     display: core::ptr::NonNull<core::ffi::c_void>,
+    vcom_restored: bool,
     _life: core::marker::PhantomData<&'a mut ()>,
 }
 #[unsafe(no_mangle)]
@@ -59,20 +60,20 @@ pub(super) fn verify_vcom_controls() {
         }
         fn readback_durable(&self) -> bool { true }
     }
-    let mut board = crate::Board { display: core::ptr::NonNull::dangling(), _life: core::marker::PhantomData };
+    let mut board = crate::Board { display: core::ptr::NonNull::dangling(), vcom_restored: false, _life: core::marker::PhantomData };
     let mut stored = FakeNvs::default();
     assert!(board.calibrate_vcom(&mut stored).is_err() && stored.0 == [None; 2],
             "failed frame consumed calibration");
     assert_eq!(RecordStore::<_, Calibration, 20>::new(&mut stored).save(([0x38, 0x3c, 0x3a], 0)), Commit::Saved);
     let mut cold_boot = FakeNvs(stored.0);
-    assert_eq!(calibrate(&mut cold_boot, || panic!("cold boot attempted a fourth AMV")), 0x3a);
+    assert_eq!(calibrate(&mut cold_boot, || panic!("cold boot attempted a fourth AMV")), (0x3a, true));
 
     let mut failing = FakeNvs::default();
     for _ in 0..3 {
-        assert_eq!(calibrate(&mut failing, || 4), STOCK);
+        assert_eq!(calibrate(&mut failing, || 4), (STOCK, false));
     }
     let mut after_cap = FakeNvs(failing.0);
-    assert_eq!(calibrate(&mut after_cap, || panic!("sampling continued past failure cap")), STOCK);
+    assert_eq!(calibrate(&mut after_cap, || panic!("sampling continued past failure cap")), (STOCK, false));
 }
 """
 CONTROLS = (

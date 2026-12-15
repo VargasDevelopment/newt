@@ -88,8 +88,13 @@ impl Runtime {
             let panels = Some(&mut *ui.panels);
             #[cfg(not(feature = "dev-usb"))]
             let panels = None;
-            display::blocking_binary(&mut home.bus.board, panels,
-                if full && !inverse { Refresh::Full } else { Refresh::Fast }, "resume-picture")?;
+            let refresh = if full && !inverse { Refresh::Full } else { Refresh::Fast };
+            #[cfg(feature = "a4")]
+            let refresh = if self.exact_picture_wake(&binding) && !control.cancelled()
+                && !ui.displayed.frontlight.as_ref().is_some_and(|drawer| drawer.is_open())
+                && ui.displayed.matches_wake(Some(Record::crc(logical)))
+            { Refresh::ReadingWake } else { refresh };
+            display::blocking_binary(&mut home.bus.board, panels, refresh, "resume-picture")?;
         }
         ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, control);
         self.picture.shown(ui.displayed.generation, logical);

@@ -16,10 +16,24 @@ use newt_core::{
 use newt_input_policy::UiControl;
 use newt_stage_home::{HeaderInfo, HomeData, HomeFocusStyle, HomePlane, HomeStyle, PreparedHomeCover};
 
+/// The previous page can cross only a successful gray Sleep publication.
+/// Any intervening display completion clears the evidence.
+#[cfg(feature = "a4")]
+#[derive(Default)]
+pub(crate) enum ReadingFrame {
+    #[default]
+    None,
+    Wake(u32),
+    Page(u32),
+    Sleep(u32),
+}
+
 /// Frozen display_receipt.h: current only after a blocking display return.
 #[derive(Default)]
 pub struct DisplayReceipt {
     pub generation: u32,
+    #[cfg(feature = "a4")]
+    pub(crate) reading_frame: ReadingFrame,
     #[cfg(feature = "a4")]
     pub(crate) frontlight: Option<super::frontlight::Drawer>,
     pub touch: newt_input_policy::touch_dispatch::DeviceTouch,
@@ -60,6 +74,11 @@ impl Drop for Composition<'_> {
     }
 }
 impl DisplayReceipt {
+    #[cfg(feature = "a4")]
+    pub(crate) fn matches_wake(&self, page: Option<u32>) -> bool {
+        !self.valid && matches!(self.reading_frame, ReadingFrame::Wake(crc) if Some(crc) == page)
+    }
+
     pub fn orientation(&self) -> Orientation { self.orientation }
 
     // The resume picture and the fully composed page must include the same
@@ -128,6 +147,8 @@ impl DisplayReceipt {
 
     fn finish(&mut self, orientation: Orientation, gray: bool, overlay: bool, refresh_ms: u32) {
         if let Some(touch) = self.touch.get() { touch.completed(orientation); }
+        #[cfg(feature = "a4")]
+        { self.reading_frame = ReadingFrame::None; }
         self.orientation = orientation;
         self.grayscale = gray;
         self.overlay = gray && overlay;
@@ -464,7 +485,7 @@ impl BinaryPanel for ReaderPanel<'_, '_> {
 }
 
 fn binary_panel(board: &mut impl BinaryPanel, ring: Option<&mut PanelRing>, refresh: Refresh, reason: &str) -> Result<(), Error> {
-    let mode = if matches!(refresh, Refresh::Full) { "full" } else { "fast" };
+    let mode = if refresh.is_full() { "full" } else { "fast" };
     traced_panel(board, ring, mode, reason, |board| board.update(refresh).map(|()| true)).map(|_| ())
 }
 

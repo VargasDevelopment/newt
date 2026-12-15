@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the composed UC8279C driver over a clocked recording bus."""
 from pathlib import Path
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -20,12 +21,18 @@ def recording_bus(library, source):
     stub = (library / "test/host/pro_stubs/EpdBus.h").read_text()
     stub = stub.replace("#include <vector>", '#include <vector>\n#include "Arduino.h"')
     stub = replace(stub, "  void cmd(uint8_t c) { assert(!transaction); writes.push_back({c,{}}); }", """
+  int fail = -1;
+  bool stuck = false;
   bool powered = false;
   unsigned long asserted = 0, released = 0, measure_duration = 9400;
   uint8_t measure_value = 0x3a;
   unsigned reads = 0;
   void cmd(uint8_t c) {
     assert(!transaction);
+    if (c == 0x04 || c == 0x12 || c == 0x02) {
+      asserted = fakeMillis + 1;
+      released = fakeMillis + (fail != c ? 8 : stuck ? 40000 : 0);
+    }
     if (c == 0x04) {
       assert(!powered);
       powered = fakePowered = true;
@@ -50,6 +57,7 @@ def recording_bus(library, source):
   }""")
     stub = replace(stub, "bool isBusy() const { return false; }",
                    "bool isBusy() const { return fakeMillis >= asserted && fakeMillis < released; }")
+    stub = stub.replace("++waits;", "++waits; if (isBusy()) fakeMillis = std::min(released, fakeMillis + 30001);")
     (source / "bus/EpdBus.h").write_text(stub)
 
 
@@ -129,10 +137,18 @@ inline void nvs_close(nvs_handle_t) {}
     program = root / "ledger"
     compile_test = [COMPILER, "--no-default-config", "-std=c++17", "-Wall", "-Wextra",
                     "-Werror", "-Wno-unused-parameter", *SANITIZERS, "-I", str(root), "-I", str(source),
+                    "-I", str(ROOT / "rust/salamander/board/native"),
                     str(ROOT / "tests/a4_display_ledger.cpp"), str(driver), str(vcom), "-o", str(program)]
 
     subprocess.run(compile_test, check=True, cwd=ROOT)
     subprocess.run([program], check=True, cwd=root)
+    for bank, expected in (
+        ("gc", "1ed90690ea30f78caf3e89c96693314e60023dcb9bc0257099d56fadc0ae1ed0"),
+        ("half", "a75544ecb058a2a84b22646e07f8d98b781fbc60eadb6b2dbe865c258ea640c6"),
+        ("gray", "c38ac9c0085d1fe35c50d3632e8d58474a59093a9b03ce25adc84929ffab731b"),
+    ):
+        assert hashlib.sha256((root / f"{bank}.lut").read_bytes()).hexdigest() == expected, bank
+        print(f"PASS UC8279C {bank} LUT bytes")
     if not negative_controls(__file__):
         return
     for file, old, new, message in (
@@ -147,9 +163,15 @@ inline void nvs_close(nvs_handle_t) {}
         (driver, "!_redriveAfterGray && !afterGray3 &&", "!afterGray3 &&", "gray-to-B/W is a full bipolar refresh"),
         (driver, "A4_UC8279C_GRAY_LUT + i * A4_UC8279C_GRAY_RECORD_LENGTH, A4_UC8279C_GRAY_RECORD_LENGTH);",
          "A4_UC8279C_GRAY_LUT + i * A4_UC8279C_GRAY_RECORD_LENGTH, A4_UC8279C_GRAY_RECORD_LENGTH - 1);", "LUT record size"),
-        (driver, "  powerOff(bus);\n  // EpdBus", "  // EpdBus", "reset while powered"),
+        (driver, "  powerOff(bus);\n  if (_fault) return;\n  // EpdBus", "  // EpdBus", "reset while powered"),
         (driver, "  powerOff(bus);\n}\n\nvoid Uc8279cA4Driver::deepSleep", "}\n\nvoid Uc8279cA4Driver::deepSleep", "missing idle POF"),
-        (driver, "  powerOff(bus);\n  const uint8_t check", "  const uint8_t check", "DSLP while powered"),
+        (driver, "  powerOff(bus);\n  if (_fault) return;\n  const uint8_t check", "  const uint8_t check", "DSLP while powered"),
+        (driver, "mode == RefreshMode::ReadingWake && ", "", "cold B/W conditioning pair"),
+        (driver, "_firstRefreshPending && !single", "_firstRefreshPending || single", "wake DRF count"),
+        (driver, "!_uncertainBoot &&", "", "ineligible wake"),
+        (driver.with_suffix(".h"), "_displayCommitted && !_fault", "_displayCommitted", "BUSY fault accepted"),
+        (driver, "  if (!completed(bus, \" A4 refresh\")) return;\n  refresh(bus);",
+         "  if (!completed(bus, \" A4 refresh\")) return;", "Home or Sleep DRF count"),
         (vcom, "return ucvcom::validReading(value, runMs) ? value : 0;", "(void)runMs; return value;", "invalid AMV sample validated"),
     ):
         original = file.read_text()

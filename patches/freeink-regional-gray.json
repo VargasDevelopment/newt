@@ -1,11 +1,11 @@
 {
   "source_commit": "7f4a08f4dea9585d3ed441cc739c76d51e28a1c7",
-  "patch_sha256": "dc80bfdb3fa28cc4d3c2cee70325bdfe7dc30f4092f3780c8ee0010407ec89c8",
+  "patch_sha256": "18adcf8537fd65d1d9ad51ea45dc7e85f3ad8499fa825ca84552d9ce0c62d7d8",
   "license": "MIT; Copyright (c) 2026 FreeInk; LICENSE retained in generated SDK",
   "files": {
     "libs/display/FreeInkDisplay/include/FreeInkDisplay.h": {
       "source_sha256": "7eb9401ccb52580392cbf1fe4ba7debca4ec139aacf09fe0cd45d67130e3ae55",
-      "patched_sha256": "f57402805469ace08f9f3ed42b60af21b00bc3a82f38b72855d7215cfde6d6a8"
+      "patched_sha256": "007400ee046729b58253d4cf6620269be03fc471477ee92b4361e0178f277bcb"
     },
     "libs/display/FreeInkDisplay/include/GrayscaleCapabilities.h": {
       "source_sha256": "f37cee3ec6f4035d8f2cd141c1cc9ad8bbfbc0ff43f11eb7c0f0d25fef01b855",
@@ -13,7 +13,7 @@
     },
     "libs/display/FreeInkDisplay/src/FreeInkDisplay.cpp": {
       "source_sha256": "6466bed0d4473750f853f978ff25e7269e242b4c0b697d091f47523613b9f254",
-      "patched_sha256": "d5156d3fe8ac1a4d2bbbee77855b1003c6d2ad1d8a3f3042964ebaf4cb697c5b"
+      "patched_sha256": "9dffbddb4da9461592a50ed1c1c7bb67ddf1db3b07923aed4de70406ae71fb0a"
     },
     "libs/display/FreeInkDisplay/src/bus/EpdBus.cpp": {
       "source_sha256": "5be63877d95ae463c54f522d534937c4039c6ada7a79e83cacedbfa1d50eba47",
@@ -25,7 +25,7 @@
     },
     "libs/display/FreeInkDisplay/src/driver/PanelDriver.h": {
       "source_sha256": "5f72c7c5dbd1709736d3a33e614ef4bab4e2d7fc075d9387605f90a4750a0201",
-      "patched_sha256": "11933a78969db8b35f1f89da64012da7bff487b5a54d777c270ca676e765c504"
+      "patched_sha256": "b9b32911b4367b4f05cb89d3b4298785283002e8528196503a1403534066dc57"
     },
     "libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.cpp": {
       "source_sha256": "79b9fc481afc1f75c21c153d1bcd5f2e553ad168af9241bf27c4964e05e5b291",
@@ -45,11 +45,11 @@
     },
     "libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp": {
       "source_sha256": "5f88dc2810736d67d19004fc20f5f6c492d89a7afcda170b9e3503e3d3709d50",
-      "patched_sha256": "a953339b5a8b061f079f9a2f48ae56d0c4ff28eb39119505a70232d4708ecb60"
+      "patched_sha256": "64bf641d1e4fbc6de09f90311abb1e4e75e05e830fc55904cd41d42d7d0b52fe"
     },
     "libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h": {
       "source_sha256": "b56d9ddcc8fce10fc460d770695539b3e0d6641bd190d7490e1df487d9f1766a",
-      "patched_sha256": "220e7873e8bdeec4ad5de65842078450c2073b9bb8bf19b510aa9819e0dfefd1"
+      "patched_sha256": "b5e73829b74f60a9b2a75a19725313bb081819da354b96ee0761db59a351f028"
     },
     "libs/display/FreeInkDisplay/src/driver/UcVcom.cpp": {
       "source_sha256": "de68eafbb986cd290af3baf1bc7a7aea223b1eec7fd0fcb5375cd9fa044bff1d",

@@ -146,6 +146,19 @@ impl Runtime {
                 sample_loaded
             },
         };
+        // Compare before restore can replace the durable checkpoint with RTC.
+        #[cfg(feature = "a4")]
+        let wake_frame = {
+            let record = &boot.record;
+            home.bus.board.take_sleep_frame(record.checksum).filter(|_| {
+                boot.deep_wake && boot.gpio_wake && !boot.software_reset
+                    && record.rejected_sleep == 0 && record.recovery == 0 && record.checkpoint_saved == 1
+                    && expected.durable_present && self.saved.same_checkpoint(&record.progress())
+                    && record.reader_view() == Some(self.settings) && home.preferences.view_restored
+                    && retained.is_some() && self.selection.selection_verified(&mut || self.session.is_none())
+                    && self.selection.flags() & flag::CARD_MISSING == 0
+            })
+        };
         let mut consumed = SleepRecord::default();
         let report = home.restore_retained_boot(boot, &mut consumed, &mut ui.app,
             Some(&mut self.saved), expected);
@@ -233,6 +246,10 @@ impl Runtime {
             None => writeln!(home.bus.log, "Newt shared NVS ready / preservation guard active"),
         };
         let reopen = (report.restored || durable) && ui.app.screen == Screen::EpubReading;
+        #[cfg(feature = "a4")]
+        if reopen && report.restored && report.status == Status::Valid && let Some(crc) = wake_frame {
+            ui.displayed.reading_frame = crate::app_runtime::display::ReadingFrame::Wake(crc);
+        }
         if reopen { self.wake.attempt = Attempt::Pending; }
         else { self.resolve_home(home); }
         // W1 consumes BOTH native magics once after this method returns.

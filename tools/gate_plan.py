@@ -44,7 +44,7 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          *(f"{script} --negative-controls" for script in gate_tier.A4_REPAINT_TESTS),
          "a4_books_paging_test.py --negative-controls", "a4_stats_touch_test.py --negative-controls", "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
          f"{gate_tier.A4_ACCEPTANCE} --negative-controls", f"{gate_tier.A4_READER_APP} --negative-controls",
-         "preview_a4_png_test.py", "a4_vcom_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
+         "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_procedure_cache_test.py",
          "python_runtime_test.py", "reading_acceptance_test.py", "reading_latency_test.py",
          "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
@@ -213,6 +213,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test(gate_tier.A4_READER_APP, "--negative-controls", full_only=True, uses=(ROOT / ".build/rust-preview/a4",))
     test("preview_a4_png_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_vcom_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+    test("a4_reading_wake_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_restore_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_drawer_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_clock_update_test.py", uses=(ROOT / ".build/rust-preview/a4",))

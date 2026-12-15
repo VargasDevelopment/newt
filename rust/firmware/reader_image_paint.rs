@@ -20,13 +20,18 @@ impl Runtime {
     }
 
     #[cfg(feature = "a4")]
+    fn ordinary_page(&self, shown: &display::DisplayReceipt) -> bool {
+        self.opened() && self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page
+            && !shown.frontlight.as_ref().is_some_and(|drawer| drawer.is_open())
+    }
+
+    #[cfg(feature = "a4")]
     fn stage_reader_targets(&self, shown: &mut display::DisplayReceipt) {
+        let ordinary = self.ordinary_page(shown);
         let Some(touch) = shown.touch.get() else { return; };
         let screen = newt_reader_ui::reader_screen(self.settings);
         let ready = self.opened();
-        if ready && self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page
-            && !shown.frontlight.as_ref().is_some_and(|drawer| drawer.is_open())
-        {
+        if ordinary {
             newt_reader_ui::page_tap_targets(touch.stage_page(screen));
             return;
         }
@@ -102,16 +107,26 @@ impl Runtime {
         wake_mark!(PictureCheck, check as u16);
         #[cfg(feature = "dev-usb")]
         if check == newt_core::resume_picture::Check::Differs { self.trace_picture_miss_image(home); }
+        #[cfg(feature = "a4")]
+        let page = (ui.app.screen == Screen::EpubReading && self.ordinary_page(&ui.displayed))
+            .then(|| newt_core::resume_picture::Record::crc(logical));
         let covered = check == newt_core::resume_picture::Check::Covered;
         if !covered {
             let _display = events.action.scope(crate::reader_action::ActionStage::BlockingDisplay);
             wake_role!(Page);
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
-            panel_binary(home, ui, if full && !inverse { Refresh::Full } else { Refresh::Fast }, "reader")?;
+            let refresh = if full && !inverse { Refresh::Full } else { Refresh::Fast };
+            #[cfg(feature = "a4")]
+            let refresh = if ui.displayed.matches_wake(page)
+                && check == newt_core::resume_picture::Check::None && self.exact_reading_wake()
+            { Refresh::ReadingWake } else { refresh };
+            panel_binary(home, ui, refresh, "reader")?;
         }
         #[cfg(feature = "a4")]
         ui.collect_page_turn(events);
         ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, events.control);
+        #[cfg(feature = "a4")]
+        if let Some(crc) = page { ui.displayed.reading_frame = display::ReadingFrame::Page(crc); }
         self.reader_ui.note_page_painted(self.opened(), millis());
         if ui.press == PressState::Accepted {
             ui.press = if full || inverse { PressState::AnsweredCleanup } else { PressState::AnsweredFast };
@@ -146,6 +161,8 @@ impl Runtime {
     fn paint_sleep_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> Result<bool, Error> {
+        #[cfg(feature = "a4")]
+        let previous = core::mem::take(&mut ui.displayed.reading_frame);
         let extras = self.sleep_extras_image(home, ui);
         // Before the panel starts: the lookup reads the card.
         self.resolve_home(home);
@@ -177,6 +194,12 @@ impl Runtime {
         }
         let orientation = self.sleep_orientation(ui);
         ui.displayed.completed(&mut home.bus.board, orientation, gray, false, started, events.control);
+        #[cfg(feature = "a4")]
+        if gray && self.opened() && ui.app.resume_screen == Screen::EpubReading
+            && let display::ReadingFrame::Page(crc) = previous
+        {
+            ui.displayed.reading_frame = display::ReadingFrame::Sleep(crc);
+        }
         ui.ui_refresh.painted(true);
         ui.home_refresh.invalidate();
         Ok(true)
@@ -286,7 +309,7 @@ impl Runtime {
 
 fn panel_binary(home: &mut Home<'_>, ui: &mut Application<'_>, refresh: Refresh, reason: &str) -> Result<(), Error> {
     #[cfg(feature = "dev-usb")]
-    let token = ui.panels.begin(home.bus.board.millis(), if matches!(refresh, Refresh::Full) { "full" } else { "fast" }, reason);
+    let token = ui.panels.begin(home.bus.board.millis(), if refresh.is_full() { "full" } else { "fast" }, reason);
     let result = home.bus.board.update(refresh, false);
     #[cfg(feature = "dev-usb")]
     ui.panels.finish(token, home.bus.board.millis(), if result.is_ok() {

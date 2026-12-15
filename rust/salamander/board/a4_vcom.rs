@@ -47,30 +47,32 @@ impl Codec<20> for Calibration {
     }
 }
 
-fn calibrate<B: Backend>(backend: &mut B, measure: impl FnOnce() -> u8) -> u8 {
+fn calibrate<B: Backend>(backend: &mut B, measure: impl FnOnce() -> u8) -> (u8, bool) {
     let mut record = RecordStore::<_, Calibration, 20>::new(backend);
     let (mut samples, mut failures) = match record.load() {
         Load::Loaded(state) => state,
         Load::Empty | Load::Corrupt => ([0; 3], 0),
-        Load::Ambiguous | Load::Failed => return STOCK,
+        Load::Ambiguous | Load::Failed => return (STOCK, false),
     };
+    // A measurement disturbs the panel, even when it completes the median.
+    let restored = samples[2] != 0;
     if let Some(next) = samples.iter_mut().find(|sample| **sample == 0) {
         if failures >= MAX_FAILURES {
-            return STOCK;
+            return (STOCK, false);
         }
         let value = measure();
         if !valid_sample(value) {
             failures += 1;
             let _ = record.save((samples, failures));
-            return STOCK;
+            return (STOCK, false);
         }
         *next = value;
         if record.save((samples, failures)) != Commit::Saved || samples[2] == 0 {
-            return STOCK;
+            return (STOCK, false);
         }
     }
     samples.sort_unstable();
-    samples[1]
+    (samples[1], restored)
 }
 
 // SAFETY: These C symbols are provided by the linked A4 board native shim (or
@@ -88,10 +90,11 @@ impl crate::Board<'_> {
         let display = self.display.as_ptr();
         // The native boundary serializes controller access. Boot calls this
         // before the first paint, since auto-measure alters the panel image.
-        let value = calibrate(backend, || {
+        let (value, restored) = calibrate(backend, || {
             // SAFETY: frame() joined the worker and validated the live display.
             unsafe { nb_a4_sample_vcom(display) }
         });
+        self.vcom_restored = restored;
         // SAFETY: the same exclusive display lease is still live.
         unsafe { nb_a4_set_vcom(display, value) };
         Ok(())
