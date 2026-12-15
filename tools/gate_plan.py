@@ -142,6 +142,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
         test("slot_vectors_test.py", "--controls-only", f"--part={part}", full_only=True)
     test("update_targets_test.py")
     test("app_store_test.py")
+    test("activity_reporting_test.py")
     test("dev_put_test.py")
     test("dev_usb_live_capture_test.py")
     test("producer_fill_policy_test.py")
