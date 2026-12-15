@@ -443,7 +443,8 @@ describe('a page for more than one device', () => {
     const picked: string[] = [];
     renderChooser(root as unknown as HTMLElement, [X3, A4], (device) => picked.push(device.id));
     const readers = all(root, 'button').filter((node) => node.className === 'reader');
-    expect(readers.map((node) => node.textContent)).toEqual([`${X3.name}${presentations[X3.id].looks}`, `${A4.name}${presentations[A4.id].looks}`]);
+    // Literal copy: each hint names what sets that reader apart at a glance.
+    expect(readers.map((node) => node.textContent)).toEqual([`${X3.name}Buttons along the bottom edge`, `${A4.name}Touch screen with a Home button`]);
     click(readers[1]);
     expect(picked).toEqual([A4.id]);
     expect(root.querySelector('.for')).toBeNull();

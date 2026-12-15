@@ -64,7 +64,7 @@ export const presentations: Record<TargetId, Presentation> = {
   // launch (NEWT-109): keep it off the public page and out of production bundles.
   'eego-a4': {
     released: false,
-    looks: 'Touch screen with a front light',
+    looks: 'Touch screen with a Home button',
     allow: 'tap Allow',
     press: 'Tap',
     counted: 'a4',
