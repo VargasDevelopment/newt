@@ -1,6 +1,7 @@
-// MIT. Included inside canonical.rs; complete-table preparation only.
-struct SemanticHandler(crate::book_semantic_index::Counter);
-impl Handler for SemanticHandler {
+// MIT. Included inside canonical.rs; shared by semantic counts and content identity.
+use crate::book_semantic_index::Counter;
+struct SemanticHandler<'a>(Counter<'a>);
+impl Handler for SemanticHandler<'_> {
     fn start_element(&mut self, name: &[u8], attributes: &mut dyn Attributes) {
         let hidden = crate::css::parse_inline_style(attributes.local(b"style")).display_none == 1;
         let image = attributes.local(b"src").is_some() || attributes.local(b"href").is_some();
@@ -18,9 +19,10 @@ impl Handler for SemanticHandler {
 /// Count one already checked chapter using the shared complete-stream policy.
 pub fn semantic_count_member<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     workflow: &mut Workflow<'_, S, B>, entry: &Checked, on_yield: crate::admission::Yield<'_>,
+    counter: Counter<'_>,
 ) -> Result<u32, Status> {
-    let mut handler = SemanticHandler(Default::default());
-    let mut chapter = match crate::admission::ChapterSource::open(
+    let mut handler = SemanticHandler(counter);
+    let mut chapter = crate::admission::ChapterSource::open(
         workflow.source,
         entry,
         workflow.decoder.as_mut().map(|s| InflateScratch {
@@ -30,13 +32,10 @@ pub fn semantic_count_member<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         }),
         on_yield,
         workflow.policy,
-    ) {
-        Ok(chapter) => chapter,
-        Err(e) => return Err(e),
-    };
+    )?;
     let raw = Checked::raw(entry.uncompressed_size);
     let mut eof = false;
-    let mut status = {
+    let status = {
         let mut stream =
             crate::xml_session::XmlStream::with_policy(&mut chapter, None, workflow.backend, crate::xml_session::OptionalPolicy(workflow.policy));
         let mut status = stream.open(
@@ -57,19 +56,9 @@ pub fn semantic_count_member<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
         }
         status
     }; // XML closes before chapter.finish and before decoder release.
-    if status == Status::Ok && (!eof || !chapter.finish()) {
-        status = Status::Truncated;
-    }
-    let chars = if status == Status::Ok {
-        handler.0.finish()
-    } else {
-        None
-    };
-    if status == Status::Ok && chars.is_none() {
-        status = Status::Unsupported;
-    }
-    drop(chapter);
-    if status == Status::Ok { Ok(chars.expect("successful counter finish")) } else { Err(status) }
+    if status != Status::Ok { return Err(status); }
+    if !eof || !chapter.finish() { return Err(Status::Truncated); }
+    handler.0.finish().ok_or(Status::Unsupported)
 }
 
 impl<S: BookSource + ?Sized, B: ParserBackend + ?Sized> Book<'_, '_, S, B> {
@@ -87,7 +76,7 @@ impl<S: BookSource + ?Sized, B: ParserBackend + ?Sized> Book<'_, '_, S, B> {
             let Some((_, entry)) = self.catalog().find(href) else { return Status::NotFound; };
             if !crate::phased_metadata::admissible_href(href, 512) { return Status::Unsupported; }
             let entry = match self.check(&entry) { Ok(entry) => entry, Err(error) => return error };
-            let chars = match semantic_count_member(&mut self.workflow, &entry, on_yield) {
+            let chars = match semantic_count_member(&mut self.workflow, &entry, on_yield, Counter::default()) {
                 Ok(chars) => chars, Err(error) => return error,
             };
             let status = semantic_validate(self.workflow.source, source_bytes);

@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import host_common
 import preview_driver as preview
 import rust_preview
+import stats_content_id
 from a4_clock_update_test import pcf8563
 from a4_confirm_row_test import keys_and_taps, taps_only
 from a4_touch_journey_test import ink
@@ -692,6 +693,7 @@ def clear_history(firmware):
 
 
 def controls():
+    stats_content_id.controls()
     misplaced = rust_preview.control([], a4=True, optimize=False, dependencies=[
         ("native-storage/src/reading_state.rs", "self.stats = stats_namespace(name);",
          'self.stats = stats_namespace(name) && !name.starts_with("st");')])
@@ -926,6 +928,9 @@ if __name__ == "__main__":
     book_context(firmware)
     print("PASS A4 By book request, cancel, short loan and zero writes", flush=True)
     short_read_title(firmware)
+    stats_content_id.compatible_copies(firmware)
+    stats_content_id.backfill(firmware)
+    print("PASS Model 2 compatible copies, incomplete chapters and cold backfill", flush=True)
     historical_titles(firmware)
     clear_history(firmware)
     transferred_title(firmware)

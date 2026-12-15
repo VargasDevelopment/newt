@@ -23,7 +23,8 @@ use newt_reader_ui::{
 use upgrade::with_router;
 
 #[derive(Default)]
-struct ShaHasher(Vec<u8>);
+pub(super) struct ShaHasher(Vec<u8>);
+impl ShaHasher { pub(super) unsafe fn new(_: Option<fn()>) -> Self { Self::default() } }
 impl RevisionHasher for ShaHasher {
     fn begin(&mut self) -> bool {
         self.0.clear();

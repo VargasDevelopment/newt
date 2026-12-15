@@ -74,6 +74,7 @@ pub struct BookRequest<'a> {
     pub opening_presence: Option<&'a [u8; 69]>,
     pub info: &'a DeviceInfo<'a>,
     pub cancel: &'a dyn Authority,
+    pub input_pending: &'a dyn Fn() -> bool,
     pub now: fn() -> u32,
     /// Already-published, call-scoped Home presentation.
     pub sleep: Option<&'a sleep::Scene<'a>>,

@@ -472,7 +472,12 @@ impl Runtime {
         }
         match self.operate_image(home, ui, logical, events, None,
             Some(BookStep::MarkFinished(requested_mark)), false, None, None) {
-            Ok(marked) => *exit = marked,
+            Ok(marked) => {
+                // A cancelled block read during optional title work can revoke
+                // the receipt after the action's normal exit check (#228).
+                self.receipt_reload_owed |= events.control.cancelled();
+                *exit = marked;
+            }
             Err(error) => {
                 self.open_failed(error);
                 exit.intent = Some(ReaderUiIntent::Repaint);

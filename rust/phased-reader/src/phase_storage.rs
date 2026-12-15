@@ -16,6 +16,8 @@ use newt_core::{
 };
 
 mod sleep_scratch;
+mod content_id;
+pub use content_id::content_id_v2;
 mod scratch_value;
 pub use scratch_value::{scratch_value, ScratchValue};
 pub mod bounded;

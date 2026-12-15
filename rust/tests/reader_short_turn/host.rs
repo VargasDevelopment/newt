@@ -24,6 +24,7 @@ mod reader_action { pub use newt_core::reader_action_profile::ActionStage; }
 #[path = "boot_resume.rs"] mod boot_resume;
 #[path = "picture_restore.rs"] mod picture_restore;
 #[path = "cache_only_cancel.rs"] mod cache_only_cancel;
+mod reader_hash { pub(super) use super::cache_only_cancel::ShaHasher as MbedHasher; }
 
 use core::ffi::CStr;
 use newt_core::{progress::Progress, producer_policy::Stop, zip_window::source::BookSource};
@@ -105,7 +106,7 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
             filename: "generated.epub",
             digest, identity: book, saved, policy: RestorePolicy::ExactPage,
             opening_presence: None,
-            session_checkpoint: false, info: &info, cancel: &Never, now,
+            session_checkpoint: false, info: &info, cancel: &Never, input_pending: &|| false, now,
             sleep: None, zone: newt_core::time_zone::TimeZone::Utc };
         let mut prefs = home_startup::preferences::ReaderPreferences::default();
         let mut checkpoint = ReaderCheckpoint::new();

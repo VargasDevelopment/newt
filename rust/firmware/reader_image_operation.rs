@@ -187,6 +187,7 @@ impl Runtime {
             let request = BookRequest {
                 filename, digest,
                 identity: book_identity, saved, policy, info: &info, cancel: &idle_cancel,
+                input_pending: &|| queue.pending(),
                 opening_presence,
                 session_checkpoint: opening.as_ref().is_some_and(|opening| opening.session_checkpoint),
                 now: millis, sleep: scene.as_ref(), zone: scope.clock.zone() };

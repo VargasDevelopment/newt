@@ -131,7 +131,7 @@ where
                         },
                     );
                     if ui.notice == ReaderUiNotice::None && owner.tracker.title != TitleCapture::Checked
-                        && checkpoint.retain_title(io, card, resources, revision, &opened_digest, request)
+                        && checkpoint.retain_title(io, card, resources, revision, &opened_digest, request, reader.on_yield)
                     {
                         owner.tracker.title = TitleCapture::Checked;
                     }
@@ -283,7 +283,7 @@ where
                         // A failed capture waits for another verified checkpoint.
                         if production.is_none() && owner.tracker.title == TitleCapture::Pending {
                             owner.tracker.title = if checkpoint.retain_title(
-                                io, card, resources, revision, &opened_digest, request)
+                                io, card, resources, revision, &opened_digest, request, reader.on_yield)
                             { TitleCapture::Checked } else { TitleCapture::Settled };
                             idle_quiet_from = Some(now());
                             continue;

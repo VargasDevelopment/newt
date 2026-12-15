@@ -469,7 +469,7 @@ fn listing_visits_only_numbered_records_and_stops_on_request() {
 
 #[test]
 fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
-    use newt_core::reading_stats_store::{StatsLoad, StatsSave, StatsStore};
+    use newt_core::reading_stats_store::{StatsLoad, StatsSave, StatsStore, StatsTitle};
     let mut bench = Bench::new();
     let digest = [0xab; 32];
     let mut other = digest;
@@ -483,11 +483,11 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
         let mut stats = StatsStore::new(&mut router);
         assert_eq!(stats.load_title(&digest, &mut |_, _| panic!()), StatsLoad::Absent);
         for invalid in [&b"  "[..], b"a\0b", b"\xff"] {
-            assert_eq!(stats.save_title(&effects, &digest, invalid, b""), StatsSave::Corrupt);
+            assert_eq!(stats.save_title(&effects, &mut StatsTitle::new(&digest, invalid, b"")), StatsSave::Corrupt);
         }
-        assert_eq!(stats.save_title(&effects, &[0; 32], b"A", b""), StatsSave::Corrupt);
-        assert_eq!(stats.save_title(&effects, &digest, &title.as_bytes()[..255],
-            &author.as_bytes()[..255]), StatsSave::Saved);
+        assert_eq!(stats.save_title(&effects, &mut StatsTitle::new(&[0; 32], b"A", b"")), StatsSave::Corrupt);
+        assert_eq!(stats.save_title(&effects, &mut StatsTitle::new(&digest, &title.as_bytes()[..255],
+            &author.as_bytes()[..255])), StatsSave::Saved);
     }
     bench.model.power();
     bench.facts = StateFacts::new();
@@ -508,7 +508,7 @@ fn history_title_survives_power_loss_and_never_aliases_a_digest_prefix() {
             assert_eq!(&a[2..], "é".repeat(24).as_bytes());
         }), StatsLoad::Loaded);
         assert_eq!(stats.load_title(&other, &mut |_, _| panic!()), StatsLoad::Corrupt);
-        assert_eq!(stats.save_title(&effects, &other, b"Other", b""), StatsSave::Corrupt);
+        assert_eq!(stats.save_title(&effects, &mut StatsTitle::new(&other, b"Other", b"")), StatsSave::Corrupt);
     }
     assert_eq!(bench.durable(path), first);
     assert_eq!(bench.nvs.writes, 0);

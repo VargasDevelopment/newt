@@ -1,4 +1,4 @@
-//! Policy-1 counts from authenticated complete SMALL-profile parser events.
+//! Model 2 counts from authenticated complete SMALL-profile parser events.
 //! `finish` does not certify EOF, exact chapter consumption, or source validity.
 pub const MAX_SPINE_ITEMS: usize = 1024;
 /// 2: each non-decorative picture counts one position (#179).
@@ -9,7 +9,8 @@ pub type Digest = [u8; 32];
 use crate::chapter_layout::types::PictureNote;
 
 #[derive(Default)]
-pub struct Counter {
+pub struct Counter<'a> {
+    emit: Option<&'a mut dyn FnMut(u8) -> bool>,
     hidden: [bool; 16],
     characters: u32,
     overflow_depth: u32,
@@ -57,19 +58,41 @@ fn block(name: &[u8]) -> bool {
             | b"dd"
     )
 }
-impl Counter {
+impl<'a> Counter<'a> {
+    /// Stream exactly the bytes which contribute positions, plus escaped
+    /// picture and block markers. A failed sink invalidates the whole count.
+    pub fn streaming(emit: &'a mut dyn FnMut(u8) -> bool) -> Self {
+        Self { emit: Some(emit), ..Self::default() }
+    }
+    fn push(&mut self, byte: u8) {
+        if let Some(emit) = &mut self.emit {
+            self.failed |= !emit(byte);
+        }
+    }
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self { emit: self.emit.take(), ..Self::default() };
     }
     fn boundary(&mut self) {
+        // Nested blocks coalesce. Pictures end the preceding text segment
+        // but do not start another one.
+        if self.paragraph_bytes != 0 {
+            self.push(0);
+            self.push(2);
+        }
+        self.reset_paragraph();
+    }
+    fn reset_paragraph(&mut self) {
         self.paragraph_bytes = 0;
         self.pending_space = false;
     }
     fn append(&mut self, byte: u8) {
         if self.paragraph_bytes == 3071 {
-            self.boundary();
+            // A buffer wrap is not a structural break.
+            self.reset_paragraph();
         }
         self.paragraph_bytes += 1;
+        if byte == 0 { self.push(0); }
+        self.push(byte);
         if byte & 0xc0 != 0x80 {
             self.count_position();
         }
@@ -116,6 +139,8 @@ impl Counter {
         {
             self.boundary();
             if PictureNote::of(alt) != PictureNote::Decorative {
+                self.push(0);
+                self.push(1);
                 self.count_position();
             }
         }
@@ -178,7 +203,7 @@ impl Counter {
         }
         self.finished = true;
         self.boundary();
-        Some(self.characters)
+        (!self.failed).then_some(self.characters)
     }
 }
 
