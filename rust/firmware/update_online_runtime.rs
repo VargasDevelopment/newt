@@ -6,13 +6,14 @@ use core::{ffi::CStr, fmt::Write};
 use crate::{app_image::Events, app_runtime::run_loop::ImageError,
     update_download::Download, update_https::{self, Https}, update_mode,
     update_native::Sdk, update_radio::{self, JoinDuty, WifiJoinReport},
-    update_runtime::{FlashFence, UpdateView}, update_state::State, update_ui::{ModeUi, Parts}};
+    update_runtime::{FlashFence, UpdateView}, update_state::State, update_ui::{ModeUi, Parts},
+    wifi_secrets::{SecretBytes, Wipe}};
 use newt_c3_board::{Board, Error, MonotonicClock};
-use newt_core::{activity_reporting::{self as act, Build, Consent, Plan, Receipt, SyncTime},
+use newt_core::{activity_reporting::{self as act, Build, Plan, Receipt, ReportingStatus, SyncTime},
     durable::Commit, frame::Frame, network_clock::NetworkTime, time_zone::TimeZone, update_card,
     update_manifest::{MAX_BYTES, UpdateManifest}, update_mode_request::UpdateModeRequest,
     update_online::{self, Clock, Http, OnlineCheck, OnlineWork, READ_BYTES, TestBuilds, URL_BYTES},
-    wifi_network_store::workflow::WifiChoice};
+    wifi_network_store::workflow::{Secret, WifiChoice}};
 use newt_device_ui::update::{OnlineStatus, UpdatePage};
 use newt_native_io::UpdateFiles;
 use newt_sdk_heap::Fixed;
@@ -27,12 +28,33 @@ impl update_mode::Online for Online {
         ui.trace_heap("online-before")?;
         let mut outcome = Outcome { result: OnlineCheck::NoJoin, manifest: UpdateManifest::default(),
             time: NetworkTime { seconds: 0, at_ms: 0 }, frame_kept: false, activity: None };
-        // Share activity is read before the join; Off adds nothing to the check.
-        let reporting = state.activity(|store| act::consent(store)) == Consent::Yes;
+        // Report reading days is read before the join; Off adds nothing to the check.
+        let mut reporting = state.activity(|store| act::status(store));
         let mut network = WifiChoice::default();
         state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
         // This boot restored it from the card with the clock choices (restore_clock).
         let test_builds = ui.clock.test_builds();
+        // A pending secret is drawn once from radio-on hardware entropy and
+        // durably committed while the flash fence is down, before the single
+        // update-check join builds or POSTs any token.
+        if network.saved && reporting == ReportingStatus::PendingSecret {
+            let mut secret = SecretBytes::<16>::empty();
+            let draw = update_radio::draw_radio_entropy(sdk, &mut secret);
+            let _ = writeln!(ui.bus.log, "Newt activity entropy: error {}, off {}, start-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",
+                draw.error, u8::from(draw.off), draw.start_ms, draw.stop_ms, draw.fenced_opens, draw.fenced_writes);
+            if !draw.off {
+                secret.clear(&Wipe);
+                update_mode::leave(ui, view, Some(logical), sdk, events, "Newt");
+            }
+            if secret.size() == 16 {
+                let provisioned = state.activity(|store| act::provision_secret(store, secret.bytes()));
+                secret.clear(&Wipe);
+                let _ = writeln!(ui.bus.log, "Newt activity: secret {}", u8::from(provisioned == Commit::Saved));
+                if provisioned == Commit::Saved {
+                    reporting = ReportingStatus::Ready;
+                }
+            }
+        }
         // The inert lexical owner starts no SDK client/timer/loan. It spans
         // join cleanup so a kept frame can restart before permission returns.
         update_https::with_https(logical, sdk, |http, sdk| {
@@ -54,7 +76,7 @@ impl update_mode::Online for Online {
                                 }
                             }
                             JoinDuty::Online => {
-                                let activity = reporting.then_some(&mut *state);
+                                let activity = (reporting == ReportingStatus::Ready).then_some(&mut *state);
                                 if let Err(error) = fetch(board, parts, &mut page, http, events, test_builds, activity, &mut outcome) { fault = Some(error); }
                                 // SDK deadline/client lifetime ends at the
                                 // frozen local Http destructor, before teardown.
@@ -112,7 +134,7 @@ impl update_mode::Online for Online {
 }
 
 /// Frozen UpdateOnlineRuntime's transient values, not another durable owner.
-/// `activity` holds a Share activity change to apply after Wi-Fi teardown.
+/// `activity` holds a Report reading days change to apply after Wi-Fi teardown.
 struct Outcome { result: OnlineCheck, manifest: UpdateManifest, time: NetworkTime, frame_kept: bool,
     activity: Option<Receipt> }
 struct Page<'a> {
@@ -198,7 +220,7 @@ fn fetch(board: &mut Board<'_>, parts: &mut Parts<'_, '_>, page: &mut Page<'_>, 
 
 const ACTIVITY_URL: &CStr = c"https://readnewt.com/activity/v1";
 
-/// Share activity rides this check's session, dated by its first answer.
+/// Report reading days rides this check's session, dated by its first answer.
 /// Any failure keeps every pending day and leaves the Update page alone.
 /// The body reuses the check's finished read buffer; nothing is held.
 #[inline(never)]

@@ -26,7 +26,7 @@ impl State {
         light
     }
 
-    /// Share activity's `newt_act` record. The check reads it while joined
+    /// Report reading days' `newt_act` record. The check reads it while joined
     /// (reads pass the Wi-Fi fence) and changes it only after teardown.
     pub fn activity<R>(&mut self, work: impl FnOnce(&mut crate::nvs::NvsBlobBackend<'_, Sdk552>) -> R) -> R {
         work(&mut crate::nvs::NvsBlobBackend::new(&mut self.nvs))

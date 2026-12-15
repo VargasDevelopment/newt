@@ -135,7 +135,7 @@ pub struct Application<'sdk> {
     /// A timed-out reader action went Home: presses made before Home is on the
     /// panel are stale. The run loop clears it at the drain after that paint (#199).
     pub home_unseen: bool,
-    /// Quick Start just reached Share activity: presses queued before it is on
+    /// Quick Start just reached Report reading days: presses queued before it is on
     /// the panel cannot confirm Yes sight unseen.
     pub activity_unseen: bool,
     pub firmware_switch: crate::firmware_switch::State,

@@ -38,7 +38,7 @@ describe('choices in the link', () => {
     }
   });
 
-  it('keeps device-only Frontlight and Share activity out of setup links and messages', () => {
+  it('keeps device-only Frontlight and Report reading days out of setup links and messages', () => {
     for (const device of [X3, A4]) {
       const choices = readChoices('#frontlight=on&share-activity=yes&orientation=portrait', device);
       expect(choicesHash(choices)).toBe('orientation=portrait');

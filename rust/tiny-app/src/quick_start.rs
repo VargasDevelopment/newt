@@ -188,11 +188,8 @@ fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, stat
                 b"Or send them from a phone or computer: Books, then Add books.") + 14;
             paragraph(c, next, b"Open them from Books on Home.") + 20
         }
-        Step::Activity => {
-            let next = paragraph(c, body_top, b"Help count how many devices read with Newt.") + 14;
-            paragraph(c, next, b"When you check for updates, your device sends an anonymous count for days you read. \
-No book titles, reading times, serial numbers, or personal data. Never turns on Wi-Fi on its own.") + 20
-        }
+        Step::Activity => paragraph(c, body_top,
+            b"Help Newt count active devices. Reports are sent during update checks and cover reading while this setting was on.") + 20,
         Step::Done => {
             let mut next = paragraph(c, body_top,
                 b"Home is next. To run this quick start again, open Settings, Quick start.") + 14;

@@ -19,7 +19,7 @@ use newt_core::{
 pub trait Ports {
     fn save_orientation(&mut self, orientation: Orientation) -> Commit;
     fn save_zone(&mut self, zone: TimeZone) -> Commit;
-    /// Share activity's answer: Yes enables reporting, No declines it.
+    /// Report reading days' answer: Yes enables reporting, No declines it.
     fn save_activity(&mut self, yes: bool) -> Commit;
     fn record(&mut self, record: Record) -> Commit;
     fn set_up_wifi(&mut self) -> bool;

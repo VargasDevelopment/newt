@@ -22,8 +22,8 @@ LOAD = 'let state = record::load(store).ok_or(fmt::Error)?;'
 def silent_control(choice):
     # Simulate unconditionally reporting a wake for an off device.
     return ('unset_silent' if choice == 'Unset' else 'explicit_no_silent', PAYLOAD, LOAD,
-            LOAD + f' let state = if state.consent == Consent::{choice} {{ '
-            'State { consent: Consent::Yes, undated: true, ..state } } else { state };',
+            LOAD + f' let state = if state.consent == super::Consent::{choice} {{ '
+            'State { consent: super::Consent::Yes, secret: [1; 16], undated: true, ..state } } else { state };',
             'off must send nothing')
 
 
@@ -47,6 +47,18 @@ CONTROLS = (
     ('cold_boot', ENGINE, 'map_or(Consent::Unset, |state| state.consent)',
      'map_or(Consent::Unset, |_| Consent::Unset)', 'restore durable consent'),
     ('cold_boot', RECORD, 'get32(bytes, 60) != crc32(&bytes[..60])', 'false', 'reject corrupt newer slot'),
+    ('pending_secret_preserves_days_and_blocks_prepare_until_committed', PAYLOAD,
+     'if state.status() != ReportingStatus::Ready || time.day < state.server_day {',
+     'if state.consent != super::Consent::Yes || time.day < state.server_day {',
+     'pending secret must never prepare tokens'),
+    ('pending_secret_preserves_days_and_blocks_prepare_until_committed', ENGINE,
+     'if state.status() != ReportingStatus::PendingSecret {',
+     'if state.consent != Consent::Yes {',
+     'cannot rotate provisioned secret'),
+    ('pending_secret_codec_rejects_mismatched_flag_or_sent_watermarks', RECORD,
+     'if bytes[13] & !3 != (u8::from(has_secret) << 2)',
+     'if false',
+     'reject pending secret with has_secret bit set'),
 )
 
 
@@ -79,7 +91,7 @@ def main():
         try:
             for features in ('', 'a4'):
                 result = run.run([binary(run, workspace, target, features)], workspace)
-                support.require('test result: ok. 21 passed; 0 failed; 0 ignored' in result, 'all cases ran')
+                support.require('test result: ok. 24 passed; 0 failed; 0 ignored' in result, 'all cases ran')
                 print(f'PASS {features or "x3"} {result}', flush=True)
             if not negative_controls(__file__):
                 return

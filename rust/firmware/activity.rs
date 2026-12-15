@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Share activity on the device: the reader's answer and read-day marks. The
-//! Update check sends the report (update_online_runtime). All state is the
-//! `newt_act` NVS record; nothing here writes the card or turns on Wi-Fi.
+//! Report reading days on the device: the reader's answer and read-day marks.
+//! The Update check provisions the hardware-entropy secret while Wi-Fi is up
+//! and sends the report (update_online_runtime). All state is the `newt_act`
+//! NVS record; nothing here writes the card, turns on Wi-Fi, or draws RNG.
 #![forbid(unsafe_code)]
 use crate::{
     home_startup::{CardPort, HomeRuntime},
@@ -33,18 +34,13 @@ pub fn mark<N: nvs::Native>(nvs: &mut N, utc: impl FnOnce() -> u32) {
 
 impl<L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'_, L, N, P> {
     /// Quick Start and Settings both answer here. Yes keeps an existing Yes,
-    /// or starts fresh with new secret bytes; No scrubs the secret and every
-    /// pending day from both peers before it reports saved.
+    /// or starts fresh with a pending secret (provisioned later while Wi-Fi is
+    /// up); No scrubs the secret and every pending day from both peers before
+    /// it reports saved.
     pub fn choose_activity(&mut self, yes: bool) -> Commit {
         if !yes { return act::decline(&mut NvsBlobBackend::new(&mut self.nvs)); }
-        let mut secret = [0; 16];
-        let mut hardware = self.bus.board.hardware_reader();
-        for word in secret.chunks_exact_mut(4) {
-            let Ok(random) = hardware.random_word() else { return Commit::Unconfirmed };
-            word.copy_from_slice(&random.to_le_bytes());
-        }
         let mut utc = 0;
         read_stats_session_clock(&mut self.bus.board, self.clock.zone(), Some(&mut utc));
-        act::enable(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc), secret)
+        act::enable(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc))
     }
 }

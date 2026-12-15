@@ -9,8 +9,8 @@ import { type Setting, settings } from './settings-contract.ts';
 export const SETUP_FROM_COMPUTER = true;
 
 // The settings a link can carry (set_by_computer in the Rust table): not
-// Frontlight, which has no card on readnewt.com/choose, nor Share activity,
-// which the reader answers on the device itself.
+// Frontlight, which has no card on readnewt.com/choose, nor Report reading
+// days, which the reader answers on the device itself.
 type ComputerSetting = Extract<Setting, { computer: true }>;
 const setupSettings = settings.filter((setting): setting is ComputerSetting => setting.computer);
 

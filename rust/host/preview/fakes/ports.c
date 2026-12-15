@@ -697,9 +697,16 @@ static const char *store_name(const char *operation, const char *ns) {
     snprintf(name, sizeof name, "%s:%s", operation, ns);
     return name;
 }
+extern uint8_t newt_wifi_fenced(void);
+extern void preview_wifi_note_fenced_open(void);
+extern void preview_wifi_note_fenced_write(void);
 uint8_t newt_nvs_ready(void) { return 1; }
 uint8_t newt_nvs_issue(void) { return 0; }
 int32_t newt_nvs_open(const char *name, uint8_t readonly, uint32_t *out) {
+    if (!readonly && newt_wifi_fenced()) {
+        preview_wifi_note_fenced_open();
+        return NVS_FAIL;
+    }
     if (strlen(name) >= 16) return NVS_FAIL;
     char folder[4096];
     snprintf(folder, sizeof folder, "%s/%s", preview_path("nvs"), name);
@@ -744,6 +751,10 @@ int32_t newt_nvs_get(uint32_t handle, const char *key, void *out, size_t *length
 }
 int32_t newt_nvs_set(uint32_t handle, const char *key, const void *data, size_t length) {
     if (preview_conf_is("nvs.trace", "1")) trace_card("nvs-set", "/nvs");
+    if (newt_wifi_fenced()) {
+        preview_wifi_note_fenced_write();
+        return NVS_FAIL;
+    }
     const struct preview_nvs_handle *slot = find_nvs_handle(handle);
     if (!slot) return NVS_INVALID_HANDLE;
     if (slot->readonly) return NVS_READ_ONLY;
@@ -757,12 +768,20 @@ int32_t newt_nvs_set(uint32_t handle, const char *key, const void *data, size_t 
 }
 int32_t newt_nvs_commit(uint32_t handle) {
     if (preview_conf_is("nvs.trace", "1")) trace_card("nvs-commit", "/nvs");
+    if (newt_wifi_fenced()) {
+        preview_wifi_note_fenced_write();
+        return NVS_FAIL;
+    }
     const struct preview_nvs_handle *slot = find_nvs_handle(handle);
     if (!slot) return NVS_INVALID_HANDLE;
     return preview_store_fault(store_name("nvs-commit", slot->name)) == 2 ? NVS_FAIL : 0;
 }
 int32_t newt_nvs_erase(uint32_t handle, const char *key) {
     if (preview_conf_is("nvs.trace", "1")) trace_card("nvs-erase", "/nvs");
+    if (newt_wifi_fenced()) {
+        preview_wifi_note_fenced_write();
+        return NVS_FAIL;
+    }
     const struct preview_nvs_handle *slot = find_nvs_handle(handle);
     if (!slot) return NVS_INVALID_HANDLE;
     if (slot->readonly) return NVS_READ_ONLY;

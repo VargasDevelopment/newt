@@ -8,7 +8,7 @@ use crate::stats_clock::{days_from_civil, stats_date};
 use crate::update_manifest::semver2_is_stable;
 use crate::update_online::TestBuilds;
 use salamander_device::CURRENT;
-use super::{Consent, Plan, Receipt, State, SyncTime, record};
+use super::{Plan, Receipt, ReportingStatus, State, SyncTime, record};
 
 pub const PATH: &str = "/activity/v1";
 pub const MAX_BODY: usize = 1536;
@@ -123,7 +123,7 @@ pub fn prepare(
     store: &mut impl Backend, time: SyncTime, build: Build<'_>, sha: Sha256<'_>, body: &mut [u8],
 ) -> Result<Plan, fmt::Error> {
     let state = record::load(store).ok_or(fmt::Error)?;
-    if state.consent != Consent::Yes || time.day < state.server_day {
+    if state.status() != ReportingStatus::Ready || time.day < state.server_day {
         return Ok(Plan::Idle);
     }
     // The RTC may already have been corrected after a failed first POST.

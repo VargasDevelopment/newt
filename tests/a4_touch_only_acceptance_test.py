@@ -30,8 +30,8 @@ BACK = (76, 112)
 BOOKS, STATS, SETTINGS = (112, 658), (276, 658), (440, 658)
 # Settings' rows, top to bottom.
 ROWS = SETTINGS_Y
-# Quick start's Share activity step: its Yes row.
-SHARE_YES = (200, 392)
+# Quick start's Report reading days step: its Yes row.
+SHARE_YES = (200, 318)
 # The time zone card's pager: its band under nine rows, and each side's half.
 ZONE_NEXT, ZONE_PREVIOUS = (380, 623), (150, 623)
 ZONE_NEXT_SIDE, ZONE_PREVIOUS_SIDE = (254, 603, 444, 643), (62, 603, 252, 643)
@@ -123,7 +123,7 @@ def quick_start(firmware):
     steps = (
         ("Start", (200, 619)), ("Landscape left", (200, 534)), ("Back", BACK), ("Portrait", (200, 282)),
         ("Time zone", (200, 258)), ("zone Next", ZONE_NEXT), ("Australia Eastern", (200, 573)),
-        ("Wi-Fi Skip", (200, 344)), ("Books Next", (200, 406)), ("Share activity Yes", SHARE_YES),
+        ("Wi-Fi Skip", (200, 344)), ("Books Next", (200, 406)), ("Report reading days Yes", SHARE_YES),
         ("Go to Home", (200, 348)), ("inert", INERT),
     )
     with host_common.native_fixture_root() as world:
@@ -158,7 +158,7 @@ def settings(firmware):
         *((f"Version {count}", (87, 276)) for count in range(1, 6)),
         ("Back from the first Newt", BACK), ("Back from About", BACK),
         ("Quick start", (87, ROWS["QuickStart"])), ("Back from Quick start", BACK),
-        ("Share activity", (87, ROWS["ShareActivity"])),
+        ("Report reading days", (87, ROWS["ShareActivity"])),
         ("Frontlight", (87, ROWS["Frontlight"])), ("drawer cross", (492, 56)),
         ("Apps", (87, ROWS["Apps"])), ("Edit", (200, 326)), ("first pause", (200, 230)),
         ("Save pauses", (200, 399)), ("Back from Pocket pause", BACK),

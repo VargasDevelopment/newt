@@ -33,6 +33,22 @@ struct State {
     server_day: u16,
 }
 
+impl State {
+    pub(super) fn has_secret(&self) -> bool {
+        self.secret != [0; 16]
+    }
+
+    pub(super) fn status(&self) -> ReportingStatus {
+        if self.consent != Consent::Yes {
+            ReportingStatus::Off
+        } else if self.has_secret() {
+            ReportingStatus::Ready
+        } else {
+            ReportingStatus::PendingSecret
+        }
+    }
+}
+
 fn valid(day: u16) -> bool {
     (STATS_FIRST_DAY..=STATS_LAST_DAY).contains(&day)
 }
@@ -47,10 +63,24 @@ pub fn consent(store: &mut impl Backend) -> Consent {
     record::load(store).map_or(Consent::Unset, |state| state.consent)
 }
 
-/// Only after explicit confirmation. Supply fresh random bytes at each
-/// enablement and a trusted UTC day, or None until the clock is known.
-pub fn enable(store: &mut impl Backend, today: Option<u16>, secret: [u8; 16]) -> Commit {
-    if secret == [0; 16] || today.is_some_and(|day| !valid(day)) {
+/// Single-read status for an update check. Off/Unset/unreadable storage
+/// returns `Off` so an inactive or unreadable record adds zero work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportingStatus {
+    Off,
+    PendingSecret,
+    Ready,
+}
+
+pub fn status(store: &mut impl Backend) -> ReportingStatus {
+    record::load(store).map_or(ReportingStatus::Off, |state| state.status())
+}
+
+/// Only after explicit confirmation. Persists `Yes` with the reporting secret
+/// pending (`[0; 16]`); the first Wi-Fi update check provisions it from
+/// radio-on hardware entropy before any token is built.
+pub fn enable(store: &mut impl Backend, today: Option<u16>) -> Commit {
+    if today.is_some_and(|day| !valid(day)) {
         return Commit::Unconfirmed;
     }
     record::change(store, |state| {
@@ -58,11 +88,28 @@ pub fn enable(store: &mut impl Backend, today: Option<u16>, secret: [u8; 16]) ->
             *state = State {
                 consent: Consent::Yes,
                 internal: state.internal,
-                secret,
+                secret: [0; 16],
                 enabled_since: today.unwrap_or_default(),
                 ..State::default()
             };
         }
+        Edit::Save
+    })
+}
+
+/// Durably store a radio-on hardware-entropy secret for an enabled device
+/// whose secret is still pending, preserving all pending days and
+/// `enabled_since`. Rejects an all-zero secret, non-Yes consent, or replacing
+/// an already-provisioned secret.
+pub fn provision_secret(store: &mut impl Backend, secret: &[u8; 16]) -> Commit {
+    if *secret == [0; 16] {
+        return Commit::Unconfirmed;
+    }
+    record::change(store, |state| {
+        if state.status() != ReportingStatus::PendingSecret {
+            return Edit::Refuse;
+        }
+        state.secret = *secret;
         Edit::Save
     })
 }

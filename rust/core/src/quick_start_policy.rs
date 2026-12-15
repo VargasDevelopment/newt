@@ -49,7 +49,7 @@ pub struct Facts {
     pub zone: TimeZone,
     pub wifi_saved: bool,
     pub clock_set: bool,
-    /// The saved Share activity answer, read when the Activity step opens.
+    /// The saved Report reading days answer, read when the Activity step opens.
     pub activity: Consent,
     #[cfg(feature = "a4")]
     pub frontlight: bool,
@@ -80,10 +80,11 @@ pub fn enter_step(state: &mut State, facts: &Facts, step: Step) {
         step,
         from_settings: state.from_settings,
         // The Reading step's cards follow the orientation's stored byte.
-        // Yes starts selected, unless the reader already answered No.
+        // Activity focuses Yes only when Yes was already saved; unanswered,
+        // No, or an unreadable record focuses No (explicit opt-in).
         focus: match step {
             Step::Reading => facts.orientation as u8,
-            Step::Activity if facts.activity == Consent::No => ACTIVITY_NO,
+            Step::Activity => if facts.activity == Consent::Yes { ACTIVITY_YES } else { ACTIVITY_NO },
             _ => 0,
         },
         ..State::default()

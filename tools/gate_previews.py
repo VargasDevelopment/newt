@@ -171,7 +171,7 @@ def main() -> None:
         ("quick-start-wifi", qs + ",activate,activate,next,activate"),
         ("quick-start-books", qs + ",activate,activate,next,activate,next,activate"),
         ("quick-start-activity", qs + ",activate,activate,next,activate,next,activate,activate"),
-        ("quick-start-done", qs + ",activate,activate,next,activate,next,activate,activate,next,activate"),
+        ("quick-start-done", qs + ",activate,activate,next,activate,next,activate,activate,activate"),
     )
     for name, actions in quick_start_steps:
         pbm, png = export_preview(binary, name, "device", actions=actions)

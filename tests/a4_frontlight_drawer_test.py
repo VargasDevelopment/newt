@@ -26,7 +26,7 @@ TOGGLE = panel_tap(192, 58)
 CROSS = panel_tap(492, 56)
 HOME_HOLD = (0x03a0, 0x1020, 712)
 SETTINGS = panel_tap(449, 660)
-# Frontlight ends at y 669 (11 rows, pitch 47). Without a light, Share activity ends at y 662 (10 rows, pitch 51).
+# Frontlight ends at y 669 (11 rows, pitch 47). Without a light, Report reading days ends at y 662 (10 rows, pitch 51).
 FRONTLIGHT_ROW = panel_tap(246, 665)
 RETRY = panel_tap(442, 257)
 NEXT, POWER = 5, 6

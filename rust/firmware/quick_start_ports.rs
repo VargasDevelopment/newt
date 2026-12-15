@@ -112,7 +112,7 @@ pub fn dispatch_with<'sdk, L: Write, N: nvs::Native, P: CardPort>(
         #[cfg(feature = "a4")]
         frontlight: false,
         modality: facts.modality,
-        // Entering Share activity focuses the saved answer; unreadable NVS
+        // Entering Report reading days focuses the saved answer; unreadable NVS
         // falls back conservatively to No so a failed read never defaults to Yes.
         activity: crate::activity::read_consent(&mut home.nvs)
             .unwrap_or(newt_core::activity_reporting::Consent::No),

@@ -45,7 +45,7 @@ fn independent_wire_and_unknown_steps() {
         QuickStartCodec::encode(expected, 17, &mut bytes);
         assert_eq!(bytes, wire);
     }
-    // Share activity took the next free step id, 6, after Done.
+    // Report reading days took the next free step id, 6, after Done.
     let activity = Record { step: Step::Activity, ..RECORD };
     QuickStartCodec::encode(activity, 0, &mut bytes);
     assert_eq!(bytes[12], 6);

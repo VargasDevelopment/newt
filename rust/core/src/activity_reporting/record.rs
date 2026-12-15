@@ -16,7 +16,7 @@ fn encode(state: &State, sequence: u32) -> Bytes {
     put32(&mut bytes, 8, sequence);
     bytes[12] = state.consent as u8;
     bytes[13] = u8::from(state.internal) | (u8::from(state.undated) << 1)
-        | (u8::from(state.consent == Consent::Yes) << 2);
+        | (u8::from(state.consent == Consent::Yes && state.has_secret()) << 2);
     bytes[14..16].copy_from_slice(&state.latest.to_le_bytes());
     put32(&mut bytes, 16, state.pending);
     for (pair, value) in bytes[20..26].chunks_exact_mut(2).zip(state.sent) {
@@ -56,7 +56,9 @@ fn decode(bytes: &Bytes) -> Option<State> {
         secret: bytes[28..44].try_into().ok()?,
         server_day: word(44),
     };
-    if bytes[13] & !3 != 4 || bytes[46..60] != [0; 14] || state.secret == [0; 16]
+    let has_secret = state.has_secret();
+    if bytes[13] & !3 != (u8::from(has_secret) << 2) || bytes[46..60] != [0; 14]
+        || (!has_secret && (state.sent != [0; 3] || state.server_day != 0))
         || (state.enabled_since != 0 && !valid(state.enabled_since))
         || (state.server_day != 0 && !valid(state.server_day))
         || (state.pending == 0 && state.latest != 0)

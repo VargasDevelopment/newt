@@ -321,7 +321,7 @@ pub const FRONTLIGHT: Setting = Setting {
 /// byte. A missing, damaged or never-answered record reads as No.
 pub const SHARE_ACTIVITY: Setting = Setting {
     id: "share-activity",
-    name: "Share activity",
+    name: "Report reading days",
     kind: Kind::One { default: Consent::No as u8 },
     choices: &[
         Choice { id: "yes", label: "Yes", stored: Consent::Yes as u8 },
@@ -330,7 +330,7 @@ pub const SHARE_ACTIVITY: Setting = Setting {
     requires: None,
 };
 
-/// Share activity's label for a saved answer. Unset reads as No.
+/// Report reading days' label for a saved answer. Unset reads as No.
 pub fn share_activity_label(consent: Consent) -> &'static str {
     const LABELS: Lookup<2> = SHARE_ACTIVITY.labels();
     LABELS.get(if consent == Consent::Yes { Consent::Yes as u8 } else { Consent::No as u8 })
@@ -338,8 +338,8 @@ pub fn share_activity_label(consent: Consent) -> &'static str {
 
 /// Whether a computer may set `setting` through setup: the install page's
 /// link and its one setup message. Frontlight has no card on
-/// readnewt.com/choose, and the reader answers Share activity on the device
-/// itself. The installer's copy is `setupSettings` in `installer/src/setup.ts`.
+/// readnewt.com/choose, and the reader answers Report reading days on the
+/// device itself. The installer's copy is `setupSettings` in `installer/src/setup.ts`.
 pub const fn set_by_computer(setting: &Setting) -> bool {
     !matches!(setting.kind, Kind::Frontlight { .. }) && !same(setting.id, SHARE_ACTIVITY.id)
 }

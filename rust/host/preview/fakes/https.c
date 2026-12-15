@@ -17,6 +17,7 @@
 #include <string.h>
 
 void newt_https_note_header(void *context, const char *key, const char *value);
+__attribute__((weak)) uint8_t preview_wifi_addressed(void) { return 1; }
 
 struct client { char name[512]; FILE *file; void *context; int32_t status; long body, length, read; bool post; };
 
@@ -34,6 +35,7 @@ void *nh_http_init(const char *url, uint32_t timeout) {
     return client;
 }
 bool nh_http_open(void *opaque) {
+    if (!preview_wifi_addressed()) return false;
     // Exercise download on an empty card after Wi-Fi state has been read.
     static bool swapped;
     if (!swapped && preview_conf_long("card.swap-on-http", 0) == 1) {
@@ -61,6 +63,7 @@ bool nh_http_open(void *opaque) {
     return true;
 }
 bool nh_http_post(void *opaque, const uint8_t *body, int32_t length) {
+    if (!preview_wifi_addressed()) return false;
     FILE *posts = fopen(preview_path("http-posts"), "ab");
     if (!posts) abort();
     if (fwrite(body, 1, (size_t)length, posts) != (size_t)length || fputc('\n', posts) == EOF || fclose(posts)) abort();

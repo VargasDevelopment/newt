@@ -41,12 +41,13 @@ SETTINGS = [RIGHT, RIGHT, CONFIRM]
 SCREENS = {'home': [], 'library': [CONFIRM], 'stats': [RIGHT, CONFIRM], 'device': SETTINGS,
            'app': SETTINGS + [RIGHT] * 4 + [CONFIRM], 'epub': [BACK], 'sleeping': [POWER]}
 # Quick Start from a new card: skip it, or Start and answer its five steps
-# (reading orientation, skip the time zone and Wi-Fi, Books' Next, Share
-# activity No so fixture worlds never report), then Done.
+# (reading orientation, skip the time zone and Wi-Fi, Books' Next, Report
+# reading days No which is focused by default so fixture worlds never report),
+# then Done.
 SKIP_QUICK_START = [RIGHT, CONFIRM]
-QUICK_START = {'portrait': [CONFIRM, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM],
-               'landscape-ccw': [CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM],
-               'landscape-cw': [CONFIRM, DOWN, DOWN, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM,
+QUICK_START = {'portrait': [CONFIRM, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, CONFIRM, CONFIRM],
+               'landscape-ccw': [CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, CONFIRM, CONFIRM],
+               'landscape-cw': [CONFIRM, DOWN, DOWN, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, CONFIRM,
                                 CONFIRM]}
 # From Home: the sample's Reading settings, its slim bar switched off, saved.
 # Rows: Orientation, Text size, Font, Slim bar, Refresh, Save, Cancel.

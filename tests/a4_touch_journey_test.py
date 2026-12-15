@@ -198,7 +198,7 @@ def a4_header_and_quick_start(firmware):
             panel_tap(200, 232),   # Time zone list: pick UTC (advances to Wi-Fi)
             panel_tap(200, 344),   # Wi-Fi: Skip
             panel_tap(200, 406),   # Books: Next
-            panel_tap(200, 392),   # Share activity: Yes
+            panel_tap(200, 318),   # Report reading days: Yes
             panel_tap(200, 348),   # Done: Go to Home
         )
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in taps))

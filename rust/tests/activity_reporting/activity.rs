@@ -57,9 +57,14 @@ impl Backend for Nvs {
 
 impl Nvs {
     fn boot(&self) -> Self { Self { slots: self.slots, ..Self::default() } }
-    fn enabled(day: u16) -> Self {
+    fn enabled_pending(day: u16) -> Self {
         let mut nvs = Self::default();
-        assert_eq!(enable(&mut nvs, Some(day), KEY), Saved);
+        assert_eq!(enable(&mut nvs, Some(day)), Saved);
+        nvs
+    }
+    fn enabled(day: u16) -> Self {
+        let mut nvs = Self::enabled_pending(day);
+        assert_eq!(provision_secret(&mut nvs, &KEY), Saved);
         nvs
     }
     fn act(&mut self, day: u16) { assert_eq!(mark(self, Some(day)), Saved); }
@@ -120,14 +125,16 @@ fn explicit_no_silent() {
 #[test]
 fn pre_consent_backfill() {
     let mut nvs = Nvs::enabled(TODAY);
+    let writes_before = nvs.writes;
     for day in [0, 9496, TODAY - 1, u16::MAX] { nvs.act(day); }
     assert!(nvs.body(TODAY).is_empty());
-    assert_eq!(nvs.writes, 1, "never store pre-consent days");
+    assert_eq!(nvs.writes, writes_before, "never store pre-consent days");
     nvs.act(TODAY);
     let first = nvs.body(TODAY);
     assert_eq!(decline(&mut nvs), Saved);
     nvs.act(TODAY + 1);
-    assert_eq!(enable(&mut nvs, Some(TODAY + 2), [8; 16]), Saved);
+    assert_eq!(enable(&mut nvs, Some(TODAY + 2)), Saved);
+    assert_eq!(provision_secret(&mut nvs, &[8; 16]), Saved);
     nvs.act(TODAY + 1);
     assert!(nvs.body(TODAY + 2).is_empty());
     nvs.act(TODAY + 2);
@@ -160,11 +167,13 @@ fn revoke_zeroize() {
 #[test]
 fn failed_writes_and_interrupted_scrub() {
     let mut nvs = Nvs { reject: Some(1), ..Nvs::default() };
-    assert_eq!(enable(&mut nvs, Some(TODAY), KEY), Unconfirmed);
+    assert_eq!(enable(&mut nvs, Some(TODAY)), Unconfirmed);
     silent(&mut nvs.boot(), Consent::Unset);
-    assert_eq!(enable(&mut nvs, Some(TODAY), [0; 16]), Unconfirmed);
+    let mut enabled = Nvs::enabled_pending(TODAY);
+    assert_eq!(provision_secret(&mut enabled, &[0; 16]), Unconfirmed);
+    assert_eq!(status(&mut enabled.boot()), ReportingStatus::PendingSecret);
     nvs.bad_readback = true;
-    assert_eq!(enable(&mut nvs, Some(TODAY), KEY), Unconfirmed);
+    assert_eq!(enable(&mut nvs, Some(TODAY)), Unconfirmed);
     let mut nvs = Nvs::enabled(TODAY);
     nvs.reject = Some(nvs.writes + 2);
     assert_eq!(decline(&mut nvs), Unconfirmed);
@@ -184,9 +193,9 @@ fn stamp(bytes: &mut [u8; 64], seq: u32) {
 fn cold_boot() {
     let mut nvs = Nvs::enabled(TODAY);
     nvs.act(TODAY);
-    let [Some(mut newer), Some(mut older)] = nvs.slots else { panic!("two generations") };
+    let [Some(mut older), Some(mut newer)] = nvs.slots else { panic!("two generations") };
     assert_eq!(&newer[..8], b"NWAC\x01\0\0\0");
-    assert_eq!(get32(&newer, 8), 2);
+    assert_eq!(get32(&newer, 8), 3);
     assert_eq!(get32(&newer, 60), crc32(&newer[..60]));
     assert_eq!(consent(&mut nvs.boot()), Consent::Yes, "restore durable consent");
     assert!(!nvs.boot().body(TODAY).is_empty());
@@ -209,14 +218,15 @@ fn cold_boot() {
 fn ambiguous_and_future_records_are_preserved() {
     let mut nvs = Nvs::enabled(TODAY);
     nvs.act(TODAY);
-    let mut blob = nvs.slots[0].expect("latest");
-    for (seq, version) in [(1, 1), (0x8000_0001, 1), (2, 2)] {
+    let mut blob = nvs.slots[1].expect("latest");
+    let other_seq = get32(&nvs.slots[0].expect("older"), 8);
+    for (seq, version) in [(other_seq, 1), (other_seq.wrapping_add(0x8000_0000), 1), (other_seq + 1, 2)] {
         put32(&mut blob, 4, version);
         stamp(&mut blob, seq);
-        nvs.slots[0] = Some(blob);
+        nvs.slots[1] = Some(blob);
         assert_eq!(consent(&mut nvs), Consent::Unset);
         assert_eq!(decline(&mut nvs), Unconfirmed);
-        assert_eq!(nvs.slots[0], Some(blob));
+        assert_eq!(nvs.slots[1], Some(blob));
     }
 }
 
@@ -252,9 +262,10 @@ fn period_unlinkability() {
 #[test]
 fn ack_idempotency() {
     let mut nvs = Nvs::enabled(TODAY);
+    let writes_before = nvs.writes;
     nvs.act(TODAY);
     nvs.act(TODAY);
-    assert_eq!(nvs.writes, 2);
+    assert_eq!(nvs.writes, writes_before + 1);
     let (first, report) = nvs.report(time(TODAY)).expect("first");
     assert_eq!(nvs.body(TODAY), first);
     assert_eq!(report.commit(&mut nvs), Saved);
@@ -297,7 +308,8 @@ fn server_clock_and_undated_activity() {
         assert!(fallback.contains("2026-12-14") && !fallback.contains("2026-12-13"));
     }
     let mut nvs = Nvs::default();
-    assert_eq!(enable(&mut nvs, None, KEY), Saved);
+    assert_eq!(enable(&mut nvs, None), Saved);
+    assert_eq!(provision_secret(&mut nvs, &KEY), Saved);
     assert_eq!(mark(&mut nvs, None), Saved);
     nvs.act(TODAY - 1);
     let (body, report) = nvs.report(time(TODAY)).expect("undated");
@@ -366,7 +378,8 @@ fn february_does_not_admit_a_third_month() {
 fn anchor_without_upload() {
     for start in [None, Some(TODAY + 400)] {
         let mut nvs = Nvs::default();
-        assert_eq!(enable(&mut nvs, start, KEY), Saved);
+        assert_eq!(enable(&mut nvs, start), Saved);
+        assert_eq!(provision_secret(&mut nvs, &KEY), Saved);
         let fix = nvs.reconcile(clock(TODAY, None));
         assert_eq!(fix.commit(&mut nvs), Saved);
         let mut reboot = nvs.boot();
@@ -411,7 +424,8 @@ fn no_payload_retires_obsolete_marks() {
 #[test]
 fn stale_clock_fix_cannot_overwrite_activity_or_decline() {
     let mut nvs = Nvs::default();
-    assert_eq!(enable(&mut nvs, None, KEY), Saved);
+    assert_eq!(enable(&mut nvs, None), Saved);
+    assert_eq!(provision_secret(&mut nvs, &KEY), Saved);
     let fix = nvs.reconcile(time(TODAY));
     assert_eq!(mark(&mut nvs, None), Saved);
     assert_eq!(fix.commit(&mut nvs), Unconfirmed);
@@ -446,4 +460,73 @@ fn corrected_rtc_retires_future_marks_without_upload() {
         nvs.act(TODAY);
         assert!(nvs.body(TODAY).contains("2026-12-14"));
     }
+}
+
+#[test]
+fn pending_secret_preserves_days_and_blocks_prepare_until_committed() {
+    let mut nvs = Nvs::enabled_pending(TODAY - 5);
+    assert_eq!(status(&mut nvs.boot()), ReportingStatus::PendingSecret);
+    // Secret bytes are all-zero and secret-present flag (bit 2) is clear.
+    let blob = nvs.slots[1].expect("enabled peer");
+    assert_eq!(blob[12], Consent::Yes as u8);
+    assert_eq!(blob[13] & 4, 0, "pending secret clears has_secret bit");
+    assert_eq!(&blob[28..44], &[0; 16], "pending secret stays zero");
+    // Reading days while secret is pending are recorded and survive cold boot.
+    nvs.act(TODAY - 3);
+    nvs.act(TODAY);
+    let mut cold = nvs.boot();
+    assert_eq!(status(&mut cold), ReportingStatus::PendingSecret);
+    assert!(matches!(prepare(&mut cold, time(TODAY), build(), &sha, &mut [0; MAX_BODY]), Ok(Plan::Idle)),
+        "pending secret must never prepare tokens");
+    // Failed secret commit keeps pending days intact for the next update check.
+    cold.reject = Some(1);
+    assert_eq!(provision_secret(&mut cold, &KEY), Unconfirmed);
+    let mut retry = cold.boot();
+    assert_eq!(status(&mut retry), ReportingStatus::PendingSecret);
+    assert!(matches!(prepare(&mut retry, time(TODAY), build(), &sha, &mut [0; MAX_BODY]), Ok(Plan::Idle)),
+        "failed commit leaves secret pending");
+    // Provisioning succeeds and preserves every pending day; cannot overwrite secret later.
+    assert_eq!(provision_secret(&mut retry, &KEY), Saved);
+    assert_eq!(status(&mut retry.boot()), ReportingStatus::Ready);
+    assert_eq!(provision_secret(&mut retry, &[9; 16]), Unconfirmed, "cannot rotate provisioned secret");
+    let mut after = retry.boot();
+    let (body, receipt) = after.report(time(TODAY)).expect("pending days included after commit");
+    assert!(body.contains("2026-12-11") && body.contains("2026-12-14"), "preserved pending days: {body}");
+    assert_eq!(receipt.commit(&mut after), Saved);
+    assert!(after.boot().body(TODAY).is_empty());
+}
+
+#[test]
+fn pending_secret_revoke_scrubs_both_peers_and_pending_days() {
+    let mut nvs = Nvs::enabled_pending(TODAY - 2);
+    nvs.act(TODAY - 1);
+    nvs.act(TODAY);
+    assert_eq!(decline(&mut nvs), Saved);
+    for peer in nvs.slots {
+        let bytes = peer.expect("peer");
+        assert_eq!(bytes[12], Consent::No as u8, "both peers declined");
+        assert_eq!(&bytes[13..60], &[0; 47], "clear all pending fields");
+    }
+    let mut reboot = nvs.boot();
+    assert_eq!(status(&mut reboot), ReportingStatus::Off);
+    assert_eq!(provision_secret(&mut reboot, &KEY), Unconfirmed, "declined device refuses secret");
+    silent(&mut reboot, Consent::No);
+}
+
+#[test]
+fn pending_secret_codec_rejects_mismatched_flag_or_sent_watermarks() {
+    let mut nvs = Nvs::enabled_pending(TODAY);
+    let valid_blob = nvs.slots[1].expect("pending peer");
+    // Flipping has_secret bit without a secret must be rejected.
+    let mut bad_flag = valid_blob;
+    bad_flag[13] |= 4;
+    stamp(&mut bad_flag, 2);
+    nvs.slots = [Some(bad_flag), None];
+    assert_eq!(consent(&mut nvs.boot()), Consent::Unset, "reject pending secret with has_secret bit set");
+    // Non-zero sent watermark with pending secret must be rejected.
+    let mut bad_sent = valid_blob;
+    bad_sent[20..22].copy_from_slice(&TODAY.to_le_bytes());
+    stamp(&mut bad_sent, 2);
+    nvs.slots = [Some(bad_sent), None];
+    assert_eq!(consent(&mut nvs.boot()), Consent::Unset, "reject pending secret with sent watermark");
 }

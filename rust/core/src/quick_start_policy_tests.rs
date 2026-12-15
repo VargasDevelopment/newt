@@ -62,8 +62,8 @@ fn skipped_run_and_settings_exit_keep_distinct_intents() {
 }
 
 #[test]
-fn share_activity_starts_on_yes_unless_the_reader_said_no() {
-    for (activity, focus) in [(Consent::Unset, ACTIVITY_YES), (Consent::Yes, ACTIVITY_YES), (Consent::No, ACTIVITY_NO)] {
+fn report_reading_days_starts_on_no_unless_the_reader_saved_yes() {
+    for (activity, focus) in [(Consent::Unset, ACTIVITY_NO), (Consent::No, ACTIVITY_NO), (Consent::Yes, ACTIVITY_YES)] {
         let facts = Facts { activity, ..Facts::default() };
         let mut state = State::default();
         enter_step(&mut state, &facts, Step::Activity);
@@ -72,6 +72,9 @@ fn share_activity_starts_on_yes_unless_the_reader_said_no() {
     let facts = Facts::default();
     let mut state = State::default();
     enter_step(&mut state, &facts, Step::Activity);
+    assert_eq!(state.focus, ACTIVITY_NO);
+    assert_eq!(dispatch(&mut state, &facts, Action::Previous), Intent::Repaint);
+    assert_eq!(state.focus, ACTIVITY_YES);
     assert_eq!(dispatch(&mut state, &facts, Action::Next), Intent::Repaint);
     assert_eq!(state.focus, ACTIVITY_NO);
     assert_eq!(dispatch(&mut state, &facts, Action::Activate), Intent::SaveActivity);

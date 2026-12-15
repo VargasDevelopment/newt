@@ -153,7 +153,7 @@ export const settings = [
   },
   {
     id: "share-activity",
-    name: "Share activity",
+    name: "Report reading days",
     kind: "one",
     choices: [
       { id: "yes", label: "Yes", stored: 2 },

@@ -237,7 +237,7 @@ pub fn press(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Reader
             true
         }
         // From Books on, Quick Start runs as if resumed there, so the reader
-        // still answers the steps a computer cannot, such as Share activity.
+        // still answers the steps a computer cannot, such as Report reading days.
         (Phase::Summary, Action::Activate) => {
             let record = Record { finished: false, step: Step::Books, from_settings: ui.quick_start.from_settings };
             let facts = quick_start::Facts::default();

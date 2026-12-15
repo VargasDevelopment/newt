@@ -2,8 +2,8 @@
 //! Frozen firmware/update_wifi.h scan/start/stop policy over synchronous SDK
 //! primitives. Only an update boot calls this; no radio owner is retained.
 #![forbid(unsafe_code)]
-use crate::{update_runtime::UpdateView, wifi_secrets::Wipe};
-use newt_core::wifi_network_store::workflow::NativeWipe;
+use crate::{update_runtime::UpdateView, wifi_secrets::{SecretBytes, Wipe}};
+use newt_core::wifi_network_store::workflow::{NativeWipe, Secret};
 use newt_device_ui::update::{add_wifi_network, WifiScan};
 #[path = "update_radio/join.rs"]
 mod join;
@@ -76,6 +76,12 @@ impl WifiRun {
         (self.fenced_opens, self.fenced_writes) = ports.flash_fence_refusals();
         if self.off { ports.fence_flash_for_wifi(false); }
     }
+    fn finish(&mut self, ports: &mut impl Ports) {
+        let at = ports.millis();
+        self.stop(ports);
+        if self.event_loop { self.ok(ports.delete_default_event_loop()); }
+        self.stop_ms = ports.millis().wrapping_sub(at);
+    }
 }
 pub struct WifiScanReport { pub run: WifiRun, pub heard: u32, pub scan_ms: u32 }
 
@@ -106,10 +112,26 @@ pub fn scan_wifi_networks(view: &mut UpdateView<'_>, ports: &mut impl Ports) -> 
         Wipe.wipe(&mut fresh);
         report.scan_ms = ports.millis().wrapping_sub(at);
     }
-    let at = ports.millis();
-    report.run.stop(ports);
-    if report.run.event_loop { report.run.ok(ports.delete_default_event_loop()); }
-    report.run.stop_ms = ports.millis().wrapping_sub(at);
+    report.run.finish(ports);
     view.scan = if report.run.error == 0 { WifiScan::Done } else { WifiScan::Failed };
     report
+}
+
+/// One fenced radio start/draw/deinit to harvest RF hardware entropy without
+/// associating to an AP. A caller seeing `!run.off` must leave update mode
+/// immediately, keeping every flash mutation fenced.
+pub fn draw_radio_entropy(ports: &mut impl Ports, out: &mut SecretBytes<16>) -> WifiRun {
+    let mut run = WifiRun::new();
+    run.open(ports);
+    run.start(ports, None);
+    if run.started {
+        let mut fresh = [0; 32];
+        ports.radio_draw(&mut fresh);
+        if fresh[..16] != [0; 16] {
+            let _ = out.fill(16, &Wipe, &mut |dst| { dst.copy_from_slice(&fresh[..16]); true });
+        }
+        Wipe.wipe(&mut fresh);
+    }
+    run.finish(ports);
+    run
 }

@@ -19,8 +19,8 @@ SLEEP = (*SETTINGS, RIGHT, RIGHT, CONFIRM)
 HOLIDAYS = (*SLEEP, RIGHT, RIGHT, RIGHT, CONFIRM)
 OPEN_BOOK = (CONFIRM, CONFIRM)
 SAVE_PLACE = (*OPEN_BOOK, RIGHT, WAIT, POWER)
-# Allow, the summary's Next, Books' Next, Share activity No, then Done.
-FINISH = (CONFIRM, CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM)
+# Allow, the summary's Next, Books' Next, Report reading days No (focused by default), then Done.
+FINISH = (CONFIRM, CONFIRM, CONFIRM, CONFIRM, CONFIRM)
 CARD = 'card/Newt/State'
 ASKING = {'kind': 'asking'}
 ALL = {
@@ -234,27 +234,27 @@ def books_back(binary, directory):
 
 
 def answers_share_activity(binary, directory):
-    """A computer cannot answer Share activity, so setup leaves it to the reader;
-    queued Confirms from Summary/Books or overlay dismissal still wait for Share activity to paint."""
+    """A computer cannot answer Report reading days, so setup leaves it to the reader;
+    queued Confirms from Summary/Books or overlay dismissal still wait for the step to paint."""
     seed(directory)
     boot(binary, directory, FINISH, choices={'time-format': '12h'})
     consent = [path.read_bytes()[12] for path in (directory / 'nvs/newt_act').glob('[ab]')]
-    CHECK.assertIn(1, consent, 'setup from a computer skipped Share activity')
+    CHECK.assertIn(1, consent, 'setup from a computer skipped Report reading days')
     home_visible(directory)
 
     queued = directory / 'queued-activity'
     queued.mkdir()
     seed(queued)
     boot(binary, queued, (CONFIRM, CONFIRM, QUEUED, CONFIRM, QUEUED, CONFIRM), choices={'time-format': '12h'})
-    CHECK.assertFalse((queued / 'nvs/newt_act').exists(), 'queued Confirm saved Share activity sight unseen')
+    CHECK.assertFalse((queued / 'nvs/newt_act').exists(), 'queued Confirm saved Report reading days sight unseen')
     CHECK.assertIn('STATUS screen=7 ', (queued / 'receipt.txt').read_text())
-    # Dismissing an installer consent overlay over Share activity also retires a queued Confirm.
+    # Dismissing an installer consent overlay over Report reading days also retires a queued Confirm.
     boot(binary, queued, (RIGHT, CONFIRM, QUEUED, CONFIRM), choices={'time-format': '24h'})
-    CHECK.assertFalse((queued / 'nvs/newt_act').exists(), 'overlay-dismissal queued Confirm saved Share activity')
+    CHECK.assertFalse((queued / 'nvs/newt_act').exists(), 'overlay-dismissal queued Confirm saved Report reading days')
     CHECK.assertIn('STATUS screen=7 ', (queued / 'receipt.txt').read_text())
-    boot(binary, queued, (DOWN, CONFIRM, CONFIRM))
+    boot(binary, queued, (CONFIRM, CONFIRM))
     consent = [path.read_bytes()[12] for path in (queued / 'nvs/newt_act').glob('[ab]')]
-    CHECK.assertIn(1, consent, 'Share activity after overlay dismissal did not save No')
+    CHECK.assertIn(1, consent, 'Report reading days after overlay dismissal did not save No')
     home_visible(queued)
 
 
@@ -745,9 +745,9 @@ def main():
                             lambda mutant: awaiting_consent(mutant, root / 'expired-asking',
                                                             **{**SLOW_CONSENT_PAINT,
                                                                'usb.cdc-miss-after-request': 1}), built)
-            reject_mutation('setup skips Share activity', [KEEP_SETUP_AFTER_SUMMARY],
+            reject_mutation('setup skips Report reading days', [KEEP_SETUP_AFTER_SUMMARY],
                             lambda mutant: answers_share_activity(mutant, root / 'skips-activity'), built)
-            reject_mutation('overlay dismissal skips Share activity guard', [DROP_OVERLAY_ACTIVITY_GUARD],
+            reject_mutation('overlay dismissal skips Report reading days guard', [DROP_OVERLAY_ACTIVITY_GUARD],
                             lambda mutant: answers_share_activity(mutant, root / 'skips-overlay-guard'), built)
             reject_mutation('no durable writes', [REMOVE_SAVE], lambda mutant: check_full(mutant, root / 'no-save'), built)
             reject_mutation('no startup view restore', [REMOVE_VIEW_RESTORE],
