@@ -10,8 +10,11 @@ Python rule and its vectors cannot change without the TypeScript copy seeing
 it. The negative controls break one safety rule each in a scratch copy and
 expect vitest to fail.
 
-  installer_test.py           the gate
-  installer_test.py --write   regenerate the vectors after a reviewed rule change
+  installer_test.py                       positive checks
+  installer_test.py --negative-controls   positive checks and all controls
+  installer_test.py --write               regenerate the vectors after a reviewed rule change
+
+The gate runs --cases-only and two --controls-only --part=K/2 phases.
 
 Public CI installs the Node packages first. The self-hosted CI runner has
 none (installer/README.md, "CI"), so there, and only there, the vector and
@@ -123,6 +126,8 @@ BUNDLE_CONTROLS = {
         ('vite.config.ts', 'if (modulePath !== PRESENTATION_FILE) return null;', 'return null;'),
 }
 BUNDLE_BINARY_SUFFIXES = {'.bin', '.png', '.woff2', '.woff', '.ico'}
+# Alternate within each family so new controls join a part automatically.
+CONTROL_PARTS = {'1/2': slice(0, None, 2), '2/2': slice(1, None, 2)}
 RECORD = 32
 
 
@@ -288,8 +293,8 @@ def _copy_installer(scratch):
     return copy
 
 
-def run_controls():
-    for name, (source, good, bad) in CONTROLS.items():
+def run_controls(controls, bundle_controls):
+    for name, (source, good, bad) in controls:
         with tempfile.TemporaryDirectory() as scratch:
             copy = _copy_installer(scratch)
             broken = copy / source
@@ -304,7 +309,7 @@ def run_controls():
             if not report.exists() or json.loads(report.read_text())['numFailedTests'] == 0:
                 sys.exit(f'FAIL control "{name}": vitest passed with the rule broken')
         print(f'PASS control: vitest fails when {name}', flush=True)
-    for name, (source, good, bad) in BUNDLE_CONTROLS.items():
+    for name, (source, good, bad) in bundle_controls:
         with tempfile.TemporaryDirectory() as scratch:
             copy = _copy_installer(scratch)
             broken = copy / source
@@ -318,31 +323,40 @@ def run_controls():
         print(f'PASS control: public bundle check fails when {name}', flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--write', action='store_true', help='regenerate the vectors file')
-    parser.add_argument('--negative-controls', action='store_true', help='also run the negative controls')
-    args = parser.parse_args()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--write', action='store_true', help='regenerate the vectors file')
+    mode.add_argument('--negative-controls', action='store_true', help='also run the negative controls')
+    mode.add_argument('--cases-only', action='store_true', help='run the positive checks only')
+    mode.add_argument('--controls-only', action='store_true', help='run the negative controls only')
+    parser.add_argument('--part', choices=CONTROL_PARTS, action='append')
+    args = parser.parse_args(argv)
+    if args.part and (not args.controls_only or len(args.part) != 1):
+        parser.error('--part requires --controls-only and may appear only once')
     if args.write:
         OUTPUT.write_text(json.dumps(vectors(), indent=1) + '\n')
         print(f'Wrote {OUTPUT.relative_to(ROOT)}')
         return
-    check_vectors()
-    if subprocess.run([sys.executable, '-B', str(ROOT / 'tools/make-install-wordmark.py'), '--check']).returncode:
-        sys.exit('FAIL installer wordmark')
+    if not args.controls_only:
+        check_vectors()
+        if subprocess.run([sys.executable, '-B', str(ROOT / 'tools/make-install-wordmark.py'), '--check']).returncode:
+            sys.exit('FAIL installer wordmark')
     if not BIN.is_dir():
         if os.environ.get('GITHUB_ACTIONS') == 'true':
             print('SKIP installer type check, vitest and controls: this CI runner has no installer/node_modules '
                   '(installer/README.md, "CI")', flush=True)
             return
         sys.exit('FAIL installer/node_modules is missing: run pnpm install --frozen-lockfile in installer/')
-    if node('tsc', '--noEmit') != 0:
-        sys.exit('FAIL installer type check')
-    if node('vitest', 'run') != 0:
-        sys.exit('FAIL installer vitest')
-    check_public_bundle()
-    if args.negative_controls and negative_controls(__file__):
-        run_controls()
+    if not args.controls_only:
+        if node('tsc', '--noEmit') != 0:
+            sys.exit('FAIL installer type check')
+        if node('vitest', 'run') != 0:
+            sys.exit('FAIL installer vitest')
+        check_public_bundle()
+    if args.controls_only or (args.negative_controls and negative_controls(__file__)):
+        part = CONTROL_PARTS[args.part[0]] if args.part else slice(None)
+        run_controls(tuple(CONTROLS.items())[part], tuple(BUNDLE_CONTROLS.items())[part])
 
 
 if __name__ == '__main__':
