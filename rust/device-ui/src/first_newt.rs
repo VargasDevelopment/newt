@@ -5,6 +5,7 @@
 //! (assets/first-boot-newt), so the drawing matches the original pixel for pixel.
 use newt_system_ui::{PAGE_CLIP, SystemBar, SystemPage};
 use newt_ui_canvas::{Frame, UiCanvas};
+use salamander_device::{CURRENT, Target};
 
 /// Body, toes and mouth, as (ax, ay, bx, by) in the original's units.
 const STROKES: [[i32; 4]; 24] = [
@@ -27,11 +28,15 @@ pub(crate) fn first_newt(frame: Option<&mut Frame>, bar: &SystemBar, targets: &m
     page.canvas().center(565, Some(b"A little device. A little friend."), 21, false);
 }
 
-/// The original page's call: newtMascot(c, 124, 310, 3). Its 124 sits 140 px
-/// left of the X3's centre, so the drawing keeps that offset from the centre
-/// the caption uses, on any screen.
 fn draw_first_newt(c: &mut UiCanvas<'_>) {
-    let (x, y, scale) = (PAGE_CLIP.x + PAGE_CLIP.width / 2 - 140, 310, 3);
+    let (y, scale) = (310, 3);
+    // The strokes span 8..82 plus a two-unit stamp, so the ink centres at 46.
+    // Keep the original newtMascot(c, 124, 310, 3) placement on X3.
+    let offset = match CURRENT.target {
+        Target::X3 => 140,
+        Target::A4 => 46 * scale,
+    };
+    let x = PAGE_CLIP.x + PAGE_CLIP.width / 2 - offset;
     for [ax, ay, bx, by] in STROKES {
         line(c, x + ax * scale, y + ay * scale, x + bx * scale, y + by * scale, 2 * scale);
     }
@@ -81,15 +86,17 @@ mod tests {
     use newt_core::frame::{FRAME_BYTES, WIDTH};
 
     #[test]
-    fn the_drawing_centres_where_its_caption_does() {
+    fn the_drawing_keeps_the_x3_original_and_centres_on_a4() {
         let mut frame = [0; FRAME_BYTES];
         first_newt(Some(&mut frame), &SystemBar::default(), &mut ());
         let ink = |x: usize, y: usize| frame[(y * WIDTH + x) / 8] & (0x80 >> (x % 8)) != 0;
         // Between the title band and the caption, only the drawing has ink.
         let columns = (0..WIDTH).filter(|&x| (300..520).any(|y| ink(x, y)));
         let (left, right) = columns.fold((WIDTH, 0), |(left, right), x| (left.min(x), right.max(x + 1)));
-        let centre = (PAGE_CLIP.x + PAGE_CLIP.width / 2) as usize;
-        // The original sits 2 px left of the X3's centre; keep its pixels.
-        assert_eq!((left + right) / 2 + 2, centre);
+        assert!(left < right, "missing mascot");
+        match CURRENT.target {
+            Target::X3 => assert_eq!((left, right), (148, 376)),
+            Target::A4 => assert_eq!(left, WIDTH - right),
+        }
     }
 }
