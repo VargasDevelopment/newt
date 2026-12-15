@@ -19,6 +19,8 @@ struct Profile {
     struct { int powerEnable = PIN_UNASSIGNED; bool powerActiveHigh = true;
              int sclk = 1, miso = 2, mosi = 3, cs = 4; uint32_t spiHz = 0; } sd;
     struct { int up, down, power; } input{5, 7, 8};
+    int batteryChargeStatus = 10;
+    bool batteryChargeStatusActiveHigh = true;
     DisplayController displayController = DisplayController::UC8279C;
     Board board = Board::EegoA4;
 };

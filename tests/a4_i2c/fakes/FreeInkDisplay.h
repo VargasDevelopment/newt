@@ -16,7 +16,7 @@ template<const BinaryGrayRegion*, uint8_t, bool> struct BinaryGrayPlanBinding;
 
 class FreeInkDisplay {
 public:
-    enum RefreshMode { FULL_REFRESH, HALF_REFRESH, FAST_REFRESH };
+    enum RefreshMode { FULL_REFRESH, HALF_REFRESH, FAST_REFRESH, READING_WAKE };
     uint8_t frame[96 * 552]{};
     unsigned paints = 0;
     bool asleep = false;
