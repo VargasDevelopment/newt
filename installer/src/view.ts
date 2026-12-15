@@ -79,7 +79,8 @@ const spareName = (survey: Survey) => firmwareName(slotImage(survey, survey.plan
 // firmware it runs. Null once Newt runs: then, as on every device, the
 // firmware that runs now stays as the spare.
 function firstInstall({ firmware, plan }: Survey): Presentation['firstInstall'] {
-  return plan.images[plan.running].kind === 'newt' ? null : presentations[firmware.target].firstInstall;
+  if (firmware.identity.kind !== 'newt' || plan.images[plan.running].kind === 'newt') return null;
+  return presentations[firmware.target].firstInstall;
 }
 
 // What a failed install did to the firmware the spare held; null when it held none. It names no
@@ -317,7 +318,7 @@ function keepCopyNote(device: TargetProfile, spare: SlotImage): Child {
 }
 
 // The start, when the reader comes from readnewt.com/choose with choices.
-function conciergeStart(device: TargetProfile, concierge: Concierge, actions: Actions, newt: NewtOffer): HTMLElement {
+function conciergeStart(device: TargetProfile, concierge: Concierge, actions: Actions, newt: NewtOffer, others: readonly TargetProfile[]): HTMLElement {
   return page(
     'Install Newt with your choices',
     h('p', { class: 'lead' }, `${startPromise(device, 'Newt installs beside the firmware you have now.')} Then your ${device.shortName} asks to use these choices. ${presentations[device.id].press} Allow on it.`),
@@ -334,13 +335,14 @@ function conciergeStart(device: TargetProfile, concierge: Concierge, actions: Ac
     buttons(button('Install Newt', actions.installNewt), button('Send to my Newt', actions.showSend, 'secondary')),
     h('p', { class: 'quiet' }, newt.status === 'ready' ? newt.name : newt.status === 'loading' ? 'Loading Newt…' : ''),
     h('p', { class: 'quiet' }, `Newt already on your ${device.shortName}? Send to my Newt sends only your choices, and installs nothing.`),
+    otherReaders(device, others, actions),
     cardPath(device, false, newt, { concierge: true }),
   );
 }
 
 // The returning reader's start: the choices go to the Newt the X3 runs now.
 // Newt takes them only while its Quick start is open (computer_setup.rs).
-function sendStart(device: TargetProfile, concierge: Concierge, actions: Actions, setupCancelled: boolean): HTMLElement {
+function sendStart(device: TargetProfile, concierge: Concierge, actions: Actions, setupCancelled: boolean, others: readonly TargetProfile[]): HTMLElement {
   return page(
     'Send your choices to your Newt',
     h('p', { class: 'lead' }, 'Nothing is reinstalled. Your books, your place and your other settings stay as they are.'),
@@ -357,6 +359,7 @@ function sendStart(device: TargetProfile, concierge: Concierge, actions: Actions
     ),
     buttons(button('Send choices', actions.sendSetup), button('Install Newt instead', actions.showInstall, 'secondary')),
     h('p', { class: 'quiet' }, quickStartOnly(device)),
+    otherReaders(device, others, actions),
   );
 }
 
@@ -527,7 +530,7 @@ function screenPage(view: View, actions: Actions, newt: NewtOffer): HTMLElement 
   const { device, screen, concierge, setupCancelled = false, others = [] } = view;
   switch (screen.kind) {
     case 'start':
-      if (concierge) return conciergeStart(device, concierge, actions, newt);
+      if (concierge) return conciergeStart(device, concierge, actions, newt, others);
       return page(
         'Install Newt',
         h('p', { class: 'lead' }, `Newt is a reading firmware for the ${device.name}. ${startPromise(device, `It installs beside the firmware you have now, which stays on your ${device.shortName}.`)}`),
@@ -549,6 +552,7 @@ function screenPage(view: View, actions: Actions, newt: NewtOffer): HTMLElement 
         "This browser can't install over USB",
         h('p', { class: 'lead' }, `To install over USB, open this page in Chrome or Edge on a computer. Safari, Firefox, and phone browsers cannot connect to the ${device.shortName}${presentations[device.id].cardPath ? ' — you can install from your SD card below' : ''}.`),
         concierge ? h('p', {}, 'Copy this page’s address to keep your choices when you switch browsers.') : null,
+        otherReaders(device, others, actions),
         cardPath(device, true, newt, { concierge: concierge !== undefined }),
       );
     case 'choose': {
@@ -690,10 +694,10 @@ export interface View {
 }
 
 function body(view: View, actions: Actions, newt: NewtOffer): HTMLElement {
-  const { device, screen, setup, concierge, sending = false, setupCancelled = false } = view;
+  const { device, screen, setup, concierge, sending = false, setupCancelled = false, others = [] } = view;
   if (setup && concierge) return setupPage(device, setup, concierge.choices, actions, sending);
   // A browser without Web Serial can't send either; its page says what to do.
-  if (sending && concierge && screen.kind !== 'unsupported') return sendStart(device, concierge, actions, setupCancelled);
+  if (sending && concierge && screen.kind !== 'unsupported') return sendStart(device, concierge, actions, setupCancelled, others);
   return screenPage(view, actions, newt);
 }
 
@@ -745,8 +749,8 @@ function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetPro
 
 // The chooser in the page's frame, before any install renders. It counts
 // nothing: counting starts with a device.
-export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void): void {
-  root.replaceChildren(...frame(null, chooserPage(devices, pick), undefined));
+export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void, optOutHref?: string): void {
+  root.replaceChildren(...frame(null, chooserPage(devices, pick), optOutHref));
 }
 
 // The page around a screen: the wordmark, the screen, and the footer.

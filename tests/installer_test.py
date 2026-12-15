@@ -34,7 +34,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
-from device_profiles import REGISTRY as DEVICE_REGISTRY, X3
+from device_profiles import PROFILES, REGISTRY as DEVICE_REGISTRY, X3
 from gate_tier import negative_controls
 import x3_slots
 from x3_slots import SECTOR, Refused
@@ -126,6 +126,8 @@ BUNDLE_CONTROLS = {
         ('vite.config.ts', 'if (modulePath === REGISTRY_FILE)', 'if (false && modulePath === REGISTRY_FILE)'),
     'the public build leaves unreleased metadata in device-presentation.ts':
         ('vite.config.ts', 'if (modulePath !== PRESENTATION_FILE) return null;', 'return null;'),
+    'NEWT_RELEASES bundles every registered device, not only the offered ones':
+        ('vite.config.ts', 'if (releases) return offered.map(', 'if (releases) return deviceRegistry.devices.map('),
 }
 BUNDLE_BINARY_SUFFIXES = {'.bin', '.png', '.woff2', '.woff', '.ico'}
 # Alternate within each family so new controls join a part automatically.
@@ -204,17 +206,17 @@ def _unreleased_markers():
     return markers
 
 
-def _write_synthetic_x3_release(folder, version='0.1.0-alpha.11', build='0ee595fb7ae0'):
+def _write_synthetic_release(folder, profile=X3, version='0.1.0-alpha.11', build='0ee595fb7ae0'):
     desc = bytearray(256)
     struct.pack_into('<I', desc, 0, x3_slots.DESC_MAGIC)
     desc[16:16 + len(build)] = build.encode('ascii')
     desc[48:52] = b'Newt'
-    identity = X3.mark + version.encode('ascii').ljust(24, b'\0') + build.encode('ascii').ljust(16, b'\0')
+    identity = profile.mark + version.encode('ascii').ljust(24, b'\0') + build.encode('ascii').ljust(16, b'\0')
     payload = bytes(desc) + identity + bytes(range(255))
     payload += b'\0' * (-len(payload) % 4)
     header = bytearray(24)
     header[:4] = b'\xe9\x01\x02\x4f'
-    struct.pack_into('<H', header, 12, X3.chip_id)
+    struct.pack_into('<H', header, 12, profile.chip_id)
     header[23] = 1
     data = bytes(header) + struct.pack('<II', 0x3c000020, len(payload)) + payload
     checksum = 0xef
@@ -223,15 +225,20 @@ def _write_synthetic_x3_release(folder, version='0.1.0-alpha.11', build='0ee595f
     data += b'\0' * (15 - len(data) % 16) + bytes([checksum])
     image = data + hashlib.sha256(data).digest()
     sha = hashlib.sha256(image).hexdigest()
-    manifest = (f'format=newt-update-1\nkind=newt\nversion={version}\n'
+    # The X3 keeps format 1, which names no target (manifest.ts manifestMatches).
+    target = '' if profile is X3 else f'target={profile.id}\n'
+    manifest = (f'format=newt-update-{1 if profile is X3 else 2}\nkind=newt\n{target}version={version}\n'
                 f'build={build}\nsize={len(image)}\nsha256={sha}\n')
     (folder / 'newt.bin').write_bytes(image)
     (folder / 'newt.manifest').write_text(manifest, encoding='ascii')
     (folder / 'NOTICES.txt').write_text('notices\n', encoding='ascii')
 
 
-def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap=False):
-    """Build the installer into a temp outDir and return (leaks, combined_js_text)."""
+def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap=False, releases=False):
+    """Build the installer into a temp outDir and return (leaks, combined_js_text).
+
+    `releases`: bundle through NEWT_RELEASES, a folder holding every registered
+    device's release, so only the offered devices' choice keeps the others out."""
     markers = _unreleased_markers()
     with tempfile.TemporaryDirectory() as scratch:
         tmp = Path(scratch)
@@ -242,10 +249,15 @@ def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap
             args.append('--sourcemap')
         if mode is not None:
             args.extend(['--mode', mode])
+        elif releases:
+            for profile in PROFILES.values():
+                (tmp / 'releases' / profile.id).mkdir(parents=True)
+                _write_synthetic_release(tmp / 'releases' / profile.id, profile)
+            env['NEWT_RELEASES'] = str(tmp / 'releases')
         else:
             rel_dir = tmp / 'release'
             rel_dir.mkdir()
-            _write_synthetic_x3_release(rel_dir)
+            _write_synthetic_release(rel_dir)
             env['NEWT_RELEASE'] = str(rel_dir)
         if extra_env:
             env.update(extra_env)
@@ -279,8 +291,15 @@ def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap
         return leaks, all_js
 
 
+def _public_leaks(installer_dir):
+    """Leaks in a public build through either release variable, and its JS."""
+    leaks, public_js = _build_and_scan_leaks(installer_dir)
+    multi_leaks, _ = _build_and_scan_leaks(installer_dir, releases=True)
+    return leaks + [f'(NEWT_RELEASES) {leak}' for leak in multi_leaks], public_js
+
+
 def check_public_bundle():
-    leaks, public_js = _build_and_scan_leaks(INSTALLER)
+    leaks, public_js = _public_leaks(INSTALLER)
     if X3.id not in public_js or X3.name not in public_js:
         sys.exit('FAIL public installer bundle is missing the released X3 profile')
     if leaks:
@@ -328,7 +347,7 @@ def run_controls(controls, bundle_controls):
             if text.count(good) != 1:
                 sys.exit(f'FAIL control "{name}": its anchor is not in installer/{source} exactly once')
             broken.write_text(text.replace(good, bad))
-            leaks, _ = _build_and_scan_leaks(copy)
+            leaks, _ = _public_leaks(copy)
             if not leaks:
                 sys.exit(f'FAIL control "{name}": public bundle check passed with the exclusion broken')
         print(f'PASS control: public bundle check fails when {name}', flush=True)

@@ -1,6 +1,6 @@
 // The page: Web Serial and fetch wiring around the session and the view.
 import './style.css';
-import { observeCounts } from './counts.ts';
+import { countsOptOut, observeCounts } from './counts.ts';
 import { debugEnabled, startDebugLog } from './debug.ts';
 import { openX3, X3_PORT_FILTERS } from './esp.ts';
 import { deviceHash, linkedDevice, offeredDevices } from './device-presentation.ts';
@@ -36,8 +36,9 @@ const offered = offeredDevices();
 // Another device, or the chooser (null). Nothing is written before a survey
 // ends, so reloading at the new address is safe: it releases the port and
 // drops this device's install and setup.
+// Replaced, not pushed: Back would change the link without reloading the page.
 function switchDevice(id: TargetId | null): void {
-  location.hash = deviceHash(location.hash, id);
+  history.replaceState(null, '', deviceHash(location.hash, id) || `${location.pathname}${location.search}`);
   location.reload();
 }
 
@@ -214,5 +215,5 @@ else {
   renderChooser(root, offered, (device) => {
     history.replaceState(null, '', deviceHash(location.hash, device.id));
     install(device);
-  });
+  }, countsOptOut());
 }

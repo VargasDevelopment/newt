@@ -47,13 +47,12 @@ function connection({ firmware, plan }: Survey): Connection {
   };
 }
 
-// Call after the page's other listeners. Return the opt-out link for the footer
-// only when the page can count. A failed observer stays silent for this load.
-export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscribe'>): string | undefined {
+// The footer's opt-out link when this load counts; undefined when it does not.
+// The device chooser shows it before any count: counting starts with a device.
+export function countsOptOut(): string | undefined {
   try {
     const params = new URLSearchParams(location.search);
     if (!site(location.hostname) || params.has('nocount')) return;
-
     const privacy: Navigator & { globalPrivacyControl?: boolean; msDoNotTrack?: string } = navigator;
     const browser: Window & { doNotTrack?: string } = window;
     if (
@@ -61,11 +60,22 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
       [privacy.doNotTrack, privacy.msDoNotTrack, browser.doNotTrack].some((signal) => signal === '1' || signal === 'yes') ||
       typeof fetch !== 'function'
     ) return;
+    return `?${['nocount', ...['debug', 'internal'].filter((flag) => params.has(flag))].join('&')}`;
+  } catch {
+    return undefined;
+  }
+}
 
+// Call after the page's other listeners. Return the opt-out link for the footer
+// only when the page can count. A failed observer stays silent for this load.
+export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscribe'>): string | undefined {
+  try {
+    const optOut = countsOptOut();
+    if (optOut === undefined) return;
+    const params = new URLSearchParams(location.search);
     const traffic = params.has('internal') ? 'internal' : 'public';
     const referrer = document.referrer;
     const arrived = referrer && site(new URL(referrer).hostname) ? 'site' : 'elsewhere';
-    const optOut = ['nocount', ...['debug', 'internal'].filter((flag) => params.has(flag))].join('&');
 
     async function post(count: Count): Promise<void> {
       try {
@@ -156,7 +166,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
     });
 
     void post({ event: 'visit', result: visit, arrived });
-    return `?${optOut}`;
+    return optOut;
   } catch {
     return undefined;
   }

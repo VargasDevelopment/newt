@@ -447,6 +447,14 @@ describe('a page for more than one device', () => {
     click(readers[1]);
     expect(picked).toEqual([A4.id]);
     expect(root.querySelector('.for')).toBeNull();
+    expect(root.textContent).toContain('This page sends no install counts.');
+  });
+
+  it('offers the count opt-out on the chooser, before any count', () => {
+    vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+    const root = new Element('main');
+    renderChooser(root as unknown as HTMLElement, [X3, A4], () => {}, '?nocount');
+    expect(all(root, 'a').find((node) => node.textContent === 'open this page without counting')?.attributes.get('href')).toBe('?nocount');
   });
 
   it('sends a reader who connected another offered device to its install', () => {
@@ -469,6 +477,19 @@ describe('a page for more than one device', () => {
     click(root.querySelector('.text-button'));
     expect(switched).toEqual([null]);
     expect(renderView({ device: X3, screen: { kind: 'start' } }).querySelector('.text-button')).toBeNull();
+  });
+
+  it('offers the chooser from every start a wrong pick can land on', () => {
+    const concierge = { choices: readChoices('#orientation=portrait', A4), device: A4.id };
+    for (const view of [
+      { screen: { kind: 'unsupported' } },
+      { screen: { kind: 'start' }, concierge },
+      { screen: { kind: 'start' }, concierge, sending: true },
+    ] as const) {
+      const switched: (string | null)[] = [];
+      click(renderView({ device: A4, others: [X3], ...view }, { switchDevice: (id) => switched.push(id) }).querySelector('.text-button'));
+      expect(switched).toEqual([null]);
+    }
   });
 });
 
