@@ -12,7 +12,7 @@ from preview_reader_wake_support import PICTURE, diag_fields, preview_driver, ru
 from gate_tier import negative_controls
 
 CHECK = TestCase()
-BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT = range(8)
+BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER, WAIT, QUEUED = range(9)
 SETTINGS = (RIGHT, RIGHT, CONFIRM)
 QUICK = (*SETTINGS, *([RIGHT] * 9), CONFIRM)
 SLEEP = (*SETTINGS, RIGHT, RIGHT, CONFIRM)
@@ -228,9 +228,13 @@ def books_back(binary, directory):
 
 
 def answers_share_activity(binary, directory):
-    """A computer cannot answer Share activity, so setup leaves it to the reader."""
+    """A computer cannot answer Share activity, so setup leaves it to the reader;
+    queued Confirms from Summary/Books still wait for Share activity to paint."""
     seed(directory)
-    boot(binary, directory, FINISH, choices={'time-format': '12h'})
+    boot(binary, directory, (CONFIRM, CONFIRM, QUEUED, CONFIRM, QUEUED, CONFIRM), choices={'time-format': '12h'})
+    CHECK.assertFalse((directory / 'nvs/newt_act').exists(), 'queued Confirm saved Share activity sight unseen')
+    CHECK.assertIn('STATUS screen=7 ', (directory / 'receipt.txt').read_text())
+    boot(binary, directory, (DOWN, CONFIRM, CONFIRM))
     consent = [path.read_bytes()[12] for path in (directory / 'nvs/newt_act').glob('[ab]')]
     CHECK.assertIn(1, consent, 'setup from a computer skipped Share activity')
     home_visible(directory)

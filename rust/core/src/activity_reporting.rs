@@ -37,6 +37,11 @@ fn valid(day: u16) -> bool {
     (STATS_FIRST_DAY..=STATS_LAST_DAY).contains(&day)
 }
 
+/// Reads the durable consent, returning None if storage could not be read.
+pub fn read_consent(store: &mut impl Backend) -> Option<Consent> {
+    record::load(store).map(|state| state.consent)
+}
+
 /// A failed or unsupported read must never authorize reporting.
 pub fn consent(store: &mut impl Backend) -> Consent {
     record::load(store).map_or(Consent::Unset, |state| state.consent)

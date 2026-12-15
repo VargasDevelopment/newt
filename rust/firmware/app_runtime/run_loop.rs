@@ -194,6 +194,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         // A timed-out action's Home is on the panel by now, so this drain is the
         // last that can hold a press made before it.
         let home_painted = ui.home_unseen;
+        let activity_painted = ui.activity_unseen;
         let mut home_return = HomeReturn::default();
         // Each press holds the shown targets until its repaint, so no later tap
         // dispatches before it. See the release after this drain.
@@ -218,6 +219,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 #[cfg(not(feature = "dev-usb"))]
                 let sleep_timer = false;
                 let stale = ui.home_unseen && button != input::Button::Power as u8 && !sleep_timer;
+                let stale = stale || (ui.activity_unseen && button != input::Button::Power as u8 && !sleep_timer);
                 // Frozen noteCoverInput precedes ticket admission and navigation.
                 if !stale { reader.note_input(home.bus.board.millis()); }
                 let physical = matches!(&item, QueueItem::Physical(_));
@@ -283,6 +285,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             } {
                 // Saving is the one setup phase with nothing to tap.
                 if ui.home_unseen || ui.visit.setup_phase() == Phase::Saving { continue; }
+                if ui.activity_unseen { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
@@ -356,7 +359,14 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 }
             }
             let vertical = matches!(button, Some(4 | 5));
+            let was_activity = ui.app.screen == Screen::QuickStart
+                && ui.quick_start.step == newt_core::quick_start::Step::Activity;
             let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;
+            if !was_activity && ui.app.screen == Screen::QuickStart
+                && ui.quick_start.step == newt_core::quick_start::Step::Activity
+            {
+                ui.activity_unseen = true;
+            }
             #[cfg(feature = "dev-usb")]
             { timer_wake = !physical && button == Some(dev_usb::SLEEP_TIMER_BUTTON); }
             // The Updated page follows a whole install, so its Home starts from a clear. Later
@@ -408,6 +418,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         changed |= computer_setup::tick(home, ui, reader);
         if held_usb && !ui.visit.setup_holds_usb() { receive.discard(); }
         if home_painted { ui.home_unseen = false; }
+        if activity_painted { ui.activity_unseen = false; }
         let dropped = events.control.take_dropped();
         if dropped != 0 { let _ = writeln!(home.bus.log, "Input queue overflow: {} presses lost", dropped); }
         if ui.app.screen == Screen::Sleeping {
@@ -469,6 +480,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         #[cfg(feature = "a4")]
         if ui.displayed.touch.get().is_some_and(|touch| touch.has_pending()) { continue; }
         if ui.home_unseen { continue; }
+        if ui.activity_unseen { continue; }
         if touching_drawer || ui.visit.setup_holds_usb() || !background_ready(ui) { crate::app_power::delay_ms(10); continue; }
         let (repaint, delay) = reader.idle(home, ui, logical, events);
         reader.publish_accepted_open(home, ui, logical, events);

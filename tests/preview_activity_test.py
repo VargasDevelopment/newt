@@ -23,7 +23,7 @@ from gate_tier import negative_controls  # noqa: E402
 import preview_driver  # noqa: E402
 import update_fixtures  # noqa: E402
 
-BACK, CONFIRM, RIGHT, DOWN = 0, 1, 3, 5
+BACK, CONFIRM, RIGHT, DOWN, QUEUED = 0, 1, 3, 5, 8
 UNSET, NO, YES = 0, 1, 2
 # A new card's Quick Start: Start, keep Portrait, skip the time zone and
 # Wi-Fi, Books' Next, then Share activity (Yes is focused) and Done.
@@ -204,6 +204,68 @@ def failed_revoke_retries_no(binary):
     return None
 
 
+def failed_enable_retries_yes(binary):
+    """When Yes lands in NVS but commit fails (Unconfirmed), Select retries Yes:
+    it must not read the landed Yes and toggle reporting back Off."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_NO)
+        conf(d, **{'store.drop': 'nvs-commit:newt_act$', 'store.drop.once': 1})
+        rust_preview.run(binary, d, [*SWITCH_SHARE, CONFIRM])
+        saved = current(d)
+        if not saved or saved[0] != YES:
+            return f'Select after an unconfirmed Yes did not keep Yes: {saved}'
+    return None
+
+
+def transient_read_failure_preserves_revocation(binary):
+    """A one-shot NVS read failure on Switch must show a retry notice rather
+    than treating unreadable storage as Unset and reporting Saved while Yes."""
+    jump_to_share = [DOWN, DOWN, CONFIRM, *[k for _ in range(SHARE_ROW) for k in (QUEUED, DOWN)]]
+    with tempfile.TemporaryDirectory() as scratch:
+        plain_dir, fault_dir = Path(scratch) / 'plain', Path(scratch) / 'fault'
+        plain_dir.mkdir()
+        fault_dir.mkdir()
+        world(plain_dir, binary, QUICK_START_YES)
+        world(fault_dir, binary, QUICK_START_YES)
+        rust_preview.run(binary, plain_dir, jump_to_share)
+        plain_frame = (plain_dir / 'frame.pbm').read_bytes()
+        conf(fault_dir, **{'store.refuse': 'nvs-get:newt_act$', 'store.refuse.once': 1})
+        rust_preview.run(binary, fault_dir, [*jump_to_share, QUEUED, CONFIRM])
+        fault_frame = (fault_dir / 'frame.pbm').read_bytes()
+        if fault_frame == plain_frame:
+            return 'a transient read failure on revoke showed no retry notice'
+        if (current(fault_dir) or (0,))[0] != YES:
+            return f'a refused read changed the stored consent: {current(fault_dir)}'
+        # Retry in the same boot after the one-shot read fault completes the revoke.
+        conf(fault_dir, **{'store.refuse': 'nvs-get:newt_act$', 'store.refuse.once': 1})
+        rust_preview.run(binary, fault_dir, [*jump_to_share, QUEUED, CONFIRM, CONFIRM])
+        found = peers(fault_dir)
+        if len(found) != 2 or any(consent != NO or secret != bytes(16) for _, consent, secret, _ in found):
+            return f'retry after a transient read failure did not revoke: {found}'
+    return None
+
+
+def queued_confirm_waits_for_activity_screen(binary):
+    """A Confirm queued on Books must not commit Share activity Yes before the
+    reader sees the Share activity screen."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        clock(d)
+        rust_preview.run(binary, d, [CONFIRM, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, QUEUED, CONFIRM])
+        if current(d) is not None:
+            return f'queued Confirm on Books saved consent sight unseen: {current(d)}'
+        receipt = (d / 'receipt.txt').read_text()
+        if 'STATUS screen=7 ' not in receipt:
+            return f'queued Confirm left Quick Start before Share activity was shown: {receipt}'
+        # Now that Share activity was painted, a fresh Confirm + Done finishes with Yes.
+        rust_preview.run(binary, d, [CONFIRM, CONFIRM])
+        saved = current(d)
+        if not saved or saved[0] != YES:
+            return f'fresh Confirm after seeing Share activity did not save Yes: {saved}'
+    return None
+
+
 def exit_marks_the_day(binary):
     """A book resumed at power-on and left with Back marks that day."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -281,8 +343,8 @@ def date_header_dates_the_day(binary):
 CASES = [
     # Durable restore: Settings reads the answer from NVS, not RAM.
     (settings_revokes, 'activity.rs',
-     'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { act::consent(&mut NvsBlobBackend::new(nvs)) }',
-     'pub fn consent<N: nvs::Native>(_: &mut N) -> Consent { Consent::Unset }'),
+     'pub fn read_consent<N: nvs::Native>(nvs: &mut N) -> Option<Consent> { act::read_consent(&mut NvsBlobBackend::new(nvs)) }',
+     'pub fn read_consent<N: nvs::Native>(_: &mut N) -> Option<Consent> { Some(Consent::Unset) }'),
     (yes_by_default_reports_once, 'update_online_runtime.rs',
      'let reporting = state.activity(|store| act::consent(store)) == Consent::Yes;',
      'let reporting = false;'),
@@ -295,9 +357,9 @@ CASES = [
      'ports.save_activity(next.focus == quick::ACTIVITY_YES)', 'ports.save_activity(true)'),
     # Unset silence: an upgrader that never answered is treated as Yes.
     (unset_upgrader_is_silent, 'activity.rs',
-     'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { act::consent(&mut NvsBlobBackend::new(nvs)) }',
+     'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { read_consent(nvs).unwrap_or(Consent::Unset) }',
      'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { '
-     'let found = act::consent(&mut NvsBlobBackend::new(&mut *nvs)); '
+     'let found = read_consent(&mut *nvs).unwrap_or(Consent::Unset); '
      'if found == Consent::Unset { let _ = act::enable(&mut NvsBlobBackend::new(nvs), None, [1; 16]); } found }'),
     # Enabled days only: the day Yes was chosen counts without a read.
     (counts_only_enabled_days, 'activity.rs',
@@ -306,7 +368,18 @@ CASES = [
      'act::mark(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc)) }'),
     # A failed No is retried as No, never toggled back to Yes.
     (failed_revoke_retries_no, 'device_lifecycle.rs',
-     'let yes=app.settings_notice!=SettingsNotice::ShareActivityOffFailed\n        && ', 'let yes='),
+     '        SettingsNotice::ShareActivityOffFailed => false,\n', ''),
+    # A failed Yes is retried as Yes, never toggled back to No.
+    (failed_enable_retries_yes, 'device_lifecycle.rs',
+     '        SettingsNotice::ShareActivityOnFailed => true,\n', ''),
+    # A transient NVS read failure never masquerades as Unset -> Yes.
+    (transient_read_failure_preserves_revocation, 'device_lifecycle.rs',
+     '            None => { app.settings_notice = SettingsNotice::ShareActivityReadFailed; return true; }',
+     '            None => true,'),
+    # A queued Confirm cannot enable reporting before Share activity is shown.
+    (queued_confirm_waits_for_activity_screen, 'app_runtime/run_loop.rs',
+     '                ui.activity_unseen = true;',
+     '                ui.activity_unseen = false;'),
     # Leaving a book saves its place: that is a read day too.
     (exit_marks_the_day, 'reader_book_exit.rs',
      'if !kept { self.mark_read_day(resources.panel, request.zone()); }', ''),

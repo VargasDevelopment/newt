@@ -128,7 +128,8 @@ fn settings(
             SettingsNotice::UpdateNotStarted => Some(SettingsRow::Update),
             SettingsNotice::WifiNotStarted => Some(SettingsRow::Wifi),
             SettingsNotice::QuickStartSaveFailed | SettingsNotice::QuickStartNoCard => Some(SettingsRow::QuickStart),
-            SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed => Some(SettingsRow::ShareActivity),
+            SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed
+                | SettingsNotice::ShareActivityReadFailed => Some(SettingsRow::ShareActivity),
             _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
                 | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => Some(SettingsRow::FirmwareSwitch),
             _ => None,
@@ -156,7 +157,9 @@ fn settings_note(
             b.write_str("Could not confirm the save. After a restart it may change.")
         }
         SettingsRow::QuickStart => b.write_str("Walk through setup again."),
-        SettingsRow::ShareActivity => b.write_str(if matches!(notice, SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed) {
+        SettingsRow::ShareActivity => b.write_str(if matches!(notice,
+            SettingsNotice::ShareActivityOnFailed | SettingsNotice::ShareActivityOffFailed
+            | SettingsNotice::ShareActivityReadFailed) {
             "Save not confirmed. Try again."
         } else if share_activity == Consent::Yes {
             "Counts days read, sent with update checks."

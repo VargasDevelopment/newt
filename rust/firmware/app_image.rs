@@ -135,6 +135,9 @@ pub struct Application<'sdk> {
     /// A timed-out reader action went Home: presses made before Home is on the
     /// panel are stale. The run loop clears it at the drain after that paint (#199).
     pub home_unseen: bool,
+    /// Quick Start just reached Share activity: presses queued before it is on
+    /// the panel cannot confirm Yes sight unseen.
+    pub activity_unseen: bool,
     pub firmware_switch: crate::firmware_switch::State,
     #[cfg(feature = "dev-usb")]
     pub bridge: &'static mut Bridge,
@@ -185,7 +188,8 @@ impl<'sdk> Application<'sdk> {
             displayed: DisplayReceipt::default(), ui_refresh: UiRefresh::default(),
             home_refresh: crate::reading_storage::initialize(home_refresh, HomeRefresh::default),
             home_cover: HomeCover::default(), hardware,
-            last_battery_read: 0, first_screen: FirstScreen::Owed, press: PressState::Idle, home_unseen: false,
+            last_battery_read: 0, first_screen: FirstScreen::Owed, press: PressState::Idle,
+            home_unseen: false, activity_unseen: false,
             firmware_switch: crate::firmware_switch::State::new(),
             #[cfg(feature = "dev-usb")]
             bridge: crate::reading_storage::initialize(bridge, || Bridge::new(boot)),

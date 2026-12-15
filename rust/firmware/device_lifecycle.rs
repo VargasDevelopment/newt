@@ -54,15 +54,25 @@ fn format<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:
     app.settings_notice=if home.commit(HomeChoice::Format(next))==Commit::Saved {SettingsNotice::FormatSaved}else{SettingsNotice::FormatSaveFailed};true
 }
 /// Yes to No writes No to both peers, zeroing the secret and pending days,
-/// before the notice clears. A No that failed halfway already reads No and
-/// reports nothing, so Select after the failure retries No to finish the
-/// scrub; toggling the shown answer would turn reporting back on.
+/// before the notice clears. Retries preserve the failed direction (On or Off)
+/// so a landed write or half-scrubbed decline never reverses intent; an
+/// unreadable NVS record reports a retry notice without guessing a toggle.
 fn share_activity<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings || app.zone_list_open || action!=Action::Activate || app.settings_row!=SettingsRow::ShareActivity {return false;}
-    let yes=app.settings_notice!=SettingsNotice::ShareActivityOffFailed
-        && crate::activity::consent(&mut home.nvs)!=newt_core::activity_reporting::Consent::Yes;
-    app.settings_notice=match (home.choose_activity(yes)==Commit::Saved,yes) {
-        (true,_)=>SettingsNotice::None,(false,true)=>SettingsNotice::ShareActivityOnFailed,(false,false)=>SettingsNotice::ShareActivityOffFailed};true
+    let yes = match app.settings_notice {
+        SettingsNotice::ShareActivityOnFailed => true,
+        SettingsNotice::ShareActivityOffFailed => false,
+        _ => match crate::activity::read_consent(&mut home.nvs) {
+            Some(current) => current != newt_core::activity_reporting::Consent::Yes,
+            None => { app.settings_notice = SettingsNotice::ShareActivityReadFailed; return true; }
+        },
+    };
+    app.settings_notice = match (home.choose_activity(yes)==Commit::Saved, yes) {
+        (true,_) => SettingsNotice::None,
+        (false,true) => SettingsNotice::ShareActivityOnFailed,
+        (false,false) => SettingsNotice::ShareActivityOffFailed,
+    };
+    true
 }
 fn sleep<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::SleepScreen || action!=Action::Activate || app.list_focus>=3 {return false;}
