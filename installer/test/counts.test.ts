@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeCounts } from '../src/counts.ts';
+import { countsOptOut, observeCounts } from '../src/counts.ts';
 import { sha256Hex } from '../src/digest.ts';
 import { appImage, CROSSINK, CROSSPOINT, NEWT, otadata, X3_LAYOUT, type AppSpec } from '../src/fixtures.ts';
 import { EEGO_STOCK } from './eego-stock.ts';
@@ -37,6 +37,17 @@ function browser(href = SITE, { referrer = '', privacy = {}, legacy = {} } = {})
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+// The chooser shows it before any count, so it must send nothing.
+it('offers the opt-out without counting', () => {
+  const { fetch } = browser(`${SITE}?debug&internal`);
+  expect(countsOptOut()).toBe('?nocount&debug&internal');
+  browser(SITE, { privacy: { globalPrivacyControl: true } });
+  expect(countsOptOut()).toBeUndefined();
+  browser('http://127.0.0.1/install/');
+  expect(countsOptOut()).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 async function pageFile(identity = NEXT) {
   const image = await appImage({ ...SAME, newt: identity, extra: 8000 });
