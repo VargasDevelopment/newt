@@ -50,8 +50,9 @@ CONTROLS = (
 )
 
 
-def binary(run, workspace, target, features='activity-reporting'):
-    result = run.cargo(workspace, target, 'test', '-p', 'newt-core', '--features', features,
+def binary(run, workspace, target, features=''):
+    selected = ('--features', features) if features else ()
+    result = run.cargo(workspace, target, 'test', '-p', 'newt-core', *selected,
                        '--test', 'activity_reporting', '--no-run', '--message-format=json')
     [path] = [row['executable'] for row in map(json.loads, result.splitlines())
               if row.get('reason') == 'compiler-artifact' and row.get('executable')]
@@ -76,10 +77,10 @@ def main():
         run.env['CARGO_INCREMENTAL'] = '1'
         target = output / 'target'
         try:
-            for features in ('activity-reporting', 'activity-reporting,a4'):
+            for features in ('', 'a4'):
                 result = run.run([binary(run, workspace, target, features)], workspace)
                 support.require('test result: ok. 21 passed; 0 failed; 0 ignored' in result, 'all cases ran')
-                print(f'PASS {features} {result}', flush=True)
+                print(f'PASS {features or "x3"} {result}', flush=True)
             if not negative_controls(__file__):
                 return
             for case, source, good, bad, witness in CONTROLS:

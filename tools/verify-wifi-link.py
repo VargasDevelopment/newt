@@ -147,7 +147,7 @@ def rust_entries(reading_only=False, dev_add_books_sta=False):
         "newt_wifi_join_register_wifi", "newt_wifi_join_register_ip", "newt_wifi_join_set_config",
         "newt_wifi_connect", "newt_wifi_disconnect", "newt_wifi_join_destroy_station",
         "newt_wifi_join_unregister_ip", "newt_wifi_join_unregister_wifi",
-        "nh_http_init", "nh_http_open", "nh_http_set_context", "nh_http_headers",
+        "nh_http_init", "nh_http_open", "nh_http_post", "nh_http_set_context", "nh_http_headers",
         "nh_http_status", "nh_http_read", "nh_http_complete", "nh_http_close", "nh_http_cleanup",
         "nh_socket_shutdown", "nh_socket_sem_deinit", "nh_tls_install", "nh_tls_restore",
     )
@@ -157,7 +157,7 @@ def rust_entries(reading_only=False, dev_add_books_sta=False):
         entries[name]["library"] = True
     # Parsing and freeing the trusted parent call mbedTLS through its Wi-Fi
     # allocator. Both callers must still belong exclusively to Update mode.
-    for name in ("nh_http_open", "nh_http_cleanup"):
+    for name in ("nh_http_open", "nh_http_post", "nh_http_cleanup"):
         entries[name]["library"] = True
     for name in ("newt_wifi_gcm_open", "newt_wifi_gcm_seal", "newt_app_image::update_online_runtime::fetch"):
         entries[name] = {"callers": UPDATE, "range": None, "library": True}

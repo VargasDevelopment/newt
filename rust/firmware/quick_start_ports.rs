@@ -41,6 +41,9 @@ impl<L: Write, N: nvs::Native, P: CardPort> Ports for HomePorts<'_, '_, L, N, P>
     fn save_zone(&mut self, zone: TimeZone) -> Commit {
         self.home.commit(HomeChoice::Zone(zone))
     }
+    fn save_activity(&mut self, yes: bool) -> Commit {
+        self.home.choose_activity(yes)
+    }
     fn record(&mut self, record: Record) -> Commit {
         self.home.commit_quick_start(record)
     }
@@ -109,6 +112,8 @@ pub fn dispatch_with<'sdk, L: Write, N: nvs::Native, P: CardPort>(
         #[cfg(feature = "a4")]
         frontlight: false,
         modality: facts.modality,
+        // Entering Share activity focuses the saved answer.
+        activity: crate::activity::consent(&mut home.nvs),
     };
     with_effect(home, effect, |ports| {
         app.dispatch_quick_start(shown, &current, action, settings_quick_start, ports)

@@ -14,6 +14,7 @@ export const settings = [
     ],
     default: "portrait",
     requires: null,
+    computer: true,
   },
   {
     id: "text-size",
@@ -28,6 +29,7 @@ export const settings = [
     ],
     default: "30",
     requires: null,
+    computer: true,
   },
   {
     id: "font",
@@ -39,6 +41,7 @@ export const settings = [
     ],
     default: "lexend",
     requires: null,
+    computer: true,
   },
   {
     id: "slim-progress-bar",
@@ -50,6 +53,7 @@ export const settings = [
     ],
     default: "on",
     requires: null,
+    computer: true,
   },
   {
     id: "full-refresh",
@@ -62,6 +66,7 @@ export const settings = [
     ],
     default: "5",
     requires: null,
+    computer: true,
   },
   {
     id: "time-zone",
@@ -86,6 +91,7 @@ export const settings = [
     ],
     default: "utc",
     requires: null,
+    computer: true,
   },
   {
     id: "time-format",
@@ -97,6 +103,7 @@ export const settings = [
     ],
     default: "24h",
     requires: null,
+    computer: true,
   },
   {
     id: "wifi",
@@ -104,6 +111,7 @@ export const settings = [
     kind: "network",
     choices: [],
     requires: null,
+    computer: true,
   },
   {
     id: "sleep-screen",
@@ -116,6 +124,7 @@ export const settings = [
     ],
     default: [],
     requires: null,
+    computer: true,
   },
   {
     id: "holiday-outfits",
@@ -128,6 +137,7 @@ export const settings = [
     ],
     default: [],
     requires: null,
+    computer: true,
   },
   {
     id: "frontlight",
@@ -139,6 +149,19 @@ export const settings = [
     ],
     default: { power: "off", brightness: 60, warmth: 40 },
     requires: "frontlight",
+    computer: false,
+  },
+  {
+    id: "share-activity",
+    name: "Share activity",
+    kind: "one",
+    choices: [
+      { id: "yes", label: "Yes", stored: 2 },
+      { id: "no", label: "No", stored: 1 },
+    ],
+    default: "no",
+    requires: null,
+    computer: false,
   },
 ] as const;
 

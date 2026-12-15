@@ -2,7 +2,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "activity-reporting")]
 pub mod activity_reporting;
 pub mod app_card;
 pub mod add_books;

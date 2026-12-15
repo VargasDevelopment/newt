@@ -49,7 +49,7 @@ SCREENS = {
     "settings-time-format-saved": SETTINGS + ",next,activate",
     "settings-sleep-screen-row": SETTINGS + ",next,next",
     "settings-diagnostics-row": SETTINGS + ",next,next,next",
-    "settings-last-row": SETTINGS + ",next" * 9,
+    "settings-last-row": SETTINGS + ",next" * 10,
     "firmware-switch-confirm": SETTINGS + ",next" * 5 + ",activate",
     "zone-list-top": ZONE_LIST,
     "zone-list-middle": ZONE_LIST + ",next" * 7,
@@ -84,7 +84,8 @@ SCREENS = {
     "quick-start-timezone": SETTINGS + ",next" * 9 + ",activate,activate,activate",
     "quick-start-wifi": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate",
     "quick-start-books": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate,next,activate",
-    "quick-start-done": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate,next,activate,activate",
+    "quick-start-activity": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate,next,activate,activate",
+    "quick-start-done": SETTINGS + ",next" * 9 + ",activate,activate,activate,next,activate,next,activate,activate,activate",
     # Card app install offer and outcomes (--app-package).
     "app-offer": POCKET,
     "app-installed": POCKET + ",activate",

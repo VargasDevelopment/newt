@@ -32,6 +32,7 @@ type Sweep = unsafe extern "C" fn(*mut c_void);
 unsafe extern "C" {
     fn nh_http_init(url: *const c_char, timeout: u32) -> *mut c_void;
     fn nh_http_open(client: *mut c_void) -> bool;
+    fn nh_http_post(client: *mut c_void, body: *const u8, length: i32) -> bool;
     fn nh_http_set_context(client: *mut c_void, context: *mut c_void) -> bool;
     fn nh_http_headers(client: *mut c_void) -> i64;
     fn nh_http_status(client: *mut c_void) -> i32;
@@ -80,6 +81,17 @@ impl HttpClient {
     pub unsafe fn open(&mut self) -> bool {
         // SAFETY: one GET open on the valid, configured client; no body to write.
         unsafe { nh_http_open(self.raw.as_ptr()) }
+    }
+
+    /// Open a POST and write the whole JSON `body` (`nh_http_post`).
+    /// # Safety
+    /// Sole update-boot SDK lease in task context on this configured client.
+    // SAFETY: caller holds this live client under the sole update-boot SDK lease.
+    #[inline(always)]
+    pub unsafe fn post(&mut self, body: &[u8]) -> bool {
+        let Ok(length) = i32::try_from(body.len()) else { return false };
+        // SAFETY: the readable body lasts through this synchronous open and write.
+        unsafe { nh_http_post(self.raw.as_ptr(), body.as_ptr(), length) }
     }
 
     /// Fetch response headers synchronously (`nh_http_set_context` +

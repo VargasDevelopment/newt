@@ -19,6 +19,7 @@ pub enum Step {
     Wifi = 3,
     Books = 4,
     Done = 5,
+    Activity = 6,
 }
 
 impl Step {
@@ -30,6 +31,7 @@ impl Step {
             3 => Some(Self::Wifi),
             4 => Some(Self::Books),
             5 => Some(Self::Done),
+            6 => Some(Self::Activity),
             _ => None,
         }
     }
@@ -133,4 +135,4 @@ mod tests;
 // Explicit #272 pure policy overlay; durable alpha.15 codec remains above.
 #[path = "quick_start_policy.rs"]
 mod policy;
-pub use policy::{Facts, Intent, Notice, ORDER, State, dispatch, enter_step, orientation, saved};
+pub use policy::{ACTIVITY_NO, ACTIVITY_YES, Facts, Intent, Notice, ORDER, State, dispatch, enter_step, orientation, saved};

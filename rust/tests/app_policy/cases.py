@@ -36,7 +36,11 @@ def independent():
         ('settings-saved-note-cleared',wire(state(screen=2,notice=1),1),result(state(screen=2,setting=1),0,1)),
         ('settings-format-note-cleared',wire(state(screen=2,notice=3),1),result(state(screen=2,setting=1),0,1)),
         ('settings-about-next-quickstart',wire(state(screen=2,setting=8,notice=1),1),result(state(screen=2,setting=9),0,1)),
-        ('settings-boundary-keeps-note',wire(state(screen=2,setting=9,notice=1),1),result(state(screen=2,setting=9,notice=1),0,0)),
+        # Share activity (row 10) follows Quick start and ends the X3 list.
+        ('settings-quickstart-next-share-activity',wire(state(screen=2,setting=9,notice=1),1),result(state(screen=2,setting=10),0,1)),
+        ('settings-boundary-keeps-note',wire(state(screen=2,setting=10,notice=1),1),result(state(screen=2,setting=10,notice=1),0,0)),
+        ('share-activity-previous-quickstart',wire(state(screen=2,setting=10),0),result(state(screen=2,setting=9),0,1)),
+        ('share-activity-select-owner',wire(state(screen=2,setting=10),2),result(state(screen=2,setting=10),0,0)),
         ('about-hidden-counter',wire(state(screen=2,about=1,presses=3),2),result(state(screen=2,about=1,presses=4),2,0)),
         ('about-fifth',wire(state(screen=2,about=1,presses=4),2),result(state(screen=2,about=1,presses=5,first=1),3,1)),
         ('about-byte-wrap',wire(state(screen=2,about=1,presses=255),2),result(state(screen=2,about=1),2,0)),

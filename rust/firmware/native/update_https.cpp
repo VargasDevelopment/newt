@@ -89,14 +89,24 @@ extern "C" void* nh_http_init(const char* url,std::uint32_t timeout) {
   if (!client) checkResult("init", ESP_FAIL);
   return client;
 }
-extern "C" bool nh_http_open(void* client) {
+static bool openWith(esp_http_client_handle_t http, int length) {
   // Route the parsed root through the same allocator as TLS (X3's frame).
-  auto* http = static_cast<esp_http_client_handle_t>(client);
   s_root = static_cast<mbedtls_x509_crt*>(mbedtls_calloc(1, sizeof(*s_root)));
   if (!s_root) return checkResult("root", ESP_ERR_NO_MEM);
   mbedtls_x509_crt_init(s_root);
   return checkResult("root", mbedtls_x509_crt_parse_der_nocopy(s_root, newt_r4_start, newt_r4_end - newt_r4_start))
-      && checkResult("open", esp_http_client_open(http, 0), http);
+      && checkResult("open", esp_http_client_open(http, length), http);
+}
+extern "C" bool nh_http_open(void* client) {
+  return openWith(static_cast<esp_http_client_handle_t>(client), 0);
+}
+// One JSON body, written whole before the caller fetches headers.
+extern "C" bool nh_http_post(void* client,const std::uint8_t* body,int length) {
+  auto* http = static_cast<esp_http_client_handle_t>(client);
+  return checkResult("post", esp_http_client_set_method(http, HTTP_METHOD_POST), http)
+      && checkResult("type", esp_http_client_set_header(http, "Content-Type", "application/json"), http)
+      && openWith(http, length)
+      && esp_http_client_write(http, reinterpret_cast<const char*>(body), length) == length;
 }
 extern "C" bool nh_http_set_context(void* client,void* context) {
   return esp_http_client_set_user_data(static_cast<esp_http_client_handle_t>(client),context)==ESP_OK;

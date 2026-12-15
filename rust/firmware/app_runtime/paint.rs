@@ -4,7 +4,7 @@
 use super::AppRuntime;
 use crate::{home_startup::{CardPort, HomeRuntime}, nvs};
 use core::fmt::Write;
-use newt_core::{app::Screen,
+use newt_core::{activity_reporting::Consent, app::Screen,
     preferences::Orientation, quick_start::Facts, reading_history::HistoryVisit,
     time_zone::TimeZone, update_online::TestBuilds};
 use newt_device_ui::{BuildIdentity, DeviceInfo, HolidayOutfits, SleepScreenChoices,
@@ -25,6 +25,7 @@ pub struct PreparedSystemPaint {
     holidays: HolidayOutfits,
     orientation: Orientation,
     wifi_saved: bool,
+    share_activity: Consent,
 }
 
 impl AppRuntime<'_, '_> {
@@ -113,6 +114,14 @@ impl AppRuntime<'_, '_> {
             holidays: home.clock.holiday_outfits(),
             orientation: home.preferences.settings().orientation,
             wifi_saved,
+            // Only Settings shows it; other pages skip the record read.
+            share_activity: if self.rest.app.screen == Screen::Device
+                && newt_core::app::device_page(self.rest.app) == newt_core::app::DevicePage::Settings
+            {
+                crate::activity::consent(&mut home.nvs)
+            } else {
+                Consent::default()
+            },
         })
     }
 
@@ -182,12 +191,12 @@ impl AppRuntime<'_, '_> {
         if !matches!(screen, Screen::Device | Screen::TinyApp | Screen::QuickStart | Screen::Stats) {
             return false;
         }
-        let PreparedSystemPaint { bar, zone, sleep, test_builds, holidays, orientation, wifi_saved } = prepared;
+        let PreparedSystemPaint { bar, zone, sleep, test_builds, holidays, orientation, wifi_saved, share_activity } = prepared;
         match screen {
             Screen::Device => {
                 newt_device_ui::render_device_ui_to(
                     self.rest.app, info, &bar, frame, zone, scratch,
-                    build, sleep, test_builds, holidays, targets,
+                    build, sleep, test_builds, holidays, share_activity, targets,
                 );
             }
             Screen::Stats => {
@@ -210,6 +219,8 @@ impl AppRuntime<'_, '_> {
                     zone,
                     wifi_saved,
                     clock_set: bar.clock != *b"--:--\0",
+                    // Only entering the step reads it; the page shows `focus`.
+                    activity: Consent::default(),
                     #[cfg(feature = "a4")]
                     frontlight: self.rest.app.frontlight,
                     modality: bar.modality,

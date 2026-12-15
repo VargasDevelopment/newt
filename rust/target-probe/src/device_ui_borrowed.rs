@@ -24,6 +24,7 @@ pub fn paint_device(
         choices,
         Default::default(),
         Default::default(),
+        Default::default(),
     );
     render_stats_to(visit, bar, Some(frame), source, &mut ());
 }

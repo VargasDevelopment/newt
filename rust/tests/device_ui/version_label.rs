@@ -43,7 +43,7 @@ fn switch_firmware_unknown_copy_fits_above_switch_note() {
 #[test]
 fn every_settings_note_fits_the_room_its_list_keeps() {
     use super::{
-        ClockFormat, DeviceInfo, FirmwareSwitch, LIST_NOTE_SPACE, SettingsNotice, SettingsRow, TimeZone, cstr,
+        ClockFormat, Consent, DeviceInfo, FirmwareSwitch, LIST_NOTE_SPACE, SettingsNotice, SettingsRow, TimeZone, cstr,
         settings_note, switch_note,
     };
 
@@ -57,7 +57,7 @@ fn every_settings_note_fits_the_room_its_list_keeps() {
     let lines = (LIST_NOTE_SPACE - 26 - 10) / 30 + 1;
     let notices = [SettingsNotice::None, SettingsNotice::Saved, SettingsNotice::SaveFailed, SettingsNotice::FormatSaved,
         SettingsNotice::FormatSaveFailed, SettingsNotice::UpdateNotStarted, SettingsNotice::WifiNotStarted,
-        SettingsNotice::QuickStartSaveFailed, SettingsNotice::QuickStartNoCard];
+        SettingsNotice::QuickStartSaveFailed, SettingsNotice::QuickStartNoCard, SettingsNotice::ShareActivitySaveFailed];
     let switches = [FirmwareSwitch::Missing, FirmwareSwitch::Available, FirmwareSwitch::Failed,
         FirmwareSwitch::SaveUnconfirmed, FirmwareSwitch::SwitchUnconfirmed];
     let names = [FirmwareName::Unknown, FirmwareName::CrossInk, FirmwareName::CrossPoint];
@@ -68,8 +68,10 @@ fn every_settings_note_fits_the_room_its_list_keeps() {
                 for firmware_switch in switches {
                     for other_firmware in names {
                         let info = DeviceInfo { firmware_switch, other_firmware, ..DeviceInfo::default() };
-                        for row in SettingsRow::ALL {
-                            if settings_note(row, notice, zone, format, &info, &mut note) {
+                        for (row, share) in SettingsRow::ALL.into_iter().flat_map(|row|
+                            [Consent::Unset, Consent::No, Consent::Yes].map(|share| (row, share)))
+                        {
+                            if settings_note(row, notice, zone, format, &info, share, &mut note) {
                                 let rows = newt_ui_canvas::paragraph_rows(Some(cstr(&note)), 21, PAGE_WIDTH);
                                 assert!((1..=lines).contains(&rows), "{:?}", core::str::from_utf8(cstr(&note)));
                                 checked += 1;

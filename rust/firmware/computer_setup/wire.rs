@@ -30,9 +30,11 @@ const fn choices<const N: usize>(setting: Setting) -> [WireChoice; N] {
     }
     out
 }
-// A request may carry the one-choice and switch settings this device offers.
+// A request may carry the one-choice and switch settings this device offers
+// and a computer may set.
 const fn on_wire(setting: &Setting) -> bool {
-    matches!(setting.kind, Kind::One { .. } | Kind::Switches { .. }) && contract::supported_here(setting)
+    matches!(setting.kind, Kind::One { .. } | Kind::Switches { .. })
+        && contract::supported_here(setting) && contract::set_by_computer(setting)
 }
 macro_rules! setting {
     ($target:ident, $setting:ident) => {{

@@ -43,6 +43,7 @@ pub mod reader_hash;
 pub mod reader_linebreak;
 pub mod reader_verification;
 pub mod stats_clock;
+pub mod activity;
 pub mod no_card;
 pub mod serial_console;
 pub mod dev_usb;

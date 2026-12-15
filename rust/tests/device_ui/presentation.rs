@@ -738,7 +738,8 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
                     | SettingsRow::TimeFormat
                     | SettingsRow::Update
                     | SettingsRow::Wifi
-                    | SettingsRow::QuickStart => true,
+                    | SettingsRow::QuickStart
+                    | SettingsRow::ShareActivity => true,
                     SettingsRow::FirmwareSwitch => info.firmware_switch != FirmwareSwitch::Missing,
                     _ => false,
                 },
@@ -779,6 +780,7 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
         SettingsRow::Wifi,
         SettingsRow::About,
         SettingsRow::QuickStart,
+        SettingsRow::ShareActivity,
     ];
     for row in rows {
         for slot in [FirmwareSwitch::Available, FirmwareSwitch::Missing] {

@@ -139,6 +139,8 @@ impl AppRuntime<'_, '_> {
             wifi_saved: matches!(self.quick_start.step, Step::Wifi | Step::Done)
                 && press.wifi_saved,
             clock_set: false,
+            // dispatch_with reads the saved answer itself.
+            activity: Default::default(),
             #[cfg(feature = "a4")]
             frontlight: false,
             modality: press.modality,

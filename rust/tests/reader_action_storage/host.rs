@@ -5,6 +5,7 @@ extern crate alloc;
 use core::{cell::Cell, ffi::CStr};
 use std::{marker::PhantomData, rc::Rc, cell::RefCell};
 pub use newt_native_storage::{Directory, Error, Kind, Native, Open, Result, Stat};
+#[path = "../../firmware/activity.rs"] pub mod activity;
 #[path = "../../firmware/board_clock.rs"] pub mod board_clock;
 #[path = "../../firmware/home_startup.rs"] mod actual_home;
 pub mod home_startup {

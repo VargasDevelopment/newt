@@ -274,6 +274,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("frozen_raster_test.py")
     test("preview_owners_test.py", preview, after=("compile newt-preview",))
     test("preview_update_test.py", preview, after=("compile newt-preview",))
+    test("preview_activity_test.py", preview, after=("compile newt-preview",))
     test("ota_rollout_journey_test.py", preview, "--negative-controls",
          after=("compile newt-preview",), uses=(ROOT / ".build/rust-preview/a4",))
     test("preview_reader_wake_test.py", preview, after=("compile newt-preview",))

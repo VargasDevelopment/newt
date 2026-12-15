@@ -27,6 +27,7 @@ pub enum AboutView { #[default] Closed, Version, WhatsNewRow, WhatsNew, Updated 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, Apps, FirmwareSwitch, Update, Wifi, About, QuickStart,
+    ShareActivity,
     #[cfg(feature = "a4")]
     Frontlight,
 }
@@ -34,18 +35,18 @@ pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics
 // Harnesses may select the A4 profile without this crate's rows.
 const _: () = assert!(!cfg!(feature = "a4") || crate::settings_contract::supported_here(&crate::settings_contract::FRONTLIGHT));
 impl SettingsRow {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics, Self::Apps,
         #[cfg(not(feature = "a4"))]
         Self::FirmwareSwitch,
-        Self::Update, Self::Wifi, Self::About, Self::QuickStart,
+        Self::Update, Self::Wifi, Self::About, Self::QuickStart, Self::ShareActivity,
         #[cfg(feature = "a4")]
         Self::Frontlight,
     ];
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed, QuickStartNoCard }
+pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed, QuickStartNoCard, ShareActivitySaveFailed }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AppState {
@@ -411,12 +412,12 @@ mod tests {
         use super::{AppState, SettingsRow, dispatch};
         let mut state = AppState {
             screen: Screen::Device,
-            settings_row: SettingsRow::QuickStart,
+            settings_row: SettingsRow::ShareActivity,
             ..AppState::default()
         };
         assert_eq!(state.settings_rows().contains(&SettingsRow::FirmwareSwitch), !cfg!(feature = "a4"));
         assert!(!dispatch(&mut state, Action::Next));
-        assert_eq!(state.settings_rows().last(), Some(&SettingsRow::QuickStart));
+        assert_eq!(state.settings_rows().last(), Some(&SettingsRow::ShareActivity));
         #[cfg(feature = "a4")]
         {
             state.frontlight = true;
@@ -424,7 +425,7 @@ mod tests {
             assert_eq!(state.settings_row, SettingsRow::Frontlight);
             assert!(!dispatch(&mut state, Action::Next));
             assert!(dispatch(&mut state, Action::Previous));
-            assert_eq!(state.settings_row, SettingsRow::QuickStart);
+            assert_eq!(state.settings_row, SettingsRow::ShareActivity);
         }
     }
 

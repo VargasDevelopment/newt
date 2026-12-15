@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::Action, preferences::Orientation, time_zone::TimeZone};
+use crate::{activity_reporting::Consent, app::Action, preferences::Orientation, time_zone::TimeZone};
 
 #[test]
 fn choice_failure_closes_zone_list_and_keeps_failed_zone_row() {
@@ -54,8 +54,35 @@ fn skipped_run_and_settings_exit_keep_distinct_intents() {
     dispatch(&mut state, &facts, Action::Next);
     assert_eq!(dispatch(&mut state, &facts, Action::Activate), Intent::Moved);
     assert_eq!(dispatch(&mut state, &facts, Action::Activate), Intent::Moved);
+    assert_eq!(state.step, Step::Activity);
+    assert_eq!(dispatch(&mut state, &facts, Action::Activate), Intent::SaveActivity);
+    assert!(saved(&mut state, &facts, true));
     assert_eq!(dispatch(&mut state, &facts, Action::Activate), Intent::Finish);
     assert_eq!(state.step, Step::Done);
+}
+
+#[test]
+fn share_activity_starts_on_yes_unless_the_reader_said_no() {
+    for (activity, focus) in [(Consent::Unset, ACTIVITY_YES), (Consent::Yes, ACTIVITY_YES), (Consent::No, ACTIVITY_NO)] {
+        let facts = Facts { activity, ..Facts::default() };
+        let mut state = State::default();
+        enter_step(&mut state, &facts, Step::Activity);
+        assert_eq!(state.focus, focus, "{activity:?}");
+    }
+    let facts = Facts::default();
+    let mut state = State::default();
+    enter_step(&mut state, &facts, Step::Activity);
+    assert_eq!(dispatch(&mut state, &facts, Action::Next), Intent::Repaint);
+    assert_eq!(state.focus, ACTIVITY_NO);
+    assert_eq!(dispatch(&mut state, &facts, Action::Activate), Intent::SaveActivity);
+    // An unconfirmed answer stays on the step with its notice.
+    assert!(!saved(&mut state, &facts, false));
+    assert_eq!((state.step, state.notice), (Step::Activity, Notice::SaveFailed));
+    assert_eq!(dispatch(&mut state, &facts, Action::Back), Intent::Moved);
+    assert_eq!(state.step, Step::Books);
+    enter_step(&mut state, &facts, Step::Done);
+    assert_eq!(dispatch(&mut state, &facts, Action::Back), Intent::Moved);
+    assert_eq!(state.step, Step::Activity);
 }
 
 #[test]

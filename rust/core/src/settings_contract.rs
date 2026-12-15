@@ -14,6 +14,7 @@
 //! passed to `write!` (which borrows its arguments), puts the whole setting
 //! and its choices in flash. Copy what you need out instead: a name by value
 //! or in `const { }`, and choices through a `Lookup`.
+use crate::activity_reporting::Consent;
 use crate::clock_format::{CLOCK_FORMAT_COUNT, ClockFormat};
 use crate::preferences::{Orientation, ReadingFont, TextSize, ViewSettings};
 use crate::time_zone::{TIME_ZONE_COUNT, TimeZone};
@@ -315,8 +316,36 @@ pub const FRONTLIGHT: Setting = Setting {
     requires: Some(Capability::Frontlight),
 };
 
+/// Whether this device sends anonymous active-device counts (DAD, WAD and
+/// MAD) when the reader checks for updates. Stored as `newt_act`'s consent
+/// byte. A missing, damaged or never-answered record reads as No.
+pub const SHARE_ACTIVITY: Setting = Setting {
+    id: "share-activity",
+    name: "Share activity",
+    kind: Kind::One { default: Consent::No as u8 },
+    choices: &[
+        Choice { id: "yes", label: "Yes", stored: Consent::Yes as u8 },
+        Choice { id: "no", label: "No", stored: Consent::No as u8 },
+    ],
+    requires: None,
+};
+
+/// Share activity's label for a saved answer. Unset reads as No.
+pub fn share_activity_label(consent: Consent) -> &'static str {
+    const LABELS: Lookup<2> = SHARE_ACTIVITY.labels();
+    LABELS.get(if consent == Consent::Yes { Consent::Yes as u8 } else { Consent::No as u8 })
+}
+
+/// Whether a computer may set `setting` through setup: the install page's
+/// link and its one setup message. Frontlight has no card on
+/// readnewt.com/choose, and the reader answers Share activity on the device
+/// itself. The installer's copy is `setupSettings` in `installer/src/setup.ts`.
+pub const fn set_by_computer(setting: &Setting) -> bool {
+    !matches!(setting.kind, Kind::Frontlight { .. }) && !same(setting.id, SHARE_ACTIVITY.id)
+}
+
 /// Every reader-facing setting, in the order surfaces list them.
-pub const SETTINGS: [Setting; 11] = [
+pub const SETTINGS: [Setting; 12] = [
     ORIENTATION,
     TEXT_SIZE,
     FONT,
@@ -328,6 +357,7 @@ pub const SETTINGS: [Setting; 11] = [
     SLEEP_SCREEN,
     HOLIDAY_OUTFITS,
     FRONTLIGHT,
+    SHARE_ACTIVITY,
 ];
 
 // Every value the firmware stores has a choice, so `Lookup::get` never
@@ -361,4 +391,6 @@ const _: () = {
         assert!(TIME_FORMAT.choice(stored as u8).is_some());
         stored += 1;
     }
+    // Unset is never shown: it reads as the default, No.
+    assert!(SHARE_ACTIVITY.choice(Consent::Yes as u8).is_some() && SHARE_ACTIVITY.choice(Consent::No as u8).is_some());
 };

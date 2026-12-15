@@ -7,8 +7,6 @@ license = "MIT AND Unlicense"
 publish = false
 
 [features]
-# The activity engine has no firmware consumer yet.
-activity-reporting = []
 dev-usb = []
 # The A4 settings rows need the A4 device profile.
 a4 = ["salamander-device/a4"]
@@ -49,7 +47,6 @@ test = false
 [[test]]
 name = "activity_reporting"
 path = "../tests/activity_reporting/activity.rs"
-required-features = ["activity-reporting"]
 
 # Multi-device Stats sync over synthetic cards and a model Hub;
 # tests/stats_sync_test.py runs it with its negative controls.

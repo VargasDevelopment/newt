@@ -12,8 +12,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 import host_common
 import preview_driver
 import rust_preview
-from a4_touch_journey_test import SETTINGS_Y
 from a4_confirm_row_test import INERT, keys_and_taps, screen
+from a4_touch_journey_test import SETTINGS_Y
 
 # Home's Settings tile, Settings' About row, then five taps on About's Version
 # row open the first Newt. Its unlock is Previous, Next, Previous, Next on the

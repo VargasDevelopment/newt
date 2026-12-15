@@ -1,5 +1,5 @@
 //! The installer's copy of the settings contract matches the firmware's table.
-use newt_core::settings_contract::{Choice, FRONTLIGHT, Kind, SETTINGS, Setting, supported};
+use newt_core::settings_contract::{Choice, FRONTLIGHT, Kind, SETTINGS, Setting, set_by_computer, supported};
 use salamander_device::Target;
 use std::fmt::Write;
 
@@ -65,6 +65,7 @@ fn render() -> String {
         }
         let requires = setting.requires.map_or_else(|| "null".into(), |capability| quoted(capability.key()));
         writeln!(out, "    requires: {requires},").unwrap();
+        writeln!(out, "    computer: {},", set_by_computer(&setting)).unwrap();
         out.push_str("  },\n");
     }
     out.push_str(

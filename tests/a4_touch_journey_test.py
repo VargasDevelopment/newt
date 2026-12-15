@@ -16,7 +16,8 @@ import rust_preview
 
 # Centres of the visible Settings rows on a reader with a frontlight.
 SETTINGS_Y = dict(zip(("TimeZone", "TimeFormat", "SleepScreen", "Diagnostics", "Apps",
-                       "Update", "Wifi", "About", "QuickStart", "Frontlight"), range(177, 687, 51), strict=True))
+                       "Update", "Wifi", "About", "QuickStart", "ShareActivity", "Frontlight"),
+                      range(175, 692, 47), strict=True))
 
 
 def panel_tap(x, y):
@@ -197,16 +198,18 @@ def a4_header_and_quick_start(firmware):
             panel_tap(200, 232),   # Time zone list: pick UTC (advances to Wi-Fi)
             panel_tap(200, 344),   # Wi-Fi: Skip
             panel_tap(200, 406),   # Books: Next
+            panel_tap(200, 392),   # Share activity: Yes
             panel_tap(200, 348),   # Done: Go to Home
         )
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in taps))
         rust_preview.run(firmware, world, list(range(10, 10 + len(taps))))
         shots = [(world / f"before-touch-{i}.bin").read_bytes() for i in range(1, len(taps) + 1)]
-        welcome, reading, timezone, zone_list, wifi, books, done = shots
-        assert len({welcome, reading, timezone, zone_list, wifi, books, done}) == 7, \
+        welcome, reading, timezone, zone_list, wifi, books, activity, done = shots
+        assert len({welcome, reading, timezone, zone_list, wifi, books, activity, done}) == 8, \
             "Quick start touch journey did not visit every distinct step"
         for name, frame in (("welcome", welcome), ("reading", reading), ("timezone", timezone),
-                            ("zone_list", zone_list), ("wifi", wifi), ("books", books), ("done", done)):
+                            ("zone_list", zone_list), ("wifi", wifi), ("books", books), ("activity", activity),
+                            ("done", done)):
             assert native_ink(frame, 24, 24, 528, 36) == 0, f"Quick start {name} drew top frost stipple"
             assert native_ink(frame, 40, 36, 134, 64) > 0, f"Quick start {name} is missing canonical wordmark"
             if name != "zone_list":
@@ -216,10 +219,11 @@ def a4_header_and_quick_start(firmware):
         # Every titled step renders Back and its title clear of Back; numbered steps render their
         # counter below the title band with a blank vertical separation band.
         for name, frame in (("reading", reading), ("timezone", timezone),
-                            ("wifi", wifi), ("books", books), ("done", done)):
+                            ("wifi", wifi), ("books", books), ("activity", activity), ("done", done)):
             assert native_ink(frame, 24, 88, 128, 152) > 0, f"Quick start {name} missing Back"
             assert native_ink(frame, 136, 93, 516, 133) > 0, f"Quick start {name} missing rendered title"
-        for name, frame in (("reading", reading), ("timezone", timezone), ("wifi", wifi), ("books", books)):
+        for name, frame in (("reading", reading), ("timezone", timezone), ("wifi", wifi), ("books", books),
+                            ("activity", activity)):
             assert native_ink(frame, 136, 135, 516, 152) == 0, \
                 f"Quick start {name} title collided vertically with counter band"
             assert native_ink(frame, 36, 152, 160, 174) > 0, \
@@ -262,10 +266,10 @@ def main():
                 ("system-ui/src/lib.rs", 'Some(b"/ current"), 17, true, 95, true',
                  'Some(b""), 17, true, 95, true')]),
             ("modal boundary", modal_boundary, "page under it", [
-                ("device-ui/src/screens.rs", "settings(Some(back), bar, state, zone, info, &mut ());",
-                 "settings(Some(back), bar, state, zone, info, targets);"),
-                ("device-ui/src/screens.rs", "settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());",
-                 "settings(frame.as_deref_mut(), bar, state, zone, info, targets);")]),
+                ("device-ui/src/screens.rs", "settings(Some(back), bar, state, zone, info, share_activity, &mut ());",
+                 "settings(Some(back), bar, state, zone, info, share_activity, targets);"),
+                ("device-ui/src/screens.rs", "settings(frame.as_deref_mut(), bar, state, zone, info, share_activity, &mut ());",
+                 "settings(frame.as_deref_mut(), bar, state, zone, info, share_activity, targets);")]),
             ("pause layout", pause_layout, "pause subtitle", [
                 ("tiny-app/src/pause.rs", "LEFT, SUBTITLE_TOP, subtitle, 24, WIDTH, settings_top - 6",
                  "LEFT, SUBTITLE_TOP - 24, subtitle, 24, WIDTH, 190")]),

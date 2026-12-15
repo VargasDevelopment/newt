@@ -26,8 +26,8 @@ TOGGLE = panel_tap(192, 58)
 CROSS = panel_tap(492, 56)
 HOME_HOLD = (0x03a0, 0x1020, 712)
 SETTINGS = panel_tap(449, 660)
-# Frontlight ends at y 662. Without a light, Quick start ends at y 656.
-FRONTLIGHT_ROW = panel_tap(246, 659)
+# Frontlight ends at y 669 (11 rows, pitch 47). Without a light, Share activity ends at y 662 (10 rows, pitch 51).
+FRONTLIGHT_ROW = panel_tap(246, 665)
 RETRY = panel_tap(442, 257)
 NEXT, POWER = 5, 6
 LIFT = (65535, 0, 0)
@@ -186,10 +186,10 @@ def settings(firmware, world, *, present):
     before, _ = play(firmware, world, SETTINGS, present=present)
     after, _ = play(firmware, world, SETTINGS, FRONTLIGHT_ROW, present=present)
     if present:
-        assert settings_labels(before) == 10, "unexpected Settings rows with a light"
+        assert settings_labels(before) == 11, "unexpected Settings rows with a light"
         assert open_drawer(after), "Settings Frontlight row did not open the drawer"
     else:
-        assert settings_labels(before) == 9, "an absent light exposed a Settings target"
+        assert settings_labels(before) == 10, "an absent light exposed a Settings target"
         assert before == after and not open_drawer(after), "an absent light exposed a Settings target"
         assert light(world) == (None, 0), "an absent light received a driver write"
 

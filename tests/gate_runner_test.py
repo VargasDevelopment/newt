@@ -424,7 +424,8 @@ class PlanTests(unittest.TestCase):
                         return closure[name]
                     pairs = [('compile newt-preview', name) for name in
                               ('library_preview_test.py', 'system_ui_contract_test.py', 'system_ui_rule_test.py',
-                               'preview_owners_test.py', 'preview_update_test.py', 'preview_reader_wake_test.py',
+                               'preview_owners_test.py', 'preview_update_test.py', 'preview_activity_test.py',
+                               'preview_reader_wake_test.py',
                                'preview_reader_wake_picture_test.py', 'preview_reader_perf_p1_test.py',
                                'preview_perf_p2a_test.py', 'preview_perf_p2b_test.py',
                                'preview_perf_p6_regression_test.py', 'preview_durable_journeys_test.py',

@@ -8,11 +8,14 @@ import { type Setting, settings } from './settings-contract.ts';
 // Keep this switch in sync with readnewt's public/choose/concierge.js.
 export const SETUP_FROM_COMPUTER = true;
 
-// The settings a link can carry. Frontlight has no card on readnewt.com/choose.
-const setupSettings = settings.filter((setting) => setting.kind !== 'frontlight');
+// The settings a link can carry (set_by_computer in the Rust table): not
+// Frontlight, which has no card on readnewt.com/choose, nor Share activity,
+// which the reader answers on the device itself.
+type ComputerSetting = Extract<Setting, { computer: true }>;
+const setupSettings = settings.filter((setting): setting is ComputerSetting => setting.computer);
 
-type One = Extract<Setting, { kind: 'one' }>;
-type Switches = Extract<Setting, { kind: 'switches' }>;
+type One = Extract<ComputerSetting, { kind: 'one' }>;
+type Switches = Extract<ComputerSetting, { kind: 'switches' }>;
 
 // Only what the reader chose: a missing setting keeps its value on the X3.
 // Switches carry the whole set, so an empty one is an explicit "all off".

@@ -458,6 +458,9 @@ esp_err_t esp_http_client_get_and_clear_last_tls_error(esp_http_client_handle_t 
     return 42;
 }
 esp_err_t esp_http_client_set_user_data(esp_http_client_handle_t, void*) { return ESP_OK; }
+esp_err_t esp_http_client_set_method(esp_http_client_handle_t, esp_http_client_method_t) { return ESP_OK; }
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t, const char*, const char*) { return ESP_OK; }
+int esp_http_client_write(esp_http_client_handle_t, const char*, int len) { return len; }
 std::int64_t esp_http_client_fetch_headers(esp_http_client_handle_t http) { return http->error; }
 int esp_http_client_get_status_code(esp_http_client_handle_t) { return 200; }
 int esp_http_client_read(esp_http_client_handle_t, char*, int) { return 0; }

@@ -3,7 +3,8 @@ use crate::{Buffer, cstr, para, text, width};
 use crate::device_copy::*;
 use core::fmt::Write;
 use newt_core::clock_format::clock_format_label;
-use newt_core::settings_contract::{SLEEP_SCREEN, TIME_FORMAT, TIME_ZONE, WIFI};
+use newt_core::activity_reporting::Consent;
+use newt_core::settings_contract::{SHARE_ACTIVITY, SLEEP_SCREEN, TIME_FORMAT, TIME_ZONE, WIFI, share_activity_label};
 use newt_core::time_zone::{TIME_ZONE_LABELS, TimeZone, time_zone_label};
 use newt_core::update_online::TestBuilds;
 use newt_system_ui::*;
@@ -66,6 +67,7 @@ fn settings(
     state: &AppState,
     zone: TimeZone,
     info: &DeviceInfo<'_>,
+    share_activity: Consent,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     let row = state.settings_row;
@@ -85,6 +87,9 @@ fn settings(
             SettingsRow::TimeZone => (TIME_ZONE.name.as_bytes(), RowEnd::Value(time_zone_label(zone).as_bytes())),
             SettingsRow::TimeFormat => {
                 (TIME_FORMAT.name.as_bytes(), RowEnd::Value(clock_format_label(bar.format).as_bytes()))
+            }
+            SettingsRow::ShareActivity => {
+                (SHARE_ACTIVITY.name.as_bytes(), RowEnd::Value(share_activity_label(share_activity).as_bytes()))
             }
             // With no other firmware there is nothing to restart into; the note says how to add one.
             // Its tap is still accepted (a no-op), so it returns the page to touch like any row.
@@ -123,13 +128,14 @@ fn settings(
             SettingsNotice::UpdateNotStarted => Some(SettingsRow::Update),
             SettingsNotice::WifiNotStarted => Some(SettingsRow::Wifi),
             SettingsNotice::QuickStartSaveFailed | SettingsNotice::QuickStartNoCard => Some(SettingsRow::QuickStart),
+            SettingsNotice::ShareActivitySaveFailed => Some(SettingsRow::ShareActivity),
             _ if matches!(info.firmware_switch, FirmwareSwitch::Failed
                 | FirmwareSwitch::SaveUnconfirmed | FirmwareSwitch::SwitchUnconfirmed) => Some(SettingsRow::FirmwareSwitch),
             _ => None,
         }
     };
     let mut note = [0; 128];
-    if note_row.is_some_and(|r| settings_note(r, state.settings_notice, zone, bar.format, info, &mut note)) {
+    if note_row.is_some_and(|r| settings_note(r, state.settings_notice, zone, bar.format, info, share_activity, &mut note)) {
         para(page.canvas(), PAGE_LEFT, list.note_top(count), &note, 21, PAGE_WIDTH, PAGE_BOTTOM);
     }
 }
@@ -137,7 +143,7 @@ fn settings(
 /// The note under Settings for `row`, or false when it has none.
 fn settings_note(
     row: SettingsRow, notice: SettingsNotice, zone: TimeZone, format: ClockFormat, info: &DeviceInfo<'_>,
-    note: &mut [u8; 128],
+    share_activity: Consent, note: &mut [u8; 128],
 ) -> bool {
     if row == SettingsRow::FirmwareSwitch {
         switch_note(info.firmware_switch, info.other_firmware, note);
@@ -150,6 +156,13 @@ fn settings_note(
             b.write_str("Could not confirm the save. After a restart it may change.")
         }
         SettingsRow::QuickStart => b.write_str("Walk through setup again."),
+        SettingsRow::ShareActivity => b.write_str(if notice == SettingsNotice::ShareActivitySaveFailed {
+            "Save not confirmed. Try again."
+        } else if share_activity == Consent::Yes {
+            "Counts days read, sent with update checks."
+        } else {
+            "Off. Your device sends no activity counts."
+        }),
         SettingsRow::About => b.write_str("Newt's version and What's new."),
         SettingsRow::Update => b.write_str(if notice == SettingsNotice::UpdateNotStarted {
             "Save unconfirmed. Update not started. Open your book and go back to save again."
@@ -465,8 +478,9 @@ pub fn render_device_ui(
     sleep: SleepScreenChoices,
     test_builds: TestBuilds,
     holidays: HolidayOutfits,
+    share_activity: Consent,
 ) {
-    render_device_ui_to(state, info, bar, frame, zone, scratch, build, sleep, test_builds, holidays, &mut ());
+    render_device_ui_to(state, info, bar, frame, zone, scratch, build, sleep, test_builds, holidays, share_activity, &mut ());
 }
 
 /// The Reading history screen (`Screen::Stats`). `stats` reads the active view's
@@ -492,18 +506,19 @@ pub fn render_device_ui_to(
     sleep: SleepScreenChoices,
     test_builds: TestBuilds,
     holidays: HolidayOutfits,
+    share_activity: Consent,
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     match device_page(state) {
         DevicePage::Settings => {
             if !state.zone_list_open {
-                settings(frame, bar, state, zone, info, targets);
+                settings(frame, bar, state, zone, info, share_activity, targets);
                 return;
             }
             if let Some(back) = scratch.as_deref_mut() {
-                settings(Some(back), bar, state, zone, info, &mut ());
+                settings(Some(back), bar, state, zone, info, share_activity, &mut ());
             } else {
-                settings(frame.as_deref_mut(), bar, state, zone, info, &mut ());
+                settings(frame.as_deref_mut(), bar, state, zone, info, share_activity, &mut ());
             }
             let labels = TIME_ZONE_LABELS.map(|v| Some(v.as_bytes()));
             let mut list = ListOverlay::new(Some(TIME_ZONE.name.as_bytes()), &labels).expect("15 labels");
@@ -584,7 +599,7 @@ mod touch_tests {
             targets.clear(SCREEN, 0);
             render_device_ui_to(state, &info, &bar, Some(&mut frame), TimeZone::default(), None,
                 BuildIdentity::default(), SleepScreenChoices::default(), TestBuilds::default(),
-                HolidayOutfits::default(), targets);
+                HolidayOutfits::default(), Consent::default(), targets);
         };
         paint(&state, &mut targets);
         assert_eq!(targets.as_slice().len(), state.settings_rows().len());

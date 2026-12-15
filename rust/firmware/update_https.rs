@@ -22,6 +22,9 @@ pub fn with_https<R>(
     result
 }
 
+/// A report POST may delay the Update page this long at most.
+const POST_MS: u32 = 10_000;
+
 pub struct Https<'frame> {
     frame: NonNull<Frame>,
     client: Option<HttpClient>,
@@ -80,6 +83,56 @@ impl<'frame> Https<'frame> {
             self.lent = self.kept;
         }
     }
+    /// A GET (no body) or a whole-body POST, then its headers. The first
+    /// answered request alone sets the network time.
+    fn request(&mut self, url: &CStr, body: Option<&[u8]>, head: &mut HttpHead,
+        location: &mut [u8; URL_BYTES], clock: &mut dyn Clock,
+    ) -> bool {
+        if self.kept { return false; }
+        #[cfg(not(feature = "a4"))]
+        if !self.lent {
+            if !tls_frame::matches(self.frame.as_ptr()) { crate::app_power::stop(); }
+            // SAFETY: sole update-boot SDK lease and exclusive BSS logical-frame
+            // epoch verified above; close/Drop reclaims or halts before return.
+            self.lent = unsafe { tls_frame::lend(self.frame.as_ptr()) };
+            self.sessions = self.sessions.wrapping_add(u32::from(self.lent));
+        }
+        // Frozen base open closes only its client, retaining this TLS epoch.
+        self.close_client();
+        let left = self.remaining(clock);
+        if left == 0 { return false; }
+        // SAFETY: synchronous init copies URL into its SDK owner; config always
+        // attaches the exact certificate bundle and disables native redirects.
+        self.client = unsafe { HttpClient::init(url, left.min(10_000)) };
+        let Some(client) = self.client.as_mut() else { return false; };
+        // SAFETY: one open on the valid, configured client. A POST writes its
+        // whole readable body synchronously before returning.
+        let opened = unsafe { match body { None => client.open(), Some(body) => client.post(body) } };
+        if !opened { return false; }
+        // SAFETY: synchronous header fetch attaches and detaches its stack
+        // context on this live client, halting via app_power::stop if detach fails.
+        let Some((length, cut)) = (unsafe {
+            client.fetch_headers(head, location, crate::app_power::stop)
+        }) else { return false; };
+        // SAFETY: fetch ended and detached its stack callback, client stays live.
+        head.status = unsafe { client.status() };
+        head.length = if length > 0 { length } else { -1 };
+        let opened = head.status > 0 && !cut;
+        if opened && !self.answered {
+            self.answered = true;
+            self.time = NetworkTime { seconds: head.date, at_ms: clock.millis() };
+        }
+        opened
+    }
+    /// POST one JSON body under its own short deadline and return its
+    /// status, or 0 when nothing answered. The client closes before return.
+    pub fn post(&mut self, url: &CStr, body: &[u8], location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> i32 {
+        self.limit(POST_MS, clock);
+        let mut head = HttpHead::default();
+        let status = if self.request(url, Some(body), &mut head, location, clock) { head.status } else { 0 };
+        self.close();
+        status
+    }
     fn stop_sweep(&mut self) {
         let Some(timer) = self.timer.take() else { return; };
         // SAFETY: sole update-boot SDK lease on this live sweep timer.
@@ -99,39 +152,7 @@ impl Http for Https<'_> {
         }
     }
     fn open(&mut self, url: &CStr, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool {
-        if self.kept { return false; }
-        #[cfg(not(feature = "a4"))]
-        if !self.lent {
-            if !tls_frame::matches(self.frame.as_ptr()) { crate::app_power::stop(); }
-            // SAFETY: sole update-boot SDK lease and exclusive BSS logical-frame
-            // epoch verified above; close/Drop reclaims or halts before return.
-            self.lent = unsafe { tls_frame::lend(self.frame.as_ptr()) };
-            self.sessions = self.sessions.wrapping_add(u32::from(self.lent));
-        }
-        // Frozen base open closes only its client, retaining this TLS epoch.
-        self.close_client();
-        let left = self.remaining(clock);
-        if left == 0 { return false; }
-        // SAFETY: synchronous init copies URL into its SDK owner; config always
-        // attaches the exact certificate bundle and disables native redirects.
-        self.client = unsafe { HttpClient::init(url, left.min(10_000)) };
-        let Some(client) = self.client.as_mut() else { return false; };
-        // SAFETY: one GET open on the valid, configured client, no body to write.
-        if !unsafe { client.open() } { return false; }
-        // SAFETY: synchronous header fetch attaches and detaches its stack
-        // context on this live client, halting via app_power::stop if detach fails.
-        let Some((length, cut)) = (unsafe {
-            client.fetch_headers(head, location, crate::app_power::stop)
-        }) else { return false; };
-        // SAFETY: fetch ended and detached its stack callback, client stays live.
-        head.status = unsafe { client.status() };
-        head.length = if length > 0 { length } else { -1 };
-        let opened = head.status > 0 && !cut;
-        if opened && !self.answered {
-            self.answered = true;
-            self.time = NetworkTime { seconds: head.date, at_ms: clock.millis() };
-        }
-        opened
+        self.request(url, None, head, location, clock)
     }
     fn read(&mut self, bytes: &mut [u8], clock: &mut dyn Clock) -> i32 {
         let Some(client) = self.client.as_mut() else { return -1; };

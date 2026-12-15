@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Share activity runs the firmware: Quick Start's answer, Settings' switch,
+read-day marks and the Update check's POST to /activity/v1.
+
+Each case drives the preview (the real firmware over host fakes) and reads
+what it left behind: the newt_act NVS record, the POSTs the HTTPS fake saw
+(http-posts) and the serial log. Every process run is a cold boot: RAM is
+gone, so the answer can only come back from NVS. Safeguard cases have
+negative controls that change one firmware line in a generated copy.
+
+These are host facts only. They say nothing about the X3's radio or flash.
+"""
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
+import rust_preview  # noqa: E402
+from gate_tier import negative_controls  # noqa: E402
+import preview_driver  # noqa: E402
+import update_fixtures  # noqa: E402
+
+BACK, CONFIRM, RIGHT, DOWN = 0, 1, 3, 5
+UNSET, NO, YES = 0, 1, 2
+# A new card's Quick Start: Start, keep Portrait, skip the time zone and
+# Wi-Fi, Books' Next, then Share activity (Yes is focused) and Done.
+QUICK_START_YES = [CONFIRM, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, CONFIRM, CONFIRM]
+QUICK_START_NO = [CONFIRM, CONFIRM, DOWN, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM]
+# From Home: Settings, then a row of its list.
+def settings_row(row):
+    return [DOWN, DOWN, CONFIRM, *[DOWN] * row]
+UPDATE_ROW, SHARE_ROW = 6, 10
+SWITCH_SHARE = [*settings_row(SHARE_ROW), CONFIRM]
+# Update restarts into update mode and Select checks. The next run is a
+# power-on, so it starts at Home again.
+CHECK = [*settings_row(UPDATE_ROW), CONFIRM, CONFIRM]
+# Books, the first book, two page turns, Back: a saved reading position.
+READ = [CONFIRM, CONFIRM, RIGHT, RIGHT, BACK]
+# The check-latest fixture's Date is Fri, 20 Nov 2026 12:00 GMT.
+SERVER_DAY, LATER_DAY = (2026, 11, 20), (2026, 11, 25)
+ACTIVITY = update_fixtures.http_name('https://readnewt.com/activity/v1')
+
+
+def world(directory, binary, quick_start=None):
+    """A card whose check finds the running build over a saved open network.
+    With `quick_start` the card is new: those presses answer Quick Start
+    before the network is saved (the card holds the network list)."""
+    update_fixtures.write(directory, update='check-latest', run=lambda keys: None)
+    if quick_start is not None:
+        shutil.rmtree(directory / 'card/Newt')
+        clock(directory)
+        rust_preview.run(binary, directory, quick_start)
+    rust_preview.run(binary, directory, update_fixtures.save_open_network())
+
+
+def add_books(directory):
+    preview_driver.library('healthy', directory / 'card')
+
+
+def clock(directory, day=SERVER_DAY):
+    preview_driver.set_clock(directory, False, (*day, 10, 0))
+
+
+def answer(directory, status):
+    (directory / 'http' / ACTIVITY).write_bytes(f'{status}\n\n'.encode())
+
+
+def peers(directory):
+    """Both newt_act peers that pass their CRC: [(sequence, consent, secret, pending)]."""
+    found = []
+    for key in 'ab':
+        path = directory / 'nvs/newt_act' / key
+        data = path.read_bytes() if path.exists() else b''
+        if len(data) == 64 and data[:4] == b'NWAC' and int.from_bytes(data[60:], 'little') == zlib.crc32(data[:60]):
+            found.append((int.from_bytes(data[8:12], 'little'), data[12], data[28:44],
+                          int.from_bytes(data[16:20], 'little')))
+    return sorted(found)
+
+
+def current(directory):
+    """(consent, secret, pending) of the newest peer, or None."""
+    found = peers(directory)
+    return found[-1][1:] if found else None
+
+
+def posts(directory):
+    path = directory / 'http-posts'
+    return path.read_bytes().splitlines() if path.exists() else []
+
+
+def checks(log):
+    return log.count('Newt update online: result')
+
+
+# Each case returns None when the firmware behaved, else what went wrong.
+def yes_by_default_reports_once(binary):
+    """Quick Start's focused Yes is consent; a read day is sent once, only on 204."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_YES)
+        saved = current(d)
+        if not saved or saved[0] != YES or saved[1] == bytes(16):
+            return f'Quick Start Select on the focused Yes did not save consent: {saved}'
+        add_books(d)
+        clock(d)
+        rust_preview.run(binary, d, READ)
+        if not (current(d) or (0, 0, 0))[2]:
+            return 'reading a page did not mark the day'
+        # The RTC is gone too: only NVS can bring Yes back, and the Date dates the day.
+        (d / 'clock.bin').unlink(missing_ok=True)
+        answer(d, 500)
+        _, log = rust_preview.run(binary, d, CHECK)
+        if checks(log) != 1 or len(posts(d)) != 1:
+            return f'a Yes device did not report on its check: {len(posts(d))} POSTs'
+        if b'"2026-11-20"' not in posts(d)[0] or 'Newt activity: saved' in log:
+            return f'a 500 was taken as received: {posts(d)[0]!r}'
+        answer(d, 204)
+        _, log = rust_preview.run(binary, d, CHECK)
+        if len(posts(d)) != 2 or 'Newt activity: saved 1' not in log:
+            return f'the day was not sent again after a 500: {len(posts(d))} POSTs'
+        _, log = rust_preview.run(binary, d, CHECK)
+        if checks(log) != 1 or len(posts(d)) != 2:
+            return f'a second check the same day sent again: {len(posts(d))} POSTs'
+    return None
+
+
+def quick_start_no_is_kept(binary):
+    """No saves No with no secret; reading and checking then send nothing."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_NO)
+        if any(consent != NO or secret != bytes(16) for _, consent, secret, _ in peers(d)) or not peers(d):
+            return f'Quick Start No did not save No: {peers(d)}'
+        add_books(d)
+        clock(d)
+        answer(d, 204)
+        _, log = rust_preview.run(binary, d, [*READ, *CHECK])
+        if checks(log) != 1 or posts(d):
+            return f'a device that said No reported: {posts(d)}'
+    return None
+
+
+def settings_revokes(binary):
+    """Settings' switch to No scrubs both peers before it reports saved."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_YES)
+        add_books(d)
+        clock(d)
+        rust_preview.run(binary, d, READ)
+        if not (current(d) or (0, 0, 0))[2]:
+            return 'no pending day to revoke'
+        clock(d)
+        rust_preview.run(binary, d, SWITCH_SHARE)
+        found = peers(d)
+        if len(found) != 2 or any(consent != NO or secret != bytes(16) or pending
+                                  for _, consent, secret, pending in found):
+            return f'Settings No left a secret or a pending day: {found}'
+        answer(d, 204)
+        _, log = rust_preview.run(binary, d, CHECK)
+        if checks(log) != 1 or posts(d):
+            return f'a revoked device reported: {posts(d)}'
+    return None
+
+
+def unset_upgrader_is_silent(binary):
+    """A card that never saw the step stays Unset: no record, no POST."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary)
+        add_books(d)
+        clock(d)
+        answer(d, 204)
+        _, log = rust_preview.run(binary, d, [*READ, *CHECK])
+        if checks(log) != 1 or posts(d) or (d / 'nvs/newt_act').exists() or 'Newt activity' in log:
+            return f'an Unset device reported or wrote: {posts(d)} {peers(d)}'
+    return None
+
+
+def counts_only_enabled_days(binary):
+    """A day read only before Settings' Yes is not sent; a read after it is."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary)
+        add_books(d)
+        clock(d)
+        rust_preview.run(binary, d, [*READ, *SWITCH_SHARE])
+        saved = current(d)
+        if not saved or saved[0] != YES or saved[2]:
+            return f'Settings Yes did not start with no pending days: {saved}'
+        clock(d)
+        answer(d, 204)
+        _, log = rust_preview.run(binary, d, CHECK)
+        if checks(log) != 1 or posts(d):
+            return f'a day read before Yes was sent: {posts(d)}'
+        clock(d)
+        _, log = rust_preview.run(binary, d, [*READ, *CHECK])
+        if checks(log) != 1 or len(posts(d)) != 1:
+            return f'a day read after Yes was not sent: {posts(d)}'
+    return None
+
+
+def date_header_dates_the_day(binary):
+    """An RTC days ahead of the Date header reports only the Date's day."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary)
+        add_books(d)
+        clock(d, LATER_DAY)
+        rust_preview.run(binary, d, SWITCH_SHARE)
+        rust_preview.run(binary, d, READ)
+        clock(d, LATER_DAY)
+        answer(d, 204)
+        _, log = rust_preview.run(binary, d, CHECK)
+        sent = posts(d)
+        if checks(log) != 1 or len(sent) != 1 or b'"2026-11-20"' not in sent[0] or b'2026-11-25' in sent[0]:
+            return f'the report was not dated by the Date header: {sent}'
+    return None
+
+
+# Controls: the same build with one firmware line changed in its generated copy.
+CASES = [
+    # Durable restore: Settings reads the answer from NVS, not RAM.
+    (settings_revokes, 'activity.rs',
+     'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { act::consent(&mut NvsBlobBackend::new(nvs)) }',
+     'pub fn consent<N: nvs::Native>(_: &mut N) -> Consent { Consent::Unset }'),
+    (yes_by_default_reports_once, 'update_online_runtime.rs',
+     'let reporting = state.activity(|store| act::consent(store)) == Consent::Yes;',
+     'let reporting = false;'),
+    # Revocation zeroize.
+    (settings_revokes, 'activity.rs',
+     'if !yes { return act::decline(&mut NvsBlobBackend::new(&mut self.nvs)); }',
+     'if !yes { return Commit::Saved; }'),
+    # Quick Start's No is the reader's answer.
+    (quick_start_no_is_kept, 'quick_start_owner.rs',
+     'ports.save_activity(next.focus == quick::ACTIVITY_YES)', 'ports.save_activity(true)'),
+    # Unset silence: an upgrader that never answered is treated as Yes.
+    (unset_upgrader_is_silent, 'activity.rs',
+     'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { act::consent(&mut NvsBlobBackend::new(nvs)) }',
+     'pub fn consent<N: nvs::Native>(nvs: &mut N) -> Consent { '
+     'let found = act::consent(&mut NvsBlobBackend::new(&mut *nvs)); '
+     'if found == Consent::Unset { let _ = act::enable(&mut NvsBlobBackend::new(nvs), None, [1; 16]); } found }'),
+    # Enabled days only: the day Yes was chosen counts without a read.
+    (counts_only_enabled_days, 'activity.rs',
+     'act::enable(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc), secret)',
+     '{ let _ = act::enable(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc), secret); '
+     'act::mark(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc)) }'),
+    # Only a 204 acknowledges.
+    (yes_by_default_reports_once, 'update_online_runtime.rs',
+     '(status == 204).then_some(after_204)', '(status != 0).then_some(after_204)'),
+    # The Date header, not the RTC, dates the report.
+    (date_header_dates_the_day, 'update_online_runtime.rs',
+     'SyncTime::new(answered.seconds.saturating_add(elapsed),',
+     'SyncTime::new(answered.seconds.saturating_add(elapsed).max(utc + 946_684_800),'),
+]
+
+
+def main():
+    binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
+    flows = list(dict.fromkeys(case for case, *_ in CASES))
+    for case in flows:
+        problem = case(binary)
+        assert problem is None, f'{case.__name__}: {problem}'
+    if not negative_controls(__file__):
+        print(f'PASS: {len(flows)} Share activity flows run the firmware (controls not in this tier)')
+        return
+    for case, name, old, new in CASES:
+        control = rust_preview.control([(name, old, new)], optimize=False)
+        assert case(control) is not None, f'{case.__name__}: passes with {name} changed'
+    print(f'PASS: {len(flows)} Share activity flows run the firmware; each of {len(CASES)} controls fails')
+
+
+if __name__ == '__main__':
+    main()

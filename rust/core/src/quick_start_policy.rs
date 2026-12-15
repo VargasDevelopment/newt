@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Pure Quick Start transition policy. MIT; see LICENSE.
 use super::Step;
-use crate::{app::Action, frame::RuntimeModality, list_window::ListWindow, preferences::Orientation, time_zone::{TimeZone, TIME_ZONE_COUNT}};
+use crate::{activity_reporting::Consent, app::Action, frame::RuntimeModality, list_window::ListWindow, preferences::Orientation, time_zone::{TimeZone, TIME_ZONE_COUNT}};
 
-pub const ORDER: [Step; 6] = [Step::Welcome, Step::Reading, Step::TimeZone, Step::Wifi, Step::Books, Step::Done];
+pub const ORDER: [Step; 7] =
+    [Step::Welcome, Step::Reading, Step::TimeZone, Step::Wifi, Step::Books, Step::Activity, Step::Done];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -48,6 +49,8 @@ pub struct Facts {
     pub zone: TimeZone,
     pub wifi_saved: bool,
     pub clock_set: bool,
+    /// The saved Share activity answer, read when the Activity step opens.
+    pub activity: Consent,
     #[cfg(feature = "a4")]
     pub frontlight: bool,
     /// Touch turns the time zone list a card at a time.
@@ -56,6 +59,7 @@ pub struct Facts {
 impl Default for Facts {
     fn default() -> Self {
         Self { orientation: Orientation::Portrait, zone: TimeZone::Utc, wifi_saved: false, clock_set: false,
+            activity: Consent::Unset,
             #[cfg(feature = "a4")]
             frontlight: false,
             modality: RuntimeModality::default(),
@@ -65,14 +69,23 @@ impl Default for Facts {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub enum Intent { None, Repaint, Moved, SaveOrientation, SaveZone, SetUpWifi, Finish, Exit }
+pub enum Intent { None, Repaint, Moved, SaveOrientation, SaveZone, SaveActivity, SetUpWifi, Finish, Exit }
+
+/// The Activity step's rows: Yes, then No.
+pub const ACTIVITY_YES: u8 = 0;
+pub const ACTIVITY_NO: u8 = 1;
 
 pub fn enter_step(state: &mut State, facts: &Facts, step: Step) {
     *state = State {
         step,
         from_settings: state.from_settings,
         // The Reading step's cards follow the orientation's stored byte.
-        focus: if step == Step::Reading { facts.orientation as u8 } else { 0 },
+        // Yes starts selected, unless the reader already answered No.
+        focus: match step {
+            Step::Reading => facts.orientation as u8,
+            Step::Activity if facts.activity == Consent::No => ACTIVITY_NO,
+            _ => 0,
+        },
         ..State::default()
     };
 }
@@ -87,13 +100,14 @@ fn advance(state: &mut State, facts: &Facts) -> Intent {
         Step::Reading => Step::TimeZone,
         Step::TimeZone => Step::Wifi,
         Step::Wifi => Step::Books,
-        Step::Books | Step::Done => Step::Done,
+        Step::Books => Step::Activity,
+        Step::Activity | Step::Done => Step::Done,
     };
     enter_step(state, facts, next);
     Intent::Moved
 }
 
-/// Call for SaveOrientation/SaveZone after the owner's verified choice commit.
+/// Call for SaveOrientation/SaveZone/SaveActivity after the owner's verified choice commit.
 /// False confirmation is also used to close an overlay after a record failure.
 pub fn saved(state: &mut State, facts: &Facts, verified: bool) -> bool {
     let zone = state.zone_list_open;
@@ -134,7 +148,8 @@ pub fn dispatch(state: &mut State, facts: &Facts, action: Action) -> Intent {
                 Step::TimeZone => Step::Reading,
                 Step::Wifi => Step::TimeZone,
                 Step::Books => Step::Wifi,
-                Step::Done => Step::Books,
+                Step::Activity => Step::Books,
+                Step::Done => Step::Activity,
             };
             enter_step(state, facts, previous);
             return Intent::Moved;
@@ -156,6 +171,7 @@ pub fn dispatch(state: &mut State, facts: &Facts, action: Action) -> Intent {
         Step::TimeZone => advance(state, facts),
         Step::Wifi if (facts.wifi_saved && row == 1) || (!facts.wifi_saved && row == 0) => Intent::SetUpWifi,
         Step::Wifi => advance(state, facts),
+        Step::Activity => Intent::SaveActivity,
         Step::Done => Intent::Finish,
     }
 }

@@ -26,6 +26,12 @@ impl State {
         light
     }
 
+    /// Share activity's `newt_act` record. The check reads it while joined
+    /// (reads pass the Wi-Fi fence) and changes it only after teardown.
+    pub fn activity<R>(&mut self, work: impl FnOnce(&mut crate::nvs::NvsBlobBackend<'_, Sdk552>) -> R) -> R {
+        work(&mut crate::nvs::NvsBlobBackend::new(&mut self.nvs))
+    }
+
     pub fn restore_clock<'sdk, C>(&mut self, board: &mut Board<'sdk>, clock: &mut newt_device_ui::home_clock::HomeClockSource<C>) -> bool {
         use newt_core::reading_stats_store::StatsBackend;
         with_state_parts(board, &mut self.nvs, &mut self.card, &mut self.facts,

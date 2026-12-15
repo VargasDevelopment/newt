@@ -266,7 +266,7 @@ class WifiLinkGate(unittest.TestCase):
 
     def test_https_root_allocator_is_update_only(self):
         rust, _, _ = link.rust_entries()
-        for name in ("nh_http_open", "nh_http_cleanup"):
+        for name in ("nh_http_open", "nh_http_post", "nh_http_cleanup"):
             fixture = Link()
             entries = {**link.ENTRIES, name: rust[name]}
             fixture.code[".flash.text"].append((name, MAIN, [f"jal @{GCM}", "ret"]))

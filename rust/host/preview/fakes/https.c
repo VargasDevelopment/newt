@@ -5,6 +5,8 @@
  * NAME is the URL with every byte outside [A-Za-z0-9.-] made '_'. The file
  * is a status line ("200"), header lines ("Date: ..."), a blank line, then
  * the body. A missing file is an unreachable host.
+ * A POST appends its body and a newline to NEWT_PREVIEW_DIR/http-posts, then
+ * answers like a GET.
  * freeze point: http.read, once http.freeze_bytes of one body were read. */
 #include "fixture.h"
 #include <stdbool.h>
@@ -56,6 +58,12 @@ bool nh_http_open(void *opaque) {
         return false;
     }
     return true;
+}
+bool nh_http_post(void *opaque, const uint8_t *body, int32_t length) {
+    FILE *posts = fopen(preview_path("http-posts"), "ab");
+    if (!posts) abort();
+    if (fwrite(body, 1, (size_t)length, posts) != (size_t)length || fputc('\n', posts) == EOF || fclose(posts)) abort();
+    return nh_http_open(opaque);
 }
 bool nh_http_set_context(void *opaque, void *context) {
     ((struct client *)opaque)->context = context;

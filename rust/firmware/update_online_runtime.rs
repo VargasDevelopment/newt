@@ -8,7 +8,8 @@ use crate::{app_image::Events, app_runtime::run_loop::ImageError,
     update_native::Sdk, update_radio::{self, JoinDuty, WifiJoinReport},
     update_runtime::{FlashFence, UpdateView}, update_state::State, update_ui::{ModeUi, Parts}};
 use newt_c3_board::{Board, Error, MonotonicClock};
-use newt_core::{frame::Frame, network_clock::NetworkTime, update_card,
+use newt_core::{activity_reporting::{self as act, Build, Consent, Plan, Receipt, SyncTime},
+    durable::Commit, frame::Frame, network_clock::NetworkTime, time_zone::TimeZone, update_card,
     update_manifest::{MAX_BYTES, UpdateManifest}, update_mode_request::UpdateModeRequest,
     update_online::{self, Clock, Http, OnlineCheck, OnlineWork, READ_BYTES, TestBuilds, URL_BYTES},
     wifi_network_store::workflow::WifiChoice};
@@ -25,7 +26,9 @@ impl update_mode::Online for Online {
         ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
         ui.trace_heap("online-before")?;
         let mut outcome = Outcome { result: OnlineCheck::NoJoin, manifest: UpdateManifest::default(),
-            time: NetworkTime { seconds: 0, at_ms: 0 }, frame_kept: false };
+            time: NetworkTime { seconds: 0, at_ms: 0 }, frame_kept: false, activity: None };
+        // Share activity is read before the join; Off adds nothing to the check.
+        let reporting = state.activity(|store| act::consent(store)) == Consent::Yes;
         let mut network = WifiChoice::default();
         state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
         // This boot restored it from the card with the clock choices (restore_clock).
@@ -51,7 +54,8 @@ impl update_mode::Online for Online {
                                 }
                             }
                             JoinDuty::Online => {
-                                if let Err(error) = fetch(board, parts, &mut page, http, events, test_builds, &mut outcome) { fault = Some(error); }
+                                let activity = reporting.then_some(&mut *state);
+                                if let Err(error) = fetch(board, parts, &mut page, http, events, test_builds, activity, &mut outcome) { fault = Some(error); }
                                 // SDK deadline/client lifetime ends at the
                                 // frozen local Http destructor, before teardown.
                                 let _ = ports;
@@ -64,6 +68,13 @@ impl update_mode::Online for Online {
                 report.join_ms, report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
             if !report.run.off {
                 http.with_frame(|frame| update_mode::leave(ui, view, frame.as_deref(), sdk, events, "Newt"));
+            }
+            // Wi-Fi is down (leave never returns), so the record may change,
+            // before any restart or early return can drop the receipt. A
+            // refused or failed commit keeps every pending day for next time.
+            if let Some(receipt) = outcome.activity.take() {
+                let saved = state.activity(|store| receipt.commit(store));
+                let _ = writeln!(ui.bus.log, "Newt activity: saved {}", u8::from(saved == Commit::Saved));
             }
             if outcome.frame_kept || http.kept() {
                 if crate::update_boot::request(&mut ui.bus.board, UpdateModeRequest::Update).is_err() { crate::app_power::stop(); }
@@ -101,7 +112,9 @@ impl update_mode::Online for Online {
 }
 
 /// Frozen UpdateOnlineRuntime's transient values, not another durable owner.
-struct Outcome { result: OnlineCheck, manifest: UpdateManifest, time: NetworkTime, frame_kept: bool }
+/// `activity` holds a Share activity change to apply after Wi-Fi teardown.
+struct Outcome { result: OnlineCheck, manifest: UpdateManifest, time: NetworkTime, frame_kept: bool,
+    activity: Option<Receipt> }
 struct Page<'a> {
     online: &'a mut OnlineCheck,
     percent: &'a mut u8,
@@ -138,7 +151,7 @@ impl Page<'_> {
 
 #[inline(never)]
 fn fetch(board: &mut Board<'_>, parts: &mut Parts<'_, '_>, page: &mut Page<'_>, http: &mut Https<'_>,
-    events: &mut Events<'_, '_>, test_builds: TestBuilds, outcome: &mut Outcome,
+    events: &mut Events<'_, '_>, test_builds: TestBuilds, activity: Option<&mut State>, outcome: &mut Outcome,
 ) -> Result<(), ImageError> {
     parts.trace_heap("online-joined")?;
     *page.online = OnlineCheck::Looking;
@@ -174,10 +187,41 @@ fn fetch(board: &mut Board<'_>, parts: &mut Parts<'_, '_>, page: &mut Page<'_>, 
             Ok(())
         })).map_err(ImageError::from)?
     });
+    if fetched.is_ok() && let Some(state) = activity {
+        outcome.activity = report(board, http, &mut *work, state, test_builds, outcome.time, &mut clock);
+    }
     // Hash then CardDownload have ended, as frozen. End the local HTTP SDK
     // lifetime before join cleanup; only the exclusive frame epoch remains.
     http.end_sessions();
     fetched
+}
+
+const ACTIVITY_URL: &CStr = c"https://readnewt.com/activity/v1";
+
+/// Share activity rides this check's session, dated by its first answer.
+/// Any failure keeps every pending day and leaves the Update page alone.
+/// The body reuses the check's finished read buffer; nothing is held.
+#[inline(never)]
+fn report(board: &mut Board<'_>, http: &mut Https<'_>, work: &mut WorkOwner, state: &mut State,
+    test_builds: TestBuilds, answered: NetworkTime, clock: &mut UpdateClock,
+) -> Option<Receipt> {
+    let elapsed = clock.millis().wrapping_sub(answered.at_ms) / 1000;
+    let mut utc = 0;
+    crate::stats_clock::read_stats_session_clock(board, TimeZone::default(), Some(&mut utc));
+    let time = SyncTime::new(answered.seconds.saturating_add(elapsed),
+        crate::app_dev::network_clock_floor(), (utc != 0).then_some(utc))?;
+    let build = Build { version: newt_c3_board::image::running_image_version(),
+        id: crate::app_dev::build_id().as_bytes(), test_builds };
+    let plan = state.activity(|store|
+        act::prepare(store, time, build, &crate::reader_hash::package_hash, &mut work.buffer)).ok()?;
+    match plan {
+        Plan::Idle => None,
+        Plan::Reconcile(receipt) => Some(receipt),
+        Plan::Send { len, after_204 } => {
+            let status = http.post(ACTIVITY_URL, &work.buffer[..len], &mut work.location, clock);
+            (status == 204).then_some(after_204)
+        }
+    }
 }
 
 struct UpdateClock(MonotonicClock);

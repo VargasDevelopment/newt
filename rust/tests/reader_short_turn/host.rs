@@ -2,6 +2,7 @@
 //! Actual firmware drive, parser and canvas; only Board/NVS/card are host ports.
 extern crate alloc;
 pub use newt_native_storage::{Directory, Error, Kind, Native, Open, Result, Stat};
+#[path = "../../firmware/activity.rs"] pub mod activity;
 #[path = "../../firmware/board_clock.rs"] pub mod board_clock;
 #[path = "../../firmware/home_startup.rs"] pub mod home_startup;
 #[path = "../../firmware/nvs/nvs.rs"] pub mod nvs;

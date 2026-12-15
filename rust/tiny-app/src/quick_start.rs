@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Quick Start screen rendering over Core's typed policy.
 //! No AppState, dispatch or refresh authority.
-use newt_core::{preferences::Orientation, quick_start::{Facts, Notice, ORDER, State, Step},
-    settings_contract::{TIME_ZONE, WIFI}, time_zone::{TIME_ZONE_LABELS, time_zone_label}};
+use newt_core::{activity_reporting::Consent, preferences::Orientation, quick_start::{Facts, Notice, ORDER, State, Step},
+    settings_contract::{SHARE_ACTIVITY, TIME_ZONE, WIFI, share_activity_label},
+    time_zone::{TIME_ZONE_LABELS, time_zone_label}};
 use newt_system_ui::{
     ActionSet, ButtonContract, Card, ListOverlay, ListRow, PAGE_BODY_TOP, PAGE_BOTTOM,
     PAGE_LEFT as LEFT, PAGE_TITLE_TOP, PAGE_TITLE_WIDTH, PAGE_WIDTH as WIDTH, PageList, RowEnd,
@@ -25,7 +26,7 @@ const CARDS: usize = Orientation::ALL.len();
 
 // Presentation choices only; all enter/dispatch/saved policy remains in Core.
 #[derive(Clone, Copy)]
-enum Row { Start, SkipAll, Card(Orientation), Zone, SetUpWifi, ChangeWifi, Next, Skip, Home }
+enum Row { Start, SkipAll, Card(Orientation), Zone, SetUpWifi, ChangeWifi, Next, Skip, Share(Consent), Home }
 fn rows(step: Step, facts: &Facts) -> &'static [Row] {
     match step {
         Step::Welcome => &[Row::Start, Row::SkipAll],
@@ -35,6 +36,8 @@ fn rows(step: Step, facts: &Facts) -> &'static [Row] {
         Step::Wifi if facts.wifi_saved => &[Row::Next, Row::ChangeWifi],
         Step::Wifi => &[Row::SetUpWifi, Row::Skip],
         Step::Books => &[Row::Next],
+        // Core's ACTIVITY_YES and ACTIVITY_NO focus these rows.
+        Step::Activity => &[Row::Share(Consent::Yes), Row::Share(Consent::No)],
         Step::Done => &[Row::Home],
     }
 }
@@ -65,6 +68,7 @@ fn row_content(row: Row, facts: &Facts) -> (&'static [u8], RowEnd<'static>) {
         Row::ChangeWifi => (b"Change Wi-Fi", RowEnd::Opens),
         Row::Next => (b"Next", RowEnd::None),
         Row::Skip => (b"Skip", RowEnd::None),
+        Row::Share(answer) => (share_activity_label(answer).as_bytes(), RowEnd::None),
         Row::Home => (b"Go to Home", RowEnd::None),
     }
 }
@@ -72,7 +76,7 @@ fn action(row: Row) -> &'static [u8] {
     match row {
         Row::Start => b"Start",
         Row::SkipAll | Row::Skip => b"Skip",
-        Row::Card(_) | Row::Zone => b"Select",
+        Row::Card(_) | Row::Zone | Row::Share(_) => b"Select",
         Row::SetUpWifi | Row::ChangeWifi => b"Open",
         Row::Next => b"Next",
         Row::Home => b"Done",
@@ -83,9 +87,11 @@ fn counter(c: &mut UiCanvas<'_>, step: Step) -> i32 {
     if index == 0 || index + 1 >= ORDER.len() {
         return PAGE_BODY_TOP;
     }
+    // Welcome and Done are not counted steps.
     let mut text = [0; 24];
     text[..11].copy_from_slice(b"Step 1 of 4");
     text[5] = b'0' + index as u8;
+    text[10] = b'0' + (ORDER.len() - 2) as u8;
     if PAGE_TITLE_WIDTH < WIDTH {
         // Touch-first pages place Back in the title band and centre the title,
         // so draw the step counter cleanly below the title band.
@@ -182,6 +188,11 @@ fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, stat
                 b"Or send them from a phone or computer: Books, then Add books.") + 14;
             paragraph(c, next, b"Open them from Books on Home.") + 20
         }
+        Step::Activity => {
+            let next = paragraph(c, body_top, b"Help count how many devices read with Newt.") + 14;
+            paragraph(c, next, b"When you check for updates, your device sends an anonymous count for days you read. \
+No book titles, reading times, serial numbers, or personal data. Never turns on Wi-Fi on its own.") + 20
+        }
         Step::Done => {
             let mut next = paragraph(c, body_top,
                 b"Home is next. To run this quick start again, open Settings, Quick start.") + 14;
@@ -211,6 +222,8 @@ fn note<'a>(state: &State, facts: &Facts, row: Row, show_focus: bool, scratch: &
         Row::Card(_) => Some(b"Change it in a book's Reading settings."),
         Row::SetUpWifi | Row::ChangeWifi => Some(b"Newt restarts to set up Wi-Fi, then comes back here."),
         Row::Skip if state.step == Step::Wifi => Some(b"Set it up later in Settings, Wi-Fi."),
+        Row::Share(Consent::Yes) => Some(b"Anonymous daily, weekly, and monthly device counts only. Change any time in Settings."),
+        Row::Share(_) => Some(b"Your device sends nothing. Change any time in Settings."),
         _ => None,
     }
 }
@@ -221,6 +234,7 @@ fn title(step: Step) -> Option<&'static [u8]> {
         Step::TimeZone => Some(b"Your time zone"),
         Step::Wifi => Some(WIFI.name.as_bytes()),
         Step::Books => Some(b"Your books"),
+        Step::Activity => Some(SHARE_ACTIVITY.name.as_bytes()),
         Step::Done => Some(b"You're all set"),
     }
 }
@@ -459,7 +473,7 @@ mod tests {
                     }), "{step:?} missing rendered title");
                     let index = ORDER.iter().position(|&c| c == step).unwrap_or(0);
                     if index > 0 && index + 1 < ORDER.len() {
-                        let counter_w = text_width(Some(b"Step 1 of 4"), 17, false);
+                        let counter_w = text_width(Some(b"Step 1 of 5"), 17, false);
                         if PAGE_TITLE_WIDTH < WIDTH {
                             // Touch layout places the counter at PAGE_BODY_TOP, below the title band,
                             // separated from the title (descenders end by PAGE_TITLE_TOP + 40) by blank rows.

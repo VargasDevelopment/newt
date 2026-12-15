@@ -24,6 +24,7 @@ pub fn dispatch<'sdk,L:Write,N:nvs::Native,P:CardPort>(
     if matches!(app.screen,Screen::Library|Screen::EpubReading|Screen::QuickStart) {return false;}
     if zone(home,app,action,modality) {return true;}
     if format(home,app,action) {return true;}
+    if share_activity(home,app,action) {return true;}
     if sleep(home,app,action) {return true;}
     if holiday_outfits(home,app,action) {return true;}
     if test_builds(home,app,action) {return true;}
@@ -51,6 +52,12 @@ fn format<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings || app.zone_list_open || action!=Action::Activate || app.settings_row!=SettingsRow::TimeFormat {return false;}
     let next=if home.clock.format()==ClockFormat::TwelveHour {ClockFormat::TwentyFourHour}else{ClockFormat::TwelveHour};
     app.settings_notice=if home.commit(HomeChoice::Format(next))==Commit::Saved {SettingsNotice::FormatSaved}else{SettingsNotice::FormatSaveFailed};true
+}
+/// Yes to No scrubs the secret and pending days before the row reads No.
+fn share_activity<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
+    if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings || app.zone_list_open || action!=Action::Activate || app.settings_row!=SettingsRow::ShareActivity {return false;}
+    let yes=crate::activity::consent(&mut home.nvs)!=newt_core::activity_reporting::Consent::Yes;
+    app.settings_notice=if home.choose_activity(yes)==Commit::Saved {SettingsNotice::None}else{SettingsNotice::ShareActivitySaveFailed};true
 }
 fn sleep<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::SleepScreen || action!=Action::Activate || app.list_focus>=3 {return false;}

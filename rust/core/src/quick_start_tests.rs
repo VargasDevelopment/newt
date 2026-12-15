@@ -45,7 +45,12 @@ fn independent_wire_and_unknown_steps() {
         QuickStartCodec::encode(expected, 17, &mut bytes);
         assert_eq!(bytes, wire);
     }
-    for payload in [6, 255, 0x400, u32::MAX] {
+    // Share activity took the next free step id, 6, after Done.
+    let activity = Record { step: Step::Activity, ..RECORD };
+    QuickStartCodec::encode(activity, 0, &mut bytes);
+    assert_eq!(bytes[12], 6);
+    assert_eq!(QuickStartCodec::decode(&bytes), Some(activity));
+    for payload in [7, 255, 0x400, u32::MAX] {
         let mut bytes = GOLDEN;
         bytes[12..16].copy_from_slice(&u32::to_le_bytes(payload));
         let checksum = fnv1a(&bytes[..16]);
