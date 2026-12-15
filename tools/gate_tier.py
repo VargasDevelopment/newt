@@ -39,6 +39,7 @@ SHARD_SECONDS = 'tools/gate-shard-seconds.json'
 # Rust test packets a tests/ script runs, by that script (#360).
 RUST_PACKETS = {'slot_vectors_test.py': ('rust/tests/slot_vectors/',),
                 'app_store_test.py': ('rust/tests/app_store/',),
+                'activity_reporting_test.py': ('rust/tests/activity_reporting/',),
                 'dev_put_test.py': ('rust/tests/dev_put/',),
                 'dev_usb_live_capture_test.py': ('rust/tests/dev_usb_live_capture/',),
                 'large_epub_corpus_test.py': ('rust/tests/large_epub_corpus/',),
