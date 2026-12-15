@@ -117,7 +117,9 @@ impl<'frame> Https<'frame> {
         // SAFETY: fetch ended and detached its stack callback, client stays live.
         head.status = unsafe { client.status() };
         head.length = if length > 0 { length } else { -1 };
-        let opened = head.status > 0 && !cut;
+        // A failed header read can leave a parsed status behind; only a
+        // clean read may acknowledge a POST.
+        let opened = head.status > 0 && !cut && (body.is_none() || length >= 0);
         if opened && !self.answered {
             self.answered = true;
             self.time = NetworkTime { seconds: head.date, at_ms: clock.millis() };

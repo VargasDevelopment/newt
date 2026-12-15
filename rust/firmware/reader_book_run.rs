@@ -229,12 +229,7 @@ where
                             candidate, resources.settings, &opened_digest);
                         if checkpoint_verified(checkpoint.checkpoint) {
                             if idle { owner.tracker.note_title_checkpoint(); }
-                            // A saved reading position is Share activity's read day.
-                            crate::activity::mark(&mut *checkpoint.nvs, || {
-                                let mut utc = 0;
-                                read_panel_stats_session_clock(resources.panel, request.zone, Some(&mut utc));
-                                utc
-                            });
+                            checkpoint.mark_read_day(resources.panel, request.zone);
                             accepted_open_owed = false;
                             if checkpoint.checkpoint.notice().is_none() {
                                 resources.recovery = None;

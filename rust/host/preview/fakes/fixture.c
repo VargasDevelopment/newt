@@ -62,8 +62,9 @@ void preview_freeze_at(const char *point) {
  * card-list; TARGET the namespace or card path. store.refuse / store.drop
  * hold a substring of `what`: refuse fails the call (nothing moved, so "not
  * saved"); drop lets the bytes land but fails the sync or commit (an
- * unconfirmed commit). The .once options limit each fault to its first match.
- * 0 ok, 1 refuse, 2 drop. */
+ * unconfirmed commit). The .once options limit each fault to its first match;
+ * store.refuse.skip lets that many matches through first, so a test can fail
+ * the second of two writes to one namespace. 0 ok, 1 refuse, 2 drop. */
 static int fault_matches(const char *what, const char *pattern) {
     if (!pattern || !*pattern) return 0;
     size_t len = strlen(pattern);
@@ -76,12 +77,17 @@ static int fault_matches(const char *what, const char *pattern) {
 int preview_store_fault_at(const char *what, size_t step) {
     static int refused_once;
     static int dropped_once;
+    static long refusals_skipped;
     long after = preview_conf_long("store.refuse.after", 0);
     const int once = preview_conf_long("store.refuse.once", 0) != 0;
     if ((!once || !refused_once) && (long)step >= after
         && fault_matches(what, preview_conf("store.refuse"))) {
-        refused_once = 1;
-        return 1;
+        if (refusals_skipped < preview_conf_long("store.refuse.skip", 0)) {
+            ++refusals_skipped;
+        } else {
+            refused_once = 1;
+            return 1;
+        }
     }
     long drop_press = preview_conf_long("store.drop.press", -1);
     if ((!dropped_once || !preview_conf_long("store.drop.once", 0))

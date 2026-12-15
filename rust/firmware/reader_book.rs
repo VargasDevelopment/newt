@@ -254,6 +254,17 @@ impl<'a, N> MountedCheckpoint<'a, N> {
         Self { checkpoint, nvs, facts }
     }
 }
+impl<N: nvs::Native> MountedCheckpoint<'_, N> {
+    /// A verified saved reading position, during reading or on exit, is
+    /// Share activity's read day.
+    fn mark_read_day(&mut self, panel: &mut ReaderPanel<'_, '_>, zone: TimeZone) {
+        crate::activity::mark(&mut *self.nvs, || {
+            let mut utc = 0;
+            read_panel_stats_session_clock(panel, zone, Some(&mut utc));
+            utc
+        });
+    }
+}
 
 fn checkpoint_verified(checkpoint: &ReaderCheckpoint) -> bool {
     let result = checkpoint.result();

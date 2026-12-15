@@ -54,10 +54,14 @@ fn format<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:
     app.settings_notice=if home.commit(HomeChoice::Format(next))==Commit::Saved {SettingsNotice::FormatSaved}else{SettingsNotice::FormatSaveFailed};true
 }
 /// Yes to No scrubs the secret and pending days before the row reads No.
+/// After a failed No, Select retries No: a half-scrubbed No already reads No,
+/// so toggling the shown answer would turn reporting back on.
 fn share_activity<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings || app.zone_list_open || action!=Action::Activate || app.settings_row!=SettingsRow::ShareActivity {return false;}
-    let yes=crate::activity::consent(&mut home.nvs)!=newt_core::activity_reporting::Consent::Yes;
-    app.settings_notice=if home.choose_activity(yes)==Commit::Saved {SettingsNotice::None}else{SettingsNotice::ShareActivitySaveFailed};true
+    let yes=app.settings_notice!=SettingsNotice::ShareActivityOffFailed
+        && crate::activity::consent(&mut home.nvs)!=newt_core::activity_reporting::Consent::Yes;
+    app.settings_notice=match (home.choose_activity(yes)==Commit::Saved,yes) {
+        (true,_)=>SettingsNotice::None,(false,true)=>SettingsNotice::ShareActivityOnFailed,(false,false)=>SettingsNotice::ShareActivityOffFailed};true
 }
 fn sleep<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::SleepScreen || action!=Action::Activate || app.list_focus>=3 {return false;}

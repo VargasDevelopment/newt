@@ -39,6 +39,8 @@ SWITCH_SHARE = [*settings_row(SHARE_ROW), CONFIRM]
 CHECK = [*settings_row(UPDATE_ROW), CONFIRM, CONFIRM]
 # Books, the first book, two page turns, Back: a saved reading position.
 READ = [CONFIRM, CONFIRM, RIGHT, RIGHT, BACK]
+# Books and the first book, left open: the next power-on resumes inside it.
+OPEN = [CONFIRM, CONFIRM, RIGHT]
 # The check-latest fixture's Date is Fri, 20 Nov 2026 12:00 GMT.
 SERVER_DAY, LATER_DAY = (2026, 11, 20), (2026, 11, 25)
 ACTIVITY = update_fixtures.http_name('https://readnewt.com/activity/v1')
@@ -62,6 +64,11 @@ def add_books(directory):
 
 def clock(directory, day=SERVER_DAY):
     preview_driver.set_clock(directory, False, (*day, 10, 0))
+
+
+def conf(directory, **values):
+    with (directory / 'fixture.conf').open('a') as file:
+        file.writelines(f'{key}={value}\n' for key, value in values.items())
 
 
 def answer(directory, status):
@@ -166,6 +173,39 @@ def settings_revokes(binary):
     return None
 
 
+def failed_revoke_retries_no(binary):
+    """When No lands in one peer but not the other, Select retries No: it
+    must not turn reporting back on because the row already reads No."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_YES)
+        # The first write (the newer peer's No) lands; the scrub of the old peer fails once.
+        conf(d, **{'store.refuse': 'nvs-set:newt_act', 'store.refuse.once': 1, 'store.refuse.skip': 1})
+        rust_preview.run(binary, d, [*SWITCH_SHARE, CONFIRM])
+        found = peers(d)
+        if len(found) != 2 or any(consent != NO or secret != bytes(16) for _, consent, secret, _ in found):
+            return f'Select after a failed No did not finish the No: {found}'
+    return None
+
+
+def exit_marks_the_day(binary):
+    """A book resumed at power-on and left with Back marks that day."""
+    with tempfile.TemporaryDirectory() as scratch:
+        d = Path(scratch)
+        world(d, binary, QUICK_START_YES)
+        add_books(d)
+        clock(d)
+        rust_preview.run(binary, d, OPEN)
+        clock(d, (2026, 11, 21))
+        # Back before the turned page's idle checkpoint, so only the exit saves.
+        conf(d, **{'script.next-press-ms': 1500})
+        rust_preview.run(binary, d, [RIGHT, BACK])
+        saved = current(d)
+        if not saved or saved[2] != 0b11:
+            return f"the resumed book's Back did not mark its day: {saved}"
+    return None
+
+
 def unset_upgrader_is_silent(binary):
     """A card that never saw the step stays Unset: no record, no POST."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -248,6 +288,12 @@ CASES = [
      'act::enable(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc), secret)',
      '{ let _ = act::enable(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc), secret); '
      'act::mark(&mut NvsBlobBackend::new(&mut self.nvs), utc_day(utc)) }'),
+    # A failed No is retried as No, never toggled back to Yes.
+    (failed_revoke_retries_no, 'device_lifecycle.rs',
+     'let yes=app.settings_notice!=SettingsNotice::ShareActivityOffFailed\n        && ', 'let yes='),
+    # Leaving a book saves its place: that is a read day too.
+    (exit_marks_the_day, 'reader_book_exit.rs',
+     'if !kept { self.mark_read_day(resources.panel, request.zone()); }', ''),
     # Only a 204 acknowledges.
     (yes_by_default_reports_once, 'update_online_runtime.rs',
      '(status == 204).then_some(after_204)', '(status != 0).then_some(after_204)'),

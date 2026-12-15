@@ -50,6 +50,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         ) { return Err(ExitRefusal::Deadline); }
         if checkpoint_verified(self.checkpoint) {
             *accepted_open_owed = false;
+            if !kept { self.mark_read_day(resources.panel, request.zone()); }
             if self.checkpoint.notice().is_none() {
                 resources.recovery = None;
             }
