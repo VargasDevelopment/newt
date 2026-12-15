@@ -12,15 +12,15 @@ import preview_driver
 import rust_preview
 from a4_frontlight_restore_test import nwtl
 from a4_stats_touch_test import seed as seed_stats
-from a4_touch_journey_test import panel_tap
+from a4_touch_journey_test import SETTINGS_Y, panel_tap
 
 LIFT = (65535, 0, 0)
 INERT = (4, 430)
 BOOKS, STATS, SETTINGS = (112, 658), (276, 658), (440, 658)
 COVER, PAGE_NEXT = (390, 250), (440, 400)
 SHELF_BOOK = (390, 250)
-SLEEP_SCREEN_ROW = (87, 175 + 2 * 47)
-APPS_ROW = (87, 175 + 4 * 47)
+SLEEP_SCREEN_ROW = (87, SETTINGS_Y["SleepScreen"])
+APPS_ROW = (87, SETTINGS_Y["Apps"])
 TIME_OF_DAY = (276, 508)
 DRAWER, TOGGLE, CROSS, OUTSIDE = (276, 11), (192, 58), (492, 56), (276, 400)
 DIMMER, BRIGHTER, WARM_HIGH, RETRY = (240, 120), (330, 120), (350, 184), (442, 257)

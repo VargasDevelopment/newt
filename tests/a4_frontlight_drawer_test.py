@@ -16,7 +16,7 @@ import preview_driver
 import rust_preview
 from a4_frontlight_dead_tap_support import run_suite as run_dead_tap_suite
 from a4_frontlight_restore_test import WARM_80, light, nwtl
-from a4_touch_journey_test import panel_tap
+from a4_touch_journey_test import SETTINGS_Y, panel_tap
 from gate_tier import negative_controls
 from preview_reader_wake_picture_test import drop_pages
 from preview_reader_wake_support import PICTURE, SHOWN
@@ -421,10 +421,10 @@ def page_numbers(log):
 
 def home_returns(firmware):
     for path in [
-        OPEN_BOOK[:1], (SETTINGS,), (SETTINGS, panel_tap(110, 180)),
-        (SETTINGS, panel_tap(100, 268)), (SETTINGS, panel_tap(130, 550)),
-        (SETTINGS, panel_tap(120, 600), 1),  # Quick Start opened from Settings
-        (SETTINGS, panel_tap(100, 360), 1),  # Pocket Pause
+        OPEN_BOOK[:1], (SETTINGS,), (SETTINGS, panel_tap(110, SETTINGS_Y["TimeZone"])),
+        (SETTINGS, panel_tap(100, SETTINGS_Y["SleepScreen"])), (SETTINGS, panel_tap(130, SETTINGS_Y["About"])),
+        (SETTINGS, panel_tap(120, SETTINGS_Y["QuickStart"]), 1),
+        (SETTINGS, panel_tap(100, SETTINGS_Y["Apps"]), 1),  # Pocket Pause
         (panel_tap(276, 660), panel_tap(276, 508)),  # Stats, Time of day
     ]:
         with host_common.native_fixture_root() as world:
@@ -506,7 +506,7 @@ def header(firmware):
         _, log = play(firmware, world, *OPEN_BOOK, panel_tap(420, 44))
         assert page_numbers(log) == ["0", "1"], "header swallowed a reading tap"
     for path in [(panel_tap(276, 658),), (panel_tap(276, 658), panel_tap(276, 508)),
-                 (SETTINGS, panel_tap(110, 268)), (SETTINGS, panel_tap(110, 550))]:
+                 (SETTINGS, panel_tap(110, SETTINGS_Y["SleepScreen"])), (SETTINGS, panel_tap(110, SETTINGS_Y["About"]))]:
         with host_common.native_fixture_root() as world:
             start(firmware, world)
             assert open_drawer(play(firmware, world, *path, GRABBER)[0]), path

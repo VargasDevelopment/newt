@@ -102,17 +102,18 @@ def home_focus(firmware):
 
 
 def settings_modality(firmware):
-    # At row zero, Up is clamped. It should show focus once. A tap on
-    # unavailable Other firmware is accepted but its action is a no-op.
-    taps = ((440, 658), (87, 410), (87, 410), (4, 430))
+    # At row zero, Up is clamped. It should show focus once.
+    taps = ((440, 658), (87, SETTINGS_Y["About"]), (87, 276), (87, 276), (4, 430))
     touch, _ = frame_after(firmware, [10], taps)
     buttons, counted = frame_after(firmware, [10, 4, 4], taps)
-    resumed, counted_return = frame_after(firmware, [10, 4, 4, 11, 12], taps)
     # Button focus fills the first row black; its left edge is clear of the label.
     assert ink(touch, 38, 160, 45, 190) == 0, "touch Settings shows a row cursor"
     assert ink(buttons, 38, 160, 45, 190) > 0, "physical navigation did not restore the Settings cursor"
     assert counted[2] == 1 and counted[3] == 0, counted
-    assert resumed == touch, "touch return left focus chrome in Settings"
+    # About counts Version taps without changing the page, isolating the focus repaint.
+    about, _ = frame_after(firmware, [10, 11], taps)
+    resumed, counted_return = frame_after(firmware, [10, 11, 4, 12, 13], taps)
+    assert resumed == about, "touch return left focus chrome in About"
     assert counted_return[4] == 1 and counted_return[5] == 0, f"touch transition repaint counts: {counted_return}"
 
 
@@ -151,7 +152,7 @@ def modal_boundary(firmware):
     # dismisses the modal and never reaches the page under it. The row's rect is
     # smaller than the modal's outside one there, so a leaked row would win.
     settings, _ = frame_after(firmware, [10], ((440, 658), (500, 120)))
-    dismissed, _ = frame_after(firmware, [10, 11, 12], ((440, 658), (160, 182), (505, 446), (500, 120)))
+    dismissed, _ = frame_after(firmware, [10, 11, 12], ((440, 658), (160, 182), (505, SETTINGS_Y["Update"]), (500, 120)))
     assert dismissed == settings, "a tap beside the modal reached the Settings page under it"
 
 
