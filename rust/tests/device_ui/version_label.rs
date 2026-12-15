@@ -53,8 +53,12 @@ fn every_settings_note_fits_the_room_its_list_keeps() {
     assert!(hint.windows(b"/Newt/Update/".len()).any(|part| part == b"/Newt/Update/"));
     assert!(hint.ends_with(b"open Update."));
 
-    // Settings reserves LIST_NOTE_SPACE under its rows: two 21 px lines.
-    let lines = (LIST_NOTE_SPACE - 26 - 10) / 30 + 1;
+    // Settings reserves LIST_NOTE_SPACE under its rows: verify the real row count keeps room for two 21 px lines.
+    let count = SettingsRow::ALL.len() as u32;
+    let list = super::PageList::new(super::PAGE_BODY_TOP, count, None);
+    let lines = (super::PAGE_BOTTOM - list.note_top(count) - 26) / 30 + 1;
+    assert!(lines >= 2, "Settings ({count} rows) leaves room for only {lines} note line(s)");
+    assert_eq!(lines, (LIST_NOTE_SPACE - 26 - 10) / 30 + 1);
     let notices = [SettingsNotice::None, SettingsNotice::Saved, SettingsNotice::SaveFailed, SettingsNotice::FormatSaved,
         SettingsNotice::FormatSaveFailed, SettingsNotice::UpdateNotStarted, SettingsNotice::WifiNotStarted,
         SettingsNotice::QuickStartSaveFailed, SettingsNotice::QuickStartNoCard,

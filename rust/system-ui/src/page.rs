@@ -278,10 +278,9 @@ mod tests {
             assert!((LIST_MIN_PITCH..=LIST_MAX_PITCH).contains(&pitch), "count={count} pitch={pitch}");
             assert!(list.row_top(count) <= PAGE_BOTTOM - LIST_NOTE_SPACE || pitch == LIST_MIN_PITCH, "count={count}");
         }
-        // Keep room for a two-line note even one row beyond A4’s ten Settings rows.
-        let rows = if layout::SHELL.touch_actions { 11 } else { 10 };
-        let settings = PageList::new(PAGE_BODY_TOP, rows, None);
+        // Settings has eleven rows on X3 and on A4 with Frontlight; keep room for a two-line note.
+        let settings = PageList::new(PAGE_BODY_TOP, 11, None);
         assert!(settings.row_top(1) - settings.row_top(0) > LIST_MIN_PITCH);
-        assert!(settings.note_top(rows) + 30 + 26 <= PAGE_BOTTOM);
+        assert!(settings.note_top(11) + 30 + 26 <= PAGE_BOTTOM);
     }
 }
