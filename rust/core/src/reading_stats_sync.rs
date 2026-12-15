@@ -135,7 +135,14 @@ impl Kind {
     }
 
     pub fn is_month(self) -> bool {
-        self >= Self::MonthPages
+        matches!(
+            self,
+            Self::MonthPages
+                | Self::MonthBucket0Seconds
+                | Self::MonthBucket1Seconds
+                | Self::MonthBucket2Seconds
+                | Self::MonthBucket3Seconds
+        )
     }
 }
 

@@ -56,11 +56,11 @@ pub enum Mount {
 
 /// Runs at Stats seed on a sync-enabled device, before any new reading
 /// folds; a later seed would hide that reading inside the fence. `packs`
-/// says whether the card holds any final-name `sy` pack. A card with no lineage, or one
-/// another device started (a clone, a moved card, or this device
-/// re-enrolled), starts a new origin: two devices continuing one origin from
-/// different cards would publish over each other, and cell-wise max would
-/// drop one side.
+/// says whether the card holds any final-name `sy` pack. A card with no
+/// lineage, or one another device started (a clone, a moved card, or this
+/// device re-enrolled), starts a new origin: two devices continuing one
+/// origin from different cards would publish over each other, and cell-wise
+/// max would drop one side.
 pub fn mount(card: Option<&Lineage>, creator: &Creator, packs: bool) -> Mount {
     match card {
         Some(lineage) if lineage.creator == *creator => Mount::Keep,
@@ -146,7 +146,8 @@ impl Lineage {
         Self { pending: [None; HANDOFFS], ..*self }
     }
 
-    /// Every pack this lineage pins; any other `sy` pack is an orphan.
+    /// Every pack this lineage pins; any other `sy` pack is an orphan. Legacy
+    /// may appear twice (it is also the first fence).
     pub fn packs(&self) -> impl Iterator<Item = &PackRef> + '_ {
         [&self.fence, &self.legacy].into_iter().chain(self.pending.iter().flatten())
     }
