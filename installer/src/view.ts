@@ -182,13 +182,14 @@ function problemPage({ device, concierge: chosen, linux = false, others = [] }: 
         cardPath(device, false, newt, { concierge }),
       );
     case 'not-x3': {
-      // The connected reader is one this page also installs on: one click to its install.
+      // The connected device has the chip of a reader this page also installs on: one click to
+      // its install. Only the chip is known (session.ts deviceWithChip), so the words hedge.
       const found = others.find((other) => other.id === problem.found);
       if (found)
         return page(
-          `This is an ${found.shortName}, not an ${device.shortName}`,
-          h('p', {}, `The connected reader is an ${found.name}. This install is for the ${device.name}, so nothing was written.`),
-          h('p', { class: 'outcome' }, `Nothing on your ${found.shortName} changed.`),
+          `This looks like an ${found.shortName}, not an ${device.shortName}`,
+          h('p', {}, `The connected device has the chip an ${found.name} uses. This install is for the ${device.name}, so nothing was written.`),
+          h('p', { class: 'outcome' }, 'Nothing on the connected device changed.'),
           buttons(button(`Install on your ${found.shortName}`, () => actions.switchDevice(found.id)), button('Start over', actions.restart, 'secondary')),
         );
       return page(`This isn't an ${device.shortName}`, h('p', {}, `The connected device isn't an ${device.name}, so nothing was written.`), again);
@@ -590,13 +591,18 @@ function screenPage(view: View, actions: Actions, newt: NewtOffer): HTMLElement 
       const { survey } = screen;
       const spare = slotImage(survey, survey.plan.target);
       const first = firstInstall(survey);
-      // A first install replaces the firmware that runs; any other, the spare.
-      const [stays, replaced] = first
-        ? [slotRow('Stays', `Your books and your ${device.shortName}'s own settings`, first.stays), slotRow('Replaced', runningName(survey), first.replaced)]
+      // A first install replaces the firmware that runs, and at once whatever the spare holds;
+      // any other install, the spare.
+      const rows = first
+        ? [
+            slotRow('Stays', `Your books and your ${device.shortName}'s own settings`, first.stays),
+            slotRow('Replaced', runningName(survey), first.replaced),
+            spare.kind !== 'empty' && spare.kind !== 'invalid' ? slotRow('Also replaced', firmwareName(spare), 'Newt is written over it now.') : null,
+          ]
         : [slotRow('Stays', runningName(survey), 'Your books, settings and card stay as they are.'), slotRow('Replaced', spare.kind === 'empty' ? 'Nothing: the spare is empty.' : firmwareName(spare))];
       return page(
         ['Install ', survey.firmware.name, '?'],
-        h('div', { class: 'slots' }, stays, replaced),
+        h('div', { class: 'slots' }, ...rows),
         first ? backupNote(device) : keepCopyNote(device, spare),
         buttons(button('Install', actions.install), button('Cancel', actions.cancel, 'secondary')),
       );
@@ -712,7 +718,7 @@ export function stopFeedback(root: HTMLElement): void {
   feedback.get(root)?.task.stop();
 }
 
-// "Not an A4? Choose your reader", when the page offers other devices.
+// "Not an <device>? Choose your reader", when the page offers other devices.
 function otherReaders(device: TargetProfile, others: readonly TargetProfile[], actions: Actions): Child {
   if (others.length === 0) return null;
   const choose = h('button', { class: 'text-button' }, 'Choose your reader');

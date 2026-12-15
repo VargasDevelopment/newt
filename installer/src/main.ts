@@ -49,6 +49,14 @@ function install(device: TargetProfile): void {
   const concierge: Concierge | undefined = hasChoices(choices) ? { choices, device: others.length > 0 ? device.id : undefined } : undefined;
   // Send to my Newt: the choices go to the Newt the device runs now, and nothing installs.
   let sending = concierge !== undefined && wantsSend(location.hash);
+  // The link keeps the mode too, so a reload (switchDevice) returns to it.
+  function setSending(on: boolean): void {
+    sending = on;
+    const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+    if (on) params.set('send', '1');
+    else params.delete('send');
+    history.replaceState(null, '', `#${params}`);
+  }
   // The log names the page and the checked choices, never the raw link.
   if (debugEnabled) startDebugLog(debugWhere(`${location.origin}${location.pathname}`, choices));
 
@@ -139,7 +147,7 @@ function install(device: TargetProfile): void {
     showSend: () => {
       if (!concierge || session.screen.kind !== 'start') return;
       setupCancelled = false;
-      sending = true;
+      setSending(true);
       show();
     },
     showInstall: () => {
@@ -147,7 +155,7 @@ function install(device: TargetProfile): void {
       if (setupPicker) setupPicker.cancelled = true;
       setup = undefined;
       setupCancelled = false;
-      sending = false;
+      setSending(false);
       session.restart();
       show();
     },

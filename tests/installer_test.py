@@ -262,10 +262,16 @@ def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap
                     raise RuntimeError(f'vite build omitted {required}')
         leaks = []
         for path in sorted(out_dir.rglob('*')):
-            if not path.is_file() or path.suffix.lower() in BUNDLE_BINARY_SUFFIXES:
+            if not path.is_file():
+                continue
+            rel_path = path.relative_to(out_dir)
+            # Paths too: an unreleased device's bundled firmware is a binary file.
+            for dev_id, needle in markers:
+                if needle.lower() in str(rel_path).lower():
+                    leaks.append(f'{rel_path} names unreleased {dev_id} marker {needle!r}')
+            if path.suffix.lower() in BUNDLE_BINARY_SUFFIXES:
                 continue
             lower = path.read_text(encoding='utf-8', errors='replace').lower()
-            rel_path = path.relative_to(out_dir)
             for dev_id, needle in markers:
                 if needle.lower() in lower:
                     leaks.append(f'{rel_path} contains unreleased {dev_id} marker {needle!r}')

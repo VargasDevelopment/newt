@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type AppSpec, appImage, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.ts';
+import { type AppSpec, appImage, CROSSPOINT, NEWT, otadata, X3_LAYOUT } from '../src/fixtures.ts';
 import { EEGO_STOCK } from './eego-stock.ts';
 import { firmwareName } from '../src/image.ts';
 import type { Problem, Screen, Survey } from '../src/session.ts';
@@ -452,7 +452,7 @@ describe('a page for more than one device', () => {
   it('sends a reader who connected another offered device to its install', () => {
     const switched: (string | null)[] = [];
     const root = renderView({ device: A4, screen: { kind: 'error', problem: { code: 'not-x3', found: X3.id } }, others: [X3] }, { switchDevice: (id) => switched.push(id) });
-    expect(all(root, 'h1').map((node) => node.textContent)).toEqual(['This is an X3, not an A4']);
+    expect(all(root, 'h1').map((node) => node.textContent)).toEqual(['This looks like an X3, not an A4']);
     click(all(root, 'button').find((node) => node.textContent === 'Install on your X3'));
     expect(switched).toEqual([X3.id]);
   });
@@ -502,6 +502,13 @@ describe("the A4's first install", () => {
     ]);
     const done = renderView({ device: A4, screen: { kind: 'done', survey, restarted: true } }).textContent;
     expect(done).not.toMatch(/spare|Restart into/);
+  });
+
+  it('names what the spare holds, since the install writes over it at once', async () => {
+    const survey = await a4Survey(EEGO_STOCK, CROSSPOINT);
+    const rows = all(renderView({ device: A4, screen: { kind: 'consent', survey } }), 'div').filter((node) => node.className === 'slot');
+    expect(rows.map((node) => node.textContent.slice(0, 13))).toEqual(['StaysYour boo', 'ReplacedEEGO\'', 'Also replaced']);
+    expect(rows[2]?.textContent).toMatch(/^Also replacedCrossPoint .+Newt is written over it now\.$/);
   });
 
   it('keeps the firmware that runs as the spare once Newt runs', async () => {

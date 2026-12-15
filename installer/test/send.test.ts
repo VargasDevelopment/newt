@@ -50,7 +50,9 @@ async function mountPage(requestPort: () => Promise<unknown>, direct: boolean, h
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  vi.stubGlobal('location', new URL(`http://127.0.0.1/install/#${hash}${direct ? '&send=1' : ''}`));
+  const page = new URL(`http://127.0.0.1/install/#${hash}${direct ? '&send=1' : ''}`);
+  vi.stubGlobal('location', page);
+  vi.stubGlobal('history', { replaceState: (_state: unknown, _unused: string, url: string) => (page.href = new URL(url, page).href) });
   vi.stubGlobal('fetch', async (url: string) => direct
     ? new Response(null, { status: 404 })
     : new Response(url.endsWith('.manifest') ? manifest : new Uint8Array(image)));
@@ -94,7 +96,10 @@ it('drops a pending send picker after switching modes and ignores duplicate clic
 
   click('Send choices');
   click('Install Newt instead');
+  // A reload (another device) must not bring Send back.
+  expect(location.hash).not.toContain('send=1');
   click('Send to my Newt');
+  expect(location.hash).toContain('send=1');
   click('Send choices');
   expect(requestPort).toHaveBeenCalledOnce();
 

@@ -7,6 +7,8 @@
 
 # Install Newt on your A4
 
+> The install page doesn't offer the A4 yet. This guide is for its launch.
+
 Newt is firmware for the EEGO A4. It replaces EEGO's firmware on your A4.
 Your books on the card stay as they are. So do your A4's storage layout,
 identity, calibration and power settings: the install writes only Newt and
@@ -78,13 +80,13 @@ your A4's other slot.
 
 ## If the page refuses
 
-- **"This is an X3, not an A4":** you picked the wrong reader. Click
+- **"This looks like an X3, not an A4":** you picked the wrong reader. Click
   **Install on your X3**.
 - **"Your A4 is in the middle of a change":** restart it, wait for its home
   screen, then try again.
 - **"This A4 is set up differently":** its storage layout is not the A4's
   factory one, so nothing was written.
   [Open an issue](https://github.com/VargasDevelopment/newt/issues) with the
-  debug log.
+  error message, and keep the debug log in case we ask for it.
 
 Something else wrong? [Open an issue](https://github.com/VargasDevelopment/newt/issues).
