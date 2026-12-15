@@ -66,10 +66,18 @@ impl Nvs {
     fn body(&mut self, day: u16) -> String {
         self.report(time(day)).map_or_else(String::new, |(body, _)| body)
     }
-    fn report(&mut self, sync: SyncTime) -> Option<(String, Report)> {
+    fn report(&mut self, sync: SyncTime) -> Option<(String, Receipt)> {
         let mut bytes = [0; MAX_BODY];
-        let report = prepare(self, sync, build(), &sha, &mut bytes).expect("encode")?;
-        Some((String::from_utf8(bytes[..report.len].to_vec()).expect("JSON"), report))
+        let Plan::Send { len, after_204 } = prepare(self, sync, build(), &sha, &mut bytes)
+            .expect("encode") else { return None };
+        Some((String::from_utf8(bytes[..len].to_vec()).expect("JSON"), after_204))
+    }
+    fn reconcile(&mut self, sync: SyncTime) -> Receipt {
+        let writes = self.writes;
+        let Plan::Reconcile(receipt) = prepare(self, sync, build(), &sha, &mut [])
+            .expect("no payload") else { panic!("expected local reconciliation") };
+        assert_eq!(self.writes, writes);
+        receipt
     }
 }
 
@@ -133,7 +141,7 @@ fn revoke_zeroize() {
     let mut nvs = Nvs::enabled(TODAY);
     nvs.act(TODAY);
     let (_, report) = nvs.report(time(TODAY)).expect("first");
-    assert_eq!(report.acknowledge(&mut nvs), Saved);
+    assert_eq!(report.commit(&mut nvs), Saved);
     nvs.act(TODAY + 1);
     assert_eq!(mark(&mut nvs, None), Saved);
     assert_eq!(decline(&mut nvs), Saved);
@@ -249,7 +257,7 @@ fn ack_idempotency() {
     assert_eq!(nvs.writes, 2);
     let (first, report) = nvs.report(time(TODAY)).expect("first");
     assert_eq!(nvs.body(TODAY), first);
-    assert_eq!(report.acknowledge(&mut nvs), Saved);
+    assert_eq!(report.commit(&mut nvs), Saved);
     let mut reboot = nvs.boot();
     reboot.act(TODAY);
     assert!(reboot.body(TODAY).is_empty(), "acked days stay silent");
@@ -265,11 +273,11 @@ fn late_ack_cannot_restore_consent_or_lose_new_marks() {
     nvs.act(TODAY);
     let (_, first) = nvs.report(time(TODAY)).expect("first");
     nvs.act(TODAY + 1);
-    assert_eq!(first.acknowledge(&mut nvs), Unconfirmed);
+    assert_eq!(first.commit(&mut nvs), Unconfirmed);
     let (body, next) = nvs.report(time(TODAY + 1)).expect("both");
     assert!(body.contains("2026-12-14") && body.contains("2026-12-15"));
     assert_eq!(decline(&mut nvs), Saved);
-    assert_eq!(next.acknowledge(&mut nvs), Unconfirmed);
+    assert_eq!(next.commit(&mut nvs), Unconfirmed);
     silent(&mut nvs.boot(), Consent::No);
 }
 
@@ -294,7 +302,7 @@ fn server_clock_and_undated_activity() {
     nvs.act(TODAY - 1);
     let (body, report) = nvs.report(time(TODAY)).expect("undated");
     assert!(body.contains("2026-12-14") && !body.contains("2026-12-13"));
-    assert_eq!(report.acknowledge(&mut nvs), Saved);
+    assert_eq!(report.commit(&mut nvs), Saved);
     nvs.act(TODAY - 1);
     assert!(nvs.body(TODAY).is_empty());
 }
@@ -326,9 +334,9 @@ fn internal_traffic() {
     for build in [Build { id: b"dirty", ..build() }, Build { version: c"1.0.0-dev.1", ..build() },
                   Build { test_builds: TestBuilds::On, ..build() }] {
         let mut bytes = [0; MAX_BODY];
-        let report = prepare(&mut nvs, time(TODAY), build, &sha, &mut bytes)
-            .expect("encoded").expect("report");
-        assert!(std::str::from_utf8(&bytes[..report.len]).expect("text").contains("\"c\":\"internal\""));
+        let Plan::Send { len, .. } = prepare(&mut nvs, time(TODAY), build, &sha, &mut bytes)
+            .expect("encoded") else { panic!("expected report") };
+        assert!(std::str::from_utf8(&bytes[..len]).expect("text").contains("\"c\":\"internal\""));
     }
 }
 
@@ -337,7 +345,7 @@ fn clock_rollback_cannot_move_the_server_watermark() {
     let mut nvs = Nvs::enabled(TODAY - 10);
     nvs.act(TODAY - 5);
     let (_, report) = nvs.report(time(TODAY)).expect("past mark");
-    assert_eq!(report.acknowledge(&mut nvs), Saved);
+    assert_eq!(report.commit(&mut nvs), Saved);
     nvs.act(TODAY - 1);
     assert!(nvs.boot().body(TODAY - 1).is_empty());
     assert!(nvs.boot().body(TODAY).contains("2026-12-13"));
@@ -352,4 +360,66 @@ fn february_does_not_admit_a_third_month() {
     assert!(body.contains("2028-02-29") && body.contains("2028-03-01"));
     assert!(!body.contains("2028-01"));
     assert!(body.contains("0b1800807e3211e14d03860cbd8372bf"));
+}
+
+#[test]
+fn anchor_without_upload() {
+    for start in [None, Some(TODAY + 400)] {
+        let mut nvs = Nvs::default();
+        assert_eq!(enable(&mut nvs, start, KEY), Saved);
+        let fix = nvs.reconcile(clock(TODAY, None));
+        assert_eq!(fix.commit(&mut nvs), Saved);
+        let mut reboot = nvs.boot();
+        assert!(matches!(prepare(&mut reboot, time(TODAY + 1), build(), &sha, &mut []), Ok(Plan::Idle)));
+        for day in TODAY - 1..=TODAY + 2 { reboot.act(day); }
+        let body = reboot.body(TODAY + 3);
+        for day in ["2026-12-14", "2026-12-15", "2026-12-16"] { assert!(body.contains(day)); }
+        assert!(!body.contains("2026-12-13") && !body.contains("2026-12-17"));
+    }
+}
+
+#[test]
+fn future_rtc_correction_only_counts_server_today() {
+    let mut nvs = Nvs::enabled(TODAY + 400);
+    nvs.act(TODAY + 400);
+    assert!(nvs.body(TODAY).is_empty());
+    let (body, receipt) = nvs.report(clock(TODAY, Some(u32::from(TODAY + 400) * 86400)))
+        .expect("corrected date");
+    assert!(body.contains("2026-12-14") && !body.contains("2027-"));
+    assert_eq!(receipt.commit(&mut nvs), Saved);
+    nvs.act(TODAY + 1);
+    assert!(nvs.body(TODAY + 1).contains("2026-12-15"));
+    assert!(nvs.report(clock(TODAY - 1, None)).is_none());
+}
+
+#[test]
+fn no_payload_retires_obsolete_marks() {
+    let mut expired = Nvs::enabled(TODAY - 40);
+    expired.act(TODAY - 40);
+    let mut counted = Nvs::enabled(TODAY);
+    counted.act(TODAY);
+    let (_, receipt) = counted.report(time(TODAY)).expect("first");
+    assert_eq!(receipt.commit(&mut counted), Saved);
+    assert_eq!(mark(&mut counted, None), Saved);
+    for mut nvs in [expired, counted] {
+        let fix = nvs.reconcile(time(TODAY));
+        assert_eq!(fix.commit(&mut nvs), Saved);
+        assert!(nvs.boot().report(clock(TODAY + 10, None)).is_none(), "no phantom wake");
+    }
+}
+
+#[test]
+fn stale_clock_fix_cannot_overwrite_activity_or_decline() {
+    let mut nvs = Nvs::default();
+    assert_eq!(enable(&mut nvs, None, KEY), Saved);
+    let fix = nvs.reconcile(time(TODAY));
+    assert_eq!(mark(&mut nvs, None), Saved);
+    assert_eq!(fix.commit(&mut nvs), Unconfirmed);
+    assert!(nvs.body(TODAY).contains("2026-12-14"));
+    let mut nvs = Nvs::enabled(TODAY - 40);
+    nvs.act(TODAY - 40);
+    let fix = nvs.reconcile(time(TODAY));
+    assert_eq!(decline(&mut nvs), Saved);
+    assert_eq!(fix.commit(&mut nvs), Unconfirmed);
+    silent(&mut nvs.boot(), Consent::No);
 }

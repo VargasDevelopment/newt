@@ -115,26 +115,32 @@ impl SyncTime {
     }
 }
 
-/// A receipt belongs only to the exact state used to construct the body.
-/// Drop it on transport failure. Commit after a 204 and Wi-Fi teardown.
-pub struct Report {
-    pub len: usize,
+/// A validated Date can repair local state even when there is no POST.
+/// Apply changes only after Wi-Fi teardown. Drop a failed upload's receipt.
+#[must_use]
+pub enum Plan {
+    Idle,
+    Reconcile(Receipt),
+    Send { len: usize, after_204: Receipt },
+}
+
+/// A receipt belongs only to the exact durable state observed during prepare.
+pub struct Receipt {
     before: State,
+    enabled_since: u16,
     sent: [u16; 3],
     day: u16,
 }
 
-impl Report {
-    pub fn acknowledge(self, store: &mut impl Backend) -> Commit {
+impl Receipt {
+    pub fn commit(self, store: &mut impl Backend) -> Commit {
         record::change(store, |state| {
             if *state != self.before {
                 return Edit::Refuse;
             }
             state.sent = self.sent;
             state.server_day = self.day;
-            if state.enabled_since == 0 {
-                state.enabled_since = self.day;
-            }
+            state.enabled_since = self.enabled_since;
             state.undated = false;
             state.latest = 0;
             state.pending = 0;

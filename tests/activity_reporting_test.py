@@ -40,6 +40,7 @@ CONTROLS = (
     ('period_unlinkability', PAYLOAD, 'token(&state.secret, message, sha)',
      'token(&state.secret, b"fixed", sha)', 'independent HMAC tokens'),
     ('ack_idempotency', ENGINE, 'state.sent = self.sent;', 'state.sent = [0; 3];', 'acked days stay silent'),
+    ('no_payload_retires_obsolete_marks', ENGINE, 'state.pending = 0;', 'state.pending = self.before.pending; state.latest = self.before.latest;', 'no phantom wake'),
     ('cold_boot', ENGINE, 'map_or(Consent::Unset, |state| state.consent)',
      'map_or(Consent::Unset, |_| Consent::Unset)', 'restore durable consent'),
     ('cold_boot', RECORD, 'get32(bytes, 60) != crc32(&bytes[..60])', 'false', 'reject corrupt newer slot'),
@@ -74,7 +75,7 @@ def main():
         try:
             for features in ('activity-reporting', 'activity-reporting,a4'):
                 result = run.run([binary(run, workspace, target, features)], workspace)
-                support.require('test result: ok. 16 passed; 0 failed; 0 ignored' in result, 'all cases ran')
+                support.require('test result: ok. 20 passed; 0 failed; 0 ignored' in result, 'all cases ran')
                 print(f'PASS {features} {result}', flush=True)
             if not negative_controls(__file__):
                 return

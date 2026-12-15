@@ -8,7 +8,7 @@ use crate::stats_clock::{days_from_civil, stats_date};
 use crate::update_manifest::semver2_is_stable;
 use crate::update_online::TestBuilds;
 use salamander_device::CURRENT;
-use super::{Consent, Report, State, SyncTime, record};
+use super::{Consent, Plan, Receipt, State, SyncTime, record};
 
 pub const PATH: &str = "/activity/v1";
 pub const MAX_BODY: usize = 1536;
@@ -117,22 +117,30 @@ impl State {
     }
 }
 
-/// Send only the returned prefix. None means there is nothing to send.
+/// Send only the returned prefix of a Send plan. Never write during preparation.
 /// An error (storage, digest or capacity) leaves all pending marks intact.
 pub fn prepare(
     store: &mut impl Backend, time: SyncTime, build: Build<'_>, sha: Sha256<'_>, body: &mut [u8],
-) -> Result<Option<Report>, fmt::Error> {
+) -> Result<Plan, fmt::Error> {
     let state = record::load(store).ok_or(fmt::Error)?;
-    if state.consent != Consent::Yes || time.day < state.enabled_since.max(state.server_day) {
-        return Ok(None);
+    if state.consent != Consent::Yes || time.day < state.server_day {
+        return Ok(Plan::Idle);
     }
+    // Only a bad, never-verified RTC can put consent after the server date.
+    // A correction admits today's live marks, never earlier history.
+    let future_start = time.day < state.enabled_since;
+    if future_start && (state.server_day != 0 || time.trust_dates) {
+        return Ok(Plan::Idle);
+    }
+    let anchor = state.enabled_since == 0 || future_start;
+    let enabled_since = if anchor { time.day } else { state.enabled_since };
     let traffic = if !state.internal && build.public() { "public" } else { "internal" };
     let mut out = Output { bytes: body, used: 0 };
     let mut sent = state.sent;
     let mut started = false;
     for (period, last) in [Period::Day, Period::Week, Period::Month].into_iter().zip(&mut sent) {
         let mut first = true;
-        for day in (time.day - period.window()).max(state.enabled_since)..=time.day {
+        for day in (time.day - period.window()).max(enabled_since)..=time.day {
             if !state.active(day, &time) { continue; }
             let index = period.index(day);
             if index <= *last || (matches!(period, Period::Month) && index + 1 < period.index(time.day)) {
@@ -153,7 +161,13 @@ pub fn prepare(
         }
         if !first { out.write_char(']')?; }
     }
-    if !started { return Ok(None); }
+    // Retire expired or already counted marks even on a check with no
+    // payload. Otherwise a later RTC failure can date them as new activity.
+    if !started && !anchor && !state.undated && state.pending == 0 {
+        return Ok(Plan::Idle);
+    }
+    let receipt = Receipt { before: state, enabled_since, sent, day: time.day };
+    if !started { return Ok(Plan::Reconcile(receipt)); }
     out.write_char('}')?;
-    Ok(Some(Report { len: out.used, before: state, sent, day: time.day }))
+    Ok(Plan::Send { len: out.used, after_204: receipt })
 }
